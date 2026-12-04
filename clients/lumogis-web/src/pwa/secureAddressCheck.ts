@@ -56,3 +56,39 @@ export async function checkReachable(
     clearTimeout(timer);
   }
 }
+
+/**
+ * The household's secure address, when this device can open it; `null` otherwise. One copy of
+ * the sequence the shell notice and the phone-address resolver (LUM-988) both need:
+ * not already on https → this page's host may run the check → `getPublic()` has a `url` →
+ * it is an `https:` name under `.homes.lumogis.app` (a shape check, defence in depth: the
+ * string is trusted because it comes from this Core) → `skip(url)` is false → the probe.
+ * `skip` runs BEFORE the probe, so a dismissed address is never contacted. Never throws.
+ */
+export async function findReachableSecureAddress(
+  loc: Pick<Location, "protocol" | "hostname">,
+  getPublic: () => Promise<{ url: string | null }>,
+  opts: { reachable?: (url: string) => Promise<boolean>; skip?: (url: string) => boolean } = {},
+): Promise<string | null> {
+  try {
+    if (isSecurePageOrigin(loc) || !canCheckFromHere(loc)) return null;
+    const body = await getPublic();
+    const url = body.url;
+    if (!url || !isSecureZoneUrl(url)) return null;
+    if (opts.skip?.(url)) return null;
+    const probe = opts.reachable ?? ((u: string) => checkReachable(u));
+    return (await probe(url)) ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+/** An `https:` URL on a host under `.homes.lumogis.app` (a shape check, not proof of ownership). */
+export function isSecureZoneUrl(url: string): boolean {
+  try {
+    const u = new URL(url);
+    return u.protocol === "https:" && u.hostname.toLowerCase().endsWith(".homes.lumogis.app");
+  } catch {
+    return false;
+  }
+}

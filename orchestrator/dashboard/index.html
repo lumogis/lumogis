@@ -1569,8 +1569,17 @@ async function finishRestartSuccessFlow(statusEl) {
   if (needsPrune) {
     if (statusEl) statusEl.textContent = 'Pruning stale index entries\u2026';
     try {
-      const pr = await api('/settings/prune', { method: 'POST' });
-      if (pr.pruned_files > 0) showToast(`Removed ${pr.pruned_files} stale file(s) from index.`);
+      const prRes = await fetch('/settings/prune', { method: 'POST' });
+      if (prRes.status === 409) {
+        // LUM-970: a data folder is not mounted; nothing was removed.
+        const body = await prRes.json().catch(() => ({}));
+        showToast(body.message || 'Prune skipped: a data folder is not mounted.');
+      } else if (!prRes.ok) {
+        throw new Error(`${prRes.status} ${prRes.statusText}`);
+      } else {
+        const pr = await prRes.json();
+        if (pr.pruned_files > 0) showToast(`Removed ${pr.pruned_files} stale file(s) from index.`);
+      }
     } catch (e) {
       showToast(`Prune error: ${e.message}`);
     }

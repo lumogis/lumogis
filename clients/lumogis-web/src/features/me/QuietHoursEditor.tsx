@@ -6,6 +6,7 @@
 // email needs-you push — on `notification_user_settings.quiet_hours_*`; this
 // editor is the missing write path, there was previously no way to set them.
 
+import { notifySaved } from "@/copy/feedback";
 import { useEffect, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 
@@ -84,6 +85,7 @@ export function QuietHoursEditor({ client, prefs }: Props): JSX.Element {
     ) => patchNotificationPreference(client, patch),
     onSuccess: (resp) => {
       queryClient.setQueryData(["me", "notification-preferences"], resp);
+      notifySaved("quiet hours");
     },
   });
 

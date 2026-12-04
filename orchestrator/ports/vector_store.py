@@ -110,6 +110,10 @@ class VectorStore(Protocol):
         """Delete all points matching a payload filter dict.
 
         filter format: {"must": [{"key": "field", "match": {"value": "x"}}]}
+        An optional top-level ``"must_not"`` list of field clauses (same shapes)
+        excludes points (LUM-972: "everything of this path except what was just
+        written"). ``must_not`` requires a non-empty ``must`` — an adapter refuses
+        a ``must_not``-only filter with ``ValueError`` rather than match everything.
         No-op if no points match.
         """
         ...

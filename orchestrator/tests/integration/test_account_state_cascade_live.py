@@ -257,8 +257,27 @@ def test_l3_demoted_admin_cannot_repromote(cast):
     del a
 
 
-def test_l4_password_change_and_logout_all_revoke_mcp_tokens(cast):
-    _m, m_email = cast.user("member")
+def _seed_push(ms, uid: str) -> int:
+    """A real ``webpush_subscriptions`` row (LUM-917); returns its id."""
+    row = ms.fetch_one(
+        "INSERT INTO webpush_subscriptions (user_id, endpoint, p256dh, auth) "
+        "VALUES (%s, %s, 'p', 'a') RETURNING id",
+        (uid, f"https://push.example/{uuid.uuid4().hex}"),
+    )
+    assert row is not None
+    return int(row["id"])
+
+
+def _push_count(ms, uid: str) -> int:
+    return int(
+        _scalar(ms, "SELECT COUNT(*) AS n FROM webpush_subscriptions WHERE user_id = %s", (uid,))
+    )
+
+
+def test_l4_password_change_and_logout_all_revoke_mcp_tokens(cast, live_postgres):
+    ms = live_postgres
+    m, m_email = cast.user("member")
+    other, _ = cast.user("other")
     with _app() as client:
         access = _login(client, m_email)
         token1, _ = _mint_mcp(client, access)
@@ -275,9 +294,27 @@ def test_l4_password_change_and_logout_all_revoke_mcp_tokens(cast):
         access2 = _login(client, m_email, NEW_PW)
         token2, _ = _mint_mcp(client, access2)
         assert _mcp_status(client, token2) != 401
+        # A password change leaves push rows alone; logout-all deletes them (LUM-917).
+        _seed_push(ms, m)
+        _seed_push(ms, m)
+        _seed_push(ms, other)
         out = client.post("/api/v1/me/logout-all", headers=_h(access2))
         assert out.status_code == 204
         assert _mcp_status(client, token2) == 401
+        assert _push_count(ms, m) == 0
+        assert _push_count(ms, other) == 1
+
+        # The dead token cannot re-create a row through /subscribe.
+        again = client.post(
+            "/api/v1/notifications/subscribe",
+            json={
+                "endpoint": "https://push.example/again",
+                "keys": {"p256dh": "p", "auth": "a"},
+            },
+            headers=_h(access2),
+        )
+        assert again.status_code == 401, again.text
+        assert _push_count(ms, m) == 0
 
 
 # ---------------------------------------------------------------------------
@@ -430,6 +467,37 @@ def test_l6c_delete_rolls_back_when_the_last_step_fails(cast, live_postgres, mon
 
     assert ms.fetch_one("SELECT id FROM users WHERE id = %s", (m,)) is not None
     _assert_nothing_changed(ms, m, token_id, sid, tv0)
+
+
+def test_l6d_logout_all_rolls_back_push_delete_when_it_fails(cast, live_postgres, monkeypatch):
+    """LUM-917: the push delete is the LAST helper step; failing it (or failing after it ran)
+    must roll back token_version, sessions, MCP tokens and the push row itself."""
+    import services.users as users_svc
+
+    from services import webpush
+
+    ms = live_postgres
+    m, _ = cast.user("member")
+    token_id, sid = _seed_holdings(cast, ms, m)
+    _seed_push(ms, m)
+    tv0 = _scalar(ms, "SELECT token_version FROM users WHERE id = %s", (m,))
+
+    real_delete = webpush.delete_all_for_user_in_transaction
+    monkeypatch.setattr("services.webpush.delete_all_for_user_in_transaction", _boom)
+    with pytest.raises(_Boom):
+        users_svc.revoke_all_credentials(m)
+    _assert_nothing_changed(ms, m, token_id, sid, tv0)
+    assert _push_count(ms, m) == 1
+
+    def delete_then_fail(user_id):
+        assert real_delete(user_id) == 1
+        raise _Boom("fail after the real delete ran")
+
+    monkeypatch.setattr("services.webpush.delete_all_for_user_in_transaction", delete_then_fail)
+    with pytest.raises(_Boom):
+        users_svc.revoke_all_credentials(m)
+    _assert_nothing_changed(ms, m, token_id, sid, tv0)
+    assert _push_count(ms, m) == 1
 
 
 # ---------------------------------------------------------------------------

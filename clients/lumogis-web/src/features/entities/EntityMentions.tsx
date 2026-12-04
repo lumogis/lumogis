@@ -112,7 +112,7 @@ export function EntityMentions({
       {mentions.length > 0 && (
         <ul role="list" className="m-0 mt-3 flex list-none flex-col divide-y divide-border p-0">
           {mentions.map((m) => (
-            <li key={`${m.kind}:${m.ref_id}`} className="py-1.5 text-sm" data-kind={m.kind}>
+            <li key={`${m.kind}:${m.ref_id}`} className="py-1.5 text-sm break-words" data-kind={m.kind}>
               {m.kind === "document" && (
                 <>
                   <Link

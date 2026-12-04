@@ -200,3 +200,31 @@ export function seedWowEntitiesForSmokeUser(
     deps,
   );
 }
+
+/**
+ * LUM-1011 — seed ONE personal document row for a user, without an upload.
+ *
+ * The CI lane's slim stack has no embedder (no Ollama), so a real upload never becomes a
+ * `file_index` row: ingest embeds before it inserts. `member_isolation.spec.ts` needs a document
+ * per household member to prove that one member's library is not the other's, so it writes the
+ * row directly. A zero-chunk row is enough for the list and the detail page; nothing here
+ * indexes anything. Idempotent per (user, path): a row that exists is left alone (the unique index is partial, so ON CONFLICT cannot name it).
+ */
+export function seedPersonalDocumentRow(
+  email: string,
+  filePath: string,
+  deps: { spawnSync?: SpawnSyncFn } = {},
+): void {
+  const escapedEmail = email.replace(/'/g, "''");
+  const escapedPath = filePath.replace(/'/g, "''");
+  runPsqlSql(
+    `INSERT INTO file_index (file_path, file_hash, file_type, chunk_count, user_id, scope)
+     SELECT '${escapedPath}', 'e2e-seed', 'md', 0, u.id, 'personal'
+     FROM users u
+     WHERE u.email = '${escapedEmail}'
+       AND NOT EXISTS (
+         SELECT 1 FROM file_index f WHERE f.user_id = u.id AND f.file_path = '${escapedPath}'
+       );`,
+    deps,
+  );
+}

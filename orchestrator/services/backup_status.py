@@ -20,15 +20,17 @@ from models.api_v1 import BackupStatusResponse
 from models.api_v1 import BackupStatusStoreItem
 
 import config
+from services import data_folders
 from services import media_storage
-from services import sql_like
 
 _log = logging.getLogger(__name__)
 
 # The fixed compose mount target of BACKUP_HOST_DIR (docker-compose.yml). It does
 # not follow WORKSPACE_PATH: where the backups are and where the workspace is are
 # two different facts (LUM-892).
-_BACKUP_ROOT = Path("/workspace/backups")
+# One fact, two readers (LUM-970): the name stays here because the existing suites
+# monkeypatch ``svc._BACKUP_ROOT`` / ``svc._SNAPSHOTS_DIR``.
+_BACKUP_ROOT = data_folders.BACKUP_ROOT
 _SNAPSHOTS_DIR = _BACKUP_ROOT / "snapshots"
 
 
@@ -179,10 +181,6 @@ def _total_bytes(manifest: dict | None, snap_dir: Path | None) -> int | None:
 _NO_VERIFIED = "no verified backup yet"
 
 
-def _under(path: Path, ws: Path) -> bool:
-    return path.resolve(strict=False).is_relative_to(ws)
-
-
 def _coverage(
     manifest: dict | None, stores: list[BackupStatusStoreItem]
 ) -> list[BackupCoverageItem]:
@@ -207,7 +205,7 @@ def _coverage(
         )
 
     def tree_item(item_id: str, label: str, path: Path) -> BackupCoverageItem:
-        if not _under(path, ws):
+        if not data_folders.is_under(path, ws):
             return BackupCoverageItem(
                 id=item_id,  # type: ignore[arg-type]
                 label=label,
@@ -289,78 +287,10 @@ def clear_missing_files_cache_for_tests() -> None:
         _MISSING_CACHE = None
 
 
-def _file_roots() -> list[tuple[str, Path]]:
-    """``(area, root)`` for every tree a ``file_index.file_path`` can live under.
-
-    All pure resolvers (no mkdir); deduplicated by path, first area wins.
-    """
-    candidates = [
-        ("uploads", config.resolve_uploads_path()),
-        ("inbox", config.get_inbox_path()),
-        ("workspace_other", config.get_workspace_path()),
-    ]
-    seen: set[Path] = set()
-    roots: list[tuple[str, Path]] = []
-    for area, root in candidates:
-        if root in seen:
-            continue
-        seen.add(root)
-        roots.append((area, root))
-    return roots
-
-
-def _like_prefix(root: Path) -> str:
-    """``LIKE`` pattern for "everything under root"; backslash, % and _ are escaped."""
-    return sql_like.escape_like(str(root)).rstrip("/") + "/%"
-
-
-def _area_of(file_path: str, roots: list[tuple[str, Path]]) -> str | None:
-    """The area of the longest root ``file_path`` sits under."""
-    best: tuple[int, str] | None = None
-    p = Path(file_path)
-    for area, root in roots:
-        if p.is_relative_to(root):
-            depth = len(root.parts)
-            if best is None or depth > best[0]:
-                best = (depth, area)
-    return best[1] if best else None
-
-
 def _count_missing_uncached() -> MissingFiles:
-    ms = config.get_metadata_store()
     by_area = {a: 0 for a in _AREAS}
-
-    # Capture media: each stored attachment must resolve to a file.
-    rows = ms.fetch_all(
-        "SELECT DISTINCT storage_key FROM capture_attachments WHERE processing_status = 'stored'"
-    )
-    for row in rows:
-        key = row.get("storage_key")
-        try:
-            present = media_storage.resolve_storage_key_file(str(key)).is_file()
-        except (ValueError, OSError):
-            present = False
-        if not present:
-            by_area["captures"] += 1
-
-    # Uploaded and inbox documents: DISTINCT, because a published document has a
-    # second file_index row (the shared projection) with the same file_path.
-    roots = _file_roots()
-    clauses = " OR ".join("file_path LIKE %s ESCAPE '\\'" for _ in roots)
-    doc_rows = ms.fetch_all(
-        f"SELECT DISTINCT file_path FROM file_index WHERE {clauses}",  # noqa: S608 - placeholders only
-        tuple(_like_prefix(root) for _, root in roots),
-    )
-    for row in doc_rows:
-        file_path = row.get("file_path")
-        if not isinstance(file_path, str):
-            continue
-        if Path(file_path).is_file():
-            continue
-        area = _area_of(file_path, roots)
-        if area is not None:
-            by_area[area] += 1
-
+    for item in data_folders.iter_missing_files():
+        by_area[item.area] += 1
     total = by_area["uploads"] + by_area["captures"] + by_area["workspace_other"]
     return MissingFiles(total=total, by_area=by_area)
 
@@ -443,6 +373,8 @@ def build_backup_status_response() -> BackupStatusResponse:
     stale_hours = float(os.environ.get("BACKUP_STALE_HOURS", "24"))
     warnings: list[AdminDiagnosticsWarning] = []
     missing = count_missing_files()
+    # LUM-970: one live folder check per response (fail-soft, never raises).
+    folder_items, folder_warnings = data_folders.live_status()
     missing_total = missing.total if missing is not None else None
     missing_by_area = dict(missing.by_area) if missing is not None else None
 
@@ -455,6 +387,7 @@ def build_backup_status_response() -> BackupStatusResponse:
                 )
             )
         warnings.extend(_files_warnings(None, missing))
+        warnings.extend(folder_warnings)
         stores = _store_items(None)
         return BackupStatusResponse(
             enabled=enabled,
@@ -465,6 +398,7 @@ def build_backup_status_response() -> BackupStatusResponse:
             coverage=_coverage(None, stores),
             files_missing=missing_total,
             files_missing_by_area=missing_by_area,
+            data_folders=folder_items,
         )
 
     snap_dir, manifest = _pick_latest_snapshot()
@@ -476,6 +410,7 @@ def build_backup_status_response() -> BackupStatusResponse:
             )
         )
         warnings.extend(_files_warnings(None, missing))
+        warnings.extend(folder_warnings)
         stores = _store_items(None)
         return BackupStatusResponse(
             enabled=enabled,
@@ -487,6 +422,7 @@ def build_backup_status_response() -> BackupStatusResponse:
             coverage=_coverage(None, stores),
             files_missing=missing_total,
             files_missing_by_area=missing_by_area,
+            data_folders=folder_items,
         )
 
     created_at = manifest.get("created_at")
@@ -509,6 +445,7 @@ def build_backup_status_response() -> BackupStatusResponse:
                 )
             )
     warnings.extend(_files_warnings(manifest, missing))
+    warnings.extend(folder_warnings)
 
     verify_status = manifest.get("verify_status")
     last_verify: str | None
@@ -533,4 +470,5 @@ def build_backup_status_response() -> BackupStatusResponse:
         coverage=_coverage(manifest, stores),
         files_missing=missing_total,
         files_missing_by_area=missing_by_area,
+        data_folders=folder_items,
     )

@@ -11,11 +11,13 @@
 // sees Mine, with "Only household admins can see everyone's." Developer pages
 // open from a link for an admin even with the switch off, with a notice.
 
+import { pageDocs } from "../../copy/helpDocs";
 import { useEffect, useRef } from "react";
 import { Navigate, useOutletContext, useParams, useSearchParams } from "react-router-dom";
-import { toast } from "sonner";
+import { notifyInfo } from "@/copy/feedback";
 
 import { useUser } from "../../auth/AuthProvider";
+import { LoadingPlaceholder, SkeletonText } from "../../components/page/LoadingState";
 import { PageHeader } from "../../components/page/PageHeader";
 import { ScopeSwitch, type Scope } from "../../components/page/ScopeSwitch";
 import { Alert, AlertDescription } from "../../components/ui/alert";
@@ -45,7 +47,7 @@ export function SettingsPage(): JSX.Element {
     const key = `${slug}?${params.toString()}`;
     if (toastedFor.current === key) return;
     toastedFor.current = key;
-    toast(HOUSEHOLD_VIEW_TOAST);
+    notifyInfo(HOUSEHOLD_VIEW_TOAST);
     setParams(
       (prev) => {
         const next = new URLSearchParams(prev);
@@ -57,7 +59,13 @@ export function SettingsPage(): JSX.Element {
   }, [memberAskedHousehold, setParams, slug, params]);
 
   if (!entry) return <Navigate to="/settings/profile" replace />;
-  if (!user) return <p role="status">Loading…</p>;
+  if (!user) {
+    return (
+      <LoadingPlaceholder label="Loading…">
+        <SkeletonText lines={3} />
+      </LoadingPlaceholder>
+    );
+  }
   if (!mayOpen(entry, viewer)) {
     return <Navigate to="/settings/profile" replace state={{ toast: ADMIN_ONLY_TOAST }} />;
   }
@@ -96,6 +104,7 @@ export function SettingsPage(): JSX.Element {
         title={entry.title}
         description={copy.page}
         info={copy.about}
+        docs={pageDocs(entry.helpKey)}
         headingRef={headingRef}
         headingTabIndex={-1}
         action={entry.scope ? <ScopeSwitch value={household ? "household" : "mine"} onChange={switchView} /> : undefined}

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 from typing import Any
 
 import config
@@ -15,8 +16,18 @@ _log = logging.getLogger(__name__)
 _EMBED_COLLECTIONS = ("documents", "conversations", "entities", "signals", "memories")
 
 
+# The retry job and the start-up model install (LUM-1009) can both reach here; Qdrant's
+# create_collection checks then creates, a race between two threads.
+_activate_lock = threading.Lock()
+
+
 def try_activate_embedding(app_state: Any) -> bool:
     """Probe Ollama and initialise Qdrant collections; set ``embedding_ready`` when done."""
+    with _activate_lock:
+        return _try_activate_embedding(app_state)
+
+
+def _try_activate_embedding(app_state: Any) -> bool:
     if getattr(app_state, "embedding_ready", False):
         return True
 

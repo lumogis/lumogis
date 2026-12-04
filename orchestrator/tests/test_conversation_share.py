@@ -114,7 +114,7 @@ def _share(store, sid, owner=ALICE, summary="Shared summary"):
 def test_owner_sees_single_row_after_self_share(store):
     sid = _source(store, uid=ALICE)
     _share(store, sid)
-    rows = conv.list_conversations(_user(ALICE))
+    rows, _ = conv.list_conversations(_user(ALICE))
     matching = [r for r in rows if r.conversation_id == sid]
     assert len(matching) == 1  # projection collapsed — one row, not two
     assert matching[0].share_status == "shared"
@@ -127,7 +127,7 @@ def test_owner_sees_single_row_after_self_share(store):
 def test_member_sees_shared_conversation_not_owned(store):
     sid = _source(store, uid=ALICE)
     _share(store, sid)
-    rows = conv.list_conversations(_user(BOB))
+    rows, _ = conv.list_conversations(_user(BOB))
     proj_id = str(proj.projection_pk("sessions", sid, "shared"))
     shared = [r for r in rows if r.conversation_id == proj_id]
     assert len(shared) == 1
@@ -137,7 +137,7 @@ def test_member_sees_shared_conversation_not_owned(store):
 
 def test_member_never_sees_another_members_personal(store):
     _source(store, uid=ALICE)  # alice's personal, never shared
-    rows = conv.list_conversations(_user(BOB))
+    rows, _ = conv.list_conversations(_user(BOB))
     assert rows == []  # bob sees nothing — no shared items, no leak of alice's personal
 
 
@@ -146,7 +146,7 @@ def test_allows_shared_false_member_excluded_from_shared(store):
     sid = _source(store, uid=ALICE)
     _share(store, sid)
     opted_out = _user(BOB, allows_shared=False)
-    assert conv.list_conversations(opted_out) == []  # shared arm excluded
+    assert conv.list_conversations(opted_out)[0] == []  # shared arm excluded
     # And the detail path is likewise gated (opaque not-found).
     proj_id = str(proj.projection_pk("sessions", sid, "shared"))
     with pytest.raises(conv.ConversationNotFoundError):

@@ -11,15 +11,16 @@
 // toggle here, so no control that looks usable), its description and env var name.
 
 import { useQuery } from "@tanstack/react-query";
+import { useMemo } from "react";
 
 import { fetchFeatureFlags, type FeatureFlagState } from "../../api/featureFlags";
-import { ApiError } from "../../api/client";
 import { useAuth } from "../../auth/AuthProvider";
 import { ErrorState } from "../../components/page/ErrorState";
 import { LoadingPlaceholder, SkeletonText } from "../../components/page/LoadingState";
 import { PageSection } from "../../components/page/PageSection";
 import { Alert, AlertDescription } from "../../components/ui/alert";
 import { Badge } from "../../components/ui/badge";
+import { describeError } from "../../copy/errors";
 
 // Per-flag honesty copy shown under the description. Keyed by registry key so
 // the note travels with the flag regardless of table order.
@@ -35,6 +36,17 @@ export function AdminFeatureFlagsView(): JSX.Element {
     queryFn: () => fetchFeatureFlags(client),
   });
 
+  const loadError = useMemo(
+    () =>
+      q.error
+        ? describeError(q.error, {
+            action: "load the feature flags",
+            statuses: { 403: "Admin role required for feature flags." },
+          })
+        : null,
+    [q.error],
+  );
+
   if (q.isPending) {
     return (
       <LoadingPlaceholder label="Loading feature flags…" className="max-w-2xl">
@@ -44,16 +56,13 @@ export function AdminFeatureFlagsView(): JSX.Element {
   }
 
   if (q.isError) {
-    const err = q.error;
-    const detail =
-      err instanceof ApiError
-        ? err.status === 401
-          ? "Not signed in or session expired."
-          : err.status === 403
-            ? "Admin role required for feature flags."
-            : err.detail
-        : "Feature flags unavailable.";
-    return <ErrorState message={detail} onRetry={() => void q.refetch()} />;
+    return (
+      <ErrorState
+        message={loadError?.message ?? "Lumogis couldn't load the feature flags."}
+        details={loadError?.details}
+        onRetry={() => void q.refetch()}
+      />
+    );
   }
 
   const data = q.data;

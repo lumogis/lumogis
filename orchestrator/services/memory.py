@@ -11,6 +11,7 @@ are retrieved and injected as context.
 import json
 import logging
 import os
+import re
 import uuid
 from typing import Any
 from typing import Optional
@@ -26,6 +27,7 @@ from visibility import visible_filter
 from visibility import visible_qdrant_filter
 
 import config
+from services import llm_truncation
 from services import task_models
 
 _log = logging.getLogger(__name__)
@@ -77,6 +79,25 @@ _SUMMARIZE_PROMPT = (
 )
 
 
+def session_summary_model(user_id: str | None) -> str | None:
+    """The model a member's session summary would run on, or ``None``.
+
+    ``None`` means no model resolves for this member (none configured, or privacy
+    mode blocks the task's model): a summary would come back empty. One helper so
+    ``summarize_session``, ``queue_chat_summary``, the quiet-chat sweep and the
+    ``chat_summary`` handler agree (LUM-994). The RC stub needs no model, so it
+    answers a non-``None`` sentinel.
+    """
+    if _rc_session_end_stub_enabled():
+        return "rc-session-end-stub"
+
+    from services.privacy_mode import resolve_job_model
+
+    return resolve_job_model(
+        task_models.resolve_task_model("session_summary", user_id=user_id), user_id
+    )
+
+
 def summarize_session(
     messages: list[dict],
     session_id: str | None = None,
@@ -97,13 +118,10 @@ def summarize_session(
     from services.connector_credentials import ConnectorNotConfigured
     from services.connector_credentials import CredentialUnavailable
     from services.context_budget import get_budget
-    from services.privacy_mode import resolve_job_model
 
     # Resolve the model first so the budget is sized for the model that runs.
     # Neither resolver step raises the credential errors the try below catches.
-    job_model = resolve_job_model(
-        task_models.resolve_task_model("session_summary", user_id=user_id), user_id
-    )
+    job_model = session_summary_model(user_id)
     if not job_model:
         return SessionSummary(session_id=sid, summary="")
 
@@ -157,8 +175,28 @@ def summarize_session(
             entities=data.get("entities", []),
         )
     except (json.JSONDecodeError, KeyError, ValueError):
+        if llm_truncation.is_cut_off(response):
+            return _summary_from_cut_off(text, sid)
         _log.warning("LLM returned non-JSON summary, using raw text")
         return SessionSummary(session_id=sid, summary=text)
+
+
+_CUT_OFF_SUMMARY = re.compile(r'^\s*\{\s*"summary"\s*:\s*("(?:[^"\\]|\\.)*")')
+
+
+def _summary_from_cut_off(text: str, sid: str) -> SessionSummary:
+    """A summary cut at max_tokens: keep its summary string if that string closed.
+
+    The prompt asks for ``summary`` first, so a cut usually lands in topics/entities.
+    Storing the raw cut-off JSON would make it the History title (LUM-974).
+    """
+    m = _CUT_OFF_SUMMARY.match(text)
+    try:
+        summary = json.loads(m.group(1)).strip() if m else ""
+    except json.JSONDecodeError:
+        summary = ""
+    _log.info("summarize_session: answer cut off; %s", "summary kept" if summary else "no summary")
+    return SessionSummary(session_id=sid, summary=summary)
 
 
 # The keys retrieve_context reads. A writer may not override them through **extra.
@@ -205,8 +243,13 @@ def store_session(
     entity_ids: list[str] | None = None,
     *,
     scope: str = "personal",
+    strict: bool = False,
 ) -> None:
     """Store session summary in Qdrant (semantic) and Postgres (canonical).
+
+    strict: re-raise a Postgres upsert failure after the warning log instead of
+    swallowing it (LUM-994: the ``chat_summary`` handler must retry, not mark the
+    chat summarised). Default callers keep the best-effort behaviour.
 
     entity_ids: resolved entity UUIDs from store_entities().  Persisted in
     Postgres so reconciliation can replay DISCUSSED_IN edges via UUID lookup
@@ -259,6 +302,8 @@ def store_session(
                 "store_session: Postgres upsert failed for session_id=%s (RC stub)",
                 summary.session_id,
             )
+            if strict:
+                raise
         return
 
     # ---- Qdrant (semantic projection) ----
@@ -311,6 +356,8 @@ def store_session(
             "store_session: Postgres upsert failed for session_id=%s (Qdrant write succeeded)",
             summary.session_id,
         )
+        if strict:
+            raise
 
     _log.info(
         "Stored session %s: %d topics, %d entities, %d entity_ids",

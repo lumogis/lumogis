@@ -12,9 +12,10 @@ import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 
-import { ApiError } from "../../api/client";
 import { fetchMeLlmProviders, type MeLlmProviderItem } from "../../api/meLlmProviders";
 import { useAuth } from "../../auth/AuthProvider";
+import { useOnboardingArrivalFocus } from "../onboarding/useOnboardingArrivalFocus";
+import { useSettingsHeading } from "../settings/settingsHeading";
 import { ErrorState } from "../../components/page/ErrorState";
 import { LoadingPlaceholder, SkeletonText } from "../../components/page/LoadingState";
 import { PageSection } from "../../components/page/PageSection";
@@ -23,6 +24,7 @@ import { Button } from "../../components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../../components/ui/collapsible";
 import { Label } from "../../components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui/select";
+import { describeError } from "../../copy/errors";
 import { formatDateTime } from "../../util/formatTimestamp";
 
 const TIER_LABELS: Record<string, string> = {
@@ -53,6 +55,15 @@ const LINK_CLASS = "text-accent-text underline underline-offset-2";
 function ProviderRow({ p }: { p: MeLlmProviderItem }): JSX.Element {
   const description =
     p.description && p.description.length > 220 ? `${p.description.slice(0, 217)}…` : p.description;
+  const hasDetails = Boolean(
+    p.updated_at ||
+      p.key_version != null ||
+      p.user_credential_present ||
+      p.household_credential_available ||
+      p.system_credential_available ||
+      p.env_fallback_available ||
+      p.why_not_available,
+  );
   return (
     <li data-provider={p.connector} className="grid gap-1 py-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -67,6 +78,7 @@ function ProviderRow({ p }: { p: MeLlmProviderItem }): JSX.Element {
       {p.configured ? (
         <p className="m-0 text-xs text-muted-foreground">Key from: {labelTier(p.active_tier)}</p>
       ) : null}
+      {hasDetails ? (
       <Collapsible>
         <CollapsibleTrigger
           render={<Button type="button" variant="ghost" size="sm" className="-ml-2 group/trigger" />}
@@ -79,10 +91,6 @@ function ProviderRow({ p }: { p: MeLlmProviderItem }): JSX.Element {
           Details
         </CollapsibleTrigger>
         <CollapsibleContent className="grid gap-1 pt-1 text-sm">
-          <div>
-            <span className="text-muted-foreground">Technical name: </span>
-            <span className="font-mono break-all">{p.connector}</span>
-          </div>
           {p.updated_at ? (
             <div>
               <span className="text-muted-foreground">Last saved: </span>
@@ -102,6 +110,7 @@ function ProviderRow({ p }: { p: MeLlmProviderItem }): JSX.Element {
           {p.why_not_available ? <div>{p.why_not_available}</div> : null}
         </CollapsibleContent>
       </Collapsible>
+      ) : null}
     </li>
   );
 }
@@ -109,6 +118,8 @@ function ProviderRow({ p }: { p: MeLlmProviderItem }): JSX.Element {
 export function MeLlmProvidersView(): JSX.Element {
   const { client } = useAuth();
   const [tierFilter, setTierFilter] = useState<string>("all");
+  // LUM-1009: the tour's "Set up an online AI" handoff lands on the Settings frame heading.
+  useOnboardingArrivalFocus(useSettingsHeading());
 
   const q = useQuery({
     queryKey: ["me", "llm-providers"],
@@ -123,6 +134,11 @@ export function MeLlmProvidersView(): JSX.Element {
     return providers.filter((p) => p.active_tier === tierFilter);
   }, [q.data?.providers, tierFilter]);
 
+  const loadError = useMemo(
+    () => (q.error ? describeError(q.error, { action: "load your AI services" }) : null),
+    [q.error],
+  );
+
   if (q.isPending) {
     return (
       <LoadingPlaceholder label="Loading your AI services…" className="max-w-2xl">
@@ -132,14 +148,13 @@ export function MeLlmProvidersView(): JSX.Element {
   }
 
   if (q.isError) {
-    const err = q.error;
-    const detail =
-      err instanceof ApiError
-        ? err.status === 401
-          ? "Your session expired or you are not signed in. Refresh the page or sign in again."
-          : err.detail
-        : "Something went wrong loading your AI services.";
-    return <ErrorState message={detail} onRetry={() => void q.refetch()} />;
+    return (
+      <ErrorState
+        message={loadError?.message ?? "Lumogis couldn't load your AI services."}
+        details={loadError?.details}
+        onRetry={() => void q.refetch()}
+      />
+    );
   }
 
   const { summary } = q.data;

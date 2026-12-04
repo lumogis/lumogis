@@ -9,14 +9,27 @@
 // LUM-995 — says what is happening in visible text (role="status"): "Listening…" with
 // a level meter while recording, the reason when a transcription fails, and why the
 // button is disabled on a plain-HTTP page (browsers withhold the microphone there).
+//
+// LUM-1047 (P13) — `compact`: an icon-only button for the chat composer's one phone row. The
+// status line becomes a small bubble above the button, shown only while it has text; an error
+// or the insecure-origin sentence stays on screen for 6 s, then leaves the screen but stays in
+// the live region for screen readers. On a plain-HTTP page the compact button is
+// `aria-disabled` (not `disabled`), so it stays tappable and focusable: a tap shows the reason.
 
-import { useEffect } from "react";
+import { Mic, Square } from "lucide-react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 
 import { cn } from "@/lib/utils";
 
 import { useAudioLevel } from "../hooks/useAudioLevel";
 import { useVoiceDictation } from "../hooks/useVoiceDictation";
 import { Button } from "./Button";
+import { Button as UiButton } from "./ui/button";
+
+const BUBBLE_MS = 6000;
+
+const INSECURE_SENTENCE =
+  "Voice input needs the secure address. Ask whoever runs Lumogis to turn it on in Admin → Secure address.";
 
 function MicIcon(): JSX.Element {
   return (
@@ -37,6 +50,9 @@ function MicIcon(): JSX.Element {
   );
 }
 
+const bubbleClass =
+  "absolute bottom-full right-0 mb-1 inline-flex max-w-[240px] items-center gap-1.5 rounded-md bg-card px-2 py-1 text-xs text-foreground shadow-sm";
+
 export interface VoiceDictationButtonProps {
   transcribe: (blob: Blob) => Promise<string>;
   onTranscript: (text: string) => void;
@@ -47,6 +63,8 @@ export interface VoiceDictationButtonProps {
   disabled?: boolean;
   title?: string;
   className?: string;
+  /** Icon-only, with the status in a bubble above (the chat composer). Default false. */
+  compact?: boolean;
 }
 
 export function VoiceDictationButton({
@@ -57,6 +75,7 @@ export function VoiceDictationButton({
   disabled = false,
   title,
   className,
+  compact = false,
 }: VoiceDictationButtonProps): JSX.Element | null {
   const { status, supported, insecureContext, stream, start, stop, error } = useVoiceDictation({
     transcribe,
@@ -71,8 +90,77 @@ export function VoiceDictationButton({
     onBusyChange?.(busy);
   }, [busy, onBusyChange]);
 
+  // Compact bubble: an error is shown for BUBBLE_MS; a tap on the insecure button shows its reason.
+  const [errorShown, setErrorShown] = useState(false);
+  const [insecureText, setInsecureText] = useState("");
+  const [insecureShown, setInsecureShown] = useState(false);
+  const insecureTimer = useRef<number | null>(null);
+  const insecureFrame = useRef<number | null>(null);
+  const describedId = useId();
+
+  useEffect(() => {
+    if (error === null || error === undefined || error === "") {
+      setErrorShown(false);
+      return;
+    }
+    setErrorShown(true);
+    const t = window.setTimeout(() => setErrorShown(false), BUBBLE_MS);
+    return () => window.clearTimeout(t);
+  }, [error]);
+
+  useEffect(
+    () => () => {
+      if (insecureTimer.current !== null) window.clearTimeout(insecureTimer.current);
+      if (insecureFrame.current !== null) window.cancelAnimationFrame(insecureFrame.current);
+    },
+    [],
+  );
+
+  // A second tap restarts the 6 s timer and re-announces: `role="status"` only announces a
+  // change, so the text is emptied first and set again on the next animation frame.
+  const explainInsecure = useCallback(() => {
+    if (insecureTimer.current !== null) window.clearTimeout(insecureTimer.current);
+    if (insecureFrame.current !== null) window.cancelAnimationFrame(insecureFrame.current);
+    setInsecureText("");
+    setInsecureShown(true);
+    insecureFrame.current = window.requestAnimationFrame(() => {
+      insecureFrame.current = null;
+      setInsecureText(INSECURE_SENTENCE);
+    });
+    insecureTimer.current = window.setTimeout(() => setInsecureShown(false), BUBBLE_MS);
+  }, []);
+
   // Before the capability gate: an insecure page has no navigator.mediaDevices either,
   // and a disabled button with a reason beats a button that silently vanishes.
+  if (compact && insecureContext) {
+    return (
+      <span className={cn("relative inline-flex", className)} data-testid="voice-dictation">
+        <UiButton
+          type="button"
+          variant="ghost"
+          size="icon"
+          aria-label="Dictate"
+          aria-disabled="true"
+          aria-describedby={describedId}
+          title={title}
+          className="opacity-60"
+          onClick={explainInsecure}
+        >
+          <Mic aria-hidden="true" />
+        </UiButton>
+        <span id={describedId} className="sr-only">
+          {INSECURE_SENTENCE}
+        </span>
+        <span
+          role="status"
+          aria-live="polite"
+          className={cn(bubbleClass, !insecureShown && "sr-only")}
+        >
+          {insecureShown ? insecureText : ""}
+        </span>
+      </span>
+    );
+  }
   if (insecureContext) {
     return (
       <span
@@ -101,6 +189,64 @@ export function VoiceDictationButton({
 
   const recording = status === "recording";
   const transcribing = status === "transcribing";
+
+  if (compact) {
+    const hasError = !recording && error !== null && error !== undefined && error !== "";
+    return (
+      <span className={cn("relative inline-flex", className)} data-testid="voice-dictation">
+        <UiButton
+          type="button"
+          variant="ghost"
+          size="icon"
+          aria-pressed={recording}
+          aria-label={recording ? "Stop dictation" : "Dictate"}
+          title={title ?? error ?? undefined}
+          disabled={disabled || transcribing}
+          aria-busy={transcribing || undefined}
+          className={cn(recording && "ring-2 ring-primary motion-safe:animate-pulse")}
+          onClick={() => {
+            if (recording) void stop();
+            else void start();
+          }}
+        >
+          {recording ? <Square className="fill-current" aria-hidden="true" /> : <Mic aria-hidden="true" />}
+        </UiButton>
+        {/* One live region that stays mounted. Visible as a bubble only while it has text:
+            "Listening…" while recording, an error for a few seconds; then it keeps the text for
+            screen readers only. */}
+        <span
+          role="status"
+          aria-live="polite"
+          className={cn(bubbleClass, !recording && !transcribing && !(hasError && errorShown) && "sr-only")}
+        >
+          {recording ? (
+            <>
+              {level === null ? (
+                <span
+                  aria-hidden
+                  data-testid="voice-level"
+                  data-static
+                  className="size-2 rounded-full bg-primary motion-safe:animate-pulse"
+                />
+              ) : (
+                <span aria-hidden data-testid="voice-level" className="h-2 w-10 overflow-hidden rounded-full bg-muted">
+                  <span
+                    className="block h-full origin-left bg-primary transition-transform motion-reduce:transition-none"
+                    style={{ transform: `scaleX(${level})` }}
+                  />
+                </span>
+              )}
+              Listening…
+            </>
+          ) : transcribing ? (
+            "Transcribing…"
+          ) : hasError ? (
+            error
+          ) : null}
+        </span>
+      </span>
+    );
+  }
 
   return (
     <span

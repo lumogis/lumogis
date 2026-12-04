@@ -18,11 +18,13 @@ import {
   getPasswordResetStatus,
   requestPasswordReset,
 } from "../../api/passwordReset";
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import { ErrorAlert } from "@/components/page/ErrorAlert";
+import type { DescribedError } from "@/copy/errors";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { AUTH_LINK_CLASS, AuthCard } from "./AuthCard";
+import { describePasswordResetError } from "./passwordResetErrors";
 import { solveAltchaChallenge } from "./altcha";
 
 type Status = "loading" | "enabled" | "disabled";
@@ -31,7 +33,7 @@ export function ForgotPasswordPage(): JSX.Element {
   const [status, setStatus] = useState<Status>("loading");
   const [email, setEmail] = useState("");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<DescribedError | null>(null);
   const [submitted, setSubmitted] = useState(false);
 
   useEffect(() => {
@@ -76,7 +78,7 @@ export function ForgotPasswordPage(): JSX.Element {
       if (err instanceof PasswordResetDisabledError) {
         setStatus("disabled");
       } else {
-        setError(err instanceof Error ? err.message : "Could not send the reset email");
+        setError(describePasswordResetError(err, "send the reset link"));
       }
     } finally {
       setBusy(false);
@@ -168,11 +170,7 @@ export function ForgotPasswordPage(): JSX.Element {
             disabled={busy}
           />
         </div>
-        {error !== null && (
-          <Alert variant="destructive">
-            <AlertDescription>{error}</AlertDescription>
-          </Alert>
-        )}
+        <ErrorAlert error={error} />
         <Button type="submit" disabled={busy}>
           {busy ? "Working…" : "Send reset link"}
         </Button>

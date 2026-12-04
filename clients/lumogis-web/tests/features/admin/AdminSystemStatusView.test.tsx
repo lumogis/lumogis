@@ -10,6 +10,7 @@ import { MemoryRouter } from "react-router-dom";
 import { ApiClient } from "../../../src/api/client";
 import { AccessTokenStore } from "../../../src/api/tokens";
 import { AuthProvider } from "../../../src/auth/AuthProvider";
+import { STATUS_COPY } from "../../../src/copy/errors";
 import { AdminSystemStatusView } from "../../../src/features/admin/AdminSystemStatusView";
 import { jsonResponse } from "../../helpers/jsonResponse";
 import { kgStatus } from "../../helpers/knowledgeGraphStatus";
@@ -123,6 +124,9 @@ function makeFetchImpl(
       return jsonResponse(200, backupStatusPayload());
     }
     const response = await handler(input, init);
+    // LUM-1047: the ratings card mounts on this page; a test that does not care gets empty answers.
+    if (response.status === 404 && u.includes("/api/v1/admin/answer-ratings")) return jsonResponse(200, { models: [] });
+    if (response.status === 404 && u.includes("/api/v1/models")) return jsonResponse(200, { models: [] });
     if (
       defaultUpdateStatus &&
       u.includes("/api/v1/admin/diagnostics/update-status") &&
@@ -184,14 +188,16 @@ function withAsyncPullMocks(
   }, { defaultActiveJob: false });
 }
 
-function renderView(fetchImpl: typeof fetch) {
+function renderView(fetchImpl: typeof fetch, withRouter = false) {
   const store = new AccessTokenStore();
   const client = new ApiClient({ tokens: store, fetchImpl });
-  const view = render(
+  const page = (
     <AuthProvider client={client} tokens={store} skipRefreshOnMount>
       <AdminSystemStatusView />
-    </AuthProvider>,
+    </AuthProvider>
   );
+  // The Data check pointer is a router Link; most tests never reach it.
+  const view = render(withRouter ? <MemoryRouter>{page}</MemoryRouter> : page);
   return { fetchImpl, ...view };
 }
 
@@ -324,8 +330,8 @@ describe("AdminSystemStatusView", () => {
     renderView(fetchImpl);
 
     const user = userEvent.setup();
-    await screen.findByLabelText("Ollama model name to pull");
-    await user.type(screen.getByLabelText("Ollama model name to pull"), "tinyllama");
+    await screen.findByLabelText("Local AI model name to download");
+    await user.type(screen.getByLabelText("Local AI model name to download"), "tinyllama");
     await user.click(screen.getByRole("button", { name: "Pull" }));
 
     await waitFor(() => expect(pullBodies.length).toBe(1));
@@ -364,8 +370,8 @@ describe("AdminSystemStatusView", () => {
     renderView(fetchImpl);
 
     const user = userEvent.setup();
-    await screen.findByLabelText("Ollama catalog model");
-    await user.click(screen.getByRole("combobox", { name: "Ollama catalog model" }));
+    await screen.findByLabelText("Local AI catalog model");
+    await user.click(screen.getByRole("combobox", { name: "Local AI catalog model" }));
     await user.click(await screen.findByRole("option", { name: "Phi 3" }));
     await user.click(screen.getByRole("button", { name: "Pull" }));
 
@@ -388,11 +394,11 @@ describe("AdminSystemStatusView", () => {
     renderView(fetchImpl);
 
     const user = userEvent.setup();
-    await screen.findByLabelText("Ollama model name to pull");
-    await user.type(screen.getByLabelText("Ollama model name to pull"), "tinyllama");
+    await screen.findByLabelText("Local AI model name to download");
+    await user.type(screen.getByLabelText("Local AI model name to download"), "tinyllama");
     await user.click(screen.getByRole("button", { name: "Pull" }));
 
-    expect(await screen.findByLabelText("Ollama pull progress")).toBeTruthy();
+    expect(await screen.findByLabelText("Local AI download progress")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Pull" })).toBeDisabled();
   });
 
@@ -408,8 +414,8 @@ describe("AdminSystemStatusView", () => {
     renderView(fetchImpl);
 
     const user = userEvent.setup();
-    await screen.findByLabelText("Ollama model name to pull");
-    await user.type(screen.getByLabelText("Ollama model name to pull"), "nomic-embed-text");
+    await screen.findByLabelText("Local AI model name to download");
+    await user.type(screen.getByLabelText("Local AI model name to download"), "nomic-embed-text");
 
     expect(await screen.findByText(/Qdrant collections/i)).toBeTruthy();
   });
@@ -547,12 +553,15 @@ describe("AdminSystemStatusView", () => {
     renderView(fetchImpl);
 
     const user = userEvent.setup();
-    await screen.findByLabelText("Ollama model name to pull");
-    await user.type(screen.getByLabelText("Ollama model name to pull"), "tinyllama");
+    await screen.findByLabelText("Local AI model name to download");
+    await user.type(screen.getByLabelText("Local AI model name to download"), "tinyllama");
     await user.click(screen.getByRole("button", { name: "Pull" }));
 
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toMatch(/timeout/i);
+    expect(alert.textContent).toContain(`Lumogis couldn't pull that model. ${STATUS_COPY.server}`);
+    expect(alert.textContent).not.toMatch(/timeout/i);
+    await userEvent.click(within(await screen.findByTestId("error-details")).getByText("Details for whoever looks after Lumogis"));
+    expect(await screen.findByText(/Ollama pull failed: timeout/)).toBeInTheDocument();
   });
 
   it("invalidates stack-status after pull", async () => {
@@ -577,8 +586,8 @@ describe("AdminSystemStatusView", () => {
     const before = stackStatusCalls;
 
     const user = userEvent.setup();
-    await screen.findByLabelText("Ollama model name to pull");
-    await user.type(screen.getByLabelText("Ollama model name to pull"), "tinyllama");
+    await screen.findByLabelText("Local AI model name to download");
+    await user.type(screen.getByLabelText("Local AI model name to download"), "tinyllama");
     await user.click(screen.getByRole("button", { name: "Pull" }));
 
     await waitFor(() => expect(stackStatusCalls).toBeGreaterThan(before), { timeout: 3000 });
@@ -608,8 +617,8 @@ describe("AdminSystemStatusView", () => {
     renderView(fetchImpl);
 
     const user = userEvent.setup();
-    await screen.findByLabelText("Ollama model name to pull");
-    await user.type(screen.getByLabelText("Ollama model name to pull"), "nomic-embed-text");
+    await screen.findByLabelText("Local AI model name to download");
+    await user.type(screen.getByLabelText("Local AI model name to download"), "nomic-embed-text");
     await user.click(screen.getByRole("button", { name: "Pull" }));
 
     const status = await screen.findByRole("status", {}, { timeout: 3000 });
@@ -632,12 +641,12 @@ describe("AdminSystemStatusView", () => {
     renderView(fetchImpl);
 
     const user = userEvent.setup();
-    await screen.findByLabelText("Ollama model name to pull");
-    await user.type(screen.getByLabelText("Ollama model name to pull"), "tinyllama");
+    await screen.findByLabelText("Local AI model name to download");
+    await user.type(screen.getByLabelText("Local AI model name to download"), "tinyllama");
     await user.click(screen.getByRole("button", { name: "Pull" }));
 
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toMatch(/already in progress/i);
+    expect(alert.textContent).toMatch(/already being pulled/i);
   });
 
   it("resumes polling when active job on mount", async () => {
@@ -657,7 +666,7 @@ describe("AdminSystemStatusView", () => {
     globalThis.fetch = fetchImpl;
     renderView(fetchImpl);
 
-    expect(await screen.findByLabelText("Ollama pull progress")).toBeTruthy();
+    expect(await screen.findByLabelText("Local AI download progress")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Pull" })).toBeDisabled();
   });
 
@@ -676,7 +685,12 @@ describe("AdminSystemStatusView", () => {
 
     expect(await screen.findByText("Postgres")).toBeTruthy();
     const alerts = screen.getAllByRole("alert");
-    expect(alerts.some((a) => a.textContent?.includes("discovery down"))).toBe(true);
+    expect(
+      alerts.some((a) =>
+        a.textContent?.includes(`Lumogis couldn't list the local AI models. ${STATUS_COPY.server}`),
+      ),
+    ).toBe(true);
+    expect(alerts.every((a) => !a.textContent?.includes("discovery down"))).toBe(true);
   });
 
   it("shows stale DR backup warning when backup-status reports stale", async () => {
@@ -706,8 +720,26 @@ describe("AdminSystemStatusView", () => {
 
   // ── LUM-892: what the backup covers, and files missing from disk ──────────
 
-  function backupFetch(payload: Record<string, unknown>, omitKeys: string[] = []) {
+  function backupFetch(
+    payload: Record<string, unknown>,
+    omitKeys: string[] = [],
+    openFindings = 0,
+  ) {
     const body = backupStatusPayload(payload) as Record<string, unknown>;
+    const integrityBody = {
+      enabled: true,
+      schedule: "30 4 * * *",
+      running: false,
+      last_run: null,
+      open_counts: {
+        file_untracked: openFindings,
+        file_missing: 0,
+        document_no_vectors: 0,
+        vectors_orphaned: 0,
+        checksum_mismatch: 0,
+      },
+      checksum_last_full_pass_at: null,
+    };
     for (const k of omitKeys) delete body[k];
     const fetchImpl = makeFetchImpl(async (input) => {
       const u = String(input);
@@ -715,10 +747,11 @@ describe("AdminSystemStatusView", () => {
       if (u.includes("/api/v1/admin/diagnostics/stack-status")) return jsonResponse(200, stackPayload());
       if (u.includes("/api/v1/admin/diagnostics/backup-status")) return jsonResponse(200, body);
       if (u.includes("/api/v1/admin/ollama/discovery")) return jsonResponse(200, discoveryFixture());
+      if (u.endsWith("/api/v1/admin/integrity")) return jsonResponse(200, integrityBody);
       return jsonResponse(404, { detail: "not found" });
     }, { defaultActiveJob: false });
     globalThis.fetch = fetchImpl;
-    renderView(fetchImpl);
+    renderView(fetchImpl, openFindings > 0);
   }
 
   it("lists what the backup covers and what it does not, with notes", async () => {
@@ -781,6 +814,53 @@ describe("AdminSystemStatusView", () => {
     expect(await screen.findByText("Backups")).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Covered", level: 3 })).toBeNull();
     expect(screen.getByText(/Stores:/)).toBeTruthy();
+  });
+
+  it("lists the data folders and spells out a problem (LUM-970)", async () => {
+    backupFetch({
+      data_folders: [
+        {
+          id: "workspace",
+          label: "Workspace",
+          path: "/workspace",
+          status: "ok",
+          detail: "marked at this start-up",
+          host_hint: "WORKSPACE_HOST_DIR",
+        },
+        {
+          id: "backups",
+          label: "Backups",
+          path: "/workspace/backups",
+          status: "missing",
+          detail: "its marker file .lumogis-folder is gone",
+          host_hint: "BACKUP_HOST_DIR",
+        },
+      ],
+    });
+    const list = await screen.findByTestId("data-folders");
+    expect(list.textContent).toContain("Workspace (/workspace): in place — marked at this start-up");
+    expect(list.textContent).toContain("marker file missing, Lumogis would not start");
+    expect(list.textContent).toContain("its marker file .lumogis-folder is gone");
+    expect(list.textContent).toContain("Set by BACKUP_HOST_DIR.");
+  });
+
+  it("points to Data check when things are out of step, and says nothing when they agree", async () => {
+    backupFetch({}, [], 3);
+    const pointer = await screen.findByTestId("integrity-pointer");
+    expect(pointer.textContent).toBe("3 things are out of step. Open Data check");
+    expect(pointer.querySelector("a")?.getAttribute("href")).toBe("/settings/data-check");
+  });
+
+  it("shows no Data check pointer when nothing is out of step", async () => {
+    backupFetch({}, [], 0);
+    expect(await screen.findByText("Backups")).toBeTruthy();
+    expect(screen.queryByTestId("integrity-pointer")).toBeNull();
+  });
+
+  it("renders no data folder list when an older Core omits it", async () => {
+    backupFetch({}, ["data_folders"]);
+    expect(await screen.findByText("Backups")).toBeTruthy();
+    expect(screen.queryByTestId("data-folders")).toBeNull();
   });
 
   it("shows update available alert with release link", async () => {
@@ -1096,5 +1176,60 @@ describe("AdminSystemStatusView", () => {
     renderView(fetchImpl);
 
     expect(await screen.findByRole("button", { name: /try again/i })).toBeTruthy();
+  });
+
+  describe("answer ratings card (LUM-1047)", () => {
+    const base = (u: string) => {
+      if (u.includes("/api/v1/auth/me")) return jsonResponse(200, adminUser);
+      if (u.includes("/api/v1/admin/diagnostics/stack-status")) return jsonResponse(200, stackPayload());
+      if (u.includes("/api/v1/admin/ollama/discovery")) return jsonResponse(200, discoveryFixture());
+      return null;
+    };
+
+    it("shows rating counts with friendly names", async () => {
+      const fetchImpl = makeFetchImpl(async (input) => {
+        const u = String(input);
+        if (u.includes("/api/v1/admin/answer-ratings")) {
+          return jsonResponse(200, {
+            models: [
+              { model: "llama", up: 3, down: 1 },
+              { model: null, up: 0, down: 2 },
+            ],
+          });
+        }
+        if (u.includes("/api/v1/models")) {
+          return jsonResponse(200, {
+            models: [{ id: "llama", label: "Llama 3.2", is_local: true, enabled: true }],
+          });
+        }
+        return base(u) ?? jsonResponse(404, { detail: "not found" });
+      });
+      globalThis.fetch = fetchImpl;
+      renderView(fetchImpl);
+      const card = await screen.findByRole("region", { name: "How answers were rated" });
+      const row = await within(card).findByRole("row", { name: /Local · Llama 3\.2/ });
+      expect(row).toHaveTextContent("31");
+      expect(within(card).getByRole("row", { name: /Unknown model/ })).toHaveTextContent("02");
+      expect(card).toHaveTextContent("a model only one person uses shows that person's ratings");
+    });
+
+    it("says so when nothing is rated yet", async () => {
+      const fetchImpl = makeFetchImpl(async (input) => base(String(input)) ?? jsonResponse(404, { detail: "not found" }));
+      globalThis.fetch = fetchImpl;
+      renderView(fetchImpl);
+      expect(await screen.findByText("No answers have been rated yet.")).toBeInTheDocument();
+    });
+
+    it("shows an error alert when the counts cannot load", async () => {
+      const fetchImpl = makeFetchImpl(async (input) => {
+        const u = String(input);
+        if (u.includes("/api/v1/admin/answer-ratings")) return jsonResponse(503, { detail: { error: "ratings_unavailable" } });
+        return base(u) ?? jsonResponse(404, { detail: "not found" });
+      });
+      globalThis.fetch = fetchImpl;
+      renderView(fetchImpl);
+      const card = await screen.findByRole("region", { name: "How answers were rated" });
+      expect(await within(card).findByRole("alert")).toHaveTextContent(/load the ratings/i);
+    });
   });
 });

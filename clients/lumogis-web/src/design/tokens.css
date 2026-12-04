@@ -176,6 +176,17 @@ html[data-sidebar-collapsed] {
   --lumogis-field-border: #6b6b78;
 }
 
+/*
+ * App feel on a phone (LUM-1047): the page itself never bounces (the shell is fixed, P2:
+ * no `overflow: hidden` here, because sign-in, setup and invite pages render outside the
+ * shell and must keep scrolling the document on a small screen), and a tap never flashes.
+ */
+html,
+body {
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
 html,
 body,
 #root {
@@ -268,12 +279,24 @@ input:focus-visible,
  * compact (< 720px): bottom nav, no sidebar.
  * regular (≥ 720px): sidebar, no bottom nav.
  */
+/*
+ * LUM-1047: the shell is fixed and as tall as the VISIBLE viewport (`--lumogis-app-h`,
+ * `--lumogis-app-top`, written by useVisualViewportHeight on touch screens; 100dvh
+ * elsewhere), so the page has nothing to scroll, the tab bar stays put and the composer
+ * sits on the keyboard. Nothing may rely on the document scrolling: scroll `#lumogis-main`
+ * or the chat transcript. Base UI dialogs and sheets lock a document that has nothing to
+ * scroll, which is harmless (the "sheet open" Playwright step checks it).
+ */
 .lumogis-shell {
   container-type: inline-size;
   container-name: shell;
   display: grid;
   grid-template-rows: 1fr auto;
-  height: 100%;
+  position: fixed;
+  top: var(--lumogis-app-top, 0px);
+  left: 0;
+  right: 0;
+  height: var(--lumogis-app-h, 100dvh);
   max-width: 100%;
   min-width: 0;
   overflow-x: clip;
@@ -297,6 +320,7 @@ input:focus-visible,
   container-name: layout;
   padding: var(--lumogis-space-4);
   overflow: auto;
+  overscroll-behavior-y: contain;
   min-width: 0;
   max-width: 100%;
   box-sizing: border-box;
@@ -304,6 +328,7 @@ input:focus-visible,
 
 .lumogis-shell__sidebar {
   display: none;
+  overscroll-behavior-y: contain;
 }
 
 .lumogis-shell__bottom {
@@ -318,6 +343,34 @@ input:focus-visible,
   padding-bottom: env(safe-area-inset-bottom, 0px);
   border-top: 1px solid var(--lumogis-border);
   background: var(--lumogis-surface);
+}
+
+/* A tap is a tap: no double-tap zoom delay on anything you press (pinch zoom stays). */
+a,
+button,
+input,
+select,
+textarea,
+label,
+summary,
+[role="button"],
+[role="tab"],
+[role="menuitem"] {
+  touch-action: manipulation;
+}
+
+/* Controls and the tab bar are not text: no selection or callout on a long press. Never on
+   message text, the sidebar or page content. */
+@media (pointer: coarse) {
+  button,
+  [role="button"],
+  [role="tab"],
+  [role="menuitem"],
+  .lumogis-shell__bottom {
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
 }
 
 /*

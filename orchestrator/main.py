@@ -34,12 +34,17 @@ from events import Event
 from fastapi import FastAPI
 from fastapi import HTTPException
 from fastapi import Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from plugins import load_plugins
 from ports.metadata_store import PoolExhaustedError
 from routes.actions import router as actions_router
 from routes.admin import router as admin_router
+from routes.admin_answer_ratings import router as admin_answer_ratings_router
 from routes.admin_diagnostics import router as admin_diagnostics_router
+from routes.admin_integrity import router as admin_integrity_router
 from routes.admin_ollama import router as admin_ollama_router
 from routes.admin_safety import router as admin_safety_router
 from routes.admin_secure_address import public_router as secure_address_public_router
@@ -637,6 +642,13 @@ async def lifespan(app: FastAPI):
     _run_post_bootstrap_default_user_remap()
     _enforce_auth_consistency()
     _run_credential_key_check()
+    # LUM-970: refuse to boot when a data folder that held data is no longer
+    # mounted. Before the embedder, plugins, ensure_stop_entities_file, the
+    # watchers and the scheduler, so nothing writes into a folder before it is
+    # checked. Called through the module attribute so the conftest stub applies.
+    from services import data_folders as _data_folders
+
+    _data_folders.enforce_data_folders()
     # LUM-918: ACCESS_TOKEN_TTL_SECONDS is clamped to an hour; say so at boot
     # when the operator asked for more.
     from auth import warn_if_access_token_ttl_clamped
@@ -659,8 +671,8 @@ async def lifespan(app: FastAPI):
         _log.warning(
             "Embedding model not ready at startup (Ollama unreachable or %s not pulled). "
             "Search and ingest will be unavailable until the model is ready. "
-            "Open http://localhost:8000/dashboard → Settings → Models to pull the model, "
-            "or check that the Ollama service is running.",
+            "Core downloads the model in the background (the first page shows progress); "
+            "check that the Ollama service is running if it does not arrive.",
             os.environ.get("EMBEDDING_MODEL", "nomic-embed-text"),
         )
     _embedding_ready = app.state.embedding_ready
@@ -740,10 +752,66 @@ async def lifespan(app: FastAPI):
     else:
         _log.info("Initial library scan deferred until the embedding model is ready")
 
+    # LUM-1009: hold the model-dependent batch kinds from before the batch tick can run
+    # until the start-up model download has been checked (see ollama_model_install.prime).
+    from services import ollama_model_install
+
+    ollama_model_install.prime()
+
     # APScheduler: start scheduler then load signal sources.
     scheduler = config.get_scheduler()
     scheduler.start()
     _log.info("APScheduler started")
+
+    # LUM-970: the Data check. A Core restart during a run leaves it 'running';
+    # mark it interrupted, then register the nightly job (04:30, after the 03:00 backup).
+    try:
+        from services.integrity import store as integrity_store
+
+        integrity_store.recover_interrupted_runs()
+    except Exception:  # noqa: BLE001 - fail-soft: the table may not exist yet
+        _log.exception("integrity: could not recover interrupted runs")
+    if config.get_integrity_check_enabled():
+        from services import integrity as integrity_pkg
+
+        i_min, i_hour, i_day, i_month, i_dow = config.get_integrity_check_cron()
+        integrity_job = dict(
+            id="integrity_check",
+            name="Data check (LUM-970)",
+            replace_existing=True,
+            coalesce=True,
+            max_instances=1,
+            misfire_grace_time=3600,
+        )
+        try:
+            scheduler.add_job(
+                integrity_pkg.run_scheduled,
+                trigger="cron",
+                minute=i_min,
+                hour=i_hour,
+                day=i_day,
+                month=i_month,
+                day_of_week=i_dow,
+                **integrity_job,
+            )
+        except ValueError:
+            # Five fields with a bad value ("30 x * * *") pass the getter's shape check;
+            # an invalid schedule must not refuse the boot (VERIFY-PLAN, LUM-970).
+            _log.warning(
+                "LUMOGIS_INTEGRITY_CHECK_CRON is not a valid cron expression; using %r",
+                config.INTEGRITY_CHECK_DEFAULT_CRON,
+            )
+            d_min, d_hour, d_day, d_month, d_dow = config.INTEGRITY_CHECK_DEFAULT_CRON.split()
+            scheduler.add_job(
+                integrity_pkg.run_scheduled,
+                trigger="cron",
+                minute=d_min,
+                hour=d_hour,
+                day=d_day,
+                month=d_month,
+                day_of_week=d_dow,
+                **integrity_job,
+            )
 
     # LUM-981: while the first admin is still to be created, repeat the
     # claim-now reminder in the logs (once now, then every 5 minutes).
@@ -944,6 +1012,30 @@ async def lifespan(app: FastAPI):
             max_instances=1,
             coalesce=True,
         )
+        # LUM-994 — summarise saved chats after 30 quiet minutes. Registered with the
+        # batch queue on purpose: with BATCH_QUEUE_ENABLED=false no worker drains
+        # ``chat_summary`` jobs and the sweep would only pile up pending rows.
+        from services.conversations import CHAT_SUMMARY_SWEEP_SECONDS
+        from services.conversations import sweep_quiet_chats
+
+        def _chat_summary_sweep() -> None:
+            try:
+                queued = sweep_quiet_chats()
+                if queued:
+                    _log.info("chat_summary_sweep: queued %d chat summaries", queued)
+            except Exception:
+                _log.exception("chat_summary_sweep failed")
+
+        scheduler.add_job(
+            _chat_summary_sweep,
+            trigger="interval",
+            seconds=CHAT_SUMMARY_SWEEP_SECONDS,
+            id="chat_summary_sweep",
+            name="Saved chat summary sweep",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+        )
         _log.info("Batch queue APScheduler jobs registered")
 
     # LUM-65: drain the system-mail outbox. This job is why the public
@@ -1072,6 +1164,36 @@ async def lifespan(app: FastAPI):
             "Purge reconciliation sweeper registered (interval=%ds)", PURGE_SWEEPER_INTERVAL_SECONDS
         )
 
+    # LUM-1017: files attached in a chat. A read that was running when the process stopped
+    # lost its reader (one process, LUM-832), so those rows are marked interrupted once at
+    # start-up; the sweep deletes attachments that were never sent after 24 h.
+    try:
+        from services import chat_attachments as _chat_attachments
+
+        _chat_attachments.mark_interrupted_on_startup()
+    except Exception:
+        _log.exception("chat_attachments startup recovery failed")
+
+    if scheduler:
+        from services import chat_attachments as _chat_attachments
+
+        def _chat_attachment_sweep() -> None:
+            try:
+                _chat_attachments.sweep_chat_attachments()
+            except Exception:
+                _log.exception("chat_attachment_sweep failed")
+
+        scheduler.add_job(
+            _chat_attachment_sweep,
+            trigger="interval",
+            seconds=15 * 60,
+            id="chat_attachment_sweep",
+            name="Chat attachment sweep",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+        )
+
     if scheduler:
         # LUM-695: reclaim staged email attachments. Keyed on PROPOSAL STATE,
         # not wall clock — a live proposal's attachments are never swept however
@@ -1156,6 +1278,14 @@ async def lifespan(app: FastAPI):
         raise
     except Exception as exc:
         _log.warning("STT startup ping skipped: %s", exc)
+
+    # LUM-1009: download the Ollama models in the background (search model first); the
+    # entrypoint no longer pulls them. Never fatal: a failed start goes back to idle.
+    try:
+        ollama_model_install.start(scheduler, app.state)
+    except Exception:
+        _log.exception("ollama model install: start failed")
+        ollama_model_install.abandon()
 
     # Capability service registry: discover out-of-process services declared
     # in CAPABILITY_SERVICE_URLS, then immediately probe each one's health
@@ -1275,33 +1405,10 @@ async def lifespan(app: FastAPI):
         )
         _log.info("Capability service health probe job registered (every 60 seconds)")
 
-        def _embedding_readiness_retry() -> None:
-            if try_activate_embedding(app.state):
-                try:
-                    from services.ingest import enqueue_initial_ingest_scan
-
-                    if not _library_index_deferred():
-                        enqueue_initial_ingest_scan()
-                    else:
-                        from services.index_bootstrap import prior_library_index_exists
-
-                        if _library_resync_on_start() and prior_library_index_exists():
-                            enqueue_initial_ingest_scan()
-                            _log.info(
-                                "Library index resync enqueued after embedding ready "
-                                "(Hub cold start)"
-                            )
-                except Exception:
-                    _log.exception("Failed to enqueue initial library scan after embedding ready")
-                try:
-                    scheduler.remove_job("embedding_readiness_retry")
-                    _log.info("Embedding readiness retry job removed — embedder active")
-                except Exception:
-                    pass
-
         if not getattr(app.state, "embedding_ready", False):
             scheduler.add_job(
-                _embedding_readiness_retry,
+                _embedding_readiness_retry_tick,
+                args=[app, scheduler],
                 trigger="interval",
                 seconds=15,
                 id="embedding_readiness_retry",
@@ -1390,6 +1497,22 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Lumogis", description="Personal AI assistant orchestrator", lifespan=lifespan)
 
 
+@app.exception_handler(RequestValidationError)
+async def _validation_error(request: Request, exc: RequestValidationError):
+    """FastAPI's 422, except that a lone surrogate in the body stays a 422 (LUM-1018).
+
+    ``{"about_you": "\\ud800"}`` survives ``json.loads`` but fails Pydantic's ``str`` check,
+    and the default handler then echoes the offending ``input`` back, which cannot be
+    encoded as UTF-8: the client's mistake would surface as a 500. Only when that
+    encoding fails are ``input`` and ``ctx`` dropped; every other 422 is unchanged.
+    """
+    try:
+        return await request_validation_exception_handler(request, exc)
+    except UnicodeEncodeError:
+        errors = [{k: v for k, v in e.items() if k not in ("input", "ctx")} for e in exc.errors()]
+        return JSONResponse(status_code=422, content={"detail": jsonable_encoder(errors)})
+
+
 @app.exception_handler(PoolExhaustedError)
 def _pool_exhausted(request: Request, exc: PoolExhaustedError) -> JSONResponse:
     """Every Postgres connection is busy — that is 503, not 500 (LUM-816).
@@ -1409,6 +1532,41 @@ def _pool_exhausted(request: Request, exc: PoolExhaustedError) -> JSONResponse:
         content={"detail": "Database connections are all busy; please retry."},
         headers={"Retry-After": "1"},
     )
+
+
+def _embedding_readiness_retry_tick(app: FastAPI, scheduler) -> None:
+    """15 s job: activate the embedder, then enqueue the first library scan once.
+
+    The scan waits for **every** start-up model (LUM-1009 D8): before this change both
+    models existed before uvicorn started, so the scan always had the extraction model.
+    The job stays registered until the download is done.
+    """
+    from services.embedding_readiness import try_activate_embedding
+
+    from services import ollama_model_install
+
+    if not try_activate_embedding(app.state):
+        return
+    if ollama_model_install.in_progress():
+        return
+    try:
+        from services.ingest import enqueue_initial_ingest_scan
+
+        if not _library_index_deferred():
+            enqueue_initial_ingest_scan()
+        else:
+            from services.index_bootstrap import prior_library_index_exists
+
+            if _library_resync_on_start() and prior_library_index_exists():
+                enqueue_initial_ingest_scan()
+                _log.info("Library index resync enqueued after embedding ready (Hub cold start)")
+    except Exception:
+        _log.exception("Failed to enqueue initial library scan after embedding ready")
+    try:
+        scheduler.remove_job("embedding_readiness_retry")
+        _log.info("Embedding readiness retry job removed — embedder active")
+    except Exception:
+        pass
 
 
 def _library_index_deferred() -> bool:
@@ -1494,7 +1652,9 @@ app.include_router(connector_credentials_admin_router)
 app.include_router(connector_credentials_household_admin_router)
 app.include_router(connector_credentials_system_admin_router)
 app.include_router(admin_diagnostics_router)
+app.include_router(admin_integrity_router)
 app.include_router(admin_ollama_router)
+app.include_router(admin_answer_ratings_router)
 app.include_router(admin_safety_router)
 app.include_router(chat_router)
 app.include_router(admin_router)

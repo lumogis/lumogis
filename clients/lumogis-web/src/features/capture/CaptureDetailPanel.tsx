@@ -6,6 +6,7 @@
 // delete success the row leaves the inbox (onRemoved). Errors surfaced via the
 // shared formatCaptureErrorMessage.
 
+import { notifyDone, notifyRemoved, notifySaved } from "@/copy/feedback";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
@@ -18,6 +19,7 @@ import {
   patchCapture,
   type CaptureListItem,
 } from "../../api/captures";
+import { ErrorAlert } from "../../components/page/ErrorAlert";
 import { Alert, AlertDescription } from "../../components/ui/alert";
 import {
   AlertDialog,
@@ -34,11 +36,13 @@ import { Card, CardContent } from "../../components/ui/card";
 import { Input } from "../../components/ui/input";
 import { Label } from "../../components/ui/label";
 import { Textarea } from "../../components/ui/textarea";
+import { describeError, type DescribedError } from "../../copy/errors";
 
-function errMsg(e: unknown): string {
-  if (e instanceof ApiError) return formatCaptureErrorMessage(e.status, e.detail);
-  if (e instanceof Error) return e.message;
-  return "Request failed";
+/** Capture-specific copy for an API failure; the raw text goes to `details` (admins only). */
+function describeCaptureError(e: unknown, action: string): DescribedError {
+  const described = describeError(e, { action });
+  if (e instanceof ApiError) return { ...described, message: formatCaptureErrorMessage(e.status, e.detail) };
+  return described;
 }
 
 export function CaptureDetailPanel({
@@ -56,7 +60,7 @@ export function CaptureDetailPanel({
   const [title, setTitle] = useState(item.title ?? "");
   const [text, setText] = useState(item.text ?? "");
   const [url, setUrl] = useState(item.url ?? "");
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<DescribedError | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   const isFailed = item.status === "failed";
@@ -80,30 +84,33 @@ export function CaptureDetailPanel({
       }),
     onSuccess: () => {
       setError(null);
+      notifySaved("changes");
       // Refresh the inbox so the card behind this panel reflects the edit.
       void qc.invalidateQueries({ queryKey: ["captures", "list"] });
     },
-    onError: (e) => setError(errMsg(e)),
+    onError: (e) => setError(describeCaptureError(e, "save your changes")),
   });
 
   const commit = useMutation({
     mutationFn: () => indexCapture(client, item.id),
     onSuccess: () => {
       setError(null);
+      notifyDone("Added to memory.");
       onRemoved(item.id); // leaves the inbox (now indexed)
       onClose();
     },
-    onError: (e) => setError(errMsg(e)),
+    onError: (e) => setError(describeCaptureError(e, "add the capture to memory")),
   });
 
   const remove = useMutation({
     mutationFn: () => deleteCapture(client, item.id),
     onSuccess: () => {
       setError(null);
+      notifyRemoved("capture");
       onRemoved(item.id);
       onClose();
     },
-    onError: (e) => setError(errMsg(e)),
+    onError: (e) => setError(describeCaptureError(e, "delete the capture")),
   });
 
   const busy = save.isPending || commit.isPending || remove.isPending;
@@ -131,11 +138,7 @@ export function CaptureDetailPanel({
             </Alert>
           ) : null}
 
-          {error ? (
-            <Alert variant="destructive" role="alert">
-              <AlertDescription>{error}</AlertDescription>
-            </Alert>
-          ) : null}
+          <ErrorAlert error={error} />
 
           {/* One main action at a time: Save while there are unsaved edits, otherwise Commit.
               Delete is last and asks first. */}

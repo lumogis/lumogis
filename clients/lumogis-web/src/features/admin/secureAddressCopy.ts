@@ -15,9 +15,8 @@ import type {
   SecureAddressWarning,
 } from "../../api/secureAddress";
 
-/** Public handbook anchor; must match the remote-access heading "Secure address at home". */
-export const SECURE_ADDRESS_DOCS_URL =
-  "https://github.com/lumogis/lumogis/blob/main/docs/deployment/remote-access.md#secure-address-at-home";
+/** Public handbook anchor (remote access, "Secure address at home"); built in src/copy/docLinks.ts. */
+export { SECURE_ADDRESS_DOCS_URL } from "../../copy/docLinks";
 
 export const CADDY_LOGS_COMMAND = "docker compose logs caddy";
 

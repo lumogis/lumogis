@@ -19,7 +19,7 @@ import {
   useAuth,
   useUser,
 } from "../../src/auth/AuthProvider";
-import { SIGN_IN_DOC_URL } from "../../src/auth/docLinks";
+import { SIGN_IN_DOC_URL } from "../../src/copy/docLinks";
 
 function jsonResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -323,5 +323,14 @@ describe("LoginForm — sign-in turned off", () => {
 
   it("C5b humaniseLoginError maps the auth-off 503 to the new copy", () => {
     expect(humaniseLoginError(503, AUTH_ERROR_LITERALS.LOGIN_DISABLED_DEV_MODE)).toBe(SIGN_IN_OFF_LOGIN_COPY);
+  });
+
+  it("humaniseLoginError never echoes server text for an unknown failure", () => {
+    expect(humaniseLoginError(500, "Traceback: psycopg2 exploded")).toBe(
+      "Lumogis couldn't sign you in. Something went wrong on Lumogis's side. Try again.",
+    );
+    expect(humaniseLoginError(0, "")).toBe(
+      "Lumogis couldn't sign you in. Check your connection and try again.",
+    );
   });
 });

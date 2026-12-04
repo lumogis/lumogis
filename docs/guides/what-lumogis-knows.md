@@ -99,7 +99,7 @@ If Lumogis made an entry that is just wrong, open it, choose **This is wrong…*
 
 The entry's name and its other names go onto your list of **names Lumogis won't learn**, at the kind the entry had, so reading the same document again cannot bring it back. The kind matters: deleting "Total" the person does not stop Lumogis learning "Total" the organisation. If the entry was really another of your entries under a different kind, merge it into that entry instead of deleting it. A name that another of your entries of the same kind still uses stays learnable for that entry, and the page that follows a delete says so.
 
-- **Your list.** **Names Lumogis won't learn** in your account settings (`/me/wont-learn`) shows the names, your kind corrections and the shared entries you have hidden. **Remove** on a name lets Lumogis learn it again.
+- **Your list.** **Settings → Names Lumogis won't learn** shows the names, your kind corrections and the shared entries you have hidden. **Remove** on a name lets Lumogis learn it again.
 - **Re-reading.** Removing a name offers to re-read the documents that mentioned the entry. Only documents can be re-read (up to 50 at a time, the most recent first; the rest are listed from Documents). Chats and notes are not re-read.
 - **Kind corrections.** If a delete replaced a kind correction you had made, removing the name brings the correction back. Giving a live entry that name again (renaming it, adding it as another name, or changing its kind to the blocked one) also lifts the block.
 - **The household.** Deleting a shared entry removes it for everyone, and the dialog says so.
@@ -122,6 +122,15 @@ The entry's name and its other names go onto your list of **names Lumogis won't 
 ## Hiding someone else's entry
 
 An entry another household member shared is not yours to delete, so the entry page shows **Hide from my list** instead of the **This is wrong…** menu. Hide removes it from **your** lists, counts, search, Lumogis's answers in chat and your briefings, and nobody else's. It is a view preference, not access control: it can be undone from the entry page or from **Hidden from your list** under **Names Lumogis won't learn** with **Show again**. If the owner deletes the entry, your Hide goes with it.
+
+## Personal instructions
+
+**Settings → How Lumogis answers you** has two boxes of up to 1,000 characters each: **About you** (your work, who lives with you, what you use Lumogis for) and **How Lumogis should answer** (how long, how formal, which units, which language). While **Use these in my chats** is on and a box has text, Lumogis adds it to every chat you have in Lumogis Web, document chats included, so the AI can take it into account. It is guidance for the AI, not a rule that is enforced: a small local model may follow it only some of the time.
+
+- **Who sees them.** Other members cannot see your instructions, and they are never added to anyone else's chats. They are part of your data download, and a household admin can include them when downloading your data for you.
+- **Where they go.** They travel with your message to whichever AI answers. If an online AI service answers (see **Settings → Online or local AI**), they are sent to that service too. Keep them to what you are happy for it to read.
+- **Switching off and deleting.** The switch keeps what you wrote but stops using it. Emptying both boxes and saving removes the text, and deleting your account deletes it. A line by the chat box tells you while they are on, with a link to change them.
+- **What they cannot do.** They do not change what Lumogis may do for you (Ask and Do), your privacy setting, or which documents you can reach.
 
 ## For operators
 

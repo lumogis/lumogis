@@ -151,11 +151,11 @@ export function AuditTable({
                       <dd className="m-0 break-all">{row.action_name}</dd>
                       <dt className="text-muted-foreground">source</dt>
                       <dd className="m-0 break-all">{row.source ?? row.connector}</dd>
-                      <dt className="text-muted-foreground">connector</dt>
+                      <dt className="text-muted-foreground">connected service</dt>
                       <dd className="m-0 break-all">{row.connector}</dd>
                       <dt className="text-muted-foreground">mode</dt>
                       <dd className="m-0">{row.mode}</dd>
-                      <dt className="text-muted-foreground">scope</dt>
+                      <dt className="text-muted-foreground">who sees it</dt>
                       <dd className="m-0">{row.scope}</dd>
                       {row.executed_at ? (
                         <>

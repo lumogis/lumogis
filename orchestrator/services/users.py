@@ -301,6 +301,7 @@ class CredentialRevocation:
     mcp_tokens: list = field(default_factory=list)  # list[InternalMcpToken]
     sessions: list = field(default_factory=list)  # auth_sessions rows (id, user_id, revoked_at)
     invite_ids: list = field(default_factory=list)  # list[str]
+    push_subscriptions_removed: int = 0
 
     @property
     def actor_user_id(self) -> str:
@@ -314,6 +315,7 @@ def revoke_credentials_in_transaction(
     revoke_mcp: bool = True,
     revoke_sessions: bool = True,
     revoke_invites: bool = False,
+    revoke_push: bool = False,
     by_admin_user_id: str | None = None,
 ) -> CredentialRevocation:
     """The one door for revoking what a user holds (LUM-885).
@@ -323,8 +325,9 @@ def revoke_credentials_in_transaction(
     Writing another inline "bump + revoke" copy reintroduces the drift behind
     security audit #2 ID-001. Credential kinds covered: access JWTs (via
     ``token_version``), refresh sessions, ``lmcp_`` MCP tokens, and (opt-in)
-    the unredeemed invites the user minted. A new kind a user can hold must be
-    added here and checked against its owner at use.
+    the unredeemed invites the user minted, and (opt-in, LUM-917) Web Push
+    subscriptions (deleted, not kept: a delivery handle, not a credential). A new
+    kind a user can hold must be added here and checked against its owner at use.
 
     The caller MUST already hold an open transaction. ``ms`` is passed only to
     the two ``auth_sessions`` in-transaction helpers; ``cascade_revoke_for_user``
@@ -342,6 +345,7 @@ def revoke_credentials_in_transaction(
     from services import auth_sessions as _auth_sess
     from services import mcp_tokens as _mcp_tokens
     from services import user_invites as _user_invites
+    from services import webpush as _webpush
 
     _auth_sess.bump_token_version_in_transaction(ms, user_id)
     mcp_tokens: list = []
@@ -355,12 +359,16 @@ def revoke_credentials_in_transaction(
         sessions = _auth_sess.revoke_all_active_in_transaction_for_user(ms, user_id)
     if revoke_invites:
         invite_ids = _user_invites.revoke_unredeemed_for_creator_in_transaction(user_id)
+    push_removed = 0
+    if revoke_push:
+        push_removed = _webpush.delete_all_for_user_in_transaction(user_id)
     return CredentialRevocation(
         user_id=user_id,
         by_admin_user_id=by_admin_user_id,
         mcp_tokens=list(mcp_tokens),
         sessions=list(sessions),
         invite_ids=list(invite_ids),
+        push_subscriptions_removed=int(push_removed),
     )
 
 
@@ -374,7 +382,9 @@ def finish_credential_revocation(
     Caches first, so a failing audit cannot leave a stale cache; each step is
     isolated so one failure cannot skip the rest or turn a committed change
     into a 500. Audits are attributed to the acting admin when there is one,
-    otherwise to the user (``set_disabled`` D14 rule, extended).
+    otherwise to the user (``set_disabled`` D14 rule, extended). Also ends the
+    member's open live-event streams (LUM-917), right after the ``token_version``
+    cache, for every caller.
     """
     from auth import invalidate_sid_cache
     from auth import invalidate_token_version_cache
@@ -392,6 +402,17 @@ def finish_credential_revocation(
         invalidate_token_version_cache(rev.user_id)
     except Exception:
         _log.exception("finish_credential_revocation: token_version cache invalidation failed")
+    try:
+        # End the member's open /events streams (LUM-917): a stream checks its
+        # token only when it opens. After the tv cache, so a reconnect meets the
+        # new token_version. Local import: services -> routes, as in_app_channel.
+        from routes import events as _events
+
+        closed = _events.close_streams_for_user(rev.user_id)
+        if closed:
+            _log.info("finish_credential_revocation: closed %d live event stream(s)", closed)
+    except Exception:
+        _log.exception("finish_credential_revocation: closing live event streams failed")
     if clear_permission_cache:
         try:
             # Per-user connector-permission cache hygiene (process-local, so it
@@ -436,6 +457,15 @@ def finish_credential_revocation(
             )
         except Exception:
             _log.exception("finish_credential_revocation: invite cascade audit failed")
+    if rev.push_subscriptions_removed:
+        try:
+            # Count only: never an endpoint or a user id (LUM-917 D7).
+            _log.info(
+                "finish_credential_revocation: removed %d web push subscription(s)",
+                rev.push_subscriptions_removed,
+            )
+        except Exception:
+            _log.exception("finish_credential_revocation: push removal log failed")
 
 
 def revoke_all_credentials(
@@ -444,12 +474,15 @@ def revoke_all_credentials(
     by_admin_user_id: str | None = None,
     revoke_mcp: bool = True,
     revoke_sessions: bool = True,
+    revoke_push: bool = True,
     clear_permission_cache: bool = False,
 ) -> CredentialRevocation:
     """Revoke everything in one transaction, then run the post-commit half.
 
     Used by "log out everywhere". Invites are left alone: they are a household
-    object, and a member's pending invites should not die on a sign-out.
+    object, and a member's pending invites should not die on a sign-out. The
+    member's Web Push subscriptions are deleted, so a signed-out device stops
+    receiving notifications (LUM-917).
     """
     ms = config.get_metadata_store()
     with ms.transaction():
@@ -458,6 +491,7 @@ def revoke_all_credentials(
             user_id,
             revoke_mcp=revoke_mcp,
             revoke_sessions=revoke_sessions,
+            revoke_push=revoke_push,
             by_admin_user_id=by_admin_user_id,
         )
     finish_credential_revocation(rev, clear_permission_cache=clear_permission_cache)
@@ -506,6 +540,8 @@ def delete_user(user_id: str, *, by_admin_user_id: str | None = None) -> bool:
     ``connector_permissions`` and ``routine_do_tracking`` are NOT cascaded --
     they are RETAINED for forensic value. The local cache, however, must be
     cleared so that a same-id re-create does not see stale pre-delete entries.
+    Personal instructions (``member_instructions``) are deleted; other per-user
+    rows wait for LUM-188.
     """
     ms = config.get_metadata_store()
     user = get_user_by_id(user_id)
@@ -533,6 +569,8 @@ def delete_user(user_id: str, *, by_admin_user_id: str | None = None) -> bool:
         )
         # SCOPE-EXEMPT: auth_sessions rows are keyed by user_id only (purge on user delete).
         ms.execute("DELETE FROM auth_sessions WHERE user_id = %s", (user_id,))
+        # SCOPE-EXEMPT: the deleted member's own instructions row (LUM-1018).
+        ms.execute("DELETE FROM member_instructions WHERE user_id = %s", (user_id,))
         ms.execute("DELETE FROM users WHERE id = %s", (user_id,))
     finish_credential_revocation(rev, clear_permission_cache=True)
     for row in sess_rows:

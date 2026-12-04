@@ -3,12 +3,16 @@
 /**
  * LUM-881 — the hand-written `ModelDisabledReason` list must equal the enum the
  * server publishes, so the Web cannot drift from `orchestrator/models/api_v1.py`.
+ *
+ * LUM-1017 (W11) — `accepts_images`: the capability flag the chat page reads to say a
+ * model cannot see photos. The snapshot is regenerated from Core (`make openapi-check`),
+ * so this test passes only once the snapshot carries the field.
  */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { MODEL_DISABLED_REASONS } from "../../src/api/models";
+import { MODEL_DISABLED_REASONS, type ModelDescriptor } from "../../src/api/models";
 
 interface Schema {
   anyOf?: { enum?: string[]; type?: string }[];
@@ -26,5 +30,19 @@ describe("ModelDescriptor.disabled_reason contract", () => {
     expect(members).toHaveLength(1);
     expect(new Set(members[0].enum)).toEqual(new Set(MODEL_DISABLED_REASONS));
     expect(descriptor.required ?? []).not.toContain("disabled_reason");
+  });
+});
+
+describe("ModelDescriptor.accepts_images contract (LUM-1017)", () => {
+  it("the snapshot publishes accepts_images as a boolean, and the type carries it", () => {
+    const snapshot = JSON.parse(readFileSync(resolve(__dirname, "../../openapi.snapshot.json"), "utf8")) as {
+      components: { schemas: Record<string, { properties: Record<string, { type?: string }> }> };
+    };
+    const prop = snapshot.components.schemas.ModelDescriptor.properties.accepts_images;
+    expect(prop, "snapshot lacks ModelDescriptor.accepts_images").toBeTruthy();
+    expect(prop.type).toBe("boolean");
+    // Compile-time: the hand-written type has the same field.
+    const sample: ModelDescriptor["accepts_images"] = true;
+    expect(typeof sample).toBe("boolean");
   });
 });

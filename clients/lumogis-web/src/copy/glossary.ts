@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Lumogis
+//
+// One name per concept (LUM-1016). Data only: no imports, so Playwright can load
+// it. `tests/design/vocabulary.test.ts` bans the `avoid` words in user-visible
+// strings; `tests/e2e/phone_layout.spec.ts` checks them in the rendered Settings
+// pages. Patterns are case-sensitive regex sources, written so the sentence-case
+// and lower-case forms both match (a word is no less technical mid-sentence).
+// `Core` (capital only), `FalkorDB`, `Qdrant` and `Postgres` are proper nouns.
+
+/** "members": banned only in member-visible files. "everyone": admin pages too. */
+export type GlossaryAudience = "everyone" | "members";
+
+export interface GlossaryEntry {
+  /** What the concept is, in one plain line (for reviewers). */
+  concept: string;
+  /** The name users see. */
+  name: string;
+  /** Words never shown for this concept; each is a RegExp source. */
+  avoid: Array<{ pattern: string; say: string; audience: GlossaryAudience }>;
+  note?: string;
+}
+
+export const GLOSSARY: readonly GlossaryEntry[] = [
+  {
+    concept: "The place your documents live",
+    name: "Library (a single item: document)",
+    avoid: [{ pattern: "\\b[Cc]orpus\\b", say: "Library", audience: "everyone" }],
+  },
+  {
+    concept: "Where Lumogis reads documents, feeds and pages from",
+    name: "Documents, feeds and pages (one: a source)",
+    avoid: [],
+    note: "Covered by the Connected service ban on \"connector\".",
+  },
+  {
+    concept: "A signed-in outside service",
+    name: "Connected service",
+    avoid: [
+      { pattern: "\\b[Cc]onnectors?\\b", say: "connected service", audience: "everyone" },
+      {
+        pattern: "\\b[Tt]echnical name\\b",
+        say: "(remove it, or show it in admin details)",
+        audience: "everyone",
+      },
+    ],
+  },
+  {
+    concept: "People, places and things Lumogis learned",
+    name: "What Lumogis knows (one: entry)",
+    avoid: [
+      { pattern: "\\b[Ee]ntit(?:y|ies)\\b", say: "entry / entries", audience: "everyone" },
+      { pattern: "\\b[Nn]odes?\\b", say: "entry", audience: "everyone" },
+    ],
+  },
+  {
+    concept: "The optional add-on that links entries",
+    name: "Knowledge graph (admin switch only); \"the map\" for members",
+    avoid: [
+      { pattern: "\\b[Kk]nowledge graph\\b", say: "the map / What Lumogis knows", audience: "members" },
+      { pattern: "\\bFalkorDB\\b", say: "the map", audience: "members" },
+    ],
+  },
+  {
+    concept: "Who can see an item",
+    name: "Only you / Shared with the household (badges Personal / Shared / Built in)",
+    avoid: [{ pattern: "\\b[Ss]copes?\\b", say: "Who sees it", audience: "everyone" }],
+  },
+  {
+    concept: "Local AI models",
+    name: "Local AI",
+    avoid: [{ pattern: "\\b[Oo]llama\\b", say: "local AI", audience: "everyone" }],
+  },
+  {
+    concept: "Lumogis's server side",
+    name: "Lumogis",
+    avoid: [
+      { pattern: "\\b[Oo]rchestrator\\b", say: "Lumogis", audience: "everyone" },
+      { pattern: "\\bCore\\b", say: "Lumogis", audience: "everyone" },
+      { pattern: "\\b[Bb]ackend\\b", say: "Lumogis", audience: "everyone" },
+    ],
+  },
+  {
+    concept: "Developer extensions",
+    name: "(developer pages only)",
+    avoid: [{ pattern: "\\b[Cc]apabilit(?:y|ies)\\b", say: "tool", audience: "everyone" }],
+  },
+  {
+    concept: "Storage engines",
+    name: "(never named to members)",
+    avoid: [
+      {
+        pattern: "\\b(?:Qdrant|Postgres(?:QL)?)\\b",
+        say: "document search / Lumogis's database",
+        audience: "members",
+      },
+    ],
+  },
+  {
+    concept: "Access keys",
+    name: "Key",
+    avoid: [{ pattern: "\\b[Tt]oken prefix\\b", say: "key", audience: "everyone" }],
+  },
+  {
+    concept: "The model that answers",
+    name: "AI model (local AI / online AI service)",
+    avoid: [{ pattern: "\\bLLMs?\\b", say: "AI model", audience: "everyone" }],
+  },
+];
+
+/** Flattened avoid list, compiled once. */
+let compiled: Array<{ re: RegExp; say: string; audience: GlossaryAudience }> | null = null;
+
+export function bannedWords(): Array<{ re: RegExp; say: string; audience: GlossaryAudience }> {
+  if (compiled === null) {
+    compiled = GLOSSARY.flatMap((e) =>
+      e.avoid.map((a) => ({ re: new RegExp(a.pattern), say: a.say, audience: a.audience })),
+    );
+  }
+  return compiled;
+}

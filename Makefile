@@ -621,6 +621,9 @@ test-backup-bgsave-wait:
 test-backup-restore-falkordb: ## LUM-999 — restore refuses while FalkorDB runs
 	bash tests/unit/test_backup_restore_falkordb_quiesce.sh
 
+test-backup-restore-reset-schema: ## LUM-1021 — Going back resets only after restore's checks pass
+	bash tests/unit/test_backup_restore_reset_schema.sh
+
 # LUM-892 — needs rsync + sha256sum on the host (apt install rsync)
 test-backup-files:
 	bash tests/unit/test_backup_files.sh
@@ -683,6 +686,7 @@ test: check-pytest
 	$(MAKE) test-backup-files
 	$(MAKE) test-backup-bgsave-wait
 	$(MAKE) test-backup-restore-falkordb
+	$(MAKE) test-backup-restore-reset-schema
 	$(MAKE) test-env-unit
 	cd orchestrator && AUTH_ENABLED=false $(PYTHON) -m pytest -x -q
 	cd stack-control && $(PYTHON) -m pytest test_main.py -q
@@ -958,6 +962,7 @@ shellcheck-ci-paths:
 	shellcheck .github/scripts/doctor-integration-paths.sh
 	shellcheck .github/scripts/backup-integration-paths.sh
 	shellcheck .github/scripts/test-backup-integration-paths.sh
+	shellcheck .github/scripts/test-web-e2e-paths.sh
 	shellcheck .github/scripts/security-audit-paths.sh
 	shellcheck .github/scripts/test-security-audit-paths.sh
 
@@ -1028,6 +1033,9 @@ test-web-e2e: web-e2e
 # Hard fail if smoke creds are missing (CI-style proof). Requires running stack +
 # Caddy on PLAYWRIGHT_BASE_URL (default http://127.0.0.1) and valid
 # LUMOGIS_WEB_SMOKE_EMAIL / LUMOGIS_WEB_SMOKE_PASSWORD in the environment.
+# LUM-1011: CI sets LUMOGIS_E2E_FRESH_STACK=1 against an UNCLAIMED stack built with
+# docker-compose.web-e2e-fresh.yml; the setup projects then claim it and seed the member.
+# Without it (RC recipe, a claimed local stack) the same projects are skipped or idempotent.
 web-e2e-prove:
 	cd clients/lumogis-web && npm run e2e:prove
 
@@ -1052,7 +1060,7 @@ web-e2e-ollama-prove:
 	  E2E_REQUIRE_CREDS=1 \
 	  LUMOGIS_E2E_EXPECT_ADMIN=1 \
 	  LUMOGIS_E2E_EXPECT_OLLAMA=1 \
-	  npx playwright test admin_ollama_mutations capture-inbox-archive-live --workers=1
+	  npx playwright test admin_ollama_mutations capture-inbox-archive-live first_answer_timing --workers=1
 
 # LUM-402 — overlay GUI E2E (WebdriverIO + tauri-driver) for the Lumogis Search Tauri
 # overlay. Linux + xvfb only (WebKitGTK WebDriver); needs webkit2gtk-driver + Rust + Node.

@@ -449,6 +449,35 @@ TOOL_SPECS: list[ToolSpec] = [
 TOOLS = [spec.definition for spec in TOOL_SPECS]
 
 
+# LUM-1013: what the loop tells a member about a tool call. Only labels Core wrote; a
+# capability's own text never becomes a label (it is author-controlled).
+# NOTE: capability-specific labels ("Used Calendar") need a trust rule first.
+_STEP_LABELS = {
+    "search_files": "Searched your files",
+    "read_file": "Read a file",
+    "query_entity": "Looked up what Lumogis knows",
+}
+# The label of a name neither Core nor a capability defines (the name is model text).
+UNKNOWN_TOOL_LABEL = "Used a tool"
+
+
+def tool_step(name: str) -> tuple[str, bool]:
+    """(label, writes) for a tool call, for the "how Lumogis answered" step list.
+
+    An unknown tool is ``("Used a tool", True)``: the loop cannot tell whether it writes,
+    so it says it might (the safe side for a later "warn before regenerating a write").
+    """
+    spec = next((s for s in TOOL_SPECS if s.name == name), None)
+    if spec is not None:
+        return _STEP_LABELS.get(name, "Used a Lumogis tool"), bool(spec.is_write)
+    from services.unified_tools import OOP_TOOL_ROUTES
+
+    route = (OOP_TOOL_ROUTES.get() or {}).get(name)
+    if route is not None:
+        return "Used a connected tool", bool(route.is_write)
+    return UNKNOWN_TOOL_LABEL, True
+
+
 def _check_permission(connector: str, action_type: str, is_write: bool, *, user_id: str) -> bool:
     from permissions import check_permission
 

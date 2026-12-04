@@ -7,6 +7,11 @@
 // Never answer "needs setup" from /api/v1/auth/me (Lumogis Search reads that route).
 
 import type { LoginResponse } from "./auth";
+import type { components } from "./generated/openapi";
+
+/** The start-up AI model download (LUM-1009): roles, bytes and a time; never a model name. */
+export type ModelDownload = components["schemas"]["ModelDownloadStatus"];
+export type ModelDownloadItem = components["schemas"]["ModelDownloadItem"];
 
 /** `unreachable` is "Core did not answer properly" (still starting): never the sign-in form. */
 export type SetupStatus = "needed" | "not_needed" | "unreachable";
@@ -31,6 +36,61 @@ export async function getSetupStatus(): Promise<SetupStatus> {
     return body.needs_setup ? "needed" : "not_needed";
   } catch {
     return "unreachable"; // network error, timeout, or a non-JSON body
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const DOWNLOAD_STATES: readonly string[] = [
+  "checking",
+  "waiting_for_ollama",
+  "downloading",
+  "ready",
+  "failed",
+];
+const ITEM_STATES: readonly string[] = ["waiting", "checking", "downloading", "ready", "failed"];
+
+function isCount(v: unknown): v is number | null | undefined {
+  return v === null || v === undefined || (Number.isInteger(v) && (v as number) >= 0);
+}
+
+/** A valid block, or null for anything else (an older Core, a bad shape). */
+export function parseModelDownload(raw: unknown): ModelDownload | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const m = raw as Record<string, unknown>;
+  if (typeof m.state !== "string" || !DOWNLOAD_STATES.includes(m.state)) return null;
+  if (!isCount(m.seconds_left)) return null;
+  const items = m.items ?? [];
+  if (!Array.isArray(items)) return null;
+  for (const it of items) {
+    if (typeof it !== "object" || it === null) return null;
+    const i = it as Record<string, unknown>;
+    if (i.role !== "search" && i.role !== "chat") return null;
+    if (typeof i.state !== "string" || !ITEM_STATES.includes(i.state)) return null;
+    if (!isCount(i.bytes_done) || !isCount(i.bytes_total)) return null;
+  }
+  const reason = m.reason === "disk_full" || m.reason === "other" ? m.reason : null;
+  return { ...(m as unknown as ModelDownload), items: items as ModelDownloadItem[], reason };
+}
+
+/**
+ * The model download block of the public setup status, or null when there is none
+ * (an older Core, `OLLAMA_SKIP_WAIT`, a bad answer, a network error).
+ */
+export async function getModelDownload(): Promise<ModelDownload | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), SETUP_STATUS_TIMEOUT_MS);
+  try {
+    const res = await fetch("/api/v1/setup/status", {
+      method: "GET",
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const body = (await res.json()) as { models?: unknown };
+    return parseModelDownload(body.models);
+  } catch {
+    return null;
   } finally {
     clearTimeout(timer);
   }

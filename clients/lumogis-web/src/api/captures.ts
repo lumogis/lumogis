@@ -3,6 +3,8 @@
 //
 // Phase 5 capture API — QuickCapture UI (`POST /api/v1/captures`, attachments, transcribe).
 
+import { describeError, statusSentence } from "@/copy/errors";
+
 import { ApiClient, ApiError } from "./client";
 import type { components } from "./generated/openapi";
 
@@ -37,14 +39,17 @@ async function readErrorPayload(res: Response): Promise<string> {
  */
 export function formatCaptureErrorMessage(status: number, detailPayload: string): string {
   if (status === 401) {
-    return "You are signed out or your session expired. Sign in again.";
+    return statusSentence(401);
   }
+  // Anything this mapper has no copy for goes through the shared formatter, so
+  // server text and raw codes never reach the page (LUM-1016).
+  const fallback = (): string => describeError(new ApiError(status, detailPayload)).message;
 
   let raw: unknown;
   try {
     raw = JSON.parse(detailPayload);
   } catch {
-    return detailPayload.length > 0 ? detailPayload : `Something went wrong (HTTP ${status}).`;
+    return fallback();
   }
 
   if (raw && typeof raw === "object" && "detail" in raw) {
@@ -57,7 +62,7 @@ export function formatCaptureErrorMessage(status: number, detailPayload: string)
   }
 
   if (typeof raw === "string") {
-    return raw.length > 0 ? raw : `Something went wrong (HTTP ${status}).`;
+    return fallback();
   }
 
   if (raw && typeof raw === "object") {
@@ -76,10 +81,10 @@ export function formatCaptureErrorMessage(status: number, detailPayload: string)
       if (o.code === "stt_unreachable") {
         return "The speech engine isn't answering yet. Your audio is saved; transcribe it again in a few minutes.";
       }
-      return o.message;
+      return fallback();
     }
     if (typeof o.code === "string" && o.code.length > 0) {
-      return `Request failed: ${o.code}`;
+      return fallback();
     }
     const err = o.error;
     if (typeof err === "string") {
@@ -112,12 +117,12 @@ export function formatCaptureErrorMessage(status: number, detailPayload: string)
         case "idempotency_key_conflict":
           return "This capture was already synced with different content. Discard the local copy or fix the conflict.";
         default:
-          return err.replace(/_/g, " ");
+          return fallback();
       }
     }
   }
 
-  return detailPayload.length > 0 ? detailPayload : `Something went wrong (HTTP ${status}).`;
+  return fallback();
 }
 
 export async function createCapture(

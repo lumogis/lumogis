@@ -53,7 +53,14 @@ describe("PWA manifest (Phase 3A)", () => {
     }));
     expect(specs.some((s) => s.sizes === "192x192" && String(s.src).startsWith("/icons/"))).toBe(true);
     expect(specs.some((s) => s.sizes === "512x512" && String(s.src).startsWith("/icons/"))).toBe(true);
-    expect(specs.every((s) => s.purpose.includes("maskable"))).toBe(true);
+    // LUM-988: each size is listed once as "any" and once as "maskable" (the discouraged combined
+    // "any maskable" value is gone), both pointing at the same full-bleed file.
+    expect(specs.every((s) => !s.purpose.includes(" "))).toBe(true);
+    for (const size of ["192x192", "512x512"]) {
+      const purposes = specs.filter((s) => s.sizes === size).map((s) => s.purpose).sort();
+      expect(purposes).toEqual(["any", "maskable"]);
+      expect(new Set(specs.filter((s) => s.sizes === size).map((s) => s.src)).size).toBe(1);
+    }
     expect(icons.every((i) => !String(i.src).includes("://"))).toBe(true);
   });
 
@@ -87,6 +94,17 @@ describe("PWA manifest (Phase 3A)", () => {
         expect(height).toBe(512);
       }
     }
+  });
+
+  // LUM-988: iOS ignores the manifest icons for the Home Screen and wants an opaque 180×180 PNG.
+  it("has a 180×180 opaque apple-touch-icon, linked from index.html, and the iPhone status-bar hint", async () => {
+    const buf = await readFile(path.join(clientRoot, "public", "icons", "apple-touch-icon-180.png"));
+    expect(pngDimensions(buf)).toEqual({ width: 180, height: 180 });
+    // IHDR colour type 2 = RGB with no alpha channel: opaque.
+    expect(buf[25]).toBe(2);
+    const html = readFileSync(path.join(clientRoot, "index.html"), "utf8");
+    expect(html).toMatch(/<link rel="apple-touch-icon" href="\/icons\/apple-touch-icon-180\.png" sizes="180x180"/);
+    expect(html).toMatch(/<meta name="apple-mobile-web-app-status-bar-style" content="default"/);
   });
 });
 

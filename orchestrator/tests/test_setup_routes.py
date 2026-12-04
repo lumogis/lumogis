@@ -95,19 +95,70 @@ def _claim(client, body=None, **headers):
 def test_r1_status_true_when_open(open_setup, client):
     r = client.get("/api/v1/setup/status")
     assert r.status_code == 200
-    assert r.json() == {"needs_setup": True}
+    assert r.json() == {"needs_setup": True, "models": None}
     assert r.headers["cache-control"] == "no-store"
 
 
 def test_r2_status_false_when_closed(users_store, auth_env, client):
     r = client.get("/api/v1/setup/status")
-    assert r.json() == {"needs_setup": False}
+    assert r.json() == {"needs_setup": False, "models": None}
     assert r.headers["cache-control"] == "no-store"
+
+
+# --- status: model download block (LUM-1009) ----------------------------------
+
+
+def _download_block():
+    from models.setup import ModelDownloadItem
+    from models.setup import ModelDownloadStatus
+
+    return ModelDownloadStatus(
+        state="downloading",
+        seconds_left=410,
+        items=[
+            ModelDownloadItem(role="search", state="ready", bytes_done=10, bytes_total=10),
+            ModelDownloadItem(role="chat", state="downloading", bytes_done=5, bytes_total=20),
+        ],
+    )
+
+
+def test_status_includes_models_block(open_setup, client, monkeypatch):
+    monkeypatch.setattr(setup_routes.ollama_model_install, "public_status", _download_block)
+    body = client.get("/api/v1/setup/status").json()
+    assert body["needs_setup"] is True
+    assert body["models"]["state"] == "downloading"
+    assert body["models"]["seconds_left"] == 410
+    assert [i["role"] for i in body["models"]["items"]] == ["search", "chat"]
+    assert body["models"]["reason"] is None
+
+
+def test_status_models_null_when_not_applicable(open_setup, client):
+    # conftest sets OLLAMA_SKIP_WAIT=true: the service does not apply.
+    assert client.get("/api/v1/setup/status").json()["models"] is None
+
+
+def test_status_public_with_auth_on_and_no_store(users_store, auth_env, client, monkeypatch):
+    monkeypatch.setattr(setup_routes.ollama_model_install, "public_status", _download_block)
+    r = client.get("/api/v1/setup/status")  # no token
+    assert r.status_code == 200
+    assert r.headers["cache-control"] == "no-store"
+    assert r.json()["models"]["state"] == "downloading"
+
+
+def test_status_survives_public_status_error(open_setup, client, monkeypatch):
+    def boom():
+        raise RuntimeError("secret-family-model:7b exploded")
+
+    monkeypatch.setattr(setup_routes.ollama_model_install, "public_status", boom)
+    r = client.get("/api/v1/setup/status")
+    assert r.status_code == 200
+    assert r.json() == {"needs_setup": True, "models": None}
+    assert "secret-family-model" not in r.text
 
 
 def test_r3_status_false_with_sign_in_off(users_store, dev_env, client):
     setup._reset_for_tests(BootState.OPEN)
-    assert client.get("/api/v1/setup/status").json() == {"needs_setup": False}
+    assert client.get("/api/v1/setup/status").json() == {"needs_setup": False, "models": None}
 
 
 # --- claim: success and refusals --------------------------------------------

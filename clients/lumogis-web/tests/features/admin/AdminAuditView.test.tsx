@@ -91,7 +91,7 @@ describe("AdminAuditView", () => {
       );
       expect(auditGets.length).toBeGreaterThanOrEqual(2);
     });
-    expect(screen.getByRole("status")).toHaveTextContent(/reverse token not found/i);
+    expect(screen.getByRole("alert")).toHaveTextContent(/reverse token not found/i);
   });
 
   it("keeps the audit row in place after retryable reverse_failed", async () => {
@@ -109,8 +109,11 @@ describe("AdminAuditView", () => {
     await user.click(screen.getByRole("button", { name: /^reverse$/i }));
 
     await waitFor(() => {
-      expect(screen.getByRole("status")).toHaveTextContent(/reverse failed: temporary/i);
+      expect(screen.getByRole("alert")).toHaveTextContent(/^Reverse failed\./);
     });
+    // The server's own words go to admins only, under the plain sentence.
+    await userEvent.click(within(await screen.findByTestId("error-details")).getByText("Details for whoever looks after Lumogis"));
+    expect(await screen.findByText(/temporary/)).toBeInTheDocument();
     const auditGets = fetchImpl.mock.calls.filter(
       (c) => String(c[0]).includes("/api/v1/audit?") && (c[1] as RequestInit)?.method === "GET",
     );
@@ -142,7 +145,7 @@ describe("AdminAuditView", () => {
     expect(screen.getByRole("button", { name: /^live$/i })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /^refresh$/i })).toBeInTheDocument();
     expect(screen.getByLabelText(/how many to show/i)).toBeInTheDocument();
-    expect(screen.getByLabelText(/connector filter/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/connected service filter/i)).toBeInTheDocument();
     expect(screen.getByLabelText(/action type filter/i)).toBeInTheDocument();
     await waitFor(() => {
       expect(within(filters).getByRole("combobox", { name: /view as user/i })).toBeInTheDocument();

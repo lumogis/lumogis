@@ -523,8 +523,24 @@ describe("the filing rules list", () => {
 
     renderRules();
     await user.click(await screen.findByRole("button", { name: /stop/i }));
+    await user.click(await screen.findByRole("button", { name: "Delete rule" }));
 
     await waitFor(() => expect(api.deleteAttachmentRule).toHaveBeenCalledWith(client, "r1"));
+  });
+
+  it("asks first, and Cancel keeps the rule", async () => {
+    rules([rule()]);
+    const user = userEvent.setup();
+
+    renderRules();
+    await user.click(await screen.findByRole("button", { name: /stop/i }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog.textContent).toMatch(/already filed stay where they are/i);
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(api.deleteAttachmentRule).not.toHaveBeenCalled();
+    expect(screen.getByTestId("rule-r1")).toBeTruthy();
   });
 
   it("says that stopping a rule leaves filed documents alone", async () => {
@@ -535,6 +551,7 @@ describe("the filing rules list", () => {
 
     renderRules();
     await user.click(await screen.findByRole("button", { name: /stop/i }));
+    await user.click(await screen.findByRole("button", { name: "Delete rule" }));
 
     await waitFor(() =>
       expect(screen.getByTestId("rules-status").textContent).toMatch(
@@ -550,6 +567,7 @@ describe("the filing rules list", () => {
 
     renderRules();
     await user.click(await screen.findByRole("button", { name: /stop/i }));
+    await user.click(await screen.findByRole("button", { name: "Delete rule" }));
 
     await waitFor(() => expect(screen.getByTestId("rules-status")).toBeTruthy());
     expect(screen.getByTestId("rule-r1")).toBeTruthy();

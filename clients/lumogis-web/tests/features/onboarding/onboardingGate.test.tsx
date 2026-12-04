@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Lumogis
 
-import { describe, expect, it, vi, beforeEach } from "vitest";
+import { afterEach, describe, expect, it, vi, beforeEach } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
@@ -12,6 +12,23 @@ import { AuthProvider } from "../../../src/auth/AuthProvider";
 import { OnboardingGate } from "../../../src/features/onboarding/OnboardingGate";
 import { LocationProbe } from "../../helpers/locationProbe";
 import { seedSignedInDevice } from "../../helpers/signedInDevice";
+
+// The tour reads the model download from the public status route; keep it off the network here.
+vi.mock("../../../src/features/setup/useModelDownload", () => ({ useModelDownload: () => null }));
+
+// LUM-988: the gate snoozes the iPhone sheet after the tour. Real device detection by default
+// (jsdom is a desktop); one describe below overrides it.
+const device = { value: null as null | { os: string; browser: string; standalone: boolean } };
+vi.mock("../../../src/pwa/install/useInstallState", async (orig) => {
+  const real = await orig<typeof import("../../../src/pwa/install/useInstallState")>();
+  return {
+    ...real,
+    useInstallState: () => {
+      const state = real.useInstallState();
+      return device.value ? { ...state, platform: device.value as typeof state.platform } : state;
+    },
+  };
+});
 
 // LUM-886: this suite mounts a real AuthProvider; mark the device as already reconciled so the
 // first-sign-in wipe does not remove the view's own queries.
@@ -155,12 +172,11 @@ function handoffSetup(patch: { status?: number; hold?: Promise<void> } = {}) {
 async function advanceToHandoff(user: ReturnType<typeof userEvent.setup>) {
   await screen.findByRole("dialog");
   await user.click(screen.getByRole("button", { name: /^Next$/ }));
-  await user.click(screen.getByRole("button", { name: /^Next$/ }));
-  return screen.getByRole("button", { name: /Set up documents now/ });
+  return screen.getByRole("button", { name: /Upload a file — this finishes the tour/ });
 }
 
 describe("OnboardingGate — LUM-282 handoff", () => {
-  it("completes onboarding, closes the modal, and lands on /settings/sources", async () => {
+  it("completes onboarding, closes the modal, and lands on /documents", async () => {
     const user = userEvent.setup();
     const { root, patchCalls } = handoffSetup();
     const button = await advanceToHandoff(user);
@@ -186,13 +202,13 @@ describe("OnboardingGate — LUM-282 handoff", () => {
         rootAriaHidden: root.getAttribute("aria-hidden"),
       }).toEqual({
         patches: 1,
-        route: "/settings/sources",
+        route: "/documents",
         dialogs: 0,
         rootAriaHidden: null,
       });
     });
 
-    // The navigation carries the state SourcesView reads to take focus.
+    // The navigation carries the state useOnboardingArrivalFocus reads to take focus.
     expect(screen.getByTestId("location-probe").dataset.fromOnboarding).toBe("true");
   });
 
@@ -254,7 +270,7 @@ describe("OnboardingGate — LUM-282 handoff", () => {
 
     release();
     await waitFor(() => {
-      expect(screen.getByTestId("location-probe").textContent).toBe("/settings/sources");
+      expect(screen.getByTestId("location-probe").textContent).toBe("/documents");
     });
     expect(patchCalls).toHaveLength(1);
   });
@@ -277,7 +293,65 @@ describe("OnboardingGate — LUM-282 handoff", () => {
     // rest of the file.
     release();
     await waitFor(() => {
-      expect(screen.getByTestId("location-probe").textContent).toBe("/settings/sources");
+      expect(screen.getByTestId("location-probe").textContent).toBe("/documents");
     });
+  });
+});
+
+
+describe("OnboardingGate — LUM-988 iPhone sheet snooze", () => {
+  function setup(patchStatus = 200) {
+    const tokens = new AccessTokenStore();
+    tokens.set("tok");
+    const fetchImpl = vi.fn(async (input: RequestInfo, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/auth/me")) return jsonResponse(200, { id: "u1", email: "a@a", role: "user" });
+      if (url.endsWith("/api/v1/me/onboarding")) {
+        if (init?.method === "PATCH") {
+          return patchStatus === 200
+            ? jsonResponse(200, { completed_at: "2026-09-03T10:00:00Z" })
+            : jsonResponse(patchStatus, { detail: "database_unavailable" });
+        }
+        return jsonResponse(200, { completed_at: null });
+      }
+      throw new Error(`unexpected: ${url}`);
+    });
+    const client = new ApiClient({ tokens, fetchImpl: fetchImpl as unknown as typeof fetch });
+    render(
+      <AuthProvider client={client} tokens={tokens} skipRefreshOnMount>
+        <MemoryRouter>
+          <OnboardingGate />
+        </MemoryRouter>
+      </AuthProvider>,
+    );
+  }
+
+  afterEach(() => {
+    device.value = null;
+  });
+
+  it("finishing the tour on an iPhone browser snoozes the sheet for 14 days", async () => {
+    device.value = { os: "ios", browser: "safari", standalone: false };
+    setup();
+    await userEvent.setup().click(await screen.findByRole("button", { name: /^skip$/i }));
+    await waitFor(() => expect(localStorage.getItem("lumogis:install-sheet")).toContain("snoozedUntil"));
+  });
+
+  it("a desktop writes nothing", async () => {
+    setup();
+    await userEvent.setup().click(await screen.findByRole("button", { name: /^skip$/i }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(localStorage.getItem("lumogis:install-sheet")).toBeNull();
+  });
+
+  it("a failed completion writes nothing (the tour will come back)", async () => {
+    device.value = { os: "ios", browser: "safari", standalone: false };
+    setup(503);
+    // The handoff swallows the rejection (Skip does not, which is a separate, known gap).
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: /^Next$/ }));
+    await user.click(screen.getByRole("button", { name: /Upload a file — this finishes the tour/ }));
+    await screen.findByRole("alert");
+    expect(localStorage.getItem("lumogis:install-sheet")).toBeNull();
   });
 });

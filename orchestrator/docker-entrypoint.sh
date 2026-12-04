@@ -28,10 +28,8 @@ if [ -d /project/config ]; then
 fi
 
 OLLAMA_URL="${OLLAMA_URL:-http://ollama:11434}"
-EMBEDDING_MODEL="${EMBEDDING_MODEL:-nomic-embed-text}"
-# Comma-separated chat LLM(s) to pull after the embedder (default: small Llama 3.2).
-# Use OLLAMA_EXTRA_MODELS= to disable (empty).
-OLLAMA_EXTRA_MODELS="${OLLAMA_EXTRA_MODELS-llama3.2:3b}"
+# EMBEDDING_MODEL / OLLAMA_EXTRA_MODELS are read by Core, which downloads the models
+# after it starts (LUM-1009); this script no longer pulls anything.
 HOST_ENV="/project/.env"
 
 # >>> secrets-section
@@ -291,77 +289,27 @@ if [ -f "/app/db_default_user_remap.py" ]; then
     fi
 fi
 
-# OLLAMA_SKIP_WAIT=true makes the orchestrator bind immediately in degraded mode,
-# skipping the up-to-120s readiness wait and the (potentially multi-minute) embedding
-# model pull. Intended for environments that do not need on-boot embeddings — e.g. the
-# restart_e2e RC gate, where a fast, deterministic --force-recreate matters and the proof
-# (file_index_count) does not depend on Ollama. Models can still be pulled later via the
-# dashboard. Unset/any-other value preserves the default wait-and-pull behaviour.
+# Core downloads the Ollama models after it starts (LUM-1009: the first page shows the
+# progress), so `docker compose up -d` is no longer held for minutes by a model pull.
+# This block only waits for Ollama to answer, so Core's first check finds it.
+# OLLAMA_SKIP_WAIT=true skips the wait, and tells Core to skip the download too: the
+# orchestrator binds at once in degraded mode. Intended for environments that do not need
+# models — e.g. the restart_e2e RC gate, where a fast, deterministic --force-recreate
+# matters. Unset/any-other value preserves the default wait.
 if [ "${OLLAMA_SKIP_WAIT:-}" = "true" ]; then
-    echo "[entrypoint] OLLAMA_SKIP_WAIT=true — skipping Ollama readiness wait and model pulls; starting in degraded mode."
+    echo "[entrypoint] OLLAMA_SKIP_WAIT=true — skipping Ollama readiness wait; Core will not download models; starting in degraded mode."
 else
 echo "[entrypoint] Waiting for Ollama at $OLLAMA_URL ..."
 for i in $(seq 1 60); do
-    if curl -sf "$OLLAMA_URL/api/tags" > /dev/null 2>&1; then
+    # --max-time: an Ollama behind a firewall that drops packets would otherwise
+    # hang each try for the kernel connect timeout (~2 min, 2h+ for 60 tries).
+    if curl -sf --max-time 5 "$OLLAMA_URL/api/tags" > /dev/null 2>&1; then
         echo "[entrypoint] Ollama ready."
         break
     fi
     echo "[entrypoint] Waiting... ($i/60)"
     sleep 2
 done
-
-# Check if embedding model is already present using /api/show (returns 200 if present, 404 if not).
-# More reliable than grepping /api/tags which includes :tag suffixes.
-if curl -sf -X POST "$OLLAMA_URL/api/show" \
-       -H "Content-Type: application/json" \
-       -d "{\"name\": \"$EMBEDDING_MODEL\"}" > /dev/null 2>&1; then
-    echo "[entrypoint] $EMBEDDING_MODEL already present."
-else
-    echo "[entrypoint] Pulling $EMBEDDING_MODEL (~300 MB, may take several minutes)..."
-    if curl -sf -X POST "$OLLAMA_URL/api/pull" \
-           -H "Content-Type: application/json" \
-           -d "{\"name\": \"$EMBEDDING_MODEL\", \"stream\": false}" \
-           > /dev/null 2>&1; then
-        echo "[entrypoint] $EMBEDDING_MODEL pulled successfully."
-    else
-        echo "[entrypoint] WARNING: Failed to pull $EMBEDDING_MODEL." >&2
-        echo "[entrypoint] Search and ingest will be unavailable until the model is pulled." >&2
-        echo "[entrypoint] Use the dashboard (Settings → Models) to pull it manually." >&2
-        # Do NOT exit — let the orchestrator start in degraded mode.
-    fi
-fi
-
-# Optional chat LLM(s) pulled after the embedder (see OLLAMA_EXTRA_MODELS).
-_ensure_ollama_model() {
-    _name="$1"
-    [ -z "$_name" ] && return 0
-    if curl -sf -X POST "$OLLAMA_URL/api/show" \
-           -H "Content-Type: application/json" \
-           -d "{\"name\": \"$_name\"}" > /dev/null 2>&1; then
-        echo "[entrypoint] $_name already present."
-        return 0
-    fi
-    echo "[entrypoint] Pulling $_name (may take several minutes on first start)..."
-    if curl -sf -X POST "$OLLAMA_URL/api/pull" \
-           -H "Content-Type: application/json" \
-           -d "{\"name\": \"$_name\", \"stream\": false}" \
-           > /dev/null 2>&1; then
-        echo "[entrypoint] $_name pulled successfully."
-    else
-        echo "[entrypoint] WARNING: Failed to pull $_name." >&2
-        echo "[entrypoint] Pull it from the dashboard (Settings → Models) or: docker compose exec ollama ollama pull $_name" >&2
-    fi
-}
-
-if [ -n "$OLLAMA_EXTRA_MODELS" ]; then
-    _old_ifs="$IFS"
-    IFS=','
-    for _raw in $OLLAMA_EXTRA_MODELS; do
-        _m="$(echo "$_raw" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
-        [ -n "$_m" ] && _ensure_ollama_model "$_m"
-    done
-    IFS="$_old_ifs"
-fi
 fi  # end OLLAMA_SKIP_WAIT guard
 
 # >>> privdrop-section

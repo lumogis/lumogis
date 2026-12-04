@@ -44,6 +44,13 @@ def _matches_qdrant_filter(payload: dict, flt: dict) -> bool:
     if "should" in flt:
         if not any(_match_clause(payload, c) for c in flt["should"]):
             return False
+    if "must_not" in flt:
+        # LUM-972: like QdrantStore._build_filter, refuse a must_not-only filter —
+        # as a delete it would be a match-all.
+        if not flt.get("must"):
+            raise ValueError("a must_not filter needs a non-empty must")
+        if any(_match_clause(payload, c) for c in flt["must_not"]):
+            return False
     return True
 
 
@@ -64,9 +71,14 @@ class MockVectorStore:
         """No-op — in-memory mock has no tenant-index API."""
 
     def upsert(self, collection: str, id: str, vector: list[float], payload: dict) -> None:
-        self._collections.setdefault(collection, []).append(
-            {"id": id, "vector": vector, "payload": payload}
-        )
+        items = self._collections.setdefault(collection, [])
+        # Real stores overwrite a point with the same id (LUM-972 relies on it:
+        # a re-read writes new points over the old ones, then prunes the rest).
+        for existing in items:
+            if existing["id"] == id:
+                existing.update({"vector": vector, "payload": payload})
+                return
+        items.append({"id": id, "vector": vector, "payload": payload})
 
     def search(
         self,
@@ -87,6 +99,10 @@ class MockVectorStore:
         self._collections[collection] = [i for i in items if i["id"] != id]
 
     def delete_where(self, collection: str, filter: dict) -> None:
+        # Validate the filter's shape up front, as QdrantStore does when it builds it
+        # (not per point, so an empty collection cannot hide a bad filter).
+        if "must_not" in filter and (not filter.get("must") or "should" in filter):
+            raise ValueError("a must_not filter needs a non-empty must and no should")
         items = self._collections.get(collection, [])
         self._collections[collection] = [
             i for i in items if not _matches_qdrant_filter(i.get("payload", {}), filter)

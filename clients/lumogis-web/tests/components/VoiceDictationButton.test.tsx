@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Lumogis
 
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -96,5 +96,53 @@ describe("VoiceDictationButton", () => {
       <VoiceDictationButton transcribe={async () => "x"} onTranscript={vi.fn()} />,
     );
     expect(container).toBeEmptyDOMElement();
+  });
+});
+
+describe("VoiceDictationButton compact (LUM-1047)", () => {
+  it("is an icon-only button with the same names", () => {
+    const h = installMockMediaRecorder();
+    render(<VoiceDictationButton compact transcribe={async () => "x"} onTranscript={vi.fn()} />);
+    const btn = screen.getByRole("button", { name: "Dictate" });
+    expect(btn.textContent).toBe("");
+    expect(btn.querySelector("svg")).not.toBeNull();
+    h.uninstall();
+  });
+
+  it("shows Listening… in the bubble while recording", async () => {
+    const h = installMockMediaRecorder();
+    const user = userEvent.setup();
+    render(<VoiceDictationButton compact transcribe={async () => "x"} onTranscript={vi.fn()} />);
+    await user.click(screen.getByRole("button", { name: "Dictate" }));
+    const status = await screen.findByRole("status");
+    expect(status).toHaveTextContent("Listening…");
+    expect(status.className).not.toContain("sr-only");
+    expect(screen.getByRole("button", { name: "Stop dictation" })).toHaveAttribute("aria-pressed", "true");
+    h.uninstall();
+  });
+
+  it("on an insecure page is aria-disabled, explains itself on tap, and hides the bubble after 6 s", () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal("isSecureContext", false);
+      vi.stubGlobal("MediaRecorder", undefined);
+      Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: undefined });
+      render(<VoiceDictationButton compact transcribe={async () => "x"} onTranscript={vi.fn()} />);
+      const btn = screen.getByRole("button", { name: "Dictate" });
+      expect(btn).toHaveAttribute("aria-disabled", "true");
+      expect(btn).not.toBeDisabled();
+      const describedBy = btn.getAttribute("aria-describedby")!;
+      expect(document.getElementById(describedBy)).toHaveTextContent(/secure address/);
+      const status = screen.getByRole("status");
+      expect(status.className).toContain("sr-only"); // hidden until a tap
+      fireEvent.click(btn);
+      act(() => void vi.advanceTimersByTime(20)); // the re-announce frame
+      expect(screen.getByRole("status").className).not.toContain("sr-only");
+      expect(screen.getByRole("status")).toHaveTextContent(/secure address/);
+      act(() => void vi.advanceTimersByTime(6000));
+      expect(screen.getByRole("status").className).toContain("sr-only");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

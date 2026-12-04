@@ -58,7 +58,7 @@ def _relations_owner_user_id(row: dict[str, Any], ms) -> str:
     return src["user_id"] if src else row["user_id"]
 
 
-def _job_path(payload: dict[str, Any], kind: str) -> str | None:
+def job_path(payload: dict[str, Any], kind: str) -> str | None:
     if kind == "ingest_upload":
         return payload.get("stored_path")
     if kind == "ingest_watch_file":
@@ -93,7 +93,7 @@ def _fetch_inflight_jobs(user_id: str) -> list[dict[str, Any]]:
                 payload = {}
         if not isinstance(payload, dict):
             payload = {}
-        path = _job_path(payload, row["kind"])
+        path = job_path(payload, row["kind"])
         if not path:
             continue
         out.append(
@@ -228,7 +228,7 @@ def _fetch_dead_jobs_by_path(user_id: str) -> dict[str, dict[str, Any]]:
                 payload = {}
         if not isinstance(payload, dict):
             payload = {}
-        path = _job_path(payload, row["kind"])
+        path = job_path(payload, row["kind"])
         if not path or path in by_path:
             continue
         err = payload.get("error") or row.get("error")

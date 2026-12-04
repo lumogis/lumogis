@@ -10,9 +10,8 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { ChevronDown } from "lucide-react";
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 
-import { ApiError } from "../../api/client";
 import {
   fetchAdminDiagnostics,
   type AdminDiagnosticsTask,
@@ -26,6 +25,7 @@ import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardHeader } from "../../components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../../components/ui/collapsible";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../components/ui/table";
+import { describeError } from "../../copy/errors";
 import { formatDateTime } from "../../util/formatTimestamp";
 
 type RowsByKey = {
@@ -77,6 +77,17 @@ export function AdminDiagnosticsView(): JSX.Element {
     queryKey: ["admin", "diagnostics", "summary"],
     queryFn: () => fetchAdminDiagnostics(client),
   });
+
+  const loadError = useMemo(
+    () =>
+      summary.error
+        ? describeError(summary.error, {
+            action: "load the diagnostics",
+            statuses: { 403: "Admin role required for instance diagnostics." },
+          })
+        : null,
+    [summary.error],
+  );
 
   const fingerprint = useQuery({
     queryKey: ["admin", "diagnostics", "fp"],
@@ -133,16 +144,13 @@ function Note({ children, ...rest }: { children: ReactNode; role?: string }): JS
   }
 
   if (summary.isError) {
-    const err = summary.error;
-    const detail =
-      err instanceof ApiError
-        ? err.status === 401
-          ? "Not signed in or session expired."
-          : err.status === 403
-            ? "Admin role required for instance diagnostics."
-            : err.detail
-        : "Diagnostics unavailable.";
-    return <ErrorState message={detail} onRetry={() => void summary.refetch()} />;
+    return (
+      <ErrorState
+        message={loadError?.message ?? "Lumogis couldn't load the diagnostics."}
+        details={loadError?.details}
+        onRetry={() => void summary.refetch()}
+      />
+    );
   }
 
   const d = summary.data;
@@ -289,7 +297,8 @@ function Note({ children, ...rest }: { children: ReactNode; role?: string }): JS
 
       {d.tasks && d.tasks.length > 0 ? (
         <DiagSection title="Background model tasks">
-          <Table>
+          {/* Four columns of model names scroll sideways on a phone. */}
+          <Table scrollLabel="Background model tasks">
             <TableHeader>
               <TableRow>
                 <TableHead>Task</TableHead>

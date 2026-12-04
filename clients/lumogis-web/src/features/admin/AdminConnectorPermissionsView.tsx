@@ -8,18 +8,18 @@
 // Only per-user overrides exist on the server; everyone else uses the default.
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { toast } from "sonner";
+import { notifyDone, notifySaved } from "@/copy/feedback";
 
-import { ApiError } from "../../api/client";
 import { useAuth } from "../../auth/AuthProvider";
 import { EmptyState } from "../../components/page/EmptyState";
+import { ErrorAlert } from "../../components/page/ErrorAlert";
 import { ErrorState } from "../../components/page/ErrorState";
 import { LoadingPlaceholder, SkeletonText } from "../../components/page/LoadingState";
 import { PageSection } from "../../components/page/PageSection";
 import { RowActions } from "../../components/page/RowActions";
-import { Alert, AlertDescription } from "../../components/ui/alert";
 import { Button } from "../../components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui/select";
+import { describeError, type DescribedError } from "../../copy/errors";
 import { groupFor } from "../me/permissionGroups";
 
 type Mode = "ASK" | "DO";
@@ -33,15 +33,10 @@ interface PermRow {
   updated_at: string | null;
 }
 
-function errMsg(e: unknown): string {
-  if (e instanceof ApiError) return e.detail;
-  return "Request failed";
-}
-
 export function AdminConnectorPermissionsView(): JSX.Element {
   const { client } = useAuth();
   const qc = useQueryClient();
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<DescribedError | null>(null);
   const [localMode, setLocalMode] = useState<Record<string, Mode>>({});
 
   const listQ = useQuery({
@@ -58,10 +53,10 @@ export function AdminConnectorPermissionsView(): JSX.Element {
         { mode },
       ),
     onSuccess: () => {
-      toast("Saved.");
+      notifySaved();
       void qc.invalidateQueries({ queryKey: ["admin", "permissions", "all"] });
     },
-    onError: (e) => setError(errMsg(e)),
+    onError: (e) => setError(describeError(e, { action: "save that setting" })),
   });
 
   const delM = useMutation({
@@ -70,10 +65,10 @@ export function AdminConnectorPermissionsView(): JSX.Element {
         `/api/v1/admin/users/${encodeURIComponent(user_id)}/permissions/${encodeURIComponent(connector)}`,
       ),
     onSuccess: () => {
-      toast("Back to the household default.");
+      notifyDone("Back to the household default.");
       void qc.invalidateQueries({ queryKey: ["admin", "permissions", "all"] });
     },
-    onError: (e) => setError(errMsg(e)),
+    onError: (e) => setError(describeError(e, { action: "put that setting back to the default" })),
   });
 
   if (listQ.isPending) {
@@ -98,11 +93,7 @@ export function AdminConnectorPermissionsView(): JSX.Element {
         everyone else is not.
       </p>
 
-      {error ? (
-        <Alert variant="destructive" className="mb-4 max-w-2xl">
-          <AlertDescription>{error}</AlertDescription>
-        </Alert>
-      ) : null}
+      <ErrorAlert error={error} className="mb-4 max-w-2xl" />
 
       <PageSection title="Changed settings" description="Choose what Lumogis does for each person, or put it back to the default.">
         {rows.length === 0 ? (

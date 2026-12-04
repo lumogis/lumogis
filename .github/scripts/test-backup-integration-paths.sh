@@ -74,6 +74,12 @@ run_pr_case false orchestrator/services/email_send.py
 echo "test-backup-integration-paths: docker-compose.falkordb.yml -> true"
 run_pr_case true docker-compose.falkordb.yml
 
+for path in docker-compose.backup-roundtrip.yml docker-compose.backup-roundtrip.falkordb.yml \
+  .github/scripts/sweep-stale-ci-stacks.sh .github/scripts/test-sweep-stale-ci-stacks.sh; do
+  echo "test-backup-integration-paths: $path -> true (LUM-1012)"
+  run_pr_case true "$path"
+done
+
 echo "test-backup-integration-paths: push event -> true"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' RETURN

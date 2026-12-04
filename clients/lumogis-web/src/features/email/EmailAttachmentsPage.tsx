@@ -13,6 +13,7 @@
 // `AttachmentReviewList`, which already held it — splitting ownership between a
 // page and its child is how one of them ends up rendering stale text.
 
+import { pageDocs } from "../../copy/helpDocs";
 import { useMemo } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Navigate } from "react-router-dom";
@@ -66,6 +67,7 @@ export function EmailAttachmentsPage(): JSX.Element {
     <div className="flex flex-col gap-4">
       <PageHeader
         title="Email attachments"
+        docs={pageDocs("emailAttachments")}
         description="Choose which attachments from your mailboxes get filed into your library."
       />
       <EmailTabs active="attachments" pendingCount={candidatesQ.data?.pending_total ?? 0} />

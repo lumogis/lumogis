@@ -248,6 +248,28 @@ describe("SearchPage", () => {
     }, { timeout: 3000 });
   });
 
+  // LUM-1011 — moved here from the Playwright list: the memory search being down is a rendering
+  // rule of this page, not something a browser adds proof to.
+  it("shows 'Memory search unavailable.' when memory search fails, and entity hits still render", async () => {
+    mountSearchPage({
+      memory: () => jsonResponse(500, { detail: "memory search is down" }),
+    });
+    await waitFor(() => {
+      expect(screen.getByRole("textbox", { name: /search query/i })).toBeInTheDocument();
+    });
+
+    await user.type(screen.getByRole("textbox", { name: /search query/i }), "lumogis");
+    await act(async () => {
+      vi.advanceTimersByTime(400);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent("Memory search unavailable.");
+    }, { timeout: 3000 });
+    // The knowledge-graph column is independent of the memory column.
+    expect(screen.getByText("Project")).toBeInTheDocument();
+  });
+
   it("shows entity card panel when an entity is selected", async () => {
     mountSearchPage();
     await waitFor(() => {
@@ -270,7 +292,7 @@ describe("SearchPage", () => {
     await waitFor(() => {
       expect(screen.getByText("A personal AI assistant.")).toBeInTheDocument();
     }, { timeout: 3000 });
-    expect(document.querySelector("article[aria-label^='Entity:']")).not.toBeNull();
+    expect(document.querySelector("article[aria-label^='Entry:']")).not.toBeNull();
     expect(screen.getByText("Thomas")).toBeInTheDocument();
     expect(screen.getByText("LG")).toBeInTheDocument();
   });
@@ -413,6 +435,6 @@ describe("SearchPage", () => {
     await waitFor(() => {
       expect(screen.getByText(/no memory hits/i)).toBeInTheDocument();
     }, { timeout: 3000 });
-    expect(screen.getByText(/no entity hits/i)).toBeInTheDocument();
+    expect(screen.getByText(/no entry hits/i)).toBeInTheDocument();
   });
 });

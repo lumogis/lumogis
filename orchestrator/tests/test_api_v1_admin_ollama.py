@@ -107,6 +107,23 @@ def test_pull_async_409_when_job_running(client, monkeypatch) -> None:
     assert r.status_code == 409
 
 
+def test_pull_async_409_during_startup_download(client, monkeypatch) -> None:
+    """LUM-1009: the route Lumogis Web calls refuses while Core's start-up download runs."""
+    hdr = _auth_header(monkeypatch, "admin")
+    meta = MagicMock()
+    meta.fetch_one.return_value = None  # no admin pull row
+    with (
+        patch("services.ollama_pull_jobs._meta", return_value=meta),
+        patch("services.ollama_model_install.in_progress", return_value=True),
+    ):
+        r = client.post(
+            "/api/v1/admin/ollama/pull/async",
+            headers=hdr,
+            json={"name": "tinyllama"},
+        )
+    assert r.status_code == 409
+
+
 def test_pull_async_400_invalid_name(client, monkeypatch) -> None:
     hdr = _auth_header(monkeypatch, "admin")
     r = client.post(

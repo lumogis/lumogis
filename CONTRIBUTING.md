@@ -28,21 +28,49 @@ The public AGPL tree is produced by export (`scripts/create-upstream-export-tree
 
 Architecture context: **`docs/decisions/037-ghcr-publish-public-repo-only.md`** (export and public CI); **`docs/decisions/053-lum-94-ci-openapi-codegen-check-without-live-orchestrator.md`** (OpenAPI gate); **[ADR 061 — LUM-303](docs/decisions/061-lum-303-public-ci-parity-openapi-check-via-export.md)** (export presence contract).
 
-## Optional CI — web Playwright (LUM-60)
+## CI — web Playwright (browser tests)
 
-The workflow **`.github/workflows/web-e2e.yml`** starts a **slim** Compose project (PostgreSQL, Qdrant, orchestrator, Lumogis Web, Caddy, stack-control — **no Ollama**) and runs **`make web-e2e-prove`** with Playwright on the runner host. The **`docker-compose.web-e2e-ci.yml`** overlay sets **`LUMOGIS_RC_SESSION_END_STUB=true`** on the orchestrator so **`POST /session/end`** → batch **`session_end`** writes Postgres **`sessions`** rows without Ollama (required for **LUM-414** conversation-history e2e on the slim stack).
+The workflow **`.github/workflows/web-e2e.yml`** runs the whole Playwright suite (**`make web-e2e-prove`**) against a **fresh** Compose stack on every push to **`dev`**, on pull requests into **`main`** / **`master`**, and by hand (**`workflow_dispatch`**). The stack is **slim** (PostgreSQL, Qdrant, orchestrator, Lumogis Web, Caddy, stack-control — **no Ollama**, so no real-model specs and no document indexing). The **`docker-compose.web-e2e-ci.yml`** overlay sets **`LUMOGIS_RC_SESSION_END_STUB=true`** so **`POST /session/end`** writes Postgres **`sessions`** rows without Ollama (the **LUM-414** conversation-history specs need that); **`docker-compose.web-e2e-fresh.yml`** is layered last and makes the stack fresh and isolated.
 
 | Topic | Detail |
 | --- | --- |
-| **Triggers** | **`pull_request`** to **`main`** / **`master`** with types **`opened`**, **`synchronize`**, **`reopened`**, **`labeled`**, **`unlabeled`** (toggling the label re-runs the job), and **`workflow_dispatch`**. The nightly **`schedule`** trigger was removed from **`.github/workflows/web-e2e.yml`** (2026-05-30). |
-| **Path gate** | On pull requests, **`.github/scripts/web-e2e-paths.sh`** must see a diff hit on the web, Caddy, compose, Makefile, or workflow surfaces listed in that script — otherwise the job logs **`SKIP_WEB_E2E_PATHS`** and exits successfully without starting Docker. |
-| **Label (pull requests only)** | Add the repository label **`ci:run-web-e2e`** so cred-gated steps run on same-repo PRs. Path-matched PRs **without** the label **skip** Playwright (they do not fail solely for missing secrets). |
-| **Fork PRs** | When **`github.event.pull_request.head.repo.full_name`** differs from the base repository, the workflow logs **`SKIP_FORK_PR`** and skips cred-gated steps. |
-| **Secrets** | **`LUMOGIS_WEB_SMOKE_EMAIL`** and **`LUMOGIS_WEB_SMOKE_PASSWORD`** (password at least **12** characters). They must match the bootstrap admin injected for the disposable stack (**`LUMOGIS_BOOTSTRAP_ADMIN_EMAIL`** / **`LUMOGIS_BOOTSTRAP_ADMIN_PASSWORD`** — the workflow sets both pairs from the same secrets). Configure them as **repository secrets** under the same trust model as your other CI secrets. |
+| **Triggers** | **`push`** to **`dev`** (always runs), **`pull_request`** into **`main`** / **`master`**, and **`workflow_dispatch`**. There is no label gate. |
+| **Path gate** | A push and a manual run always start the stack. On pull requests, **`.github/scripts/web-e2e-paths.sh`** must see a diff hit on the web, Core, compose, Caddy or workflow surfaces listed in that script — otherwise the job logs **`SKIP_WEB_E2E_PATHS`** and says so in the run summary. **`bash .github/scripts/test-web-e2e-paths.sh`** holds its contract tests. |
+| **A fresh stack** | The stack starts **unclaimed**. The Playwright project **`setup-claim`** claims it through the real **`/setup`** page, then **`setup-household`** adds a second member through the admin API, so the admin specs and the two-member specs run instead of skipping. Core journeys also run at **390 px** (phone width). |
+| **Isolation** | Each run has its own Compose project (**`lumogis-ci-web-e2e-<run>-<attempt>`**), Docker-assigned **loopback** ports (read back with **`docker compose port`**), per-container memory limits, and an ownership label. A teardown removes that project and its image tags only. Nothing prunes the shared Docker daemon. A stale-stack sweep removes only leftovers of this lane (the CI prefix **and** the label, older than 120 minutes). |
+| **Credentials** | Generated per run and masked, for a throwaway loopback-only stack. **No repository secrets** are read by this lane. |
+| **Skips** | A skipped test is listed in the run summary, and the job **fails** on any skip that is not on the allowlist in **`clients/lumogis-web/scripts/playwright-skip-summary.mjs`** (each entry names the spec file, the reason pattern and why). The allowlist is the contract: a new spec either runs, or adds an entry with a reason in review. |
+| **Fork PRs** | When **`github.event.pull_request.head.repo.full_name`** differs from the base repository, the workflow logs **`SKIP_FORK_PR`** and starts no stack. |
+| **Runner** | A self-hosted runner that shares its Docker daemon with other jobs. The public export's copy runs on **`ubuntu-latest`**. |
+
+Reproduce a run on your machine from the repository root (a stack of your own, on its own project name):
+
+```bash
+cp -n .env.example .env
+export COMPOSE_PROJECT_NAME=lumogis-web-e2e-local
+export COMPOSE_FILE=docker-compose.yml:docker-compose.web-e2e-ci.yml:docker-compose.web-e2e-fresh.yml
+export LUMOGIS_E2E_COMPOSE_FILES=$COMPOSE_FILE LUMOGIS_E2E_ENV_FILE=config/test.env.example LUMOGIS_PUBLIC_ORIGIN=
+docker compose --env-file config/test.env.example build orchestrator lumogis-web stack-control caddy
+docker compose --env-file config/test.env.example up -d --wait postgres qdrant stack-control lumogis-web orchestrator caddy
+port=$(docker compose --env-file config/test.env.example port caddy 80 | head -1); port=${port##*:}
+pg=$(docker compose --env-file config/test.env.example port postgres 5432 | head -1); pg=${pg##*:}
+curl -s "http://127.0.0.1:$port/api/v1/setup/status"          # expect: {"needs_setup":true}
+export PLAYWRIGHT_BASE_URL=http://127.0.0.1:$port LUMOGIS_E2E_SETUP_BASE_URL=http://127.0.0.1:$port
+export POSTGRES_HOST=127.0.0.1 POSTGRES_PORT=$pg POSTGRES_USER=lumogis POSTGRES_PASSWORD=lumogis-dev POSTGRES_DB=lumogis
+pw=$(openssl rand -base64 24 | tr -d '/+=\n'); mpw=$(openssl rand -base64 24 | tr -d '/+=\n')
+export LUMOGIS_WEB_SMOKE_EMAIL=e2e-admin-local@example.com LUMOGIS_WEB_SMOKE_PASSWORD=$pw
+export LUMOGIS_E2E_SETUP_EMAIL=$LUMOGIS_WEB_SMOKE_EMAIL LUMOGIS_E2E_SETUP_PASSWORD=$pw
+export DEMO_MEMBER_EMAIL=e2e-member-local@example.com DEMO_MEMBER_PASSWORD=$mpw
+CI=1 LUMOGIS_E2E_EXPECT_ADMIN=1 LUMOGIS_E2E_FRESH_STACK=1 LUMOGIS_E2E_NO_EMBEDDER=1 make web-e2e-prove
+node clients/lumogis-web/scripts/playwright-skip-summary.mjs clients/lumogis-web/playwright-report/results.json
+docker compose --env-file config/test.env.example down -v --remove-orphans
+```
+
+The same commands work next to a household stack: the ports are Docker-assigned and the project name is yours. **`LUMOGIS_E2E_FRESH_STACK=1`** means "this stack is unclaimed: claim it and add the member first"; without it (a stack you have already claimed, or **`make verify-public-rc-full`**) the setup projects skip or are idempotent.
 
 ### Optional — Ollama mutation Playwright (LUM-450)
 
-The slim **`web-e2e.yml`** job does **not** start Ollama (ADR-064). To exercise **real** Ollama pull/delete on **`/admin/system-status`** through Caddy, use the opt-in target **`make web-e2e-ollama-prove`** on a **full** stack (`docker compose up -d` **including** the **`ollama`** service).
+The slim **`web-e2e.yml`** job does **not** start Ollama (ADR-064; the LUM-1011 allowlist lists the two Ollama specs as reasoned skips). To exercise **real** Ollama pull/delete on **`/admin/system-status`** through Caddy, use the opt-in target **`make web-e2e-ollama-prove`** on a **full** stack (`docker compose up -d` **including** the **`ollama`** service).
 
 | Variable | Required | Purpose |
 | --- | --- | --- |

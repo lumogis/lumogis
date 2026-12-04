@@ -14,6 +14,7 @@
 //     honest cost of fetch-on-demand, and collapsing it into one error message
 //     makes a deliberate trade look like a bug.
 
+import { downloadBlob } from "../lib/downloadBlob";
 import { ApiError, type ApiClient } from "./client";
 
 // A module-local copy, matching the convention in captures.ts / ingest.ts /
@@ -97,17 +98,9 @@ export async function downloadAttachment(
   if (!res.ok) {
     throw new ApiError(res.status, await readErrorPayload(res));
   }
-  const objectUrl = URL.createObjectURL(await res.blob());
-  try {
-    const a = document.createElement("a");
-    a.href = objectUrl;
-    // The server's own Content-Disposition is authoritative for the name; this
-    // is the client-side hint for the same (already sanitised) value.
-    a.download = filename;
-    a.click();
-  } finally {
-    URL.revokeObjectURL(objectUrl);
-  }
+  // The server's own Content-Disposition is authoritative for the name; `filename` is the
+  // client-side hint for the same (already sanitised) value.
+  downloadBlob(await res.blob(), filename);
 }
 
 /**

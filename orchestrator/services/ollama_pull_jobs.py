@@ -62,6 +62,12 @@ def job_to_response(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def assert_no_running_job() -> None:
+    # The start-up download (LUM-1009) counts as a running pull. It is not shown in the
+    # admin "Ollama models" card yet (Later in LUM-1009); the shell banner shows it.
+    from services import ollama_model_install
+
+    if ollama_model_install.in_progress():
+        raise JobAlreadyRunning()
     row = _meta().fetch_one(
         "SELECT job_id FROM ollama_pull_jobs WHERE status IN ('pending', 'running') LIMIT 1"
     )

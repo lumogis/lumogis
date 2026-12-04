@@ -2,55 +2,31 @@
 // Copyright (C) 2026 Lumogis
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
-import { toast } from "sonner";
+import { notifyDone } from "@/copy/feedback";
 import { useAuth, useUser } from "../../auth/AuthProvider";
-import { Alert, AlertDescription } from "../../components/ui/alert";
+import { ErrorAlert } from "../../components/page/ErrorAlert";
 import { ApiError } from "../../api/client";
 import type { AuditListResponse } from "../../api/audit";
+import { describeError, errorCodeOf, type DescribedError } from "../../copy/errors";
 import { buildAuditStreamUrl, mergeAuditRows } from "../../api/audit";
 import type { UserRow } from "../_shared/UserPicker";
 import { AuditFilters } from "../audit/AuditFilters";
 import { AuditTable } from "../audit/_shared/AuditTable";
 import { useAuditLiveTail } from "../audit/useAuditLiveTail";
 
-function parseErrorPayload(e: ApiError): { error?: string; detail?: string } {
-  try {
-    const o = JSON.parse(e.detail) as { detail?: unknown };
-    if (o.detail && typeof o.detail === "object" && o.detail !== null) {
-      return o.detail as { error?: string; detail?: string };
-    }
-    if (typeof o.detail === "string") {
-      return { error: o.detail };
-    }
-  } catch {
-    /* keep fallthrough */
-  }
-  return {};
-}
-
-function errMsg(e: unknown): string {
-  if (e instanceof ApiError) {
-    const p = parseErrorPayload(e);
-    if (e.status === 404 && p.error === "unknown_reverse_token") {
-      return "Reverse token not found (it may have already been reversed, or it belongs to another user)";
-    }
-    if (e.status === 400 && p.error === "already_reversed") {
-      return "Already reversed.";
-    }
-    if (e.status === 400 && p.error === "reverse_failed") {
-      return `Reverse failed: ${p.detail ?? e.detail}`;
-    }
-    return e.detail;
-  }
-  return "Request failed";
-}
+const REVERSE_CODES = {
+  unknown_reverse_token:
+    "Reverse token not found (it may have already been reversed, or it belongs to another user)",
+  already_reversed: "Already reversed.",
+  reverse_failed: "Reverse failed.",
+} as const;
 
 function shouldInvalidateAfterReverseError(e: unknown): boolean {
   if (!(e instanceof ApiError)) return false;
-  const p = parseErrorPayload(e);
+  const code = errorCodeOf(e);
   return (
-    (e.status === 404 && p.error === "unknown_reverse_token") ||
-    (e.status === 400 && p.error === "already_reversed")
+    (e.status === 404 && code === "unknown_reverse_token") ||
+    (e.status === 400 && code === "already_reversed")
   );
 }
 
@@ -63,7 +39,7 @@ export function AdminAuditView(): JSX.Element {
   const [limit, setLimit] = useState(50);
   const [connector, setConnector] = useState("");
   const [actionType, setActionType] = useState("");
-  const [msg, setMsg] = useState<string | null>(null);
+  const [msg, setMsg] = useState<DescribedError | null>(null);
   const [liveEnabled, setLiveEnabled] = useState(false);
   const [expandedId, setExpandedId] = useState<number | null>(null);
 
@@ -100,11 +76,11 @@ export function AdminAuditView(): JSX.Element {
     mutationFn: (token: string) => client.postJson<Record<string, never>, { status: string }>(`/api/v1/audit/${encodeURIComponent(token)}/reverse`, {}),
     onSuccess: () => {
       setMsg(null);
-      toast("Reversed.");
+      notifyDone("Reversed.");
       void qc.invalidateQueries({ queryKey: ["admin", "audit"] });
     },
     onError: (e) => {
-      setMsg(errMsg(e));
+      setMsg(describeError(e, { action: "reverse that action", codes: REVERSE_CODES }));
       if (shouldInvalidateAfterReverseError(e)) {
         void qc.invalidateQueries({ queryKey: ["admin", "audit"] });
       }
@@ -122,11 +98,7 @@ export function AdminAuditView(): JSX.Element {
       <p className="mb-4 max-w-2xl text-sm text-muted-foreground">
         Everything Lumogis did for the household. Reverse undoes an action where that is possible.
       </p>
-      {msg && (
-        <Alert role="status" variant="destructive" className="mb-4 max-w-2xl">
-          <AlertDescription>{msg}</AlertDescription>
-        </Alert>
-      )}
+      <ErrorAlert error={msg} className="mb-4 max-w-2xl" />
       <AuditFilters
         scope="household"
         liveEnabled={liveEnabled}

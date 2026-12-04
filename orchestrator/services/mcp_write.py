@@ -36,6 +36,7 @@ from services.llm_json import strip_code_fence
 import config
 from services import entity_edges
 from services import entity_name_rules
+from services import llm_truncation
 from services import memories
 from services import task_models
 
@@ -196,6 +197,7 @@ def extract_relations(
             system="You are a precise relation extractor. Respond only with a valid JSON array.",
             max_tokens=512,
         )
+        response = llm_truncation.require_complete(response, task="relation_extraction")
         data = json.loads(strip_code_fence(response.text))
         if not isinstance(data, list):
             return []

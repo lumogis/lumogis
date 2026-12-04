@@ -15,10 +15,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { OnboardingStepBody } from "./OnboardingSteps";
-
-const DEFAULT_LAST_STEP = 3;
-const INVITE_LAST_STEP = 4;
+import { useInstallState } from "../../pwa/install/useInstallState";
+import { tourSteps, type HandoffTarget } from "./tourSteps";
 
 export interface OnboardingModalProps {
   inviteOnboarding: InviteOnboardingHintStored | null;
@@ -49,21 +47,18 @@ export function OnboardingModal({
   // cleared: the handoff is over, and there is nothing left to do twice.
   const handoffDoneRef = useRef(false);
 
-  const lastStep = inviteOnboarding ? INVITE_LAST_STEP : DEFAULT_LAST_STEP;
-
-  const stepLabel = useMemo(() => {
-    if (inviteOnboarding) {
-      if (step === 0) return "Household";
-      if (step === 1) return "Welcome";
-      if (step === 2) return "Add knowledge";
-      if (step === 3) return "Connect sources";
-      return "Done";
-    }
-    if (step === 0) return "Welcome";
-    if (step === 1) return "Add knowledge";
-    if (step === 2) return "Connect sources";
-    return "Done";
-  }, [inviteOnboarding, step]);
+  // One step list (LUM-1009): title, count and body all come from it.
+  // The device is read once, when the tour opens (R13): an `appinstalled` on Android mid-tour must
+  // not remove the step the person is on.
+  const { platform } = useInstallState();
+  const [tourPlatform] = useState(() => platform);
+  const steps = useMemo(
+    () => tourSteps(inviteOnboarding, { platform: tourPlatform }),
+    [inviteOnboarding, tourPlatform],
+  );
+  const lastStep = steps.length - 1;
+  const current = steps[Math.min(step, lastStep)];
+  const stepLabel = current.label;
 
   const finish = useCallback(async () => {
     // LUM-282. `busy` disables every BUTTON, but ESC is not a button: it is a
@@ -90,6 +85,9 @@ export function OnboardingModal({
 
   /**
    * The handoff. LUM-282.
+   *
+   * (LUM-1009: the target is now a parameter — the tour hands off to the Library or to AI
+   * services — and the arrival focus lives in `useOnboardingArrivalFocus`.)
    *
    * This was `navigate("/me/connectors")` and nothing else, which changed the
    * route *behind* an overlay that never closed: `ModalFrame` holds `#root`
@@ -121,8 +119,8 @@ export function OnboardingModal({
    * 4. `state: { fromOnboarding: true }` is how focus survives. `ModalFrame`'s
    *    restoration (`prev?.isConnected && prev.focus()`) was written for
    *    same-page dismissal; this is the first close-by-navigation in the app,
-   *    so `prev` is disconnected and focus would fall to <body>. `SourcesView`
-   *    reads this state and focuses its heading — and because `#root` is still
+   *    so `prev` is disconnected and focus would fall to <body>.
+   *    `useOnboardingArrivalFocus` reads this state and focuses the page heading — and because `#root` is still
    *    `inert` when it first tries, it verifies the attempt landed and retries.
    *    See the comment on its heading ref; jsdom cannot prove that part.
    *
@@ -133,7 +131,7 @@ export function OnboardingModal({
    * That is fine because `<OnboardingGate />` sits outside `<Routes>`
    * (`App.tsx:173`), so the route change neither unmounts nor remounts it.
    */
-  const onGoToSources = useCallback(async () => {
+  const onHandoff = useCallback(async (to: HandoffTarget) => {
     if (busyRef.current || handoffDoneRef.current) return;
     onClearCompleteError();
     busyRef.current = true;
@@ -141,7 +139,7 @@ export function OnboardingModal({
     try {
       await onComplete();
       handoffDoneRef.current = true;
-      navigate("/settings/sources", { state: { fromOnboarding: true } });
+      navigate(to, { state: { fromOnboarding: true } });
     } catch {
       // Intentionally swallowed — see 2 above. `completeError` carries the
       // reason to the user; rethrowing would only re-raise the unhandled
@@ -184,12 +182,7 @@ export function OnboardingModal({
             A short tour of Lumogis. You can skip it at any time.
           </DialogDescription>
         </DialogHeader>
-        <OnboardingStepBody
-          step={step}
-          inviteOnboarding={inviteOnboarding}
-          onGoToSources={() => void onGoToSources()}
-          busy={busy}
-        />
+        <current.Body busy={busy} onHandoff={(to) => void onHandoff(to)} />
         {completeError !== null && completeError.length > 0 ? (
           <Alert variant="destructive">
             <AlertDescription>{completeError}</AlertDescription>
@@ -218,6 +211,3 @@ export function OnboardingModal({
     </Dialog>
   );
 }
-
-/** Exported for Vitest regression checks (non-invite flow step count). */
-export const ONBOARDING_LAST_STEP_WITHOUT_INVITE = DEFAULT_LAST_STEP;

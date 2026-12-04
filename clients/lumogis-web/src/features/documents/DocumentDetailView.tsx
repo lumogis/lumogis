@@ -3,6 +3,7 @@
 //
 // Per-document detail view (LUM-160 / LUM-500).
 
+import { pageDocs } from "../../copy/helpDocs";
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { ChevronDown } from "lucide-react";
@@ -61,7 +62,7 @@ function categorizeDeleteErrors(errors: string[]): string[] {
   if (errors.some((e) => e.startsWith("qdrant:")))
     msgs.push("Search index copies of this document may still exist.");
   if (errors.some((e) => e.startsWith("graph:")))
-    msgs.push("Knowledge graph entries for this document may still exist.");
+    msgs.push("Entries learned from this document may still be listed in What Lumogis knows.");
   if (msgs.length === 0) msgs.push("Partial deletion — some copies may remain.");
   return msgs;
 }
@@ -156,6 +157,7 @@ export function DocumentDetailView(): JSX.Element {
       </p>
       <PageHeader
         title={title}
+        docs={pageDocs("library")}
         action={actions.length > 0 ? <RowActions label={`More actions for ${title}`} items={actions} /> : undefined}
       />
       {deleteErrors !== null && (
@@ -225,7 +227,7 @@ export function DocumentDetailView(): JSX.Element {
           </Row>
           <Row label="Indexed">{formatDateTime(doc.indexed_at)}</Row>
           <Row label="Passages">{doc.chunk_count}</Row>
-          <Row label="Entities">{doc.entity_count}</Row>
+          <Row label="Entries">{doc.entity_count}</Row>
         </dl>
         {doc.error_message ? (
           <Alert variant="destructive" className="mt-3">
@@ -246,7 +248,7 @@ export function DocumentDetailView(): JSX.Element {
         ) : null}
       </PageSection>
       {doc.entities.length > 0 ? (
-        <PageSection title="Linked entities">
+        <PageSection title="Linked entries">
           <ul className="m-0 list-none p-0">
             {doc.entities.map((e) => (
               <li key={e.entity_id} className="py-1 text-sm">

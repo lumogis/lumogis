@@ -32,6 +32,8 @@ What each test proves:
   governance path (``admin_unshare``) is retract-only, refuses a never-shared
   personal item with the opaque not-found, and writes an audit row;
 * MCP memories — owner-only recall, no household union;
+* weekly review — the routine's sessions follow the same rule, and each
+  member's review lands in their own file (LUM-959);
 * FalkorDB — the Cypher fragment selects the same rows as the other two.
 
 Embeddings come from the directory's deterministic hash embedder
@@ -49,10 +51,12 @@ Skips without a backend on a laptop; fails under
 
 from __future__ import annotations
 
+import json
 import os
 import uuid
 from datetime import datetime
 from datetime import timezone
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -66,7 +70,9 @@ import config
 from services import admin_unshare as admin_svc
 from services import memory
 from services import memory_purge
+from services import privacy_mode
 from services import projection
+from services import routines
 
 CONV = "conversations"
 MEM = "memories"
@@ -507,6 +513,84 @@ def test_mcp_memory_recall_is_owner_only(household):
     now = datetime.now(timezone.utc)
     assert mid in recall._leg_bm25(marker, user_id=alice, bank="coding", as_of=now, ms=h.ms)
     assert mid not in recall._leg_bm25(marker, user_id=bob, bank="*", as_of=now, ms=h.ms)
+
+
+# ---------------------------------------------------------------------------
+# Weekly review (LUM-959) — sessions follow the rule; one file per member
+# ---------------------------------------------------------------------------
+
+
+def test_weekly_review_shows_each_member_only_what_they_may_see(household, tmp_path, monkeypatch):
+    """Each member's review lists only sessions they may see, in their own file.
+
+    Rows are created inside the test, so they carry the newest ``updated_at``
+    and the review's ``LIMIT 5`` holds them unless another writer adds more
+    than two shared sessions to the same database during the test (the test
+    database is not shared with parallel runs).
+    """
+    h = household
+    alice = h.u["alice"]
+    monkeypatch.setattr(routines, "_OUTBOX", tmp_path)
+    # No LLM: the prose is not under test.
+    monkeypatch.setattr(privacy_mode, "resolve_job_model", lambda *a, **k: None)
+
+    a_sid, _ = _store_personal_session(h, alice, "weekly-private")
+    a_text = _session_row(h, a_sid)["summary"]
+    s_sid, _ = _store_personal_session(h, alice, "weekly-shared")
+    s_text = _session_row(h, s_sid)["summary"]
+    projection.project_session(_session_row(h, s_sid), target_scope="shared", actor=_member(alice))
+    proj_id = projection.projection_pk("sessions", s_sid, "shared")
+
+    # Positive control for the old leak: the private text is in the
+    # ``conversations`` collection the routine used to scroll unfiltered.
+    pts = h.vs.scroll_collection(CONV, with_vectors=False)
+    assert any(p.get("payload", {}).get("summary") == a_text for p in pts)
+
+    date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    paths: dict[str, str] = {}
+    raw: dict[str, str] = {}
+    ids: dict[str, set[str]] = {}
+    entries: dict[str, list[dict]] = {}
+    for name in ("alice", "bob", "dana", "root"):
+        uid = h.u[name]
+        paths[name] = routines._run_weekly_review(user_id=uid)
+        raw[name] = Path(paths[name]).read_text()
+        entries[name] = json.loads(raw[name])["recent_sessions"]
+        ids[name] = {e["session_id"] for e in entries[name]}
+
+    # The leak assertions come first: text-based, so they mean the same under
+    # the old read (which carried Qdrant point ids) and the new one.
+    assert a_text not in raw["bob"]
+    assert a_text not in raw["dana"]
+    assert s_text not in raw["dana"]  # dana opted out of shared scope
+    assert a_text not in raw["root"]  # unauthenticated routine context: member rule
+
+    # Alice: her personal session, its personal original and the shared projection.
+    assert {a_sid, s_sid, proj_id} <= ids["alice"]
+
+    # Bob: not Alice's personal items, but the shared projection (not empty by accident).
+    assert a_sid not in ids["bob"]
+    assert s_sid not in ids["bob"]
+    assert proj_id in ids["bob"]
+    bob_entry = next(e for e in entries["bob"] if e["session_id"] == proj_id)
+    assert bob_entry["scope"] == "shared"
+    assert bob_entry["summary"] == s_text
+
+    # Dana allows no shared items.
+    assert {a_sid, s_sid, proj_id} & ids["dana"] == set()
+
+    # Root (admin) follows the member rule and allows shared.
+    assert a_sid not in ids["root"]
+    assert s_sid not in ids["root"]
+    assert proj_id in ids["root"]
+
+    # One file per member; nobody overwrote Alice's.
+    expected = {n: str(tmp_path.resolve() / h.u[n] / f"weekly_review_{date}.json") for n in paths}
+    assert paths == expected
+    assert len(set(paths.values())) == 4
+    for p in paths.values():
+        assert os.path.exists(p)
+    assert a_text in Path(paths["alice"]).read_text()
 
 
 # ---------------------------------------------------------------------------

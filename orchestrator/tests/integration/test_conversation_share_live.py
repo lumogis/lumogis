@@ -251,7 +251,9 @@ def test_live_conversation_share_member_retrieves_edited_summary(live_stores):
 
             # Service-layer list mirrors the API proof.
             bob_user = UserContext(user_id=bob_id, is_authenticated=True, role="user")
-            svc_rows = conv.list_conversations(bob_user)
+            # VERIFY-PLAN: updated to match implementation — list_conversations
+            # returns (rows, next_cursor) since LUM-994 (keyset paging).
+            svc_rows, _ = conv.list_conversations(bob_user)
             assert any(
                 r.conversation_id == proj_id and r.share_status == "shared" for r in svc_rows
             )

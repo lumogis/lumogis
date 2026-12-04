@@ -110,4 +110,29 @@ describe("InviteRedemptionPage", () => {
       expect(screen.getByRole("alert")).toHaveTextContent(/invalid or expired/i);
     });
   });
+
+  it("shows a plain sentence, never the server text, when redeeming fails", async () => {
+    const user = userEvent.setup();
+    globalThis.fetch = vi.fn(async (input: RequestInfo, init?: RequestInit) => {
+      if (String(input).includes("/redeem") && init?.method === "POST") {
+        return jsonResponse(409, { detail: "email already registered (db row 7)" });
+      }
+      return jsonResponse(200, { allows_shared: true });
+    }) as unknown as typeof fetch;
+    render(
+      <MemoryRouter initialEntries={["/invite?token=linv_abcdefghijklmnopqrstuvwxyz123456789"]}>
+        <AuthProvider tokens={tokens} skipRefreshOnMount>
+          <InviteRedemptionPage />
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+    await user.type(await screen.findByLabelText("Email"), "new@example.com");
+    await user.type(screen.getByLabelText(/^Password/), "a-long-password-1");
+    await user.click(screen.getByRole("button", { name: /create account/i }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Lumogis couldn't create your account.");
+    expect(alert).not.toHaveTextContent("db row 7");
+    // AuthProvider supplies the viewer role itself (a signed-out visitor is not an admin).
+    expect(screen.queryByTestId("error-details")).toBeNull();
+  });
 });

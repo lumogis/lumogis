@@ -9,10 +9,9 @@
 // (services/email_taxonomy.py sweeps disabled/deleted slugs), so both ask first.
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState, type FormEvent } from "react";
-import { toast } from "sonner";
+import { useMemo, useState, type FormEvent } from "react";
+import { notifyDone, notifySaved } from "@/copy/feedback";
 
-import { ApiError } from "../../api/client";
 import {
   getRules,
   getTaxonomy,
@@ -23,11 +22,11 @@ import {
   type RuleItem,
 } from "../../api/meEmailLabels";
 import { useAuth } from "../../auth/AuthProvider";
+import { ErrorAlert } from "../../components/page/ErrorAlert";
 import { ErrorState } from "../../components/page/ErrorState";
 import { LoadingPlaceholder, SkeletonText } from "../../components/page/LoadingState";
 import { PageSection } from "../../components/page/PageSection";
 import { RowActions } from "../../components/page/RowActions";
-import { Alert, AlertDescription } from "../../components/ui/alert";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -43,6 +42,7 @@ import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { Label } from "../../components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui/select";
+import { describeError, type DescribedError } from "../../copy/errors";
 import { labelSlug } from "./labelSlug";
 
 type Confirm =
@@ -51,15 +51,10 @@ type Confirm =
   | { kind: "delete-rule"; rule: RuleItem; sentence: string }
   | null;
 
-function errorText(e: unknown): string {
-  if (e instanceof ApiError) return typeof e.detail === "string" ? e.detail : JSON.stringify(e.detail);
-  return "Something went wrong. Try again.";
-}
-
 export function MeEmailLabelsView(): JSX.Element {
   const { client } = useAuth();
   const qc = useQueryClient();
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<DescribedError | null>(null);
   const [newLabel, setNewLabel] = useState("");
   const [ruleKeywords, setRuleKeywords] = useState("");
   const [ruleBodyKeywords, setRuleBodyKeywords] = useState("");
@@ -76,14 +71,14 @@ export function MeEmailLabelsView(): JSX.Element {
     queryFn: () => getRules(client),
   });
 
-  const onErr = (e: unknown) => setError(errorText(e));
+  const onErr = (e: unknown) => setError(describeError(e, { action: "save your email labels" }));
 
   const taxM = useMutation({
     mutationFn: (patch: Parameters<typeof putTaxonomy>[1]) => putTaxonomy(client, patch),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["email-labels"] });
       setError(null);
-      toast("Saved.");
+      notifySaved();
     },
     onError: onErr,
   });
@@ -93,7 +88,7 @@ export function MeEmailLabelsView(): JSX.Element {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["email-labels", "rules"] });
       setError(null);
-      toast("Rules saved.");
+      notifyDone("Rules saved.");
     },
     onError: onErr,
   });
@@ -103,10 +98,15 @@ export function MeEmailLabelsView(): JSX.Element {
     onSuccess: (r) => {
       void qc.invalidateQueries({ queryKey: ["email-labels"] });
       setError(null);
-      toast(`Re-sorted ${labelFor(r.slug)}: ${r.moved} moved of ${r.scanned} checked.`);
+      notifyDone(`Re-sorted ${labelFor(r.slug)}: ${r.moved} moved of ${r.scanned} checked.`);
     },
     onError: onErr,
   });
+
+  const loadError = useMemo(() => {
+    const e = taxQ.error ?? rulesQ.error;
+    return e ? describeError(e, { action: "load your labels" }) : null;
+  }, [taxQ.error, rulesQ.error]);
 
   if (taxQ.isPending || rulesQ.isPending) return (
       <LoadingPlaceholder label="Loading your labels…" className="max-w-2xl">
@@ -116,7 +116,8 @@ export function MeEmailLabelsView(): JSX.Element {
   if (taxQ.isError || rulesQ.isError) {
     return (
       <ErrorState
-        message="Lumogis couldn't load your labels."
+        message={loadError?.message ?? "Lumogis couldn't load your labels."}
+        details={loadError?.details}
         onRetry={() => {
           void taxQ.refetch();
           void rulesQ.refetch();
@@ -182,11 +183,7 @@ export function MeEmailLabelsView(): JSX.Element {
 
   return (
     <div className="flex flex-col gap-2">
-      {error ? (
-        <Alert variant="destructive" className="max-w-2xl">
-          <AlertDescription>{error}</AlertDescription>
-        </Alert>
-      ) : null}
+      <ErrorAlert error={error} className="max-w-2xl" />
 
       <PageSection
         title="Labels"

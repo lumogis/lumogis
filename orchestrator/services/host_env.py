@@ -21,8 +21,23 @@ atomic, and free to change its mode). Every writer now goes through here:
   stripped; ``#`` starts a comment only after whitespace when the value is
   unquoted. ``os.replace`` swaps a symlinked ``.env`` for a regular file.
 
-Read-only parsers elsewhere (``services/stack_control.py``, stack-control's own)
-are left alone on purpose: they do not write, and the sidecar is a separate image.
+**Readers disagree, so the writer refuses what they disagree on (LUM-1019).** Compose
+and the entrypoint's ``_lum_env_value`` split on ``\n``, the last assignment wins, and
+Compose interpolates ``$name`` / ``${...}`` in unquoted values. ``_read_value`` here
+and ``scripts/update/*.sh`` are last-wins too. ``services/stack_control.py`` and
+stack-control's own readers use ``str.splitlines()``, and the first assignment wins;
+they must decode ``.env`` as UTF-8 (under Latin-1 an ordinary letter can decode to
+NEL and split a line). The two kinds can disagree about which lines exist. The writer
+makes that harmless by refusing every boundary either kind uses (plus NUL), and a
+value whose first non-blank character is a quote mark (Compose reads it as a quoted
+value that can run across lines). Those readers are left alone on purpose: they do
+not write, and the sidecar is a separate image.
+
+``.env`` must never be shell-sourced in a household flow: shell syntax (``;``, ``|``,
+backticks) is not refused here. ``scripts/doctor/run.sh`` (fixture mode only) and
+``scripts/verify_lum_811.sh`` source it today. ``$`` is not refused here either,
+because the writer is generic: callers that write user-chosen values validate them
+first (``config.validate_ingest_path_entry`` / ``config.ingest_path_env_problem``).
 """
 
 from __future__ import annotations
@@ -114,6 +129,34 @@ def get_value(content: str, key: str) -> str | None:
     return _read_value(content, key)
 
 
+# NUL plus every boundary ``str.splitlines()`` honours; Compose and the entrypoint
+# split on ``\n`` only (LUM-1019).
+_LINE_BREAKS: frozenset[str] = frozenset("\x00\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")
+
+
+def value_problem(value: str) -> str | None:
+    """Why ``value`` cannot be written to ``.env``, or None when it can (LUM-1019).
+
+    The non-raising form of the writer's rule, so a validator can apply exactly the
+    writer's predicate to the value it will hand over.
+    """
+    if any(c in _LINE_BREAKS for c in value):
+        return "an .env value cannot contain a line break or a NUL character"
+    # Compose and ``parse_value`` read a leading quote as the start of a quoted value
+    # that may run across lines. Compose skips Go ``unicode.IsSpace`` blanks (NBSP,
+    # NEL, Zs) before it; Python's ``str.lstrip()`` strips a superset of those, so
+    # nothing Compose treats as a leading quote gets through (LUM-1019).
+    if value.lstrip()[:1] in ("'", '"'):
+        return "an .env value cannot start with a quote mark"
+    return None
+
+
+def _refuse_unsafe_value(value: str) -> None:
+    problem = value_problem(value)
+    if problem:
+        raise ValueError(problem)
+
+
 def _eol(content: str) -> str:
     return "\r\n" if "\r\n" in content else "\n"
 
@@ -126,7 +169,11 @@ def rewrite_key(content: str, key: str, value: str) -> str:
     while app_settings says false, so the dashboard shows the wrong state after
     restart. Moved from ``routes/admin.py``; unchanged for LF files, and a CRLF file
     stays CRLF. A commented ``# KEY=...`` line is not an assignment and is kept.
+
+    A value with a line break (any ``str.splitlines()`` boundary) or NUL, or one that
+    starts with a quote mark, is refused, as in :func:`set_key`.
     """
+    _refuse_unsafe_value(value)
     eol = _eol(content)
     content = _assign_re(key, export=False).sub("", content).rstrip()
     if content:
@@ -145,11 +192,12 @@ def set_key(content: str, key: str, value: str) -> str:
 
     Unlike :func:`rewrite_key` (kept byte-compatible with the old admin helper) this
     also removes ``export KEY=...`` lines, so a hand-set value and a later write
-    leave exactly one line. A value with a line break is refused: it would write a
-    second assignment.
+    leave exactly one line. A value with a line break (any boundary in
+    ``_LINE_BREAKS``) or NUL is refused: it would write a second assignment for some
+    reader. So is a value that starts with a quote mark: Compose would read it as a
+    quoted value that can run into the next lines.
     """
-    if "\n" in value or "\r" in value:
-        raise ValueError("an .env value cannot contain a line break")
+    _refuse_unsafe_value(value)
     eol = _eol(content)
     content = remove_key(content, key).rstrip()
     if content:

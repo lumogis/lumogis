@@ -165,7 +165,7 @@ export function AuditFilters({
       {isMember ? (
         <div className="flex flex-col gap-1.5">
           <SegmentedControl
-            ariaLabel="Scope"
+            ariaLabel="Whose activity"
             value="personal"
             options={[
               { value: "personal", label: "Personal" },
@@ -235,7 +235,7 @@ export function AuditFilters({
             {/* keepMounted: the two text filters stay in the page while closed. */}
             <CollapsibleContent keepMounted className="grid gap-3 pt-2 sm:grid-cols-2">
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="audit-connector">Connector filter</Label>
+                <Label htmlFor="audit-connector">Connected service filter</Label>
                 <Input
                   id="audit-connector"
                   type="text"

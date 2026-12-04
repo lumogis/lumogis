@@ -7,9 +7,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown } from "lucide-react";
 import { useMemo, useState, type FormEvent } from "react";
-import { toast } from "sonner";
+import { notifyDone, notifySaved } from "@/copy/feedback";
 import { useAuth } from "../../auth/AuthProvider";
-import { ApiError } from "../../api/client";
 import type { McpTokenAdminRow } from "../../api/mcpTokens";
 import {
   archivePathForInventoryEntry,
@@ -29,7 +28,9 @@ import {
   revokeAdminInvite,
   type InviteAdminRow,
 } from "../../api/invites";
+import { LazyPhoneQr } from "../../components/PhoneQrLazy";
 import { EmptyState } from "../../components/page/EmptyState";
+import { ErrorAlert } from "../../components/page/ErrorAlert";
 import { ErrorState } from "../../components/page/ErrorState";
 import { LoadingPlaceholder, SkeletonText } from "../../components/page/LoadingState";
 import { PageSection } from "../../components/page/PageSection";
@@ -60,9 +61,15 @@ import {
 import { Input } from "../../components/ui/input";
 import { Label } from "../../components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui/select";
+import { Switch } from "../../components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../components/ui/table";
+import { describeError, type DescribedError } from "../../copy/errors";
+import { INSTALL_COPY } from "../../copy/install";
+import { inviteQrUrl, isPinnedInviteLink } from "../../pwa/install/phoneAddress";
+import { usePhoneAddress } from "../../pwa/install/usePhoneAddress";
 import { formatDateTime } from "../../util/formatTimestamp";
 import type { UserRow } from "../_shared/UserPicker";
+import { downloadBlob } from "../../lib/downloadBlob";
 import { adminResetConsequence } from "../me/mcpTokenDisplay";
 import { formatLastActive, roleLabel } from "./adminUsersDisplay";
 
@@ -83,10 +90,27 @@ type Confirm =
   | { kind: "delete"; user: UserAdminView }
   | { kind: "revokeInvite"; invite: InviteAdminRow };
 
-function errMsg(e: unknown): string {
-  if (e instanceof ApiError) return e.detail;
-  if (e instanceof Error) return e.message;
-  return "Request failed";
+/** A check this page makes itself before calling the server; its sentence is already plain. */
+class FormMistake extends Error {
+  readonly userMessage: string;
+  constructor(userMessage: string) {
+    super(userMessage);
+    this.name = "FormMistake";
+    this.userMessage = userMessage;
+  }
+}
+
+function plainError(message: string): DescribedError {
+  return { message, details: null, code: null, status: null };
+}
+
+function describeFormError(
+  e: unknown,
+  action: string,
+  statuses?: Readonly<Partial<Record<number, string>>>,
+): DescribedError {
+  if (e instanceof FormMistake) return plainError(e.userMessage);
+  return describeError(e, { action, statuses });
 }
 
 function safeExportedUserSummary(plan: ImportPlan): { email?: string; role?: string } {
@@ -134,16 +158,6 @@ function RoleSelect({
   );
 }
 
-/** Inline failure inside a dialog (the page-level alert would sit behind the overlay). */
-function FormError({ message }: { message: string | null }): JSX.Element | null {
-  if (!message) return null;
-  return (
-    <Alert variant="destructive">
-      <AlertDescription>{message}</AlertDescription>
-    </Alert>
-  );
-}
-
 /** Plain label for a backup file in the picker: whose it was, and anything wrong with it. */
 function archiveLabel(a: ArchiveInventoryEntry): string {
   const who = a.exported_user_email ?? "Unknown member";
@@ -156,8 +170,8 @@ export function AdminUsersView(): JSX.Element {
   const qc = useQueryClient();
   // Failures to read on the page itself; plain success is a toast. Failures inside a
   // dialog show in the dialog (`formErr`), where the person is looking.
-  const [pageErr, setPageErr] = useState<string | null>(null);
-  const [formErr, setFormErr] = useState<string | null>(null);
+  const [pageErr, setPageErr] = useState<DescribedError | null>(null);
+  const [formErr, setFormErr] = useState<DescribedError | null>(null);
   const [confirm, setConfirm] = useState<Confirm | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [nEmail, setNEmail] = useState("");
@@ -175,7 +189,9 @@ export function AdminUsersView(): JSX.Element {
   const [impEmail, setImpEmail] = useState("");
   const [impPass, setImpPass] = useState("");
   const [impRole, setImpRole] = useState<Role>("user");
-  const [importDialogMsg, setImportDialogMsg] = useState<{ kind: "info" | "error"; text: string } | null>(null);
+  const [importDialogMsg, setImportDialogMsg] = useState<{ kind: "info"; text: string } | { kind: "error"; error: DescribedError } | null>(
+    null,
+  );
   const [lastPlan, setLastPlan] = useState<ImportPlan | null>(null);
   const [lastReceipt, setLastReceipt] = useState<ImportReceipt | null>(null);
   const [exportingId, setExportingId] = useState<string | null>(null);
@@ -185,6 +201,11 @@ export function AdminUsersView(): JSX.Element {
   // see the shared household union regardless, so the choice only applies to members.
   const [inviteAllowsShared, setInviteAllowsShared] = useState(true);
   const [lastInviteUrl, setLastInviteUrl] = useState<string | null>(null);
+  // LUM-988: Core's raw link (relative unless LUMOGIS_PUBLIC_ORIGIN is pinned) decides where a
+  // phone may be sent; `lastInviteUrl` above is what the dialog shows. The QR is shown on request only.
+  const [lastInviteCore, setLastInviteCore] = useState<string | null>(null);
+  const [showInviteQr, setShowInviteQr] = useState(false);
+  const phoneAddress = usePhoneAddress({ enabled: inviteOpen && lastInviteCore !== null });
 
   const listQ = useQuery({
     queryKey: ["admin", "users"],
@@ -246,11 +267,11 @@ export function AdminUsersView(): JSX.Element {
       setNEmail("");
       setNPass("");
       setNRole("user");
-      toast("User created.");
+      notifyDone("User created.");
       void qc.invalidateQueries({ queryKey: ["admin", "users"] });
     },
     onError: (e) => {
-      setFormErr(errMsg(e));
+      setFormErr(describeFormError(e, "create the account", { 409: "Someone with that email already has an account." }));
     },
   });
 
@@ -264,7 +285,7 @@ export function AdminUsersView(): JSX.Element {
     }) =>
       client.patchJson<typeof body, UserAdminView>(`/api/v1/admin/users/${encodeURIComponent(id)}`, body),
     onSuccess: (_data, vars) => {
-      toast("Saved.");
+      notifySaved();
       void qc.invalidateQueries({ queryKey: ["admin", "users"] });
       if (vars.body.role !== undefined) {
         // A demotion revokes the user's MCP tokens and cancels the invites they sent (LUM-885).
@@ -273,7 +294,7 @@ export function AdminUsersView(): JSX.Element {
       }
     },
     onError: (e) => {
-      setPageErr(errMsg(e));
+      setPageErr(describeFormError(e, "save that change"));
     },
   });
 
@@ -281,10 +302,10 @@ export function AdminUsersView(): JSX.Element {
     mutationFn: () => {
       if (!resetFor) throw new Error("no user");
       if (resetPass.length < MIN_PASSWORD_LENGTH) {
-        throw new Error(`Password must be at least ${MIN_PASSWORD_LENGTH} characters.`);
+        throw new FormMistake(`Password must be at least ${MIN_PASSWORD_LENGTH} characters.`);
       }
       if (resetPass !== resetConfirm) {
-        throw new Error("Password and confirmation do not match.");
+        throw new FormMistake("Password and confirmation do not match.");
       }
       return adminSetUserPassword(client, resetFor.id, { newPassword: resetPass });
     },
@@ -293,25 +314,25 @@ export function AdminUsersView(): JSX.Element {
       setResetFor(null);
       setResetPass("");
       setResetConfirm("");
-      toast("Password updated for user.");
+      notifyDone("Password updated for user.");
       void qc.invalidateQueries({ queryKey: ["admin", "users"] });
     },
     onError: (e) => {
-      setFormErr(errMsg(e));
+      setFormErr(describeFormError(e, "set the new password"));
     },
   });
 
   const delM = useMutation({
     mutationFn: (id: string) => client.delete(`/api/v1/admin/users/${encodeURIComponent(id)}`),
     onSuccess: (_data, id) => {
-      toast("User deleted.");
+      notifyDone("User deleted.");
       void qc.invalidateQueries({ queryKey: ["admin", "users"] });
       // Deleting revokes the user's MCP tokens and cancels the invites they sent (LUM-885).
       void qc.invalidateQueries({ queryKey: ["mcp", "admin", id] });
       void qc.invalidateQueries({ queryKey: ["admin", "invites"] });
     },
     onError: (e) => {
-      setPageErr(errMsg(e));
+      setPageErr(describeFormError(e, "delete that member"));
     },
   });
 
@@ -325,21 +346,24 @@ export function AdminUsersView(): JSX.Element {
       }),
     onSuccess: (res) => {
       setLastInviteUrl(absoluteInviteUrl(res.invite_url));
+      setLastInviteCore(res.invite_url);
+      setShowInviteQr(false);
+      phoneAddress.setUsePlain(false);
       void qc.invalidateQueries({ queryKey: ["admin", "invites"] });
     },
     onError: (e) => {
-      setFormErr(errMsg(e));
+      setFormErr(describeFormError(e, "create the invite"));
     },
   });
 
   const inviteRevokeM = useMutation({
     mutationFn: (id: string) => revokeAdminInvite(client, id),
     onSuccess: () => {
-      toast("Invite revoked.");
+      notifyDone("Invite revoked.");
       void qc.invalidateQueries({ queryKey: ["admin", "invites"] });
     },
     onError: (e) => {
-      setPageErr(errMsg(e));
+      setPageErr(describeFormError(e, "revoke the invite"));
     },
   });
 
@@ -356,9 +380,9 @@ export function AdminUsersView(): JSX.Element {
     try {
       await navigator.clipboard.writeText(text);
       setFormErr(null);
-      toast("Invite link copied to clipboard.");
+      notifyDone("Invite link copied to clipboard.");
     } catch {
-      setFormErr("Could not copy automatically — select and copy the link below.");
+      setFormErr(plainError("Could not copy automatically — select and copy the link below."));
     }
   }
 
@@ -367,19 +391,29 @@ export function AdminUsersView(): JSX.Element {
     setInviteRole("user");
     setInviteAllowsShared(true);
     setLastInviteUrl(null);
+    setLastInviteCore(null);
+    setShowInviteQr(false);
+    phoneAddress.setUsePlain(false);
     setFormErr(null);
+  }
+
+  function closeInviteModal(): void {
+    setInviteOpen(false);
+    setLastInviteCore(null);
+    setShowInviteQr(false);
+    phoneAddress.setUsePlain(false);
   }
 
   const importM = useMutation({
     mutationFn: async () => {
       const archives = archivesQ.data;
       if (importArchiveIdx === null || !archives || !archives[importArchiveIdx]) {
-        throw new Error("Select a backup archive.");
+        throw new FormMistake("Select a backup archive.");
       }
       const entry = archives[importArchiveIdx] as ArchiveInventoryEntry;
-      if (!impEmail.trim()) throw new Error("Email is required.");
+      if (!impEmail.trim()) throw new FormMistake("Email is required.");
       if (impPass.length < MIN_PASSWORD_LENGTH) {
-        throw new Error(`New account password must be at least ${MIN_PASSWORD_LENGTH} characters.`);
+        throw new FormMistake(`New account password must be at least ${MIN_PASSWORD_LENGTH} characters.`);
       }
       const archive_path = archivePathForInventoryEntry(entry);
       return postUserImport(client, {
@@ -412,26 +446,20 @@ export function AdminUsersView(): JSX.Element {
       void qc.invalidateQueries({ queryKey: ["admin", "user-imports"] });
     },
     onError: (e) => {
-      setImportDialogMsg({ kind: "error", text: errMsg(e) });
+      setImportDialogMsg({ kind: "error", error: describeFormError(e, "import the backup") });
     },
   });
 
   async function runExportBackup(u: UserAdminView): Promise<void> {
     setExportingId(u.id);
     setPageErr(null);
-    let objectUrl: string | null = null;
     try {
       const { blob, filename } = await downloadAdminUserExportZip(client, u.id);
-      objectUrl = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = objectUrl;
-      a.download = filename;
-      a.click();
-      toast(`Download started for ${u.email}.`);
+      downloadBlob(blob, filename);
+      notifyDone(`Download started for ${u.email}.`);
     } catch (e) {
-      setPageErr(errMsg(e));
+      setPageErr(describeFormError(e, "export the backup"));
     } finally {
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
       setExportingId(null);
     }
   }
@@ -595,6 +623,21 @@ export function AdminUsersView(): JSX.Element {
   }
 
   const invites = invitesQ.data ?? [];
+  // LUM-988: the QR's link (one rule, inviteQrUrl) and whether the secure/plain switch applies.
+  const qrLink =
+    lastInviteCore !== null && phoneAddress.status === "ready"
+      ? inviteQrUrl(lastInviteCore, phoneAddress.address, phoneAddress.usePlain)
+      : null;
+  // A secure-address QR always has a way out (R9): the line, and the switch when a plain address that
+  // did not come from this device's typed field is known. A pinned origin's link is never rebased.
+  const inviteQrViaSecure =
+    lastInviteCore !== null && phoneAddress.address.secureAddress !== null && !isPinnedInviteLink(lastInviteCore);
+  const inviteQrSwitchable =
+    inviteQrViaSecure &&
+    lastInviteCore !== null &&
+    lastInviteCore.startsWith("/") &&
+    phoneAddress.address.plainAlternative !== null &&
+    phoneAddress.address.plainAlternativeSource !== "stored";
 
   const submitCreate = (e: FormEvent) => {
     e.preventDefault();
@@ -605,11 +648,7 @@ export function AdminUsersView(): JSX.Element {
 
   return (
     <div className="flex flex-col gap-2">
-      {pageErr ? (
-        <Alert variant="destructive" className="max-w-2xl">
-          <AlertDescription>{pageErr}</AlertDescription>
-        </Alert>
-      ) : null}
+      <ErrorAlert error={pageErr} className="max-w-2xl" />
 
       <PageSection
         title="Members"
@@ -760,7 +799,7 @@ export function AdminUsersView(): JSX.Element {
                 You choose the first password and share it with them yourself.
               </DialogDescription>
             </DialogHeader>
-            <FormError message={formErr} />
+            <ErrorAlert error={formErr} />
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="new-user-email">Email</Label>
               <Input
@@ -814,7 +853,7 @@ export function AdminUsersView(): JSX.Element {
                 {resetFor ? adminResetConsequence(resetFor.email, resetActiveTokens) : null}
               </DialogDescription>
             </DialogHeader>
-            <FormError message={formErr} />
+            <ErrorAlert error={formErr} />
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="reset-password">New password (at least {MIN_PASSWORD_LENGTH} characters)</Label>
               <Input
@@ -894,7 +933,7 @@ export function AdminUsersView(): JSX.Element {
       </Dialog>
 
       {/* Invite member */}
-      <Dialog open={inviteOpen} onOpenChange={setInviteOpen}>
+      <Dialog open={inviteOpen} onOpenChange={(next) => (next ? setInviteOpen(true) : closeInviteModal())}>
         <DialogContent>
           <div className="grid gap-4">
             <DialogHeader>
@@ -903,7 +942,7 @@ export function AdminUsersView(): JSX.Element {
                 Makes a single-use link valid for 48 hours. Copy it and share it securely. The link is shown only once.
               </DialogDescription>
             </DialogHeader>
-            <FormError message={formErr} />
+            <ErrorAlert error={formErr} />
             <RoleSelect id="invite-role" label="Role for new member" value={inviteRole} onChange={setInviteRole} />
             <div className="flex flex-col gap-1.5">
               <div className="flex items-center gap-2">
@@ -932,10 +971,55 @@ export function AdminUsersView(): JSX.Element {
                     This link only works on this computer. Open Lumogis at its network address to invite others.
                   </p>
                 ) : null}
+                {qrLink ? (
+                  <div className="flex flex-col gap-2 pt-1">
+                    <div>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        aria-expanded={showInviteQr}
+                        onClick={() => setShowInviteQr((v) => !v)}
+                      >
+                        {showInviteQr ? INSTALL_COPY.inviteHideQr : INSTALL_COPY.inviteShowQr}
+                      </Button>
+                    </div>
+                    {showInviteQr ? (
+                      <>
+                        <LazyPhoneQr
+                          url={qrLink}
+                          minSize={256}
+                          label={INSTALL_COPY.inviteQrLabel}
+                          showUrl={false}
+                        />
+                        <p className="m-0 text-sm text-muted-foreground">
+                          {INSTALL_COPY.inviteCaption(new URL(qrLink).origin)}
+                        </p>
+                        {inviteQrViaSecure ? (
+                          <div className="flex flex-col gap-2">
+                            <p className="m-0 text-sm text-muted-foreground">{INSTALL_COPY.secureFallback}</p>
+                            {inviteQrSwitchable ? (
+                              <div className="flex items-center gap-3">
+                                <Switch
+                                  id="invite-qr-use-plain"
+                                  checked={phoneAddress.usePlain}
+                                  onCheckedChange={(c) => phoneAddress.setUsePlain(c)}
+                                />
+                                <Label htmlFor="invite-qr-use-plain" className="font-normal">
+                                  {INSTALL_COPY.usePlainSwitch}
+                                </Label>
+                              </div>
+                            ) : null}
+                          </div>
+                        ) : null}
+                      </>
+                    ) : null}
+                  </div>
+                ) : null}
               </div>
             ) : null}
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setInviteOpen(false)}>
+              <Button type="button" variant="outline" onClick={closeInviteModal}>
                 Close
               </Button>
               {lastInviteUrl ? (
@@ -970,8 +1054,9 @@ export function AdminUsersView(): JSX.Element {
                 backup.
               </DialogDescription>
             </DialogHeader>
-            {importDialogMsg ? (
-              <Alert variant={importDialogMsg.kind === "error" ? "destructive" : "default"} role={importDialogMsg.kind === "error" ? "alert" : "status"}>
+            {importDialogMsg?.kind === "error" ? <ErrorAlert error={importDialogMsg.error} /> : null}
+            {importDialogMsg?.kind === "info" ? (
+              <Alert role="status">
                 <AlertDescription>{importDialogMsg.text}</AlertDescription>
               </Alert>
             ) : null}

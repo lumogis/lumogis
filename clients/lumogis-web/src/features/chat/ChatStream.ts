@@ -9,9 +9,15 @@
 //
 //  * `onDelta(text)`           — every non-empty `delta.content` substring
 //  * `onStatus(status)`        — transient `lumogis.status` (not answer text)
+//  * `onConversation(meta)`    — the saved turn's ids, on the first chunk (LUM-994)
+//  * `onAttachments(list)`     — what the model got of each attached file (LUM-1017)
+//  * `onThinking(text)`        — a piece of the model's thinking (LUM-1013); never answer text
+//  * `onStep(step)`            — one step the answer took (LUM-1013)
+//  * `onContext(fit)`          — how full the chat's history is, first chunk (LUM-1013)
 //  * `onFinish(reason)`        — when `choices[0].finish_reason` is non-null
 //  * `onError(message)`        — JSON parse failures, abort, transport errors
 //  * `onDone()`                — terminal `[DONE]` sentinel
+//  * `onActivity()`            — any bytes at all, heartbeat comments included
 //
 // Reuses `consumeEvents` from `src/api/sse.ts` so the W3C SSE protocol parsing
 // (CRLF tolerance, comment lines, multi-line `data:`, etc.) is shared with the
@@ -27,7 +33,15 @@
 // be cancelled with the user's "Stop" button without the parser holding state.
 
 import { consumeEvents } from "../../api/sse";
-import type { ChatCompletionChunk, DocumentCitationDTO, LumogisStreamStatus } from "../../api/chat";
+import type { ChatAttachmentTurnInfo } from "../../api/chatAttachments";
+import type {
+  ChatCompletionChunk,
+  DocumentCitationDTO,
+  LumogisContextFit,
+  LumogisConversationMeta,
+  LumogisStreamStatus,
+  MessageStep,
+} from "../../api/chat";
 
 export type ChatFinishReason = "stop" | "length";
 
@@ -38,6 +52,53 @@ export interface ChatStreamHandlers {
   onDone?(): void;
   onContextCitations?(citations: DocumentCitationDTO[]): void;
   onStatus?(status: LumogisStreamStatus): void;
+  /** The ids Core gave a saved turn (LUM-994). Never called for a turn sent without `conversation_id`. */
+  onConversation?(meta: LumogisConversationMeta): void;
+  /** What the model got of each file attached to this turn (LUM-1017); first chunk only. */
+  onAttachments?(list: ChatAttachmentTurnInfo[]): void;
+  /**
+   * LUM-1013: the model that is answering, from the first chunk's `model`. Core sends the
+   * model it resolved (a privacy fallback included), which can differ from the one asked for.
+   */
+  onModel?(model: string): void;
+  /** LUM-1013: a piece of the model's thinking. Kept out of `onDelta`: it is not the answer. */
+  onThinking?(text: string): void;
+  /** LUM-1013: one step the answer took (documents searched, a tool used). */
+  onStep?(step: MessageStep): void;
+  /** LUM-1013: how full the chat's history is for this model. First chunk of a turn only. */
+  onContext?(fit: LumogisContextFit): void;
+  /**
+   * Bytes arrived (LUM-1015): called for every non-empty read, heartbeat comment
+   * chunks (`: ping`) included, before parsing. Feeds the idle watchdog.
+   */
+  onActivity?(): void;
+}
+
+function isConversationMeta(v: unknown): v is LumogisConversationMeta {
+  if (v === null || typeof v !== "object") return false;
+  const m = v as Record<string, unknown>;
+  return (
+    typeof m.conversation_id === "string" &&
+    typeof m.user_message_id === "string" &&
+    typeof m.assistant_message_id === "string"
+  );
+}
+
+function isStep(v: unknown): v is MessageStep {
+  if (v === null || typeof v !== "object") return false;
+  const s = v as Record<string, unknown>;
+  return (s.kind === "documents" || s.kind === "tool") && typeof s.label === "string";
+}
+
+function isContextFit(v: unknown): v is LumogisContextFit {
+  if (v === null || typeof v !== "object") return false;
+  const c = v as Record<string, unknown>;
+  return (
+    typeof c.history_dropped === "number" &&
+    Number.isFinite(c.history_dropped) &&
+    typeof c.history_share === "number" &&
+    Number.isFinite(c.history_share)
+  );
 }
 
 /**
@@ -68,6 +129,7 @@ export async function consumeChatStream(
   const decoder = new TextDecoder("utf-8");
   let buffer = "";
   let stopped = false;
+  let modelReported = false;
 
   const handleData = (data: string): void => {
     if (stopped) return;
@@ -85,11 +147,31 @@ export async function consumeChatStream(
     }
     const choice = chunk.choices?.[0];
     if (choice === undefined) return;
+    if (!modelReported && typeof chunk.model === "string" && chunk.model.length > 0) {
+      modelReported = true;
+      handlers.onModel?.(chunk.model);
+    }
     if (chunk.lumogis?.context_citations !== undefined) {
       handlers.onContextCitations?.(chunk.lumogis.context_citations);
     }
+    if (isConversationMeta(chunk.lumogis?.conversation)) {
+      handlers.onConversation?.(chunk.lumogis.conversation);
+    }
+    if (Array.isArray(chunk.lumogis?.attachments)) {
+      handlers.onAttachments?.(chunk.lumogis.attachments);
+    }
     if (chunk.lumogis?.status !== undefined) {
       handlers.onStatus?.(chunk.lumogis.status);
+    }
+    const thinking = chunk.lumogis?.thinking;
+    if (typeof thinking === "string" && thinking.length > 0) {
+      handlers.onThinking?.(thinking);
+    }
+    if (isStep(chunk.lumogis?.step)) {
+      handlers.onStep?.(chunk.lumogis.step);
+    }
+    if (isContextFit(chunk.lumogis?.context)) {
+      handlers.onContext?.(chunk.lumogis.context);
     }
     const text = choice.delta?.content;
     if (typeof text === "string" && text.length > 0) {
@@ -105,6 +187,7 @@ export async function consumeChatStream(
     while (!stopped) {
       const { value, done } = await reader.read();
       if (done) break;
+      if (value !== undefined && value.length > 0) handlers.onActivity?.();
       buffer += decoder.decode(value, { stream: true });
       buffer = consumeEvents(buffer, (msg) => handleData(msg.data));
     }

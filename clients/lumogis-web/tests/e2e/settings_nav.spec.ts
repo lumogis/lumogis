@@ -8,9 +8,10 @@
 // view; the phone index and back link; axe on Profile and the phone index.
 //
 // The admin assertions need an admin smoke account: LUMOGIS_E2E_EXPECT_ADMIN=1.
-// The member path (household pages refused, no switch) needs DEMO_MEMBER_* and
-// runs in the manual two-user lane; the unit tests cover it
-// (tests/features/settings/SettingsLayout.test.tsx).
+// The member path (household pages refused, no switch) is covered by the unit tests
+// (tests/features/settings/SettingsLayout.test.tsx). LUM-1011: the CI lane now has a member
+// (DEMO_MEMBER_*), but this spec still does not drive it: the behaviour is unchanged and the
+// Vitest case is the proof.
 
 import { expect, test, type Page } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
@@ -93,6 +94,18 @@ test.describe("Settings, wide screen", () => {
 
     await noSidewaysScroll(page);
     await axeClean(page);
+  });
+
+  test("Sign out everywhere: the open dialog is accessible, and Escape leaves the member signed in", async ({ page }) => {
+    await loginWithSmokeCredentials(page);
+    await page.goto("/settings/profile");
+    await page.getByTestId("sign-out-everywhere-open").click();
+    const consequence = page.getByTestId("sign-out-everywhere-consequence");
+    await expect(consequence).toBeVisible();
+    await axeClean(page);
+    await page.keyboard.press("Escape");
+    await expect(consequence).toBeHidden();
+    await expectTitle(page, "Profile");
   });
 
   test("an admin sees every group, and old addresses land on their pages", async ({ page }) => {

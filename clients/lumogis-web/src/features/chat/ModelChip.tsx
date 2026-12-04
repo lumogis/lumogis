@@ -6,18 +6,26 @@
 // picker, and it stays the combobox named "Model" that the chat tests use.
 // A model that cannot be used is listed but disabled, with the reason after
 // its name (LUM-881).
+//
+// LUM-1047: the visible chip is a friendly name ("Local · Llama 3.2") over a transparent
+// 16 px <select>, so a tap opens the native picker, iOS does not zoom on focus, and the chip
+// can stay small. In the one-row phone composer the loading text and the error sentence
+// move to screen readers only (`@max-[559px]:sr-only`: the chip lives inside the composer
+// container, so the container variant always resolves) and Retry keeps its alert icon.
 
-import { ChevronDown, LoaderCircle } from "lucide-react";
+import { ChevronDown, CircleAlert, LoaderCircle } from "lucide-react";
 
 import type { ModelDescriptor } from "../../api/models";
 import { Button } from "../../components/ui/button";
 import { cn } from "@/lib/utils";
+import { modelLabel } from "./answerMeta";
 
 export interface ModelChipProps {
   models: ModelDescriptor[];
   value: string;
   onChange: (id: string) => void;
   disabled?: boolean;
+  /** A plain sentence (from `describeError`), shown beside Retry; null when the models loaded. */
   error: string | null;
   onRetry: () => void;
   className?: string;
@@ -41,9 +49,14 @@ function disabledSuffix(m: ModelDescriptor): string {
 export function ModelChip({ models, value, onChange, disabled = false, error, onRetry, className }: ModelChipProps): JSX.Element {
   if (error !== null) {
     return (
-      <div className={cn("flex min-w-0 items-center gap-1 text-xs text-destructive", className)} role="alert">
-        <span className="truncate">Unable to load models: {error}.</span>
+      <div
+        className={cn("flex min-w-0 items-center gap-1 text-xs text-destructive", className)}
+        role="alert"
+        title={error}
+      >
+        <span className="truncate @max-[559px]:sr-only">{error}</span>
         <Button variant="ghost" size="xs" onClick={onRetry}>
+          <CircleAlert aria-hidden="true" />
           Retry
         </Button>
       </div>
@@ -53,18 +66,28 @@ export function ModelChip({ models, value, onChange, disabled = false, error, on
     return (
       <span className={cn("inline-flex items-center gap-1.5 px-2 text-xs text-muted-foreground", className)} aria-busy="true">
         <LoaderCircle className="size-3.5 animate-spin" aria-hidden="true" />
-        Loading models…
+        <span className="@max-[559px]:sr-only">Loading models…</span>
       </span>
     );
   }
+  const chipText = modelLabel(value, models) ?? "Choose a model";
   return (
-    <span className={cn("relative inline-flex min-w-0 max-w-full", className)}>
+    <span
+      className={cn(
+        "relative inline-flex h-8 min-w-0 max-w-full items-center rounded-full border border-border text-[13px] font-medium text-foreground hover:bg-muted has-[select:focus-visible]:ring-3 has-[select:focus-visible]:ring-inset has-[select:focus-visible]:ring-ring/50 pointer-coarse:h-[44px]",
+        disabled && "opacity-60",
+        className,
+      )}
+    >
+      <span aria-hidden="true" className="min-w-0 truncate py-0 pr-7 pl-3">
+        {chipText}
+      </span>
       <select
         aria-label="Model"
         value={value}
         onChange={(e) => onChange(e.target.value)}
         disabled={disabled}
-        className="h-8 max-w-full min-w-0 cursor-pointer appearance-none truncate rounded-full border border-border bg-transparent py-0 pr-7 pl-3 text-xs font-medium text-foreground outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-default disabled:opacity-60 pointer-coarse:h-[44px]"
+        className="absolute inset-0 h-full w-full cursor-pointer appearance-none text-[16px] opacity-0 outline-none disabled:cursor-default"
       >
         {models.map((m) => (
           <option key={m.id} value={m.id} disabled={!m.enabled}>

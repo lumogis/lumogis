@@ -104,7 +104,7 @@ test.describe("LUM-853 chat empty-library state", () => {
     await expect(page.getByRole("textbox", { name: "Message" })).toBeInViewport();
 
     // The EmptyState sits below the transcript, not inside it.
-    const log = await page.getByRole("log", { name: /conversation transcript/i }).boundingBox();
+    const log = await page.getByRole("region", { name: /conversation transcript/i }).boundingBox();
     const h = await heading.boundingBox();
     expect(log && h && h.y >= log.y + log.height - 1).toBeTruthy();
 
@@ -119,7 +119,7 @@ test.describe("LUM-853 chat empty-library state", () => {
 
     await expect(page.getByRole("combobox", { name: "Model" })).toBeVisible({ timeout: 30_000 });
     // LUM-993: the one history line replaced the old "ephemeral" sentences.
-    await expect(page.getByText("Open chats stay in this tab. Closed chats are kept as summaries in History.")).toBeVisible();
+    await expect(page.getByText("Chats are saved to your account. Open them on any device.")).toBeVisible();
     await expect(page.getByRole("heading", { name: EMPTY_TITLE })).toHaveCount(0);
   });
 });

@@ -1,0 +1,14 @@
+{
+  "_synthetic": "SYNTHETIC - built from the anthropic SDK types (ThinkingEvent, ThinkingBlock, ToolUseBlock), not recorded from a live Claude call (no Anthropic key on the dev stack). Live replay of these blocks on the tool-result turn is an owner proof (LUM-1013 plan, Pass 0 step 4). Signatures are replaced by 'sig'.",
+  "events": [
+    {"type": "thinking", "thinking": "I should search the files for this."},
+    {"type": "text", "text": "Let me look."},
+    {"type": "content_block_stop", "content_block": {"type": "tool_use", "id": "toolu_1", "name": "search_files", "input": {"query": "tax"}}}
+  ],
+  "final_message_content": [
+    {"type": "thinking", "thinking": "I should search the files for this.", "signature": "sig"},
+    {"type": "text", "text": "Let me look."},
+    {"type": "tool_use", "id": "toolu_1", "name": "search_files", "input": {"query": "tax"}}
+  ],
+  "stop_reason": "tool_use"
+}

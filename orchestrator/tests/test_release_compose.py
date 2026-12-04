@@ -311,3 +311,15 @@ def test_ghcr_overlay_covers_every_lumogis_image():
             "    pull_policy: !reset null\n"
         )
         assert block in text, name
+
+
+def test_release_compose_sets_ollama_context_length(generated):
+    """LUM-974: Ollama's /v1 ignores a per-request context size, so the size is set on the
+    service; the Release file carries it and both env templates document it."""
+    _, doc, _ = generated
+    expected = "${OLLAMA_CONTEXT_LENGTH:-8192}"
+    assert doc["services"]["ollama"]["environment"]["OLLAMA_CONTEXT_LENGTH"] == expected
+    assert _repo_services()["ollama"]["environment"]["OLLAMA_CONTEXT_LENGTH"] == expected
+    for path in (_EXAMPLE_ENV, _ENV_EXAMPLE):
+        lines = path.read_text(encoding="utf-8").splitlines()
+        assert "# OLLAMA_CONTEXT_LENGTH=8192" in lines, path.name

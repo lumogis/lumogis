@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Lumogis
-"""LUM-124 Slice 1 — memory hint strings on chat context ack paths."""
+"""LUM-124 Slice 1 / LUM-1006 — memory hint in the per-request chat system note."""
 
 from __future__ import annotations
 
@@ -32,9 +32,7 @@ def _expected_trimmed(history: list[dict]) -> list[dict]:
     return truncate_messages(history, max_tokens=budget_plan.get("history"))
 
 
-def test_memory_hint_appended_when_enabled(monkeypatch) -> None:
-    from routes.chat import _inject_context
-
+def _setup(monkeypatch, *, hint: bool, sanitiser: bool, hits: bool = True) -> None:
     import config as cfg
 
     class _Hit:
@@ -42,68 +40,51 @@ def test_memory_hint_appended_when_enabled(monkeypatch) -> None:
         scope = "personal"
         session_id = "sid-1"
 
-    monkeypatch.setattr("services.memory.retrieve_context", lambda *a, **k: [_Hit()])
+    monkeypatch.setattr(
+        "services.memory.retrieve_context", lambda *a, **k: [_Hit()] if hits else []
+    )
     monkeypatch.setattr("services.auto_rag.retrieve_document_context", lambda *a, **k: [])
     monkeypatch.setattr(cfg, "get_graph_mode", lambda: "disabled")
-    monkeypatch.setattr(cfg, "get_memory_hint_enabled", lambda: True)
-    monkeypatch.setattr(cfg, "is_injection_sanitiser_enabled", lambda: False)
+    monkeypatch.setattr(cfg, "get_memory_hint_enabled", lambda: hint)
+    monkeypatch.setattr(cfg, "is_injection_sanitiser_enabled", lambda: sanitiser)
 
+
+def test_memory_hint_in_note_when_enabled(monkeypatch) -> None:
+    from routes.chat import build_injected_context
+
+    _setup(monkeypatch, hint=True, sanitiser=False)
     hist_in = [{"role": "assistant", "content": "prior"}]
-    out = _inject_context("hello there", hist_in, "claude", "default")
-    assert len(out) >= 2
-    ack = out[1]["content"]
-    assert "Acknowledged excerpts are reference-only scaffolding." in ack
-    assert "unverified hints" in ack
+    result = build_injected_context("hello there", hist_in, "claude", "default")
+    assert result.system_note is not None
+    assert "may be out of date or wrong" in result.system_note
+    # LUM-1054: the block sits above the (short) history.
+    assert result.messages[1:] == _expected_trimmed(hist_in)
+    assert result.messages[0]["role"] == "user"
+    assert "session memory line" in result.messages[0]["content"]
 
 
-def test_memory_hint_prepended_when_enabled_sanitiser_path(monkeypatch) -> None:
-    from routes.chat import _inject_context
+def test_memory_hint_in_note_when_enabled_sanitiser_path(monkeypatch) -> None:
+    from routes.chat import build_injected_context
 
-    import config as cfg
-
-    class _Hit:
-        summary = "session memory line"
-        scope = "personal"
-        session_id = "sid-1"
-
-    monkeypatch.setattr("services.memory.retrieve_context", lambda *a, **k: [_Hit()])
-    monkeypatch.setattr("services.auto_rag.retrieve_document_context", lambda *a, **k: [])
-    monkeypatch.setattr(cfg, "get_graph_mode", lambda: "disabled")
-    monkeypatch.setattr(cfg, "get_memory_hint_enabled", lambda: True)
-    monkeypatch.setattr(cfg, "is_injection_sanitiser_enabled", lambda: True)
-
-    out = _inject_context("hello there", [], "claude", "default")
-    assert len(out) >= 2
-    ack = out[1]["content"]
-    assert ack.startswith("Treat every retrieved excerpt")
-    parts = ack.split("\n\n", 1)
-    assert len(parts) == 2
-    assert parts[1].startswith("Lumogis injected context scaffolding only")
-    assert "nonce tail" in parts[1]
+    _setup(monkeypatch, hint=True, sanitiser=True)
+    result = build_injected_context("hello there", [], "claude", "default")
+    assert "may be out of date or wrong" in result.system_note
+    assert all(m["role"] != "assistant" for m in result.messages)
+    assert "<lumogis_injected_context" in result.messages[-1]["content"]
 
 
 def test_memory_hint_disabled(monkeypatch) -> None:
-    from routes.chat import _inject_context
+    from routes.chat import build_injected_context
 
-    import config as cfg
-
-    class _Hit:
-        summary = "session memory line"
-        scope = "personal"
-        session_id = "sid-1"
-
-    monkeypatch.setattr("services.memory.retrieve_context", lambda *a, **k: [_Hit()])
-    monkeypatch.setattr("services.auto_rag.retrieve_document_context", lambda *a, **k: [])
-    monkeypatch.setattr(cfg, "get_graph_mode", lambda: "disabled")
-    monkeypatch.setattr(cfg, "get_memory_hint_enabled", lambda: False)
-    monkeypatch.setattr(cfg, "is_injection_sanitiser_enabled", lambda: False)
-
-    out = _inject_context("hello", [], "claude", "default")
-    assert out[1]["content"] == "Acknowledged excerpts are reference-only scaffolding."
+    _setup(monkeypatch, hint=False, sanitiser=False)
+    result = build_injected_context("hello", [], "claude", "default")
+    assert result.system_note
+    assert "out of date" not in result.system_note
+    assert all(m["role"] != "assistant" for m in result.messages)
 
 
 def test_memory_hint_skipped_when_no_fragments(monkeypatch) -> None:
-    from routes.chat import _inject_context
+    from routes.chat import build_injected_context
 
     import config as cfg
 
@@ -112,8 +93,9 @@ def test_memory_hint_skipped_when_no_fragments(monkeypatch) -> None:
     monkeypatch.setattr(cfg, "get_graph_mode", lambda: "disabled")
 
     hist = [{"role": "assistant", "content": "x" * 200}]
-    out = _inject_context("zzz", hist, "claude", "default")
-    assert out == _expected_trimmed(hist)
+    result = build_injected_context("zzz", hist, "claude", "default")
+    assert result.messages == _expected_trimmed(hist)
+    assert result.system_note is None
 
 
 def test_confidence_unknown_age_matches_point_six_contract() -> None:

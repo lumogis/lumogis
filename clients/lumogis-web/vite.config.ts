@@ -21,7 +21,17 @@ export default defineConfig(({mode}) => {
 
   return {
     resolve: {
-      alias: {"@": fileURLToPath(new URL("./src", import.meta.url))},
+      alias: [
+        {find: "@", replacement: fileURLToPath(new URL("./src", import.meta.url))},
+        // lowlight's package entry re-exports its `all` and `common` grammar sets, and
+        // highlight.js is CommonJS, so the bundler cannot drop the ~190 grammars it
+        // pulls in (+290 KB gzip). `createLowlight` alone lives in lib/index.js, which the
+        // package `exports` map does not expose. Import it directly (LUM-1015).
+        {
+          find: /^lowlight$/,
+          replacement: fileURLToPath(new URL("./node_modules/lowlight/lib/index.js", import.meta.url)),
+        },
+      ],
     },
     plugins: [
       react(),

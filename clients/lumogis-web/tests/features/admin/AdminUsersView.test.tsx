@@ -1063,6 +1063,140 @@ describe("AdminUsersView — invites list and create dialog (LUM-993 Pass 6)", (
     await userEv.type(within(dialog).getByLabelText("Email"), "new@home.lan");
     await userEv.type(within(dialog).getByLabelText(/^password/i), "newpassword1234");
     await userEv.click(within(dialog).getByRole("button", { name: /^create$/i }));
-    expect(await within(dialog).findByRole("alert")).toHaveTextContent(/already in use/i);
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert).toHaveTextContent("Someone with that email already has an account.");
+    expect(alert).not.toHaveTextContent(/already in use/i);
+    await userEv.click(
+      within(await within(dialog).findByTestId("error-details")).getByText("Details for whoever looks after Lumogis"),
+    );
+    expect(await within(dialog).findByText(/already in use/i)).toBeInTheDocument();
+  });
+});
+
+// LUM-988 — the invite dialog's QR code. The origin rule itself is table-tested on `inviteQrUrl`
+// (tests/pwa/install/phoneAddress.test.ts); this proves the wiring, and that a typed address
+// never steers an invite.
+describe("AdminUsersView — invite QR (LUM-988)", () => {
+  const SECURE = "https://kq7f3r2abcdefghijklmnopqrs.homes.lumogis.app";
+  const TOKEN = "abc123def456ghi";
+  let originalFetch: typeof fetch;
+  beforeEach(() => {
+    originalFetch = globalThis.fetch;
+    seedSignedInDevice("a1");
+  });
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    vi.restoreAllMocks();
+  });
+
+  function mount(opts: { inviteUrl: string; secure?: boolean; suggested?: string | null }) {
+    const me = { id: "a1", email: "admin@home.lan", role: "admin" as const };
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const u = String(input);
+      if (u.startsWith(SECURE)) return new Response(null, { status: 200 });
+      const path = new URL(u, "http://localhost").pathname;
+      if (path === "/api/v1/auth/me") return jsonResponse(200, me);
+      if (path === "/api/v1/admin/users/invites" && init?.method === "POST") {
+        return jsonResponse(201, {
+          invite: {
+            id: "i1",
+            role: "user",
+            allows_shared: true,
+            created_by: "a1",
+            created_at: "2020-01-01T00:00:00Z",
+            expires_at: "2999-01-01T00:00:00Z",
+            used_at: null,
+            used_by: null,
+            revoked_at: null,
+            token_prefix: "abc123def456",
+          },
+          invite_url: opts.inviteUrl,
+          token: TOKEN,
+        });
+      }
+      if (path === "/api/v1/admin/users/invites") return jsonResponse(200, { invites: [] });
+      if (path === "/api/v1/admin/users") return jsonResponse(200, [me]);
+      if (path === "/api/v1/secure-address") return jsonResponse(200, { url: opts.secure ? SECURE : null });
+      if (path === "/api/v1/admin/secure-address")
+        return jsonResponse(200, {
+          lan_address: null,
+          suggested_address: opts.suggested ?? null,
+          detection_unavailable_reason: null,
+        });
+      return jsonResponse(404, {});
+    });
+    globalThis.fetch = fetchImpl as unknown as typeof fetch;
+    const store = new AccessTokenStore();
+    const client = new ApiClient({ tokens: store, fetchImpl: fetchImpl as unknown as typeof fetch });
+    return render(
+      <AuthProvider client={client} tokens={store} skipRefreshOnMount>
+        <AdminUsersView />
+      </AuthProvider>,
+    );
+  }
+
+  async function generate() {
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: /^invite member$/i }));
+    await user.click(screen.getByRole("button", { name: /generate invite link/i }));
+    return user;
+  }
+
+  it("a secure address: Show QR code draws it, labelled generically, with no second text copy of the token", async () => {
+    const view = mount({ inviteUrl: `/invite?token=${TOKEN}`, secure: true });
+    const user = await generate();
+    await user.click(await screen.findByRole("button", { name: "Show QR code" }));
+    expect(screen.getByRole("button", { name: "Hide QR code" })).toHaveAttribute("aria-expanded", "true");
+    // While the chunk loads, and after: no text node holds the token (the link field is a value, not text).
+    expect(view.container.textContent).not.toContain(TOKEN);
+    expect(await screen.findByRole("img", { name: "QR code for the invite link" })).toBeInTheDocument();
+    expect(view.container.textContent).not.toContain(TOKEN);
+    expect(document.body.textContent).toContain(`It opens ${SECURE}.`);
+    expect(screen.getByText("If your phone can't open it, use the home network address.")).toBeInTheDocument();
+  });
+
+  it("with a plain alternative the switch moves the QR to the home network address", async () => {
+    mount({ inviteUrl: `/invite?token=${TOKEN}`, secure: true, suggested: "192.168.1.20" });
+    const user = await generate();
+    await user.click(await screen.findByRole("button", { name: "Show QR code" }));
+    const plain = await screen.findByRole("switch", { name: "Use the home network address instead" });
+    await user.click(plain);
+    await waitFor(() => expect(document.body.textContent).toContain("It opens http://192.168.1.20"));
+  });
+
+  it("a typed address alone gives no QR toggle (R11): it must not decide where an invite goes", async () => {
+    localStorage.setItem("lumogis:phone-address", "http://192.168.1.50");
+    mount({ inviteUrl: `/invite?token=${TOKEN}` });
+    await generate();
+    await screen.findByDisplayValue(`${window.location.origin}/invite?token=${TOKEN}`);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByRole("button", { name: "Show QR code" })).toBeNull();
+    expect(screen.getByText(/This link only works on this computer/)).toBeInTheDocument();
+  });
+
+  it("nothing resolved → no toggle, and the 'only works on this computer' line stays", async () => {
+    mount({ inviteUrl: `/invite?token=${TOKEN}` });
+    await generate();
+    await screen.findByText(/This link only works on this computer/);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByRole("button", { name: "Show QR code" })).toBeNull();
+  });
+
+  it("a pinned origin's link is the QR's link unchanged, and the caption names that origin", async () => {
+    mount({ inviteUrl: `https://lumogis.example.com/invite?token=${TOKEN}` });
+    const user = await generate();
+    await user.click(await screen.findByRole("button", { name: "Show QR code" }));
+    await screen.findByRole("img", { name: "QR code for the invite link" });
+    expect(document.body.textContent).toContain("It opens https://lumogis.example.com.");
+  });
+
+  it("a new link or closing the dialog hides the QR again", async () => {
+    mount({ inviteUrl: `/invite?token=${TOKEN}`, secure: true });
+    const user = await generate();
+    await user.click(await screen.findByRole("button", { name: "Show QR code" }));
+    await screen.findByRole("img", { name: "QR code for the invite link" });
+    await user.click(screen.getByRole("button", { name: /generate another link/i }));
+    await waitFor(() => expect(screen.queryByRole("img", { name: "QR code for the invite link" })).toBeNull());
+    expect(await screen.findByRole("button", { name: "Show QR code" })).toBeInTheDocument();
   });
 });

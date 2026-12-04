@@ -98,7 +98,7 @@ describe("AdminSearchSettingsView", () => {
     await waitFor(() => expect(bodies.length).toBe(1));
     expect(bodies[0]).toMatchObject({ reranker_enabled: true });
 
-    expect(await screen.findByText(/Change pending — restart orchestrator/i)).toBeTruthy();
+    expect(await screen.findByText(/Change pending — restart Lumogis/i)).toBeTruthy();
     expect(getCount).toBe(1);
   });
 
@@ -131,7 +131,7 @@ describe("AdminSearchSettingsView", () => {
 
     renderView(fetchImpl);
 
-    expect(await screen.findByText(/Change pending — restart orchestrator/i)).toBeTruthy();
+    expect(await screen.findByText(/Change pending — restart Lumogis/i)).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Save & restart stack/i })).toBeNull();
   });
 
@@ -190,7 +190,7 @@ describe("AdminSearchSettingsView", () => {
     await user.click(await screen.findByRole("switch", { name: /better search ranking/i }));
     expect(screen.queryByRole("button", { name: /Save & restart stack/i })).toBeNull();
     await user.click(screen.getByRole("button", { name: "Save retrieval settings" }));
-    expect(await screen.findByText(/Restart the Lumogis orchestrator process manually/i)).toBeTruthy();
+    expect(await screen.findByText(/Restart Lumogis manually/i)).toBeTruthy();
   });
 
   it("save without restart does not POST /settings/restart", async () => {
@@ -226,7 +226,7 @@ describe("AdminSearchSettingsView", () => {
     const user = userEvent.setup();
     await user.click(await screen.findByRole("switch", { name: /better search ranking/i }));
     await user.click(screen.getByRole("button", { name: "Save retrieval settings" }));
-    await screen.findByText(/Change pending — restart orchestrator/i);
+    await screen.findByText(/Change pending — restart Lumogis/i);
     expect(
       fetchMock.mock.calls.some(
         ([url, init]) => String(url).endsWith("/settings/restart") && init?.method === "POST",

@@ -16,11 +16,11 @@
 // LUM-844: pause/resume is a row action, not an edit field, and a paused row
 // hides Sync now because `POST /sources/{id}/sync` refuses it (409 source_paused).
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { useState } from "react";
 
 import { ApiError } from "../../api/client";
 import { useAuth } from "../../auth/AuthProvider";
+import { useOnboardingArrivalFocus } from "../onboarding/useOnboardingArrivalFocus";
 import {
   deleteSource,
   listSources,
@@ -162,67 +162,11 @@ export function SourcesView(): JSX.Element {
     setRetryVars(null);
   };
 
-  // LUM-282. The onboarding handoff closes its modal by NAVIGATING here, and
-  // `ModalFrame`'s focus restoration (`prev?.isConnected && prev.focus()`) was
-  // written for same-page dismissal: after a route change the element it wants
-  // to restore is disconnected, the guard fails, and focus falls to <body>. A
-  // keyboard or screen-reader user would get no landing point at the most
-  // consequential click in that flow.
-  //
-  // Gated on the navigation state so an ordinary visit to /settings/sources does not
-  // steal focus — this only fires for the arrival the handoff creates.
-  const navigate = useNavigate();
-  const { pathname, state } = useLocation();
-  const fromOnboarding = (state as { fromOnboarding?: boolean } | null)?.fromOnboarding === true;
-  const focusLandedRef = useRef(false);
-
-  // Scrub the flag once it has been used. `location.state` belongs to the
-  // HISTORY ENTRY, not to the visit: leaving it set means that every later
-  // return to this entry — Back from anywhere, forward again, a restored
-  // session — remounts this view with a fresh `focusedRef` and the same
-  // `fromOnboarding: true`, and yanks focus to the heading away from wherever
-  // the user had put it. The handoff is a one-time arrival; the state should be
-  // too. `replace` so this does not grow the history stack.
-  useEffect(() => {
-    if (fromOnboarding) navigate(pathname, { replace: true, state: null });
-  }, [fromOnboarding, navigate, pathname]);
-  // The heading is the Settings frame's (`SettingsPage` renders the one `<h1>`
-  // for every page and shares its ref); rendered alone, there is no frame
-  // heading and this does nothing.
+  // LUM-282: arrival focus after the onboarding handoff. The heading is the Settings frame's
+  // (`SettingsPage` renders the one `<h1>` for every page and shares its ref); rendered alone,
+  // there is no frame heading and this does nothing.
   const frameHeading = useSettingsHeading();
-  useEffect(() => {
-    // Latch success, not attempt — otherwise a failed first try blocks later
-    // retries.
-    if (!fromOnboarding || focusLandedRef.current) return;
-    // VERIFY, don't assume. When we arrive from the onboarding handoff the
-    // modal that sent us is usually STILL MOUNTED: `navigate` runs on a
-    // microtask after the completion resolves, while the gate only unmounts
-    // the modal a macrotask later (query-core's notifyManager defers observer
-    // notification). Until it does, `ModalFrame` holds `inert` on `#root` —
-    // and an inert subtree cannot take focus, so this first call is a
-    // spec-compliant no-op in a real browser. Focus would then sit on the
-    // handoff button until that unmounts, and land on <body>.
-    //
-    // The lift and this retry are BOTH `setTimeout(0)` work — order is not
-    // guaranteed — so one macrotask is not always enough. A short chain is.
-    //
-    // jsdom does NOT enforce inert (measured: focus succeeds inside an inert
-    // subtree), so no unit test in this repo can catch that without mocking.
-    // The Playwright case in `onboarding_dismiss_persists.spec.ts` is the one
-    // that can.
-    const tryFocus = (attemptsLeft: number) => {
-      const node = frameHeading?.current;
-      if (focusLandedRef.current || !node || !node.isConnected) return;
-      node.focus();
-      if (document.activeElement === node) {
-        focusLandedRef.current = true;
-        return;
-      }
-      if (attemptsLeft <= 0) return;
-      window.setTimeout(() => tryFocus(attemptsLeft - 1), 0);
-    };
-    tryFocus(3);
-  }, [fromOnboarding, frameHeading]);
+  useOnboardingArrivalFocus(frameHeading);
 
   const q = useQuery({
     queryKey: SOURCES_KEY,

@@ -109,7 +109,7 @@ test("household KB demo: admin shares → member finds + asks", async ({ browser
     await loginAs(member, MEMBER.email, MEMBER.password);
     await member.goto("/search");
     await beat(member);
-    await humanType(member, () => member.getByPlaceholder("Search memories and entities…"), MEMBER_QUERY);
+    await humanType(member, () => member.getByPlaceholder("Search memories and entries…"), MEMBER_QUERY);
     await member.keyboard.press("Enter");
     // The money shot: the doc the ADMIN shared appears in the MEMBER's results.
     await member.getByText(SAMPLE_DOC_NAME).first().waitFor({ timeout: 30_000 });

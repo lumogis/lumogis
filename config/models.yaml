@@ -17,14 +17,30 @@ models:
     model: claude-sonnet-4-20250514
     api_key_env: ANTHROPIC_API_KEY
     tools: true
+    vision: true
+    # Thinking (LUM-1013), shown in Lumogis Web under "Thinking". It costs output tokens
+    # on your key. off = never; budget = {"type": "enabled", budget_tokens} (Claude 4 /
+    # Sonnet 4.5 and older); adaptive = {"type": "adaptive", display: summarized} (Claude
+    # 4.6 and newer, Claude 5) — per Anthropic's extended-thinking docs, mapping UNVERIFIED
+    # as of 2026-11-25 (no network read of the docs in this build).
+    # If Anthropic refuses the value, Lumogis answers without thinking and logs
+    # model_thinking_rejected.
+    # Ships off until a live call proves the tool-turn replay: set `thinking: budget`
+    # to see Claude's thinking.
+    thinking: "off"            # quoted: a bare off is read as false
+    thinking_budget: 2048      # tokens, at least 1024
+    # Example for a newer model:
+    #   thinking: adaptive
     # proxy_url: http://litellm:4000  # uncomment to route through LiteLLM
 
   # Default local chat model — pulled on first start (OLLAMA_EXTRA_MODELS in .env).
+  # Kept small to fit the 8 GB minimum: about 2.7 GB loaded at context 8192 (LUM-1008).
   llama:
     adapter: openai
     model: llama3.2:3b
     base_url: http://ollama:11434/v1
     tools: false
+    vision: false
     context_budget: 8192
 
   # --- Local models via Ollama ---
@@ -36,7 +52,10 @@ models:
   # librechat.yaml regeneration (triggered on orchestrator restart).
   # Default bootstrap shape: config/librechat.coldstart.yaml (librechat.yaml is gitignored).
   # These commented entries are reference examples only — define them
-  # explicitly if you need non-default settings (tools, context_budget).
+  # explicitly if you need non-default settings (tools).
+  # A pulled model plans its prompts within OLLAMA_CONTEXT_LENGTH (default 8192, set
+  # on the ollama service in docker-compose.yml). A context_budget above that is
+  # capped to it: Ollama runs every model at one context size.
   #
   # llama:
   #   adapter: openai
@@ -65,6 +84,7 @@ models:
     base_url: https://api.openai.com/v1
     api_key_env: OPENAI_API_KEY
     tools: true
+    vision: true
     optional: true
 
   grok:
@@ -73,6 +93,7 @@ models:
     base_url: https://api.x.ai/v1
     api_key_env: XAI_API_KEY
     tools: false
+    vision: false
     optional: true
 
   perplexity:
@@ -81,6 +102,7 @@ models:
     base_url: https://api.perplexity.ai
     api_key_env: PERPLEXITY_API_KEY
     tools: false
+    vision: false
     optional: true
 
   gemini:
@@ -89,6 +111,7 @@ models:
     base_url: https://generativelanguage.googleapis.com/v1beta/openai/
     api_key_env: GEMINI_API_KEY
     tools: false
+    vision: true
     optional: true
 
   mistral:
@@ -97,6 +120,7 @@ models:
     base_url: https://api.mistral.ai/v1
     api_key_env: MISTRAL_API_KEY
     tools: false
+    vision: false
     optional: true
 
 # --- Background model tasks (LUM-877) -----------------------------------------
@@ -120,8 +144,9 @@ models:
 #     failover: a listed model that is down fails the job; it does not move to the
 #     next entry.
 #   * List model aliases (qwen2.5), not Ollama tags (qwen2.5:7b). A model pulled
-#     into Ollama has no context_budget, so prompts are sized to 2048 tokens; define
-#     it under models: with a context_budget for larger prompts.
+#     into Ollama is sized to OLLAMA_CONTEXT_LENGTH (default 8192; a context_budget
+#     under models: above it is capped to it). Other models without a context_budget
+#     are sized to 2048 tokens.
 #   * Under privacy mode `local_only`, a listed cloud model is skipped, and the
 #     privacy fallback may choose a different local model.
 #

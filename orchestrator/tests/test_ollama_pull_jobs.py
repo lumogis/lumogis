@@ -50,6 +50,15 @@ class TestOllamaPullJobsService(unittest.TestCase):
             with self.assertRaises(JobAlreadyRunning):
                 create_job("tinyllama")
 
+    def test_create_job_refused_during_startup_install(self):
+        meta = MagicMock()
+        meta.fetch_one.return_value = None  # no admin pull running
+        with patch("services.ollama_pull_jobs._meta", return_value=meta):
+            with patch("services.ollama_model_install.in_progress", return_value=True):
+                with self.assertRaises(JobAlreadyRunning):
+                    create_job("tinyllama")
+            meta.fetch_one.assert_not_called()  # refused before inserting
+
     def test_get_active_job_returns_running(self):
         meta = MagicMock()
         meta.fetch_one.return_value = {

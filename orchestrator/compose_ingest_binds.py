@@ -24,15 +24,37 @@ def extra_container_path(index: int) -> str:
     return f"/data-{index}"
 
 
+def _windows_drive_path(stripped: str) -> str:
+    """``/host/c/Users/x`` → ``C:/Users/x``. Callers guarantee the ``/host/`` prefix."""
+    parts = stripped[len("/host/") :].split("/", 1)
+    drive = parts[0].upper()
+    rest = parts[1] if len(parts) > 1 else ""
+    return f"{drive}:/{rest}"
+
+
+def env_root_value(path: str, *, host_os: str | None = None) -> str:
+    """The value written as ``FILESYSTEM_ROOT`` for the primary ingest path.
+
+    Windows + ``/host/…`` → drive form; otherwise the path unchanged. It does not
+    strip: the stored path is already stripped, and the writer must see exactly what
+    it is given (``config.ingest_path_env_problem`` checks this value, LUM-1019).
+
+    On non-Windows hosts it keeps ``/host/…`` while ``browse_path_to_bind_source``
+    strips the prefix; whether index 0 should strip too is unverified and out of
+    scope for LUM-1019 (critique R1).
+    """
+    os_key = (host_os if host_os is not None else os.environ.get("HOST_OS", "")).lower()
+    if os_key == "windows" and path.startswith("/host/"):
+        return _windows_drive_path(path)
+    return path
+
+
 def browse_path_to_bind_source(path: str, *, host_os: str | None = None) -> str:
     """Map in-container browse path to host path for compose bind source (pure string rules)."""
     stripped = path.strip()
     os_key = (host_os if host_os is not None else os.environ.get("HOST_OS", "")).lower()
     if os_key == "windows" and stripped.startswith("/host/"):
-        parts = stripped[len("/host/") :].split("/", 1)
-        drive = parts[0].upper()
-        rest = parts[1] if len(parts) > 1 else ""
-        return f"{drive}:/{rest}"
+        return _windows_drive_path(stripped)
     if stripped == "/host":
         return "/"
     if stripped.startswith("/host/"):

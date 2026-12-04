@@ -13,6 +13,14 @@ from pathlib import Path
 import pytest
 
 from services import backup_status as svc
+from services import data_folders
+
+
+@pytest.fixture(autouse=True)
+def _no_live_folder_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These suites patch ``svc._BACKUP_ROOT`` only, which does not reach the folder
+    check (``data_folders.BACKUP_ROOT``); the folder check has its own suite."""
+    monkeypatch.setattr(data_folders, "live_status", lambda: ([], []))
 
 
 def _write_snapshot(root: Path, snap_id: str, *, verify_status: str, created_at: str) -> None:
@@ -170,11 +178,17 @@ class _FakeStore:
             raise RuntimeError("database unavailable")
         if "capture_attachments" in query:
             assert "processing_status = 'stored'" in query
-            return [{"storage_key": k} for k in self.attachment_keys]
+            return [
+                {"id": f"a{i}", "capture_id": f"c{i}", "user_id": "u", "storage_key": k}
+                for i, k in enumerate(self.attachment_keys)
+            ]
         assert "FROM file_index" in query
         prefixes = [re.sub(r"\\(.)", r"\1", p)[:-1] for p in (params or ())]  # drop trailing '%'
-        rows = {fp for fp in self.file_paths if any(fp.startswith(pre) for pre in prefixes)}
-        return [{"file_path": fp} for fp in sorted(rows)]
+        rows = [fp for fp in self.file_paths if any(fp.startswith(pre) for pre in prefixes)]
+        return [
+            {"id": i, "user_id": "u", "scope": "personal", "file_path": fp}
+            for i, fp in enumerate(rows)
+        ]
 
 
 @pytest.fixture
@@ -389,8 +403,9 @@ def test_missing_files_counts_shared_projection_once(ws) -> None:
     ws.store.file_paths = [gone, gone]
     result = svc.count_missing_files()
     assert result is not None and result.total == 1
-    doc_query = next(q for q in ws.store.queries if "FROM file_index" in q[0])
-    assert "DISTINCT file_path" in doc_query[0]
+    # LUM-970: the rows are grouped by path in Python, so both rows are carried
+    items = list(data_folders.iter_missing_files())
+    assert len(items) == 1 and len(items[0].rows) == 2
 
 
 def test_missing_files_db_error_returns_none_and_no_warning(ws) -> None:

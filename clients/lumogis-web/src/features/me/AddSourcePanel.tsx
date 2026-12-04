@@ -109,9 +109,9 @@ export function AddSourcePanel({ onAdded }: { onAdded: () => void }): JSX.Elemen
     if (!(e instanceof ApiError)) return null;
     if (e.status === 429) return RATE_LIMITED;
     // `ApiError` surfaces the route's machine-readable `code` directly
-    // (client.ts:213) and `detail` carries the server's message.
+    // (client.ts:213). The cap is a fixed sentence here: server text is never shown.
     if (e.status === 422 && e.code === "source_cap_reached") {
-      return e.detail || "You've reached your source limit.";
+      return "You've reached your source limit. Remove one, then try again.";
     }
     return null;
   };

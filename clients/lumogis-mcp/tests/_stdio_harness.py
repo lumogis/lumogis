@@ -141,7 +141,11 @@ def apply_stdio_fast_start_env(monkeypatch) -> None:
 def stub_orchestrator_lifespan_for_stdio(monkeypatch) -> None:
     """Mirror orchestrator ``tests/conftest.py`` lifespan stubs for in-process uvicorn."""
     apply_stdio_fast_start_env(monkeypatch)
-    monkeypatch.setattr("db_default_user_remap.main", lambda: 0)
+    # main(post_bootstrap=...) since LUM-1009's in-app second remap pass.
+    monkeypatch.setattr("db_default_user_remap.main", lambda *_args, **_kwargs: 0)
+    # LUM-970's data-folder mount check refuses a start against this throwaway
+    # workspace; the orchestrator suite stubs it the same way (orchestrator/tests/conftest.py).
+    monkeypatch.setattr("services.data_folders.enforce_data_folders", lambda: None)
     monkeypatch.setattr("services.users.bootstrap_if_empty", lambda: None)
     monkeypatch.setattr("services.ingest.enqueue_initial_ingest_scan", lambda: False)
     monkeypatch.setattr("services.batch_queue.enqueue", lambda **_kwargs: 1)

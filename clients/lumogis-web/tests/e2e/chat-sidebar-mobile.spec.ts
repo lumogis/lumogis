@@ -9,6 +9,9 @@
 // responsive behaviour at a phone viewport (and the side-by-side layout at
 // desktop width as a counter-check).
 //
+// LUM-994: the list is one "Chats" list of saved chats; the old "Open in this tab"
+// section (per-tab threads) is gone, so no heading of that name may appear.
+//
 // Harness contract (same as chat-conversation-history / phase_2b specs):
 //   * The Lumogis stack must be running (Caddy + lumogis-web + orchestrator +
 //     Postgres) so the SPA shell + real auth flow work. There is no Playwright
@@ -17,7 +20,7 @@
 //       export LUMOGIS_WEB_SMOKE_EMAIL=...
 //       export LUMOGIS_WEB_SMOKE_PASSWORD='...'   # >= 12 chars
 
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect } from "@playwright/test";
 
 import {
   dismissOnboardingIfPresent,
@@ -25,14 +28,7 @@ import {
   loginWithSmokeCredentials,
   smokeCredsSkipMessage,
 } from "./smoke-auth";
-
-async function expectNoPageHorizontalOverflow(page: Page): Promise<void> {
-  const { scrollW, clientW } = await page.evaluate(() => ({
-    scrollW: document.documentElement.scrollWidth,
-    clientW: document.documentElement.clientWidth,
-  }));
-  expect(scrollW).toBeLessThanOrEqual(clientW + 1);
-}
+import { expectNoPageHorizontalOverflow } from "./layout";
 
 test.describe("Chat conversation sidebar — responsive collapse", () => {
   test.skip(!hasSmokeCreds, smokeCredsSkipMessage);
@@ -53,6 +49,7 @@ test.describe("Chat conversation sidebar — responsive collapse", () => {
     await page.getByRole("button", { name: "Chats" }).click();
     const sheet = page.getByRole("dialog", { name: "Chats" });
     await expect(sheet.getByTestId("conversation-sidebar")).toBeVisible();
+    await expect(sheet.getByRole("heading", { name: "Open in this tab" })).toHaveCount(0);
     await page.keyboard.press("Escape");
     await expect(sheet).toHaveCount(0);
 
@@ -69,6 +66,8 @@ test.describe("Chat conversation sidebar — responsive collapse", () => {
     const main = page.getByRole("region", { name: /^chat$/i });
     await expect(sidebar).toBeVisible();
     await expect(main).toBeVisible();
+    await expect(sidebar.getByRole("heading", { name: "Chats" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Open in this tab" })).toHaveCount(0);
 
     const sb = await sidebar.boundingBox();
     const mb = await main.boundingBox();

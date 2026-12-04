@@ -134,6 +134,9 @@ describe("AdminSharedItemsView", () => {
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("Couldn't fully unshare — please retry.");
     expect(alert.textContent ?? "").not.toContain("unshare_incomplete");
+    // The raw body is for admins only, under the sentence, in the collapsed details.
+    await ev.click(within(await screen.findByTestId("error-details")).getByText("Details for whoever looks after Lumogis"));
+    expect(await screen.findByText(/unshare_incomplete/)).toBeInTheDocument();
   });
 
   it("Cancel in the confirm dialog retracts nothing", async () => {

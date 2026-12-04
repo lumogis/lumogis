@@ -4,10 +4,13 @@
 import { useCallback, useMemo, type JSX } from "react";
 
 import { INVITE_ONBOARDING_STORAGE_KEY, type InviteOnboardingHintStored } from "../../api/invites";
-import { describeApiError } from "../../api/webPush";
+import { describeError } from "../../copy/errors";
 import { useAuth } from "../../auth/AuthProvider";
+import { ErrorDetails } from "@/components/page/ErrorDetails";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { snoozeAfterTour } from "../../pwa/install/dismissal";
+import { useInstallState } from "../../pwa/install/useInstallState";
 import { OnboardingModal } from "./OnboardingModal";
 import { useOnboardingStatus } from "./useOnboardingStatus";
 
@@ -28,9 +31,19 @@ export function OnboardingGate(): JSX.Element | null {
   const { query, completeOnboarding, completeError, clearCompleteError } = useOnboardingStatus(client);
   const inviteOnboarding = useMemo(() => readInviteOnboardingHint(), []);
 
+  const { platform } = useInstallState();
+
   const onComplete = useCallback(async () => {
     await completeOnboarding();
-  }, [completeOnboarding]);
+    // LUM-988: not an "add to Home Screen" sheet right after the tour, on an iPhone browser.
+    snoozeAfterTour(platform);
+  }, [completeOnboarding, platform]);
+
+  // describeError pretty-prints its details: describe once per error, not per render.
+  const loadError = useMemo(
+    () => (query.status === "error" ? describeError(query.error, { action: "load your setup steps" }) : null),
+    [query.status, query.error],
+  );
 
   if (query.status === "pending") {
     return null;
@@ -40,10 +53,11 @@ export function OnboardingGate(): JSX.Element | null {
     return (
       <Alert variant="destructive" className="rounded-none border-x-0 border-t-0">
         <AlertDescription className="flex flex-wrap items-center justify-center gap-2">
-          <span>Could not load onboarding state: {describeApiError(query.error)}.</span>
+          <span>{loadError?.message}</span>
           <Button type="button" size="sm" variant="outline" onClick={() => void query.refetch()}>
             Retry
           </Button>
+          <ErrorDetails details={loadError?.details} />
         </AlertDescription>
       </Alert>
     );

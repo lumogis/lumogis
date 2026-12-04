@@ -125,13 +125,13 @@ First-party SPA: **[`clients/lumogis-web/`](clients/lumogis-web/)**, served behi
 | **Core directly** | **http://localhost:8000** — Swagger at `/docs` |
 | **LibreChat** (`COMPOSE_PROFILES` contains `librechat`) | **http://localhost:3080**, on this machine only (published on `127.0.0.1`; it is not behind Caddy) — targets **`http://orchestrator:8000/v1`** (**[`config/librechat.coldstart.yaml`](config/librechat.coldstart.yaml)**)
 
-**Operators:** **`LUMOGIS_PUBLIC_ORIGIN`** is optional (see **`.env.example`**): when it is unset Lumogis accepts the address in the browser, so phones on your home network sign in over plain HTTP. Set it when you use a public name, a tunnel, or email password reset. Compose trusts only the Caddy container for `X-Forwarded-For` (`LUMOGIS_TRUSTED_PROXIES=caddy`); put an upstream proxy in front of Caddy (Tailscale Serve, a tunnel) in **`LUMOGIS_CADDY_TRUSTED_PROXIES`** (see **`.env.example`**). Playwright/Lighthouse/header checks live in **`clients/lumogis-web/README.md`** and **`Makefile`** targets `web-e2e*`, `web-caddy-headers*`.
+**Operators:** **`LUMOGIS_PUBLIC_ORIGIN`** is optional (see **`.env.example`**): when it is unset Lumogis accepts the address in the browser, so phones on your home network sign in over plain HTTP. Set it when you use a public name, a tunnel, or email password reset. Compose trusts only the Caddy container for `X-Forwarded-For` (`LUMOGIS_TRUSTED_PROXIES=caddy`); put an upstream proxy or tunnel in front of Caddy in **`LUMOGIS_CADDY_TRUSTED_PROXIES`** (see **`.env.example`**). Playwright/Lighthouse/header checks live in **`clients/lumogis-web/README.md`** and **`Makefile`** targets `web-e2e*`, `web-caddy-headers*`.
 
 ---
 
 ## Getting started
 
-**Prerequisites:** Docker with Compose v2 and at least 8 GB RAM.
+**Prerequisites:** Docker with Compose v2, at least 8 GB RAM and 30 GB free disk (the first download is about 8.5 GB); no GPU needed.
 
 Download two files from the latest release into an empty folder and start it. Nothing is built.
 
@@ -144,7 +144,7 @@ docker compose up -d
 
 Then open **http://localhost/** straight away and **create the admin account** (an email and a password, twice). Sign-in is on in a new install, and until the admin exists anyone who can reach this computer can create it. Lumogis generates its secrets on the first start and saves them in `.env`: keep a copy of that file. Update later with **`docker compose pull && docker compose up -d`** ([Upgrading](docs/deployment/upgrading.md): backups, pinning a version, going back).
 
-The full first-run guide — Ollama model pulls, migration checks, smoke test, and common errors — is in **[`docs/deployment/quickstart.md`](docs/deployment/quickstart.md)**.
+The full first-run guide — Ollama model pulls, migration checks, smoke test, and common errors — is in **[`docs/deployment/quickstart.md`](docs/deployment/quickstart.md)**. **Stuck?** Start at **[`docs/help.md`](docs/help.md)**.
 
 **From source (contributors):** `git clone https://github.com/lumogis/lumogis.git && cd lumogis && cp .env.example .env && docker compose up -d` builds the Lumogis images from the checkout, then open http://localhost and create the admin account; update it with `git pull && make update`. To pull the published images in a checkout instead, set **`COMPOSE_FILE=docker-compose.yml:docker-compose.ghcr.yml`** in `.env` (see **`.env.example`**).
 
@@ -158,7 +158,7 @@ After a few days of normal use (ingest + chat/search), run the baseline queries 
 
 ## Remote access
 
-Lumogis is reachable on your local network by default (**http://localhost/** or your LAN IP). For phones and laptops when someone is away from home, **Tailscale Serve** is the recommended path: it provides HTTPS (required for PWA install and Web Push) with no port forwarding and keeps traffic on your private tailnet rather than the public internet. See **[`docs/deployment/remote-access.md`](docs/deployment/remote-access.md)** for step-by-step setup; **Cloudflare Tunnel** is documented there as an alternative.
+Lumogis is reachable on your home network by default (**http://localhost/** on the Lumogis computer, or its address from other devices). Browsers allow the microphone, installing the app and notifications only over HTTPS, so turn on **Settings → Home address**: it gives Lumogis a free `https://….homes.lumogis.app` name with a real certificate on your home network. A Lumogis way to reach it securely from away from home is planned. See **[`docs/deployment/remote-access.md`](docs/deployment/remote-access.md)**.
 
 ---
 
@@ -184,7 +184,7 @@ Lumogis is reachable on your local network by default (**http://localhost/** or 
 
 | Add-on | How | Notes |
 |---|---|---|
-| Knowledge graph (FalkorDB + `lumogis-graph` service) | **`docker-compose.falkordb.yml`** + **`docker-compose.premium.yml`** + `GRAPH_MODE=service` | **`GRAPH_MODE` defaults to `disabled`**. `service` is the only mode that works on the standard Core image; `inprocess` needs a Core build that includes `services/lumogis-graph/`. Setup: the overlay header and [`services/lumogis-graph/README.md`](services/lumogis-graph/README.md); steps: [quickstart § Turn on the knowledge graph](docs/deployment/quickstart.md#turn-on-the-knowledge-graph), and the state in Admin → Knowledge graph; see **ADR-002** (`docs/decisions/002-graph-store-falkordb.md`) and **`docs/extending/extending-the-stack.md`** |
+| Knowledge graph (FalkorDB + `lumogis-graph` service) | **`docker-compose.falkordb.yml`** + **`docker-compose.premium.yml`** + `GRAPH_MODE=service` | **`GRAPH_MODE` defaults to `disabled`**. `service` is the only mode that works on the standard Core image; `inprocess` needs a Core build that includes `services/lumogis-graph/`. Setup: the overlay header and [`services/lumogis-graph/README.md`](services/lumogis-graph/README.md); steps: [quickstart § Turn on the knowledge graph](docs/deployment/quickstart.md#turn-on-the-knowledge-graph), and the state in **Settings → Knowledge graph**; see **ADR-002** (`docs/decisions/002-graph-store-falkordb.md`) and **`docs/extending/extending-the-stack.md`** |
 | LiteLLM | **`docker-compose.litellm.yml`** | Unified proxy overlay |
 | Activepieces | **`docker-compose.activepieces.yml`** | Automation UI |
 | GPU | **`docker-compose.gpu.yml`** | NVIDIA Container Toolkit (**[`docs/guides/gpu-setup.md`](docs/guides/gpu-setup.md)**). **Optional** — Ollama runs on CPU without it. `make dev` includes this overlay only when Docker reports an `nvidia` runtime; force with **`LUMOGIS_GPU=1`** (hard-fails if absent) or **`LUMOGIS_GPU=0`** (never use it). |

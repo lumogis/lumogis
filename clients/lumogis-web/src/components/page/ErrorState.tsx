@@ -13,6 +13,7 @@ import { cn } from "cn";
 import { help } from "@/copy/help";
 
 import { EmptyState, type EmptyStateAction } from "./EmptyState";
+import { ErrorDetails } from "./ErrorDetails";
 
 export interface ErrorStateProps {
   /** Short, plain-language headline. Defaults to a generic message. */
@@ -26,6 +27,8 @@ export interface ErrorStateProps {
   actions?: EmptyStateAction[];
   /** Show the "if this keeps happening" hint for technical or service failures. */
   doctorHint?: boolean;
+  /** Raw error text from describeError(); shown to admins only, collapsed. */
+  details?: string | null;
   className?: string;
 }
 
@@ -36,6 +39,7 @@ export function ErrorState({
   retryLabel = "Try again",
   actions = [],
   doctorHint = true,
+  details,
   className,
 }: ErrorStateProps): JSX.Element {
   const allActions: EmptyStateAction[] = [
@@ -50,8 +54,13 @@ export function ErrorState({
         icon={<TriangleAlert className="text-destructive" aria-hidden="true" />}
         actions={allActions}
       />
+      {details ? (
+        <div className="mx-auto -mt-6 w-full max-w-md px-4">
+          <ErrorDetails details={details} />
+        </div>
+      ) : null}
       {doctorHint ? (
-        <p className="m-0 -mt-6 pb-6 text-center text-xs text-muted-foreground">{help.errors.persistent}</p>
+        <p className={cn("m-0 pb-6 text-center text-xs text-muted-foreground", details ? "pt-2" : "-mt-6")}>{help.errors.persistent}</p>
       ) : null}
     </div>
   );

@@ -3,7 +3,9 @@
 //
 // Document library list page (LUM-160).
 
-import { useState } from "react";
+import { pageDocs } from "../../copy/helpDocs";
+import { help } from "../../copy/help";
+import { useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { useAuth } from "../../auth/AuthProvider";
@@ -21,6 +23,7 @@ import { originLabel } from "./documentOrigin";
 import { humanizeStoredName } from "../../util/humanizeStoredName";
 import { useDocuments, shareStatusLabel, statusLabel } from "./useDocuments";
 import { useDocumentsSseInvalidation } from "./useDocumentsSseInvalidation";
+import { useOnboardingArrivalFocus } from "../onboarding/useOnboardingArrivalFocus";
 import { DocumentUploadPanel } from "./DocumentUploadPanel";
 
 // A document is "shared with the household" from the list's perspective when
@@ -41,6 +44,8 @@ function shareBadge(doc: DocumentSummary): string {
 const HEADER_PROPS = {
   title: "Library",
   description: "Your documents, what Lumogis found in them, and who can see them.",
+  info: help.library.about,
+  docs: pageDocs("library"),
 };
 
 // On a phone each row stacks: the name takes the full width, the rest wrap below.
@@ -57,6 +62,9 @@ export function DocumentsPage(): JSX.Element {
   const { data, isLoading, error, refetch } = useDocuments(client);
   const [sharedOnly, setSharedOnly] = useState(false);
   useDocumentsSseInvalidation(tokens);
+  // LUM-1009: the tour's "Upload a file" handoff lands here and focuses the heading.
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  useOnboardingArrivalFocus(headingRef);
 
   const allDocuments = data?.documents ?? [];
   const documents = sharedOnly
@@ -66,7 +74,7 @@ export function DocumentsPage(): JSX.Element {
   if (isLoading) {
     return (
       <section data-testid="documents-page">
-        <PageHeader {...HEADER_PROPS} />
+        <PageHeader {...HEADER_PROPS} headingRef={headingRef} headingTabIndex={-1} />
         <LoadingPlaceholder label="Loading documents…">
           <div data-testid="documents-skeleton">
             <SkeletonText lines={6} />
@@ -89,7 +97,7 @@ export function DocumentsPage(): JSX.Element {
   if (allDocuments.length === 0) {
     return (
       <section data-testid="documents-page">
-        <PageHeader {...HEADER_PROPS} />
+        <PageHeader {...HEADER_PROPS} headingRef={headingRef} headingTabIndex={-1} />
         <DocumentUploadPanel client={client} />
         <EmptyState
           title="No documents yet"
@@ -104,7 +112,7 @@ export function DocumentsPage(): JSX.Element {
 
   return (
     <section data-testid="documents-page">
-      <PageHeader {...HEADER_PROPS} />
+      <PageHeader {...HEADER_PROPS} headingRef={headingRef} headingTabIndex={-1} />
       <DocumentUploadPanel client={client} />
       <div className="mb-3 flex items-center gap-2">
         <Checkbox
@@ -127,8 +135,8 @@ export function DocumentsPage(): JSX.Element {
             <TableRow>
               <TableHead>Name</TableHead>
               <TableHead>Type</TableHead>
-              <TableHead>Entities</TableHead>
-              <TableHead>Scope</TableHead>
+              <TableHead>Entries</TableHead>
+              <TableHead>Who sees it</TableHead>
               <TableHead>Status</TableHead>
               <TableHead>Indexed</TableHead>
             </TableRow>
@@ -162,7 +170,7 @@ export function DocumentsPage(): JSX.Element {
                   </TableCell>
                   <TableCell className="text-muted-foreground">{doc.file_type || "—"}</TableCell>
                   <TableCell className="text-muted-foreground">
-                    <span className="sm:hidden">Entities: </span>
+                    <span className="sm:hidden">Entries: </span>
                     {doc.entity_count}
                   </TableCell>
                   <TableCell>{shareBadge(doc)}</TableCell>

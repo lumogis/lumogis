@@ -286,7 +286,7 @@ class _IsolationStore:
             return
 
         if q.startswith("insert into file_index"):
-            file_path, file_hash, file_type, chunk_count, user_id = p
+            file_path, file_hash, file_type, chunk_count, user_id, *_ingest_cols = p
             self.file_index[(user_id, file_path)] = {
                 "file_path": file_path,
                 "file_hash": file_hash,
@@ -744,7 +744,7 @@ class _SearchOnceProvider:
             )
         return LLMResponse(text=last_tool_msg["content"], stop_reason="stop")
 
-    def chat_stream(self, messages, tools=None, system=None, max_tokens=4096):
+    def chat_stream(self, messages, tools=None, system=None, max_tokens=4096, thinking=False):
         from models.llm import LLMEvent
         from models.llm import LLMToolCall
 

@@ -36,6 +36,7 @@ import config
 from services import entity_constraints
 from services import entity_name_rules
 from services import entity_quality
+from services import llm_truncation
 from services import task_models
 
 _log = logging.getLogger(__name__)
@@ -132,6 +133,8 @@ def extract_entities(session_text: str, *, user_id: str | None = None) -> list[E
                 ),
                 max_tokens=1024,
             )
+            # A cut-off answer is not retried: the same max_tokens would cut it again.
+            response = llm_truncation.require_complete(response, task="entity_extraction")
             data = parse_json_list(response.text)
             if data is not None:
                 break
@@ -400,6 +403,14 @@ def _insert_new_entity(entity: ExtractedEntity, user_id: str, ms) -> str:
     return entity_id
 
 
+_RELATION_INSERT_SQL = (
+    "INSERT INTO entity_relations "
+    "(source_id, relation_type, evidence_type, evidence_id, user_id) "
+    "VALUES (%s, %s, %s, %s, %s) "
+    "ON CONFLICT (source_id, evidence_id, relation_type, user_id) DO NOTHING"
+)
+
+
 def _upsert_entity(
     entity: ExtractedEntity,
     evidence_id: str,
@@ -429,7 +440,37 @@ def _upsert_entity(
         (user_id, entity.name, entity.name),
     )
 
-    decision = resolve_entity(entity, existing)
+    relation_type = {
+        "SESSION": "MENTIONED_IN_SESSION",
+        "MEMORY": "MENTIONED_IN_MEMORY",  # LUM-291 — MCP-originated provenance
+    }.get(evidence_type, "MENTIONED_IN_DOCUMENT")
+
+    # LUM-994 — once per evidence. A re-summary of a growing chat and a re-read of
+    # an unchanged document store the same entity for the same evidence again; the
+    # entity this evidence was already counted against wins over whatever
+    # ``resolve_entity`` would pick (another same-named row would count the evidence
+    # twice). ``ORDER BY entity_id`` keeps the pick deterministic.
+    # SCOPE-EXEMPT: write-side lookup narrowed to the caller's own personal rows.
+    already = ms.fetch_one(
+        "SELECT e.entity_id, e.name, e.entity_type, e.aliases, e.context_tags, "
+        "       e.mention_count, e.is_staged "
+        "FROM entities e "
+        "WHERE e.user_id = %s AND e.scope = 'personal' AND e.published_from IS NULL "
+        "  AND ("
+        "  lower(e.name) = lower(%s) "
+        "  OR lower(%s) = ANY(SELECT lower(a) FROM unnest(e.aliases) a)"
+        ") "
+        "  AND EXISTS (SELECT 1 FROM entity_relations r "
+        "              WHERE r.source_id = e.entity_id AND r.evidence_id = %s "
+        "                AND r.relation_type = %s AND r.user_id = %s) "
+        "ORDER BY e.entity_id LIMIT 1",
+        (user_id, entity.name, entity.name, evidence_id, relation_type, user_id),
+    )
+    if already is not None:
+        existing = already
+        decision = "recorded"
+    else:
+        decision = resolve_entity(entity, existing)
 
     # What the Qdrant point and ENTITY_CREATED carry. New / ambiguous entries:
     # the incoming mention. Merge: the entry's canonical name and stored type,
@@ -440,7 +481,28 @@ def _upsert_entity(
     out_aliases = entity.aliases
     out_tags = entity.context_tags
 
-    if decision == "merge" and existing:
+    if decision == "recorded" and existing:
+        # Already counted for this evidence: merge aliases and tags only. No
+        # mention_count change, no promotion, no new row, no review_queue row.
+        entity_id = existing["entity_id"]
+        merged_aliases = [
+            a
+            for a in list({*(existing["aliases"] or []), *entity.aliases})
+            if a.lower() != existing["name"].lower()
+        ]
+        merged_tags = list({*(existing["context_tags"] or []), *entity.context_tags})
+        out_name = existing["name"]
+        out_type = existing.get("entity_type") or entity.entity_type
+        out_aliases = merged_aliases
+        out_tags = merged_tags
+        ms.execute(
+            "UPDATE entities SET aliases = %s, context_tags = %s, updated_at = NOW() "
+            "WHERE entity_id = %s",
+            (merged_aliases, merged_tags, entity_id),
+        )
+        _log.debug("Entity %r already recorded for this evidence (id=%s)", entity.name, entity_id)
+
+    elif decision == "merge" and existing:
         entity_id = existing["entity_id"]
         # NOTE (LUM-161): the alias array below is computed from an unlocked
         # read, so a rename committed in between can lose its kept old name (and
@@ -471,7 +533,21 @@ def _upsert_entity(
             or new_mention_count >= promote_on_count
         )
 
-        if should_promote:
+        # LUM-994 — the relation row is the "counted for this evidence" record: the
+        # +1 and any promotion run only when this insert really added it.
+        relation_row = ms.fetch_one(
+            _RELATION_INSERT_SQL + " RETURNING source_id",
+            (entity_id, relation_type, evidence_type, evidence_id, user_id),
+        )
+        relation_inserted = relation_row is not None
+
+        if not relation_inserted:
+            ms.execute(
+                "UPDATE entities SET aliases = %s, context_tags = %s, updated_at = NOW() "
+                "WHERE entity_id = %s",
+                (merged_aliases, merged_tags, entity_id),
+            )
+        elif should_promote:
             ms.execute(
                 "UPDATE entities "
                 "SET mention_count = mention_count + 1, "
@@ -532,17 +608,14 @@ def _upsert_entity(
         # decision == "new" — no match or zero tag overlap → fresh entity
         entity_id = _insert_new_entity(entity, user_id, ms)
 
-    relation_type = {
-        "SESSION": "MENTIONED_IN_SESSION",
-        "MEMORY": "MENTIONED_IN_MEMORY",  # LUM-291 — MCP-originated provenance
-    }.get(evidence_type, "MENTIONED_IN_DOCUMENT")
-    ms.execute(
-        "INSERT INTO entity_relations "
-        "(source_id, relation_type, evidence_type, evidence_id, user_id) "
-        "VALUES (%s, %s, %s, %s, %s) "
-        "ON CONFLICT (source_id, evidence_id, relation_type, user_id) DO NOTHING",
-        (entity_id, relation_type, evidence_type, evidence_id, user_id),
-    )
+    if decision not in ("merge", "recorded"):
+        # new / ambiguous: the entity row is fresh, so the relation is new too. (The
+        # merge branch inserted its relation above, before counting; a recorded one
+        # already has it.)
+        ms.execute(
+            _RELATION_INSERT_SQL,
+            (entity_id, relation_type, evidence_type, evidence_id, user_id),
+        )
 
     # One point per surface form: an alias-matched mention adds a second point
     # for the same entity_id. Lookups resolve through payload entity_id; rename

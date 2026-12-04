@@ -6,9 +6,10 @@
 // and the shared entries she has hidden. Removing a name is the undo of a delete; it
 // then offers to re-read the documents that mentioned the entry, because removing the
 // name alone teaches Lumogis nothing about what is already in them.
-// Rebuilt on the shared components in LUM-993 plan B Pass 6 (a section per list;
-// "Remove" is the undo of a delete, so it needs no confirm).
+// Rebuilt on the shared components in LUM-993 plan B Pass 6 (a section per list).
+// "Remove" asks first (LUM-1016): taking a name off the list lets Lumogis learn it again.
 
+import { notifyDone, notifyRemoved } from "@/copy/feedback";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link } from "react-router-dom";
@@ -29,6 +30,7 @@ import { useAuth } from "../../auth/AuthProvider";
 import { EmptyState } from "../../components/page/EmptyState";
 import { ErrorState } from "../../components/page/ErrorState";
 import { LoadingPlaceholder, SkeletonText } from "../../components/page/LoadingState";
+import { useConfirm } from "../../components/page/ConfirmDialog";
 import { PageSection } from "../../components/page/PageSection";
 import { Alert, AlertDescription } from "../../components/ui/alert";
 import { Button } from "../../components/ui/button";
@@ -52,6 +54,7 @@ export function MeWontLearnView(): JSX.Element {
   const qc = useQueryClient();
   const [err, setErr] = useState<string | null>(null);
   const [offer, setOffer] = useState<Offer | null>(null);
+  const { confirm, dialog } = useConfirm();
 
   const listQ = useQuery({
     queryKey: QUERY_KEY,
@@ -68,6 +71,7 @@ export function MeWontLearnView(): JSX.Element {
       removeNameRule(client, { kind: v.kind, name_norm: v.name_norm, entity_type: v.entity_type }),
     onSuccess: (res: RemoveNameRuleResponse, v) => {
       setErr(null);
+      notifyRemoved("name");
       if (v.kind === "block" && (res.reread_documents.length > 0 || res.restored_corrections.length > 0)) {
         setOffer((prev) => ({
           id: (prev?.id ?? 0) + 1,
@@ -96,10 +100,25 @@ export function MeWontLearnView(): JSX.Element {
     mutationFn: (entityId: string) => unhideEntity(client, entityId),
     onSuccess: () => {
       setErr(null);
+      notifyDone("Shown again.");
       refresh();
     },
     onError: () => setErr("Couldn't show that again. Try again."),
   });
+
+  const removeAfterAsking = async (v: {
+    kind: "block" | "retype";
+    name_norm: string;
+    entity_type: string;
+    label: string;
+  }): Promise<void> => {
+    const ok = await confirm({
+      title: `Remove ${v.label}?`,
+      description: `Lumogis may learn ${v.label} again from your documents and chats.`,
+      confirmLabel: "Remove",
+    });
+    if (ok) removeM.mutate(v);
+  };
 
   const data = listQ.data;
 
@@ -146,7 +165,7 @@ export function MeWontLearnView(): JSX.Element {
                     block={b}
                     busy={removeM.isPending}
                     onRemove={() =>
-                      removeM.mutate({
+                      void removeAfterAsking({
                         kind: "block",
                         name_norm: b.name_norm,
                         entity_type: b.entity_type,
@@ -188,7 +207,7 @@ export function MeWontLearnView(): JSX.Element {
                       disabled={removeM.isPending}
                       aria-label={`Remove kind correction for ${c.display_name}`}
                       onClick={() =>
-                        removeM.mutate({
+                        void removeAfterAsking({
                           kind: "retype",
                           name_norm: c.name_norm,
                           entity_type: c.from_type,
@@ -247,6 +266,7 @@ export function MeWontLearnView(): JSX.Element {
           </PageSection>
         </>
       )}
+      {dialog}
     </section>
   );
 }

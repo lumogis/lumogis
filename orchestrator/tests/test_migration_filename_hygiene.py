@@ -134,8 +134,20 @@ def test_next_free_integer_is_unambiguous() -> None:
     # say which fields are set without decrypting anything); 078-email-body
     # -digits landed the 79 step, 077-email-bounce the 78, 076-email-signature
     # the 77 and 075-email-body-text-stripped the 76.
-    # 085-instance-setup (LUM-981) landed the 86 step.
-    assert next_free == 86, (
+    # 086-web-chat-saved (LUM-994) landed the 87 step. 087/088 are LUM-970's (in flight
+    # on agent/lum-970); 089-web-messages-cut-off (LUM-1015) lands the 90 step. Until that
+    # branch merges, 087/088 are absent here, which is harmless: the runner applies every
+    # unapplied file in sorted order and this ratchet is max + 1.
+    # 085-instance-setup (LUM-981) landed the 86 step, 086-web-chat-saved (LUM-994)
+    # the 87 one, 087-data-folder-marks (LUM-970) the 88 one and
+    # 088-integrity-report (LUM-970 Pass 2) the 89 one.
+    # 090-file-index-ingest-version (LUM-972) lands the 91 step.
+    # 091-chat-attachments (LUM-1017) lands the 92 step.
+    # 092-member-instructions (LUM-1018) lands the 93 step.
+    # 093-web-messages-thinking-steps (LUM-1013) lands the 94 step.
+    # 094-web-messages-tree (LUM-1014) lands the 95 step.
+    # 095-web-message-ratings (LUM-1047) lands the 96 step.
+    assert next_free == 96, (
         f"next free migration integer is {next_free:03d}; update this assertion "
         "when adding migrations so the expected next number stays documented"
     )

@@ -6,9 +6,8 @@
 // `CaptureCard` — and opens a read-only `CaptureArchiveDetail` (never the
 // mutate-capable inbox detail panel).
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 
-import { ApiError } from "../../api/client";
 import { useAuth } from "../../auth/AuthProvider";
 import type { CaptureStatus } from "../../api/captures";
 import { EmptyState } from "../../components/page/EmptyState";
@@ -16,6 +15,7 @@ import { ErrorState } from "../../components/page/ErrorState";
 import { LoadingPlaceholder, SkeletonText } from "../../components/page/LoadingState";
 import { Button } from "../../components/ui/button";
 import { CaptureArchiveDetail } from "./CaptureArchiveDetail";
+import { describeError } from "../../copy/errors";
 import { CaptureCard } from "./CaptureCard";
 import { CAPTURE_PAGE_SIZE, useCaptureList } from "./useCaptureList";
 
@@ -28,6 +28,11 @@ export function CaptureArchiveView(): JSX.Element {
 
   const q = useCaptureList(client, ARCHIVE_STATUSES, limit);
 
+  const loadError = useMemo(
+    () => (q.error ? describeError(q.error) : null),
+    [q.error],
+  );
+
   if (q.isPending) {
     return (
       <LoadingPlaceholder label="Loading archive…">
@@ -36,13 +41,14 @@ export function CaptureArchiveView(): JSX.Element {
     );
   }
   if (q.isError) {
-    const detail =
-      q.error instanceof ApiError
-        ? q.error.status === 401
-          ? "You are signed out or your session expired."
-          : q.error.detail
-        : "Archive unavailable.";
-    return <ErrorState title="Could not load the archive" message={detail} onRetry={() => void q.refetch()} />;
+    return (
+      <ErrorState
+        title="Could not load the archive"
+        message={loadError?.message ?? "Lumogis couldn't load the archive."}
+        details={loadError?.details}
+        onRetry={() => void q.refetch()}
+      />
+    );
   }
 
   const { captures, total } = q.data;

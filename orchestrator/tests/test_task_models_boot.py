@@ -177,6 +177,13 @@ def test_config_entry_point_delegates(monkeypatch):
 
 
 def test_entry_without_context_budget_warns(monkeypatch, caplog):
+    # A cloud entry without a budget falls back to 2048 and warns; a pulled Ollama model
+    # does not: it gets the Ollama planning ceiling (LUM-974).
+    cloud = {k: v for k, v in CLOUD.items() if k != "context_budget"}
+    install(monkeypatch, models={"gpt": cloud}, tasks={"session_summary": ["gpt"]})
+    monkeypatch.setattr(config, "is_model_enabled", lambda *a, **k: True)
+    assert any("task_model_no_context_budget" in m and "gpt" in m for m in _boot(caplog))
+    caplog.clear()
     dyn = {
         "qwen": {
             "adapter": "openai",
@@ -187,7 +194,7 @@ def test_entry_without_context_budget_warns(monkeypatch, caplog):
         }
     }
     install(monkeypatch, tasks={"session_summary": ["qwen"]}, dynamic=dyn)
-    assert any("task_model_no_context_budget" in m and "qwen" in m for m in _boot(caplog))
+    assert not any("task_model_no_context_budget" in m for m in _boot(caplog))
     caplog.clear()
     install(monkeypatch, tasks={"session_summary": ["llama"]})
     assert not any("task_model_no_context_budget" in m for m in _boot(caplog))

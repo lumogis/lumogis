@@ -4,6 +4,8 @@
 
 The stored file is **not** deleted after ingest (dedup, re-open on server).
 Failed jobs are terminal for this kind — no automatic retry.
+While Core downloads its AI models at first start the queue does not claim this kind
+(LUM-1009): the job waits, it does not fail.
 """
 
 from __future__ import annotations
@@ -12,6 +14,8 @@ from pydantic import BaseModel
 from pydantic import Field
 from services.batch_queue import register_batch_handler
 from services.ingest import ingest_file
+
+from services import ollama_model_install
 
 
 class IngestUploadPayload(BaseModel):
@@ -22,7 +26,9 @@ class IngestUploadPayload(BaseModel):
     batch_id: str | None = Field(default=None, max_length=64)
 
 
-@register_batch_handler("ingest_upload", IngestUploadPayload)
+@register_batch_handler(
+    "ingest_upload", IngestUploadPayload, ready=ollama_model_install.jobs_may_run
+)
 def handle(*, user_id: str, payload: IngestUploadPayload, job_id: int) -> None:
     from services import ingest_progress as ip
 

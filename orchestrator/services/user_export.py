@@ -100,6 +100,9 @@ _USER_EXPORT_TABLES: tuple[str, ...] = (
     "sessions",
     "web_conversations",
     "web_messages",
+    # LUM-1047: no scope column (user_id-only filter); listed here so it imports after
+    # web_messages (FK).
+    "web_message_ratings",
     "notes",
     "audio_memos",
     "signals",
@@ -135,6 +138,8 @@ _USER_EXPORT_TABLES: tuple[str, ...] = (
     "notification_user_settings",
     # Privacy mode per-user restriction (LUM-194); no scope column.
     "privacy_user_settings",
+    # Personal instructions (LUM-1018); user_id PK, no scope column.
+    "member_instructions",
     # Email taxonomy + rules (LUM-629) — user-editable classification config,
     # composite PK (user_id, slug/rule_id), no scope column → user_id-only.
     "email_category_taxonomy",
@@ -221,6 +226,12 @@ _OMITTED_USER_TABLES: dict[str, str] = {
     "entity_hidden": "excluded (hides point at other members' entries; not portable)",
     "entity_deletions": "excluded (delete retry tombstones, ids only; operational)",
     "action_proposals": "excluded (Ask/Do proposal queue; operational, non-portable)",
+    # LUM-1017: a chat attachment row names a stored file under this instance's uploads
+    # folder. Once sent, the file is a Library document (``file_index``, exported); a file
+    # that was never sent is a draft the 24 h sweep removes.
+    "chat_attachments": (
+        "excluded (names files in this instance's uploads folder; sent ones are Library documents)"
+    ),
     # Bulk-cleanup job state (migration 061) — pending/backfilling/executing
     # state machine tied to this instance's live IMAP walk cursors, not
     # meaningful portable content. The organize log (undo-able outcomes it
@@ -1553,6 +1564,116 @@ def _strip_id_for_serial_table(table: str, row: dict) -> dict:
     return {k: v for k, v in row.items() if k != "id"}
 
 
+def _sort_web_messages_for_import(rows: list[dict]) -> None:
+    """Order ``web_messages`` rows for insertion (LUM-994).
+
+    The export reads rows unordered. A post-086 archive carries ``seq`` (kept as given by
+    the order trigger); a pre-086 one has none, so insert in time order and let the
+    trigger number the rows.
+    """
+    rows.sort(
+        key=lambda r: (
+            r.get("seq") if r.get("seq") is not None else 0,
+            str(r.get("created_at") or ""),
+            str(r.get("message_id") or ""),
+        )
+    )
+
+
+def _assign_import_parents(rows: list[dict]) -> None:
+    """Link a pre-tree archive's rows into a line (LUM-1014); run after the import sort.
+
+    For each ``conversation_id`` where **no** row carries the key ``parent_message_id`` (an
+    archive from before migration 094, whose chats are linear) each row's parent becomes the
+    previous row's ``message_id`` in sort order (``None`` for the first). Rows from a tree
+    archive keep their values: an explicit parent plus a given ``seq`` means the database
+    trigger never defaults them.
+    """
+    has_key: dict[Any, bool] = {}
+    for r in rows:
+        cid = r.get("conversation_id")
+        has_key[cid] = has_key.get(cid, False) or "parent_message_id" in r
+    previous: dict[Any, Any] = {}
+    for r in rows:
+        cid = r.get("conversation_id")
+        if has_key.get(cid):
+            continue
+        r["parent_message_id"] = previous.get(cid)
+        previous[cid] = r.get("message_id")
+
+
+def _recount_imported_chats(meta, user_id: str) -> None:
+    """Recount an imported member's chats and mark them summarised (LUM-994).
+
+    Each insert fired the count trigger on top of the imported ``message_count``, which
+    would double it. An archive's chats arrive with their summaries (``sessions`` rows) or
+    deliberately without, and the import must not run the model over them (no catch-up).
+    """
+    meta.execute(
+        # SCOPE-EXEMPT: bookkeeping on the freshly imported member's own rows.
+        "UPDATE web_conversations wc SET "
+        "message_count = (SELECT COUNT(*) FROM web_messages m "
+        "                 WHERE m.conversation_id = wc.conversation_id), "
+        "summarised_message_count = (SELECT COUNT(*) FROM web_messages m "
+        "                 WHERE m.conversation_id = wc.conversation_id), "
+        "summarised_through_seq = (SELECT COALESCE(MAX(m.seq), 0) FROM web_messages m "
+        "                 WHERE m.conversation_id = wc.conversation_id) "
+        # SCOPE-EXEMPT: owner-keyed, as above.
+        "WHERE wc.user_id = %s",
+        (user_id,),
+    )
+
+
+# LUM-1013: jsonb columns whose exported value is a Python list/dict. psycopg2 cannot adapt
+# those to jsonb on its own, so such a row was skipped on import (``source_refs``, before).
+_JSONB_IMPORT_COLUMNS: dict[str, frozenset[str]] = {
+    "web_messages": frozenset({"source_refs", "steps"}),
+}
+
+
+def _filter_ratings_for_import(meta, new_user_id: str, rows: list[dict]) -> tuple[list[dict], int]:
+    """Keep only ratings whose answer landed under the new member (LUM-1047).
+
+    Message ids are kept on import (a global primary key), so on the instance that exported,
+    a message can exist yet belong to the exporting member; its rating must not attach to
+    someone else's message. Rows whose ``message_id`` is not a UUID are dropped in Python so
+    a malformed archive value never reaches SQL. Every kept row carries ``user_id =
+    new_user_id``, even when the archive row had none. Returns ``(kept, dropped_count)``.
+    """
+    import uuid as _uuid
+
+    valid: list[dict] = []
+    for r in rows:
+        try:
+            # user_id is set here, not only rewritten where present: a row without it would
+            # insert as 'default' and break the owner invariant (migration 095's comment).
+            r = {
+                **r,
+                "message_id": str(_uuid.UUID(str(r.get("message_id")))),
+                "user_id": new_user_id,
+            }
+        except (ValueError, AttributeError, TypeError):
+            continue
+        valid.append(r)
+    owned: set[str] = set()
+    if valid:
+        sql = (
+            # SCOPE-EXEMPT: owner-keyed read of the new member's own just-imported messages.
+            "SELECT message_id FROM web_messages "
+            "WHERE user_id = %s AND message_id = ANY(%s::uuid[])"
+        )
+        params = (new_user_id, [r["message_id"] for r in valid])
+        savepoint = getattr(meta, "savepoint", None)
+        if savepoint is not None:
+            with savepoint():
+                found = meta.fetch_all(sql, params)
+        else:
+            found = meta.fetch_all(sql, params)
+        owned = {str(f["message_id"]) for f in found}
+    kept = [r for r in valid if r["message_id"] in owned]
+    return kept, len(rows) - len(kept)
+
+
 def _insert_rows_for_table(
     meta,
     table: str,
@@ -1579,12 +1700,27 @@ def _insert_rows_for_table(
             continue
         col_list = ", ".join(cols)
         placeholders = ", ".join(["%s"] * len(cols))
-        values = tuple(row[c] for c in cols)
+        from psycopg2.extras import Json
+
+        jsonb_cols = _JSONB_IMPORT_COLUMNS.get(table, frozenset())
+        values = tuple(
+            Json(row[c]) if c in jsonb_cols and row[c] is not None else row[c] for c in cols
+        )
         sql = f"INSERT INTO {table} ({col_list}) VALUES ({placeholders})"  # noqa: S608
         if on_conflict:
             sql += " ON CONFLICT DO NOTHING"
         try:
-            meta.execute(sql, values)
+            # One savepoint per row (LUM-1018): Postgres aborts the whole transaction on
+            # any statement error, so a row that breaks a CHECK (an oversize
+            # member_instructions row) would otherwise poison the import, which commits
+            # as a rollback and loses the new member too. The store's savepoint is a
+            # no-op outside a transaction; fakes without one run the bare statement.
+            savepoint = getattr(meta, "savepoint", None)
+            if savepoint is not None:
+                with savepoint():
+                    meta.execute(sql, values)
+            else:
+                meta.execute(sql, values)
             inserted += 1
         except Exception:
             skipped += 1
@@ -1753,12 +1889,20 @@ def _import_user_impl(
                                 elif "/" not in old_key:
                                     row["storage_key"] = f"{new_user_id}/{old_key}"
                         on_conflict = table not in _PARENT_TABLE_NAMES
+                        if table == "web_messages":
+                            _sort_web_messages_for_import(rows)
+                            _assign_import_parents(rows)
+                        dropped = 0
+                        if table == "web_message_ratings":
+                            rows, dropped = _filter_ratings_for_import(meta, new_user_id, rows)
                         inserted, skipped = _insert_rows_for_table(
                             meta,
                             table,
                             rows,
                             on_conflict=on_conflict,
                         )
+                        if table == "web_messages":
+                            _recount_imported_chats(meta, new_user_id)
                         sections_imported.append(
                             SectionSummary(
                                 name=entry,
@@ -1766,8 +1910,9 @@ def _import_user_impl(
                                 row_count=inserted,
                             )
                         )
-                        if skipped:
-                            leaf_collisions[table] = skipped
+                        # Add, never assign: the ratings filter's drops count too.
+                        if dropped + skipped:
+                            leaf_collisions[table] = dropped + skipped
             except ImportRefused:
                 raise
             except Exception as exc:

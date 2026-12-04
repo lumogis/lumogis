@@ -10,6 +10,7 @@ No Docker or network required.
 import json
 from unittest.mock import MagicMock
 
+import pytest
 from services.memory import retrieve_context
 from services.memory import store_session
 from services.memory import summarize_session
@@ -21,9 +22,10 @@ import config as _config
 # ---------------------------------------------------------------------------
 
 
-def _mock_llm(response_text: str):
+def _mock_llm(response_text: str, stop_reason: str = "stop"):
     mock_resp = MagicMock()
     mock_resp.text = response_text
+    mock_resp.stop_reason = stop_reason
     mock_provider = MagicMock()
     mock_provider.chat.return_value = mock_resp
     return mock_provider
@@ -71,6 +73,41 @@ class TestSummarizeSession:
         assert result.summary == "not valid json at all"
         assert result.topics == []
         assert result.entities == []
+
+    @pytest.mark.parametrize(
+        ("reply", "summary"),
+        [
+            ('{"summary": "We fixed the boiler.", "topics": ["boi', "We fixed the boiler."),
+            (
+                '```json\n{"summary": "We fixed the boiler.", "topics": ["boi',
+                "We fixed the boiler.",
+            ),
+            ('{"summary": "We fixed the bo', ""),
+            ('{"summary": "Say \\"hi\\".", "top', 'Say "hi".'),
+        ],
+    )
+    def test_cut_off_reply_keeps_a_complete_summary_never_raw_json(
+        self, monkeypatch, reply, summary
+    ):
+        # LUM-974: a summary cut at max_tokens used to be stored as raw JSON (the History title).
+        self._patch_budget(monkeypatch)
+        llm = _mock_llm(reply, stop_reason="length")
+        monkeypatch.setattr(_config, "get_llm_provider", lambda name, *, user_id=None: llm)
+
+        result = summarize_session(MESSAGES, session_id="s")
+
+        assert result.summary == summary
+        assert result.topics == [] and result.entities == []
+
+    def test_complete_reply_reporting_length_is_used_in_full(self, monkeypatch):
+        self._patch_budget(monkeypatch)
+        payload = {"summary": "All of it.", "topics": ["a"], "entities": ["B"]}
+        llm = _mock_llm(json.dumps(payload), stop_reason="length")
+        monkeypatch.setattr(_config, "get_llm_provider", lambda name, *, user_id=None: llm)
+
+        result = summarize_session(MESSAGES, session_id="s")
+
+        assert (result.summary, result.topics, result.entities) == ("All of it.", ["a"], ["B"])
 
     def test_generates_session_id_when_not_provided(self, monkeypatch):
         self._patch_budget(monkeypatch)

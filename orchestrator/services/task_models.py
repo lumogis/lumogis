@@ -654,7 +654,8 @@ def _check_tasks_at_boot() -> None:
                     name,
                 )
             # 3b. Prompt budget.
-            if cfg.get("context_budget") is None:
+            # Ollama models always have a budget: the Ollama planning ceiling (LUM-974).
+            if cfg.get("context_budget") is None and not config.is_ollama_config(cfg):
                 _log.warning(
                     "task_model_no_context_budget: task=%s model=%s has no context_budget; "
                     "prompts are sized to 2048 tokens — define it under models: with a "

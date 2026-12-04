@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+from typing import Any
+from typing import Mapping
 
 
 @dataclass
@@ -51,6 +53,14 @@ class SessionParams:
     use_tools: bool
     model: str
     auto_rag_point_ids: set[str] | None
+    # LUM-1017: True on a turn that sends photos. Only the tools in ``tools`` may run; a
+    # call naming any other tool is refused, not dispatched by name (ADR 291).
+    offered_tools_only: bool = False
+    # LUM-1013: ask the provider to think (Lumogis Web stream only; legacy /v1 never asks).
+    thinking: bool = False
+    # LUM-1013: the request's capability tool routes, pinned here and set only around each
+    # dispatch step (a ContextVar token must not span a ``yield`` of a streamed generator).
+    oop_routes: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True)

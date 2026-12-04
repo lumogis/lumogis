@@ -10,6 +10,8 @@ instead of raw strings to prevent silent typo bugs.
 class Event:
     DOCUMENT_INGESTED = "on_document_ingested"
     ENTITY_CREATED = "on_entity_created"
+    # SESSION_ENDED may fire more than once for one ``session_id`` (LUM-994: a saved
+    # chat is re-summarised as it grows). Consumers must be idempotent per session id.
     SESSION_ENDED = "on_session_ended"
     TOOL_REGISTERED = "on_tool_registered"
     # CONTEXT_BUILDING — synchronous hook from chat `_inject_context`.

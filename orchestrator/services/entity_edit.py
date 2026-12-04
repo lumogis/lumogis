@@ -237,6 +237,13 @@ def normalise_names(name: str, aliases: list[str]) -> tuple[str, list[str]]:
 # ── post-commit refreshes (best-effort, never raise) ─────────────────────────
 
 
+# SCOPE-EXEMPT: the caller's own personal row (LUM-1023 search point re-check).
+_PERSONAL_ROW_PRESENT_SQL = (
+    "SELECT 1 AS present FROM entities "
+    "WHERE entity_id = %s AND user_id = %s AND scope = 'personal' AND published_from IS NULL"
+)
+
+
 def _refresh_search_point(row: dict) -> bool:
     """Replace the entry's personal Qdrant point(s) with one carrying its name.
 
@@ -249,6 +256,15 @@ def _refresh_search_point(row: dict) -> bool:
     Residual: an upsert failing right after a successful delete leaves no
     personal point until the next rename or merge — there is no Qdrant
     reconcile for ``entities``. Logged at ERROR. Considered, not filed (LUM-161).
+
+    LUM-1023: after a successful upsert the personal row is re-checked; if the
+    entry was deleted (or merged away) meanwhile, the point just written is
+    removed again. Removers delete the row first and the point second; this
+    writes the point first and re-checks the row second, so no interleaving
+    leaves a point for a gone entry. This is index hygiene: readers already
+    re-confirm every ``entities`` hit against Postgres and ignore a point
+    without a row. A re-check **error** keeps the point (fail open), because
+    deleting it would make a live entry unfindable until its next edit.
     """
     from services.entities import personal_entity_point
 
@@ -266,30 +282,49 @@ def _refresh_search_point(row: dict) -> bool:
         )
         vector = config.get_embedder().embed(embed_text)
         vs = config.get_vector_store()
-        vs.delete_where(
-            collection="entities",
-            filter={
-                "must": [
-                    {"key": "entity_id", "match": {"value": entity_id}},
-                    {"key": "user_id", "match": {"value": user_id}},
-                ]
-            },
-        )
+        point_filter = {
+            "must": [
+                {"key": "entity_id", "match": {"value": entity_id}},
+                {"key": "user_id", "match": {"value": user_id}},
+            ]
+        }
+        vs.delete_where(collection="entities", filter=point_filter)
         vs.upsert(collection="entities", id=point_id, vector=vector, payload=payload)
-        return True
+        try:
+            present = config.get_metadata_store().fetch_one(
+                _PERSONAL_ROW_PRESENT_SQL, (entity_id, user_id)
+            )
+        except Exception:  # noqa: BLE001
+            _log.exception(
+                "entity_edit: search point re-check failed entity_id=%s; point kept", entity_id
+            )
+            return True
+        if present:
+            return True
+        # Not inside the inner try: a failure here falls to the outer except.
+        vs.delete_where(collection="entities", filter=point_filter)
+        _log.warning(
+            "entity_edit: entry gone during search point refresh; point removed entity_id=%s",
+            entity_id,
+        )
+        return False
     except Exception:  # noqa: BLE001
         _log.exception("entity_edit: search point refresh failed entity_id=%s", entity_id)
         return False
 
 
 def _refresh_shared_projections(row: dict, user: UserContext) -> bool:
-    """Re-project the edited entry into each of its shared/system projections.
+    """Refresh the edited entry's existing shared/system projections in place.
 
-    One ``try`` per projection so a failure on one does not skip the next.
-    ``project_entity`` re-calls are the refresh (Postgres row + Qdrant point);
-    ``graph_projected_at`` is then cleared so the shared reconcile arm re-projects
-    the node on the same rule as the personal row. Staged entries have no
-    projections.
+    One ``try`` per projection so a failure on one does not skip the next. Each
+    refresh is :func:`services.projection.refresh_entity_projection`: update-only,
+    copying from the live personal row, so it never re-creates a projection an
+    unshare removed after this SELECT and never writes an older name back into the
+    household copy (LUM-1023). The graph re-projection mark
+    (``graph_projected_at = NULL``) is part of that same UPDATE. A projection found
+    gone is not a failure; an exception (including a failed re-check, after which
+    the point was removed) logs ERROR and makes the result ``False``. Staged
+    entries have no projections.
     """
     if row.get("is_staged"):
         return True
@@ -301,7 +336,7 @@ def _refresh_shared_projections(row: dict, user: UserContext) -> bool:
     try:
         projections = ms.fetch_all(
             # SCOPE-EXEMPT: caller's own shared/system projections of their personal row.
-            "SELECT scope, share_origin FROM entities "
+            "SELECT scope FROM entities "
             "WHERE published_from = %s AND user_id = %s AND scope IN ('shared','system')",
             (source_id, user_id),
         )
@@ -313,18 +348,10 @@ def _refresh_shared_projections(row: dict, user: UserContext) -> bool:
     for proj in projections:
         scope = proj["scope"]
         try:
-            origin = proj.get("share_origin")
-            projection.project_entity(
+            projection.refresh_entity_projection(
                 row,
                 target_scope=scope,
                 actor=UserContext(user_id=user_id, is_authenticated=True),
-                share_origin=origin if origin in ("document", "user") else "user",
-            )
-            ms.execute(
-                # SCOPE-EXEMPT: caller's own projection row of their personal entry.
-                "UPDATE entities SET graph_projected_at = NULL "
-                "WHERE published_from = %s AND user_id = %s AND scope = %s",
-                (source_id, user_id, scope),
             )
         except Exception:  # noqa: BLE001
             ok = False

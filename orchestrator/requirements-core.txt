@@ -1,7 +1,7 @@
 # Base runtime dependencies — installed in Docker/Compose and Hub PyInstaller freeze.
 # BGE reranker profile extension: orchestrator/requirements.txt (-r this file + sentence-transformers).
 # Dev/test tools live in requirements-dev.txt and are NOT installed in Docker.
-fastapi>=0.115.0
+fastapi>=0.165.1
 uvicorn[standard]>=0.32.0
 anthropic>=0.80.0
 openai>=2.0.0
@@ -25,7 +25,10 @@ psycopg2-binary>=2.9.0
 pdfminer.six>=20231228
 tiktoken>=0.10.0
 pytesseract>=0.3.10
-python-docx>=1.0.0
+# Already installed through pytesseract; declared because services/image_prepare.py uses it directly
+# (Image.Resampling needs 9.1; LUM-1017).
+Pillow>=9.1
+python-docx>=1.2.0
 pdf2image>=1.17.0
 watchdog>=5.0.0
 psutil>=6.0.0

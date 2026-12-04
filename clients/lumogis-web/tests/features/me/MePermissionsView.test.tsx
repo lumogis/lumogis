@@ -272,7 +272,7 @@ describe("MePermissionsView", () => {
 
     await userEvent.click(screen.getByRole("radio", { name: /Just send/i }));
     await waitFor(() => {
-      expect(screen.getByText(/didn't save/i)).toBeInTheDocument();
+      expect(screen.getByText(/couldn't save that setting.*The setting is unchanged/i)).toBeInTheDocument();
     });
     // No optimistic update, so there is nothing to revert — the control still
     // shows what the server last confirmed. Scoped to the smtp group: BOTH
@@ -349,7 +349,7 @@ describe("MePermissionsView", () => {
 
     await waitFor(() => {
       expect(
-        within(screen.getByTestId("perm-group-smtp")).getByText(/didn't save/i),
+        within(screen.getByTestId("perm-group-smtp")).getByText(/couldn't save that setting/i),
       ).toBeInTheDocument();
     });
   });
@@ -360,7 +360,7 @@ describe("MePermissionsView", () => {
     // refresh cookie is gone too.
     renderView(mockFetch({ listStatus: 401 }));
     await waitFor(() => {
-      expect(screen.getByText(/session expired or you are not signed in/i)).toBeInTheDocument();
+      expect(screen.getByText(/Your sign-in has ended\. Sign in again\./)).toBeInTheDocument();
     });
     expect(screen.queryByText(/keeps happening/i)).not.toBeInTheDocument();
   });

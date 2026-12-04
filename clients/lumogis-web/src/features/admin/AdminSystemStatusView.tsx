@@ -10,7 +10,7 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import {
@@ -26,15 +26,16 @@ import {
   type StackStorageStatus,
 } from "../../api/adminStackStatus";
 import { fetchAdminBackupStatus } from "../../api/adminBackupStatus";
+import { getIntegritySummary } from "../../api/adminIntegrity";
 import { fetchAdminUpdateStatus, type UpdateStatusResponse } from "../../api/adminUpdateStatus";
 import {
   BGE_RERANKER_RAM_ESTIMATE,
   fetchAdminSearchSettings,
   isRerankerBackendActive,
 } from "../../api/searchSettings";
-import { ApiError } from "../../api/client";
 import { useAuth } from "../../auth/AuthProvider";
 import { GraphOfferLine } from "../../components/GraphOfferLine";
+import { ErrorAlert } from "../../components/page/ErrorAlert";
 import { ErrorState } from "../../components/page/ErrorState";
 import { LoadingPlaceholder, SkeletonText } from "../../components/page/LoadingState";
 import { PageSection, Row } from "../../components/page/PageSection";
@@ -63,6 +64,8 @@ import {
   TableHeader,
   TableRow,
 } from "../../components/ui/table";
+import { describeError, type DescribedError } from "../../copy/errors";
+import { AnswerRatingsCard } from "./AnswerRatingsCard";
 import { formatDateTime } from "../../util/formatTimestamp";
 import { SUMMARY_TEXT as SECURE_ADDRESS_SUMMARY } from "./secureAddressCopy";
 
@@ -83,6 +86,20 @@ const STORAGE_BADGE: Record<StackStorageStatus, { text: string; variant: BadgeVa
   unknown: { text: "Unknown", variant: "secondary" },
 };
 
+const DATA_FOLDER_STATUS_WORDS: Record<string, string> = {
+  ok: "in place",
+  unmarked: "not marked yet",
+  missing: "marker file missing, Lumogis would not start",
+  foreign: "belongs to a different Lumogis database, Lumogis would not start",
+  damaged: "marker file damaged, Lumogis would not start",
+  looks_lost: "indexed files are gone, Lumogis would not start",
+  unwritable: "Lumogis cannot write to it",
+};
+
+function dataFolderStatusWord(status: string): string {
+  return DATA_FOLDER_STATUS_WORDS[status] ?? status;
+}
+
 function formatBytes(n: number | null): string {
   if (n == null) return "—";
   const units = ["B", "KiB", "MiB", "GiB", "TiB"];
@@ -93,12 +110,6 @@ function formatBytes(n: number | null): string {
     i += 1;
   }
   return `${v.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
-}
-
-function errMsg(e: unknown): string {
-  if (e instanceof ApiError) return e.detail;
-  if (e instanceof Error) return e.message;
-  return "Request failed";
 }
 
 function modelBase(name: string | null | undefined): string {
@@ -240,7 +251,7 @@ export function AdminSystemStatusView(): JSX.Element {
   const queryClient = useQueryClient();
   const [pullNameInput, setPullNameInput] = useState("");
   const [selectedCatalogName, setSelectedCatalogName] = useState("");
-  const [ollamaActionError, setOllamaActionError] = useState<string | null>(null);
+  const [ollamaActionError, setOllamaActionError] = useState<DescribedError | null>(null);
   const [ollamaPullWarning, setOllamaPullWarning] = useState<string | null>(null);
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const [dismissedVersion, setDismissedVersion] = useState<string | null>(() =>
@@ -262,6 +273,17 @@ export function AdminSystemStatusView(): JSX.Element {
     enabled: status.isSuccess,
     staleTime: 30_000,
   });
+
+  // LUM-970: fail-quiet. The count is a pointer to Data check, never a reason to
+  // show an error on this page; same admin-only gate as the queries above.
+  const integrity = useQuery({
+    queryKey: ["admin", "integrity"],
+    queryFn: () => getIntegritySummary(client),
+    enabled: status.isSuccess,
+    retry: false,
+    staleTime: 60_000,
+  });
+  const outOfStep = Object.values(integrity.data?.open_counts ?? {}).reduce((n, v) => n + v, 0);
 
   const backupStatus = useQuery({
     queryKey: ["admin", "backup-status"],
@@ -333,7 +355,13 @@ export function AdminSystemStatusView(): JSX.Element {
       return;
     }
     setOllamaPullWarning(null);
-    setOllamaActionError(job.error_message?.trim() || "Ollama pull failed");
+    // The job's own failure text is server text: admins get it under the plain sentence.
+    setOllamaActionError({
+      message: "Lumogis couldn't pull that model. Try again.",
+      details: job.error_message?.trim() || null,
+      code: null,
+      status: null,
+    });
     setActiveJobId(null);
   }, [pullJobQuery.data, queryClient]);
 
@@ -349,7 +377,12 @@ export function AdminSystemStatusView(): JSX.Element {
     },
     onError: (e) => {
       setOllamaPullWarning(null);
-      setOllamaActionError(errMsg(e));
+      setOllamaActionError(
+        describeError(e, {
+          action: "pull that model",
+          statuses: { 409: "A model is already being pulled. Wait for it to finish, then try again." },
+        }),
+      );
     },
   });
 
@@ -360,7 +393,7 @@ export function AdminSystemStatusView(): JSX.Element {
       setOllamaPullWarning(null);
       invalidateOllama();
     },
-    onError: (e) => setOllamaActionError(errMsg(e)),
+    onError: (e) => setOllamaActionError(describeError(e, { action: "delete that model" })),
   });
 
   const pullTarget = pullNameInput.trim() || selectedCatalogName;
@@ -375,7 +408,7 @@ export function AdminSystemStatusView(): JSX.Element {
   // and whether the model is the embedding model, the default chat model, or a registered one.
   const deleteMessage = (name: string): string => {
     const disc = discovery.data;
-    let msg = `Remove "${name}" from Ollama? This frees disk space.`;
+    let msg = `Remove "${name}" from this computer? This frees disk space.`;
     if (!disc) return msg;
     if (isEmbeddingModel(name, disc.embedding_model)) {
       msg += " This is the household embedding model.";
@@ -391,6 +424,24 @@ export function AdminSystemStatusView(): JSX.Element {
   };
 
 
+  const loadError = useMemo(
+    () =>
+      status.error
+        ? describeError(status.error, {
+            action: "load the system status",
+            statuses: { 403: "Admin role required for system status." },
+          })
+        : null,
+    [status.error],
+  );
+  const discoveryError = useMemo(
+    () =>
+      discovery.isError && !discovery.isPending
+        ? describeError(discovery.error, { action: "list the local AI models" })
+        : null,
+    [discovery.isError, discovery.isPending, discovery.error],
+  );
+
   if (status.isPending) {
     return (
       <LoadingPlaceholder label="Loading…" className="max-w-2xl">
@@ -400,16 +451,13 @@ export function AdminSystemStatusView(): JSX.Element {
   }
 
   if (status.isError) {
-    const err = status.error;
-    const detail =
-      err instanceof ApiError
-        ? err.status === 401
-          ? "Not signed in or session expired."
-          : err.status === 403
-            ? "Admin role required for system status."
-            : err.detail
-        : "System status unavailable.";
-    return <ErrorState message={detail} onRetry={() => void status.refetch()} />;
+    return (
+      <ErrorState
+        message={loadError?.message ?? "Lumogis couldn't load the system status."}
+        details={loadError?.details}
+        onRetry={() => void status.refetch()}
+      />
+    );
   }
 
   const d = status.data;
@@ -417,13 +465,6 @@ export function AdminSystemStatusView(): JSX.Element {
     !d.meta.stack_control_reachable || d.warnings.some((w) => w.code.startsWith("stack_control"));
 
   const disc = discovery.data;
-  const discoveryError =
-    discovery.isError && !discovery.isPending
-      ? discovery.error instanceof ApiError
-        ? discovery.error.detail
-        : "Ollama discovery unavailable."
-      : null;
-
   const troubled = d.services.filter((s) => s.state === "degraded" || s.state === "down");
   const summary =
     d.meta.overall_status === "ok" && troubled.length === 0
@@ -438,6 +479,7 @@ export function AdminSystemStatusView(): JSX.Element {
   const backup = backupStatus.data;
   const updateShowing = updateNoticeShowing(updateStatus.data, dismissedVersion);
   const coverage = backup?.coverage ?? [];
+  const dataFolders = backup?.data_folders ?? [];
 
   return (
     <section data-testid="system-status" className="flex flex-col gap-2">
@@ -495,6 +537,28 @@ export function AdminSystemStatusView(): JSX.Element {
             To restore, ask whoever runs the server. A restore is done on that computer, not from this page;
             the steps are under Details.
           </p>
+          {outOfStep > 0 ? (
+            <p className="mt-3 mb-0 text-sm" data-testid="integrity-pointer">
+              {`${outOfStep} thing${outOfStep === 1 ? " is" : "s are"} out of step. `}
+              <Link to="/settings/data-check" className="underline">
+                Open Data check
+              </Link>
+            </p>
+          ) : null}
+          {dataFolders.length > 0 ? (
+            <div className="mt-3 text-sm" data-testid="data-folders">
+              <h3 className="m-0 mb-1 text-sm font-semibold">Data folders</h3>
+              <ul className="m-0 list-disc pl-5">
+                {dataFolders.map((f) => (
+                  <li key={f.id}>
+                    {`${f.label} (${f.path}): ${dataFolderStatusWord(f.status)}`}
+                    {f.detail ? ` — ${f.detail}` : ""}
+                    {f.status !== "ok" && f.status !== "unmarked" ? ` Set by ${f.host_hint}.` : ""}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
           {coverage.length > 0 ? (
             <div className="mt-3 flex flex-col gap-3 text-sm">
               {(
@@ -597,22 +661,14 @@ export function AdminSystemStatusView(): JSX.Element {
           without asserting on the whole System status section, which also carries the
           DR-backup staleness advisory (permanently present on a fresh stack, where no
           backup has run). Also a real a11y gain: a named region. */}
-      <section aria-label="Ollama models">
+      <section aria-label="Local AI models">
         <PageSection
-          title="Ollama models"
+          title="Local AI models"
           description="The language models stored on this computer. Pulling a model downloads it; deleting one frees disk space."
         >
-          {discoveryError ? (
-            <Alert variant="destructive" className="mb-3">
-              <AlertDescription>{discoveryError}</AlertDescription>
-            </Alert>
-          ) : null}
+          <ErrorAlert error={discoveryError} className="mb-3" />
 
-          {ollamaActionError ? (
-            <Alert variant="destructive" className="mb-3">
-              <AlertDescription>{ollamaActionError}</AlertDescription>
-            </Alert>
-          ) : null}
+          <ErrorAlert error={ollamaActionError} className="mb-3" />
 
           {ollamaPullWarning ? (
             <p role="status" className="mb-3 text-sm text-destructive">
@@ -630,7 +686,7 @@ export function AdminSystemStatusView(): JSX.Element {
                     onValueChange={(v) => setSelectedCatalogName(String(v ?? ""))}
                     disabled={pullBusy}
                   >
-                    <SelectTrigger id="ollama-catalog" aria-label="Ollama catalog model" className="min-w-44">
+                    <SelectTrigger id="ollama-catalog" aria-label="Local AI catalog model" className="min-w-44">
                       <SelectValue placeholder="— select —" />
                     </SelectTrigger>
                     <SelectContent>
@@ -652,7 +708,7 @@ export function AdminSystemStatusView(): JSX.Element {
                     onChange={(e) => setPullNameInput(e.target.value)}
                     placeholder="catalog or typed name"
                     disabled={pullBusy}
-                    aria-label="Ollama model name to pull"
+                    aria-label="Local AI model name to download"
                   />
                 </div>
                 <Button
@@ -678,7 +734,7 @@ export function AdminSystemStatusView(): JSX.Element {
                     <progress
                       value={pullJob.progress_pct}
                       max={100}
-                      aria-label="Ollama pull progress"
+                      aria-label="Local AI download progress"
                       className="h-2 w-full"
                     />
                   ) : (
@@ -691,7 +747,7 @@ export function AdminSystemStatusView(): JSX.Element {
 
           {d.ollama.length === 0 ? (
             <p className="m-0 text-sm text-muted-foreground">
-              No local models reported (Ollama may be down). Pull one above once it is back.
+              No local models reported (local AI may be down). Download one above once it is back.
             </p>
           ) : (
             // On a phone the rows stack (as the Activity table does): five columns
@@ -754,6 +810,8 @@ export function AdminSystemStatusView(): JSX.Element {
           )}
         </PageSection>
       </section>
+
+      <AnswerRatingsCard client={client} />
 
       <AlertDialog open={confirmDelete !== null} onOpenChange={(open) => !open && setConfirmDelete(null)}>
         <AlertDialogContent>

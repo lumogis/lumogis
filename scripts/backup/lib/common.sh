@@ -105,6 +105,39 @@ read_manifest_field() {
   jq -r "$field // empty" "$manifest" 2>/dev/null || true
 }
 
+# The one check that a snapshot's postgres.dump can be restored (LUM-1021): used by
+# verify.sh and, before anything is changed, by restore.sh. Prints one problem line
+# on stdout and returns 0 when there is a problem; prints nothing on stdout and
+# returns 1 when the dump is fine. The checksum is the one backup.sh recorded in the
+# manifest; it catches damage pg_restore --list cannot see (truncation, bit rot).
+# Args: <dump> <manifest> (the manifest may be missing: then no checksum is compared)
+# Note the inverted status (0 = problem): call it only as `if problem="$(...)"`.
+postgres_dump_problem() {
+  local dump="$1"
+  local manifest="$2"
+  if [[ ! -s "$dump" ]]; then
+    echo "postgres.dump missing or empty"
+    return 0
+  fi
+  local want=""
+  if [[ -f "$manifest" ]]; then
+    want="$(read_manifest_field "$manifest" '.stores.postgres.sha256')"
+  fi
+  if [[ -n "$want" ]]; then
+    if [[ "$want" != "$(sha256_file "$dump")" ]]; then
+      echo "postgres.dump does not match the checksum in manifest.json"
+      return 0
+    fi
+  elif [[ -f "$manifest" ]]; then
+    log_warn "manifest.json records no checksum for postgres.dump; checking its table of contents only"
+  fi
+  if ! pg_restore --list "$dump" >/dev/null 2>&1; then
+    echo "pg_restore --list failed on postgres.dump"
+    return 0
+  fi
+  return 1
+}
+
 # Readers (verify, restore, status) accept every schema we have ever written.
 manifest_schema_supported() {
   case "${1:-}" in

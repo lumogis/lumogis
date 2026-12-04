@@ -3,18 +3,23 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
 
-import { ApiError } from "../../api/client";
 import type { McpTokenRow } from "../../api/mcpTokens";
 import { MIN_PASSWORD_LENGTH, changeMyPassword } from "../../api/passwordManagement";
 import { useAuth, useUser } from "../../auth/AuthProvider";
 import { MetadataCaption } from "../../components/MetadataCaption";
 import { PageSection, Row } from "@/components/page/PageSection";
+import { ErrorAlert } from "@/components/page/ErrorAlert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { describeError, type DescribedError } from "@/copy/errors";
 import { help } from "@/copy/help";
 import { Label } from "@/components/ui/label";
 import { selfPasswordConsequence } from "./mcpTokenDisplay";
+import { SignOutEverywhereSection } from "./SignOutEverywhereSection";
+
+/** A mistake caught in this form before anything is sent; its message is this page's own sentence. */
+class FormProblem extends Error {}
 
 export function MeProfileView(): JSX.Element {
   const u = useUser();
@@ -23,7 +28,7 @@ export function MeProfileView(): JSX.Element {
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
-  const [localError, setLocalError] = useState<string | null>(null);
+  const [localError, setLocalError] = useState<DescribedError | null>(null);
   const qc = useQueryClient();
   const ids = { current: useId(), next: useId(), confirm: useId() };
 
@@ -40,13 +45,13 @@ export function MeProfileView(): JSX.Element {
     mutationFn: async () => {
       setLocalError(null);
       if (newPassword.length < MIN_PASSWORD_LENGTH) {
-        throw new Error(`Password must be at least ${MIN_PASSWORD_LENGTH} characters.`);
+        throw new FormProblem(`Password must be at least ${MIN_PASSWORD_LENGTH} characters.`);
       }
       if (newPassword !== confirmPassword) {
-        throw new Error("New password and confirmation do not match.");
+        throw new FormProblem("New password and confirmation do not match.");
       }
       if (newPassword === currentPassword) {
-        throw new Error("New password must differ from the current password.");
+        throw new FormProblem("New password must differ from the current password.");
       }
       await changeMyPassword(client, {
         currentPassword,
@@ -70,15 +75,20 @@ export function MeProfileView(): JSX.Element {
       await logout();
     },
     onError: (e: unknown) => {
-      if (e instanceof ApiError) {
-        setLocalError(e.detail);
+      if (e instanceof FormProblem) {
+        setLocalError({ message: e.message, details: null, code: null, status: null });
         return;
       }
-      if (e instanceof Error) {
-        setLocalError(e.message);
-        return;
-      }
-      setLocalError("Request failed.");
+      // The server answers 403 when the current password is wrong.
+      setLocalError(
+        describeError(e, {
+          action: "change your password",
+          statuses: {
+            400: "That new password isn't allowed. Try a longer one.",
+            403: "Your current password isn't right.",
+          },
+        }),
+      );
     },
   });
 
@@ -161,11 +171,7 @@ export function MeProfileView(): JSX.Element {
             <p className="m-0 text-sm text-muted-foreground" data-testid="password-change-consequence">
               {selfPasswordConsequence(activeTokens)}
             </p>
-            {localError && (
-              <p role="alert" className="m-0 text-sm text-destructive">
-                {localError}
-              </p>
-            )}
+            <ErrorAlert error={localError} />
             <div className="flex flex-wrap gap-2">
               <Button type="submit" size="lg" disabled={pwMut.isPending}>
                 {pwMut.isPending ? "Saving…" : "Save new password"}
@@ -177,6 +183,8 @@ export function MeProfileView(): JSX.Element {
           </form>
         )}
       </PageSection>
+
+      <SignOutEverywhereSection />
     </section>
   );
 }

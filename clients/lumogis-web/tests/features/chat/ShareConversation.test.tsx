@@ -12,6 +12,7 @@ import { ShareConversation } from "../../../src/features/chat/ShareConversation"
 const getConversation = vi.fn();
 const publishConversation = vi.fn();
 const unpublishConversation = vi.fn();
+const requestChatSummary = vi.fn();
 
 vi.mock("../../../src/api/conversations", async () => {
   const actual = await vi.importActual<typeof import("../../../src/api/conversations")>(
@@ -22,6 +23,7 @@ vi.mock("../../../src/api/conversations", async () => {
     getConversation: (...a: unknown[]) => getConversation(...a),
     publishConversation: (...a: unknown[]) => publishConversation(...a),
     unpublishConversation: (...a: unknown[]) => unpublishConversation(...a),
+    requestChatSummary: (...a: unknown[]) => requestChatSummary(...a),
   };
 });
 
@@ -59,8 +61,12 @@ describe("ShareConversation", () => {
     getConversation.mockReset();
     publishConversation.mockReset().mockResolvedValue({});
     unpublishConversation.mockReset().mockResolvedValue(undefined);
+    requestChatSummary.mockReset().mockResolvedValue({ status: "queued" });
   });
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
 
   it("owner shares a personal conversation with an edited summary + snapshot notice", async () => {
     getConversation.mockResolvedValue(detail());
@@ -116,12 +122,89 @@ describe("ShareConversation", () => {
     expect(screen.queryByTestId("conversation-unshare")).toBeNull();
   });
 
-  it("a not-yet-summarized conversation cannot be shared", async () => {
-    getConversation.mockResolvedValue(detail({ can_share: false }));
+  it("a chat that already has a summary is shareable at once, without asking Core for one", async () => {
+    getConversation.mockResolvedValue(detail({ can_share: true }));
     renderShare();
-    expect(await screen.findByTestId("conversation-share")).toHaveTextContent(
-      /once it.s been summarized/i,
-    );
+    expect(await screen.findByTestId("conversation-share-start")).toBeInTheDocument();
+    expect(requestChatSummary).not.toHaveBeenCalled();
+  });
+
+  it("a never-summarised chat asks Core for its summary once and says 'Preparing a summary…'", async () => {
+    getConversation.mockResolvedValue(detail({ can_share: false, summary: "" }));
+    renderShare();
+    expect(await screen.findByText("Preparing a summary…")).toBeInTheDocument();
+    await waitFor(() => expect(requestChatSummary).toHaveBeenCalledTimes(1));
+    expect(requestChatSummary).toHaveBeenCalledWith(CLIENT, "c1");
     expect(screen.queryByTestId("conversation-share-start")).toBeNull();
+  });
+
+  it("becomes shareable when a refetch shows the summary", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    getConversation
+      .mockResolvedValueOnce(detail({ can_share: false, summary: "" }))
+      .mockResolvedValue(detail({ can_share: true, summary: "Now there is one" }));
+    renderShare();
+    expect(await screen.findByText("Preparing a summary…")).toBeInTheDocument();
+
+    await vi.advanceTimersByTimeAsync(3000);
+
+    expect(await screen.findByTestId("conversation-share-start")).toBeInTheDocument();
+    expect(screen.queryByText("Preparing a summary…")).toBeNull();
+    // It stops reading the chat once it is shareable.
+    const reads = getConversation.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(getConversation.mock.calls.length).toBe(reads);
+  });
+
+  it("reads the chat every 3 s for a minute, then says the summary is not ready yet", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    getConversation.mockResolvedValue(detail({ can_share: false, summary: "" }));
+    renderShare();
+    expect(await screen.findByText("Preparing a summary…")).toBeInTheDocument();
+
+    await vi.advanceTimersByTimeAsync(9000);
+    const readsAfter9s = getConversation.mock.calls.length;
+    expect(readsAfter9s).toBeGreaterThanOrEqual(3);
+
+    await vi.advanceTimersByTimeAsync(52_000);
+    expect(await screen.findByText(/The summary is not ready yet\. Summaries wait their turn behind other background work/)).toBeInTheDocument();
+    expect(screen.queryByText("Preparing a summary…")).toBeNull();
+    const readsAtCap = getConversation.mock.calls.length;
+    expect(readsAtCap).toBeLessThanOrEqual(22);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(getConversation.mock.calls.length).toBe(readsAtCap);
+  });
+
+  it("says why when no summary model is available, and does not poll", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    requestChatSummary.mockResolvedValue({ status: "unavailable" });
+    getConversation.mockResolvedValue(detail({ can_share: false, summary: "" }));
+    renderShare();
+    expect(
+      await screen.findByText(/Lumogis can't make a summary right now, so this chat can't be shared yet\. Summaries need a local model; an admin can check Admin → Diagnostics\./),
+    ).toBeInTheDocument();
+    const reads = getConversation.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(getConversation.mock.calls.length).toBe(reads);
+    expect(screen.queryByText("Preparing a summary…")).toBeNull();
+  });
+
+  it("a chat with nothing to summarise says what to do instead of waiting for ever", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    for (const status of ["up_to_date", "empty"] as const) {
+      requestChatSummary.mockResolvedValue({ status });
+      getConversation.mockResolvedValue(detail({ can_share: false, summary: "" }));
+      const { unmount } = renderShare();
+      expect(await screen.findByText(/Send a new message in it, and it can be shared once its summary is ready\./)).toBeInTheDocument();
+      expect(screen.queryByText("Preparing a summary…")).toBeNull();
+      unmount();
+    }
+  });
+
+  it("a non-owner never asks for a summary", async () => {
+    getConversation.mockResolvedValue(detail({ is_owner: false, can_share: false, share_status: "shared" }));
+    renderShare();
+    expect(await screen.findByTestId("conversation-share-indicator")).toBeInTheDocument();
+    expect(requestChatSummary).not.toHaveBeenCalled();
   });
 });

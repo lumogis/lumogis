@@ -421,7 +421,8 @@ _correction_placeholder_invalid_warned: bool = False
 
 
 def get_memory_hint_enabled() -> bool:
-    """When true, chat ack messages remind the model that retrieved excerpts are hints."""
+    """When true, the per-request chat system note reminds the model that what Lumogis looked
+    up may be out of date."""
     raw = os.environ.get("LUMOGIS_MEMORY_HINT_ENABLED")
     if raw is None or str(raw).strip() == "":
         return True

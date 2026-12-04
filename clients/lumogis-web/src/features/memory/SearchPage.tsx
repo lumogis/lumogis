@@ -14,6 +14,8 @@
 // react-refresh rule is suppressed once for the whole file.
 /* eslint-disable react-refresh/only-export-components */
 
+import { pageDocs } from "../../copy/helpDocs";
+import { help } from "../../copy/help";
 import {
   useCallback,
   useEffect,
@@ -167,6 +169,8 @@ export function SearchPage(): JSX.Element {
     <section aria-label="Memory search">
       <PageHeader
         title="Search"
+        info={help.search.about}
+        docs={pageDocs("search")}
         description={
           <Link to="/entities" className="text-accent-text underline underline-offset-2">
             Browse what Lumogis knows →
@@ -176,7 +180,7 @@ export function SearchPage(): JSX.Element {
       <div className="relative mb-4 max-w-xl">
         <Input
           type="text"
-          placeholder="Search memories and entities…"
+          placeholder="Search memories and entries…"
           value={rawQuery}
           onChange={handleInput}
           aria-label="Search query"
@@ -237,8 +241,8 @@ export function SearchPage(): JSX.Element {
         </section>
 
         {/* Entity hits */}
-        <section aria-label="Entity results" className="min-w-0 space-y-3">
-          <h2 className="m-0 text-base font-semibold">Entities</h2>
+        <section aria-label="Entry results" className="min-w-0 space-y-3">
+          <h2 className="m-0 text-base font-semibold">Entries</h2>
           <div className="flex items-center gap-2">
             <Checkbox
               id="search-shared-only"
@@ -251,13 +255,13 @@ export function SearchPage(): JSX.Element {
             </Label>
           </div>
           {!query.trim() && (
-            <p className="m-0 text-sm text-muted-foreground">Type to search entities.</p>
+            <p className="m-0 text-sm text-muted-foreground">Type to search entries.</p>
           )}
           {query.trim() && visibleEntities.length === 0 && !loading && (
             <p className="m-0 text-sm text-muted-foreground">
               {sharedOnly && entityHits.length > 0
-                ? "No shared entities."
-                : "No entity hits."}
+                ? "No shared entries."
+                : "No entry hits."}
             </p>
           )}
           <ul className="m-0 list-none space-y-2 p-0" role="list">

@@ -1,0 +1,11 @@
+{
+  "marker": ".lumogis-folder",
+  "marks_table": "data_folder_marks",
+  "folders": [
+    {"id": "workspace", "label": "Workspace", "env": "WORKSPACE_PATH", "default": "/workspace", "host_env": "WORKSPACE_HOST_DIR"},
+    {"id": "uploads", "label": "Uploaded documents", "env": "LUMOGIS_UPLOADS_PATH", "default": "/workspace/uploads", "host_env": "WORKSPACE_HOST_DIR"},
+    {"id": "captures", "label": "Capture photos and voice notes", "env": "CAPTURE_MEDIA_ROOT", "default": "/workspace/captures", "host_env": "WORKSPACE_HOST_DIR"},
+    {"id": "inbox", "label": "Inbox documents", "env": "LUMOGIS_INBOX_PATH", "default": "/workspace/inbox", "host_env": "LUMOGIS_INBOX_PATH", "only_outside": "workspace"},
+    {"id": "backups", "label": "Backups", "env": null, "default": "/workspace/backups", "host_env": "BACKUP_HOST_DIR"}
+  ]
+}

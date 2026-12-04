@@ -10,9 +10,8 @@
 import { ChevronDown } from "lucide-react";
 import { useEffect, useState, type FormEvent, type JSX } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
+import { notifyDone } from "@/copy/feedback";
 
-import { ApiError } from "../../api/client";
 import {
   deleteSystemMail,
   getSystemMail,
@@ -21,10 +20,10 @@ import {
   type SystemMailPublic,
 } from "../../api/systemMail";
 import { useAuth } from "../../auth/AuthProvider";
+import { ErrorAlert } from "../../components/page/ErrorAlert";
 import { ErrorState } from "../../components/page/ErrorState";
 import { LoadingPlaceholder, SkeletonText } from "../../components/page/LoadingState";
 import { PageSection } from "../../components/page/PageSection";
-import { Alert, AlertDescription } from "../../components/ui/alert";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -40,13 +39,8 @@ import { Button } from "../../components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../../components/ui/collapsible";
 import { Input } from "../../components/ui/input";
 import { Label } from "../../components/ui/label";
+import { describeError, type DescribedError } from "../../copy/errors";
 import { formatDateTime } from "../../util/formatTimestamp";
-
-function errMsg(e: unknown): string {
-  if (e instanceof ApiError) return typeof e.detail === "string" ? e.detail : JSON.stringify(e.detail);
-  if (e instanceof Error) return e.message;
-  return "Request failed";
-}
 
 export function AdminSystemMailView(): JSX.Element {
   const { client } = useAuth();
@@ -61,7 +55,7 @@ export function AdminSystemMailView(): JSX.Element {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [fromAddr, setFromAddr] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<DescribedError | null>(null);
   const [confirmRemove, setConfirmRemove] = useState(false);
 
   useEffect(() => {
@@ -91,33 +85,33 @@ export function AdminSystemMailView(): JSX.Element {
       qc.setQueryData(["admin", "system-mail"], data);
       setPassword("");
       setError(null);
-      toast(
+      notifyDone(
         data.email_reset_enabled
           ? "Saved."
           : "Saved. Send a test message to turn on email password reset.",
       );
     },
-    onError: (e) => setError(errMsg(e)),
+    onError: (e) => setError(describeError(e, { action: "save the email settings" })),
   });
 
   const test = useMutation({
     mutationFn: () => testSystemMail(client),
     onSuccess: async () => {
       setError(null);
-      toast("Test message sent. Check the inbox for your admin account.");
+      notifyDone("Test message sent. Check the inbox for your admin account.");
       await qc.invalidateQueries({ queryKey: ["admin", "system-mail"] });
     },
-    onError: (e) => setError(errMsg(e)),
+    onError: (e) => setError(describeError(e, { action: "send the test message" })),
   });
 
   const remove = useMutation({
     mutationFn: () => deleteSystemMail(client),
     onSuccess: async () => {
       setError(null);
-      toast("Email settings removed. Email password reset is off.");
+      notifyDone("Email settings removed. Email password reset is off.");
       await qc.invalidateQueries({ queryKey: ["admin", "system-mail"] });
     },
-    onError: (e) => setError(errMsg(e)),
+    onError: (e) => setError(describeError(e, { action: "remove the email settings" })),
   });
 
   if (q.isLoading) {
@@ -150,11 +144,7 @@ export function AdminSystemMailView(): JSX.Element {
 
       <EnablementSummary data={data} />
 
-      {error !== null ? (
-        <Alert variant="destructive" className="max-w-2xl">
-          <AlertDescription>{error}</AlertDescription>
-        </Alert>
-      ) : null}
+      <ErrorAlert error={error} className="max-w-2xl" />
 
       <PageSection title="Sending account" description="The mail server Lumogis signs in to.">
         <form onSubmit={onSubmit} className="flex flex-col gap-4">

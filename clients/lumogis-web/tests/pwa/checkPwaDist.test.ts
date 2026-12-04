@@ -29,6 +29,7 @@ function makeDist(swBody: string): string {
   writeFileSync(path.join(dir, "manifest.webmanifest"), "{}");
   writeFileSync(path.join(dir, "icons", "icon-192.png"), "");
   writeFileSync(path.join(dir, "icons", "icon-512.png"), "");
+  writeFileSync(path.join(dir, "icons", "apple-touch-icon-180.png"), "");
   return dir;
 }
 
@@ -45,6 +46,14 @@ describe("check-pwa-dist.mjs precache guardrail", () => {
     const r = run(makeDist(GOOD_SW));
     expect(r.status).toBe(0);
     expect(r.stdout).toContain("non-empty precache");
+  });
+
+  it("fails when the iPhone icon is missing (LUM-988)", () => {
+    const dir = makeDist(GOOD_SW);
+    rmSync(path.join(dir, "icons", "apple-touch-icon-180.png"));
+    const r = run(dir);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("icons/apple-touch-icon-180.png");
   });
 
   it("fails when the manifest is empty", () => {

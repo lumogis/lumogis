@@ -19,6 +19,11 @@ export interface ModelDescriptor {
   is_local: boolean;
   enabled: boolean;
   provider: string;
+  /**
+   * LUM-1017: this model can look at photos itself. Core's one capability signal; a model
+   * that cannot gets the text read from a photo instead. Read it, never probe.
+   */
+  accepts_images: boolean;
   /** `null` iff enabled. Optional: older servers and test mocks omit it. */
   disabled_reason?: ModelDisabledReason | null;
 }

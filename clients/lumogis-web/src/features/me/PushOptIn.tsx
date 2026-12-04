@@ -9,7 +9,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
   deleteWebPushSubscription,
-  describeApiError,
   formatWebPushUserMessage,
   getVapidPublicKey,
   listWebPushSubscriptions,
@@ -18,10 +17,12 @@ import {
   type WebPushSubscriptionRedacted,
 } from "../../api/webPush";
 import { ApiError } from "../../api/client";
+import { describeError, type DescribedError } from "../../copy/errors";
 import { useAuth } from "../../auth/AuthProvider";
+import { ErrorAlert } from "../../components/page/ErrorAlert";
+import { ErrorDetails } from "../../components/page/ErrorDetails";
 import { PageSection } from "../../components/page/PageSection";
 import { RowActions } from "../../components/page/RowActions";
-import { Alert, AlertDescription } from "../../components/ui/alert";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -45,13 +46,38 @@ import {
 const VAPID_QK = ["notifications", "vapid-public-key"] as const;
 const SUBS_QK = ["notifications", "web-push-subscriptions"] as const;
 
+const PUSH_SUBSCRIBE_COPY =
+  "Lumogis couldn't turn on push in this browser. Check the browser's notification permission and try again.";
+
+/** Page copy first (web-push 503 and 401), then the shared sentence. Never the server's own text. */
+function describePush(e: unknown, action: string): DescribedError {
+  const described = describeError(e, { action });
+  if (e instanceof PushSubscribeError) return { ...described, message: PUSH_SUBSCRIBE_COPY };
+  if (e instanceof ApiError) {
+    const own = formatWebPushUserMessage(e.status, e.detail);
+    if (own) return { ...described, message: own };
+  }
+  return described;
+}
+
+/** A line under the button: a plain sentence, plus raw details (admins only) when it is an error. */
+interface ActionNote {
+  text: string;
+  details: string | null;
+}
+
+function errorNote(e: unknown, action: string): ActionNote {
+  const d = describePush(e, action);
+  return { text: d.message, details: d.details };
+}
+
 export function PushOptIn(): JSX.Element {
   const { client, status } = useAuth();
   const qc = useQueryClient();
   const supported = useMemo(() => isWebPushSupported(), []);
 
   const [busy, setBusy] = useState(false);
-  const [actionMessage, setActionMessage] = useState<string | null>(null);
+  const [actionNote, setActionNote] = useState<ActionNote | null>(null);
   const [notifPermission, setNotifPermission] = useState<NotificationPermission>(() =>
     typeof Notification !== "undefined" ? Notification.permission : "denied",
   );
@@ -72,6 +98,16 @@ export function PushOptIn(): JSX.Element {
     retry: false,
   });
 
+  // describeError pretty-prints the details, so describe once per error, not per render.
+  const vapidError = useMemo(
+    () => (vapidQ.isError ? describePush(vapidQ.error, "check whether notifications are set up") : null),
+    [vapidQ.isError, vapidQ.error],
+  );
+  const subsError = useMemo(
+    () => (subsQ.isError ? describePush(subsQ.error, "load your browsers") : null),
+    [subsQ.isError, subsQ.error],
+  );
+
   const patchMut = useMutation({
     mutationFn: ({
       id,
@@ -81,26 +117,26 @@ export function PushOptIn(): JSX.Element {
       patch: { notify_on_signals?: boolean; notify_on_shared_scope?: boolean };
     }) => patchWebPushSubscription(client, id, patch),
     onSuccess: () => qc.invalidateQueries({ queryKey: SUBS_QK }),
-    onError: (e: unknown) => setActionMessage(describeApiError(e)),
+    onError: (e: unknown) => setActionNote(errorNote(e, "save that change")),
   });
 
   const deleteMut = useMutation({
     mutationFn: (id: number) => deleteWebPushSubscription(client, id),
     onSuccess: () => qc.invalidateQueries({ queryKey: SUBS_QK }),
-    onError: (e: unknown) => setActionMessage(describeApiError(e)),
+    onError: (e: unknown) => setActionNote(errorNote(e, "remove that browser")),
   });
 
   const onEnableBrowserPush = useCallback(async () => {
     if (!supported || busy) return;
     setBusy(true);
-    setActionMessage(null);
+    setActionNote(null);
     try {
       let vapidResp: Awaited<ReturnType<typeof getVapidPublicKey>>;
       try {
         vapidResp = await getVapidPublicKey(client);
       } catch (e) {
         if (e instanceof ApiError) {
-          setActionMessage(formatWebPushUserMessage(e.status, e.detail));
+          setActionNote(errorNote(e, "check whether notifications are set up"));
           return;
         }
         throw e;
@@ -111,7 +147,7 @@ export function PushOptIn(): JSX.Element {
       if (result !== "granted") {
         // A refusal is explained by the standing "blocked" message below (notifPermission),
         // so only the dismissed-without-choosing case needs its own line.
-        if (result !== "denied") setActionMessage("Notifications were not allowed.");
+        if (result !== "denied") setActionNote({ text: "Notifications were not allowed.", details: null });
         return;
       }
 
@@ -133,10 +169,9 @@ export function PushOptIn(): JSX.Element {
         user_agent: typeof navigator !== "undefined" ? navigator.userAgent?.slice(0, 256) : undefined,
       });
       await qc.invalidateQueries({ queryKey: SUBS_QK });
-      setActionMessage("This browser is registered for Web Push.");
+      setActionNote({ text: "This browser is registered for Web Push.", details: null });
     } catch (e: unknown) {
-      if (e instanceof PushSubscribeError) setActionMessage(e.message);
-      else setActionMessage(describeApiError(e));
+      setActionNote(errorNote(e, "turn on push in this browser"));
     } finally {
       setBusy(false);
     }
@@ -166,12 +201,6 @@ export function PushOptIn(): JSX.Element {
   const vapidUnavailable =
     vapidQ.isError && vapidQ.error instanceof ApiError && vapidQ.error.status === 503;
 
-  const serverMsg = vapidQ.isError
-    ? vapidQ.error instanceof ApiError
-      ? formatWebPushUserMessage(vapidQ.error.status, vapidQ.error.detail)
-      : describeApiError(vapidQ.error)
-    : null;
-
   const rows = subsQ.data?.subscriptions ?? [];
   const pending = patchMut.isPending || deleteMut.isPending;
 
@@ -189,9 +218,7 @@ export function PushOptIn(): JSX.Element {
           Browser notifications are not set up on this Lumogis yet. Ask whoever runs Lumogis to turn them on.
         </p>
       ) : vapidQ.isError ? (
-        <Alert variant="destructive">
-          <AlertDescription>{serverMsg ?? "Could not check whether notifications are set up."}</AlertDescription>
-        </Alert>
+        <ErrorAlert error={vapidError} />
       ) : null}
 
       {notifPermission === "denied" && !vapidUnavailable && !vapidQ.isPending && (
@@ -208,20 +235,17 @@ export function PushOptIn(): JSX.Element {
         </div>
       ) : null}
 
-      {actionMessage ? (
-        <p role="status" className="mt-3 mb-0 text-sm">
-          {actionMessage}
-        </p>
+      {actionNote ? (
+        <div className="mt-3">
+          <p role="status" className="m-0 text-sm">
+            {actionNote.text}
+          </p>
+          <ErrorDetails details={actionNote.details} />
+        </div>
       ) : null}
 
       {subsQ.isError ? (
-        <Alert variant="destructive" className="mt-3">
-          <AlertDescription>
-            {subsQ.error instanceof ApiError
-              ? formatWebPushUserMessage(subsQ.error.status, subsQ.error.detail)
-              : "Could not load your browsers."}
-          </AlertDescription>
-        </Alert>
+        <ErrorAlert error={subsError} className="mt-3" />
       ) : subsQ.isPending && !vapidUnavailable ? (
         <p aria-busy="true" className="mt-3 mb-0 text-sm text-muted-foreground">
           Loading your browsers…

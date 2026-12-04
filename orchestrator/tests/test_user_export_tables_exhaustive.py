@@ -50,6 +50,10 @@ _INTENTIONAL_EXCLUSIONS: frozenset[str] = frozenset(
         # user MCP integrations are reconfigured at the destination — the
         # archive intentionally carries no token state.
         "mcp_tokens",
+        # LUM-970: the Data check report is instance-wide and admin-only. Its rows
+        # name this instance's files and Qdrant point ids (and other members' owners),
+        # so they mean nothing in a member's archive; the next check rebuilds them.
+        "integrity_findings",
     }
 ) | frozenset(_OMITTED_USER_TABLES)
 

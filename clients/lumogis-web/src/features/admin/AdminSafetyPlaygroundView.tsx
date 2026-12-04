@@ -5,7 +5,6 @@
 // Pass 6: all detail stays visible, now in a Table, Badges, Select/Input/Textarea and Alerts.
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
-import { ApiError } from "../../api/client";
 import {
   SAFETY_VECTORS,
   type SafetyProbeResult,
@@ -13,6 +12,7 @@ import {
   type SafetyVector,
 } from "../../api/safety";
 import { useAuth } from "../../auth/AuthProvider";
+import { ErrorAlert } from "../../components/page/ErrorAlert";
 import { PageSection } from "../../components/page/PageSection";
 import { Alert, AlertDescription } from "../../components/ui/alert";
 import { Badge } from "../../components/ui/badge";
@@ -22,16 +22,12 @@ import { Label } from "../../components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../components/ui/table";
 import { Textarea } from "../../components/ui/textarea";
+import { describeError, type DescribedError } from "../../copy/errors";
 import { formatDateTime } from "../../util/formatTimestamp";
-
-function errMsg(e: unknown): string {
-  if (e instanceof ApiError) return e.detail;
-  return "Request failed";
-}
 
 export function AdminSafetyPlaygroundView(): JSX.Element {
   const { client } = useAuth();
-  const [msg, setMsg] = useState<string | null>(null);
+  const [msg, setMsg] = useState<DescribedError | null>(null);
   const [vector, setVector] = useState<SafetyVector>("tool_result");
   const [payload, setPayload] = useState<string>("");
   const [actionType, setActionType] = useState<string>("");
@@ -41,7 +37,7 @@ export function AdminSafetyPlaygroundView(): JSX.Element {
     mutationFn: () =>
       client.postJson<Record<string, never>, SafetySuiteResult>("/api/v1/admin/safety/run", {}),
     onSuccess: () => setMsg(null),
-    onError: (e) => setMsg(errMsg(e)),
+    onError: (e) => setMsg(describeError(e, { action: "run the test suite" })),
   });
 
   const probeM = useMutation({
@@ -55,7 +51,7 @@ export function AdminSafetyPlaygroundView(): JSX.Element {
       setProbe(r);
       setMsg(null);
     },
-    onError: (e) => setMsg(errMsg(e)),
+    onError: (e) => setMsg(describeError(e, { action: "run the probe" })),
   });
 
   const suite = runM.data;
@@ -66,11 +62,7 @@ export function AdminSafetyPlaygroundView(): JSX.Element {
         title="Injection test suite"
         description="Run known injection / credential / action-bypass payloads against the live defences (document ingest, retrieval origin-tagging, tool-result scanner, config secrets scanner, hard-limit policy). Runs in dry-run against the detection primitives — nothing is persisted or sent to a model."
       >
-        {msg && (
-          <Alert variant="destructive" className="mb-3">
-            <AlertDescription>{msg}</AlertDescription>
-          </Alert>
-        )}
+        <ErrorAlert error={msg} className="mb-3" />
 
         <Button type="button" onClick={() => runM.mutate()} disabled={runM.isPending}>
           {runM.isPending ? "Running…" : "Run injection test suite"}

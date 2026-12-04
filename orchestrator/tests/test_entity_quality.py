@@ -256,7 +256,17 @@ class TestStagedEntityPromotion:
 
     def _make_ms(self, existing_row: dict) -> MagicMock:
         ms = MagicMock()
-        ms.fetch_one.return_value = existing_row
+
+        def _fetch_one(query, params=None):
+            # LUM-994: the once-per-evidence lookup finds nothing (first time this
+            # evidence is seen); the relation insert RETURNING gives back a row.
+            if "FROM entity_relations" in query:
+                return None
+            if query.lstrip().startswith("INSERT INTO entity_relations"):
+                return {"source_id": params[0]}
+            return existing_row
+
+        ms.fetch_one.side_effect = _fetch_one
         return ms
 
     def _make_embedder_vs(self):

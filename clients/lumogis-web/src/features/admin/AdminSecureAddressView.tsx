@@ -7,9 +7,10 @@
 // secureAddressCopy.ts and routerGuide.ts. The page polls every 3 s while
 // Lumogis is still getting a name or a certificate.
 
+import { notifyDone } from "@/copy/feedback";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown } from "lucide-react";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 
 import { ApiError } from "../../api/client";
 import {
@@ -22,10 +23,10 @@ import {
   type SecureAddressStatus,
 } from "../../api/secureAddress";
 import { useAuth } from "../../auth/AuthProvider";
+import { ErrorAlert } from "../../components/page/ErrorAlert";
 import { ErrorState } from "../../components/page/ErrorState";
 import { LoadingPlaceholder, SkeletonText } from "../../components/page/LoadingState";
 import { PageSection } from "../../components/page/PageSection";
-import { Alert, AlertDescription } from "../../components/ui/alert";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -41,6 +42,7 @@ import { Checkbox } from "../../components/ui/checkbox";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../../components/ui/collapsible";
 import { Input } from "../../components/ui/input";
 import { Label } from "../../components/ui/label";
+import { describeError, errorCodeOf, type DescribedError } from "../../copy/errors";
 import { canCheckFromHere, checkReachable } from "../../pwa/secureAddressCheck";
 import { formatDateTime } from "../../util/formatTimestamp";
 import { ROUTER_GUIDES, ROUTER_REBOOT_NOTE } from "./routerGuide";
@@ -59,20 +61,15 @@ import {
 const SECURE_ADDRESS_QUERY_KEY = ["admin", "secure-address"] as const;
 const SECURE_ADDRESS_POLL_MS = 3000;
 
-function mutationError(e: unknown): string {
-  if (e instanceof ApiError) {
-    if (e.status === 400) {
-      return "That is not a home network address. Use the address that starts with 10., 172.16 to 172.31., or 192.168.";
-    }
-    if (e.status === 409 && e.detail === "busy") {
-      return "Lumogis is busy with the secure address. Try again in a moment.";
-    }
-    if (e.status === 409) return "This page was out of date. It now shows the current state.";
-    if (e.status === 403) return "Admin role required.";
-    return e.detail;
-  }
-  return "Something went wrong. Try again.";
-}
+const MUTATION_CODES = {
+  busy: "Lumogis is busy with the secure address. Try again in a moment.",
+} as const;
+
+const MUTATION_STATUSES = {
+  400: "That is not a home network address. Use the address that starts with 10., 172.16 to 172.31., or 192.168.",
+  403: "Admin role required.",
+  409: "This page was out of date. It now shows the current state.",
+} as const;
 
 type CheckResult = "idle" | "checking" | "ok" | "failed";
 
@@ -93,7 +90,7 @@ export function AdminSecureAddressView(): JSX.Element {
 
   const [address, setAddress] = useState("");
   const [confirmed, setConfirmed] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<DescribedError | null>(null);
   const [confirmOff, setConfirmOff] = useState(false);
   const [changing, setChanging] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -133,20 +130,32 @@ export function AdminSecureAddressView(): JSX.Element {
     setCheck("idle");
   };
   const onFail = async (e: unknown) => {
-    setError(mutationError(e));
-    if (e instanceof ApiError && e.status === 409 && e.detail !== "busy") {
+    setError(
+      describeError(e, {
+        action: "update the secure address",
+        codes: MUTATION_CODES,
+        statuses: MUTATION_STATUSES,
+      }),
+    );
+    if (e instanceof ApiError && e.status === 409 && errorCodeOf(e) !== "busy") {
       await qc.invalidateQueries({ queryKey: SECURE_ADDRESS_QUERY_KEY });
     }
   };
 
   const enable = useMutation({
     mutationFn: (lan: string) => enableSecureAddress(client, lan),
-    onSuccess: onDone,
+    onSuccess: (data: SecureAddressStatus) => {
+      onDone(data);
+      notifyDone("Secure address turned on.");
+    },
     onError: onFail,
   });
   const setLan = useMutation({
     mutationFn: (lan: string) => setSecureAddressLan(client, lan),
-    onSuccess: onDone,
+    onSuccess: (data: SecureAddressStatus) => {
+      onDone(data);
+      notifyDone("Secure address updated.");
+    },
     onError: onFail,
   });
   const retry = useMutation({
@@ -156,7 +165,10 @@ export function AdminSecureAddressView(): JSX.Element {
   });
   const disable = useMutation({
     mutationFn: () => disableSecureAddress(client),
-    onSuccess: onDone,
+    onSuccess: (data: SecureAddressStatus) => {
+      onDone(data);
+      notifyDone("Secure address turned off.");
+    },
     onError: onFail,
   });
   const busy = enable.isPending || setLan.isPending || retry.isPending || disable.isPending;
@@ -174,6 +186,17 @@ export function AdminSecureAddressView(): JSX.Element {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- reacts to a new suggestion or a request ending
   }, [suggested, busy]);
 
+  const loadError = useMemo(
+    () =>
+      q.error
+        ? describeError(q.error, {
+            action: "load the secure address status",
+            statuses: { 403: "Admin role required for the secure address page." },
+          })
+        : null,
+    [q.error],
+  );
+
   if (q.isPending) {
     return (
       <LoadingPlaceholder label="Loading…" className="max-w-2xl">
@@ -183,16 +206,13 @@ export function AdminSecureAddressView(): JSX.Element {
   }
 
   if (q.isError) {
-    const err = q.error;
-    const detail =
-      err instanceof ApiError
-        ? err.status === 401
-          ? "Not signed in or session expired."
-          : err.status === 403
-            ? "Admin role required for the secure address page."
-            : err.detail
-        : "Secure address status unavailable.";
-    return <ErrorState message={detail} onRetry={() => void q.refetch()} />;
+    return (
+      <ErrorState
+        message={loadError?.message ?? "Lumogis couldn't load the secure address status."}
+        details={loadError?.details}
+        onRetry={() => void q.refetch()}
+      />
+    );
   }
 
   const s = q.data;
@@ -257,11 +277,7 @@ export function AdminSecureAddressView(): JSX.Element {
         </ul>
       ) : null}
 
-      {error ? (
-        <Alert variant="destructive" className="max-w-2xl">
-          <AlertDescription>{error}</AlertDescription>
-        </Alert>
-      ) : null}
+      <ErrorAlert error={error} className="max-w-2xl" />
 
       {copy.showAddress && s.url ? (
         <PageSection title="Your address">

@@ -72,6 +72,8 @@ _SCOPED_TABLES: tuple[str, ...] = (
     "audio_memos",
     "web_conversations",
     "web_messages",
+    "chat_attachments",  # LUM-1017: files and photos attached in a chat
+    "web_message_ratings",  # LUM-1047: per-member answer ratings
     "captures",
     "capture_attachments",
     "capture_transcripts",
@@ -151,6 +153,11 @@ _SCOPED_TABLES: tuple[str, ...] = (
     "notification_preferences",
     "notification_user_settings",
     "privacy_user_settings",
+    # NOTE (LUM-1018): user_id is the PK (as for privacy_user_settings /
+    # notification_user_settings): if the target already has a row, this table's UPDATE
+    # rolls back on every boot and the LUM-916 "default rows left" warning stays until
+    # one row is removed by hand.
+    "member_instructions",
     "webpush_subscriptions",
     # Purge tombstones + audit
     "purged_conversations",

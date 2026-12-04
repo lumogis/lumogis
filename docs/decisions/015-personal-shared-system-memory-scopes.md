@@ -138,6 +138,9 @@ hits down to **0**. 16 files touched, broken down by category:
 - **Rewritten through `visible_filter` (3 sites)** — `services/tools.py:_query_entity`
   Postgres lookup, `services/routines.py:_run_weekly_review` (`signals` + `entities` reads).
   These are user-facing retrieval surfaces where the household union is the correct semantics.
+  *(2026-11-24, LUM-959 / ADR 288: `_run_weekly_review`'s sessions now go through the same
+  rule too, via `services.memory.recent_sessions`; before that they came from an unfiltered
+  Qdrant `conversations` scroll.)*
 - **Narrowed with `AND scope = 'personal'` + `# SCOPE-EXEMPT:` (multiple sites)** —
   `services/entity_constraints.py`, `services/deduplication.py`,
   `services/lumogis-graph/graph/writer.py:_resolve_entity_names`, and the corresponding
@@ -335,3 +338,7 @@ here so that this list is the one place to look.
   in Consequences was struck through and amended. Revisit conditions reviewed against code: none
   met. Four plan-level revisit items were added (Qdrant tenant index, bulk-share rate limit,
   shared audit projection, graph bulk-publish cost). The decision is unchanged.
+- **2026-11-24 (LUM-959):** The weekly review's session read was the one user-facing read
+  outside this rule (an unfiltered Qdrant scroll). It now uses `recent_sessions` through
+  `visible_filter`, proven by a live test in the same module (ADR 288). The decision is
+  unchanged.

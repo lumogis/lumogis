@@ -516,7 +516,7 @@ for (const vp of VIEWPORTS) {
       await expect(dialog.getByText("kept")).toBeVisible();
       await dialog.getByRole("button", { name: "Save" }).click();
       await expect(page.getByRole("dialog")).toHaveCount(0, { timeout: 15_000 });
-      await expect(page.getByRole("heading", { name: "Hans Meier" })).toBeVisible();
+      await expect(page.getByRole("heading", { level: 1, name: "Hans Meier" })).toBeVisible();
 
       // Back on the list the new name shows.
       await page.getByRole("link", { name: "← What Lumogis knows" }).click();
@@ -524,7 +524,7 @@ for (const vp of VIEWPORTS) {
 
       // Another member's shared entry: no Edit button, and the viewer note shows.
       await page.getByRole("link", { name: "Garage Club" }).click();
-      await expect(page.getByRole("heading", { name: "Garage Club" })).toBeVisible();
+      await expect(page.getByRole("heading", { level: 1, name: "Garage Club" })).toBeVisible();
       await expect(page.getByText("Only items shared with the household are listed.")).toBeVisible();
       await expect(page.getByRole("button", { name: "Edit names" })).toHaveCount(0);
       await expect(page.getByRole("button", { name: /^This is wrong…/ })).toHaveCount(0);
@@ -543,7 +543,7 @@ for (const vp of VIEWPORTS) {
       await mockKg(page, state);
       await loginWithSmokeCredentials(page);
       await page.goto(`/entities/${OWN_ID}`);
-      await expect(page.getByRole("heading", { name: "Meier Pharmacy" })).toBeVisible({
+      await expect(page.getByRole("heading", { level: 1, name: "Meier Pharmacy" })).toBeVisible({
         timeout: 15_000,
       });
 
@@ -578,7 +578,7 @@ for (const vp of VIEWPORTS) {
 
       // Another member's entry has no menu.
       await page.goto(`/entities/${OTHER_ID}`);
-      await expect(page.getByRole("heading", { name: "Garage Club" })).toBeVisible({
+      await expect(page.getByRole("heading", { level: 1, name: "Garage Club" })).toBeVisible({
         timeout: 15_000,
       });
       await expect(page.getByRole("button", { name: /^This is wrong…/ })).toHaveCount(0);
@@ -599,7 +599,7 @@ for (const vp of VIEWPORTS) {
       await mockMerge(page, state, ms);
       await loginWithSmokeCredentials(page);
       await page.goto(`/entities/${OWN_ID}`);
-      await expect(page.getByRole("heading", { name: "Dr. Meier" })).toBeVisible({
+      await expect(page.getByRole("heading", { level: 1, name: "Dr. Meier" })).toBeVisible({
         timeout: 15_000,
       });
       await expect(page.getByTestId("entity-history")).toHaveCount(0); // nothing to show yet
@@ -654,7 +654,7 @@ for (const vp of VIEWPORTS) {
       await mockDelete(page, state, ds);
       await loginWithSmokeCredentials(page);
       await page.goto(`/entities/${OWN_ID}`);
-      await expect(page.getByRole("heading", { name: "Dr. Meier" })).toBeVisible({
+      await expect(page.getByRole("heading", { level: 1, name: "Dr. Meier" })).toBeVisible({
         timeout: 15_000,
       });
 
@@ -680,6 +680,11 @@ for (const vp of VIEWPORTS) {
       const row = page.getByRole("listitem").filter({ hasText: "Dr. Meier as a person" });
       await expect(row).toBeVisible({ timeout: 15_000 });
       await row.getByRole("button", { name: "Remove" }).click();
+      // Remove asks first (LUM-1016): taking a name off the list lets Lumogis learn it again.
+      await page
+        .getByRole("alertdialog", { name: "Remove Dr. Meier?" })
+        .getByRole("button", { name: "Remove" })
+        .click();
       await expect(page.getByText("Re-read 1 document that mentioned it?")).toBeVisible();
       expect(ds.bodies[1]).toMatchObject({
         path: "/api/v1/kg/name-rules/remove",
@@ -704,7 +709,7 @@ for (const vp of VIEWPORTS) {
       await mockDelete(page, state, ds);
       await loginWithSmokeCredentials(page);
       await page.goto(`/entities/${OTHER_ID}`);
-      await expect(page.getByRole("heading", { name: "Garage Club" })).toBeVisible({
+      await expect(page.getByRole("heading", { level: 1, name: "Garage Club" })).toBeVisible({
         timeout: 15_000,
       });
 

@@ -36,3 +36,11 @@ class DocumentContextHit(BaseModel):
     ingested: str | None = None
     metadata: dict = {}
     chunk_index: int | None = None
+    # LUM-972: the page(s) the chunk came from (1-based; None when unknown, e.g. a
+    # chunk indexed before pages existed, or a Word file saved by another editor).
+    page_start: int | None = None
+    page_end: int | None = None
+    # LUM-1015: the owner of the chunk (the payload's ``user_id``). A citation resolves a
+    # document on (file_path, scope, owner), because two members can each share a
+    # ``report.pdf``.
+    owner_user_id: str | None = None

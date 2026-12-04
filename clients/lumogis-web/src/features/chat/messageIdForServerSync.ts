@@ -3,6 +3,10 @@
 //
 // Map client-side chat message ids (e.g. ``u_<uuid>``) to UUIDs accepted by
 // ``POST /api/v1/conversations/{id}/messages``.
+//
+// LUM-994: only the one-time upload of a tab's old threads (`legacyThreadUpload.ts`)
+// still writes through that route. Chat turns are saved by Core inside
+// ``POST /api/v1/chat/completions``, with ids the page mints itself.
 
 import { randomUuid } from "../../util/uuid";
 

@@ -4,11 +4,11 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown } from "lucide-react";
 import { useId, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { toast } from "sonner";
+import { notifyDone, notifySaved } from "@/copy/feedback";
 import { useAuth } from "../../auth/AuthProvider";
-import { ApiError } from "../../api/client";
 import type { ModelsResponse } from "../../api/models";
 import { testConnector, type ConnectorTestResult } from "../../api/connectorCredentials";
+import { ErrorAlert } from "../../components/page/ErrorAlert";
 import { ErrorState } from "../../components/page/ErrorState";
 import { LoadingPlaceholder, SkeletonText } from "../../components/page/LoadingState";
 import { RowActions } from "../../components/page/RowActions";
@@ -28,6 +28,7 @@ import { Button } from "../../components/ui/button";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "../../components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../../components/ui/collapsible";
 import { Switch } from "../../components/ui/switch";
+import { describeError, type DescribedError } from "../../copy/errors";
 import { formatDateTime } from "../../util/formatTimestamp";
 import { credentialFormRegistry, getCredentialFormComponent } from "../credentials/forms";
 import { PrivacyBlockedHint } from "../_shared/PrivacyBlockedHint";
@@ -115,7 +116,7 @@ const FRIENDLY: Record<string, { name: string; purpose: string }> = {
     purpose: "Where Lumogis sends you alerts, through an ntfy server and topic.",
   },
   testconnector: {
-    name: "Test connector",
+    name: "Test service",
     purpose: "A made-up service used only to check that saving details works.",
   },
 };
@@ -249,6 +250,11 @@ export function MeConnectorsView({ llmOnly = false, basePath = ME_CONNECTORS_BAS
     return base.filter((i) => !HIDDEN_FROM_CARDS.has(i.id));
   }, [regQ.isSuccess, regQ.isError, fromRegistry, listItems, llmOnly]);
 
+  const loadError = useMemo(
+    () => (listQ.error ? describeError(listQ.error, { action: "load your connected services" }) : null),
+    [listQ.error],
+  );
+
   if (listQ.isPending || (regQ.isPending && !regQ.isError)) {
     return (
       <LoadingPlaceholder label="Loading your connected services…" className="max-w-2xl">
@@ -259,7 +265,8 @@ export function MeConnectorsView({ llmOnly = false, basePath = ME_CONNECTORS_BAS
   if (listQ.isError) {
     return (
       <ErrorState
-        message="Lumogis couldn't load your connected services."
+        message={loadError?.message ?? "Lumogis couldn't load your connected services."}
+        details={loadError?.details}
         onRetry={() => {
           void listQ.refetch();
           void regQ.refetch();
@@ -327,7 +334,7 @@ export function MeConnectorsView({ llmOnly = false, basePath = ME_CONNECTORS_BAS
               aria-hidden="true"
               className="transition-transform group-aria-expanded/trigger:-rotate-90"
             />
-            Advanced: test connector
+            Advanced: test service
           </CollapsibleTrigger>
           <CollapsibleContent className="grid gap-4 pt-2">{advancedItems.map(renderCard)}</CollapsibleContent>
         </Collapsible>
@@ -416,8 +423,8 @@ function ConnectorCard({
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
   const Form = getCredentialFormComponent(connector);
   const [result, setResult] = useState<ConnectorTestResult | null>(null);
-  const [testError, setTestError] = useState<string | null>(null);
-  const [saveError, setSaveError] = useState<string | null>(null);
+  const [testError, setTestError] = useState<DescribedError | null>(null);
+  const [saveError, setSaveError] = useState<DescribedError | null>(null);
   // LUM-881: true only while a re-read of the caller's model catalog, after an
   // `llm_*` save, shows a model blocked by privacy mode. This card is the one
   // place every `llm_*` save passes (/me/connectors, /me/llm-providers and the
@@ -439,7 +446,7 @@ function ConnectorCard({
     },
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["cc", "list"] });
-      toast("Saved.");
+      notifySaved();
       setFormOpen(false);
       if (connector.startsWith("llm_")) {
         // The catalog is computed for the caller, whose credential snapshot
@@ -452,7 +459,7 @@ function ConnectorCard({
       }
     },
     onError: (e) => {
-      setSaveError(e instanceof ApiError ? e.detail : "Save failed");
+      setSaveError(describeError(e, { action: "save that" }));
     },
   });
 
@@ -464,10 +471,10 @@ function ConnectorCard({
       void qc.invalidateQueries({ queryKey: ["cc", "list"] });
       // Not in onMutate: a failed delete leaves the key, so the hint stays.
       setKeySaveBlocked(false);
-      toast("Disconnected.");
+      notifyDone("Disconnected.");
     },
     onError: (e) => {
-      setSaveError(e instanceof ApiError ? e.detail : "Delete failed");
+      setSaveError(describeError(e, { action: "disconnect that" }));
     },
   });
 
@@ -480,10 +487,10 @@ function ConnectorCard({
     },
     onSuccess: (_d, nextEnabled) => {
       void qc.invalidateQueries({ queryKey: ["cc", "list"] });
-      toast(nextEnabled ? "Turned on." : "Turned off. Your saved details are kept.");
+      notifyDone(nextEnabled ? "Turned on." : "Turned off. Your saved details are kept.");
     },
     onError: (e) => {
-      setSaveError(e instanceof ApiError ? e.detail : "Could not change that");
+      setSaveError(describeError(e, { action: "change that" }));
     },
   });
 
@@ -497,11 +504,12 @@ function ConnectorCard({
     onError: (e) => {
       // The probe itself never rejects — a failed test is a 200. Only a
       // refusal reaches here, and 429 is the one a user can actually act on.
-      if (e instanceof ApiError && e.status === 429) {
-        setTestError("Too many attempts. Wait a minute.");
-        return;
-      }
-      setTestError(e instanceof ApiError ? e.detail : "Test failed");
+      setTestError(
+        describeError(e, {
+          action: "test the connection",
+          statuses: { 429: "Too many attempts. Wait a minute." },
+        }),
+      );
     },
   });
 
@@ -570,11 +578,7 @@ function ConnectorCard({
           </div>
         )}
 
-        {saveError && (
-          <Alert variant="destructive">
-            <AlertDescription>{saveError}</AlertDescription>
-          </Alert>
-        )}
+        <ErrorAlert error={saveError} />
         {keySaveBlocked ? (
           <PrivacyBlockedHint surface="key-save" adminTier={basePath !== ME_CONNECTORS_BASE} />
         ) : null}
@@ -611,15 +615,13 @@ function ConnectorCard({
               </Button>
             ))}
         </div>
-        {testError && (
-          <Alert variant="destructive">
-            <AlertDescription>{testError}</AlertDescription>
-          </Alert>
-        )}
+        <ErrorAlert error={testError} />
         {result && <TestChip result={result} />}
 
         {typed && formOpen ? <div className="border-t pt-3">{form}</div> : null}
 
+        {/* A typed service that was never saved has nothing to show: no empty Details. */}
+        {typed && !row?.updated_at ? null : (
         <Collapsible className="border-t pt-2">
           <CollapsibleTrigger
             render={<Button type="button" variant="ghost" size="sm" className="-ml-2 group/trigger" />}
@@ -632,10 +634,6 @@ function ConnectorCard({
           </CollapsibleTrigger>
           <CollapsibleContent className="grid gap-3 pt-2">
             <dl className="m-0 grid gap-1 text-sm">
-              <div className="flex flex-wrap gap-x-2">
-                <dt className="text-muted-foreground">Technical name</dt>
-                <dd className="m-0 font-mono break-all">{connector}</dd>
-              </div>
               {row?.updated_at ? (
                 <div className="flex flex-wrap gap-x-2">
                   <dt className="text-muted-foreground">Last saved</dt>
@@ -653,6 +651,7 @@ function ConnectorCard({
             ) : null}
           </CollapsibleContent>
         </Collapsible>
+        )}
       </CardContent>
 
       <AlertDialog open={confirmDisconnect} onOpenChange={setConfirmDisconnect}>

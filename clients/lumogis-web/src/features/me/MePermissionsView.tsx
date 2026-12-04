@@ -15,19 +15,21 @@
 // its second occupant — a capability's Ask/Do mode — is already enforced in the
 // executor today and rendered by nothing (LUM-851).
 
-import { useRef } from "react";
+import { notifySaved } from "@/copy/feedback";
+import { useMemo, useRef } from "react";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
-import { ApiError } from "../../api/client";
 import { fetchMyPermissions, putMyPermission, type PermRow } from "../../api/permissions";
 import { useAuth } from "../../auth/AuthProvider";
+import { ErrorAlert } from "../../components/page/ErrorAlert";
 import { ErrorState } from "../../components/page/ErrorState";
 import { LoadingPlaceholder, SkeletonText } from "../../components/page/LoadingState";
 import { PageSection } from "../../components/page/PageSection";
 import { Alert, AlertDescription } from "../../components/ui/alert";
 import { Label } from "../../components/ui/label";
 import { RadioGroup, RadioGroupItem } from "../../components/ui/radio-group";
+import { describeError } from "../../copy/errors";
 import { connectorsToRender, groupFor } from "./permissionGroups";
 
 const MODES = ["ASK", "DO"] as const;
@@ -40,6 +42,11 @@ export function MePermissionsView(): JSX.Element {
     queryKey: ["me", "permissions"],
     queryFn: () => fetchMyPermissions(client),
   });
+
+  const loadError = useMemo(
+    () => (q.error ? describeError(q.error, { action: "load your settings" }) : null),
+    [q.error],
+  );
 
   if (q.isPending) {
     return (
@@ -54,19 +61,13 @@ export function MePermissionsView(): JSX.Element {
     // resolved a failed request instead, this branch would be dead and the page
     // would render an empty permission list, which for THIS page is the worst
     // available lie.
-    const err = q.error;
-    const detail =
-      err instanceof ApiError
-        ? err.status === 401
-          ? "Your session expired or you are not signed in. Refresh the page or sign in again."
-          : err.detail
-        : "Something went wrong loading your settings.";
     return (
       <ErrorState
         title="We couldn't load what Lumogis may do"
-        message={detail}
+        message={loadError?.message ?? "Lumogis couldn't load your settings."}
+        details={loadError?.details}
         onRetry={() => void q.refetch()}
-        doctorHint={!(err instanceof ApiError && err.status === 401)}
+        doctorHint={loadError?.status !== 401}
       />
     );
   }
@@ -147,10 +148,16 @@ function PermissionGroup({
 
   const putM = useMutation({
     mutationFn: (mode: Mode) => putMyPermission(client, connector, mode),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ["me", "permissions"] }),
+    onSuccess: () => {
+      notifySaved();
+      void qc.invalidateQueries({ queryKey: ["me", "permissions"] });
+    },
   });
 
-  const failed = putM.isError ? putM.error : null;
+  const failed = useMemo(
+    () => (putM.isError ? describeError(putM.error, { action: "save that setting" }) : null),
+    [putM.isError, putM.error],
+  );
 
   // `disabled={putM.isPending}` only takes effect on the next render, so a fast
   // double-click can reach onChange twice first: two writes of one permission
@@ -213,14 +220,10 @@ function PermissionGroup({
 
         <p className="m-0 mt-3 text-xs text-muted-foreground">{group.scopeNote}</p>
 
-        {failed && (
-          <Alert variant="destructive" className="mt-3">
-            <AlertDescription>
-              That didn&apos;t save
-              {failed instanceof ApiError ? `: ${failed.detail}` : "."} The setting is unchanged.
-            </AlertDescription>
-          </Alert>
-        )}
+        <ErrorAlert
+          error={failed ? { ...failed, message: `${failed.message} The setting is unchanged.` } : null}
+          className="mt-3"
+        />
       </PageSection>
     </div>
   );

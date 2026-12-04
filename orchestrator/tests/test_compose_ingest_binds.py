@@ -10,6 +10,7 @@ from compose_ingest_binds import LUMOGIS_INGEST_BINDS_BEGIN
 from compose_ingest_binds import LUMOGIS_INGEST_BINDS_END
 from compose_ingest_binds import browse_path_to_bind_source
 from compose_ingest_binds import chain_compose_file_in_env
+from compose_ingest_binds import env_root_value
 from compose_ingest_binds import extra_container_path
 from compose_ingest_binds import merge_override_with_ingest_binds
 from compose_ingest_binds import render_operator_snippet
@@ -28,6 +29,17 @@ def test_browse_path_to_bind_source_linux():
 
 def test_browse_path_to_bind_source_windows():
     assert browse_path_to_bind_source("/host/c/Users/x", host_os="windows") == "C:/Users/x"
+
+
+def test_env_root_value_matches_the_old_admin_helper(monkeypatch):
+    """Moved from ``routes/admin.py`` ``_host_path_for_env`` unchanged (LUM-1019)."""
+    assert env_root_value("/host/c/Users/x", host_os="windows") == "C:/Users/x"
+    assert env_root_value("/host/c/Users/x", host_os="linux") == "/host/c/Users/x"
+    assert env_root_value("./lumogis-data", host_os="windows") == "./lumogis-data"
+    monkeypatch.setenv("HOST_OS", "Windows")
+    assert env_root_value("/host/c/Users/x") == "C:/Users/x"
+    monkeypatch.delenv("HOST_OS")
+    assert env_root_value("/host/c/Users/x") == "/host/c/Users/x"
 
 
 def test_browse_path_to_bind_source_does_not_check_mount():

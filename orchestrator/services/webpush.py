@@ -184,6 +184,24 @@ def prune_invalid_subscription(subscription_id: int, _reason: str | None = None)
     )
 
 
+def delete_all_for_user_in_transaction(user_id: str) -> int:
+    """Delete every push subscription ``user_id`` holds; return how many (LUM-917).
+
+    Runs inside the caller's transaction (thread-affine ``config.get_metadata_store()``,
+    LUM-816), like ``user_invites.revoke_unredeemed_for_creator_in_transaction``.
+    Emits and logs nothing; ``services.users.finish_credential_revocation`` logs the
+    count after the commit. Never logs endpoints.
+    """
+    ms = config.get_metadata_store()
+    # SCOPE-EXEMPT: webpush_subscriptions has no `scope` column — per-user device
+    # handles; the `user_id` filter is the isolation (same as _list_subscriptions_for_user).
+    rows = ms.fetch_all(
+        "DELETE FROM webpush_subscriptions WHERE user_id = %s RETURNING id",
+        (user_id,),
+    )
+    return len(rows or [])
+
+
 def _update_last_error(subscription_id: int, message: str) -> None:
     ms = config.get_metadata_store()
     ms.execute(

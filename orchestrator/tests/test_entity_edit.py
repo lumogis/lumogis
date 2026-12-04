@@ -70,6 +70,7 @@ class FakeStore:
         self.writes: list[tuple] = []  # (kind, params)
         self.fail_on: dict[str, Exception] = {}
         self.rolled_back = False
+        self.personal_present = True  # LUM-1023 personal search point re-check
 
     def _maybe_fail(self, kind):
         if kind in self.fail_on:
@@ -87,8 +88,6 @@ class FakeStore:
         s = " ".join(sql.split())
         if s.startswith("SET LOCAL lock_timeout"):
             self.writes.append(("lock_timeout", params))
-        elif s.startswith("UPDATE entities SET graph_projected_at = NULL"):
-            self.writes.append(("projection_stale", params))
         else:  # pragma: no cover - unexpected statement
             raise AssertionError(f"unexpected execute: {s}")
 
@@ -127,6 +126,12 @@ class FakeStore:
             held = {self.collision["name"].lower(), *(a.lower() for a in self.collision["aliases"])}
             asked = {f.lower() for f in params[2]}
             return self.collision if held & asked else None
+        if s.startswith("UPDATE entities p"):
+            # The real shared refresh UPDATE (LUM-1023) reached the store because a
+            # test did not patch ``refresh_entity_projection``: observable, and it
+            # answers "projection gone" so nothing is written to Qdrant.
+            self.writes.append(("shared_refresh_unpatched", params))
+            return None
         if s.startswith("UPDATE entities SET name"):
             self._maybe_fail("update")
             name, aliases, _pk, _uid, version = params
@@ -140,13 +145,17 @@ class FakeStore:
             }
             self.writes.append(("update", {"name": name, "aliases": aliases, "sql": s}))
             return dict(self.row)
+        if s.startswith("SELECT 1 AS present FROM entities") and "scope = 'personal'" in s:
+            self._maybe_fail("recheck")
+            self.writes.append(("personal_recheck", params))
+            return {"present": 1} if self.personal_present else None
         if "FROM entities WHERE" in s and "entity_id::text" in s:
             return self.visible
         raise AssertionError(f"unexpected fetch_one: {s}")
 
     def fetch_all(self, sql, params=None):
         s = " ".join(sql.split())
-        if s.startswith("SELECT scope, share_origin"):
+        if s.startswith("SELECT scope "):
             return list(self.projections)
         raise AssertionError(f"unexpected fetch_all: {s}")  # pragma: no cover
 
@@ -257,10 +266,10 @@ def test_rename_casing_only_no_alias(env):
 
 def test_rename_noop_returns_without_write(env):
     ms, vs, emb = env
-    with patch("services.projection.project_entity") as proj:
+    with patch("services.projection.refresh_entity_projection", return_value=True) as proj:
         out = _rename(name="Dr. Meier", aliases_add=["Meier"])
     assert out["version"] == 1
-    assert not [w for w in ms.writes if w[0] in ("update", "projection_stale")]
+    assert not [w for w in ms.writes if w[0] in ("update", "personal_recheck")]
     vs.delete_where.assert_not_called()
     vs.upsert.assert_not_called()
     emb.embed.assert_not_called()
@@ -393,33 +402,128 @@ def test_refresh_upsert_failure_logged(env, caplog):
 
 def test_rename_refreshes_each_shared_projection(env):
     ms, _, _ = env
-    ms.projections = [
-        {"scope": "shared", "share_origin": "document"},
-        {"scope": "system", "share_origin": "multiple"},
-    ]
+    ms.projections = [{"scope": "shared"}, {"scope": "system"}]
     seen = []
 
-    def _proj(src, *, target_scope, actor, share_origin):
-        seen.append((target_scope, share_origin))
+    def _refresh(src, *, target_scope, actor):
+        seen.append((target_scope, actor.user_id))
         if len(seen) == 1:
             raise RuntimeError("first projection fails")
+        return True
 
-    with patch("services.projection.project_entity", side_effect=_proj) as proj:
+    with patch("services.projection.refresh_entity_projection", side_effect=_refresh) as proj:
         _rename(name="Hans Meier")
     assert proj.call_count == 2  # the failure did not skip the second
-    assert seen == [("shared", "document"), ("system", "user")]
-    stale = [w for w in ms.writes if w[0] == "projection_stale"]
-    assert [w[1][2] for w in stale] == ["system"]  # only the one that refreshed
+    assert seen == [("shared", USER), ("system", USER)]
+    assert all("share_origin" not in c.kwargs for c in proj.call_args_list)
 
 
 def test_rename_no_projections_or_staged_row_skips_projection(env):
     ms, _, _ = env
-    with patch("services.projection.project_entity") as proj:
+    with patch("services.projection.refresh_entity_projection", return_value=True) as proj:
         _rename(name="A")
         ms.row["is_staged"] = True
-        ms.projections = [{"scope": "shared", "share_origin": "user"}]
+        ms.projections = [{"scope": "shared"}]
         _rename(name="B", version=2)
     proj.assert_not_called()
+
+
+# ── LUM-1023: a late refresh never brings back a removed entry ───────────────
+
+
+def test_search_point_refresh_removes_point_when_entry_is_gone(env):
+    ms, vs, _ = env
+    ms.personal_present = False
+    calls = MagicMock()
+    calls.attach_mock(vs.delete_where, "delete_where")
+    calls.attach_mock(vs.upsert, "upsert")
+
+    assert entity_edit._refresh_search_point(_row()) is False
+
+    vs.upsert.assert_called_once()
+    assert vs.delete_where.call_count == 2
+    first, second = vs.delete_where.call_args_list
+    assert first.kwargs["filter"] == second.kwargs["filter"]
+    assert [c[0] for c in calls.mock_calls] == ["delete_where", "upsert", "delete_where"]
+    rechecks = [w for w in ms.writes if w[0] == "personal_recheck"]
+    assert [w[1] for w in rechecks] == [(EID, USER)]
+
+
+def test_search_point_recheck_error_keeps_the_point(env, caplog):
+    ms, vs, _ = env
+    ms.fail_on["recheck"] = RuntimeError("pg down")
+
+    with caplog.at_level(logging.ERROR):
+        assert entity_edit._refresh_search_point(_row()) is True
+
+    vs.delete_where.assert_called_once()  # the pre-upsert delete only
+    errors = [r for r in caplog.records if "re-check failed" in r.getMessage()]
+    assert errors and errors[0].levelno == logging.ERROR and errors[0].exc_info
+
+
+def test_search_point_refresh_happy_path_rechecks_once(env):
+    ms, vs, _ = env
+
+    assert entity_edit._refresh_search_point(_row()) is True
+
+    assert len([w for w in ms.writes if w[0] == "personal_recheck"]) == 1
+    vs.delete_where.assert_called_once()
+
+
+def test_shared_refresh_never_calls_project_entity(env):
+    ms, _, _ = env
+    ms.projections = [{"scope": "shared"}, {"scope": "system"}]
+    with (
+        patch(
+            "services.projection.project_entity",
+            side_effect=AssertionError("publish path used for a refresh"),
+        ) as publish,
+        patch("services.projection.refresh_entity_projection", return_value=True) as refresh,
+    ):
+        assert entity_edit._refresh_shared_projections(_row(), _user()) is True
+    publish.assert_not_called()
+    assert refresh.call_count == 2
+
+
+def test_shared_refresh_gone_projection_is_not_a_failure(env, caplog):
+    ms, _, _ = env
+    ms.projections = [{"scope": "shared"}]
+    with (
+        caplog.at_level(logging.ERROR),
+        patch("services.projection.refresh_entity_projection", return_value=False),
+    ):
+        assert entity_edit._refresh_shared_projections(_row(), _user()) is True
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+
+def test_search_point_delete_failure_after_gone_is_an_outer_error(env, caplog):
+    ms, vs, _ = env
+    ms.personal_present = False
+    vs.delete_where.side_effect = [None, RuntimeError("qdrant down")]
+
+    with caplog.at_level(logging.ERROR):
+        assert entity_edit._refresh_search_point(_row()) is False
+
+    messages = [r.getMessage() for r in caplog.records]
+    assert any("search point refresh failed" in m for m in messages)
+    assert not any("re-check failed" in m for m in messages)
+
+
+def test_shared_refresh_recheck_error_is_logged_and_not_ok(env, caplog):
+    ms, _, _ = env
+    ms.projections = [{"scope": "shared"}]
+    with (
+        caplog.at_level(logging.ERROR),
+        patch(
+            "services.projection.refresh_entity_projection",
+            side_effect=RuntimeError("pg down"),
+        ),
+    ):
+        assert entity_edit._refresh_shared_projections(_row(), _user()) is False
+    assert any(
+        "shared refresh failed scope=shared" in r.getMessage() and r.levelno == logging.ERROR
+        for r in caplog.records
+    )
 
 
 # ── failures ─────────────────────────────────────────────────────────────────
@@ -428,7 +532,7 @@ def test_rename_no_projections_or_staged_row_skips_projection(env):
 def test_rename_db_error_raises_store_unavailable(env):
     ms, vs, _ = env
     ms.fail_on["update"] = psycopg2.OperationalError("down")
-    with patch("services.projection.project_entity") as proj:
+    with patch("services.projection.refresh_entity_projection", return_value=True) as proj:
         with pytest.raises(EntityStoreUnavailable):
             _rename(name="Hans Meier")
     assert ms.rolled_back
@@ -478,7 +582,7 @@ def kind_env(env):
     with (
         patch("services.entity_edit.entity_name_rules.record_retype", side_effect=_record),
         patch("services.entity_edit.entity_constraints.run_batch_constraints") as batch,
-        patch("services.projection.project_entity") as proj,
+        patch("services.projection.refresh_entity_projection", return_value=True) as proj,
     ):
         yield ms, vs, emb, rules, batch, proj
 
@@ -607,7 +711,7 @@ def test_kind_change_head_checks(kind_env):
 
 def test_kind_change_post_commit_refreshes(kind_env):
     ms, vs, emb, _rules, batch, proj = kind_env
-    ms.projections = [{"scope": "shared", "share_origin": "user"}]
+    ms.projections = [{"scope": "shared"}]
     out = _change_kind()
     vs.upsert.assert_called_once()
     assert vs.upsert.call_args.kwargs["payload"]["entity_type"] == "ORG"
@@ -620,7 +724,7 @@ def test_kind_change_post_commit_refreshes(kind_env):
 
 def test_kind_change_post_commit_failures_do_not_propagate(kind_env):
     ms, vs, emb, _rules, batch, proj = kind_env
-    ms.projections = [{"scope": "shared", "share_origin": "user"}]
+    ms.projections = [{"scope": "shared"}]
     emb.embed.side_effect = RuntimeError("embedder down")
     proj.side_effect = RuntimeError("projection down")
     batch.side_effect = RuntimeError("constraints down")

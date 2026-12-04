@@ -1,0 +1,44 @@
+# LUM-1025 / ADR 284 — run the FULL Playwright suite on dev every night.
+#
+# A push to dev runs only the journey set (web-e2e.yml), so the rest of the suite needs another
+# trigger. This workflow only dispatches: web-e2e.yml then runs from dev's own copy, against dev's
+# tree. It skips when a full run has already passed on dev's current commit, so a quiet night
+# costs nothing.
+#
+# GitHub runs scheduled workflows from the DEFAULT branch only, so the schedule starts once this
+# file is on it. Until then, or to run it now: `gh workflow run web-e2e.yml --ref dev -f suite=full`.
+name: Web E2E nightly (full suite)
+
+permissions:
+  actions: write
+  contents: read
+
+on:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+
+jobs:
+  dispatch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Dispatch the full suite on dev, unless this commit already passed it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if ! sha="$(gh api "repos/$REPO/commits/dev" --jq .sha 2>/dev/null)"; then
+            echo "No dev branch in this repository: nothing to run." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          passed="$(gh run list -R "$REPO" --workflow web-e2e.yml --branch dev --limit 50 \
+            --json headSha,conclusion,displayTitle \
+            --jq "[.[] | select(.headSha == \"$sha\" and .conclusion == \"success\" and (.displayTitle | startswith(\"Web E2E — full\")))] | length")"
+          if (( passed > 0 )); then
+            echo "dev is at ${sha:0:8}, which already passed the full suite: nothing to run." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          gh workflow run web-e2e.yml -R "$REPO" --ref dev -f suite=full
+          echo "Dispatched the full suite on dev at ${sha:0:8}." | tee -a "$GITHUB_STEP_SUMMARY"

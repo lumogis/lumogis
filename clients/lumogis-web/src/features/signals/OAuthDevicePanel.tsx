@@ -12,8 +12,9 @@
 // an alive-ref so a mid-flight unmount can't setState or keep polling.
 import { useEffect, useRef, useState } from "react";
 import { ApiError, type ApiClient } from "../../api/client";
-import { Alert, AlertDescription } from "../../components/ui/alert";
+import { ErrorAlert } from "../../components/page/ErrorAlert";
 import { Button } from "../../components/ui/button";
+import { describeError, type DescribedError } from "../../copy/errors";
 import {
   pollOAuthDevice,
   startOAuthDevice,
@@ -39,6 +40,10 @@ export interface OAuthDeviceApi {
 }
 
 const DEFAULT_API: OAuthDeviceApi = { start: startOAuthDevice, poll: pollOAuthDevice };
+
+function plainError(message: string): DescribedError {
+  return { message, details: null, code: null, status: null };
+}
 
 type Phase = "starting" | "waiting" | "connected" | "expired" | "denied" | "error";
 
@@ -74,7 +79,7 @@ export function OAuthDevicePanel({
 }: OAuthDevicePanelProps): JSX.Element {
   const [phase, setPhase] = useState<Phase>("starting");
   const [flow, setFlow] = useState<OAuthDeviceStartResponse | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<DescribedError | null>(null);
   const [verified, setVerified] = useState<boolean>(false);
 
   // Unmount guard + the pending poll timer. Every setState/reschedule checks
@@ -111,7 +116,7 @@ export function OAuthDevicePanel({
         // hiccup here.
         if (!aliveRef.current) return;
         if (err instanceof ApiError && err.status !== 429 && err.status < 500) {
-          setError(err.detail ? String(err.detail) : "Couldn't reach the sign-in service.");
+          setError(describeError(err, { action: "check your sign-in" }));
           setPhase("error");
           return;
         }
@@ -136,7 +141,13 @@ export function OAuthDevicePanel({
           setPhase("denied");
           return;
         default:
-          setError(res.error ? String(res.error) : "Sign-in failed. Please try again.");
+          // The provider's own text goes to the admin details, never to the member.
+          setError({
+            message: "Sign-in failed. Please try again.",
+            details: res.error ? String(res.error) : null,
+            code: null,
+            status: null,
+          });
           setPhase("error");
           return;
       }
@@ -157,13 +168,12 @@ export function OAuthDevicePanel({
         scheduleNext(started.flow_id, started.interval);
       } catch (err) {
         if (!aliveRef.current) return;
-        const detail =
-          err instanceof ApiError
-            ? err.status === 503
-              ? `Connecting ${providerLabel} isn't set up on this server yet.`
-              : String(err.detail)
-            : "Couldn't start sign-in. Please try again.";
-        setError(detail);
+        setError(
+          describeError(err, {
+            action: "start sign-in",
+            statuses: { 503: `Connecting ${providerLabel} isn't set up on this server yet.` },
+          }),
+        );
         setPhase("error");
       }
     };
@@ -193,17 +203,15 @@ export function OAuthDevicePanel({
   }
 
   if (phase === "expired" || phase === "denied" || phase === "error") {
-    const message =
+    const shown: DescribedError =
       phase === "expired"
-        ? "The sign-in code expired before it was approved."
+        ? plainError("The sign-in code expired before it was approved.")
         : phase === "denied"
-          ? "Sign-in was declined."
-          : (error ?? "Sign-in failed.");
+          ? plainError("Sign-in was declined.")
+          : (error ?? plainError("Sign-in failed."));
     return (
       <div className="grid gap-2">
-        <Alert variant="destructive">
-          <AlertDescription>{message}</AlertDescription>
-        </Alert>
+        <ErrorAlert error={shown} />
         {onCancel ? (
           <Button type="button" variant="outline" className="justify-self-start" onClick={onCancel}>
             Try again

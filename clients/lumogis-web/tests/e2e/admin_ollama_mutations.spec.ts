@@ -51,14 +51,14 @@ test.describe("LUM-450 admin Ollama mutations", () => {
 
     await expect(section.getByText(/^loading/i)).toHaveCount(0, { timeout: 60_000 });
 
-    const pullInput = section.getByLabel("Ollama model name to pull");
+    const pullInput = section.getByLabel("Local AI model name to download");
     await expect(pullInput).toBeVisible({ timeout: 30_000 });
 
     const modelRow = () => section.getByRole("row").filter({ hasText: pullModel });
     const pullingCopy = section.getByText(
       new RegExp(`Pulling ${escapeRegex(pullModel)}`, "i"),
     );
-    const progressBar = section.getByLabel("Ollama pull progress");
+    const progressBar = section.getByLabel("Local AI download progress");
     const inFlightUi = progressBar.or(pullingCopy);
 
     await pullInput.fill(pullModel);
@@ -78,8 +78,11 @@ test.describe("LUM-450 admin Ollama mutations", () => {
     }
 
     if (sawInFlight) {
-      await expect(progressBar).toHaveCount(0, { timeout: 540_000 });
-      await expect(pullingCopy).toHaveCount(0, { timeout: 10_000 });
+      // The "Pulling …" line lasts for the whole pull. The progress bar can drop out
+      // for a moment between two layers of a multi-layer model, so it alone does not
+      // mean the pull is over (LUM-1034: first live run on 2026-12-03 stopped there).
+      await expect(pullingCopy).toHaveCount(0, { timeout: 540_000 });
+      await expect(progressBar).toHaveCount(0, { timeout: 10_000 });
       await expect(section.getByRole("button", { name: /^pull$/i })).toBeEnabled();
     }
 
@@ -99,7 +102,7 @@ test.describe("LUM-450 admin Ollama mutations", () => {
     // (`ollamaActionError`) renders inside this panel, so a real delete failure is still
     // caught — only unrelated advisories are excluded.
     await expect(
-      page.getByRole("region", { name: /^ollama models$/i }).getByRole("alert"),
+      page.getByRole("region", { name: /^local ai models$/i }).getByRole("alert"),
     ).toHaveCount(0);
   });
 });

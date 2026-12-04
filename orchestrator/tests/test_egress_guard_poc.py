@@ -222,9 +222,13 @@ def egress_poc_env(monkeypatch):
 
     from adapters.openai_llm import OpenAILLM
 
-    def _fast_openai_init(self, model, base_url=None, api_key=None, context_budget=None):
+    def _fast_openai_init(
+        self, model, base_url=None, api_key=None, context_budget=None, is_ollama=None
+    ):
         self._model = model
-        self._is_ollama = "ollama" in (base_url or "").lower()
+        self._is_ollama = (
+            is_ollama if is_ollama is not None else "ollama" in (base_url or "").lower()
+        )
         self._context_budget = context_budget
         client_kwargs: dict = {"timeout": 5.0, "api_key": api_key or "not-needed"}
         if base_url:

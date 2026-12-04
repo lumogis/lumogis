@@ -20,6 +20,8 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
+import { walkSourceFiles } from "../../helpers/sourceFiles";
+
 const SRC = resolve(__dirname, "../../../src");
 
 // LUM-793 extended this from `features/email` alone. The guard's argument —
@@ -32,13 +34,6 @@ const GUARDED_DIRS = [
   { rel: "features/email", min: 5 },
   { rel: "features/approvals", min: 2 },
 ] as const;
-
-function walk(dir: string): string[] {
-  return readdirSync(dir).flatMap((entry) => {
-    const p = join(dir, entry);
-    return statSync(p).isDirectory() ? walk(p) : [p];
-  });
-}
 
 /** Module specifiers this file imports or re-exports from. Statements only. */
 function specifiersOf(file: string): string[] {
@@ -72,7 +67,7 @@ function resolveSpecifier(fromFile: string, spec: string): string | null {
   return null;
 }
 
-const productionFiles = walk(SRC).filter((f) => /\.(ts|tsx)$/.test(f));
+const productionFiles = walkSourceFiles(SRC);
 
 /** Every production file that imports `target`, excluding the target itself. */
 function importersOf(target: string): string[] {

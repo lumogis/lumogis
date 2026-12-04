@@ -78,6 +78,10 @@ returned them — column names verbatim, values JSON-encoded with
 `default=str` (timestamps as ISO-8601 strings, UUIDs as plain strings,
 JSONB as parsed objects).
 
+`postgres/member_instructions.json` holds the member's personal instructions
+(one row) and is restored by import; a row that does not fit the table's
+limits (1,000 characters per box) is skipped without failing the import.
+
 The hard-coded allowlist of per-user tables lives in
 `orchestrator/services/user_export.py::_USER_EXPORT_TABLES`. The
 regression test

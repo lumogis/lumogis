@@ -1,0 +1,51 @@
+/*
+ * Syntax colours for code blocks in chat answers (LUM-1015). lowlight is given
+ * the prefix `lumogis-hljs-`, so every class here is Lumogis-namespaced (ADR 222).
+ * Colours come from the design tokens, which already switch with the theme.
+ */
+.lumogis-hljs-comment,
+.lumogis-hljs-quote {
+  color: var(--lumogis-fg-muted);
+  font-style: italic;
+}
+.lumogis-hljs-keyword,
+.lumogis-hljs-selector-tag,
+.lumogis-hljs-literal,
+.lumogis-hljs-name {
+  color: var(--lumogis-accent-text);
+  font-weight: 600;
+}
+.lumogis-hljs-string,
+.lumogis-hljs-regexp,
+.lumogis-hljs-addition {
+  color: var(--lumogis-success);
+}
+.lumogis-hljs-number,
+.lumogis-hljs-symbol,
+.lumogis-hljs-bullet,
+.lumogis-hljs-meta {
+  color: var(--lumogis-warn);
+}
+.lumogis-hljs-title,
+.lumogis-hljs-section,
+.lumogis-hljs-built_in,
+.lumogis-hljs-type,
+.lumogis-hljs-attr,
+.lumogis-hljs-attribute {
+  color: var(--lumogis-fg);
+  font-weight: 600;
+}
+.lumogis-hljs-variable,
+.lumogis-hljs-template-variable,
+.lumogis-hljs-params {
+  color: var(--lumogis-fg);
+}
+.lumogis-hljs-deletion {
+  color: var(--lumogis-danger);
+}
+.lumogis-hljs-emphasis {
+  font-style: italic;
+}
+.lumogis-hljs-strong {
+  font-weight: 700;
+}

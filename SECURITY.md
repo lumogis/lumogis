@@ -99,9 +99,11 @@ Out of scope:
 - Denial of service via resource exhaustion on self-hosted instances
 - Issues requiring physical access to the host machine
 
-## Lumogis Web chat transcripts (LUM-162)
+## Lumogis Web chat transcripts (LUM-162, LUM-994)
 
-When conversation history sync is enabled, Lumogis Web may persist chat message text in Postgres tables **`web_conversations`** and **`web_messages`** (migration **027**) on your instance. Data stays on your hardware. Users can **hard-delete** a conversation via **`DELETE /api/v1/conversations/{id}`**, which removes the Postgres rows and best-effort Qdrant/graph session artefacts (see reference manual §6).
+Lumogis Web saves every chat on your instance, as you go: the messages are stored in the Postgres tables **`web_conversations`** and **`web_messages`** (there is no sync switch). Data stays on your hardware. A chat started with no `conversation_id` (another client calling the chat API, or Lumogis Web's temporary chat) is not saved. A saved answer also keeps the list of document paths it cited (file path, chunk number and score). A later document delete or un-share does not edit it, just as it does not edit the answer text that quoted the document; deleting the chat removes both.
+
+Chats are kept until deleted, **with every version**: when a message is edited or regenerated, the earlier version stays in `web_messages` (and in your data download) behind the version switcher until the whole chat is deleted. A member can **hard-delete** a chat with **`DELETE /api/v1/conversations/{id}`**: it removes the messages, the summary and their search and graph entries, everywhere, and also works for a chat that has no summary yet. Deleting a member account does **not** yet remove their chats (nor the rest of their data); erasing a removed member's data is tracked as LUM-188. See reference manual §6.
 
 ## Security Design Notes
 

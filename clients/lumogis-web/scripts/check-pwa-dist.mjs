@@ -13,7 +13,7 @@ const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 /** Optional first argument: dist directory to check (default `dist`; tests pass a fixture). */
 const distDir = process.argv[2] ? path.resolve(process.argv[2]) : path.join(root, "dist");
 
-const req = ["sw.js", "manifest.webmanifest", "icons/icon-192.png", "icons/icon-512.png"];
+const req = ["sw.js", "manifest.webmanifest", "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon-180.png"];
 
 let ok = true;
 for (const rel of req) {

@@ -4,7 +4,9 @@
 
 Provides model-aware token budgets so LLM calls never exceed the
 model's practical context limit. Each model in config/models.yaml
-has a context_budget field; models without it fall back to 2048.
+has a context_budget field; models without it fall back to 2048, except Ollama
+models, which use the Ollama planning ceiling (``OLLAMA_CONTEXT_LENGTH`` times a
+planning factor, LUM-974). Every Ollama budget is capped at that ceiling.
 
 Named fractional slots (``allocate`` reserves) include ``entities`` for
 CONTEXT_BUILDING / ``[Graph]`` corpus lines — distinct from ``plugin_context``
@@ -24,10 +26,26 @@ _DEFAULT_BUDGET = 2048
 
 
 def get_budget(model_alias: str) -> int:
-    """Read context_budget from models.yaml. Falls back to 2048."""
+    """Read context_budget from models.yaml; Ollama models are capped at the ceiling.
+
+    A model without ``context_budget`` falls back to 2048 (with a warning), except an
+    Ollama model, which gets ``config.get_ollama_planning_ceiling()`` (LUM-974).
+    """
     try:
         cfg = config.get_model_config(model_alias)
         budget = cfg.get("context_budget")
+        if config.is_ollama_config(cfg):
+            ceiling = config.get_ollama_planning_ceiling()
+            if budget is None:
+                return ceiling
+            capped = min(int(budget), ceiling)
+            if capped < int(budget):
+                _log.debug(
+                    "context_budget for '%s' capped at %d (OLLAMA_CONTEXT_LENGTH)",
+                    model_alias,
+                    capped,
+                )
+            return capped
         if budget is not None:
             return int(budget)
     except (ValueError, KeyError):
@@ -116,6 +134,41 @@ def truncate_messages(messages: list[dict], max_tokens: int) -> list[dict]:
         dropped = len(messages) - len(truncated)
         _log.warning("Truncated %d messages from conversation history to fit budget", dropped)
     return truncated
+
+
+@dataclass(frozen=True)
+class HistoryFit:
+    """How a chat's history sits against the model's budget (LUM-1013).
+
+    ``dropped``: messages ``truncate_messages`` removed on THIS turn, from this turn's own
+    slice (a photo or a scoped document chat has a smaller one).
+    ``share``: estimated tokens of the untrimmed history over the plain-turn reference,
+    2 dp, 0..10. It describes the chat on this model, so it does not jump between turns.
+    """
+
+    dropped: int
+    share: float
+
+
+def measure_history_fit(
+    original: list[dict], trimmed: list[dict], reference_tokens: int
+) -> HistoryFit:
+    """Measure *original* history against *reference_tokens* (pure; no logging).
+
+    # NOTE (LUM-1013): ``dropped`` is a fact about this turn's own slice; it is reported
+    # in ``lumogis.context`` but does not by itself raise the long-chat notice. A context
+    # inspector (LUM-122/140/352) is its reader.
+    """
+    total = sum(
+        estimate_tokens(c) for c in (m.get("content", "") for m in original) if isinstance(c, str)
+    )
+    if total == 0:
+        share = 0.0
+    elif reference_tokens <= 0:
+        share = 10.0
+    else:
+        share = min(10.0, round(total / reference_tokens, 2))
+    return HistoryFit(dropped=max(0, len(original) - len(trimmed)), share=share)
 
 
 def truncate_text(text: str, max_tokens: int) -> str:

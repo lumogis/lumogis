@@ -10,6 +10,7 @@ from unittest.mock import MagicMock
 from unittest.mock import patch
 
 import pytest
+from services.chunking import Chunk
 
 
 def _write_tmp(text: str) -> str:
@@ -48,7 +49,12 @@ def _run_ingest(monkeypatch, *, graph_mode: str, on_progress) -> None:
             "max_severity": None,
         },
     )
-    monkeypatch.setattr("services.ingest.chunk_text", lambda text: [text])
+    monkeypatch.setattr(
+        "services.ingest.chunk_elements",
+        lambda elements, _count, **_kw: [
+            Chunk(text="x", embed_text="x", page_start=None, page_end=None, heading_path=())
+        ],
+    )
 
     try:
         with (

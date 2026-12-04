@@ -8,7 +8,7 @@ import { MemoryRouter } from "react-router-dom";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { toast } from "sonner";
+import { notifyDone } from "../../../src/copy/feedback";
 
 const mocks = vi.hoisted(() => ({
   listSources: vi.fn(),
@@ -26,8 +26,13 @@ vi.mock("../../../src/auth/AuthProvider", () => ({
 vi.mock("../../../src/features/signals/EmailMailboxSetupForm", () => ({
   EmailMailboxSetupForm: () => null,
 }));
-// Success messages are sonner toasts (LUM-993); there is no Toaster in this tree.
-vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+// Success messages are toasts through copy/feedback (LUM-993); there is no Toaster in this tree.
+vi.mock("../../../src/copy/feedback", () => ({
+  notifySaved: vi.fn(),
+  notifyRemoved: vi.fn(),
+  notifyDone: vi.fn(),
+  notifyError: vi.fn(),
+}));
 
 import { EmailSignalsView } from "../../../src/features/signals/EmailSignalsView";
 
@@ -128,7 +133,7 @@ describe("EmailSignalsView mode toggle", () => {
       }),
     );
     await waitFor(() =>
-      expect(toast.success).toHaveBeenCalledWith(
+      expect(notifyDone).toHaveBeenCalledWith(
         "Switched to full messages (waiting for the household admin to allow it).",
       ),
     );

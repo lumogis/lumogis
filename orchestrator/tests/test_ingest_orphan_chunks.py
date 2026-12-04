@@ -9,7 +9,20 @@ import tempfile
 from unittest.mock import MagicMock
 from unittest.mock import patch
 
+from services.chunking import Chunk
 from services.point_ids import document_chunk_point_id
+
+
+def _one_chunk(elements, _count, **_kw):
+    """chunk_elements stand-in: one chunk holding the extractor text (LUM-972)."""
+    from services.document_elements import elements_to_text
+
+    text = elements_to_text(elements)
+    return [Chunk(text=text, embed_text=text, page_start=None, page_end=None, heading_path=())]
+
+
+def _no_chunks(_elements, _count, **_kw):
+    return []
 
 
 def _write_tmp(text: str) -> str:
@@ -65,23 +78,34 @@ def test_ingest_file_deletes_orphan_chunks_on_force_reingest(
             "max_severity": None,
         },
     )
-    monkeypatch.setattr("services.ingest.chunk_text", lambda text: [text])
+    monkeypatch.setattr("services.ingest.chunk_elements", _one_chunk)
 
     try:
         ingest_file(path, user_id=user_id, force=True)
     finally:
         os.unlink(path)
 
-    mock_vs.delete_where.assert_called_once()
-    filt = mock_vs.delete_where.call_args.kwargs["filter"]
-    assert filt == {
-        "must": [
-            {"key": "user_id", "match": {"value": user_id}},
-            {"key": "file_path", "match": {"value": path}},
-        ]
+    # LUM-972: new points are written first; the prune then removes every other
+    # personal point of the path (here: all but chunk 0), the non-personal copies,
+    # and the legacy ids that were not rewritten.
+    personal_filter, shared_filter = (
+        c.kwargs["filter"] for c in mock_vs.delete_where.call_args_list
+    )
+    base = [
+        {"key": "user_id", "match": {"value": user_id}},
+        {"key": "file_path", "match": {"value": path}},
+    ]
+    assert personal_filter == {
+        "must": [*base, {"key": "scope", "match": {"value": "personal"}}],
+        "must_not": [{"key": "chunk_index", "match": {"any": [0]}}],
     }
-    expected_legacy = {document_chunk_point_id(user_id, path, i) for i in range(3)}
-    assert expected_legacy.issubset(set(deleted))
+    assert shared_filter == {
+        "must": base,
+        "must_not": [{"key": "scope", "match": {"value": "personal"}}],
+    }
+    expected_legacy = {document_chunk_point_id(user_id, path, i) for i in (1, 2)}
+    assert expected_legacy == set(deleted)
+    assert mock_vs.upsert.call_count == 1
 
 
 @patch("services.ingest.hooks.fire")
@@ -111,7 +135,7 @@ def test_ingest_file_clears_all_chunks_when_reingest_extracts_empty(
         "services.ingest.config.get_extractors",
         lambda: {".txt": lambda p: open(p, encoding="utf-8").read()},
     )
-    monkeypatch.setattr("services.ingest.chunk_text", lambda text: [])
+    monkeypatch.setattr("services.ingest.chunk_elements", _no_chunks)
 
     try:
         result = ingest_file(path, user_id=user_id, force=True)
@@ -169,22 +193,22 @@ def test_ingest_file_reingest_uses_delete_where_for_sparse_indices(
             "max_severity": None,
         },
     )
-    monkeypatch.setattr("services.ingest.chunk_text", lambda text: [text])
+    monkeypatch.setattr("services.ingest.chunk_elements", _one_chunk)
 
     try:
         ingest_file(path, user_id=user_id, force=True)
     finally:
         os.unlink(path)
 
-    mock_vs.delete_where.assert_called_once_with(
-        collection="documents",
-        filter={
-            "must": [
-                {"key": "user_id", "match": {"value": user_id}},
-                {"key": "file_path", "match": {"value": path}},
-            ]
-        },
-    )
+    # LUM-972: upsert first, then the prune (personal points not written + the
+    # non-personal copies); the ``must`` of both carries user_id + file_path.
+    assert mock_vs.upsert.call_count == 1
+    assert [c.kwargs["filter"]["must"][:2] for c in mock_vs.delete_where.call_args_list] == [
+        [
+            {"key": "user_id", "match": {"value": user_id}},
+            {"key": "file_path", "match": {"value": path}},
+        ]
+    ] * 2
 
 
 @patch("services.ingest.hooks.fire")
@@ -224,19 +248,19 @@ def test_ingest_file_clears_vectors_on_first_write_without_index_row(
             "max_severity": None,
         },
     )
-    monkeypatch.setattr("services.ingest.chunk_text", lambda text: [text])
+    monkeypatch.setattr("services.ingest.chunk_elements", _one_chunk)
 
     try:
         ingest_file(path, user_id=user_id)
     finally:
         os.unlink(path)
 
-    mock_vs.delete_where.assert_called_once_with(
-        collection="documents",
-        filter={
-            "must": [
-                {"key": "user_id", "match": {"value": user_id}},
-                {"key": "file_path", "match": {"value": path}},
-            ]
-        },
-    )
+    # LUM-972: upsert first, then the prune (personal points not written + the
+    # non-personal copies); the ``must`` of both carries user_id + file_path.
+    assert mock_vs.upsert.call_count == 1
+    assert [c.kwargs["filter"]["must"][:2] for c in mock_vs.delete_where.call_args_list] == [
+        [
+            {"key": "user_id", "match": {"value": user_id}},
+            {"key": "file_path", "match": {"value": path}},
+        ]
+    ] * 2

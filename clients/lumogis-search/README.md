@@ -7,7 +7,7 @@ Lumogis Search connects to your self-hosted orchestrator over HTTP. It does not 
 ## Requirements
 
 - A running Lumogis stack (orchestrator reachable from this machine)
-- Node.js 20+ and Rust 1.74+ for local builds
+- Node.js 22.12+ and Rust 1.74+ for local builds
 
 ## Build
 

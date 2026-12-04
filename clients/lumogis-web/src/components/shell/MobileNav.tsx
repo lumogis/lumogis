@@ -8,10 +8,13 @@
 // With nothing but Settings to put there, Settings is the fifth tab and there
 // is no More (LUM-993 follow-up).
 
-import { LogOut, Menu } from "lucide-react";
+import { CircleHelp, Download, LogOut, Menu } from "lucide-react";
 import { useState, type MouseEvent } from "react";
 
 import { useAuth, useUser } from "../../auth/AuthProvider";
+import { HELP_START_URL } from "../../copy/docLinks";
+import { INSTALL_COPY } from "../../copy/install";
+import { useInstallState } from "../../pwa/install/useInstallState";
 import { Badge } from "../ui/badge";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from "../ui/sheet";
 
@@ -43,6 +46,7 @@ export function MobileNav({
 }: MobileNavProps): JSX.Element {
   const user = useUser();
   const { logout } = useAuth();
+  const { platform, canPrompt, promptInstall } = useInstallState();
   const [open, setOpen] = useState(false);
   const moreActive = more.some((m) => m.key === activeKey);
   const waiting = pendingApprovals !== undefined && pendingApprovals > 0 && more.some((m) => m.key === "approvals");
@@ -109,6 +113,35 @@ export function MobileNav({
                   </li>
                 );
               })}
+              {canPrompt && !platform.standalone ? (
+                <li>
+                  {/* LUM-988: phones have no account menu, so the browser's install prompt lives here. */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void promptInstall();
+                      setOpen(false);
+                    }}
+                    className="flex min-h-12 w-full items-center gap-3 rounded-md px-3 text-left text-sm font-medium text-foreground outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50"
+                  >
+                    <Download className="size-5" aria-hidden="true" />
+                    <span className="flex-1">{INSTALL_COPY.menuInstall}</span>
+                  </button>
+                </li>
+              ) : null}
+              <li>
+                {/* LUM-1009: Help opens the household docs in a new tab. */}
+                <a
+                  href={HELP_START_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex min-h-12 items-center gap-3 rounded-md px-3 text-sm font-medium text-foreground no-underline outline-none hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+                >
+                  <CircleHelp className="size-5" aria-hidden="true" />
+                  <span className="flex-1">Help</span>
+                  <span className="sr-only">(opens in a new tab)</span>
+                </a>
+              </li>
               {user ? (
                 <li className="mt-1 border-t border-border pt-2">
                   <div className="truncate px-3 pb-1 text-xs text-muted-foreground">{user.email}</div>

@@ -28,4 +28,13 @@ class LLMProvider(Protocol):
         tools: list[dict] | None = None,
         system: str | None = None,
         max_tokens: int = 4096,
-    ) -> Generator[LLMEvent, None, None]: ...
+        thinking: bool = False,
+    ) -> Generator[LLMEvent, None, None]:
+        """Stream a reply as ``LLMEvent``s.
+
+        ``thinking=True`` asks a provider that supports it to think; adapters must still
+        separate reasoning from answer text when it is False. Reasoning is emitted as
+        ``LLMEvent("thinking")``, never as ``"text"`` (LUM-1013). A caller omits the
+        keyword for "off", so a provider written before this keyword still works.
+        """
+        ...

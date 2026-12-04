@@ -82,6 +82,43 @@ class ConsolidationLockHandle:
                 pass
 
 
+def try_acquire_session_lock(
+    key1: int,
+    key2: int,
+    *,
+    dsn: str | None = None,
+    raise_on_error: bool = False,
+) -> ConsolidationLockHandle | None:
+    """Non-blocking try for the session advisory lock ``(key1, key2)``.
+
+    Returns the handle, or ``None`` when another session holds it. A database
+    error also returns ``None`` by default (the consolidation callers coalesce
+    either way); with ``raise_on_error=True`` it raises instead, for callers that
+    must not read an outage as "busy" (the data check, LUM-970).
+    """
+    conn = _open_checkout_connection(dsn)
+    try:
+        with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+            cur.execute(
+                "SELECT pg_try_advisory_lock(%s::integer, %s::integer) AS ok",
+                (key1, key2),
+            )
+            row = cur.fetchone()
+        if not row or not row.get("ok"):
+            conn.close()
+            return None
+        return ConsolidationLockHandle(conn, key1, key2)
+    except Exception as exc:
+        _log.warning("consolidation_lock: advisory try failed: %s", exc)
+        try:
+            conn.close()
+        except Exception:
+            pass
+        if raise_on_error:
+            raise
+        return None
+
+
 def try_acquire_consolidation_lock(
     scope_owner: str,
     entity_type: str,
@@ -90,30 +127,12 @@ def try_acquire_consolidation_lock(
 ) -> ConsolidationLockHandle | None:
     """Non-blocking try; returns ``None`` when another session holds the lock."""
     key2 = advisory_key2(scope_owner, entity_type)
-    conn = _open_checkout_connection(dsn)
-    try:
-        with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-            cur.execute(
-                "SELECT pg_try_advisory_lock(%s::integer, %s::integer) AS ok",
-                (CONSOLIDATION_ADVISORY_KEY1, key2),
-            )
-            row = cur.fetchone()
-        if not row or not row.get("ok"):
-            _log.debug(
-                "consolidation_lock: coalesce scope_owner=%s entity_type=%s",
-                scope_owner,
-                entity_type,
-            )
-            conn.close()
-            return None
-        return ConsolidationLockHandle(conn, CONSOLIDATION_ADVISORY_KEY1, key2)
-    except Exception as exc:
-        _log.warning("consolidation_lock: advisory try failed: %s", exc)
-        try:
-            conn.close()
-        except Exception:
-            pass
-        return None
+    handle = try_acquire_session_lock(CONSOLIDATION_ADVISORY_KEY1, key2, dsn=dsn)
+    if handle is None:
+        _log.debug(
+            "consolidation_lock: coalesce scope_owner=%s entity_type=%s", scope_owner, entity_type
+        )
+    return handle
 
 
 def _open_checkout_connection(dsn: str | None):

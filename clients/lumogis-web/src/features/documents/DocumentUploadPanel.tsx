@@ -7,22 +7,19 @@ import { useCallback, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import type { ApiClient } from "../../api/client";
-import { ApiError } from "../../api/client";
 import { getIngestBatch, uploadIngestFile } from "../../api/ingest";
+import { ErrorAlert } from "../../components/page/ErrorAlert";
 import { PageSection } from "../../components/page/PageSection";
-import { Alert, AlertDescription } from "../../components/ui/alert";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { cn } from "cn";
+import { describeError, type DescribedError } from "../../copy/errors";
 import { IngestProgressBar } from "./IngestProgressBar";
+import { acceptFromLimits, useIngestLimits } from "../chat/attachments/useIngestLimits";
 import { documentsQueryKey } from "./useDocuments";
 import { useIngestJobProgress } from "./useIngestJobProgress";
 import { randomUuid } from "../../util/uuid";
-
-/** Align with orchestrator extractor extensions (common document types). */
-export const INGEST_UPLOAD_ACCEPT =
-  ".txt,.pdf,.md,.markdown,.html,.htm,.docx,.pptx,.xlsx,.csv,.json,.xml,.rst";
 
 interface UploadRow {
   fileName: string;
@@ -58,6 +55,10 @@ function UploadRowProgress({
 
 export function DocumentUploadPanel({ client }: { client: ApiClient }): JSX.Element {
   const qc = useQueryClient();
+  // What the picker offers comes from Core (LUM-1017), the same list the chat's paperclip uses.
+  // While it loads, or if the call fails, there is no `accept` and Core decides on upload.
+  const limits = useIngestLimits(client);
+  const accept = acceptFromLimits(limits, { photos: limits?.ocr_enabled === true });
   // ui Input is a plain function component (no ref), so the hidden file input is
   // reached through its wrapper.
   const dropRef = useRef<HTMLDivElement | null>(null);
@@ -66,7 +67,7 @@ export function DocumentUploadPanel({ client }: { client: ApiClient }): JSX.Elem
   const [batchId, setBatchId] = useState<string | null>(null);
   const [totalFiles, setTotalFiles] = useState(0);
   const [uploading, setUploading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<DescribedError | null>(null);
   const [dragOver, setDragOver] = useState(false);
 
   const batchQuery = useQuery({
@@ -102,11 +103,20 @@ export function DocumentUploadPanel({ client }: { client: ApiClient }): JSX.Elem
               { fileName: file.name, jobId: res.job_id, fileId: res.file_id },
             ]);
           } catch (err) {
-            const msg =
-              err instanceof ApiError
-                ? `${file.name}: ${err.detail}`
-                : `${file.name}: upload failed`;
-            setError((prev) => (prev ? `${prev}; ${msg}` : msg));
+            // One alert for the whole batch: each failed file adds its own sentence.
+            const d = describeError(err, {
+              action: `upload ${file.name}`,
+              statuses: { 415: `Lumogis can't read ${file.name}: that kind of file isn't supported.` },
+            });
+            setError((prev) =>
+              prev
+                ? {
+                    ...d,
+                    message: `${prev.message} ${d.message}`,
+                    details: [prev.details, d.details].filter(Boolean).join("\n\n") || null,
+                  }
+                : d,
+            );
           }
         }
       } finally {
@@ -158,7 +168,7 @@ export function DocumentUploadPanel({ client }: { client: ApiClient }): JSX.Elem
           <Input
             type="file"
             multiple
-            accept={INGEST_UPLOAD_ACCEPT}
+            accept={accept}
             disabled={uploading}
             aria-label="Choose files to upload"
             tabIndex={-1}
@@ -196,11 +206,7 @@ export function DocumentUploadPanel({ client }: { client: ApiClient }): JSX.Elem
             {finishedCount} of {totalFiles}
           </p>
         ) : null}
-        {error ? (
-          <Alert variant="destructive" className="mt-3">
-            <AlertDescription>{error}</AlertDescription>
-          </Alert>
-        ) : null}
+        <ErrorAlert error={error} className="mt-3" />
         {rows.length > 0 ? (
           <ul className="m-0 mt-3 list-none divide-y divide-border p-0">
             {rows.map((row) => (

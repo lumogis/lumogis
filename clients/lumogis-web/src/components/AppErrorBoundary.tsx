@@ -8,7 +8,7 @@
 
 import { Component, Fragment, type ErrorInfo, type ReactNode } from "react";
 
-import { ErrorState } from "../features/_shared/ErrorState";
+import { ErrorState } from "./page/ErrorState";
 
 export interface AppErrorBoundaryProps {
   children: ReactNode;

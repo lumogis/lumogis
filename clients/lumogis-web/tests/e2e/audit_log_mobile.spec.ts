@@ -5,22 +5,12 @@
 // Companion to audit_log.spec.ts (desktop smoke, LUM-197).
 // Smoke-credential-gated against a live stack.
 
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect } from "@playwright/test";
 
 import { hasSmokeCreds, loginWithSmokeCredentials, smokeCredsSkipMessage } from "./smoke-auth";
+import { expectNoPageHorizontalOverflow } from "./layout";
 
 /** Page-level horizontal overflow — allow 1px subpixel tolerance. */
-async function expectNoPageHorizontalOverflow(page: Page): Promise<void> {
-  const { scrollW, clientW } = await page.evaluate(() => ({
-    scrollW: document.documentElement.scrollWidth,
-    clientW: document.documentElement.clientWidth,
-  }));
-  expect(
-    scrollW,
-    `scrollWidth ${scrollW} should not exceed clientWidth ${clientW} much`,
-  ).toBeLessThanOrEqual(clientW + 1);
-}
-
 test.describe("LUM-593 mobile member audit log", () => {
   test.use({ viewport: { width: 390, height: 844 } });
 

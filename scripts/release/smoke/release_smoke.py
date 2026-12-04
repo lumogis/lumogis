@@ -22,6 +22,7 @@ import argparse
 import contextlib
 import dataclasses
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -43,9 +44,22 @@ HERE = Path(__file__).resolve().parent
 FIXTURES = HERE / "fixtures"
 ADMIN_EMAIL = "smoke@example.com"
 PHRASE = "marmalade lighthouse"
-# docs/deployment/upgrading.md § Going back, step 2 (keep the two in step).
-RESET_SCHEMA_SH = ('psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" '
-                   '-c "DROP SCHEMA public CASCADE; CREATE SCHEMA public;"')
+# LUM-1021: restore.sh empties the database itself, after its checks pass.
+RESTORE_RESET_FLAG = "--reset-schema"
+# docs/deployment/upgrading.md § Going back, in order; test_release_smoke checks the doc
+# against it. back() performs these steps (it does not iterate the tuple, so a change to
+# § Going back changes this tuple, back() and the order test together).
+GOING_BACK_STEPS: tuple[str, ...] = (
+    "/scripts/backup/backup.sh run",
+    "docker compose stop orchestrator lumogis-web falkordb lumogis-graph",
+    f"/scripts/backup/restore.sh <YYYYMMDD-HHMMSS> {RESTORE_RESET_FLAG} --yes",
+    "LUMOGIS_VERSION=",
+    "docker compose pull && docker compose up -d",
+)
+# The usage line of every restore.sh before LUM-1021; upgrading.md § Going back quotes
+# it, and tests/unit/test_backup_restore_reset_schema.sh U18 checks the real pre-flag
+# script prints it.
+PRE_FLAG_USAGE = "Usage: restore.sh <snapshot-dir> [--yes]"
 FIXTURE_DOC = "smoke-document.txt"
 VOICE_SENTENCE = "the quick brown fox jumps over the lazy dog"
 EGRESS_CHAIN = "LUMOGIS_SMOKE_EGRESS"
@@ -86,7 +100,8 @@ PLANNED: dict[str, list[str]] = {
 NOT_REQUIRED = {"RUNNER-FOOTPRINT", "MS-006"}
 CHECK_IDS = frozenset(
     {i for ids in PLANNED.values() for i in ids}
-    | {"MS-009", "RUNNER-DISK", "SUITE-MISSING", "RESULTS-INVALID", "RESULTS-DUPLICATE"}
+    | {"MS-009", "RUNNER-DISK", "SUITE-MISSING", "RESULTS-INVALID", "RESULTS-DUPLICATE",
+       "NAME-SERVICE"}
 )
 
 
@@ -95,6 +110,9 @@ CHECK_IDS = frozenset(
 # Module-level so unit tests can drive time.
 _clock: Callable[[], float] = time.monotonic
 _sleep: Callable[[float], None] = time.sleep
+
+# Module-level so unit tests replace the network probe (LUM-1012): (value, url) -> (code, reason).
+_probe_name_service: Optional[Callable[[str, str], tuple[int, str]]] = None
 
 
 class CheckFailed(Exception):
@@ -107,6 +125,32 @@ class NotApplicable(Exception):
 
 class DeadlineReached(CheckFailed):
     """The suite's own deadline passed."""
+
+
+class WaitTimeout(CheckFailed):
+    """``Ctx.wait`` gave up: the predicate never came true (not a sticky failure)."""
+
+
+class Pending:
+    """A falsy "not yet" that says why (LUM-1012). ``poll`` keeps the last one.
+
+    Every ``ctx.wait`` predicate returns ``True`` (or another truthy value) or a ``Pending``,
+    never a bare ``False``, so a timeout can say what it last saw.
+    """
+
+    __slots__ = ("why",)
+
+    def __init__(self, why: str) -> None:
+        self.why = str(why)
+
+    def __bool__(self) -> bool:
+        return False
+
+    def __str__(self) -> str:
+        return self.why
+
+    def __repr__(self) -> str:
+        return f"Pending({self.why!r})"
 
 
 def core_url() -> str:
@@ -562,7 +606,7 @@ class Ctx:
              desc: str) -> Any:
         ok, secs, last = poll(predicate, timeout_s, interval_s, desc, self.deadline)
         if not ok:
-            raise CheckFailed(f"timed out after {int(secs)}s waiting for {desc}; last={last!r}"[:300])
+            raise WaitTimeout(f"timed out after {int(secs)}s waiting for {desc}; last seen: {last}"[:300])
         return last
 
 
@@ -820,23 +864,49 @@ def reachability(ctx: Ctx) -> str:
     return "/healthz 200; Caddy serves HTML"
 
 
+def wait_models_ready(ctx: Ctx, timeout: float = 900) -> None:
+    """Wait for Core's start-up download of its AI models (LUM-1009).
+
+    Core binds before the models exist; ``GET /api/v1/setup/status`` carries the progress
+    in ``models``. No ``models`` key (an older Core) or ``null`` (the download does not
+    apply) means there is nothing to wait for; ``failed`` is a failure, not a wait.
+    """
+
+    def ready() -> Any:
+        status, body = ctx.api.get("/api/v1/setup/status")
+        models = body.get("models") if status == 200 and isinstance(body, dict) else None
+        if not isinstance(models, dict):
+            if status not in (200, 404):   # 404: a Core without the route has nothing to wait for
+                return Pending(f"setup status HTTP {status}")
+            return True
+        state = models.get("state")
+        if state == "failed":
+            raise CheckFailed("model download failed")
+        if state == "ready":
+            return True
+        return Pending(f"models.state={state}")
+
+    ctx.wait(ready, timeout, 10, "model download ready")
+
+
 def ingest_fixture(ctx: Ctx) -> str:
+    wait_models_ready(ctx)  # an upload during the download waits; do not race the clock
     data = (FIXTURES / FIXTURE_DOC).read_bytes()
     status, body = ctx.api.post_multipart(
         "/api/v1/ingest/upload", {}, {"file": (FIXTURE_DOC, "text/plain", data)})
     if status != 202 or not isinstance(body, dict) or "job_id" not in body:
         raise CheckFailed(f"upload answered {status}: {tail(str(body), 120)}")
     job = body["job_id"]
-    last: dict = {}
 
-    def done() -> bool:
+    def done() -> Any:
         st, b = ctx.api.get(f"/api/v1/ingest/jobs/{job}")
-        if isinstance(b, dict):
-            last.update(b)
-            if b.get("stage") == "failed" or b.get("status") == "failed":
-                raise CheckFailed(f"ingest failed: {b.get('error') or b.get('status_message')}")
-            return b.get("stage") == "done"
-        return False
+        if not isinstance(b, dict):
+            return Pending(f"job HTTP {st}")
+        if b.get("stage") == "failed" or b.get("status") == "failed":
+            raise CheckFailed(f"ingest failed: {b.get('error') or b.get('status_message')}")
+        if b.get("stage") == "done":
+            return True
+        return Pending(f"stage={b.get('stage')} status={b.get('status')}")
 
     ctx.wait(done, 600, 10, "ingest job done")
     return f"job {job} done"
@@ -853,12 +923,14 @@ def is_fixture_path(file_path: str) -> bool:
 
 
 def search_hits(ctx: Ctx) -> str:
-    def hit() -> bool:
+    def hit() -> Any:
         status, data = ctx.api.get("/search?q=" + PHRASE.replace(" ", "%20"))
         if status != 200 or not isinstance(data, list):
-            return False
-        return any(is_fixture_path(str(r.get("file_path", "")))
-                   for r in data if isinstance(r, dict))
+            return Pending(f"/search HTTP {status}")
+        if any(is_fixture_path(str(r.get("file_path", "")))
+               for r in data if isinstance(r, dict)):
+            return True
+        return Pending(f"{len(data)} hits, none is {FIXTURE_DOC}")
 
     ctx.wait(hit, 120, 10, f"search hit for {FIXTURE_DOC}")
     return f"search finds {FIXTURE_DOC}"
@@ -914,10 +986,15 @@ def voice_transcribe(ctx: Ctx) -> str:
     if ctx.status.get("VOICE-PROFILE") == "na":
         raise NotApplicable("no speech-to-text profile")
 
-    def ready() -> bool:
+    def ready() -> Any:
         st, d = ctx.api.get("/api/v1/admin/diagnostics")
+        if st != 200:
+            return Pending(f"diagnostics HTTP {st}")
         stt = d.get("speech_to_text", {}) if isinstance(d, dict) else {}
-        return stt.get("model_state") == "ready"
+        model_state = stt.get("model_state")
+        if model_state == "ready":
+            return True
+        return Pending(f"model_state={model_state}")
 
     ctx.wait(ready, 900, 10, "speech_to_text.model_state ready")
     wav = (FIXTURES / "smoke-voice.wav").read_bytes()
@@ -1019,13 +1096,17 @@ def rejected_destinations() -> str:
 
 
 def wait_chat_model(ctx: Ctx) -> None:
-    """Wait for the entrypoint's background pull of the default chat model."""
+    """Wait for Core's start-up download of the default chat model (LUM-1009)."""
+    wait_models_ready(ctx)
     compose = ctx.compose
     assert compose is not None
 
-    def model_present() -> bool:
+    def model_present() -> Any:
         proc = compose.exec("ollama", "ollama", "list")
-        return "llama3.2" in (proc.stdout or "")
+        if "llama3.2" in (proc.stdout or ""):
+            return True
+        rc = f" (exit {proc.returncode})" if proc.returncode != 0 else ""
+        return Pending("ollama list has no llama3.2" + rc)
 
     ctx.wait(model_present, 900, 15, "chat model llama3.2:3b pulled")
 
@@ -1105,12 +1186,16 @@ def restart_check(ctx: Ctx) -> str:
         raise CheckFailed("orchestrator is not in docker compose ps before the restart")
     ctx.api.request("POST", "/settings/restart", timeout=10)  # the answer may never arrive
 
-    def recreated() -> bool:
+    def recreated() -> Any:
         now = compose.container_map().get("orchestrator")
-        if not now or now == before:
-            return False
+        if not now:
+            return Pending("orchestrator not in compose ps")
+        if now == before:
+            return Pending("orchestrator container unchanged")
         st, _ = ctx.api.get("/healthz", auth=False)
-        return st == 200
+        if st == 200:
+            return True
+        return Pending(f"new container; /healthz {st}")
 
     ctx.wait(recreated, 300, 5, "orchestrator recreated and healthy")
     return f"stack-control: Compose {cv.stdout.strip()}; orchestrator recreated, /healthz 200"
@@ -1213,12 +1298,14 @@ def graph_on(ctx: Ctx) -> str:
     if status != 202:
         raise CheckFailed(f"enable answered {status}")
 
-    def on() -> bool:
+    def on() -> Any:
         st, d = graph_status(ctx)
         state = d.get("state") if isinstance(d, dict) else None
         if state in ("start_failed", "service_wiring_failed", "unsupported_mode"):
             raise CheckFailed(f"graph state {state}")
-        return state == "on"
+        if state == "on":
+            return True
+        return Pending(_graph_why(st, d))
 
     ctx.wait(on, 35 * 60, 30, "graph state on")
     profiles = profiles_of(compose)
@@ -1230,12 +1317,28 @@ def graph_on(ctx: Ctx) -> str:
     return check_digests(ctx, digests, ctx.version)
 
 
+def _graph_why(status: Any, data: Any) -> str:
+    """Why the graph switch is not in the wanted state yet (state, and the failure code if any)."""
+    if not isinstance(data, dict):
+        return f"knowledge-graph HTTP {status}"
+    why = f"state={data.get('state')}"
+    if data.get("failed_code"):
+        why += f" failed_code={data.get('failed_code')}"
+    return why
+
+
 def graph_entities(ctx: Ctx) -> str:
     # Extraction runs at ingest and calls the chat model; ingesting before the
     # pull finishes leaves the graph empty (0.14.0-rc.2 smoke: Ollama 404).
     wait_chat_model(ctx)
     ingest_fixture(ctx)
-    ctx.wait(lambda: health_counts(ctx).get("entity_count", 0) > 0, 600, 10, "entity_count > 0")
+    def entities() -> Any:
+        n = health_counts(ctx).get("entity_count", 0)
+        if n > 0:
+            return True
+        return Pending(f"entity_count={n}")
+
+    ctx.wait(entities, 600, 10, "entity_count > 0")
     return f"entity_count={health_counts(ctx).get('entity_count')}"
 
 
@@ -1248,10 +1351,8 @@ def falkor_node_count(compose: Compose) -> int:
     return int(nums[0])
 
 
-def step_backup(ctx: Ctx) -> str:
-    """Run the documented backup; return the new snapshot stamp."""
-    compose = ctx.compose
-    assert compose is not None
+def new_snapshot(compose: Compose) -> str:
+    """Run the documented backup; return the stamp of the snapshot it made."""
     snaps = compose.work / "ai-workspace" / "backups" / "snapshots"
     before = {p.name for p in snaps.iterdir()} if snaps.exists() else set()
     proc = compose.run_t("backup", "/scripts/backup/backup.sh", "run")
@@ -1261,8 +1362,15 @@ def step_backup(ctx: Ctx) -> str:
     new = sorted(n for n in after - before if STAMP_RE.match(n))
     if not new:
         raise CheckFailed("backup made no new snapshot directory")
-    ctx.facts["stamp"] = new[-1]
     return new[-1]
+
+
+def step_backup(ctx: Ctx) -> str:
+    """Run the documented backup; remember and return the new snapshot stamp."""
+    assert ctx.compose is not None
+    stamp = new_snapshot(ctx.compose)
+    ctx.facts["stamp"] = stamp
+    return stamp
 
 
 def graph_backup(ctx: Ctx) -> str:
@@ -1277,10 +1385,11 @@ def graph_backup(ctx: Ctx) -> str:
     return f"snapshot {stamp}; entity_count={ctx.facts['entities']}; graph nodes={ctx.facts['nodes']}"
 
 
-def restore_stamp(compose: Compose, stamp: str, *, stop: Optional[list[str]] = None) -> None:
+def restore_stamp(compose: Compose, stamp: str, *, reset_schema: bool = False) -> None:
     if not STAMP_RE.match(stamp or ""):
         raise CheckFailed(f"refusing snapshot stamp {stamp!r}")
-    proc = compose.run_t("backup", "/scripts/backup/restore.sh", stamp, "--yes",
+    flags = [RESTORE_RESET_FLAG] if reset_schema else []
+    proc = compose.run_t("backup", "/scripts/backup/restore.sh", stamp, *flags, "--yes",
                          env={"RESTORE_CONFIRM": "1", "RESTORE_SNAPSHOT": stamp}, no_deps=True)
     if proc.returncode != 0:
         raise CheckFailed("restore.sh failed: " + tail(proc.stderr or proc.stdout))
@@ -1332,12 +1441,14 @@ def graph_off(ctx: Ctx) -> str:
     if status != 202:
         raise CheckFailed(f"disable answered {status}")
 
-    def off() -> bool:
+    def off() -> Any:
         st, d = graph_status(ctx)
         state = d.get("state") if isinstance(d, dict) else None
         if state == "stop_failed":
             raise CheckFailed("graph state stop_failed")
-        return state in ("off", "off_low_memory")
+        if state in ("off", "off_low_memory"):
+            return True
+        return Pending(_graph_why(st, d))
 
     ctx.wait(off, 15 * 60, 15, "graph state off")
     wait_healthy(ctx, 10)
@@ -1484,17 +1595,25 @@ def suite_upgrade(ctx: Ctx) -> None:
             stamp = ctx.facts.get("stamp", "")
             if not STAMP_RE.match(stamp):
                 raise CheckFailed(f"refusing snapshot stamp {stamp!r}")
-            shutil.copyfile(prev_dir / "docker-compose.yml", ctx.work / "docker-compose.yml")
-            shutil.copyfile(ctx.work / ".env.before-update", compose.env_file)
-            s = compose.compose("stop", "orchestrator", "lumogis-web", "falkordb", timeout=300)
+            # upgrading.md § Going back, in the doc's order (GOING_BACK_STEPS).
+            # Step 1: back up now. Step 2 (pick the pre-update snapshot) is `stamp`.
+            fresh = new_snapshot(compose)
+            # Step 3.
+            s = compose.compose("stop", "orchestrator", "lumogis-web", "falkordb", "lumogis-graph",
+                                timeout=300)
             if s.returncode != 0:
                 raise CheckFailed("documented stop failed (doc bug): " + tail(s.stderr))
-            # upgrading.md § Going back step 2: the newer release's tables would
-            # otherwise stop the older restore (found by the 0.14.0-rc.1 smoke).
-            e = compose.compose("exec", "-T", "postgres", "sh", "-c", RESET_SCHEMA_SH, timeout=120)
-            if e.returncode != 0:
-                raise CheckFailed("documented schema reset failed (doc bug): " + tail(e.stderr))
-            restore_stamp(compose, stamp)
+            # Step 4: restore while .env still names the newer release, so the newer
+            # backup image's restore.sh empties the database after its checks (LUM-1021;
+            # the newer release's tables stopped the older restore in the 0.14.0-rc.1 smoke).
+            restore_stamp(compose, stamp, reset_schema=True)
+            # Step 5: the previous version and compose file.
+            shutil.copyfile(prev_dir / "docker-compose.yml", ctx.work / "docker-compose.yml")
+            shutil.copyfile(ctx.work / ".env.before-update", compose.env_file)
+            # Step 6.
+            p = compose.pull()
+            if p.returncode != 0:
+                raise CheckFailed("pull failed: " + tail(p.stderr))
             u = compose.up()
             ctx.refresh_env_secrets()
             if u.returncode != 0:
@@ -1504,7 +1623,8 @@ def suite_upgrade(ctx: Ctx) -> None:
             search_hits(ctx)
             digests = prev_dir / "image-digests.txt"
             check_digests(ctx, digests, ctx.previous_version)
-            return f"back on {ctx.previous_version} using .env.before-update; previous digests match"
+            return (f"back on {ctx.previous_version} using .env.before-update; fresh backup {fresh}; "
+                    "previous digests match")
 
         ctx.run("UPGRADE-BACK", back, after=("UPGRADE-PULL",))
     finally:
@@ -1526,7 +1646,61 @@ def lan_address() -> str:
     return ip
 
 
-def secure_address_run(ctx: Ctx) -> str:
+def _load_name_service_check() -> Any:
+    """scripts/release/check_home_dns_registration.py, loaded by path (stdlib only, no package)."""
+    path = HERE.parent / "check_home_dns_registration.py"
+    spec = importlib.util.spec_from_file_location("check_home_dns_registration", path)
+    mod = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
+    spec.loader.exec_module(mod)  # type: ignore[union-attr]
+    return mod
+
+
+def probe_name_service(value: str, core_url: str = "") -> tuple[int, str]:
+    """Ask the name service Core talked to. ``core_url`` is Core's LUMOGIS_HOME_DNS_URL."""
+    mod = _load_name_service_check()
+    url = core_url or os.environ.get("LUMOGIS_HOME_DNS_URL") or mod.DEFAULT_URL
+    if _probe_name_service is not None:
+        return _probe_name_service(value, url)
+    return mod.check(url, value)
+
+
+# Core error codes that come from the name service's answers (worker_client.py, service.py).
+NAME_SERVICE_ERROR_CODES = frozenset({"worker_unreachable", "registration_rate_limited",
+                                      "service_full", "budget_exhausted"})
+
+
+def _secure_why(d: dict) -> str:
+    """One line of Core's secure-address state, for timeouts and the NAME-SERVICE detail."""
+    return (f"state={d.get('state')} error_code={d.get('error_code')} "
+            f"retry_after={d.get('retry_after_seconds')}s resolver={d.get('resolver')} "
+            f"name={'set' if d.get('name') else 'unset'}")
+
+
+# The inference below goes away when Core exposes the Worker's status (LUM-1020) or the Worker
+# exposes its CI budget (LUM-1020 Later). If it is ever wrong, probe from inside the Core
+# container (`compose exec orchestrator`) so the probe shares Core's network path.
+def classify_secure_timeout(last: dict, probe: tuple[int, str]) -> Optional[str]:
+    """The NAME-SERVICE detail for a secure-address timeout, or None for a Lumogis problem.
+
+    Returns only the verdict sentence; the caller appends Core's last state.
+    """
+    code, reason = probe
+    error_code = last.get("error_code")
+    if code == 1:
+        return ("the name service refuses the CI registration value: the smoke's value and the "
+                "name service's CI list are out of step; not a Lumogis bug")
+    if code == 2 and error_code in NAME_SERVICE_ERROR_CODES:
+        return f"name service unavailable: {reason}; outside Lumogis, rerun when it answers"
+    if code == 0 and error_code == "budget_exhausted":
+        return ("the name service has no certificate budget for this household right now "
+                "(its own budget_exhausted answer); not a Lumogis bug")
+    if code == 0 and last.get("state") == "registering" and error_code == "worker_unreachable":
+        return ("the name service answers, but Core could not register: most likely its CI budget "
+                "for test registrations is used up (inferred from outside Core, not proven)")
+    return None
+
+
+def secure_address_run(ctx: Ctx, ci_value: str) -> str:
     compose = ctx.compose
     assert compose is not None
     ip = lan_address()
@@ -1538,16 +1712,38 @@ def secure_address_run(ctx: Ctx) -> str:
         registered["v"] = True
         last = {}
 
-        def ready() -> bool:
+        def ready() -> Any:
             st, d = ctx.api.get("/api/v1/admin/secure-address")
-            if isinstance(d, dict):
-                last.update(d)
-                if d.get("state") in ("error", "router_blocked"):
-                    raise CheckFailed(f"state {d.get('state')}: {d.get('error_code')}")
-                return d.get("state") == "ready"
-            return False
+            if not isinstance(d, dict):
+                return Pending(f"secure-address HTTP {st}")
+            last.update(d)
+            if d.get("state") in ("error", "router_blocked"):
+                raise CheckFailed(f"state {d.get('state')}: {d.get('error_code')}")
+            if d.get("state") == "ready":
+                return True
+            return Pending(_secure_why(d))
 
-        ctx.wait(ready, 20 * 60, 10, "secure address ready")
+        try:
+            ctx.wait(ready, 20 * 60, 10, "secure address ready")
+        except WaitTimeout as exc:
+            if not ci_value:   # cannot ask without the value; an empty one would read as "refused"
+                raise
+            # Compose lets the runner's environment override the install's .env, so the same order here.
+            core_url = os.environ.get("LUMOGIS_HOME_DNS_URL") or compose.read_env().get(
+                "LUMOGIS_HOME_DNS_URL", "")
+            try:
+                probe = probe_name_service(ci_value, core_url)
+                if probe[0] == 2:   # one retry: a single runner-side blip must not decide the verdict
+                    _sleep(5)
+                    probe = probe_name_service(ci_value, core_url)
+                verdict = classify_secure_timeout(last, probe)
+            except Exception as probe_exc:  # noqa: BLE001 — a broken probe must not hide the timeout
+                raise CheckFailed(
+                    f"{exc}; name-service probe failed ({type(probe_exc).__name__})"[:300]) from exc
+            if verdict is None:
+                raise
+            ctx.record("NAME-SERVICE", "fail", f"{verdict} | last seen: {_secure_why(last)}", 0, True)
+            raise NotApplicable("not checked: name-service problem, see NAME-SERVICE") from exc
         name = str(last.get("name") or "")
         sc = subprocess.run(
             ["openssl", "s_client", "-connect", "127.0.0.1:443", "-servername", name],
@@ -1565,9 +1761,13 @@ def secure_address_run(ctx: Ctx) -> str:
         if not 200 <= st < 300:
             raise CheckFailed(f"disable answered {st}")
 
-        def gone() -> bool:
-            _, d = ctx.api.get("/api/v1/admin/secure-address")
-            return isinstance(d, dict) and d.get("state") == "off"
+        def gone() -> Any:
+            st, d = ctx.api.get("/api/v1/admin/secure-address")
+            if not isinstance(d, dict):
+                return Pending(f"secure-address HTTP {st}")
+            if d.get("state") == "off":
+                return True
+            return Pending(f"state={d.get('state')}")
 
         ctx.wait(gone, 300, 10, "secure address off")
         # The state goes to off at once; the name service deletes the record in the
@@ -1612,7 +1812,7 @@ def suite_secure_address(ctx: Ctx) -> None:
             })
             fresh_install(ctx)
             claim_admin(ctx)
-            return secure_address_run(ctx)
+            return secure_address_run(ctx, value)
 
         ctx.run("SECURE-ADDRESS", full, required=True)
     finally:
@@ -1685,6 +1885,54 @@ def previous_version(version: str, releases: list[dict]) -> str:
     return best or ""
 
 
+# GitHub shows about 10 error annotations per step (not re-confirmed in current docs). 8 plus the
+# "and N more" line leaves one for the runner's own "Process completed with exit code 1".
+ANNOTATION_CAP = 8
+
+
+def _gh_escape_data(s: str) -> str:
+    """Workflow-command data escaping: % -> %25, CR -> %0D, LF -> %0A."""
+    return s.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def _gh_escape_prop(s: str) -> str:
+    """Workflow-command property escaping: data escaping, then : -> %3A and , -> %2C."""
+    return _gh_escape_data(s).replace(":", "%3A").replace(",", "%2C")
+
+
+def _one_line(s: str) -> str:
+    return s.strip().replace("\r\n", " | ").replace("\n", " | ").replace("\r", " | ")
+
+
+def log_lines(rows: list[tuple[str, str, str, bool, str, str]], verdict: str,
+              n_failed: int) -> list[str]:
+    """What ``summary`` prints: the failed checks, the annotations, then the verdict (LUM-1012).
+
+    ``rows`` is ``summary``'s own list of ``(id, arch, result, required, detail, suite)``.
+    Only failed rows print; passed and ``na`` rows never do. The details were redacted
+    when the result files were written.
+    """
+    fails = sorted((r for r in rows if r[2] == "fail"), key=lambda r: (r[5], r[0], r[1]))
+    required = [r for r in fails if r[3]]
+    out: list[str] = []
+    for cid, arch, _res, _req, detail, suite in required:
+        out.append(f"FAIL {cid} [{suite}/{arch}]: {_one_line(detail) or 'failed'}")
+    for cid, arch, _res, req, detail, suite in fails:
+        if not req:
+            out.append(f"note: {cid} [{suite}/{arch}] failed (not required): "
+                       f"{_one_line(detail) or 'failed'}")
+    for cid, arch, _res, _req, detail, suite in required[:ANNOTATION_CAP]:
+        title = _gh_escape_prop(f"Release smoke {cid} ({suite}/{arch})")
+        out.append(f"::error title={title}::{_gh_escape_data(detail or 'failed')}")
+    if len(required) > ANNOTATION_CAP:
+        out.append("::error title=Release smoke::and "
+                   f"{len(required) - ANNOTATION_CAP} more failed required check(s); "
+                   "see the job log")
+    out.append(f"Verdict: failed ({n_failed} required check(s) failed)"
+               if verdict == "failed" else f"Verdict: {verdict}")
+    return out
+
+
 def summary(results_dir: Path, markdown: Path, expect_suites: list[str], expect_arches: list[str],
             skipped_reason: str = "", outputs: Optional[Path] = None) -> int:
     def out_verdict(v: str) -> None:
@@ -1694,6 +1942,8 @@ def summary(results_dir: Path, markdown: Path, expect_suites: list[str], expect_
 
     if skipped_reason:
         Path(markdown).write_text(f"Release smoke SKIPPED: {skipped_reason}\n", encoding="utf-8")
+        print(f"Release smoke SKIPPED: {skipped_reason}", flush=True)
+        print("Verdict: skipped", flush=True)
         out_verdict("skipped")
         return 0
 
@@ -1750,6 +2000,8 @@ def summary(results_dir: Path, markdown: Path, expect_suites: list[str], expect_
     verdict = "failed" if failed else "passed"
     lines += ["", f"**Verdict: {verdict}**" + (f" ({len(failed)} required check(s) failed)" if failed else "")]
     Path(markdown).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    for line in log_lines(rows, verdict, len(failed)):
+        print(line, flush=True)
     out_verdict(verdict)
     return 1 if failed else 0
 

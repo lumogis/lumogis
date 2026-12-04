@@ -9,6 +9,7 @@
 // Non-owner view: a read-only "Shared with your household" indicator — a
 // member never gets a mutation affordance (the server also enforces this).
 
+import { notifyDone } from "@/copy/feedback";
 import { useState } from "react";
 
 import type { ApiClient } from "../../api/client";
@@ -75,6 +76,8 @@ export function ShareToggle({
       } else {
         await unshareMutation.mutateAsync(documentId);
       }
+      // Sharing finishes in the background (202 + a job), so say it has started.
+      notifyDone(publish ? "Sharing with the household. This can take a moment." : "Stopping sharing. This can take a moment.");
     } catch {
       setError(
         publish

@@ -41,6 +41,6 @@ def test_session_end_handler_lists_without_ollama(
 
     from auth import UserContext
 
-    listed = list_conversations(UserContext(user_id="alice"))
+    listed, _ = list_conversations(UserContext(user_id="alice"))
     assert any(c.conversation_id == sid for c in listed)
     assert mock_vector_store._collections.get("conversations", []) == []

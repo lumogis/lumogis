@@ -4,11 +4,99 @@
 // Playwright config — parent plan Phase 1 Pass 1.5 step 17.
 // Default baseURL is http://127.0.0.1 (Caddy on port 80). Override with
 // PLAYWRIGHT_BASE_URL when testing another host.
+//
+// LUM-1011 — LUMOGIS_E2E_FRESH_STACK=1 means "this stack is UNCLAIMED: claim it through the real
+// /setup page and seed the second household member before any other spec runs". The two setup
+// projects below do that, and `chromium` / `chromium-smoke-shared-user` depend on them. Without
+// the flag the setup projects are still in the run, but `setup_first_admin` skips (no
+// LUMOGIS_E2E_SETUP_BASE_URL) and `household.setup.ts` is idempotent, so `verify-public-rc-full`
+// and local runs against an already-claimed stack behave as before.
+
+import { existsSync } from "node:fs";
 
 import { defineConfig, devices } from "@playwright/test";
 
 const baseURL = process.env.PLAYWRIGHT_BASE_URL ?? "http://127.0.0.1";
 const proveMode = process.env.E2E_REQUIRE_CREDS === "1";
+const freshStack = process.env.LUMOGIS_E2E_FRESH_STACK === "1";
+
+// LUM-1025 / ADR 284 — which specs run. `full` (the default) runs everything. `journey` runs only
+// the core journeys below: CI runs it on every push to dev, and the full suite on PRs into main,
+// nightly and by hand (`.github/workflows/web-e2e.yml`). The setup projects always run. Keep this
+// set near 10 minutes of Playwright time on one worker; a new spec goes here only if it proves a
+// journey a household cannot do without.
+const suite = process.env.LUMOGIS_E2E_SUITE ?? "full";
+if (suite !== "full" && suite !== "journey") {
+  throw new Error(`LUMOGIS_E2E_SUITE must be "full" or "journey", not "${suite}"`);
+}
+const JOURNEY_SPECS = [
+  // First run and onboarding (the claim itself is the `setup-claim` project).
+  "first_run_walk",
+  "onboarding_dismiss_persists",
+  // Sign in and out.
+  "phone_preauth",
+  "forgot_password",
+  "signout-client-state-live",
+  // Chat: send, stop, model pick, list and reopen.
+  "chat-basics",
+  "chat_journey",
+  "chat-conversation-history",
+  // Documents: upload and ask.
+  "documents",
+  "document_chat",
+  // Search.
+  "search",
+  // Invite, the second member's first sign-in, and member isolation.
+  "household_invite",
+  "household_invite_redeem",
+  "member_isolation",
+  // Settings and the admin area.
+  "settings_nav",
+  "privacy_mode_hint",
+  "admin_shell",
+  "admin_system_status",
+  "admin_users",
+  "shell_nav",
+];
+for (const name of JOURNEY_SPECS) {
+  // A renamed spec would otherwise drop out of the push set without a word.
+  if (!existsSync(new URL(`./tests/e2e/${name}.spec.ts`, import.meta.url))) {
+    throw new Error(`JOURNEY_SPECS names ${name}.spec.ts, which does not exist`);
+  }
+}
+const journeyGlobs = JOURNEY_SPECS.map((name) => `**/${name}.spec.ts`);
+
+// Specs that sign in as the one smoke user in ways that revoke each other, so they run in one
+// worker on their own project (see the comment on `projects`). Reasons per entry are below.
+const SHARED_USER_SPECS = [
+  "**/me_admin_mobile_shell.spec.ts",
+  "**/admin_users_mobile.spec.ts",
+  "**/phase_2b_mobile_surfaces.spec.ts",
+  "**/phase_2c_mobile_dense.spec.ts",
+  "**/phase_2d_mobile_documents.spec.ts",
+  "**/onboarding_dismiss_persists.spec.ts",
+  "**/admin_ollama_mutations.spec.ts",
+  "**/chat-degradation.spec.ts",
+  "**/chat-sidebar-mobile.spec.ts",
+  "**/privacy_mode_hint.spec.ts",
+  "**/admin_knowledge_graph.spec.ts",
+  "**/admin_knowledge_graph_toggle.spec.ts",
+  "**/admin_secure_address.spec.ts",
+  "**/admin_integrity.spec.ts",
+  "**/chat_library_empty.spec.ts",
+  "**/voice_dictation_status.spec.ts",
+  // LUM-994: real-model chat; several tabs of one smoke user.
+  "**/chat-saved-live.spec.ts",
+  // LUM-1009: reset the smoke user's onboarding and wow state, so one worker.
+  "**/first_run_walk.spec.ts",
+  "**/first_answer_timing.spec.ts",
+  // LUM-988: resets the smoke user's onboarding, so one worker.
+  "**/phone_install.spec.ts",
+  // LUM-1018: owns the smoke user's instructions row, so one worker.
+  "**/personal_instructions.spec.ts",
+  // LUM-1016: signs in as the smoke admin once per test, so one worker.
+  "**/phone_layout.spec.ts",
+];
 
 export default defineConfig({
   testDir: "./tests/e2e",
@@ -17,7 +105,11 @@ export default defineConfig({
   timeout: proveMode ? 120_000 : 30_000,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 1 : 0,
-  reporter: [["list"]],
+  // CI also writes Playwright's JSON report: scripts/playwright-skip-summary.mjs reads it to list
+  // every skipped test and to fail the job on a skip that is not on its allowlist (LUM-1011).
+  reporter: process.env.CI
+    ? [["list"], ["json", { outputFile: "playwright-report/results.json" }]]
+    : [["list"]],
   use: {
     ...devices["Desktop Chrome"],
     baseURL,
@@ -28,9 +120,29 @@ export default defineConfig({
   // browser logins as the same smoke user revoke each other. Run those specs
   // in one worker (fullyParallel: false on this project only).
   projects: [
+    // LUM-1011 — claim the unclaimed stack once. A claim cannot be retried on the same stack, so
+    // no retries here: a flaky claim fails loudly instead of meeting a 409 on retry.
+    {
+      name: "setup-claim",
+      testMatch: "**/setup_first_admin.spec.ts",
+      retries: 0,
+      fullyParallel: false,
+      workers: 1,
+    },
+    // Seeds the second member (DEMO_MEMBER_*) through the admin API. Idempotent.
+    {
+      name: "setup-household",
+      testMatch: "**/household.setup.ts",
+      retries: 0,
+      dependencies: ["setup-claim"],
+    },
     {
       name: "chromium",
+      dependencies: freshStack ? ["setup-household"] : [],
+      ...(suite === "journey" ? { testMatch: journeyGlobs } : {}),
       testIgnore: [
+        // Runs as the `setup-claim` project (once, in a fixed order), never as a regular spec.
+        "**/setup_first_admin.spec.ts",
         "**/demo/**",
         // Its own lane: playwright.screenshots.config.ts (`make web-screenshots`).
         // testDir is ./tests/e2e, which otherwise swallows this subdirectory and
@@ -38,42 +150,16 @@ export default defineConfig({
         // PNGs as a side effect — test output landing in a `git status` as if it
         // were a real change.
         "**/screenshots/**",
-        "**/me_admin_mobile_shell.spec.ts",
-        "**/admin_users_mobile.spec.ts",
-        "**/phase_2b_mobile_surfaces.spec.ts",
-        "**/phase_2c_mobile_dense.spec.ts",
-        "**/phase_2d_mobile_documents.spec.ts",
-        "**/onboarding_dismiss_persists.spec.ts",
-        "**/admin_ollama_mutations.spec.ts",
-        "**/chat-degradation.spec.ts",
-        "**/chat-sidebar-mobile.spec.ts",
-        "**/privacy_mode_hint.spec.ts",
-        "**/admin_knowledge_graph.spec.ts",
-        "**/admin_knowledge_graph_toggle.spec.ts",
-        "**/admin_secure_address.spec.ts",
-        "**/chat_library_empty.spec.ts",
-        "**/voice_dictation_status.spec.ts",
+        ...SHARED_USER_SPECS,
       ],
     },
     {
       name: "chromium-smoke-shared-user",
-      testMatch: [
-        "**/me_admin_mobile_shell.spec.ts",
-        "**/admin_users_mobile.spec.ts",
-        "**/phase_2b_mobile_surfaces.spec.ts",
-        "**/phase_2c_mobile_dense.spec.ts",
-        "**/phase_2d_mobile_documents.spec.ts",
-        "**/onboarding_dismiss_persists.spec.ts",
-        "**/admin_ollama_mutations.spec.ts",
-        "**/chat-degradation.spec.ts",
-        "**/chat-sidebar-mobile.spec.ts",
-        "**/privacy_mode_hint.spec.ts",
-        "**/admin_knowledge_graph.spec.ts",
-        "**/admin_knowledge_graph_toggle.spec.ts",
-        "**/admin_secure_address.spec.ts",
-        "**/chat_library_empty.spec.ts",
-        "**/voice_dictation_status.spec.ts",
-      ],
+      dependencies: freshStack ? ["setup-household"] : [],
+      testMatch:
+        suite === "journey"
+          ? SHARED_USER_SPECS.filter((glob) => journeyGlobs.includes(glob))
+          : SHARED_USER_SPECS,
       fullyParallel: false,
       workers: 1,
     },

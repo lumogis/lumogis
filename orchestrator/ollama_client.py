@@ -6,6 +6,8 @@ import json
 import logging
 import os
 import re
+import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import TypedDict
@@ -56,8 +58,84 @@ def list_local_models(timeout: float = 5.0) -> list[dict]:
         return []
 
 
+# LUM-1017: what a pulled model can do, read from ``POST /api/show`` (``capabilities`` is a
+# list such as ``["completion", "vision"]``; Ollama before 0.6 omits it). Cached per model:
+# ``GET /models`` asks once for every pulled model.
+_CAPABILITIES_TTL_S = 600.0
+_CAPABILITIES_FAILURE_TTL_S = 60.0
+_UNREACHABLE_WINDOW_S = 60.0
+_capabilities_cache: dict[str, tuple[float, frozenset[str]]] = {}
+_capabilities_lock = threading.Lock()
+# Monotonic time until which Ollama is treated as down after a connection error or a
+# timeout: every uncached name then answers without a call, so a hung Ollama costs one
+# timeout per minute, not one per model on every ``GET /models``.
+_unreachable_until = 0.0
+
+
+def clear_capabilities_cache(name: str | None = None) -> None:
+    """Forget one model's cached capabilities, or everything (also ends the unreachable window)."""
+    global _unreachable_until
+    with _capabilities_lock:
+        if name is None:
+            _capabilities_cache.clear()
+            _unreachable_until = 0.0
+        else:
+            _capabilities_cache.pop(name, None)
+
+
+def show_capabilities(name: str, timeout: float = 2.0) -> frozenset[str]:
+    """The capabilities Ollama reports for a pulled model; ``frozenset()`` when unknown.
+
+    Never raises. A model Ollama does not know, an HTTP error or a reply without
+    ``capabilities`` is cached as empty for 60 s. A connection error or timeout also opens
+    a module-wide 60 s window in which no other uncached model is asked.
+    """
+    global _unreachable_until
+    now = time.monotonic()
+    with _capabilities_lock:
+        hit = _capabilities_cache.get(name)
+        if hit is not None and hit[0] > now:
+            return hit[1]
+        if now < _unreachable_until:
+            return frozenset()
+    caps: frozenset[str] = frozenset()
+    ttl = _CAPABILITIES_FAILURE_TTL_S
+    unreachable = False
+    try:
+        # ``model`` is the key from Ollama 0.5; ``name`` is the pre-0.5 spelling.
+        r = httpx.post(
+            f"{_OLLAMA_URL}/api/show", json={"model": name, "name": name}, timeout=timeout
+        )
+        r.raise_for_status()
+        body = r.json()
+        raw = body.get("capabilities") if isinstance(body, dict) else None
+        if isinstance(raw, list):
+            caps = frozenset(c for c in raw if isinstance(c, str))
+            ttl = _CAPABILITIES_TTL_S
+    except (httpx.ConnectError, httpx.TimeoutException) as exc:
+        unreachable = True
+        _log.warning("Ollama /api/show unreachable (%s)", type(exc).__name__)
+    except Exception as exc:
+        _log.warning("Ollama /api/show failed (%s)", type(exc).__name__)
+    now = time.monotonic()
+    with _capabilities_lock:
+        if unreachable:
+            _unreachable_until = now + _UNREACHABLE_WINDOW_S
+        _capabilities_cache[name] = (now + ttl, caps)
+    return caps
+
+
+class OllamaUnavailable(RuntimeError):
+    """Ollama answered, but not with a status the caller can act on (5xx)."""
+
+    def __init__(self, status_code: int) -> None:
+        super().__init__(f"Ollama answered HTTP {status_code}")
+        self.status_code = status_code
+
+
 class PullProgressEvent(TypedDict):
     status: str
+    digest: str | None
     completed: int | None
     total: int | None
     progress_pct: int | None
@@ -71,18 +149,43 @@ def _pull_timeout_sec() -> float:
         return 7200.0
 
 
-def iter_pull_progress(name: str, timeout: float | None = None) -> Iterator[PullProgressEvent]:
+def model_present(name: str, timeout: float = 5.0) -> bool:
+    """True when Ollama has ``name`` (``/api/show`` 200), False on 404 or 400.
+
+    400 means Ollama's name parser rejects the name (a typo in ``OLLAMA_EXTRA_MODELS``): the
+    model cannot be present, and the pull then fails with Ollama's own error, so the caller
+    reports a failed download instead of waiting for an engine that is up (LUM-1009).
+    A connection error propagates (``httpx.ConnectError`` and kin) so the caller can tell
+    "unreachable" from "absent"; any other status (5xx) raises :class:`OllamaUnavailable`.
+    """
+    r = httpx.post(f"{_OLLAMA_URL}/api/show", json={"name": name}, timeout=timeout)
+    if r.status_code == 200:
+        return True
+    if r.status_code in (404, 400):
+        return False
+    raise OllamaUnavailable(r.status_code)
+
+
+def iter_pull_progress(
+    name: str, timeout: float | None = None, *, read_timeout: float | None = None
+) -> Iterator[PullProgressEvent]:
     """Stream Ollama pull NDJSON and yield progress events.
+
+    ``read_timeout`` bounds the wait for the next line (a stalled stream); without it
+    ``timeout`` (default ``OLLAMA_PULL_TIMEOUT_SEC``) bounds every phase.
 
     Raises RuntimeError on Ollama error lines or HTTP failure.
     """
     if timeout is None:
         timeout = _pull_timeout_sec()
+    http_timeout: float | httpx.Timeout = timeout
+    if read_timeout is not None:
+        http_timeout = httpx.Timeout(timeout, read=read_timeout)
     with httpx.stream(
         "POST",
         f"{_OLLAMA_URL}/api/pull",
         json={"name": name, "stream": True},
-        timeout=timeout,
+        timeout=http_timeout,
     ) as response:
         response.raise_for_status()
         for raw_line in response.iter_lines():
@@ -102,8 +205,10 @@ def iter_pull_progress(name: str, timeout: float | None = None) -> Iterator[Pull
             if isinstance(total, int) and total > 0 and isinstance(completed, int):
                 progress_pct = min(100, max(0, round(100 * completed / total)))
             status = str(data.get("status") or "pulling")
+            digest = data.get("digest")
             yield PullProgressEvent(
                 status=status,
+                digest=digest if isinstance(digest, str) and digest else None,
                 completed=completed if isinstance(completed, int) else None,
                 total=total if isinstance(total, int) else None,
                 progress_pct=progress_pct,
@@ -125,6 +230,8 @@ def pull_model(name: str, timeout: float | None = None) -> None:
         json={"name": name, "stream": False},
         timeout=timeout,
     )
+    # A pull replaces what the model can do (a new tag, a newer build): forget the entry.
+    clear_capabilities_cache(name)
     if r.is_success:
         return
     try:
@@ -148,6 +255,7 @@ def delete_model(name: str, timeout: float = 30.0) -> None:
         json={"name": name},
         timeout=timeout,
     )
+    clear_capabilities_cache(name)
     r.raise_for_status()
 
 

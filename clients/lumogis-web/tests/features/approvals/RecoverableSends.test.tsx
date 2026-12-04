@@ -25,6 +25,14 @@ import { ApiClient } from "../../../src/api/client";
 import { AccessTokenStore } from "../../../src/api/tokens";
 import { RecoverableSends } from "../../../src/features/approvals/RecoverableSends";
 
+const feedback = vi.hoisted(() => ({ saved: vi.fn(), done: vi.fn() }));
+vi.mock("../../../src/copy/feedback", () => ({
+  notifySaved: feedback.saved,
+  notifyRemoved: vi.fn(),
+  notifyDone: feedback.done,
+  notifyError: vi.fn(),
+}));
+
 function jsonResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -102,6 +110,7 @@ function buildClient(
 }
 
 afterEach(() => {
+  feedback.done.mockClear();
   vi.restoreAllMocks();
 });
 
@@ -230,7 +239,7 @@ describe("RecoverableSends actions", () => {
     render(<RecoverableSends client={client} />);
 
     await user.click(await screen.findByRole("button", { name: "Save to Drafts" }));
-    await screen.findByText("Saved to Drafts.");
+    await waitFor(() => expect(feedback.done).toHaveBeenCalledWith("Saved to Drafts."));
 
     expect(screen.queryByRole("button", { name: "Save to Drafts" })).toBeNull();
     expect(screen.getByTestId("recoverable-send")).toBeInTheDocument();
@@ -252,7 +261,9 @@ describe("RecoverableSends actions", () => {
     render(<RecoverableSends client={client} />);
 
     await user.click(await screen.findByRole("button", { name: "Save to Drafts" }));
-    await screen.findByText(/mailbox unreachable/);
+    // VERIFY-PLAN: the mail server's own text stays off the page (LUM-1016).
+    await screen.findByText("Couldn't save to Drafts. Try again.");
+    expect(screen.queryByText(/mailbox unreachable/)).toBeNull();
     expect(screen.getByRole("button", { name: "Save to Drafts" })).toBeInTheDocument();
   });
 
@@ -262,7 +273,7 @@ describe("RecoverableSends actions", () => {
     render(<RecoverableSends client={client} />);
 
     await user.click(await screen.findByRole("button", { name: "Save to Drafts" }));
-    expect(await screen.findByText("Saved to Drafts.")).toBeInTheDocument();
+    await waitFor(() => expect(feedback.done).toHaveBeenCalledWith("Saved to Drafts."));
     expect(
       calls.some((c) => c.startsWith("POST") && c.includes("/recoverable-sends/7/save-draft")),
     ).toBe(true);

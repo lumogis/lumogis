@@ -7,6 +7,7 @@
 // Sign out: when Settings is a phone tab of its own there is no More sheet to
 // hold it (LUM-993 follow-up).
 
+import { pageDocs } from "../../copy/helpDocs";
 import { ChevronRight, LogOut } from "lucide-react";
 import { Link, useOutletContext } from "react-router-dom";
 
@@ -22,7 +23,7 @@ export function SettingsHome({ viewer }: { viewer: Viewer }): JSX.Element {
   const { logout } = useAuth();
   return (
     <div className="flex flex-col gap-6" data-testid="settings-home">
-      <PageHeader title="Settings" description={help.settings.page} />
+      <PageHeader title="Settings" description={help.settings.page} docs={pageDocs("settings")} />
       {listedGroups(viewer).map(({ group, entries }) => (
         <section key={group.id} aria-labelledby={`settings-home-${group.id}`} className="flex flex-col gap-2">
           <h2 id={`settings-home-${group.id}`} className="m-0 px-1 text-xs font-medium tracking-wide text-muted-foreground uppercase">

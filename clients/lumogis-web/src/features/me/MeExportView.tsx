@@ -5,10 +5,14 @@ import { useState } from "react";
 import { ChevronDown } from "lucide-react";
 
 import { useAuth } from "../../auth/AuthProvider";
+import { apiErrorFrom } from "../../api/client";
+import { ErrorAlert } from "../../components/page/ErrorAlert";
 import { PageSection } from "../../components/page/PageSection";
 import { Alert, AlertDescription } from "../../components/ui/alert";
 import { Button } from "../../components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../../components/ui/collapsible";
+import { describeError, type DescribedError } from "../../copy/errors";
+import { downloadBlob } from "../../lib/downloadBlob";
 import { parseFilenameFromContentDisposition } from "../../util/contentDisposition";
 
 interface SectionSummary {
@@ -20,6 +24,7 @@ interface SectionSummary {
 export function MeExportView(): JSX.Element {
   const { client } = useAuth();
   const [status, setStatus] = useState<string | null>(null);
+  const [error, setError] = useState<DescribedError | null>(null);
 
   const inv = useQuery({
     queryKey: ["me", "data-inventory"],
@@ -28,39 +33,31 @@ export function MeExportView(): JSX.Element {
 
   async function doExport(): Promise<void> {
     setStatus(null);
-    let objectUrl: string | null = null;
+    setError(null);
+    const fail = (e: unknown): void =>
+      setError(
+        describeError(e, {
+          action: "prepare your download",
+          statuses: { 413: "Archive too large; contact your admin." },
+        }),
+      );
     try {
       const res = await client.fetchOnce("/api/v1/me/export", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({}),
       });
-      if (res.status === 413) {
-        setStatus("Archive too large; contact your admin.");
-        return;
-      }
-      if (res.status === 401) {
-        setStatus("Session expired; please refresh and try again.");
-        return;
-      }
       if (!res.ok) {
-        setStatus(`Export failed (${res.status})`);
+        fail(await apiErrorFrom(res));
         return;
       }
       const blob = await res.blob();
-      objectUrl = URL.createObjectURL(blob);
       const cd = res.headers.get("Content-Disposition");
       const name = parseFilenameFromContentDisposition(cd) ?? "export.zip";
-      const a = document.createElement("a");
-      a.href = objectUrl;
-      a.download = name;
-      a.click();
-      URL.revokeObjectURL(objectUrl);
-      objectUrl = null;
+      downloadBlob(blob, name);
       setStatus("Download started.");
-    } catch {
-      setStatus("Session expired; please refresh and try again.");
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    } catch (e) {
+      fail(e);
     }
   }
 
@@ -75,6 +72,7 @@ export function MeExportView(): JSX.Element {
             Download ZIP
           </Button>
         </div>
+        <ErrorAlert error={error} />
         {status ? (
           <Alert role="status">
             <AlertDescription>{status}</AlertDescription>

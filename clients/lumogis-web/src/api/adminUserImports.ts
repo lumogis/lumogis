@@ -131,7 +131,7 @@ export async function downloadAdminUserExportZip(
     throw new ApiError(413, "Archive too large for this server limit.");
   }
   if (res.status === 401) {
-    throw new ApiError(401, "Session expired; please refresh and try again.");
+    throw new ApiError(401, "Unauthorised (401); the sign-in has ended.");
   }
   if (!res.ok) {
     throw new ApiError(res.status, await readHttpErrorMessage(res));

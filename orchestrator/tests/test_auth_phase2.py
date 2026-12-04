@@ -209,6 +209,12 @@ _EXPECTED_ADMIN_PATHS: tuple[tuple[str, str], ...] = (
     ("POST", "/api/v1/admin/users/{user_id}/password"),
     ("PATCH", "/api/v1/admin/users/{user_id}"),
     ("DELETE", "/api/v1/admin/users/{user_id}"),
+    # LUM-970: the Data check, router-level dependency.
+    ("GET", "/api/v1/admin/integrity"),
+    ("GET", "/api/v1/admin/integrity/findings"),
+    ("POST", "/api/v1/admin/integrity/runs"),
+    ("POST", "/api/v1/admin/integrity/findings/{finding_id}/actions/{action}"),
+    ("GET", "/api/v1/admin/integrity/findings/{finding_id}/download"),
 )
 
 
@@ -287,6 +293,11 @@ def test_every_admin_path_has_require_admin_dependency(users_store, auth_env):
         ("POST", "/api/v1/admin/users"),  # admin_users.py
         ("GET", "/api/v1/admin/users"),  # admin_users.py
         ("POST", "/api/v1/admin/users/x/password"),
+        ("GET", "/api/v1/admin/integrity"),
+        ("GET", "/api/v1/admin/integrity/findings"),
+        ("POST", "/api/v1/admin/integrity/runs"),
+        ("POST", "/api/v1/admin/integrity/findings/1/actions/remove"),
+        ("GET", "/api/v1/admin/integrity/findings/1/download"),
     ],
 )
 def test_admin_routes_return_401_when_unauthenticated(users_store, auth_env, method, path):
@@ -311,6 +322,11 @@ def test_admin_routes_return_401_when_unauthenticated(users_store, auth_env, met
         ("POST", "/api/v1/admin/users"),
         ("GET", "/api/v1/admin/users"),
         ("POST", "/api/v1/admin/users/x/password"),
+        ("GET", "/api/v1/admin/integrity"),
+        ("GET", "/api/v1/admin/integrity/findings"),
+        ("POST", "/api/v1/admin/integrity/runs"),
+        ("POST", "/api/v1/admin/integrity/findings/1/actions/remove"),
+        ("GET", "/api/v1/admin/integrity/findings/1/download"),
     ],
 )
 def test_admin_routes_return_403_for_non_admin_user(users_store, auth_env, method, path):

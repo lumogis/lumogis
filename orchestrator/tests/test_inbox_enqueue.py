@@ -107,7 +107,7 @@ def test_ingest_folder_routes_through_safe_ingest_with_containment_root(
     doc.write_text("hello", encoding="utf-8")
     calls: list[tuple[Path, Path, str]] = []
 
-    def _capture(path, *, user_id, containment_root, source):
+    def _capture(path, *, user_id, containment_root, source, **_ingest_kwargs):
         calls.append((Path(path), containment_root, source))
         return IngestResult(file_path=str(path), chunk_count=0, skipped=True)
 

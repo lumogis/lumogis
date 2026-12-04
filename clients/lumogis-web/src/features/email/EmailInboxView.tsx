@@ -14,6 +14,8 @@
 // snooze re-surface + default fallback) replaces LUM-642's read-only `deriveLane`.
 // Snoozed-not-due items live in a collapsible disclosure, out of the three lanes.
 
+import { pageDocs } from "../../copy/helpDocs";
+import { help } from "../../copy/help";
 import { formatDateTime } from "../../util/formatTimestamp";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -970,7 +972,7 @@ export function EmailInboxView(): JSX.Element {
   if (sourcesQ.isLoading || signalsQ.isLoading || triagedQ.isLoading) {
     return (
       <section data-testid="email-inbox-view">
-        <PageHeader title="Email" />
+        <PageHeader title="Email" docs={pageDocs("emailInbox")} />
         <LoadingPlaceholder label="Loading your email…">
           <SkeletonText lines={5} />
         </LoadingPlaceholder>
@@ -980,7 +982,7 @@ export function EmailInboxView(): JSX.Element {
   if (sourcesQ.isError || signalsQ.isError || triagedQ.isError) {
     return (
       <section data-testid="email-inbox-view">
-        <PageHeader title="Email" />
+        <PageHeader title="Email" docs={pageDocs("emailInbox")} />
         <ErrorState
           title="Couldn't load email"
           message="Your mail could not be loaded. Check your connection and try again."
@@ -997,7 +999,7 @@ export function EmailInboxView(): JSX.Element {
   if (!isEmailActivated(sources)) {
     return (
       <section data-testid="email-inbox-view">
-        <PageHeader title="Email" />
+        <PageHeader title="Email" docs={pageDocs("emailInbox")} />
         <EmptyState
           title="No mailbox connected yet"
           helperText="Connect a mailbox and Lumogis will sort your mail into what needs you and what can wait."
@@ -1011,6 +1013,8 @@ export function EmailInboxView(): JSX.Element {
     <section data-testid="email-inbox-view" className="flex flex-col gap-3">
       <PageHeader
         title="Email"
+        info={help.emailInbox.about}
+        docs={pageDocs("emailInbox")}
         description="What needs you, what is good to know, and what is done."
         action={
           sendableMailboxes.length > 0 ? (

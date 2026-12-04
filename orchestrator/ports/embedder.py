@@ -18,6 +18,15 @@ Batch embedding
 Use embed_batch() when processing multiple texts (ingestion, bulk signal import).
 It is more efficient than repeated embed() calls as most backends support
 a native batch endpoint.
+
+Optional: token counting (LUM-972)
+----------------------------------
+An embedder **may** define ``token_counter() -> Callable[[str], int] | None``
+returning a counter of *content* tokens (no special tokens) for the exact model
+that embeds, or ``None`` when it cannot offer one. ``services.chunking`` finds it
+with ``getattr`` and sizes chunks with it; without one it falls back to a
+conservative estimate. It is deliberately **not** part of the Protocol below, so
+community embedders and test fakes stay valid.
 """
 
 from typing import Protocol

@@ -26,6 +26,9 @@ import json
 import logging
 import uuid
 from collections.abc import Callable
+from collections.abc import Iterator
+from collections.abc import Mapping
+from contextlib import contextmanager
 from contextvars import ContextVar
 from contextvars import Token
 from dataclasses import dataclass
@@ -599,9 +602,33 @@ def _catalog_flag() -> bool:
 
 
 def finish_llm_tools_request(token: Token | None) -> None:
-    """Reset :data:`OOP_TOOL_ROUTES` after a chat request (``loop``)."""
+    """Reset :data:`OOP_TOOL_ROUTES` after a chat request (``loop``).
+
+    The streamed path calls this right after ``prepare_llm_tools_for_request``, in the
+    same step, so it no longer holds the token across a ``yield`` (LUM-1013).
+    """
     if token is not None:
         OOP_TOOL_ROUTES.reset(token)
+
+
+@contextmanager
+def oop_routes_scope(routes: Mapping[str, OopCapabilityToolRoute] | None) -> Iterator[None]:
+    """Make *routes* current for one dispatch step; a no-op when there are none.
+
+    # NOTE (LUM-1013): Never hold a ContextVar token across a yield in a streamed
+    # generator: each next() runs in its own context copy (see
+    # EgressGuardingLLMProvider.chat_stream, LUM-909). The streamed loop pins the
+    # request's routes on ``SessionParams.oop_routes`` and enters this scope only around
+    # each tool dispatch, with no ``yield`` inside it.
+    """
+    if not routes:
+        yield
+        return
+    tok = OOP_TOOL_ROUTES.set(dict(routes))
+    try:
+        yield
+    finally:
+        OOP_TOOL_ROUTES.reset(tok)
 
 
 def try_run_oop_capability_tool(name: str, input_: dict, *, user_id: str) -> str | None:

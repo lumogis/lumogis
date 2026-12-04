@@ -8,11 +8,13 @@ import { useEffect, useState, type FormEvent, type JSX } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 
 import { redeemPasswordReset } from "../../api/passwordReset";
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import { ErrorAlert } from "@/components/page/ErrorAlert";
+import type { DescribedError } from "@/copy/errors";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { AUTH_LINK_CLASS, AuthCard } from "./AuthCard";
+import { describePasswordResetError, plainError } from "./passwordResetErrors";
 
 const MIN_PASSWORD_LENGTH = 12;
 
@@ -24,7 +26,7 @@ export function ResetPasswordPage(): JSX.Element {
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<DescribedError | null>(null);
 
   useEffect(() => {
     // Same treatment the invite page gives its token: strip it from the URL so
@@ -48,7 +50,7 @@ export function ResetPasswordPage(): JSX.Element {
     e.preventDefault();
     if (busy) return;
     if (password !== confirm) {
-      setError("The two passwords do not match.");
+      setError(plainError("The two passwords do not match."));
       return;
     }
     setBusy(true);
@@ -68,7 +70,7 @@ export function ResetPasswordPage(): JSX.Element {
       }
       navigate("/");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Reset link is invalid or expired");
+      setError(describePasswordResetError(err, "set your new password", "Reset link is invalid or expired"));
     } finally {
       setBusy(false);
     }
@@ -130,11 +132,7 @@ export function ResetPasswordPage(): JSX.Element {
           At least {MIN_PASSWORD_LENGTH} characters. Setting a new password signs out
           every device currently using this account.
         </p>
-        {error !== null && (
-          <Alert variant="destructive">
-            <AlertDescription>{error}</AlertDescription>
-          </Alert>
-        )}
+        <ErrorAlert error={error} />
         <Button type="submit" disabled={busy}>
           {busy ? "Saving…" : "Set new password"}
         </Button>

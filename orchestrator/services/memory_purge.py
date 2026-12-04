@@ -156,11 +156,66 @@ def purge_session_memory(*, user_id: str, session_id: str) -> PurgeResult:
         (session_id, user_id),
     )
     tombstone = is_conversation_purged(user_id=user_id, session_id=session_id)
+    web_only = False
     if not session_row and not tombstone:
-        return result
+        # LUM-994: a chat saved on the server has no summary (no ``sessions`` row)
+        # for at least its first 30 quiet minutes. Delete must still delete it.
+        # Only when the caller owns the web row AND no ``sessions`` row with this id
+        # exists at all (anyone's): a stray row could be another member's chat or a
+        # household projection, which this branch must never touch.
+        web_only = (
+            ms.fetch_one(
+                "SELECT conversation_id FROM web_conversations "
+                "WHERE conversation_id = %s::uuid AND user_id = %s",
+                (session_id, user_id),
+            )
+            is not None
+            # SCOPE-EXEMPT: existence probe across all owners, never returns a row's data.
+            and ms.fetch_one("SELECT 1 FROM sessions WHERE session_id = %s", (session_id,)) is None
+        )
+        if not web_only:
+            return result
+
+    # LUM-1017: files attached in this chat that never reached Library are read before
+    # the rows go (the delete cascades to ``chat_attachments``) and unlinked only after the
+    # commit, so a rollback unlinks nothing. A filed attachment's file is Library's.
+    unfiled_paths: list[str] = []
+
+    def _lock_chat_row() -> None:
+        # LUM-1014: serialises with ``fork_conversation``, which holds this row lock while it
+        # copies attachment rows, so the unfiled read below sees the copy. A missing row is
+        # fine (the SELECT returns nothing).
+        ms.fetch_one(
+            "SELECT 1 AS x FROM web_conversations "
+            "WHERE conversation_id = %s::uuid AND user_id = %s FOR UPDATE",
+            (session_id, user_id),
+        )
+
+    def _read_unfiled_paths() -> None:
+        from services import chat_attachments
+
+        # Optional: if this read fails (e.g. the table is missing), the chat still deletes
+        # and its unfiled files are left for the sweep. A savepoint keeps the outer
+        # transaction usable after a statement error.
+        try:
+            with ms.savepoint():
+                unfiled_paths[:] = chat_attachments.unfiled_paths_for_conversation(
+                    ms, user_id=user_id, conversation_id=session_id
+                )
+        except Exception as exc:
+            _log.warning("chat_attachment_unfiled_read_failed exc=%s", type(exc).__name__)
+            unfiled_paths.clear()
+
+    def _unlink_unfiled_paths() -> None:
+        from services import chat_attachments
+
+        chat_attachments.unlink_member_files(user_id, list(unfiled_paths))
+        unfiled_paths.clear()
 
     def _postgres_arm() -> None:
         with ms.transaction():
+            _lock_chat_row()
+            _read_unfiled_paths()
             # Tombstone inserted atomically: a crash cannot leave rows deleted
             # without a retryable record (mirrors document_purge / LUM-500).
             ms.execute(
@@ -190,14 +245,23 @@ def purge_session_memory(*, user_id: str, session_id: str) -> PurgeResult:
     if session_row:
         try:
             _postgres_arm()
+            _unlink_unfiled_paths()
             result.postgres_deleted = True
         except Exception as exc:
             result.errors.append(f"postgres: {exc}")
             _log.warning("purge_session_memory: Postgres arm failed session_id=%s", session_id)
             return result
-    elif tombstone:
+    elif web_only:
         try:
             with ms.transaction():
+                _lock_chat_row()
+                _read_unfiled_paths()
+                ms.execute(
+                    "INSERT INTO purged_conversations (user_id, conversation_id) "
+                    "VALUES (%s, %s::uuid) "
+                    "ON CONFLICT (user_id, conversation_id) DO NOTHING",
+                    (user_id, session_id),
+                )
                 ms.execute(
                     "DELETE FROM web_messages WHERE conversation_id = %s::uuid AND user_id = %s",
                     (session_id, user_id),
@@ -207,6 +271,29 @@ def purge_session_memory(*, user_id: str, session_id: str) -> PurgeResult:
                     "WHERE conversation_id = %s::uuid AND user_id = %s",
                     (session_id, user_id),
                 )
+            _unlink_unfiled_paths()
+            result.postgres_deleted = True
+        except Exception as exc:
+            result.errors.append(f"postgres: {exc}")
+            _log.warning(
+                "purge_session_memory: web-only Postgres arm failed session_id=%s", session_id
+            )
+            return result
+    elif tombstone:
+        try:
+            with ms.transaction():
+                _lock_chat_row()
+                _read_unfiled_paths()
+                ms.execute(
+                    "DELETE FROM web_messages WHERE conversation_id = %s::uuid AND user_id = %s",
+                    (session_id, user_id),
+                )
+                ms.execute(
+                    "DELETE FROM web_conversations "
+                    "WHERE conversation_id = %s::uuid AND user_id = %s",
+                    (session_id, user_id),
+                )
+            _unlink_unfiled_paths()
             result.postgres_deleted = True
         except Exception as exc:
             result.errors.append(f"postgres: {exc}")

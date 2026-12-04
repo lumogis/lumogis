@@ -103,6 +103,9 @@ services:
       stack-control:
         condition: service_started
     healthcheck:
+      # Healthy means Core is up, not that its AI models are present (LUM-1009): Core
+      # downloads them after it starts and reports progress on GET /api/v1/setup/status.
+      # Anything that needs a model waits on that route's `models` block.
       test: ["CMD-SHELL", "curl -sf http://127.0.0.1:8000/healthz || exit 1"]
       interval: 15s
       timeout: 10s
@@ -317,6 +320,10 @@ services:
     image: ollama/ollama:0.20.3
     volumes:
       - ollama_data:/root/.ollama
+    environment:
+      # LUM-974: Ollama's /v1 API ignores a per-request context size, so the size is
+      # set here. Core reads the same variable as the ceiling for every Ollama budget.
+      OLLAMA_CONTEXT_LENGTH: ${OLLAMA_CONTEXT_LENGTH:-8192}
     healthcheck:
       test: ["CMD-SHELL", "ollama list > /dev/null 2>&1 || exit 1"]
       interval: 15s

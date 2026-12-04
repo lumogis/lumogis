@@ -46,15 +46,23 @@ def _entity_json(
 class TrackingMetadataStore(MockMetadataStore):
     """MockMetadataStore that records calls and simulates entity lookups."""
 
-    def __init__(self, existing_entity=None):
+    def __init__(self, existing_entity=None, already_recorded=None):
         super().__init__()
         self.executed: list[tuple] = []
-        self._existing = existing_entity  # returned by first fetch_one
+        self._existing = existing_entity  # returned by the name/alias lookup
+        # LUM-994: the entity already counted for this evidence, if any.
+        self._already = already_recorded
+        self.relation_inserted = True  # what ``INSERT … RETURNING`` answers
 
     def execute(self, query: str, params: tuple | None = None) -> None:
         self.executed.append((query, params))
 
     def fetch_one(self, query: str, params: tuple | None = None) -> dict | None:
+        if query.lstrip().startswith("INSERT INTO entity_relations"):
+            self.executed.append((query, params))
+            return {"source_id": params[0]} if self.relation_inserted else None
+        if "FROM entity_relations" in query:  # the once-per-evidence lookup
+            return self._already
         return self._existing
 
 
@@ -81,6 +89,26 @@ class TestExtractEntities:
         assert result[0].entity_type == "PERSON"
         assert result[0].aliases == ["Bobby"]
         assert "leadership" in result[0].context_tags
+
+    @patch("services.entities.config.get_llm_provider")
+    def test_entity_extraction_length_no_retry(self, mock_get_llm):
+        # LUM-974: a cut-off answer is not retried (the same max_tokens would cut it again).
+        mock_get_llm.return_value.chat.return_value = LLMResponse(
+            text='[{"name": "Bo', stop_reason="length"
+        )
+        assert extract_entities("Bob led the team.") == []
+        assert mock_get_llm.return_value.chat.call_count == 1
+
+    @patch("services.entities.config.get_llm_provider")
+    def test_entity_extraction_malformed_complete_reply_retried(self, mock_get_llm):
+        good = json.dumps([_entity_json("Bob", "PERSON")])
+        mock_get_llm.return_value.chat.side_effect = [
+            LLMResponse(text="not json", stop_reason="stop"),
+            _llm_response(good),
+        ]
+        result = extract_entities("Bob led the team.")
+        assert [e.name for e in result] == ["Bob"]
+        assert mock_get_llm.return_value.chat.call_count == 2
 
     @patch("services.entities.config.get_llm_provider")
     def test_multiple_entities_parsed(self, mock_get_llm):
@@ -1138,3 +1166,104 @@ class TestAliasKeptOnMatch:
 
         update_params = next(p for q, p in ms.executed if "UPDATE entities" in q)
         assert update_params[0] == ["alex"]
+
+
+# ---------------------------------------------------------------------------
+# LUM-994 — an entity is counted once per evidence
+# ---------------------------------------------------------------------------
+
+
+class TestMentionCountedOncePerEvidence:
+    """A re-summary of a growing chat and a re-read of an unchanged document store
+    the same entity for the same evidence again. Neither may add a mention."""
+
+    def teardown_method(self):
+        _config._instances.clear()
+
+    def _existing(self, **kw):
+        row = {
+            "entity_id": str(uuid.uuid4()),
+            "name": "Ana",
+            "entity_type": "PERSON",
+            "aliases": [],
+            "context_tags": ["a", "b"],
+            "mention_count": 1,
+            "is_staged": False,
+        }
+        row.update(kw)
+        return row
+
+    def _run(self, ms, evidence_id="ev-1", evidence_type="SESSION"):
+        _config._instances.update(
+            {"metadata_store": ms, "vector_store": MockVectorStore(), "embedder": MockEmbedder()}
+        )
+        entity = ExtractedEntity(name="Ana", entity_type="PERSON", context_tags=["a", "b"])
+        with patch("services.entities.hooks.fire_background"):
+            store_entities(
+                [entity], evidence_id=evidence_id, evidence_type=evidence_type, user_id="u"
+            )
+
+    def test_entity_mention_counted_once_per_evidence(self):
+        row = self._existing()
+        # first time this evidence is seen: counted
+        ms = TrackingMetadataStore(existing_entity=row)
+        self._run(ms)
+        assert any("mention_count = mention_count + 1" in q for q, _ in ms.executed)
+        # the same evidence again: the lookup finds the entity already related to it
+        again = TrackingMetadataStore(existing_entity=row, already_recorded=row)
+        self._run(again)
+        assert not any("mention_count" in q for q, _ in again.executed)
+        assert not any("INSERT INTO entity_relations" in q for q, _ in again.executed)
+
+    def test_relation_that_was_not_inserted_does_not_count(self):
+        """The relation row is the record: ``ON CONFLICT DO NOTHING`` returning no
+        row (a racing writer got there first) means no +1."""
+        ms = TrackingMetadataStore(existing_entity=self._existing())
+        ms.relation_inserted = False
+        self._run(ms)
+        assert not any("mention_count" in q for q, _ in ms.executed)
+
+    def test_entity_not_promoted_by_resummary(self, monkeypatch):
+        monkeypatch.setenv("ENTITY_PROMOTE_ON_MENTION_COUNT", "3")
+        staged = self._existing(is_staged=True, mention_count=2)
+        for _ in range(3):
+            ms = TrackingMetadataStore(existing_entity=staged, already_recorded=staged)
+            self._run(ms)
+            assert not any("is_staged = FALSE" in q for q, _ in ms.executed)
+
+    def test_ambiguous_repeat_creates_no_duplicate(self):
+        """Ambiguous match stored a second time for one evidence → no new entity, no
+        review_queue row (the first store already made them)."""
+        first = self._existing(context_tags=["x", "y"])
+        ms = TrackingMetadataStore(existing_entity=first)
+        ms._existing["context_tags"] = ["a", "z"]  # one overlapping tag → ambiguous
+        self._run(ms)
+        assert sum("INSERT INTO entities" in q for q, _ in ms.executed) == 1
+        assert sum("INSERT INTO review_queue" in q for q, _ in ms.executed) == 1
+        # the repeat: the fresh row from the first store is the one related to ev-1
+        again = TrackingMetadataStore(existing_entity=first, already_recorded=first)
+        self._run(again)
+        assert not any("INSERT INTO entities" in q for q, _ in again.executed)
+        assert not any("INSERT INTO review_queue" in q for q, _ in again.executed)
+
+    def test_document_reingest_does_not_inflate_counts(self):
+        row = self._existing()
+        ms = TrackingMetadataStore(existing_entity=row, already_recorded=row)
+        self._run(ms, evidence_id="/docs/a.pdf", evidence_type="DOCUMENT")
+        assert not any("mention_count" in q for q, _ in ms.executed)
+
+    def test_entity_evidence_match_wins(self):
+        """Two entities share the name; the one already related to this evidence is
+        the one stored against, whatever the name lookup would have picked."""
+        first = self._existing(entity_id="eid-first")
+        second = self._existing(entity_id="eid-second", context_tags=["a", "b"])
+        ms = TrackingMetadataStore(existing_entity=first, already_recorded=second)
+        self._run(ms)
+        updates = [p for q, p in ms.executed if q.startswith("UPDATE entities")]
+        assert updates and updates[0][-1] == "eid-second"
+        assert not any("mention_count" in q for q, _ in ms.executed)
+        # a new evidence follows resolve_entity as before: the name lookup's row, counted
+        fresh = TrackingMetadataStore(existing_entity=first)
+        self._run(fresh, evidence_id="ev-2")
+        counted = [p for q, p in fresh.executed if "mention_count = mention_count + 1" in q]
+        assert counted and counted[0][-1] == "eid-first"

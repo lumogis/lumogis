@@ -463,6 +463,12 @@ def _purge_document_locked(
                 "DELETE FROM file_index WHERE id = %s AND user_id = %s AND scope = 'personal'",
                 (document_id, user_id),
             )
+            # LUM-1017: a chat attachment filed in Library reads "Removed from Library".
+            # Not in a savepoint on purpose: if this fails the delete rolls back, because a
+            # skipped update would keep the deleted document's text in later chat turns.
+            from services import chat_attachments
+
+            chat_attachments.on_document_purged(ms, user_id=user_id, file_path=file_path)
             _mark_external_ledger_purged(ms, user_id=user_id, file_path=file_path)
             # Insert the tombstone inside the same transaction as the deletes so
             # the recovery record is atomic with them: a crash can never leave

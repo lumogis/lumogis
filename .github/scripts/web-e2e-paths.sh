@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
-# LUM-60 — decide whether web-e2e CI should run stack + Playwright (path gate).
+# LUM-60 / LUM-1011 — decide whether web-e2e CI should run stack + Playwright (path gate).
 #
-# On pull_request: should_run=true if any changed path matches the contract below.
+# On push (to dev): should_run=true unconditionally ("push: always runs"). A push never diffs:
+#   with cancel-in-progress, a docs-only push that cancels an earlier code push would diff only
+#   against that push and leave the code untested. Same as backup-integration-paths.sh.
 # On workflow_dispatch: should_run=true unconditionally.
-# On push / other events: exit non-zero (parity with security-audit-paths).
+# On pull_request: should_run=true if any changed path matches the contract below. The diff is
+#   BASE_SHA..HEAD_SHA, cumulative over the whole PR, so it has no such hole.
+# On other events: exit non-zero (parity with security-audit-paths).
 #
 # Environment: GITHUB_OUTPUT (required), GITHUB_EVENT_NAME, and for pull_request:
 # BASE_SHA, HEAD_SHA. No network.
@@ -13,6 +17,12 @@ set -euo pipefail
 event="${GITHUB_EVENT_NAME:?GITHUB_EVENT_NAME must be set}"
 
 if [[ "$event" == "workflow_dispatch" ]]; then
+  echo "should_run=true" >>"$GITHUB_OUTPUT"
+  exit 0
+fi
+
+if [[ "$event" == "push" ]]; then
+  echo "web-e2e-paths: push: always runs"
   echo "should_run=true" >>"$GITHUB_OUTPUT"
   exit 0
 fi
@@ -39,19 +49,22 @@ matches_path() {
   if [[ "$file" == clients/lumogis-web/* ]]; then
     return 0
   fi
-  if [[ "$file" == caddy/* ]] || [[ "$file" == docker/caddy/* ]]; then
+  # The stack under test: Core, its controller, its config and the images' inputs.
+  if [[ "$file" == orchestrator/* ]] || [[ "$file" == stack-control/* ]] \
+    || [[ "$file" == config/* ]] || [[ "$file" == docker/* ]] \
+    || [[ "$file" == postgres/* ]] || [[ "$file" == ".env.example" ]]; then
     return 0
   fi
-  if [[ "$file" == "docker-compose.yml" ]] \
-    || [[ "$file" == "docker-compose.test.yml" ]] \
-    || [[ "$file" == "docker-compose.web-e2e-ci.yml" ]]; then
+  if [[ "$file" == caddy/* ]]; then
     return 0
   fi
-  if [[ "$file" == clients/lumogis-web/tests/e2e/* ]]; then
+  if [[ "$file" == docker-compose*.yml ]]; then
     return 0
   fi
   if [[ "$file" == ".github/workflows/web-e2e.yml" ]] \
-    || [[ "$file" == ".github/scripts/web-e2e-paths.sh" ]]; then
+    || [[ "$file" == ".github/scripts/sweep-stale-ci-stacks.sh" ]] \
+    || [[ "$file" == ".github/scripts/web-e2e-paths.sh" ]] \
+    || [[ "$file" == ".github/scripts/test-web-e2e-paths.sh" ]]; then
     return 0
   fi
   if [[ "$file" == "Makefile" ]]; then

@@ -95,6 +95,13 @@ const REMOVED = {
   reread_more: 0,
 };
 
+/** Removal asks first (LUM-1016): click the row's button, then the dialog's "Remove". */
+async function removeAndConfirm(rowButtonName: string): Promise<void> {
+  await userEvent.click(await screen.findByRole("button", { name: rowButtonName }));
+  const dialog = await screen.findByRole("alertdialog");
+  await userEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
+}
+
 describe("MeWontLearnView (LUM-966)", () => {
   beforeEach(() => vi.clearAllMocks());
 
@@ -136,7 +143,7 @@ describe("MeWontLearnView (LUM-966)", () => {
       }
       return undefined;
     });
-    await userEvent.click(await screen.findByRole("button", { name: "Remove Total" }));
+    await removeAndConfirm("Remove Total");
     const offer = await screen.findByTestId("reread-offer");
     expect(within(offer).getByText("Re-read 3 documents that mentioned it?")).toBeInTheDocument();
     expect(JSON.parse(String(calls("/remove")[0]![1]!.body))).toEqual({
@@ -164,10 +171,10 @@ describe("MeWontLearnView (LUM-966)", () => {
       if (url.includes("/reingest") && init?.method === "POST") return jsonResponse(202, { status: "queued" });
       return undefined;
     });
-    await userEvent.click(await screen.findByRole("button", { name: "Remove Total" }));
+    await removeAndConfirm("Remove Total");
     await userEvent.click(within(await screen.findByTestId("reread-offer")).getByRole("button", { name: "Re-read" }));
     expect(await screen.findAllByText("Queued")).toHaveLength(3);
-    await userEvent.click(await screen.findByRole("button", { name: "Remove Total" }));
+    await removeAndConfirm("Remove Total");
     await waitFor(() => expect(calls("/remove")).toHaveLength(2));
     const offer = await screen.findByTestId("reread-offer");
     expect(await within(offer).findByRole("button", { name: "Re-read" })).toBeInTheDocument();
@@ -181,7 +188,7 @@ describe("MeWontLearnView (LUM-966)", () => {
       if (url.includes("/reingest") && init?.method === "POST") return jsonResponse(202, { status: "queued" });
       return undefined;
     });
-    await userEvent.click(await screen.findByRole("button", { name: "Remove Total" }));
+    await removeAndConfirm("Remove Total");
     await userEvent.click(within(await screen.findByTestId("reread-offer")).getByRole("button", { name: "Re-read" }));
     await waitFor(() => expect(calls("/reingest")).toHaveLength(3));
     expect(await screen.findByText("Couldn't re-read this one")).toBeInTheDocument();
@@ -192,7 +199,7 @@ describe("MeWontLearnView (LUM-966)", () => {
     const { calls } = mount((url) =>
       url.includes("/name-rules/remove") ? jsonResponse(200, REMOVED) : undefined,
     );
-    await userEvent.click(await screen.findByRole("button", { name: "Remove Total" }));
+    await removeAndConfirm("Remove Total");
     await userEvent.click(await screen.findByRole("button", { name: "Not now" }));
     expect(screen.queryByTestId("reread-offer")).not.toBeInTheDocument();
     expect(calls("/reingest")).toHaveLength(0);
@@ -210,7 +217,7 @@ describe("MeWontLearnView (LUM-966)", () => {
           })
         : undefined,
     );
-    await userEvent.click(await screen.findByRole("button", { name: "Remove Total" }));
+    await removeAndConfirm("Remove Total");
     const offer = await screen.findByTestId("reread-offer");
     expect(within(offer).getByText("Your kind correction for “Acme” applies again.")).toBeInTheDocument();
     expect(within(offer).getByText(/And 12 more — re-read them from Documents\./)).toBeInTheDocument();
@@ -222,9 +229,7 @@ describe("MeWontLearnView (LUM-966)", () => {
         ? jsonResponse(200, { removed: true, restored_corrections: [], reread_documents: [], reread_more: 0 })
         : undefined,
     );
-    await userEvent.click(
-      await screen.findByRole("button", { name: "Remove kind correction for Acme" }),
-    );
+    await removeAndConfirm("Remove kind correction for Acme");
     await waitFor(() => expect(calls("/remove")).toHaveLength(1));
     expect(JSON.parse(String(calls("/remove")[0]![1]!.body))).toEqual({
       kind: "retype",
@@ -232,6 +237,23 @@ describe("MeWontLearnView (LUM-966)", () => {
       entity_type: "PERSON",
     });
     expect(screen.queryByTestId("reread-offer")).not.toBeInTheDocument();
+  });
+
+  it("remove asks first; Cancel keeps the name", async () => {
+    const { calls } = mount((url) =>
+      url.includes("/name-rules/remove") ? jsonResponse(200, REMOVED) : undefined,
+    );
+    await userEvent.click(await screen.findByRole("button", { name: "Remove Total" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByText("Remove Total?")).toBeInTheDocument();
+    expect(
+      within(dialog).getByText("Lumogis may learn Total again from your documents and chats."),
+    ).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    expect(calls("/remove")).toHaveLength(0);
+    expect(screen.queryByTestId("reread-offer")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Remove Total" })).toBeInTheDocument();
   });
 
   it("W9 'Show again' unhides the entry", async () => {
@@ -250,7 +272,7 @@ describe("MeWontLearnView (LUM-966)", () => {
         ? jsonResponse(404, { detail: { error: "rule_not_found", code: "rule_not_found" } })
         : undefined,
     );
-    await userEvent.click(await screen.findByRole("button", { name: "Remove Total" }));
+    await removeAndConfirm("Remove Total");
     expect(await screen.findByRole("alert")).toHaveTextContent("Already removed.");
     await waitFor(() => expect(calls("/api/v1/kg/name-rules").length).toBeGreaterThan(2));
   });

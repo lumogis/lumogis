@@ -369,6 +369,51 @@ class QdrantStore:
                 break
         return points
 
+    def iter_points(
+        self,
+        name: str,
+        *,
+        payload_fields: list[str],
+        batch_size: int = 256,
+    ):
+        """Yield ``{"id", "payload"}`` for every point in *name*, payload fields only.
+
+        A generator, so a 100 000-point collection is never materialised, and with
+        no vectors and only the named payload fields (no chunk text), unlike
+        :meth:`scroll_collection`. Used by the data check (LUM-970); not part of
+        the VectorStore Protocol, so callers probe it with ``getattr``.
+        """
+        offset = None
+        while True:
+            batch, offset = self._client.scroll(
+                collection_name=name,
+                offset=offset,
+                limit=batch_size,
+                with_payload=payload_fields,
+                with_vectors=False,
+            )
+            for pt in batch:
+                yield {"id": str(pt.id), "payload": dict(pt.payload or {})}
+            if offset is None:
+                break
+
+    def retrieve_payloads(
+        self, name: str, ids: list[str], *, payload_fields: list[str]
+    ) -> dict[str, dict]:
+        """``{id: payload}`` for the given point ids that still exist (one request).
+
+        Not part of the VectorStore Protocol (LUM-970 re-check of orphaned vectors).
+        """
+        if not ids:
+            return {}
+        found = self._client.retrieve(
+            collection_name=name,
+            ids=list(ids),
+            with_payload=payload_fields,
+            with_vectors=False,
+        )
+        return {str(pt.id): dict(pt.payload or {}) for pt in found}
+
     @staticmethod
     def _field_condition_from_clause(clause: dict) -> FieldCondition:
         """Map one portable ``{"key": ..., "match": ...}`` clause to Qdrant."""
@@ -409,10 +454,23 @@ class QdrantStore:
         The default household-union visibility filter uses only ``should``; the
         previous implementation ignored that key and built ``Filter(must=[])``,
         which applied **no** payload restriction in Qdrant (critical isolation bug).
+        * Top-level ``must_not`` (LUM-972) — a list of field clauses (same ``value`` /
+          ``any`` shapes) that must NOT match, combined with ``must``. A filter with
+          ``must_not`` and no ``must`` is refused (``ValueError``): it would match
+          everything else, and a delete built from it would be a match-all delete.
         """
+        must_not = [
+            QdrantStore._field_condition_from_clause(c) for c in filter_dict.get("must_not", [])
+        ]
+        if must_not and "should" in filter_dict:
+            raise ValueError("must_not cannot be combined with should")
+        if must_not and not filter_dict.get("must"):
+            raise ValueError("a must_not filter needs a non-empty must (refusing a match-all)")
         if "should" in filter_dict:
             branches = filter_dict["should"]
             should_filters = [QdrantStore._should_branch_to_filter(b) for b in branches]
             return Filter(should=should_filters)
         conditions = [QdrantStore._must_entry_to_filter(c) for c in filter_dict.get("must", [])]
+        if must_not:
+            return Filter(must=conditions, must_not=must_not)
         return Filter(must=conditions)

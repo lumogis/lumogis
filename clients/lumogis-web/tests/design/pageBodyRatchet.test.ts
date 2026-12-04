@@ -12,15 +12,18 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
+import { stripComments } from "../helpers/sourceFiles";
+
 const SRC = resolve(__dirname, "../../src");
 
+// Empty since LUM-1016 Pass 3 (useConfirm replaced the native boxes).
 const ALLOWED = new Set<string>([]);
 
-const PATTERN = /style=\{\{|<button[\s>]|window\.confirm\s*\(/;
+const PATTERN = /style=\{\{|<button[\s>]|(?:window|globalThis|self)\.confirm\s*\(|(?<![\w.$])confirm\s*\((?!\s*\{)/;
 
 export function offenders(files: Record<string, string>): string[] {
   return Object.entries(files)
-    .filter(([path, text]) => path.startsWith("features/") && path.endsWith(".tsx") && PATTERN.test(text))
+    .filter(([path, text]) => path.startsWith("features/") && path.endsWith(".tsx") && PATTERN.test(stripComments(text)))
     .map(([path]) => path)
     .sort();
 }
@@ -52,8 +55,19 @@ describe("page body ratchet", () => {
         "features/x/B.tsx": '<button type="button">',
         "features/x/C.tsx": "if (window.confirm('Sure?'))",
         "features/x/D.tsx": '<Button type="button">',
+        "features/x/E.tsx": "if (globalThis.confirm('Sure?'))",
+        "features/x/F.tsx": "if (!confirm('Sure?'))",
+        "features/x/G.tsx": "const ok = await confirm({ title: 'x' }); doConfirm(); useConfirm(); confirmLeaveTemporary();",
         "components/ui/button.tsx": "<button>",
       }),
-    ).toEqual(["features/x/A.tsx", "features/x/B.tsx", "features/x/C.tsx"]);
+    ).toEqual(["features/x/A.tsx", "features/x/B.tsx", "features/x/C.tsx", "features/x/E.tsx", "features/x/F.tsx"]);
+  });
+
+  // LUM-988: the QR code is built from booleans into an svg path; nothing in the app injects HTML.
+  it("no source file uses dangerouslySetInnerHTML outside a comment", () => {
+    const hits = Object.entries(sources(SRC))
+      .filter(([, text]) => /dangerouslySetInnerHTML/.test(stripComments(text)))
+      .map(([path]) => path);
+    expect(hits).toEqual([]);
   });
 });

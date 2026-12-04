@@ -41,14 +41,15 @@ test.describe("Chat home, wide screen", () => {
     await expect(form.getByRole("button", { name: "Send" })).toBeDisabled();
 
     // Centred in the chat column (within a few pixels).
-    const col = await page.getByRole("region", { name: "Chat" }).boundingBox();
+    // VERIFY-PLAN: exact — "Chat" also substring-matches the sidebar region titled "Chats" (LUM-994).
+    const col = await page.getByRole("region", { name: "Chat", exact: true }).boundingBox();
     const box = await form.boundingBox();
     expect(col && box).toBeTruthy();
     const colMid = col!.x + col!.width / 2;
     const boxMid = box!.x + box!.width / 2;
     expect(Math.abs(colMid - boxMid)).toBeLessThan(8);
 
-    await expect(page.getByText("Open chats stay in this tab. Closed chats are kept as summaries in History.")).toBeVisible();
+    await expect(page.getByText("Chats are saved to your account. Open them on any device.")).toBeVisible();
     await expect(page.getByRole("button", { name: "About chat history" })).toBeVisible();
     await expect(page.getByText(/ephemeral/i)).toHaveCount(0);
 
@@ -71,7 +72,8 @@ test.describe("Chat home, phone", () => {
     await page.getByRole("button", { name: "Chats" }).click();
     const sheet = page.getByRole("dialog", { name: "Chats" });
     await expect(sheet.getByRole("button", { name: "New chat", exact: true })).toBeVisible();
-    await expect(sheet.getByRole("heading", { name: "History" })).toBeVisible();
+    // LUM-994: one "Chats" list of saved chats (the sheet's own title is also "Chats").
+    await expect(sheet.getByTestId("conversation-sidebar").getByRole("heading", { name: "Chats" })).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(sheet).toHaveCount(0);
     const over = await page.evaluate(() => {

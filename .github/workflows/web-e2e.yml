@@ -1,41 +1,92 @@
-# LUM-60 — optional path/label-gated Playwright e2e against a slim Compose stack (no Ollama).
+# LUM-60 / LUM-1011 — the Playwright suite against a FRESH, isolated Compose stack (no Ollama).
+#
+# Runs on every push to dev, on PRs into main, nightly and by hand. A push runs the JOURNEY set
+# (the core journeys, about 10 min; the list is JOURNEY_SPECS in clients/lumogis-web/
+# playwright.config.ts); PRs into main, the nightly run (web-e2e-nightly.yml dispatches it) and a
+# hand run take the FULL suite (ADR 284's split, LUM-1025). The stack starts UNCLAIMED: the
+# `setup-claim` Playwright project claims it through the real /setup page and `setup-household`
+# seeds a second member, so the admin and two-member specs run instead of skipping. The stack
+# lives in its own Compose project with Docker-assigned loopback ports, beside any other stack on
+# the runner, and nothing here prunes the shared Docker daemon. A skipped test is listed in the
+# run summary and fails the job unless it is on the reasoned allowlist in
+# clients/lumogis-web/scripts/playwright-skip-summary.mjs.
+#
+# The runner host also carries a household stack whose Ollama can load a 5 GB model mid-run
+# (run 46629810259: the kernel OOM-killed the lane and then that Ollama). The Playwright step runs
+# under .github/scripts/run-with-memory-watchdog.sh, which stops the lane itself when host memory
+# runs low, so nothing else gets killed (LUM-1025).
+#
+# Real-model specs stay in web-e2e-ollama.yml (label-gated).
 name: Web E2E (Playwright)
+# The suite is in the title, so web-e2e-nightly.yml can tell a full run from a journey run.
+run-name: >-
+  Web E2E — ${{ github.event_name == 'push' && 'journey' || inputs.suite || 'full' }}
+  — ${{ github.event.pull_request.title || github.ref_name }}
 
 permissions:
   contents: read
 
 on:
+  push:
+    branches: [dev]
   pull_request:
-    types: [opened, synchronize, reopened, labeled, unlabeled]
     branches: [main, master]
   workflow_dispatch:
+    inputs:
+      suite:
+        description: "Which specs: full (everything) or journey (the push set)"
+        type: choice
+        options: [full, journey]
+        default: full
 
+# A push always runs (the path gate never diffs a push), so cancelling an older run is safe: the
+# newer run tests a tree that contains the cancelled commit. The suite is in the group, so a push
+# (journey) never cancels a nightly full run on the same branch, nor the other way round.
 concurrency:
-  group: web-e2e-${{ github.event.pull_request.number || github.ref }}
+  group: web-e2e-${{ github.event_name == 'push' && 'journey' || inputs.suite || 'full' }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  # LUM-1025: `journey` on a push, else the dispatch input, else (a PR) `full`. Read by
+  # playwright.config.ts.
+  LUMOGIS_E2E_SUITE: ${{ github.event_name == 'push' && 'journey' || inputs.suite || 'full' }}
+  # `lumogis-ci-` is reserved for CI: the stale sweep below only ever touches this prefix.
+  COMPOSE_PROJECT_NAME: lumogis-ci-web-e2e-${{ github.run_id }}-${{ github.run_attempt }}
+  COMPOSE_FILE: docker-compose.yml:docker-compose.web-e2e-ci.yml:docker-compose.web-e2e-fresh.yml
+  LUMOGIS_E2E_COMPOSE_FILES: docker-compose.yml:docker-compose.web-e2e-ci.yml:docker-compose.web-e2e-fresh.yml
+  LUMOGIS_E2E_ENV_FILE: config/test.env.example
+  LUMOGIS_E2E_OWNER: ci
+  # The slim stack has no embedder, so an upload never becomes a document (see household-sharing-live).
+  LUMOGIS_E2E_NO_EMBEDDER: "1"
+  # Belt and braces: the fresh overlay also sets it empty. A pinned origin breaks every POST on a
+  # Docker-assigned port.
+  LUMOGIS_PUBLIC_ORIGIN: ""
 
 jobs:
   web-e2e:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # Measured: the full suite takes 32-36 minutes of Playwright time on one worker (2026-12), so
+    # the limits stay at 50 job / 40 Playwright for it. The journey set takes about 10.
+    timeout-minutes: 50
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Validate web-e2e path script syntax
-        run: bash -n .github/scripts/web-e2e-paths.sh
-
-      - name: Shellcheck web-e2e path script
+      - name: Path-gate script syntax and shellcheck
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq shellcheck
+          set -euo pipefail
+          bash -n .github/scripts/web-e2e-paths.sh
+          command -v shellcheck >/dev/null 2>&1 || { sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck; }
           shellcheck .github/scripts/web-e2e-paths.sh
 
       - name: Path gate
         id: paths
-        shell: bash
         env:
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
@@ -48,65 +99,43 @@ jobs:
           echo 'SKIP_WEB_E2E_PATHS: no paths matched contract'
           exit 0
 
-      - name: Decide cred-gated stack + Playwright
+      - name: Decide stack + Playwright (fork PRs get none)
         id: gate
         if: steps.paths.outputs.should_run == 'true'
-        shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          THIS_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          if [[ "$EVENT_NAME" == "pull_request" ]]; then
-            head_repo='${{ github.event.pull_request.head.repo.full_name }}'
-            if [[ "$head_repo" != "${{ github.repository }}" ]]; then
-              echo "SKIP_FORK_PR: cred-gated web e2e skipped for fork PRs"
-              echo "run_stack=false" >>"$GITHUB_OUTPUT"
-              exit 0
-            fi
-            if ! jq -e '.pull_request.labels | map(.name) | any(. == "ci:run-web-e2e")' "$GITHUB_EVENT_PATH" >/dev/null 2>&1; then
-              echo "SKIP_PR_MISSING_LABEL: add label ci:run-web-e2e to run Playwright on this PR"
-              echo "run_stack=false" >>"$GITHUB_OUTPUT"
-              exit 0
-            fi
+          if [[ "$EVENT_NAME" == "pull_request" && "$HEAD_REPO" != "$THIS_REPO" ]]; then
+            echo "SKIP_FORK_PR: web e2e skipped for fork PRs"
+            echo "run_stack=false" >>"$GITHUB_OUTPUT"
+            exit 0
           fi
           echo "run_stack=true" >>"$GITHUB_OUTPUT"
 
-      - name: Mask smoke credentials
+      # Per-run credentials: generated, masked BEFORE they are written anywhere, never read from
+      # repository secrets. They belong to a throwaway loopback-only stack. (No `set -x` here.)
+      # The policy is length-only (>= 12), and `tr` strips characters, so this is about 30 long.
+      - name: Generate per-run credentials
         if: steps.gate.outputs.run_stack == 'true'
-        run: |
-          echo "::add-mask::${{ secrets.LUMOGIS_WEB_SMOKE_PASSWORD }}"
-          echo "::add-mask::${{ secrets.LUMOGIS_WEB_SMOKE_EMAIL }}"
-
-      - name: Pre-flight secrets
-        if: steps.gate.outputs.run_stack == 'true'
-        env:
-          LUMOGIS_WEB_SMOKE_EMAIL: ${{ secrets.LUMOGIS_WEB_SMOKE_EMAIL }}
-          LUMOGIS_WEB_SMOKE_PASSWORD: ${{ secrets.LUMOGIS_WEB_SMOKE_PASSWORD }}
         run: |
           set -euo pipefail
-          if [[ -z "${LUMOGIS_WEB_SMOKE_EMAIL:-}" || -z "${LUMOGIS_WEB_SMOKE_PASSWORD:-}" ]]; then
-            echo "FAIL_SECRETS_REQUIRED: set repository secrets LUMOGIS_WEB_SMOKE_EMAIL and LUMOGIS_WEB_SMOKE_PASSWORD" >&2
-            exit 1
-          fi
-          pip install -q pydantic email-validator
-          python3 <<'PY'
-          import os
-          import sys
-
-          from pydantic import EmailStr, TypeAdapter, ValidationError
-
-          email = os.environ.get("LUMOGIS_WEB_SMOKE_EMAIL", "").strip()
-          try:
-              TypeAdapter(EmailStr).validate_python(email)
-          except ValidationError:
-              print(
-                  "FAIL_EMAIL_FORMAT: LUMOGIS_WEB_SMOKE_EMAIL must satisfy auth EmailStr "
-                  "validation (use example.com — reserved/special-use TLDs like .test are "
-                  "rejected). Rotate the repository secret to a valid smoke identity.",
-                  file=sys.stderr,
-              )
-              sys.exit(1)
-          PY
+          admin_pw="$(openssl rand -base64 24 | tr -d '/+=\n')"
+          member_pw="$(openssl rand -base64 24 | tr -d '/+=\n')"
+          echo "::add-mask::$admin_pw"
+          echo "::add-mask::$member_pw"
+          admin_email="e2e-admin-${GITHUB_RUN_ID}@example.com"
+          member_email="e2e-member-${GITHUB_RUN_ID}@example.com"
+          {
+            echo "LUMOGIS_WEB_SMOKE_EMAIL=$admin_email"
+            echo "LUMOGIS_WEB_SMOKE_PASSWORD=$admin_pw"
+            echo "LUMOGIS_E2E_SETUP_EMAIL=$admin_email"
+            echo "LUMOGIS_E2E_SETUP_PASSWORD=$admin_pw"
+            echo "DEMO_MEMBER_EMAIL=$member_email"
+            echo "DEMO_MEMBER_PASSWORD=$member_pw"
+          } >>"$GITHUB_ENV"
 
       - name: Bootstrap root .env for compose interpolation
         if: steps.gate.outputs.run_stack == 'true'
@@ -114,13 +143,45 @@ jobs:
           test -f .env.example || (echo "web-e2e: missing .env.example" >&2; exit 1)
           cp .env.example .env
 
-      # The 2026-11-05 dispatch on dev died at `pip install -r requirements.txt`
-      # inside the orchestrator image build with ENOSPC. Free the runner's
-      # largest preinstalled toolchains, but not /usr/local/lib/node_modules:
-      # setup-node runs later in this job and the runner's global npm should
-      # stay intact.
+      # A runner that dies mid-job never reaches the `always()` teardown, and its stack keeps
+      # holding memory on a machine that may also run a household's own stack. Remove only what is
+      # THIS lane's and OLD: the CI-only project prefix, the ownership label the fresh overlay sets
+      # (org.lumogis.web-e2e=ci), and an age over 120 minutes (more than twice the job timeout, so a
+      # run in progress on the other runner is never touched). The sweep itself lives in
+      # .github/scripts/sweep-stale-ci-stacks.sh (LUM-1012 extracted it, so the backup round trip
+      # shares one copy); see its header. No `prune`.
+      - name: Sweep stale web-e2e stacks
+        if: steps.gate.outputs.run_stack == 'true' && runner.environment == 'self-hosted'
+        env:
+          WEB_E2E_SWEEP_MAX_AGE_MIN: "120"
+        run: |
+          bash .github/scripts/sweep-stale-ci-stacks.sh --prefix lumogis-ci-web-e2e- --label org.lumogis.web-e2e=ci \
+            --max-age-min "$WEB_E2E_SWEEP_MAX_AGE_MIN" --keep "$COMPOSE_PROJECT_NAME"
+
+      # Fail fast on a host that is already short of memory, before anything is built or started.
+      - name: Preflight (tools and memory)
+        if: steps.gate.outputs.run_stack == 'true' && runner.environment == 'self-hosted'
+        run: |
+          set -euo pipefail
+          for tool in jq openssl curl; do
+            command -v "$tool" >/dev/null 2>&1 || { echo "::error::required tool missing on the runner: $tool"; exit 1; }
+          done
+          docker compose version
+          avail_mb=$(( $(awk '/^MemAvailable:/ {print $2}' /proc/meminfo) / 1024 ))
+          if (( avail_mb < 1536 )); then
+            echo "::error::host has ${avail_mb} MB available; the lane needs about 1.5 GB beside any other stack"
+            free -m
+            exit 1
+          fi
+          echo "preflight: ${avail_mb} MB available"
+          free -m
+
+      # The 2026-11-05 dispatch on dev died at `pip install -r requirements.txt` inside the
+      # orchestrator image build with ENOSPC on a GitHub-hosted runner. Free its largest
+      # preinstalled toolchains. Never on a self-hosted runner: it shares its Docker daemon with
+      # other jobs (see ci.yml, LUM-788 note), so a prune there would delete their images.
       - name: Free runner disk before compose build
-        if: steps.gate.outputs.run_stack == 'true'
+        if: steps.gate.outputs.run_stack == 'true' && runner.environment == 'github-hosted'
         run: |
           set -euo pipefail
           df -h /
@@ -145,98 +206,165 @@ jobs:
 
       - name: Docker compose build (slim services)
         if: steps.gate.outputs.run_stack == 'true'
-        env:
-          LUMOGIS_BOOTSTRAP_ADMIN_EMAIL: ${{ secrets.LUMOGIS_WEB_SMOKE_EMAIL }}
-          LUMOGIS_BOOTSTRAP_ADMIN_PASSWORD: ${{ secrets.LUMOGIS_WEB_SMOKE_PASSWORD }}
-          LUMOGIS_WEB_SMOKE_EMAIL: ${{ secrets.LUMOGIS_WEB_SMOKE_EMAIL }}
-          LUMOGIS_WEB_SMOKE_PASSWORD: ${{ secrets.LUMOGIS_WEB_SMOKE_PASSWORD }}
+        timeout-minutes: 10
         run: |
           set -euo pipefail
-          docker compose -f docker-compose.yml -f docker-compose.web-e2e-ci.yml \
-            --env-file config/test.env.example \
-            build orchestrator lumogis-web stack-control qdrant
+          docker compose --env-file config/test.env.example \
+            build orchestrator lumogis-web stack-control caddy
 
       - name: Docker compose up (explicit allowlist, no Ollama)
         if: steps.gate.outputs.run_stack == 'true'
-        env:
-          LUMOGIS_BOOTSTRAP_ADMIN_EMAIL: ${{ secrets.LUMOGIS_WEB_SMOKE_EMAIL }}
-          LUMOGIS_BOOTSTRAP_ADMIN_PASSWORD: ${{ secrets.LUMOGIS_WEB_SMOKE_PASSWORD }}
-          LUMOGIS_WEB_SMOKE_EMAIL: ${{ secrets.LUMOGIS_WEB_SMOKE_EMAIL }}
-          LUMOGIS_WEB_SMOKE_PASSWORD: ${{ secrets.LUMOGIS_WEB_SMOKE_PASSWORD }}
+        timeout-minutes: 8
         run: |
           set -euo pipefail
-          docker compose -f docker-compose.yml -f docker-compose.web-e2e-ci.yml \
-            --env-file config/test.env.example \
-            up -d --wait \
+          docker compose --env-file config/test.env.example \
+            up -d --wait --wait-timeout 480 \
             postgres qdrant stack-control lumogis-web orchestrator caddy
 
       - name: Assert Ollama container is not running
         if: steps.gate.outputs.run_stack == 'true'
         run: |
           set -euo pipefail
-          running=$(docker compose -f docker-compose.yml -f docker-compose.web-e2e-ci.yml \
-            --env-file config/test.env.example ps --services --status running || true)
+          running=$(docker compose --env-file config/test.env.example ps --services --status running || true)
           if printf '%s\n' "$running" | grep -qx ollama; then
             echo "FAIL: ollama must not be running in slim web-e2e stack" >&2
             exit 1
           fi
           echo "OK: ollama not in running services (${running:-<none>})"
 
-      - name: Host readiness (Caddy + orchestrator)
+      # Docker assigns the host ports; read them back. `| head -1` because `docker compose port`
+      # can print one line per address family (same guard as scripts/update/common.sh).
+      - name: Resolve host ports
         if: steps.gate.outputs.run_stack == 'true'
         run: |
           set -euo pipefail
+          port_of() {
+            local out line
+            out="$(docker compose --env-file config/test.env.example port "$1" "$2" 2>/dev/null || true)"
+            line="${out%%$'\n'*}"
+            echo "${line##*:}"
+          }
+          caddy_port="$(port_of caddy 80)"
+          pg_port="$(port_of postgres 5432)"
+          [[ "$caddy_port" =~ ^[0-9]+$ ]] || { echo "::error::caddy host port not resolved"; exit 1; }
+          [[ "$pg_port" =~ ^[0-9]+$ ]] || { echo "::error::postgres host port not resolved"; exit 1; }
+          {
+            echo "PLAYWRIGHT_BASE_URL=http://127.0.0.1:${caddy_port}"
+            echo "LUMOGIS_E2E_SETUP_BASE_URL=http://127.0.0.1:${caddy_port}"
+            echo "POSTGRES_HOST=127.0.0.1"
+            echo "POSTGRES_PORT=${pg_port}"
+            echo "POSTGRES_USER=lumogis"
+            echo "POSTGRES_PASSWORD=lumogis-dev"
+            echo "POSTGRES_DB=lumogis"
+          } >>"$GITHUB_ENV"
+          echo "caddy on ${caddy_port}, postgres on ${pg_port}"
+
+      - name: Readiness (Caddy, health, and an UNCLAIMED install)
+        if: steps.gate.outputs.run_stack == 'true'
+        run: |
+          set -euo pipefail
+          ready=0
           for _ in $(seq 1 90); do
-            if curl -sf --connect-timeout 2 http://127.0.0.1/ >/dev/null \
-              && curl -sf --connect-timeout 2 http://127.0.0.1:8000/healthz >/dev/null; then
-              echo "OK: Caddy and orchestrator reachable"
-              exit 0
+            # /api/v1/setup/status needs no sign-in and is served by Core through Caddy. /health
+            # requires a Bearer once AUTH_ENABLED=true, so on this unclaimed stack it can only 401
+            # (the first dev push of the fresh lane, 2026-11-26, timed out on exactly that).
+            if curl -sf --connect-timeout 2 "$PLAYWRIGHT_BASE_URL/" >/dev/null \
+              && curl -sf --connect-timeout 2 "$PLAYWRIGHT_BASE_URL/api/v1/setup/status" >/dev/null; then
+              ready=1
+              break
             fi
             sleep 2
           done
-          echo "FAIL: readiness curl gate timed out" >&2
-          exit 1
+          if (( ready != 1 )); then
+            echo "FAIL: readiness curl gate timed out (last status: $(curl -s -o /dev/null -w '%{http_code}' "$PLAYWRIGHT_BASE_URL/api/v1/setup/status" || true))" >&2
+            exit 1
+          fi
+          status="$(curl -sf "$PLAYWRIGHT_BASE_URL/api/v1/setup/status")" || {
+            echo "::error::GET /api/v1/setup/status did not answer 2xx through Caddy"
+            exit 1
+          }
+          if ! printf '%s' "$status" | jq -e '.needs_setup == true' >/dev/null; then
+            echo "::error::stack is not unclaimed — bootstrap env leaked into the fresh overlay (setup/status: $status)"
+            exit 1
+          fi
+          echo "OK: Caddy and Core reachable; the install is unclaimed"
 
       - uses: actions/setup-node@v4
         if: steps.gate.outputs.run_stack == 'true'
         with:
           node-version: "20"
+          cache: npm
+          cache-dependency-path: clients/lumogis-web/package-lock.json
 
-      - name: Install web deps + Playwright Chromium
+      - name: Install web deps
         if: steps.gate.outputs.run_stack == 'true'
+        working-directory: clients/lumogis-web
+        env:
+          TMPDIR: ${{ runner.temp }}
         run: |
           set -euo pipefail
-          cd clients/lumogis-web && npm ci
-          npx playwright install --with-deps chromium
+          npm ci
 
-      - name: make web-e2e-prove
+      - name: Install Playwright Chromium
         if: steps.gate.outputs.run_stack == 'true'
+        working-directory: clients/lumogis-web
         env:
-          PLAYWRIGHT_BASE_URL: http://127.0.0.1
-          LUMOGIS_WEB_SMOKE_EMAIL: ${{ secrets.LUMOGIS_WEB_SMOKE_EMAIL }}
-          LUMOGIS_WEB_SMOKE_PASSWORD: ${{ secrets.LUMOGIS_WEB_SMOKE_PASSWORD }}
-          LUMOGIS_E2E_COMPOSE_FILES: docker-compose.yml:docker-compose.web-e2e-ci.yml
-          LUMOGIS_E2E_ENV_FILE: config/test.env.example
-          POSTGRES_HOST: 127.0.0.1
-          POSTGRES_PORT: "5432"
-          POSTGRES_USER: lumogis
-          POSTGRES_PASSWORD: lumogis-dev
-          POSTGRES_DB: lumogis
+          TMPDIR: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_ENVIRONMENT" == "github-hosted" ]]; then
+            npx playwright install --with-deps chromium
+          else
+            npx playwright install chromium
+          fi
+
+      - name: Install postgresql-client (GitHub-hosted only)
+        if: steps.gate.outputs.run_stack == 'true' && runner.environment == 'github-hosted'
         run: |
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y -qq postgresql-client
-          make web-e2e-prove
+
+      # Under the memory watchdog (LUM-1025): when host memory runs low it kills this run's stack and
+      # Playwright and fails the step with the reason, before the kernel kills something that is
+      # not ours. ADR 284's limits: under 500 MB available, or memory pressure full avg10 over 10.
+      - name: make web-e2e-prove (${{ env.LUMOGIS_E2E_SUITE }} suite)
+        if: steps.gate.outputs.run_stack == 'true'
+        timeout-minutes: 40
+        env:
+          LUMOGIS_E2E_EXPECT_ADMIN: "1"
+          LUMOGIS_E2E_FRESH_STACK: "1"
+          # Chromium profiles and traces stay off a RAM-backed /tmp (LUM-874).
+          TMPDIR: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          # A stale report from an earlier run must never be read by the summary step.
+          rm -f clients/lumogis-web/playwright-report/results.json
+          bash .github/scripts/run-with-memory-watchdog.sh \
+            --min-avail-mb 500 --max-psi-full 10 \
+            --on-trip 'docker compose --env-file config/test.env.example kill' \
+            -- make web-e2e-prove
 
       - name: Collect compose diagnostics on failure
         if: failure() && steps.gate.outputs.run_stack == 'true'
         run: |
           set -euo pipefail
           mkdir -p compose-logs
-          docker compose -f docker-compose.yml -f docker-compose.web-e2e-ci.yml \
-            --env-file config/test.env.example logs --tail=2000 --no-color \
-            > compose-logs/docker-compose.log || true
-          docker ps -a >> compose-logs/docker-compose.log || true
+          {
+            docker compose --env-file config/test.env.example logs --tail=2000 --no-color || true
+            echo "--- docker ps -a ---"
+            docker ps -a || true
+            echo "--- free -m ---"
+            free -m || true
+            echo "--- df -h /tmp ---"
+            df -h /tmp || true
+            echo "--- /proc/pressure/memory ---"
+            cat /proc/pressure/memory || true
+            echo "--- OOMKilled ---"
+            for id in $(docker ps -aq --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME"); do
+              docker inspect --format '{{.Name}} OOMKilled={{.State.OOMKilled}}' "$id" || true
+            done
+          } >compose-logs/docker-compose.log 2>&1
 
       - uses: actions/upload-artifact@v4
         if: failure() && steps.gate.outputs.run_stack == 'true'
@@ -255,15 +383,32 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-      # LUM-788/LUM-791 — a lane that skipped and a lane that passed must not look
-      # identical. Runs #1-#3 of this workflow reported `success` for doing nothing
-      # (label gate not met, ~16s each) and that green was read as coverage for three
-      # weeks, hiding a Postgres misconfiguration nobody could see. A skip is still not
-      # a failure — it must not fail the job — but it MUST say so where the green tick
-      # is, which is the run summary, not a log line nobody opens.
+      # Kept on green runs too: it is the record of which tests skipped and why.
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.gate.outputs.run_stack == 'true'
+        with:
+          name: web-e2e-results-json
+          path: clients/lumogis-web/playwright-report/results.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Skip summary (fails on a skip that is not allowlisted)
+        if: always() && steps.gate.outputs.run_stack == 'true'
+        run: |
+          set -euo pipefail
+          report=clients/lumogis-web/playwright-report/results.json
+          if [[ ! -f "$report" ]]; then
+            echo "no Playwright report: the suite did not run" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 2
+          fi
+          node clients/lumogis-web/scripts/playwright-skip-summary.mjs "$report"
+
+      # LUM-788/LUM-791 — a lane that skipped and a lane that passed must not look identical. Runs
+      # #1-#3 of this workflow reported `success` for doing nothing (label gate not met, ~16s
+      # each) and that green was read as coverage for three weeks. A skip is not a failure, but it
+      # MUST say so where the green tick is, which is the run summary, not a log line.
       - name: Record what this run actually did
         if: always()
-        shell: bash
         env:
           PATHS_RAN: ${{ steps.paths.outputs.should_run }}
           STACK_RAN: ${{ steps.gate.outputs.run_stack }}
@@ -272,9 +417,12 @@ jobs:
           if [[ "${PATHS_RAN:-}" != "true" ]]; then
             verdict="**SKIPPED — NOTHING RAN.** No paths matched the contract; no stack, no specs."
           elif [[ "${STACK_RAN:-}" != "true" ]]; then
-            verdict="**SKIPPED — NOTHING RAN.** Gate not met (fork PR, or the opt-in label is absent); no stack, no specs."
+            verdict="**SKIPPED — NOTHING RAN.** Gate not met (fork PR); no stack, no specs."
           else
-            verdict="Specs executed against a live stack. A green tick here means the suite ran."
+            verdict="Specs executed against a fresh stack (claimed through /setup in this run), suite: **${LUMOGIS_E2E_SUITE}**. A green tick here means that suite ran and every skip is on the allowlist."
+            if [[ "${LUMOGIS_E2E_SUITE}" == "journey" ]]; then
+              verdict+=" The journey set is the core journeys only; the full suite runs on PRs into main and nightly."
+            fi
           fi
           {
             echo "### Web E2E (Playwright)"
@@ -284,8 +432,11 @@ jobs:
             echo "_A green result on a skipped run means the gate was not met — not that anything was verified._"
           } >>"$GITHUB_STEP_SUMMARY"
 
+      # No `prune` and no build-cache cleanup: the Docker daemon is shared with other jobs and with
+      # any household stack on the runner (LUM-788). Teardown is scoped to this run's project.
       - name: Teardown compose stack
         if: always() && steps.gate.outputs.run_stack == 'true'
+        timeout-minutes: 5
         run: |
-          docker compose -f docker-compose.yml -f docker-compose.web-e2e-ci.yml \
-            --env-file config/test.env.example down -v || true
+          docker compose --env-file config/test.env.example down -v --remove-orphans || true
+          bash .github/scripts/sweep-stale-ci-stacks.sh --teardown "$COMPOSE_PROJECT_NAME" --label org.lumogis.web-e2e=ci || true

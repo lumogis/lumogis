@@ -19,6 +19,25 @@ export function selfPasswordConsequence(active: number | null): string {
   return "Saving signs you out on every device and revokes any MCP tokens you hold.";
 }
 
+// "Sign out everywhere" confirmation copy (LUM-917). Same count rule as the password copy: a number
+// only when known and positive. Its own noun and verb ("1 … token stops", "3 … tokens stop"), so it
+// does not use tokenNoun.
+export function signOutEverywhereConsequence(active: number | null): string {
+  const devices = "This signs you out on every phone, tablet and computer, including this one.";
+  let tokens: string;
+  if (active !== null && active > 0) {
+    tokens =
+      active === 1
+        ? "Your 1 connected AI app token (MCP) stops working, so apps such as Claude Desktop will need a new one."
+        : `Your ${active} connected AI app tokens (MCP) stop working, so apps such as Claude Desktop will need a new one.`;
+  } else {
+    tokens = "Any connected AI app tokens (MCP) you hold stop working.";
+  }
+  const notifications =
+    "Notifications stop in every browser where you turned them on; turn them on again on the devices you keep. Notifications sent to a phone app through ntfy keep coming — change that in Settings → Notifications. You can sign straight back in.";
+  return `${devices} ${tokens} ${notifications}`;
+}
+
 export function adminResetConsequence(email: string, active: number | null): string {
   if (active !== null && active > 0) {
     return `Saving signs ${email} out on every device and revokes their ${tokenNoun(active)}.`;

@@ -154,7 +154,7 @@ describe("MeLlmProvidersView", () => {
     const u = userEvent.setup();
     expect(screen.queryByText("llm_openai")).not.toBeInTheDocument();
     await u.click(screen.getByRole("button", { name: "Details for OpenAI" }));
-    expect(await screen.findByText("llm_openai")).toBeInTheDocument();
+    expect(screen.queryByText("llm_openai")).not.toBeInTheDocument();
     expect(screen.getByText(/25 Apr 2026/)).toBeInTheDocument();
     expect(screen.getByText("2")).toBeInTheDocument();
     expect(screen.getByText("You have saved your own key.")).toBeInTheDocument();

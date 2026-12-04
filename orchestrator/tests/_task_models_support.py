@@ -42,6 +42,10 @@ def install(monkeypatch, models=None, tasks=None, dynamic=None, *, real_dynamic=
     all_models = {"llama": dict(LLAMA)}
     all_models.update(models or {})
     monkeypatch.setattr(config, "_models_config", all_models)
+    # LUM-974: these tests pin task routing, not the Ollama planning ceiling (that has its
+    # own tests in test_context_budget.py): plan within the full context, 8192 by default.
+    monkeypatch.delenv("OLLAMA_CONTEXT_LENGTH", raising=False)
+    monkeypatch.setattr(config, "_OLLAMA_PLANNING_FACTOR", 1.0)
     monkeypatch.setattr(config, "_tasks_config", tasks if tasks is not None else {})
     if not real_dynamic:
         monkeypatch.setattr(config, "_dynamic_ollama_models", lambda: dict(dynamic or {}))

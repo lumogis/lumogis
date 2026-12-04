@@ -372,7 +372,7 @@ def enqueued(monkeypatch) -> list[dict]:
     """Recorder replacing the conftest batch-queue stub; no in-flight jobs."""
     calls: list[dict] = []
     monkeypatch.setattr("services.batch_queue.enqueue", lambda **kw: calls.append(kw) or len(calls))
-    monkeypatch.setattr("services.ingest._inflight_ingest_folder_paths", lambda owner: set())
+    monkeypatch.setattr("services.ingest._inflight_ingest_folder_paths", lambda owner, **kw: set())
     return calls
 
 
@@ -434,7 +434,14 @@ def test_rescan_enqueues_each_existing_library_root_for_owner(monkeypatch, tmp_p
         "already_queued": [],
         "user_id": A,
     }
-    assert enqueued == [{"user_id": A, "kind": "ingest_folder", "payload": {"path": resolved}}]
+    # LUM-972: the admin Rescan re-reads documents indexed by an older pipeline.
+    assert enqueued == [
+        {
+            "user_id": A,
+            "kind": "ingest_folder",
+            "payload": {"path": resolved, "reread_older": True},
+        }
+    ]
 
 
 def test_rescan_without_owner_files_under_calling_admin(monkeypatch, library, enqueued, no_owner):
@@ -455,7 +462,9 @@ def test_rescan_single_user_dev_mode(monkeypatch, library, enqueued, no_owner):
 def test_rescan_coalesces_pending_scan(monkeypatch, library, enqueued, no_owner):
     monkeypatch.setenv("AUTH_ENABLED", "false")
     resolved = str(library.resolve())
-    monkeypatch.setattr("services.ingest._inflight_ingest_folder_paths", lambda owner: {resolved})
+    monkeypatch.setattr(
+        "services.ingest._inflight_ingest_folder_paths", lambda owner, **kw: {resolved}
+    )
     body = TestClient(_app()).post("/ingest").json()
     assert body["roots"] == []
     assert body["already_queued"] == [resolved]
@@ -521,7 +530,7 @@ def folder_handler(monkeypatch):
     mod = importlib.import_module(_HANDLER_MODULE)
     calls: list[tuple] = []
     monkeypatch.setattr(
-        mod, "ingest_folder", lambda path, *, user_id: calls.append((path, user_id))
+        mod, "ingest_folder", lambda path, *, user_id, **_kw: calls.append((path, user_id))
     )
     return mod, calls
 

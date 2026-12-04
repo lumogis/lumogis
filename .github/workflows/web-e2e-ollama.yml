@@ -140,6 +140,9 @@ jobs:
           docker system prune -af --volumes || true
           echo "--- disk after cleanup ---"; df -h /
 
+      # LUM-1011: this lane is the LAST user of the LUMOGIS_WEB_SMOKE_* repository secrets
+      # (web-e2e.yml now generates per-run credentials). Do not delete them until this lane moves
+      # to generated credentials too (Later in LUM-1011).
       - name: Docker compose build (slim services)
         if: steps.gate.outputs.run_stack == 'true'
         env:
@@ -187,6 +190,27 @@ jobs:
           docker compose -f docker-compose.yml -f docker-compose.web-e2e-ollama-ci.yml \
             --env-file config/test.env.example \
             exec -T ollama ollama pull "${OLLAMA_PULL_MODEL}"
+
+      - name: Wait for Core's start-up model download
+        if: steps.gate.outputs.run_stack == 'true'
+        # LUM-1009: Core downloads its Ollama models after it starts, and a healthy
+        # container no longer means "models present". The admin mutation spec would meet
+        # a 409 (pull refused) while the download runs, so wait for it to finish.
+        run: |
+          set -euo pipefail
+          for _ in $(seq 1 240); do
+            state=$(curl -sf --connect-timeout 2 http://127.0.0.1/api/v1/setup/status \
+              | python3 -c 'import json,sys; m=json.load(sys.stdin).get("models"); print("none" if m is None else m.get("state",""))' \
+              || echo unreachable)
+            echo "model download: ${state}"
+            case "${state}" in
+              none|ready) exit 0 ;;
+              failed) echo "FAIL: the model download failed" >&2; exit 1 ;;
+            esac
+            sleep 5
+          done
+          echo "FAIL: the model download did not finish within 20 minutes" >&2
+          exit 1
 
       - name: Host readiness (Caddy + orchestrator)
         if: steps.gate.outputs.run_stack == 'true'

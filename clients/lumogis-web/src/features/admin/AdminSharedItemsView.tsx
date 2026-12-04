@@ -9,21 +9,20 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { toast } from "sonner";
+import { notifyDone } from "@/copy/feedback";
 
 import {
   adminUnshare,
   fetchAdminSharedItems,
   type AdminSharedItem,
 } from "../../api/adminSharedItems";
-import { ApiError } from "../../api/client";
 import { useAuth, useUser } from "../../auth/AuthProvider";
 import { EmptyState } from "../../components/page/EmptyState";
+import { ErrorAlert } from "../../components/page/ErrorAlert";
 import { ErrorState } from "../../components/page/ErrorState";
 import { LoadingPlaceholder, SkeletonText } from "../../components/page/LoadingState";
 import { PageSection } from "../../components/page/PageSection";
 import { RowActions } from "../../components/page/RowActions";
-import { Alert, AlertDescription } from "../../components/ui/alert";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -35,6 +34,7 @@ import {
   AlertDialogTitle,
 } from "../../components/ui/alert-dialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../components/ui/table";
+import { describeError, type DescribedError } from "../../copy/errors";
 
 const RESOURCE_LABELS: Record<AdminSharedItem["resource_type"], string> = {
   notes: "note",
@@ -44,29 +44,6 @@ const RESOURCE_LABELS: Record<AdminSharedItem["resource_type"], string> = {
   entities: "entity",
   signals: "signal",
 };
-
-// The API returns structured errors as `detail: { error, message }`. The
-// client's safeReadDetail can't unwrap a non-string detail, so ApiError.detail
-// arrives as a JSON blob — pull out the human-authored `message` when present
-// (governance failures like "Couldn't fully unshare — please retry" matter to
-// the admin), falling back to the raw text.
-function errMsg(e: unknown): string {
-  if (e instanceof ApiError) {
-    try {
-      const parsed = JSON.parse(e.detail) as {
-        detail?: { message?: unknown };
-        message?: unknown;
-      };
-      const msg = parsed?.detail?.message ?? parsed?.message;
-      if (typeof msg === "string" && msg.length > 0) return msg;
-    } catch {
-      /* not JSON — use the raw detail below */
-    }
-    return e.detail;
-  }
-  if (e instanceof Error) return e.message;
-  return "Request failed";
-}
 
 function rowKey(item: AdminSharedItem): string {
   return `${item.resource_type}:${item.resource_id}`;
@@ -80,7 +57,7 @@ export function AdminSharedItemsView(): JSX.Element | null {
   const { client } = useAuth();
   const user = useUser();
   const qc = useQueryClient();
-  const [err, setErr] = useState<string | null>(null);
+  const [err, setErr] = useState<DescribedError | null>(null);
   const [confirming, setConfirming] = useState<AdminSharedItem | null>(null);
 
   const isAdmin = user?.role === "admin";
@@ -95,10 +72,13 @@ export function AdminSharedItemsView(): JSX.Element | null {
     mutationFn: (item: AdminSharedItem) =>
       adminUnshare(client, item.resource_type, item.resource_id),
     onSuccess: () => {
-      toast("Stopped sharing.");
+      notifyDone("Stopped sharing.");
       void qc.invalidateQueries({ queryKey: ["admin", "shared-items"] });
     },
-    onError: (e) => setErr(errMsg(e)),
+    // The routes return governance failures as `detail: { error, message }` with a
+    // sentence written for the admin ("Couldn't fully unshare, please retry"), so
+    // this is one of the two views that trusts the server's message.
+    onError: (e) => setErr(describeError(e, { trustServerMessage: true, action: "stop sharing that item" })),
   });
 
   // Defense-in-depth: the /admin route already gates the whole subtree, but the
@@ -116,11 +96,7 @@ export function AdminSharedItemsView(): JSX.Element | null {
         copy only; the owner keeps their private original and can share it again.
       </p>
 
-      {err && (
-        <Alert variant="destructive" className="mb-4 max-w-2xl">
-          <AlertDescription>{err}</AlertDescription>
-        </Alert>
-      )}
+      <ErrorAlert error={err} className="mb-4 max-w-2xl" />
 
       {listQ.isPending && (
         <LoadingPlaceholder label="Loading shared items…" className="max-w-2xl">

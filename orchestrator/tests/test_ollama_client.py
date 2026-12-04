@@ -190,3 +190,61 @@ class TestPullModel:
         with patch("ollama_client.httpx.post", return_value=fake_resp):
             with pytest.raises(RuntimeError, match="not found"):
                 ollama_client.pull_model("no-such-model")
+
+
+class TestPullDigestAndPresence:
+    """LUM-1009: layer digests for per-model byte sums, and the /api/show probe."""
+
+    def _stream(self, lines):
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def raise_for_status(self):
+                return None
+
+            def iter_lines(self):
+                yield from lines
+
+        return FakeResponse()
+
+    def test_iter_pull_progress_yields_digest(self):
+        lines = [
+            b'{"status":"pulling manifest"}',
+            b'{"status":"pulling abc","digest":"sha256:abc","total":100,"completed":10}',
+        ]
+        with patch("ollama_client.httpx.stream", return_value=self._stream(lines)):
+            events = list(ollama_client.iter_pull_progress("m"))
+        assert events[0]["digest"] is None
+        assert events[1]["digest"] == "sha256:abc"
+
+    def test_read_timeout_is_passed_to_the_stream(self):
+        with patch("ollama_client.httpx.stream", return_value=self._stream([])) as stream:
+            list(ollama_client.iter_pull_progress("m", read_timeout=300))
+        timeout = stream.call_args.kwargs["timeout"]
+        assert isinstance(timeout, httpx.Timeout) and timeout.read == 300
+
+    def test_model_present_200_404_and_other(self):
+        def reply(code):
+            r = MagicMock()
+            r.status_code = code
+            return r
+
+        with patch("ollama_client.httpx.post", return_value=reply(200)):
+            assert ollama_client.model_present("m") is True
+        with patch("ollama_client.httpx.post", return_value=reply(404)):
+            assert ollama_client.model_present("m") is False
+        with patch("ollama_client.httpx.post", return_value=reply(400)):
+            # a name Ollama rejects cannot be present; the pull then fails with its own error
+            assert ollama_client.model_present("bad name;") is False
+        with patch("ollama_client.httpx.post", return_value=reply(500)):
+            with pytest.raises(ollama_client.OllamaUnavailable):
+                ollama_client.model_present("m")
+
+    def test_model_present_unreachable_raises_connect_error(self):
+        with patch("ollama_client.httpx.post", side_effect=httpx.ConnectError("refused")):
+            with pytest.raises(httpx.ConnectError):
+                ollama_client.model_present("m")

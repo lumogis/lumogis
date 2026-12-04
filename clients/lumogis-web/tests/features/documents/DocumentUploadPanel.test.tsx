@@ -7,7 +7,26 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
+import type { IngestLimits } from "../../../src/api/chatAttachments";
 import { DocumentUploadPanel } from "../../../src/features/documents/DocumentUploadPanel";
+
+const limitsMock = vi.hoisted(() => vi.fn());
+vi.mock("../../../src/api/chatAttachments", async (orig) => ({
+  ...(await orig<typeof import("../../../src/api/chatAttachments")>()),
+  getIngestLimits: limitsMock,
+}));
+
+const LIMITS: IngestLimits = {
+  max_file_bytes: 200 * 1024 * 1024,
+  max_image_bytes: 20 * 1024 * 1024,
+  max_image_pixels: 40_000_000,
+  document_extensions: [".txt", ".pdf"],
+  image_extensions: [".jpg", ".png"],
+  image_mime_types: ["image/jpeg", "image/png"],
+  ocr_enabled: true,
+  max_attachments_per_message: 10,
+  chat_ocr_max_pages: 20,
+};
 
 const uploadMock = vi.fn();
 const batchMock = vi.fn();
@@ -39,6 +58,8 @@ describe("DocumentUploadPanel", () => {
   beforeEach(() => {
     uploadMock.mockReset();
     batchMock.mockReset();
+    limitsMock.mockReset();
+    limitsMock.mockResolvedValue(LIMITS);
     batchMock.mockResolvedValue({
       batch_id: "batch-1",
       completed: 0,
@@ -64,5 +85,28 @@ describe("DocumentUploadPanel", () => {
       expect(uploadMock).toHaveBeenCalledTimes(2);
     });
     expect(screen.getByTestId("ingest-batch-counter").textContent).toMatch(/of 2/);
+  });
+  // W10 (LUM-1017): the picker offers what Core reads, from GET /ingest/limits.
+  it("builds the file picker's accept from Core's limits, photos included while OCR is on", async () => {
+    render(wrapper(<DocumentUploadPanel client={{} as never} />));
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+    await waitFor(() => expect(input.getAttribute("accept")).toBe(".txt,.pdf,.jpg,.png,image/jpeg,image/png"));
+  });
+
+  it("leaves photos out of accept when Core's OCR is off", async () => {
+    limitsMock.mockResolvedValue({ ...LIMITS, ocr_enabled: false });
+    render(wrapper(<DocumentUploadPanel client={{} as never} />));
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+    await waitFor(() => expect(input.getAttribute("accept")).toBe(".txt,.pdf"));
+  });
+
+  it("has no accept attribute while the limits load, or when they cannot be read", async () => {
+    limitsMock.mockRejectedValue(new Error("down"));
+    render(wrapper(<DocumentUploadPanel client={{} as never} />));
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+    expect(input).not.toHaveAttribute("accept");
+    await waitFor(() => expect(limitsMock).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 20));
+    expect(input).not.toHaveAttribute("accept");
   });
 });

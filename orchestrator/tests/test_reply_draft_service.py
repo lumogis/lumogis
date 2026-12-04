@@ -38,16 +38,17 @@ class _Store:
 
 
 class _FakeLLM:
-    def __init__(self, text="Sounds good — see you then.", delay=0.0):
+    def __init__(self, text="Sounds good — see you then.", delay=0.0, stop_reason="stop"):
         self.text = text
         self.delay = delay
+        self.stop_reason = stop_reason
         self.calls: list[dict] = []
 
     def chat(self, messages, tools=None, system=None, max_tokens=4096):
         self.calls.append({"messages": messages, "system": system})
         if self.delay:
             time.sleep(self.delay)
-        return LLMResponse(text=self.text)
+        return LLMResponse(text=self.text, stop_reason=self.stop_reason)
 
 
 @pytest.fixture
@@ -130,6 +131,21 @@ def test_times_out_returns_blank(monkeypatch, owned):
     # held for the FULL real call, past the HTTP deadline — that's the DoS fix) and
     # doesn't leak into a later test's permit accounting.
     time.sleep(0.6)
+
+
+def test_bounded_completion_length_returns_blank(monkeypatch, owned):
+    # LUM-974: a draft cut off at max_tokens stops mid-sentence and is easy to send by
+    # mistake, so a cut-off answer is "no suggestion". The permit is released.
+    llm = _FakeLLM(text="Sure, I can meet on Tues", stop_reason="length")
+    monkeypatch.setattr(config, "get_llm_provider", lambda *a, **k: llm)
+    monkeypatch.setattr(config, "get_metadata_store", lambda: _Store())
+    assert email_reply_draft.suggest_reply_draft("sig-1", user_id=_UID) == ""
+    assert len(llm.calls) == 1
+    assert local_llm_task._LLM_TASK_SLOTS.acquire(blocking=False)
+    local_llm_task._LLM_TASK_SLOTS.release()
+    full = _FakeLLM(text="Sure, Tuesday works.")
+    monkeypatch.setattr(config, "get_llm_provider", lambda *a, **k: full)
+    assert email_reply_draft.suggest_reply_draft("sig-1", user_id=_UID) == "Sure, Tuesday works."
 
 
 def test_concurrency_cap_returns_blank_without_llm_call(monkeypatch, owned):

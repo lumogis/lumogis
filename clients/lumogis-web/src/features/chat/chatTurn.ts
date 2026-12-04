@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Lumogis
+//
+// Pure rules for sending a turn in a saved chat (LUM-994). `ChatPage` holds the
+// state and the network; the rules that decide what goes on the wire live here so
+// they can be tested without a page.
+
+import type { ChatCompletionRequest, ChatMessageDTO, MessageStep } from "../../api/chat";
+import type { MessageAttachment } from "../../api/chatAttachments";
+import type { ConversationDetail, ConversationMessage } from "../../api/conversations";
+import type { SourceItem } from "./sourceNames";
+
+/** `ChatCompletionRequest.messages` accepts 1-200 entries (`orchestrator/models/api_v1.py`). */
+export const MAX_WIRE_MESSAGES = 200;
+
+/**
+ * `unsent`: Core never saved the question (a failure before the first chunk), so Retry
+ * resends the same `user_message_id` instead of making a second question (LUM-1015).
+ */
+export type TurnState = "streaming" | "complete" | "aborted" | "error" | "unsent";
+
+/** The saved question a turn replaces (regenerate, edit, Retry): `seq` comes from saved rows. */
+export interface ReplaceTarget {
+  messageId: string;
+  seq: number;
+}
+
+/**
+ * A question and its answer as this page is sending them, before Core's saved copy
+ * has been read back. It is dropped when a refetch holds its answer with a final status.
+ */
+export interface InFlightTurn {
+  /** The id the page minted for the question (`user_message_id`). */
+  userMessageId: string;
+  /** Core's id for the answer row; null until the first chunk (`lumogis.conversation`). */
+  assistantMessageId: string | null;
+  question: string;
+  /** The answer text as streamed so far. */
+  text: string;
+  state: TurnState;
+  /** Why a turn that failed outside the model (transport, unreadable chunk) ended. */
+  errorDetail?: string;
+  /** The documents the answer drew on, from the first chunk. */
+  sources: SourceItem[];
+  createdAt: number;
+  /** The model hit its length limit (`finish_reason: "length"`); the turn is `complete`. */
+  cutOff?: boolean;
+  /** Set when this turn replaces a saved question and everything after it. */
+  replaces?: ReplaceTarget;
+  /**
+   * LUM-1017: the files and photos on this question, shown as chips at once. Core's saved
+   * copy (with the Library link) replaces them when the chat is read back.
+   */
+  attachments?: MessageAttachment[];
+  /** LUM-1013: the model's thinking as streamed so far. Display only; never sent back as history. */
+  thinking?: string;
+  /** LUM-1013: what the answer did, in order. */
+  steps?: MessageStep[];
+  /** LUM-1013: the model this turn asked for; the footer names it. */
+  model?: string;
+}
+
+/** Statuses after which a saved answer will not change. */
+export function isFinalStatus(status: ConversationMessage["status"]): boolean {
+  return status === "complete" || status === "stopped" || status === "error";
+}
+
+/** The chat's messages in the order Core numbered them. */
+export function messagesBySeq(detail: ConversationDetail | null | undefined): ConversationMessage[] {
+  return [...(detail?.messages ?? [])].sort((a, b) => a.seq - b.seq);
+}
+
+/**
+ * `after_message_id` for the next send: the id of the newest message this page
+ * knows. When the page holds an in-flight turn that received its ids, that turn's
+ * answer row is the chat's newest (a refetch may not have caught up yet, e.g. right
+ * after Stop), otherwise the last message of the loaded detail by `seq`. `null` only
+ * when the page knows of no saved message (a chat it has not saved yet).
+ */
+export function afterMessageIdFor(
+  detail: ConversationDetail | null | undefined,
+  inFlight: InFlightTurn | null | undefined,
+): string | null {
+  if (inFlight?.assistantMessageId) return inFlight.assistantMessageId;
+  const messages = messagesBySeq(detail);
+  return messages.length === 0 ? null : messages[messages.length - 1]!.message_id;
+}
+
+function usable(content: string): boolean {
+  return content.trim().length > 0;
+}
+
+/**
+ * The messages sent to the model: the saved messages that finished and say
+ * something (user, assistant and system rows), the chat's seed while nothing is
+ * saved yet, the turns still in flight, then the question. Cut to the last
+ * `MAX_WIRE_MESSAGES`, dropping from the front, so a long chat never gets a 422.
+ * Core still trims the history to the model's budget.
+ */
+export function buildWireMessages(args: {
+  detail: ConversationDetail | null | undefined;
+  turns: readonly InFlightTurn[];
+  question: string;
+  seed?: readonly ChatMessageDTO[] | null;
+  /** A replace: saved rows from this `seq` on are left out, and no in-flight turn is added. */
+  replaces?: { seq: number } | null;
+}): ChatMessageDTO[] {
+  const { detail, question, seed, replaces } = args;
+  const turns = replaces ? [] : args.turns;
+  const inFlightIds = new Set<string>();
+  for (const t of turns) {
+    inFlightIds.add(t.userMessageId);
+    if (t.assistantMessageId) inFlightIds.add(t.assistantMessageId);
+  }
+  // Rows a turn in flight stands in for are taken from the turn, not twice.
+  const saved = messagesBySeq(detail).filter(
+    (m) => !inFlightIds.has(m.message_id) && (!replaces || m.seq < replaces.seq),
+  );
+  const wire: ChatMessageDTO[] = [];
+  if (saved.length === 0 && seed) wire.push(...seed.filter((m) => usable(m.content)));
+  for (const m of saved) {
+    if (m.status === "complete" && usable(m.content)) wire.push({ role: m.role, content: m.content });
+  }
+  for (const t of turns) {
+    wire.push({ role: "user", content: t.question });
+    if (t.state === "complete" && usable(t.text)) wire.push({ role: "assistant", content: t.text });
+  }
+  wire.push({ role: "user", content: question });
+  return wire.length > MAX_WIRE_MESSAGES ? wire.slice(wire.length - MAX_WIRE_MESSAGES) : wire;
+}
+
+/** The JSON body of `POST /api/v1/chat/completions` for a saved turn. */
+export function buildChatTurnBody(args: {
+  model: string;
+  messages: ChatMessageDTO[];
+  conversationId: string;
+  userMessageId: string;
+  afterMessageId: string | null;
+  /** The saved user message this turn replaces; sent only when set. */
+  replacesMessageId?: string | null;
+  /** LUM-1017: the ready attachments on the question; sent only when there are some. */
+  attachmentIds?: readonly string[];
+}): ChatCompletionRequest {
+  return {
+    model: args.model,
+    messages: args.messages,
+    stream: true,
+    conversation_id: args.conversationId,
+    user_message_id: args.userMessageId,
+    after_message_id: args.afterMessageId,
+    ...(args.replacesMessageId ? { replaces_message_id: args.replacesMessageId } : {}),
+    ...(args.attachmentIds && args.attachmentIds.length > 0 ? { attachment_ids: [...args.attachmentIds] } : {}),
+  };
+}
+
+/**
+ * The JSON body of a temporary chat's turn (LUM-1014): exactly `model`, `messages` and
+ * `stream`. No `conversation_id`, so Core saves nothing; `buildChatTurnBody` always writes the
+ * saved-chat ids and is left alone so a saved turn can never lose its id by accident.
+ */
+export function buildTemporaryTurnBody(args: {
+  model: string;
+  messages: ChatMessageDTO[];
+}): ChatCompletionRequest {
+  return { model: args.model, messages: args.messages, stream: true };
+}
+
+/**
+ * The saved rows to show. While a replacing turn is streaming, or once Core has named
+ * its ids (so it deleted the old rows), everything from its target's `seq` on is hidden:
+ * the old answer disappears at once and does not flicker back. A dropped replacing turn
+ * (a failed replace) hides nothing, so the old rows show again.
+ */
+export function visibleSavedRows(
+  detail: ConversationDetail | null | undefined,
+  turns: readonly InFlightTurn[],
+): ConversationMessage[] {
+  const rows = messagesBySeq(detail);
+  let cut = Infinity;
+  for (const t of turns) {
+    if (t.replaces && (t.state === "streaming" || t.assistantMessageId)) cut = Math.min(cut, t.replaces.seq);
+  }
+  return cut === Infinity ? rows : rows.filter((m) => m.seq < cut);
+}
+
+/**
+ * The question Regenerate re-asks: the last saved user row, when the chat's last row is
+ * an assistant answer directly after it. Computed on freshly fetched saved rows, never on
+ * an in-flight turn (it has no `seq`).
+ */
+export function regenerateTarget(saved: readonly ConversationMessage[]): ConversationMessage | null {
+  const rows = [...saved].sort((a, b) => a.seq - b.seq);
+  const last = rows[rows.length - 1];
+  const before = rows[rows.length - 2];
+  return last && before && last.role === "assistant" && before.role === "user" ? before : null;
+}
+
+export type SendFailureOutcome = "unsent" | "drop-and-refetch" | "error-on-turn" | "new-chat";
+
+/**
+ * What a failed send turns into.
+ * - `error-on-turn`: Core saved the turn (it named its ids), the answer failed after that.
+ * - `new-chat`: the chat is gone (404 `conversation_not_found`) on a new question.
+ * - `drop-and-refetch`: a replace that never got ids. Core may or may not have committed the
+ *   delete, so the page drops the turn, refetches, and shows what is saved.
+ * - `unsent`: a new question Core never saved; Retry resends the same id.
+ */
+export function classifySendFailure(args: {
+  replacing: boolean;
+  gotIds: boolean;
+  status: number | null;
+  error: string | null;
+}): SendFailureOutcome {
+  if (args.gotIds) return "error-on-turn";
+  if (args.replacing) return "drop-and-refetch";
+  if (args.status === 404 && args.error === "conversation_not_found") return "new-chat";
+  return "unsent";
+}

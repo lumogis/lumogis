@@ -66,7 +66,7 @@ describe("EntityCardPanel — partial-card fetch failure (LUM-512 review fix)", 
     await waitFor(() => {
       const alert = screen.getByRole("alert");
       expect(alert).toBeInTheDocument();
-      expect(alert).toHaveTextContent(/unavailable|not found/i);
+      expect(alert).toHaveTextContent(/isn.t there|can.t be shown/i);
     });
     expect(screen.getByRole("button", { name: /try again/i })).toBeInTheDocument();
   });

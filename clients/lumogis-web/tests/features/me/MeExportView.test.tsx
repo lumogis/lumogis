@@ -73,7 +73,7 @@ describe("MeExportView", () => {
     });
     await userEv.click(screen.getByRole("button", { name: /download zip/i }));
     await waitFor(() => {
-      expect(screen.getByRole("status")).toHaveTextContent(/archive too large/i);
+      expect(screen.getByRole("alert")).toHaveTextContent(/archive too large/i);
     });
     expect(revokeImpl).not.toHaveBeenCalled();
   });
@@ -108,7 +108,7 @@ describe("MeExportView", () => {
     await userEv.click(screen.getByRole("button", { name: /download zip/i }));
 
     await waitFor(() => {
-      expect(screen.getByRole("status")).toHaveTextContent(/session expired/i);
+      expect(screen.getByRole("alert")).toHaveTextContent(/Your sign-in has ended\. Sign in again\./);
     });
     const refreshCalls = fetchImpl.mock.calls.filter((c) => String(c[0]).includes("/api/v1/auth/refresh"));
     expect(refreshCalls).toHaveLength(0);

@@ -217,7 +217,7 @@ def test_egress_blocked_not_counted_as_circuit_failure(monkeypatch):
         def chat(self, messages, tools=None, system=None, max_tokens=4096):
             raise eg.EgressBlockedError(host="evil.example")
 
-        def chat_stream(self, messages, tools=None, system=None, max_tokens=4096):
+        def chat_stream(self, messages, tools=None, system=None, max_tokens=4096, thinking=False):
             raise eg.EgressBlockedError(host="evil.example")
             yield  # pragma: no cover
 
@@ -238,8 +238,7 @@ def test_privacy_still_blocks_before_egress(egress_env, monkeypatch):
 
 def test_sdk_wrapped_egress_block_translated(egress_env, monkeypatch):
     tethered = pytest.importorskip("tethered")
-    from unittest.mock import Mock
-
+    import httpx
     from openai import APIConnectionError
 
     monkeypatch.setenv("LUMOGIS_FF_EGRESS_GUARD", "true")
@@ -247,12 +246,13 @@ def test_sdk_wrapped_egress_block_translated(egress_env, monkeypatch):
     class _Inner:
         def chat(self, messages, tools=None, system=None, max_tokens=4096):
             blocked = tethered.EgressBlocked(host="evil.example", port=443)
+            # A real request: openai >= 3.62 reads request.headers to redact secrets; a Mock breaks.
             raise APIConnectionError(
                 message="connection failed",
-                request=Mock(),
+                request=httpx.Request("POST", "https://evil.example/v1/chat/completions"),
             ) from blocked
 
-        def chat_stream(self, messages, tools=None, system=None, max_tokens=4096):
+        def chat_stream(self, messages, tools=None, system=None, max_tokens=4096, thinking=False):
             yield  # pragma: no cover
 
     wrapped = eg.wrap_llm_provider_egress(_Inner(), user_id="alice")
@@ -280,7 +280,7 @@ def test_scope_disables_tethered_localhost_subnet_exemption(egress_env, monkeypa
         def chat(self, messages, tools=None, system=None, max_tokens=4096):
             return {"ok": True}
 
-        def chat_stream(self, messages, tools=None, system=None, max_tokens=4096):
+        def chat_stream(self, messages, tools=None, system=None, max_tokens=4096, thinking=False):
             yield {"ok": True}
 
     wrapped = eg.wrap_llm_provider_egress(_Inner(), user_id="alice")
@@ -337,7 +337,7 @@ class _LaterChunkConnects:
     def chat(self, messages, tools=None, system=None, max_tokens=4096):  # pragma: no cover
         raise AssertionError("not used")
 
-    def chat_stream(self, messages, tools=None, system=None, max_tokens=4096):
+    def chat_stream(self, messages, tools=None, system=None, max_tokens=4096, thinking=False):
         yield LLMEvent(type="text", content="first")
         _connect(self._addr)
         yield LLMEvent(type="text", content="second")
@@ -376,7 +376,7 @@ def test_chat_stream_holds_no_scope_in_the_consumer_between_chunks(
     monkeypatch.setenv("LUMOGIS_FF_EGRESS_GUARD", "true")
 
     class _Inner:
-        def chat_stream(self, messages, tools=None, system=None, max_tokens=4096):
+        def chat_stream(self, messages, tools=None, system=None, max_tokens=4096, thinking=False):
             yield "a"
             yield "b"
 
@@ -398,7 +398,7 @@ def test_chat_stream_emits_no_tethered_context_warning(
     monkeypatch.setenv("LUMOGIS_FF_EGRESS_GUARD", "true")
 
     class _Inner:
-        def chat_stream(self, messages, tools=None, system=None, max_tokens=4096):
+        def chat_stream(self, messages, tools=None, system=None, max_tokens=4096, thinking=False):
             yield "a"
             yield "b"
             yield "c"

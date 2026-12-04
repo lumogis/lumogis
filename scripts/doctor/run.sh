@@ -16,6 +16,7 @@ if [ -n "${LUMOGIS_DOCTOR_REPO_ROOT:-}" ]; then
   unset COMPOSE_PROJECT_NAME COMPOSE_FILE COMPOSE_PROFILES BACKUP_HOST_DIR BACKUP_DIR 2>/dev/null || true
   if [ -f "$REPO/.env" ]; then
     set -a
+    # Sources .env as shell: only for a checkout you control. Core's writer does not refuse shell syntax in values (LUM-1019; see services/host_env.py).
     # shellcheck disable=SC1090
     . "$REPO/.env"
     set +a

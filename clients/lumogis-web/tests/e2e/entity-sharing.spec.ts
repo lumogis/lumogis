@@ -148,7 +148,7 @@ test.describe("LUM-581 household entity sharing (/search)", () => {
 
     // Filter before sharing: nothing shared yet → empty-shared message.
     await filter().check();
-    await expect(page.getByText("No shared entities.")).toBeVisible();
+    await expect(page.getByText("No shared entries.")).toBeVisible();
     await filter().uncheck();
 
     // Open the card: owner sees the interactive toggle, unchecked + "Personal".

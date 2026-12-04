@@ -11,7 +11,6 @@ import hashlib
 import json
 import logging
 import os
-import re
 import shutil
 import time
 import traceback
@@ -22,16 +21,26 @@ from dataclasses import field
 from datetime import datetime
 from datetime import timezone
 from pathlib import Path
+from pathlib import PurePosixPath
 from typing import Literal
 
 import hooks
+import httpx
 import psutil
-import tiktoken
 from auth import UserContext
 from events import Event
 from models.ingest import IngestResult
 from models.ingest import IngestStats
+from services.chunking import Chunk
+from services.chunking import TokenCounter
+from services.chunking import chunk_elements
+from services.chunking import chunk_text  # noqa: F401 - re-export (signals/feed_monitor)
+from services.chunking import resolve_token_counter
+from services.document_elements import elements_from_text
+from services.document_elements import elements_to_text
+from services.document_elements import extract_elements
 from services.entity_name_rules import NameRulesUnavailable
+from services.injection_sanitiser import _severity_max
 from services.injection_sanitiser import sanitise_at_ingest
 from services.injection_sanitiser import sanitize_attribute_source_token
 from services.point_ids import document_chunk_point_id
@@ -45,55 +54,14 @@ import config
 
 _log = logging.getLogger(__name__)
 
-_CHUNK_MAX_TOKENS = 512
+# LUM-972: bump when chunk boundaries or payload fields change in a way that needs
+# a re-read. The counter built by OllamaEmbedder.token_counter() is part of the
+# pipeline: changing it changes chunk boundaries and needs the same bump
+# (tests/test_chunking.py::test_chunker_golden_output_pins_ingest_version).
+INGEST_VERSION = 2
 
-# Matches markdown headings (# Title) and ALL-CAPS section labels (≥ 4 chars).
-_HEADING_RE = re.compile(r"^#{1,6}\s+\S|^[A-Z][A-Z\s\d,.\-]{3,59}$")
-
-
-def _extract_section_headers(text: str, chunks: list[str]) -> list[str | None]:
-    """Return the closest preceding section heading for each chunk.
-
-    Scans the source text for markdown/ALL-CAPS headings, then for each chunk
-    finds the last heading that appears before the chunk's position.
-    """
-    lines = text.splitlines()
-    heading_positions: list[tuple[int, str]] = []
-    for i, line in enumerate(lines):
-        stripped = line.strip()
-        if stripped and _HEADING_RE.match(stripped):
-            heading_positions.append((i, stripped.lstrip("#").strip()))
-
-    if not heading_positions:
-        return [None] * len(chunks)
-
-    headers: list[str | None] = []
-    search_from = 0
-    for chunk in chunks:
-        probe = chunk[:80].strip()
-        pos = text.find(probe, search_from)
-        if pos == -1:
-            headers.append(None)
-            continue
-        line_num = text[:pos].count("\n")
-        best: str | None = None
-        for h_line, h_text in heading_positions:
-            if h_line <= line_num:
-                best = h_text
-            else:
-                break
-        headers.append(best)
-        search_from = max(0, pos - 50)
-
-    return headers
-
-
-_CHUNK_OVERLAP_TOKENS = 50
-
-try:
-    _enc = tiktoken.get_encoding("cl100k_base")
-except Exception:
-    _enc = None
+# Texts per ``embed_batch`` call: a large document never depends on one 60 s request.
+_EMBED_BATCH = 32
 
 
 def _file_hash(path: str) -> str:
@@ -104,54 +72,34 @@ def _file_hash(path: str) -> str:
     return h.hexdigest()
 
 
-def chunk_text(text: str) -> list[str]:
-    """Split text into sentence-aware chunks using tiktoken token counting."""
-    if not text or not text.strip():
-        return []
+def _delete_legacy_chunk_ids(
+    vs,
+    *,
+    user_id: str,
+    file_path: str,
+    chunk_count_fallback: int,
+    point_id_for_chunk: Callable[[int], str],
+    keep: set[int] | frozenset[int] = frozenset(),
+) -> None:
+    """Delete the deterministic ids of chunks ``0..chunk_count_fallback-1`` not in ``keep``.
 
-    if _enc is None:
-        words = text.split()
-        chunk_size = _CHUNK_MAX_TOKENS
-        chunks = []
-        for i in range(0, len(words), chunk_size - _CHUNK_OVERLAP_TOKENS):
-            chunk = " ".join(words[i : i + chunk_size])
-            if chunk.strip():
-                chunks.append(chunk)
-        return chunks
-
-    sentences = []
-    for paragraph in text.split("\n"):
-        paragraph = paragraph.strip()
-        if not paragraph:
+    Fallback for pre-LUM-505 points that the payload filters may miss. One copy for
+    the clear and the prune paths (VERIFY-PLAN LUM-972).
+    """
+    for i in range(chunk_count_fallback):
+        if i in keep:
             continue
-        for sent in paragraph.replace(". ", ".\n").split("\n"):
-            sent = sent.strip()
-            if sent:
-                sentences.append(sent)
-
-    chunks = []
-    current: list[str] = []
-    current_tokens = 0
-
-    for sent in sentences:
-        sent_tokens = len(_enc.encode(sent))
-        if current_tokens + sent_tokens > _CHUNK_MAX_TOKENS and current:
-            chunks.append(" ".join(current))
-            overlap_text = " ".join(current)
-            overlap_tokens = _enc.encode(overlap_text)
-            if len(overlap_tokens) > _CHUNK_OVERLAP_TOKENS:
-                keep = overlap_tokens[-_CHUNK_OVERLAP_TOKENS:]
-            else:
-                keep = overlap_tokens
-            current = [_enc.decode(keep)]
-            current_tokens = len(keep)
-        current.append(sent)
-        current_tokens += sent_tokens
-
-    if current:
-        chunks.append(" ".join(current))
-
-    return chunks
+        pid = point_id_for_chunk(i)
+        try:
+            vs.delete(collection="documents", id=pid)
+        except Exception:
+            _log.warning(
+                "ingest_vector_clear_failed point_id=%r file_path=%r user=%r",
+                pid,
+                file_path,
+                user_id,
+                exc_info=True,
+            )
 
 
 def _delete_document_vectors_for_path(
@@ -177,18 +125,84 @@ def _delete_document_vectors_for_path(
             ]
         },
     )
-    for i in range(chunk_count_fallback):
-        pid = point_id_for_chunk(i)
-        try:
-            vs.delete(collection="documents", id=pid)
-        except Exception:
-            _log.warning(
-                "ingest_vector_clear_failed point_id=%r file_path=%r user=%r",
-                pid,
-                file_path,
-                user_id,
-                exc_info=True,
-            )
+    _delete_legacy_chunk_ids(
+        vs,
+        user_id=user_id,
+        file_path=file_path,
+        chunk_count_fallback=chunk_count_fallback,
+        point_id_for_chunk=point_id_for_chunk,
+    )
+
+
+def _prune_document_vectors_for_path(
+    *,
+    user_id: str,
+    file_path: str,
+    written: set[int],
+    chunk_count_fallback: int,
+    point_id_for_chunk: Callable[[int], str],
+) -> None:
+    """Delete the path's points that a re-read did NOT write (LUM-972).
+
+    Runs after the last upsert: new points overwrite old ones at their
+    deterministic ids, then this removes the rest. (a) personal points whose
+    ``chunk_index`` is not in ``written``; (b) every non-personal copy of the path
+    (shared/system projections, exactly what the old clear removed, so
+    ``reproject_shared_on_reingest`` rebuilds them); (c) legacy fallback ids.
+    Both payload filters carry ``user_id`` + ``file_path`` in ``must``, so neither
+    can become a match-all.
+    """
+    vs = config.get_vector_store()
+    base = [
+        {"key": "user_id", "match": {"value": user_id}},
+        {"key": "file_path", "match": {"value": file_path}},
+    ]
+    personal: dict = {"must": [*base, {"key": "scope", "match": {"value": "personal"}}]}
+    if written:
+        personal["must_not"] = [{"key": "chunk_index", "match": {"any": sorted(written)}}]
+    vs.delete_where(collection="documents", filter=personal)
+    vs.delete_where(
+        collection="documents",
+        filter={
+            "must": list(base),
+            "must_not": [{"key": "scope", "match": {"value": "personal"}}],
+        },
+    )
+    _delete_legacy_chunk_ids(
+        vs,
+        user_id=user_id,
+        file_path=file_path,
+        chunk_count_fallback=chunk_count_fallback,
+        point_id_for_chunk=point_id_for_chunk,
+        keep=written,
+    )
+
+
+def _embed_batch_halving(embedder, texts: list[str]) -> list[list[float]]:
+    """``embed_batch``, retrying a timed-out batch as two halves, down to one text."""
+    try:
+        return embedder.embed_batch(texts)
+    except httpx.TimeoutException:
+        if len(texts) <= 1:
+            raise
+        mid = len(texts) // 2
+        return _embed_batch_halving(embedder, texts[:mid]) + _embed_batch_halving(
+            embedder, texts[mid:]
+        )
+
+
+def _embed_texts(embedder, texts: list[str]) -> list[list[float]]:
+    vectors: list[list[float]] = []
+    for i in range(0, len(texts), _EMBED_BATCH):
+        vectors.extend(_embed_batch_halving(embedder, texts[i : i + _EMBED_BATCH]))
+    return vectors
+
+
+_HEADING_PAYLOAD_MAX = 200
+
+
+def _cut_heading(h: str) -> str:
+    return h if len(h) <= _HEADING_PAYLOAD_MAX else h[: _HEADING_PAYLOAD_MAX - 1] + "…"
 
 
 def _ingest_chunked_text(
@@ -196,34 +210,47 @@ def _ingest_chunked_text(
     user_id: str,
     logical_path: str,
     file_type: str,
-    text: str,
-    chunks: list[str],
+    chunks: list[Chunk],
     point_id_for_chunk: Callable[[int], str],
+    prune_stale: Callable[[set[int]], None],
 ) -> tuple[int, int]:
-    """Sanitise, embed, and upsert chunks. Returns (chunk_count_written, drops_blocked_high)."""
+    """Sanitise, embed, upsert, then prune. Returns (chunk_count_written, drops_blocked_high).
+
+    Write order (LUM-972, upsert then prune): (1) sanitise every chunk and heading,
+    (2) embed in batches of ``_EMBED_BATCH``, (3) upsert every non-blocked chunk at
+    its deterministic id (overwriting the old point with the same index), (4) only
+    after the last upsert call ``prune_stale(written_indices)``. Nothing is deleted
+    before the new points exist: a failure in (1)-(2) leaves the old version
+    untouched, and one in (3) leaves old and new points mixed, never none.
+    """
     embedder = config.get_embedder()
     vs = config.get_vector_store()
     scanner = config.get_injection_scanner()
 
-    section_headers_all = _extract_section_headers(text, chunks)
-    sanitized_rows: list[tuple[int, str, dict]] = []
+    # (index, sanitised text, sanitised heading path, embed input, origin meta)
+    sanitized_rows: list[tuple[int, str, list[str], str, dict]] = []
     drops_blocked_high = 0
+    heading_cache: dict[str, dict] = {}
 
     for i, chunk in enumerate(chunks):
-        outcome = sanitise_at_ingest(chunk, scanner=scanner, skip_if_empty=True)
-        if outcome["blocked_high"]:
+        outcome = sanitise_at_ingest(chunk.text, scanner=scanner, skip_if_empty=True)
+        heading_outcomes = []
+        for h in chunk.heading_path:
+            ho = heading_cache.get(h)
+            if ho is None:
+                ho = sanitise_at_ingest(h, scanner=scanner, skip_if_empty=True)
+                heading_cache[h] = ho
+            heading_outcomes.append(ho)
+        all_outcomes = [outcome, *heading_outcomes]
+        blocked = any(o["blocked_high"] for o in all_outcomes)
+        pattern_hits = list(dict.fromkeys(h for o in all_outcomes for h in o["pattern_hits"]))
+        flagged = any(o["injection_flagged"] for o in all_outcomes)
+        severity = "none"
+        for o in all_outcomes:
+            severity = _severity_max(severity, o["max_severity"])
+
+        if blocked:
             drops_blocked_high += 1
-            doc_id = point_id_for_chunk(i)
-            try:
-                vs.delete(collection="documents", id=doc_id)
-            except Exception:
-                _log.warning(
-                    "ingest_blocked_high_delete_failed doc_id=%r file_path=%r user=%r",
-                    doc_id,
-                    logical_path,
-                    user_id,
-                    exc_info=True,
-                )
             _log.warning(
                 (
                     "ingest_blocked_high user_id=%s file_path=%s chunk_index=%s "
@@ -232,36 +259,8 @@ def _ingest_chunked_text(
                 user_id,
                 logical_path,
                 i,
-                outcome["pattern_hits"],
-                outcome["max_severity"],
-            )
-            hooks.fire_background(
-                Event.INJECTION_FLAGGED,
-                user_id=user_id,
-                source="ingest_pipeline",
-                file_path=logical_path,
-                chunk_index=i,
-                severity=outcome["max_severity"],
-                action=os.environ.get("INJECTION_ACTION", "wrap"),
-                pattern_hits=outcome["pattern_hits"],
-                sanitised_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                stage="ingest",
-            )
-            continue
-
-        if outcome["injection_flagged"]:
-            severity = outcome["max_severity"]
-            if severity == "high":
-                lvl = logging.WARNING
-            else:
-                lvl = logging.INFO
-            _log.log(
-                lvl,
-                "inject_flag_at_ingest user_id=%s file_path=%s chunk_index=%s pattern_hits=%s",
-                user_id,
-                logical_path,
-                i,
-                outcome["pattern_hits"],
+                pattern_hits,
+                severity,
             )
             hooks.fire_background(
                 Event.INJECTION_FLAGGED,
@@ -271,12 +270,45 @@ def _ingest_chunked_text(
                 chunk_index=i,
                 severity=severity,
                 action=os.environ.get("INJECTION_ACTION", "wrap"),
-                pattern_hits=outcome["pattern_hits"],
+                pattern_hits=pattern_hits,
+                sanitised_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                stage="ingest",
+            )
+            continue
+
+        if flagged:
+            lvl = logging.WARNING if severity == "high" else logging.INFO
+            _log.log(
+                lvl,
+                "inject_flag_at_ingest user_id=%s file_path=%s chunk_index=%s pattern_hits=%s",
+                user_id,
+                logical_path,
+                i,
+                pattern_hits,
+            )
+            hooks.fire_background(
+                Event.INJECTION_FLAGGED,
+                user_id=user_id,
+                source="ingest_pipeline",
+                file_path=logical_path,
+                chunk_index=i,
+                severity=severity,
+                action=os.environ.get("INJECTION_ACTION", "wrap"),
+                pattern_hits=pattern_hits,
                 sanitised_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                 stage="ingest",
             )
 
         sanitized_text = outcome["text"]
+        heading_path_s = [_cut_heading(ho["text"]) for ho in heading_outcomes]
+        # The embedding input carries the heading path; the stored text does not
+        # (each heading's own line is already in the first chunk's text).
+        # NB: the chunker may have shortened the prefix for a chunk with an
+        # extreme path; the full sanitised path is used here regardless.
+        if heading_path_s:
+            embed_input = " > ".join(heading_path_s) + "\n\n" + sanitized_text
+        else:
+            embed_input = sanitized_text
         iso_ingested = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         safe_source = sanitize_attribute_source_token(str(logical_path))
 
@@ -285,21 +317,24 @@ def _ingest_chunked_text(
             "scope": "personal",
             "source": safe_source,
             "ingested": iso_ingested,
-            "pattern_hits": list(outcome["pattern_hits"]),
-            "injection_flagged": bool(outcome["injection_flagged"]),
+            "pattern_hits": pattern_hits,
+            "injection_flagged": bool(flagged),
             "pre_wrapped": False,
         }
 
-        sanitized_rows.append((i, sanitized_text, payload_origin))
+        sanitized_rows.append((i, sanitized_text, heading_path_s, embed_input, payload_origin))
 
     if sanitized_rows:
-        vectors = embedder.embed_batch([t for _, t, __ in sanitized_rows])
+        vectors = _embed_texts(embedder, [row[3] for row in sanitized_rows])
     else:
         vectors = []
 
-    chunk_count_written = 0
-    for (idx, sanitized_text, origin_meta), vec in zip(sanitized_rows, vectors):
+    written: set[int] = set()
+    for (idx, sanitized_text, heading_path_s, _embed_input, origin_meta), vec in zip(
+        sanitized_rows, vectors
+    ):
         doc_id = point_id_for_chunk(idx)
+        chunk = chunks[idx]
         payload: dict = {
             "file_path": logical_path,
             "chunk_index": idx,
@@ -307,21 +342,26 @@ def _ingest_chunked_text(
             "file_type": file_type,
             "user_id": user_id,
             "scope": "personal",
+            "heading_path": heading_path_s,
         }
         if config.is_injection_sanitiser_enabled():
             payload["origin"] = origin_meta
-        sec = section_headers_all[idx]
-        if sec:
-            payload["section_header"] = sec
+        if heading_path_s:
+            payload["section_header"] = heading_path_s[-1]
+        if chunk.page_start is not None:
+            payload["page_start"] = chunk.page_start
+        if chunk.page_end is not None:
+            payload["page_end"] = chunk.page_end
         vs.upsert(
             collection="documents",
             id=doc_id,
             vector=vec,
             payload=payload,
         )
-        chunk_count_written += 1
+        written.add(idx)
 
-    return chunk_count_written, drops_blocked_high
+    prune_stale(written)
+    return len(written), drops_blocked_high
 
 
 def _emit_document_ingested_and_entities(
@@ -389,9 +429,15 @@ def ingest_file(
     *,
     user_id: str,
     force: bool = False,
+    reread_older: bool = False,
+    count_tokens: TokenCounter | None = None,
     on_progress: Callable[[str, int | None, str | None], None] | None = None,
 ) -> IngestResult:
     """Ingest one file and attribute every artifact to ``user_id``.
+
+    ``reread_older`` (LUM-972, set only by the admin Rescan) re-reads an unchanged
+    file that an older ingest pipeline indexed (``file_index.ingest_version`` below
+    :data:`INGEST_VERSION`). The start-up scan never sets it.
 
     Phase 3: ``user_id`` is keyword-only and required. The watcher and
     the ``POST /ingest`` route both resolve a real owner before calling
@@ -418,42 +464,71 @@ def ingest_file(
         UserContext(user_id=user_id), scope_filter="personal"
     )
     existing = meta.fetch_one(
-        f"SELECT file_hash, chunk_count FROM file_index WHERE file_path = %s AND {where_clause}",
+        (
+            "SELECT file_hash, chunk_count, ingest_version FROM file_index "
+            f"WHERE file_path = %s AND {where_clause}"
+        ),
         (file_path, *where_params),
     )
     old_chunk_count = int(existing["chunk_count"]) if existing else 0
-    if not force and existing and existing["file_hash"] == new_hash:
+    if (
+        not force
+        and existing
+        and existing["file_hash"] == new_hash
+        and not (reread_older and (existing.get("ingest_version") or 1) < INGEST_VERSION)
+    ):
         _log.info("Skipping unchanged: %s", file_path)
         return IngestResult(file_path=file_path, chunk_count=0, skipped=True)
-
-    # Always clear path vectors before writing: partial block_ingest can leave
-    # Qdrant points without a file_index row; a later retry must not skip cleanup.
-    _delete_document_vectors_for_path(
-        user_id=user_id,
-        file_path=file_path,
-        chunk_count_fallback=old_chunk_count,
-        point_id_for_chunk=lambda i: document_chunk_point_id(user_id, file_path, i),
-    )
 
     def _progress(stage: str, msg: str | None = None) -> None:
         if on_progress is not None:
             on_progress(stage, None, msg)
 
+    def _point_id(i: int) -> str:
+        return document_chunk_point_id(user_id, file_path, i)
+
+    # Stale path vectors are pruned AFTER the new ones are written (LUM-972): a
+    # failed read (extract, chunk, embed) must leave the old index untouched.
     _progress("extracting")
-    text = extractors[ext](file_path)
+    result = extract_elements(file_path, ext)
+    text = elements_to_text(result.elements)
     _progress("chunking")
-    chunks = chunk_text(text)
+    counter = count_tokens or resolve_token_counter(config.get_embedder())
+    chunks = chunk_elements(result.elements, counter)
+    ocr_used = result.ocr_pages > 0
+    # A read that skipped OCR pages (cap, time budget, failed page) is indexed with
+    # what was read but stays below the current version, so the next re-reading
+    # Rescan tries again.
+    written_version = INGEST_VERSION if result.ocr_pages_skipped == 0 else 1
+    if result.ocr_pages_skipped:
+        _log.warning("ingest_partial_ocr path=%s skipped=%d", file_path, result.ocr_pages_skipped)
+        if existing and (not chunks or existing["file_hash"] == new_hash):
+            # A re-read of a document that already has an index must not replace it
+            # with a PARTIAL read (page cap, time budget, a failed page): the old
+            # index may hold pages this read could not reach. Keep it; the row stays
+            # as it was, so a later Rescan (after the cap or the failure is fixed)
+            # tries again. A changed file with some readable pages is still indexed.
+            _log.warning("ingest_partial_ocr_kept_old_index path=%s", file_path)
+            return IngestResult(file_path=file_path, chunk_count=0, skipped=True)
     if not chunks:
+        # The file really is empty now (or has no text): clear whatever it had
+        # (partial block_ingest can leave points without a file_index row).
+        _delete_document_vectors_for_path(
+            user_id=user_id,
+            file_path=file_path,
+            chunk_count_fallback=old_chunk_count,
+            point_id_for_chunk=_point_id,
+        )
         if existing:
             meta.execute(
                 (
                     "UPDATE file_index SET chunk_count = 0, file_hash = %s, "
-                    "file_type = %s, updated_at = NOW() "
+                    "file_type = %s, ingest_version = %s, ocr_used = %s, updated_at = NOW() "
                     f"WHERE file_path = %s AND {where_clause}"
                 ),
-                (new_hash, ext, file_path, *where_params),
+                (new_hash, ext, written_version, ocr_used, file_path, *where_params),
             )
-            return IngestResult(file_path=file_path, chunk_count=0)
+            return IngestResult(file_path=file_path, chunk_count=0, ocr_used=ocr_used)
         _log.info("No text extracted from %s", file_path)
         return IngestResult(file_path=file_path, chunk_count=0, skipped=True)
 
@@ -462,9 +537,15 @@ def ingest_file(
         user_id=user_id,
         logical_path=file_path,
         file_type=ext,
-        text=text,
         chunks=chunks,
-        point_id_for_chunk=lambda i: document_chunk_point_id(user_id, file_path, i),
+        point_id_for_chunk=_point_id,
+        prune_stale=lambda written: _prune_document_vectors_for_path(
+            user_id=user_id,
+            file_path=file_path,
+            written=written,
+            chunk_count_fallback=old_chunk_count,
+            point_id_for_chunk=_point_id,
+        ),
     )
 
     has_index_row = existing is not None
@@ -516,20 +597,25 @@ def ingest_file(
         return IngestResult(
             file_path=file_path,
             chunk_count=chunk_count_written,
+            ocr_used=ocr_used,
             removed_document_entity_ids=removed,
         )
 
     meta.execute(
-        "INSERT INTO file_index (file_path, file_hash, file_type, chunk_count, user_id, scope) "
-        "VALUES (%s, %s, %s, %s, %s, 'personal') "
+        "INSERT INTO file_index (file_path, file_hash, file_type, chunk_count, user_id, scope, "
+        "ingest_version, ocr_used) "
+        "VALUES (%s, %s, %s, %s, %s, 'personal', %s, %s) "
         # LUM-157: file_index_user_path_uniq is PARTIAL (WHERE published_from IS
         # NULL) since migration 046, so the ON CONFLICT arbiter must name that
         # index predicate. Source ingest rows always have published_from NULL.
         "ON CONFLICT (user_id, file_path) WHERE published_from IS NULL DO UPDATE SET "
         "file_hash = EXCLUDED.file_hash, "
         "chunk_count = EXCLUDED.chunk_count, "
+        "file_type = EXCLUDED.file_type, "
+        "ingest_version = EXCLUDED.ingest_version, "
+        "ocr_used = EXCLUDED.ocr_used, "
         "updated_at = NOW()",
-        (file_path, new_hash, ext, chunk_count_written, user_id),
+        (file_path, new_hash, ext, chunk_count_written, user_id, written_version, ocr_used),
     )
 
     _log.info(
@@ -552,6 +638,7 @@ def ingest_file(
     return IngestResult(
         file_path=file_path,
         chunk_count=chunk_count_written,
+        ocr_used=ocr_used,
         removed_document_entity_ids=removed,
     )
 
@@ -620,18 +707,22 @@ def ingest_external_document(
 
     old_chunk_count = int(existing["chunk_count"]) if existing else 0
 
-    # Same no-index-row partial ingest contract as ingest_file (block_ingest).
-    _delete_document_vectors_for_path(
-        user_id=user_id,
-        file_path=logical_path,
-        chunk_count_fallback=old_chunk_count,
-        point_id_for_chunk=lambda i: external_document_chunk_point_id(
+    def _point_id(i: int) -> str:
+        return external_document_chunk_point_id(
             user_id, source_id, external_kind, external_document_id, i
-        ),
-    )
+        )
 
-    chunks = chunk_text(content)
+    chunks = chunk_elements(
+        elements_from_text(content), resolve_token_counter(config.get_embedder())
+    )
     if not chunks:
+        # Same no-index-row partial ingest contract as ingest_file (block_ingest).
+        _delete_document_vectors_for_path(
+            user_id=user_id,
+            file_path=logical_path,
+            chunk_count_fallback=old_chunk_count,
+            point_id_for_chunk=_point_id,
+        )
         _log.info("No chunks for external document %s", logical_path)
         with meta.transaction():
             if existing:
@@ -670,10 +761,14 @@ def ingest_external_document(
         user_id=user_id,
         logical_path=logical_path,
         file_type=".paperless",
-        text=content,
         chunks=chunks,
-        point_id_for_chunk=lambda i: external_document_chunk_point_id(
-            user_id, source_id, external_kind, external_document_id, i
+        point_id_for_chunk=_point_id,
+        prune_stale=lambda written: _prune_document_vectors_for_path(
+            user_id=user_id,
+            file_path=logical_path,
+            written=written,
+            chunk_count_fallback=old_chunk_count,
+            point_id_for_chunk=_point_id,
         ),
     )
 
@@ -839,17 +934,18 @@ def ingest_email_attachment(
         return email_attachment_chunk_point_id(user_id, signal_id, part_index, i)
 
     # Re-ingest replaces rather than accumulates. Deterministic ids mean the
-    # upsert overwrites, and the payload-filter delete clears sparse indices the
-    # id loop cannot reach.
-    _delete_document_vectors_for_path(
-        user_id=user_id,
-        file_path=logical_path,
-        chunk_count_fallback=prior_chunk_count,
-        point_id_for_chunk=_point_id,
+    # upsert overwrites; the prune after the last upsert (LUM-972) removes the
+    # path's other points, including sparse indices the id loop cannot reach.
+    chunks = chunk_elements(
+        elements_from_text(content), resolve_token_counter(config.get_embedder())
     )
-
-    chunks = chunk_text(content)
     if not chunks:
+        _delete_document_vectors_for_path(
+            user_id=user_id,
+            file_path=logical_path,
+            chunk_count_fallback=prior_chunk_count,
+            point_id_for_chunk=_point_id,
+        )
         _log.info("email_attachment_ingest_no_chunks logical_path=%s", logical_path)
         return IngestResult(file_path=logical_path, chunk_count=0, skipped=True)
 
@@ -860,9 +956,15 @@ def ingest_email_attachment(
         # on and ``ingest_file`` records, so a filed attachment is not a special
         # case to anything reading ``file_type`` downstream.
         file_type=(Path(filename).suffix.lower() or ".bin"),
-        text=content,
         chunks=chunks,
         point_id_for_chunk=_point_id,
+        prune_stale=lambda written: _prune_document_vectors_for_path(
+            user_id=user_id,
+            file_path=logical_path,
+            written=written,
+            chunk_count_fallback=prior_chunk_count,
+            point_id_for_chunk=_point_id,
+        ),
     )
 
     _log.info(
@@ -969,8 +1071,16 @@ def _should_ignore_inbox_basename(name: str) -> bool:
     return any(lower.endswith(sfx) for sfx in _INBOX_IGNORE_SUFFIXES)
 
 
+# Counts transient failures (Ollama/Qdrant down) seen by ``_ingest_file_safe``, so a
+# re-reading scan can tell them from files it skipped for other reasons (too large,
+# vanished, outside the root). Read as a before/after delta by ``ingest_folder``.
+_transient_ingest_failures = 0
+
+
 def _is_transient_ingest_error(exc: BaseException) -> bool:
-    if isinstance(exc, (ConnectionError, TimeoutError)):
+    # LUM-972: OllamaEmbedder.embed_batch raises httpx errors when Ollama is slow
+    # or restarting (TimeoutException, ConnectError, ReadError are TransportErrors).
+    if isinstance(exc, (ConnectionError, TimeoutError, httpx.TransportError)):
         return True
     if isinstance(exc, OSError) and exc.errno in (
         errno.ECONNREFUSED,
@@ -1119,8 +1229,16 @@ def _ingest_file_safe(
     user_id: str,
     containment_root: Path,
     source: _IngestSafeSource,
+    reread_older: bool = False,
+    count_tokens: TokenCounter | None = None,
 ) -> IngestResult | None:
-    """Containment, size guard, stability wait, then ``ingest_file`` with quarantine on failure."""
+    """Containment, size guard, stability wait, then ``ingest_file`` with quarantine on failure.
+
+    Quarantine is for the inbox sources (``watcher``, ``poll``) only. A library
+    folder (``source == "folder"``) holds the household's own files: a failed read
+    is logged and re-raised (``ingest_folder`` counts it) and the file stays where
+    it is, to be retried by the next Rescan (LUM-972).
+    """
     from services.path_containment import _resolved_path_under_root
 
     resolved = Path(path).resolve(strict=False)
@@ -1185,15 +1303,25 @@ def _ingest_file_safe(
     _poll_stability_failures.pop(path_key, None)
 
     try:
-        return ingest_file(str(resolved), user_id=user_id)
+        return ingest_file(
+            str(resolved),
+            user_id=user_id,
+            reread_older=reread_older,
+            count_tokens=count_tokens,
+        )
     except Exception as exc:
         if _is_transient_ingest_error(exc):
+            global _transient_ingest_failures
+            _transient_ingest_failures += 1
             _log.error(
                 "Transient ingest failure for %s (%s) — leaving file in place",
                 resolved,
                 type(exc).__name__,
             )
             return None
+        if source == "folder":
+            _log.exception("ingest_folder_file_failed path=%s err=%s", resolved, type(exc).__name__)
+            raise
         _log.exception("Terminal ingest failure for %s", resolved)
         _quarantine_inbox_file(
             resolved,
@@ -1535,27 +1663,39 @@ class LibraryRescanResult:
     already_queued: list[str] = field(default_factory=list)
 
 
-def _inflight_ingest_folder_paths(owner_user_id: str) -> set[str]:
+def _inflight_ingest_folder_paths(owner_user_id: str, *, reread_older: bool = False) -> set[str]:
     """Paths of the owner's ``ingest_folder`` jobs that are pending or running.
 
     Scoped to the owner: another user's pending (or retrying) job must not make
     a Rescan report the root as already queued.
+
+    When ``reread_older`` is true only jobs that themselves carry the flag count
+    (LUM-972): a pending or running start-up scan (no flag) must not swallow a
+    re-reading Rescan. The clause is static SQL chosen here, never built from input.
     """
-    rows = config.get_metadata_store().fetch_all(
+    sql = (
         "SELECT payload->>'path' AS path FROM user_batch_jobs "
         "WHERE kind = 'ingest_folder' AND user_id = %s "
-        "AND status IN ('pending','running')",
-        (owner_user_id,),
+        "AND status IN ('pending','running')"
     )
+    if reread_older:
+        sql += " AND payload->>'reread_older' = 'true'"
+    rows = config.get_metadata_store().fetch_all(sql, (owner_user_id,))
     return {r["path"] for r in rows if r.get("path")}
 
 
-def enqueue_library_rescan(*, owner_user_id: str) -> LibraryRescanResult:
+def enqueue_library_rescan(
+    *, owner_user_id: str, reread_older: bool = False
+) -> LibraryRescanResult:
     """Queue one ``ingest_folder`` scan per configured library folder.
 
     Folders come from :func:`config.get_configured_ingest_paths` (explicit
     configuration only, never the ``$HOME`` fallback). Roots that already have a
     pending or running job for this owner are reported in ``already_queued``.
+
+    ``reread_older`` (LUM-972) makes the scan re-read unchanged files that an older
+    ingest pipeline indexed. Only the admin Rescan route sets it; the start-up scan
+    never does (no surprise full-library re-embed after an update).
 
     Coalescing is best-effort, not atomic (check, then insert, no uniqueness
     constraint), so two concurrent Rescans can both enqueue. That is harmless
@@ -1576,7 +1716,7 @@ def enqueue_library_rescan(*, owner_user_id: str) -> LibraryRescanResult:
 
     from services import batch_handlers as _batch_handlers_registered  # noqa: F401
 
-    inflight = _inflight_ingest_folder_paths(owner_user_id)
+    inflight = _inflight_ingest_folder_paths(owner_user_id, reread_older=reread_older)
     queued: list[str] = []
     already: list[str] = []
     for root_str in config.get_configured_ingest_paths():
@@ -1589,7 +1729,11 @@ def enqueue_library_rescan(*, owner_user_id: str) -> LibraryRescanResult:
             already.append(resolved)
             continue
         mark_scan_queued()
-        enqueue(user_id=owner_user_id, kind="ingest_folder", payload={"path": resolved})
+        enqueue(
+            user_id=owner_user_id,
+            kind="ingest_folder",
+            payload={"path": resolved, "reread_older": reread_older},
+        )
         queued.append(resolved)
     return LibraryRescanResult(queued=queued, already_queued=already)
 
@@ -1616,6 +1760,8 @@ def enqueue_initial_ingest_scan() -> bool:
     if not owner:
         return False
 
+    # The start-up scan never re-reads for a pipeline change (LUM-972: no surprise
+    # full-library re-embed); only the admin Rescan passes ``reread_older=True``.
     result = enqueue_library_rescan(owner_user_id=owner)
     if result.queued or result.already_queued:
         _initial_ingest_scan_enqueued = True
@@ -1636,22 +1782,47 @@ def stop_ingest_path_watchers() -> None:
         _log.info("Ingest path watchers stopped")
 
 
-def _count_supported_files(root: Path, supported_exts: set[str]) -> int:
-    total = 0
+# A re-reading scan stops after this long and queues a continuation, so one job
+# never holds the only batch worker past BATCH_QUEUE_STUCK_AFTER_SECONDS (1800 s).
+_REREAD_SLICE_S = 300.0
+
+
+def _supported_files_sorted(root: Path, supported_exts: set[str]) -> list[str]:
+    """Relative POSIX paths of the supported files under ``root``, sorted by path parts.
+
+    Hidden directories are skipped. The order is stable, so a continuation job can
+    resume after a path by comparing ``PurePosixPath(rel).parts``.
+    """
+    rels: list[str] = []
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if not d.startswith(".")]
         for fname in filenames:
             if Path(fname).suffix.lower() in supported_exts:
-                total += 1
-    return total
+                rels.append(Path(dirpath, fname).relative_to(root).as_posix())
+    rels.sort(key=lambda r: PurePosixPath(r).parts)
+    return rels
 
 
-def ingest_folder(folder_path: str, *, user_id: str) -> IngestStats:
+def ingest_folder(
+    folder_path: str,
+    *,
+    user_id: str,
+    reread_older: bool = False,
+    resume_after: str | None = None,
+) -> IngestStats:
     """Walk ``folder_path`` and ingest every supported file as ``user_id``.
 
     Phase 3: ``user_id`` is keyword-only and required. Bulk ingest of a
     folder must always declare an owner; "default" is no longer
     accepted.
+
+    LUM-972: ``reread_older`` re-reads files an older pipeline indexed. Such a scan
+    runs in slices of ``_REREAD_SLICE_S``: after the slice it queues one
+    continuation job carrying ``resume_after`` (the last relative path processed)
+    and returns; the next slice skips, without hashing, every path sorting at or
+    before the cursor. The chain ends when a slice reaches the end of the list.
+    The throttle (:class:`_PerformanceGuard`) runs only before a file that follows
+    a file that was actually read, so hash-skipped files are free.
     """
     if not isinstance(user_id, str) or not user_id:
         raise TypeError("ingest_folder: user_id (keyword-only) is required")
@@ -1660,49 +1831,119 @@ def ingest_folder(folder_path: str, *, user_id: str) -> IngestStats:
     ingested = 0
     skipped = 0
     errors = 0
+    transient_before = _transient_ingest_failures
     extractors = config.get_extractors()
     supported_exts = set(extractors.keys())
     guard = _PerformanceGuard()
+    counter = resolve_token_counter(config.get_embedder())
 
     from services.index_bootstrap import begin_folder_scan
     from services.index_bootstrap import complete_folder_scan
     from services.index_bootstrap import report_folder_scan_progress
 
-    expected_total = _count_supported_files(root, supported_exts)
-    begin_folder_scan(total_files=expected_total)
-    processed = 0
+    files = _supported_files_sorted(root, supported_exts)
+    expected_total = len(files)
+    before = 0
+    if resume_after:
+        cursor = PurePosixPath(resume_after).parts
+        todo = [f for f in files if PurePosixPath(f).parts > cursor]
+        before = expected_total - len(todo)
+    else:
+        todo = files
+        begin_folder_scan(total_files=expected_total)
+    processed = before
+    started = time.monotonic()
+    last_was_read = False
+    # NOTE (LUM-972, known, low): with several library folders a continuation job
+    # queues behind the other roots' jobs, so /healthz ``index_scan`` can read
+    # "ready" between slices of a re-read. Recorded; not worth a second status
+    # model for an admin-triggered, once-per-update scan.
 
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if not d.startswith(".")]
-        for fname in filenames:
-            fpath = os.path.join(dirpath, fname)
-            ext = Path(fname).suffix.lower()
-            if ext not in supported_exts:
-                continue
-            total += 1
+    for idx, rel in enumerate(todo):
+        fpath = str(root / rel)
+        total += 1
+        if last_was_read:
             guard.wait_if_needed()
-            try:
-                result = _ingest_file_safe(
-                    fpath,
-                    user_id=user_id,
-                    containment_root=root,
-                    source="folder",
-                )
-                if result is None:
-                    skipped += 1
-                elif result.skipped:
-                    skipped += 1
-                else:
-                    ingested += 1
-            except Exception:
-                _log.exception("Failed to ingest %s", fpath)
-                errors += 1
-            processed += 1
-            if processed == 1 or processed % 5 == 0 or processed == expected_total:
-                report_folder_scan_progress(done=processed, total=expected_total)
+        last_was_read = False
+        try:
+            result = _ingest_file_safe(
+                fpath,
+                user_id=user_id,
+                containment_root=root,
+                source="folder",
+                reread_older=reread_older,
+                count_tokens=counter,
+            )
+            if result is None:
+                skipped += 1
+                # Not read, but extraction (and OCR) may have run before it failed:
+                # keep the throttle on for the next file.
+                last_was_read = True
+            elif result.skipped:
+                skipped += 1
+            else:
+                ingested += 1
+                last_was_read = True
+                try:
+                    from services.projection import reproject_shared_on_reingest
+
+                    reproject_shared_on_reingest(
+                        user_id,
+                        result.file_path,
+                        removed_entity_ids=result.removed_document_entity_ids,
+                    )
+                except Exception:
+                    _log.warning("ingest_folder_reproject_failed path=%s", fpath, exc_info=True)
+        except Exception:
+            _log.exception("Failed to ingest %s", fpath)
+            errors += 1
+            last_was_read = True
+        processed += 1
+        if processed == 1 or processed % 5 == 0 or processed == expected_total:
+            report_folder_scan_progress(done=processed, total=expected_total)
+
+        # Every slice has processed at least one file by now, so the chain advances.
+        if reread_older and idx < len(todo) - 1 and time.monotonic() - started > _REREAD_SLICE_S:
+            from services.batch_queue import enqueue
+
+            from services import batch_handlers as _batch_handlers_registered  # noqa: F401
+
+            enqueue(
+                user_id=user_id,
+                kind="ingest_folder",
+                payload={"path": str(root), "reread_older": True, "resume_after": rel},
+            )
+            _log.info(
+                "ingest_folder_reread_continues root=%s done=%d after=%s",
+                root,
+                processed,
+                rel,
+            )
+            return IngestStats(total_files=total, ingested=ingested, skipped=skipped, errors=errors)
+
+    # NOTE (LUM-972, known, low): counts this slice's transient failures only, so a
+    # chain whose Ollama outage ended before its last slice logs no warning. Those
+    # files still keep ingest_version 1, and the next Rescan re-reads them.
+    none_results = _transient_ingest_failures - transient_before
+    if reread_older or resume_after:
+        _log.info(
+            "ingest_folder_reread_done root=%s reread=%d errors=%d transient=%d",
+            root,
+            ingested,
+            errors,
+            none_results,
+        )
+        if none_results:
+            _log.warning(
+                "ingest_folder_reread_incomplete root=%s transient=%d: Ollama or Qdrant "
+                "was unavailable; those files keep their old index and the next Rescan "
+                "re-reads them",
+                root,
+                none_results,
+            )
 
     complete_folder_scan(
-        total_files=total,
+        total_files=expected_total,
         ingested=ingested,
         skipped=skipped,
         errors=errors,

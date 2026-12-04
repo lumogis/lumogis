@@ -40,3 +40,5 @@ Adopt **native, in-process layering** shipped with **LUM-127**:
 - 2026-05-14: Draft created by `/explore --headless LUM-127`.
 - 2026-05-14: **Draft (revised)** via `/review-plan --arbitrate` Round 1.
 - 2026-05-14: **Finalised** by `/verify-plan --headless` — implementation aligned with Decision; devtools linkage registries updated for **`--require-classified`**.
+- 2026-11-23: **Amended by [ADR 282](282-lum-1006-chat-context-injection-shape.md)** (LUM-1006). §3: the nonce is named in a per-request **system note**, not in a synthetic assistant line; the envelope is a user-role message just before the question. Every fragment is now wrapped and escaped, including text that already looks like a `<retrieved_chunk>` (only `pre_wrapped` origins skip). The envelope, wrapping, escaping and breakout neutralisation are otherwise unchanged.
+- 2026-12-02: **Amended by [ADR 302](302-lum-1054-block-before-history.md)** (LUM-1054). The envelope is a user-role message above the chat history (after any leading system messages), not just before the question; it falls back to just before the question when the chat is too long. The envelope itself is unchanged.

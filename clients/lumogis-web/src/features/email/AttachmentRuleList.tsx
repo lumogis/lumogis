@@ -21,6 +21,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
 
+import { useConfirm } from "@/components/page/ConfirmDialog";
+import { LoadingPlaceholder, SkeletonText } from "@/components/page/LoadingState";
 import { Button } from "@/components/ui/button";
 import type { ApiClient } from "../../api/client";
 import {
@@ -64,6 +66,7 @@ export function AttachmentRuleList({
   const [loaded, setLoaded] = useState(false);
   const [status, setStatus] = useState("");
   const [pending, setPending] = useState<Set<string>>(new Set());
+  const { confirm, dialog } = useConfirm();
 
   useEffect(() => {
     const ctrl = new AbortController();
@@ -92,7 +95,14 @@ export function AttachmentRuleList({
     overlapQ.data?.find((i) => i.source_id === sourceId && i.overlap)?.message ?? null;
 
   const onDelete = useCallback(
-    (rule: AttachmentRule) => {
+    async (rule: AttachmentRule) => {
+      // D9: deleting a rule asks first. The copy says what it does not do.
+      const ok = await confirm({
+        title: "Delete this rule?",
+        description: "Files already filed stay where they are.",
+        confirmLabel: "Delete rule",
+      });
+      if (!ok) return;
       const before = rules;
       setPending((p) => new Set(p).add(rule.id));
       // Optimistic: deleting a rule moves no documents, so the only thing that
@@ -112,14 +122,14 @@ export function AttachmentRuleList({
           }),
         );
     },
-    [client, rules],
+    [client, rules, confirm],
   );
 
   if (!loaded) {
     return (
-      <p data-testid="rules-loading" className="m-0 text-sm text-muted-foreground">
-        Loading…
-      </p>
+      <LoadingPlaceholder label="Loading rules…">
+        <SkeletonText lines={1} />
+      </LoadingPlaceholder>
     );
   }
 
@@ -137,6 +147,8 @@ export function AttachmentRuleList({
         <p data-testid="rules-empty" className="m-0 text-sm text-muted-foreground">
           No automatic filing rules. You can add one while reviewing attachments.
         </p>
+        {/* useConfirm's host must stay mounted when deleting the last rule empties the list. */}
+        {dialog}
       </section>
     );
   }
@@ -173,7 +185,7 @@ export function AttachmentRuleList({
               type="button"
               variant="outline"
               size="sm"
-              onClick={() => onDelete(rule)}
+              onClick={() => void onDelete(rule)}
               disabled={pending.has(rule.id)}
               aria-label={`Stop ${describe(rule)}`}
               title={DELETE_RULE_EXPLANATION}
@@ -183,6 +195,7 @@ export function AttachmentRuleList({
           </li>
         ))}
       </ul>
+      {dialog}
     </section>
   );
 }

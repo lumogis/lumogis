@@ -12,33 +12,14 @@
 //    (add a step to `auth/clientStateBoundary.ts`), the only copy (owner-fence it) or
 //    device/flow state (keep it).
 
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
-const SRC = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "src");
+import { SRC_DIR, stripComments, walkSourceFiles } from "../helpers/sourceFiles";
 
-function walk(dir: string): string[] {
-  const out: string[] = [];
-  for (const name of readdirSync(dir)) {
-    const full = path.join(dir, name);
-    if (statSync(full).isDirectory()) out.push(...walk(full));
-    else if (/\.(ts|tsx)$/.test(name) && !name.includes("/generated/") && !full.includes(`${path.sep}generated${path.sep}`)) {
-      out.push(full);
-    }
-  }
-  return out;
-}
-
-/** Drop comments so prose that names a forbidden call does not trip the guard. */
-function stripComments(text: string): string {
-  // Line comments first: a line comment such as `// legacy /settings/*.` must not open a block.
-  return text.replace(/(^|[^:"'`])\/\/.*$/gm, "$1").replace(/\/\*[\s\S]*?\*\//g, "");
-}
-
-const files = walk(SRC).map((f) => ({
-  rel: path.relative(SRC, f).split(path.sep).join("/"),
+const files = walkSourceFiles(SRC_DIR).map((f) => ({
+  rel: path.relative(SRC_DIR, f).split(path.sep).join("/"),
   code: stripComments(readFileSync(f, "utf8")),
 }));
 
@@ -48,21 +29,28 @@ const INVENTORY: Record<string, string> = {
   "auth/AuthProvider.tsx": "flow: login flash read — kept (never cleared wholesale)",
   "auth/clientStateBoundary.ts": "boundary: the only place that wipes per-member state",
   "components/GraphOfferLine.tsx": "device/flow: dismissed knowledge-graph offer line (a household setting, not per member) — kept",
-  "components/SecureAddressNotice.tsx": "device/flow: dismissed secure-address notice (the household address, same for every member) — kept",
+  "design/chatSavedNote.ts": "device/flow: 'chats are saved' note seen flag (LUM-1047), on this device only — kept",
   "design/devTools.ts": "device/flow: show-developer-tools display choice (LUM-993) — kept",
+  "design/followUpsShown.ts": "device/flow: suggest-follow-up-questions display choice (LUM-1041), on this device only — kept",
   "design/sidebarCollapse.ts": "device/flow: kept",
   "design/theme.ts": "device/flow: kept",
+  "design/thinkingShown.ts": "device/flow: show-the-model's-thinking display choice (LUM-1013), on this device only — kept",
   "features/admin/AdminSystemStatusView.tsx": "device/flow: admin update-dismiss — kept",
   "features/auth/ResetPasswordPage.tsx": "device/flow: login flash writer — kept",
   "features/chat/threadStore.ts": "per-member: wiped by clientStateBoundary (clearPersistedThreads)",
   "features/email/activation.ts": "per-member hint: wiped by clientStateBoundary (clearCachedEmailActivated)",
   "features/invite/InviteRedemptionPage.tsx": "flow: invite onboarding hint writer — removed by the full sign-out wipe",
   "features/me/MeProfileView.tsx": "device/flow: login flash writer — kept",
+  // VERIFY-PLAN: updated to match implementation (LUM-917 D9 writes the flash before logout()).
+  "features/me/SignOutEverywhereSection.tsx": "device/flow: login flash writer (Sign out everywhere, LUM-917) — kept",
   "features/onboarding/OnboardingGate.tsx": "flow: invite onboarding hint reader",
   "features/onboarding/useOnboardingStatus.ts": "flow: invite onboarding hint remover",
   "pwa/captureOutbox.ts": "only copy: owner-fenced by owner_user_id, never wiped",
   "pwa/drafts.ts": "per-member: wiped by clientStateBoundary (clearAllDrafts, by prefix)",
+  "pwa/install/dismissal.ts": "device/flow: iPhone install-sheet snooze (LUM-988) — kept",
+  "pwa/install/phoneAddress.ts": "device/flow: typed phone address of the household computer (LUM-988) — kept",
   "pwa/queryPersistence.ts": "per-member (empty allowlist today): wiped by clientStateBoundary (clearPersistedQueryCache)",
+  "pwa/secureAddressDismissal.ts": "device/flow: dismissed secure-address notice (the household address, same for every member) — kept",
 };
 
 describe("no wholesale storage clear (LUM-886 test 56)", () => {

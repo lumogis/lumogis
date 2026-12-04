@@ -74,6 +74,20 @@ def _seed_token(store: FakeUsersStore, user_id: str) -> str:
     return tid
 
 
+def _seed_push(store: FakeUsersStore, user_id: str) -> int:
+    pid = max(store.webpush_subscriptions, default=0) + 1
+    store.webpush_subscriptions[pid] = {
+        "id": pid,
+        "user_id": user_id,
+        "endpoint": f"https://push.example/{pid}",
+    }
+    return pid
+
+
+def _push_ids(store: FakeUsersStore, user_id: str) -> set[int]:
+    return {i for i, r in store.webpush_subscriptions.items() if r["user_id"] == user_id}
+
+
 def _seed_invite(store: FakeUsersStore, created_by: str, *, used: bool = False) -> str:
     iid = uuid.uuid4().hex
     store.invites[iid] = {
@@ -204,6 +218,18 @@ def test_delete_user_revokes_and_retains_mcp_tokens(world, users_store, audits):
     assert [a[1] for a in mcp] == [world.A]
     assert not [s for s in users_store.auth_sessions.values() if s["user_id"] == world.M]
     world.assert_untouched(world.A, world.B)
+
+
+def test_delete_user_deletes_member_instructions(world, users_store, audits):
+    """LUM-1018: the personal-instructions row goes with the account, in the same
+    transaction and before the users row."""
+    users_store.stmt_log.clear()
+    assert users_svc.delete_user(world.M, by_admin_user_id=world.A) is True
+    log = users_store.stmt_log
+    mi = [i for i, q in enumerate(log) if q.startswith("delete from member_instructions")]
+    users = [i for i, q in enumerate(log) if q.startswith("delete from users")]
+    assert len(mi) == 1 and len(users) == 1
+    assert mi[0] < users[0]
 
 
 def test_delete_route_threads_admin_id(world, users_store, audits):
@@ -370,6 +396,10 @@ def test_logout_all_revokes_mcp_tokens(world, caches):
     import main
     from tests.test_auth_phase2 import _mint
 
+    _seed_push(world.store, world.M)
+    _seed_push(world.store, world.M)
+    b_push = _seed_push(world.store, world.B)
+
     with TestClient(main.app) as client:
         r = client.post(
             "/api/v1/me/logout-all",
@@ -380,6 +410,9 @@ def test_logout_all_revokes_mcp_tokens(world, caches):
     assert world.session_revoked(world.M)
     assert world.tv(world.M) == world._tv0[world.M] + 1
     assert world.M in caches["tv"]
+    # LUM-917: the member's push subscriptions go too; another member's stay.
+    assert _push_ids(world.store, world.M) == set()
+    assert _push_ids(world.store, world.B) == {b_push}
     world.assert_untouched(world.A, world.B)
 
 
@@ -389,12 +422,18 @@ def test_logout_all_cross_origin_cookie_request_is_refused(world, monkeypatch):
     import main
 
     monkeypatch.setenv("LUMOGIS_PUBLIC_ORIGIN", "https://lumogis.example")
+    m_push = _seed_push(world.store, world.M)
     with TestClient(main.app) as client:
         client.cookies.set("lumogis_refresh", "x")
         r = client.post("/api/v1/me/logout-all", headers={"Origin": "https://evil.example"})
-    assert r.status_code in (401, 403)
+        assert r.status_code in (401, 403)
+        # Unauthenticated, same-origin: refused too (LUM-917).
+        client.cookies.clear()
+        r2 = client.post("/api/v1/me/logout-all", headers={"Origin": "https://lumogis.example"})
+        assert r2.status_code == 401
     assert not world.token_revoked(world.M)
     assert world.tv(world.M) == world._tv0[world.M]
+    assert _push_ids(world.store, world.M) == {m_push}
 
 
 # ---------------------------------------------------------------------------
@@ -414,6 +453,26 @@ def test_revoke_credentials_flags(world, users_store):
     users_svc.revoke_credentials_in_transaction(ms, world.M, revoke_mcp=False)
     assert world.session_revoked(world.M)
     assert not world.token_revoked(world.M)
+
+
+def test_revoke_credentials_push_is_opt_in(world, users_store):
+    """LUM-917: ``revoke_push`` defaults off; on, it deletes exactly one statement's worth."""
+    ms = config.get_metadata_store()
+    pushes = [_seed_push(users_store, world.M), _seed_push(users_store, world.M)]
+    users_store.stmt_log.clear()
+
+    rev = users_svc.revoke_credentials_in_transaction(ms, world.M)
+    assert rev.push_subscriptions_removed == 0
+    assert _push_ids(users_store, world.M) == set(pushes)
+    assert not [q for q in users_store.stmt_log if "delete from webpush_subscriptions" in q]
+
+    users_store.stmt_log.clear()
+    rev = users_svc.revoke_credentials_in_transaction(ms, world.M, revoke_push=True)
+    assert rev.push_subscriptions_removed == 2
+    assert _push_ids(users_store, world.M) == set()
+    assert len([q for q in users_store.stmt_log if "delete from webpush_subscriptions" in q]) == 1
+    # D9 of LUM-885: the token_version bump still comes first.
+    assert users_store.stmt_log[0].startswith("update users set token_version = token_version + 1")
 
 
 def test_finish_runs_caches_before_audits(world, monkeypatch, caches, audits, caplog):
@@ -450,6 +509,126 @@ def test_finish_survives_cache_failure(world, monkeypatch, audits, caplog):
     assert cleared == [world.M]
     assert len(_actions(audits, MCP_AUDIT)) == 1
     assert "token_version cache invalidation failed" in caplog.text
+
+
+# ---------------------------------------------------------------------------
+# 11a. Web Push subscriptions and live streams (LUM-917)
+# ---------------------------------------------------------------------------
+
+
+def test_logout_all_removes_every_push_subscription_of_the_member(world, users_store):
+    _seed_push(users_store, world.M)
+    _seed_push(users_store, world.M)
+    b_push = _seed_push(users_store, world.B)
+
+    rev = users_svc.revoke_all_credentials(world.M)
+
+    assert _push_ids(users_store, world.M) == set()
+    assert rev.push_subscriptions_removed == 2
+    assert _push_ids(users_store, world.B) == {b_push}
+
+    # A double press (or a second sign-out) is harmless.
+    again = users_svc.revoke_all_credentials(world.M)
+    assert again.push_subscriptions_removed == 0
+    assert _push_ids(users_store, world.B) == {b_push}
+
+
+@pytest.mark.parametrize("path", ["self", "admin", "cli", "disable", "demote", "promote"])
+def test_other_revocation_paths_keep_push_rows(world, users_store, path):
+    target = world.B if path == "demote" else world.M
+    seeded = {_seed_push(users_store, target), _seed_push(users_store, target)}
+
+    if path in ("self", "admin", "cli"):
+        _password_paths(world)[path]()
+    elif path == "disable":
+        users_svc.set_disabled(world.M, True, by_admin_user_id=world.A)
+    elif path == "demote":
+        users_svc.update_role(world.B, "user", by_admin_user_id=world.A)
+    else:
+        users_svc.update_role(world.M, "admin")
+
+    assert _push_ids(users_store, target) == seeded
+
+
+def _push_log_records(caplog):
+    return [r for r in caplog.records if "web push subscription" in r.getMessage()]
+
+
+def test_finish_logs_push_count_without_endpoints(world, users_store, caplog):
+    import logging
+
+    _seed_push(users_store, world.M)
+    _seed_push(users_store, world.M)
+
+    with caplog.at_level(logging.INFO, logger="services.users"):
+        users_svc.revoke_all_credentials(world.M)
+    records = _push_log_records(caplog)
+    assert len(records) == 1
+    msg = records[0].getMessage()
+    assert msg == "finish_credential_revocation: removed 2 web push subscription(s)"
+    assert "push.example" not in msg
+    assert world.M not in msg
+
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="services.users"):
+        users_svc.revoke_all_credentials(world.M)  # nothing left to remove
+    assert _push_log_records(caplog) == []
+
+
+def test_finish_survives_push_log_failure(world, users_store, monkeypatch, caches, audits):
+    _seed_push(users_store, world.M)
+    real_info = users_svc._log.info
+
+    def picky(msg, *a, **k):
+        if "web push subscription" in str(msg):
+            raise RuntimeError("log sink down")
+        return real_info(msg, *a, **k)
+
+    monkeypatch.setattr(users_svc._log, "info", picky)
+    users_svc.revoke_all_credentials(world.M)  # must not raise
+
+    assert caches["tv"] == [world.M]
+    assert len(_actions(audits, MCP_AUDIT)) == 1
+
+
+def test_finish_closes_live_streams_after_tv_cache(world, monkeypatch, caches):
+    import auth
+    from routes import events as events_mod
+
+    calls: list[tuple[str, str]] = []
+    monkeypatch.setattr(auth, "invalidate_token_version_cache", lambda u: calls.append(("tv", u)))
+    monkeypatch.setattr(
+        events_mod, "close_streams_for_user", lambda u: calls.append(("close", u)) or 1
+    )
+
+    users_svc.revoke_all_credentials(world.M)
+
+    assert calls == [("tv", world.M), ("close", world.M)]
+
+
+def test_finish_survives_stream_close_failure(world, monkeypatch, audits, caplog):
+    from routes import events as events_mod
+
+    def boom(_user_id):
+        raise RuntimeError("loop gone")
+
+    monkeypatch.setattr(events_mod, "close_streams_for_user", boom)
+    users_svc.revoke_all_credentials(world.M)  # must not raise
+
+    assert "closing live event streams failed" in caplog.text
+    assert len(_actions(audits, MCP_AUDIT)) == 1
+
+
+def test_password_change_also_closes_live_streams(world, monkeypatch):
+    """D13 covers every caller, not only logout-all."""
+    from routes import events as events_mod
+
+    closed: list[str] = []
+    monkeypatch.setattr(events_mod, "close_streams_for_user", lambda u: closed.append(u) or 0)
+
+    users_svc.change_own_password(world.M, PW, "brandnewpassword12")
+
+    assert closed == [world.M]
 
 
 # ---------------------------------------------------------------------------

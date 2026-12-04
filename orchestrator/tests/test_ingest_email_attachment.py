@@ -105,13 +105,14 @@ def test_files_the_text_under_an_email_attachment_logical_path(store):
 
 
 def test_re_ingesting_the_same_part_replaces_rather_than_duplicates_vectors(store, monkeypatch):
-    """The delete must happen BEFORE the write, or a shrinking document leaves
-    orphaned chunks that stay searchable."""
+    """The prune must happen AFTER the write (LUM-972: new points first, then the
+    path's stale ones), or a shrinking document leaves orphaned chunks that stay
+    searchable — and a failed write would have lost the old document."""
     calls: list[str] = []
 
     monkeypatch.setattr(
         ingest_mod,
-        "_delete_document_vectors_for_path",
+        "_prune_document_vectors_for_path",
         lambda **kw: calls.append(f"delete:{kw['file_path']}"),
     )
     real_write = ingest_mod._ingest_chunked_text
@@ -124,16 +125,14 @@ def test_re_ingesting_the_same_part_replaces_rather_than_duplicates_vectors(stor
 
     _ingest()
 
-    assert calls[0] == f"delete:email-attachment://{SOURCE}/{SIGNAL}/{PART}"
-    assert "write" in calls
-    assert calls.index("write") > 0
+    assert calls == ["write", f"delete:email-attachment://{SOURCE}/{SIGNAL}/{PART}"]
 
 
 def test_the_prior_chunk_count_is_passed_as_the_delete_fallback(store, monkeypatch):
     """Legacy deterministic ids are cleared by count; a wrong fallback strands them."""
     seen: dict = {}
     monkeypatch.setattr(
-        ingest_mod, "_delete_document_vectors_for_path", lambda **kw: seen.update(kw)
+        ingest_mod, "_prune_document_vectors_for_path", lambda **kw: seen.update(kw)
     )
 
     _ingest(prior_chunk_count=7)
@@ -144,7 +143,7 @@ def test_the_prior_chunk_count_is_passed_as_the_delete_fallback(store, monkeypat
 def test_a_first_filing_uses_a_zero_fallback(store, monkeypatch):
     seen: dict = {}
     monkeypatch.setattr(
-        ingest_mod, "_delete_document_vectors_for_path", lambda **kw: seen.update(kw)
+        ingest_mod, "_prune_document_vectors_for_path", lambda **kw: seen.update(kw)
     )
 
     _ingest()

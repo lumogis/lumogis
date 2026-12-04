@@ -85,4 +85,9 @@ wait_for_stack_ready "$(orchestrator_health_url)" "$HEALTH_RETRIES"
 # The stack is back on the recorded images and healthy: no update is unfinished.
 finish_update_marker "$STATE_FILE"
 log "rollback complete — orchestrator healthy"
+# LUM-1021: after a rollback that crosses a migration, this restore runs the older
+# restore.sh over the newer schema, and tables the newer release added can stop
+# pg_restore --clean. Going back for Release installs restores first, with the newer
+# image's restore.sh --reset-schema (docs/deployment/upgrading.md § Going back);
+# make rollback does not have that order yet.
 log "if data changed under the new version, restore with: make restore SNAPSHOT=<id>"

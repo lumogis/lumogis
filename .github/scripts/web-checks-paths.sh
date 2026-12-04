@@ -5,6 +5,11 @@
 # Positive match (should_run=true on pull_request) if any changed path is:
 #   - under clients/lumogis-web/ (includes openapi.snapshot.json and codegen.mjs)
 #   - .github/workflows/ci.yml or this script (the lane itself changed)
+#   - a household doc that tests/docs/userDocs.test.ts reads (LUM-1010): README.md,
+#     TELEMETRY.md, docs/help.md, docs/LUMOGIS_REFERENCE_MANUAL.md, docs/deployment/*,
+#     docs/guides/* — keep in step with HOUSEHOLD_DOCS in that test. Link targets
+#     outside these paths (docs/decisions, docs/operators, docs/public-export) are
+#     not matched, so a PR that only renames one of them is checked on push.
 # On push the lane always runs: the push gate is the one place a toolchain
 # regression on `dev` would otherwise go unseen.
 #
@@ -42,7 +47,13 @@ while IFS= read -r file || [[ -n "${file:-}" ]]; do
   [[ -z "${file}" ]] && continue
   if [[ "$file" == clients/lumogis-web/* ]] \
     || [[ "$file" == ".github/workflows/ci.yml" ]] \
-    || [[ "$file" == ".github/scripts/web-checks-paths.sh" ]]; then
+    || [[ "$file" == ".github/scripts/web-checks-paths.sh" ]] \
+    || [[ "$file" == "README.md" ]] \
+    || [[ "$file" == "TELEMETRY.md" ]] \
+    || [[ "$file" == "docs/help.md" ]] \
+    || [[ "$file" == "docs/LUMOGIS_REFERENCE_MANUAL.md" ]] \
+    || [[ "$file" == docs/deployment/* ]] \
+    || [[ "$file" == docs/guides/* ]]; then
     should=true
     break
   fi

@@ -9,13 +9,17 @@ from pydantic import Field
 from services.batch_queue import register_batch_handler
 from services.ingest import ingest_file
 
+from services import ollama_model_install
+
 
 class IngestWatchFilePayload(BaseModel):
     path: str = Field(..., min_length=1, max_length=4096)
     force: bool = False
 
 
-@register_batch_handler("ingest_watch_file", IngestWatchFilePayload)
+@register_batch_handler(
+    "ingest_watch_file", IngestWatchFilePayload, ready=ollama_model_install.jobs_may_run
+)
 def handle(*, user_id: str, payload: IngestWatchFilePayload, job_id: int) -> None:
     from services import ingest_progress as ip
 

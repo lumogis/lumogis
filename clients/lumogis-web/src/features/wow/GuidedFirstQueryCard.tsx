@@ -6,15 +6,12 @@ import type { JSX } from "react";
 import { Button } from "../../components/ui/button";
 
 import { CHIP } from "./chip";
+import { GUIDED_PROMPTS } from "./guidedPrompts";
 
-const GUIDED_PROMPTS = [
-  "What deadlines or commitments appear across my documents?",
-  "Which people or organisations show up in more than one place, and how are they connected?",
-  "Summarise recurring themes across everything Lumogis has ingested so far.",
-  "What should I follow up on based on notes and files Lumogis knows about?",
-] as const;
 
 export interface GuidedFirstQueryCardProps {
+  /** The chips to show; defaults to the prompts that need documents (LUM-216). */
+  prompts?: readonly string[];
   onPickPrompt: (prompt: string) => void;
   /** Kept for callers; the chips need no separate "type my own" action (LUM-993). */
   onTypeOwn?: () => void;
@@ -23,6 +20,7 @@ export interface GuidedFirstQueryCardProps {
 }
 
 export function GuidedFirstQueryCard({
+  prompts = GUIDED_PROMPTS,
   onPickPrompt,
   onDismiss,
   isDismissing = false,
@@ -39,7 +37,7 @@ export function GuidedFirstQueryCard({
         </Button>
       </div>
       <ul className="m-0 flex list-none flex-wrap gap-2 p-0" role="list">
-        {GUIDED_PROMPTS.map((prompt) => (
+        {prompts.map((prompt) => (
           <li key={prompt} className="min-w-0">
             <Button type="button" variant="outline" className={CHIP} onClick={() => onPickPrompt(prompt)}>
               {prompt}

@@ -9,6 +9,7 @@ models:
     model: llama3.2:3b
     base_url: http://ollama:11434/v1
     tools: false
+    vision: false
     context_budget: 8192
 
 tasks:

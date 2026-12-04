@@ -5,7 +5,7 @@ import type { Mock } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-import { toast } from "sonner";
+import { notifyDone } from "../../../src/copy/feedback";
 
 import { ApiClient } from "../../../src/api/client";
 import { AccessTokenStore } from "../../../src/api/tokens";
@@ -14,8 +14,13 @@ import { EmailSignalsView } from "../../../src/features/signals/EmailSignalsView
 import { jsonResponse } from "../../helpers/jsonResponse";
 import { seedSignedInDevice } from "../../helpers/signedInDevice";
 
-// Success messages are sonner toasts (LUM-993); there is no Toaster in this tree.
-vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+// Success messages are toasts through copy/feedback (LUM-993); there is no Toaster in this tree.
+vi.mock("../../../src/copy/feedback", () => ({
+  notifySaved: vi.fn(),
+  notifyRemoved: vi.fn(),
+  notifyDone: vi.fn(),
+  notifyError: vi.fn(),
+}));
 
 // LUM-886: this suite mounts a real AuthProvider; mark the device as already reconciled so the
 // first-sign-in wipe does not remove the view's own queries.
@@ -172,7 +177,7 @@ describe("EmailSignalsView", () => {
     fireEvent.click(screen.getByLabelText("Sync now Personal"));
     await waitFor(() => expect(syncSpy).toHaveBeenCalled());
     expect(String(syncSpy.mock.calls[0][0])).toContain("/sources/src-1/sync");
-    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Sync queued."));
+    await waitFor(() => expect(notifyDone).toHaveBeenCalledWith("Sync queued."));
   });
 
   // The "…" menu holds the mode switch; the card says what is stored either way.
@@ -196,7 +201,7 @@ describe("EmailSignalsView", () => {
     await userEvent.click(await screen.findByRole("menuitem", { name: "Switch to full messages" }));
     await waitFor(() => expect(patches).toEqual([{ full_ingest: true }]));
     await waitFor(() =>
-      expect(toast.success).toHaveBeenCalledWith(
+      expect(notifyDone).toHaveBeenCalledWith(
         "Switched to full messages (waiting for the household admin to allow it).",
       ),
     );

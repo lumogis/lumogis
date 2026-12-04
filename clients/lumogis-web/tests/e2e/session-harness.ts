@@ -50,7 +50,7 @@ function uuidV4(): string {
  * playwright.config.ts), so we reuse the page context's shared cookie jar via
  * `page.request` and call POST /api/v1/auth/refresh instead.
  */
-async function mintAccessToken(page: Page): Promise<string> {
+export async function mintAccessToken(page: Page): Promise<string> {
   const origin = process.env.PLAYWRIGHT_BASE_URL ?? "http://127.0.0.1";
   // Run refresh in the page (not page.request): the HttpOnly refresh cookie path is
   // /api/v1/auth and is reliably attached to same-origin fetch with credentials.
@@ -128,4 +128,49 @@ export async function createEndedSession(
       `after ${maxAttempts} attempts (${maxAttempts * intervalMs} ms). ` +
       "Is the summarization batch worker running on the stack under test?",
   );
+}
+
+export interface SeededChat {
+  conversation_id: string;
+  title: string;
+}
+
+/**
+ * Save a chat on the server the way the legacy upload does (LUM-994): the real
+ * `PUT /api/v1/conversations/{id}` then one real `POST .../messages` per message, in
+ * order. The writer the chat route uses (`begin_turn` / `finish_turn`) is NOT run here
+ * and needs a model; `chat-saved-live.spec.ts` covers it. Messages from this route count
+ * as already summarised, so the chat is listed straight away with no summary, which is
+ * what the history spec wants.
+ */
+export async function seedSavedChat(
+  page: Page,
+  input: {
+    title: string;
+    messages?: EndedSessionMessage[];
+    conversationId?: string;
+  },
+): Promise<SeededChat> {
+  const conversationId = input.conversationId ?? uuidV4();
+  const messages = input.messages ?? [
+    { role: "user", content: "What did the roofer quote for the garage roof?" },
+    { role: "assistant", content: "They quoted 2,400 for the garage roof last spring." },
+  ];
+  const token = await mintAccessToken(page);
+  const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+
+  const put = await page.request.put(`/api/v1/conversations/${conversationId}`, {
+    headers,
+    data: { title: input.title, model: "e2e" },
+  });
+  expect(put.ok(), `seedSavedChat: PUT conversation failed (HTTP ${put.status()})`).toBeTruthy();
+
+  for (const m of messages) {
+    const res = await page.request.post(`/api/v1/conversations/${conversationId}/messages`, {
+      headers,
+      data: { message_id: uuidV4(), role: m.role, content: m.content, model: "e2e" },
+    });
+    expect(res.ok(), `seedSavedChat: POST message failed (HTTP ${res.status()})`).toBeTruthy();
+  }
+  return { conversation_id: conversationId, title: input.title };
 }

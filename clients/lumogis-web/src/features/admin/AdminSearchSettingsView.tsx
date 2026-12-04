@@ -9,9 +9,10 @@
 // switch, the restart/health state as Alerts; model name and the manual restart
 // instructions live in a collapsed "Details".
 
+import { notifySaved } from "@/copy/feedback";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { fetchAdminStackStatus } from "../../api/adminStackStatus";
 import {
@@ -23,8 +24,8 @@ import {
   putAdminRerankerEnabled,
   restartStack,
 } from "../../api/searchSettings";
-import { ApiError } from "../../api/client";
 import { useAuth } from "../../auth/AuthProvider";
+import { ErrorAlert } from "../../components/page/ErrorAlert";
 import { ErrorState } from "../../components/page/ErrorState";
 import { LoadingPlaceholder, SkeletonText } from "../../components/page/LoadingState";
 import { PageSection, Row } from "../../components/page/PageSection";
@@ -33,13 +34,8 @@ import { Button } from "../../components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../../components/ui/collapsible";
 import { Label } from "../../components/ui/label";
 import { Switch } from "../../components/ui/switch";
+import { describeError, type DescribedError } from "../../copy/errors";
 import { pollOrchestratorHealth } from "./pollOrchestratorHealth";
-
-function errMsg(e: unknown): string {
-  if (e instanceof ApiError) return e.detail;
-  if (e instanceof Error) return e.message;
-  return "Request failed";
-}
 
 type RestartPhase = "idle" | "polling" | "timeout" | "done";
 
@@ -47,7 +43,7 @@ export function AdminSearchSettingsView(): JSX.Element {
   const { client } = useAuth();
   const queryClient = useQueryClient();
   const [rerankerEnabled, setRerankerEnabled] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<DescribedError | null>(null);
   const [restartPhase, setRestartPhase] = useState<RestartPhase>("idle");
   const [restartStatus, setRestartStatus] = useState<string | null>(null);
   const [savedNeedsManualRestart, setSavedNeedsManualRestart] = useState(false);
@@ -56,6 +52,11 @@ export function AdminSearchSettingsView(): JSX.Element {
     queryKey: ["admin", "search-settings"],
     queryFn: () => fetchAdminSearchSettings(client),
   });
+
+  const loadError = useMemo(
+    () => (q.error ? describeError(q.error, { action: "load the search settings" }) : null),
+    [q.error],
+  );
 
   const stackQ = useQuery({
     queryKey: ["admin", "stack-status"],
@@ -73,11 +74,12 @@ export function AdminSearchSettingsView(): JSX.Element {
     onSuccess: (data) => {
       setError(null);
       queryClient.setQueryData(["admin", "search-settings"], data);
+      notifySaved("search settings");
       if (!stackControlReachable) {
         setSavedNeedsManualRestart(true);
       }
     },
-    onError: (e) => setError(errMsg(e)),
+    onError: (e) => setError(describeError(e, { action: "save the search settings" })),
   });
 
   async function runRestartPoll(): Promise<void> {
@@ -111,7 +113,7 @@ export function AdminSearchSettingsView(): JSX.Element {
     onError: (e) => {
       setRestartPhase("idle");
       setRestartStatus(null);
-      setError(errMsg(e));
+      setError(describeError(e, { action: "save the search settings and restart" }));
     },
   });
 
@@ -128,7 +130,11 @@ export function AdminSearchSettingsView(): JSX.Element {
   if (q.isError) {
     return (
       <div data-testid="retrieval-settings-page">
-        <ErrorState message={errMsg(q.error)} onRetry={() => void q.refetch()} />
+        <ErrorState
+          message={loadError?.message ?? "Lumogis couldn't load the search settings."}
+          details={loadError?.details}
+          onRetry={() => void q.refetch()}
+        />
       </div>
     );
   }
@@ -180,7 +186,7 @@ export function AdminSearchSettingsView(): JSX.Element {
 
         {persisted.reranker_pending_restart ? (
           <Alert role="status" className="mt-3">
-            <AlertDescription>Change pending — restart orchestrator to apply.</AlertDescription>
+            <AlertDescription>Change pending — restart Lumogis to apply.</AlertDescription>
           </Alert>
         ) : dirty ? (
           <Alert role="status" className="mt-3">
@@ -191,8 +197,8 @@ export function AdminSearchSettingsView(): JSX.Element {
         {savedNeedsManualRestart && !stackControlReachable ? (
           <Alert role="status" className="mt-3">
             <AlertDescription>
-              Settings saved. Restart the Lumogis orchestrator process manually (Docker: recreate the
-              orchestrator container; Lumogis Server: restart from the server tray or supervisor).
+              Settings saved. Restart Lumogis manually (Docker: recreate the
+              Lumogis container; Lumogis Server: restart from the server tray or supervisor).
             </AlertDescription>
           </Alert>
         ) : null}
@@ -216,11 +222,7 @@ export function AdminSearchSettingsView(): JSX.Element {
           </Alert>
         ) : null}
 
-        {error ? (
-          <Alert variant="destructive" className="mt-3">
-            <AlertDescription>{error}</AlertDescription>
-          </Alert>
-        ) : null}
+        <ErrorAlert error={error} className="mt-3" />
 
         <div className="mt-4 flex flex-wrap gap-2">
           <Button type="button" disabled={busy || !dirty} onClick={() => saveMutation.mutate()}>
@@ -249,7 +251,7 @@ export function AdminSearchSettingsView(): JSX.Element {
         <CollapsibleContent keepMounted className="flex flex-col gap-2 pt-2 text-sm">
           <p className="m-0">
             Model: {BGE_RERANKER_MODEL} (about {BGE_RERANKER_RAM_ESTIMATE} of memory), downloaded from HuggingFace on
-            first use. Turning it on or off needs an orchestrator restart.
+            first use. Turning it on or off needs a Lumogis restart.
           </p>
           <p className="m-0 text-muted-foreground">
             To follow the first download, run <code className="font-mono">docker compose logs orchestrator</code>.

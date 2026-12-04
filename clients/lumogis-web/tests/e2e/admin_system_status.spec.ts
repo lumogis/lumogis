@@ -36,18 +36,17 @@ test.describe("LUM-178 admin system status", () => {
 
     await expect(section.getByText(/^loading/i)).toHaveCount(0, { timeout: 60_000 });
 
-    await expect(
-      section.getByRole("heading", { name: /^services$/i, level: 2 }).or(section.getByRole("alert")),
-    ).toBeVisible({ timeout: 5_000 });
-
-    const hasAlert = (await section.getByRole("alert").count()) > 0;
-    if (!hasAlert) {
-      await expect(section.getByRole("heading", { name: /^disk space$/i, level: 2 })).toBeVisible();
-      await expect(
-        section.getByRole("heading", { name: /^ollama models$/i, level: 2 }),
-      ).toBeVisible();
-      await expect(section.getByRole("table").first()).toBeVisible();
-    }
+    // LUM-1011: this spec never ran in CI before (no admin gate) and had gone stale. The panel is
+    // definition lists since LUM-993, not tables, and a fresh stack shows an alert in the Backups
+    // card ("No DR snapshots directory yet") beside a fully loaded Services card, so "an alert means
+    // the panel failed to load" no longer holds. Assert the cards that mean "loaded" instead.
+    await expect(section.getByRole("heading", { name: /^services$/i, level: 2 })).toBeVisible({
+      timeout: 5_000,
+    });
+    await expect(section.getByRole("heading", { name: /^disk space$/i, level: 2 })).toBeVisible();
+    await expect(section.getByRole("heading", { name: /^local ai models$/i, level: 2 })).toBeVisible();
+    // One of the services Core always knows about, so an empty Services card cannot pass.
+    await expect(section.getByRole("term").filter({ hasText: /^Orchestrator$/ })).toBeVisible();
   });
 
   test("shows DR backup panel for admin", async ({ page }) => {
@@ -89,5 +88,29 @@ test.describe("LUM-178 admin system status", () => {
 
     await expect(page).toHaveURL(/\/settings\/health$/);
     await expect(page.getByRole("heading", { level: 1, name: "Health and backups" })).toBeVisible();
+  });
+
+  // LUM-1047: the "How answers were rated" card shows friendly model names and counts. The counts
+  // route and the model catalog are MOCKED: what Core counts is proved in pytest.
+  test("shows how answers were rated, per model", async ({ page }) => {
+    await page.route("**/api/v1/admin/answer-ratings", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ models: [{ model: "mock-a", up: 3, down: 1 }] }),
+      }),
+    );
+    await page.route("**/api/v1/models", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ models: [{ id: "mock-a", label: "Mock A", enabled: true, is_local: true }] }),
+      }),
+    );
+    await loginWithSmokeCredentials(page);
+    await page.goto("/settings/health");
+    const card = page.getByRole("region", { name: "How answers were rated" });
+    await expect(card).toBeVisible({ timeout: 30_000 });
+    await expect(card.getByRole("row", { name: /Local · Mock A/ })).toContainText("31");
   });
 });

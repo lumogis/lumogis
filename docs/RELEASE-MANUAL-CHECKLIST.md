@@ -45,6 +45,7 @@ The MS ids below stay valid: the coverage matrices cite them. Each maps to the s
 | — | Knowledge graph on and off (LUM-989): turning it on needs no confirmation on a 16 GB runner, entities appear, turning it off leaves everything healthy | `GRAPH-ON`, `GRAPH-ENTITIES`, `GRAPH-OFF` | graph |
 | — | Update from the previous stable release, including from sign-in off (0.13.x), turning sign-in on afterwards, and going back | `UPGRADE-PREV`, `UPGRADE-PULL`, `UPGRADE-SIGNIN`, `UPGRADE-BACK` | upgrade |
 | — | Secure address with a staging certificate (LUM-331), once the name service has its CI scope | `SECURE-ADDRESS` | secure-address |
+| — | Secure address timed out while Core showed a name-service error: the smoke asks the name service and reports an outage, a refused CI value, no certificate budget here, or (inferred) a used-up CI budget, with Core's last state (SECURE-ADDRESS then reads `na`). Required: the release waits for a rerun | `NAME-SERVICE` | secure-address |
 | — | Disk, memory and time of each runner, as evidence | `RUNNER-FOOTPRINT` | install, graph |
 
 ## Still manual
@@ -57,6 +58,9 @@ Each row says why it is not in CI.
 | **MS-008-UI** | The admin dashboard shows data **in a browser** | The smoke drives the API, not the browser. A Playwright smoke against the release install is a Later item of LUM-997. |
 | **MS-PHONE** | A phone or laptop on the home Wi-Fi reaches the secure address, installs the app and uses notifications | Needs real phones and routers. One-time, LUM-331 Pass 8. |
 | **MS-MIC** | Dictation with a real microphone in a phone browser | Needs a microphone and a phone. One-time, LUM-331 Pass 8 / LUM-1005. |
+| **MS-CHAT-SCROLL** | Chat follows a streaming answer on iOS Safari (momentum scroll) and "Jump to latest" brings it back | Needs a real iPhone: jsdom has no momentum scrolling. LUM-1015. |
+| **MS-CHAT-SR** | A screen reader (NVDA or VoiceOver) announces each finished chat answer once, not every token | Needs a real screen reader; the automated test proves only the DOM contract. LUM-1015. |
+| **MS-CHAT-ATTACH-PHONE** | Attach a photo in a chat from a real phone: an iPhone photo (HEIC in the library) arrives as JPEG and reads; Android's picker offers camera and gallery | Needs real phones: Playwright cannot open an OS file picker or reproduce iOS's HEIC→JPEG transcode. LUM-1017. |
 | **MS-007** | Meeting brief produces valid Markdown | N/A while the feature is not in the release. |
 
 ## N/A rule

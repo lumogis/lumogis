@@ -109,7 +109,9 @@ primary, persona-parity layer and Layer 2 strictly additive.
 - **A native (non-Docker) hard-containment path is wanted** — Layer 2 cannot cover it; a host-firewall
   story would be needed.
 - **A dynamic Core-push reload control plane** — if static regen + operator reload proves too manual
-  at scale (also an ADR-173 residual).
+  at scale (also an ADR-173 residual). **Addressed by [ADR 304](304-lum-758-imap-egress-allow-reload.md)
+  (LUM-758, 2026-12-03):** the proxy watches its own allow directory and reloads on a real content
+  change; Core sends no command.
 - **Per-user egress discrimination** — Squid `src` ACLs key on source IP and all users share Core's
   IP, so true per-user Layer-2 scoping needs proxy-auth; per-user tightening otherwise lives in
   Layer 1.

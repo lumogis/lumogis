@@ -131,7 +131,11 @@ function ShellRoutes(): JSX.Element {
         <AppErrorBoundary>
         <Routes>
           <Route path="/" element={<Navigate to="/chat" replace />} />
-          <Route path="/chat" element={<ChatPage />} />
+          {/* LUM-1014: different keys, so React Router never carries one page's state (a temporary
+              thread, a pending chat id) into the other. A future route that renders ChatPage must
+              pick a key deliberately: a shared key is shared state. */}
+          <Route path="/chat/temporary" element={<ChatPage key="temporary" temporary />} />
+          <Route path="/chat/:conversationId?" element={<ChatPage key="saved" />} />
           <Route path="/documents/:documentId/chat" element={<DocumentChatPage />} />
           <Route path="/search" element={<SearchPage />} />
           <Route path="/email" element={<EmailInboxView />} />

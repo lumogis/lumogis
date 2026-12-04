@@ -21,10 +21,20 @@ Shipped behaviour pinned by the plan:
 
 from __future__ import annotations
 
+import asyncio
+import dataclasses
+import itertools
 import logging
+import threading
+import uuid as _uuid
+from functools import partial
 from typing import Any
+from typing import Callable
+from typing import NamedTuple
+from typing import Sequence
 from uuid import uuid4
 
+import anyio
 from auth import get_user
 from authz import require_user
 from fastapi import APIRouter
@@ -35,23 +45,43 @@ from fastapi import status
 from fastapi.responses import StreamingResponse
 from loop import ask
 from loop import ask_stream
+from models.api_v1 import STEPS_MAX
+from models.api_v1 import THINKING_MAX_CHARS
+from models.api_v1 import ChatAttachmentTurnInfo
 from models.api_v1 import ChatCompletionRequest
 from models.api_v1 import ChatCompletionResponse
 from models.api_v1 import ChatMessageDTO
+from models.api_v1 import ConversationMessageAppendRequest
 from models.api_v1 import DocumentCitationDTO
 from models.api_v1 import LumogisChatExtensions
 from models.api_v1 import ModelDescriptor
 from models.api_v1 import ModelsResponse
+from models.stream import StreamEvent
+from pydantic import ValidationError
 from routes.chat import _privacy_mode_blocked_response
 from routes.chat import build_injected_context
 from routes.chat import should_prepend_local_loading_note
 from routes.chat import stream_completion
 from services.connector_credentials import ConnectorNotConfigured
 from services.connector_credentials import CredentialUnavailable
+from services.conversations import EMPTY_ANSWER_TEXT
+from services.conversations import AnswerInProgressError
+from services.conversations import ConversationNotFoundError
+from services.conversations import DuplicateMessageError
+from services.conversations import ReplaceTargetNotFoundError
+from services.conversations import StaleHistoryError
+from services.conversations import begin_turn
+from services.conversations import finish_turn
+from services.conversations import path_ids_for_turn
 from services.document_scope import DocumentNotFoundError
+from services.document_scope import resolve_citation_documents
 from services.document_scope import resolve_document_file_path
+from starlette.concurrency import run_in_threadpool
 
 import config
+from services import chat_attachments as attachments_svc
+from services import context_budget
+from services import member_instructions as member_instructions_svc
 
 _log = logging.getLogger(__name__)
 
@@ -60,6 +90,442 @@ router = APIRouter(
     tags=["v1-chat"],
     dependencies=[Depends(require_user)],
 )
+
+
+# ── LUM-994: saving a turn ──────────────────────────────────────────────
+
+# What a reopened chat shows when the model ended an answer with no text; the same
+# words the browser used to show for it. Never sent back to the model.
+_EMPTY_ANSWER_TEXT = EMPTY_ANSWER_TEXT
+# The legacy ``POST /messages`` item cap (``source_refs`` max_length), read from its model.
+_MAX_SAVED_SOURCE_REFS: int = next(
+    m.max_length
+    for m in ConversationMessageAppendRequest.model_fields["source_refs"].metadata
+    if getattr(m, "max_length", None) is not None
+)
+
+
+def _final_status(text: str, error_seen: bool, ended: bool) -> tuple[str, str]:
+    """``(status, content)`` an answer is saved with.
+
+    ``error``: an error event was streamed (the saved text is what the user saw, the
+    error line included) or the source raised. ``ended`` with no non-whitespace text is
+    also an ``error`` with ``_EMPTY_ANSWER_TEXT``: a saved empty ``complete`` row would
+    be replayed to the model on every later turn. ``complete`` when the source ran to
+    its end; otherwise ``stopped`` (Stop, closed tab, dropped connection).
+    """
+    if error_seen:
+        return "error", text
+    if ended:
+        if not text.strip():
+            return "error", _EMPTY_ANSWER_TEXT
+        return "complete", text
+    return "stopped", text
+
+
+class _TurnRecorder:
+    """Passes the model's events through and remembers what the browser was sent.
+
+    Thread-safe: ``finalize`` runs in a worker thread (from the response's ``finally``)
+    while another worker may still be inside ``next()`` on the source. It accumulates
+    the contents of ``text`` **and** ``error`` events in order, exactly as
+    ``stream_completion`` forwards them (the error content is user-facing); ignores
+    ``tool_status``; notes the first error; and after ``finalize`` drops late chunks.
+    It never touches the source generator on teardown.
+
+    LUM-1013: it also keeps the model's ``thinking`` (capped at ``THINKING_MAX_CHARS``),
+    the ``step`` dicts (at most ``STEPS_MAX``) and the ``model`` event, and saves them
+    beside the answer. Thinking never joins the answer text.
+    """
+
+    def __init__(self, source: Any, finish: Callable[..., None]) -> None:
+        self._source = source
+        self._finish = finish
+        self._lock = threading.Lock()
+        self._parts: list[str] = []
+        self._error = False
+        self._cut_off = False
+        self._ended = False
+        self._finalized = False
+        self._thinking: list[str] = []
+        self._thinking_len = 0
+        self._thinking_cut = False
+        self._steps: list[dict] = []
+        self._model: str | None = None
+
+    def _note_display(self, event: Any) -> None:
+        """Remember thinking, a step or the running model (LUM-1013). Caller holds the lock."""
+        if event.type == "thinking" and event.content:
+            room = THINKING_MAX_CHARS - self._thinking_len
+            if room <= 0:
+                self._thinking_cut = True
+            else:
+                piece = event.content[:room]
+                self._thinking.append(piece)
+                self._thinking_len += len(piece)
+                if len(piece) < len(event.content):
+                    self._thinking_cut = True
+        elif event.type == "step" and isinstance(event.data, dict):
+            if len(self._steps) < STEPS_MAX:
+                step = dict(event.data)
+                if isinstance(step.get("label"), str):
+                    step["label"] = step["label"][:80]
+                if isinstance(step.get("tool"), str):
+                    step["tool"] = step["tool"][:128]
+                self._steps.append(step)
+        elif event.type == "model":
+            self._model = event.content or None
+
+    def __iter__(self):
+        try:
+            for event in self._source:
+                with self._lock:
+                    if not self._finalized and event.type in ("text", "error"):
+                        self._parts.append(event.content)
+                        if event.type == "error":
+                            self._error = True
+                    elif not self._finalized and event.type == "cut_off":
+                        self._cut_off = True  # LUM-1015
+                    elif not self._finalized:
+                        self._note_display(event)
+                yield event
+        except Exception:
+            with self._lock:
+                self._error = True
+            raise
+        with self._lock:
+            self._ended = True
+
+    def finalize(self) -> None:
+        """Save the answer once. Idempotent; never raises (``finish_turn`` swallows)."""
+        with self._lock:
+            if self._finalized:
+                return
+            self._finalized = True
+            text, error, ended = "".join(self._parts), self._error, self._ended
+            cut_off = self._cut_off
+            thinking = "".join(self._thinking)
+            if self._thinking_cut:
+                thinking += "…"
+            steps = list(self._steps)
+            model = self._model
+        status_, content = _final_status(text, error, ended)
+        if status_ == "error" and content == _EMPTY_ANSWER_TEXT:
+            _log.info("api_v1.chat: the model returned no content (answer saved as error)")
+        # An error wins over a cut-off; Stop before the end is "stopped" (LUM-1015).
+        # Only what exists is passed, so a plain turn calls ``finish`` exactly as before.
+        extra: dict[str, Any] = {}
+        if thinking.strip():
+            extra["thinking"] = thinking
+        if steps:
+            extra["steps"] = steps
+        if model:
+            extra["model"] = model
+        self._finish(
+            content=content,
+            status=status_,
+            cut_off=cut_off and status_ == "complete",
+            **extra,
+        )
+
+
+# LUM-1015: an SSE comment line every this many seconds while the model has produced
+# nothing, so the browser can tell a slow model from a dead connection.
+_HEARTBEAT_S = 15.0
+_PING = ": ping\n\n"
+
+
+def _consume_task_result(task: "asyncio.Future[Any]") -> None:
+    """Retrieve a late exception of an abandoned ``next()``, so it is never logged unretrieved."""
+    if not task.cancelled():
+        task.exception()
+
+
+async def _iterate_abandonable(iterable: Any, *, heartbeat_s: float | None = None):
+    """Async view of a sync iterator whose worker thread can be abandoned on cancel.
+
+    With ``heartbeat_s`` it yields ``": ping\\n\\n"`` each time that many seconds pass
+    while the next item is still being waited for (LUM-1015). The pings are written
+    after ``stream_completion``, so ``_TurnRecorder`` never sees them. A ping write that
+    fails (client gone) makes Starlette cancel or close the response; the generator then
+    leaves through the ``finally``, which abandons the worker thread exactly as a cancel
+    does. A silent model no longer hides a dead client until its next token.
+    """
+    iterator = iter(iterable)
+    done = object()
+    if heartbeat_s is None:
+        while True:
+            item = await anyio.to_thread.run_sync(next, iterator, done, abandon_on_cancel=True)
+            if item is done:
+                return
+            yield item
+    while True:
+        task = asyncio.ensure_future(
+            anyio.to_thread.run_sync(next, iterator, done, abandon_on_cancel=True)
+        )
+        try:
+            while True:
+                finished, _ = await asyncio.wait({task}, timeout=heartbeat_s)
+                if finished:
+                    break
+                yield _PING
+            item = task.result()
+        finally:
+            if not task.done():
+                task.cancel()
+            task.add_done_callback(_consume_task_result)
+        if item is done:
+            return
+        yield item
+
+
+class _SavingStreamingResponse(StreamingResponse):
+    """A ``StreamingResponse`` that saves the answer however the request ends.
+
+    The save lives on the **response**, not in a body generator: when a disconnect is
+    noticed while the body iterator is suspended at ``yield``, Starlette never closes
+    it, so a generator ``finally`` would run only at garbage collection. Every way out of
+    ``__call__`` — normal end, cancellation from the disconnect task group,
+    ``ClientDisconnect``, any exception — passes through this ``finally``.
+    """
+
+    def __init__(self, content: Any, *, on_close: Callable[[], None], **kwargs: Any) -> None:
+        # Starlette iterates a sync body in a worker thread that a cancellation cannot
+        # interrupt: ``to_thread.run_sync`` defers the cancel until ``next()`` returns, so
+        # a disconnect while the model is between tokens would keep this ``__call__`` — and
+        # the ``finally`` below — waiting. An abandonable iteration lets the cancel through
+        # at once; the orphaned ``next()`` finishes on its own and the recorder drops it.
+        if not hasattr(content, "__aiter__"):
+            content = _iterate_abandonable(content)
+        super().__init__(content, **kwargs)
+        self._on_close = on_close
+
+    async def __call__(self, scope, receive, send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            with anyio.CancelScope(shield=True):
+                await run_in_threadpool(self._on_close)
+
+
+def _uuid_or_422(value: str, error: str) -> str:
+    try:
+        return str(_uuid.UUID(value))
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"error": error},
+        ) from exc
+
+
+class TurnIdsIn(NamedTuple):
+    """The validated ids of a saved turn (LUM-994, ``replaces_message_id`` LUM-1015)."""
+
+    conversation_id: str
+    user_message_id: str
+    after_message_id: str | None
+    replaces_message_id: str | None = None
+
+
+def _validate_turn_ids(body: ChatCompletionRequest) -> TurnIdsIn | None:
+    """Validate the LUM-994 ids and ``replaces_message_id``; ``None`` when nothing is saved."""
+    if body.conversation_id is None:
+        if (
+            body.user_message_id is not None
+            or body.after_message_id is not None
+            or body.replaces_message_id is not None
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail={"error": "invalid_conversation_id"},
+            )
+        return None
+    conversation_id = _uuid_or_422(body.conversation_id, "invalid_conversation_id")
+    if body.user_message_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"error": "user_message_id_required"},
+        )
+    user_message_id = _uuid_or_422(body.user_message_id, "invalid_message_id")
+    after = (
+        _uuid_or_422(body.after_message_id, "invalid_message_id")
+        if body.after_message_id is not None
+        else None
+    )
+    if body.document_id is not None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"error": "conversation_with_document_unsupported"},
+        )
+    replaces: str | None = None
+    if body.replaces_message_id is not None:
+        if after is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail={"error": "after_message_id_required"},
+            )
+        if not body.stream:
+            # ``begin_turn`` commits before ``ask()``, so a provider failure would leave
+            # the deletion behind an HTTP error. No client needs it.
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail={"error": "replace_needs_stream"},
+            )
+        replaces = _uuid_or_422(body.replaces_message_id, "invalid_message_id")
+    return TurnIdsIn(conversation_id, user_message_id, after, replaces)
+
+
+def _validate_attachment_ids(body: ChatCompletionRequest, turn_ids: TurnIdsIn | None) -> list[str]:
+    """The request's ``attachment_ids`` as normalised, unique UUID strings (LUM-1017).
+
+    Attachments live in a chat, so they need a ``conversation_id``. More than 10 items is
+    refused by the request model (422).
+    """
+    if not body.attachment_ids:
+        return []
+    if turn_ids is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"error": "attachments_need_conversation"},
+        )
+    ids = [_uuid_or_422(i, "invalid_attachment_id") for i in body.attachment_ids]
+    if len(set(ids)) != len(ids):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"error": "duplicate_attachment_id"},
+        )
+    return ids
+
+
+def _attachment_http_error(exc: Exception) -> HTTPException | None:
+    """The contract's HTTP error for an attachment refusal, or ``None`` for any other error."""
+    if isinstance(exc, attachments_svc.AttachmentNotFound):
+        return HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail={"error": "attachment_not_found"}
+        )
+    codes = (
+        (attachments_svc.AttachmentNotReady, "attachment_not_ready"),
+        (attachments_svc.AttachmentFailed, "attachment_failed"),
+        (attachments_svc.AttachmentInOtherChat, "attachment_in_other_chat"),
+        (attachments_svc.AttachmentAlreadySent, "attachment_already_sent"),
+    )
+    for cls, code in codes:
+        if isinstance(exc, cls):
+            return HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={"error": code, "attachment_ids": list(exc.ids)},
+            )
+    return None
+
+
+def _source_refs_for_save(citations: list[DocumentCitationDTO]) -> list[dict] | None:
+    """The first SSE chunk's citation dicts, under the same rules as ``POST /messages``.
+
+    One copy of the limits: the item cap is read from, and the size rules run through,
+    ``ConversationMessageAppendRequest`` (the legacy route's model). Each ref also keeps
+    its ``document_id`` (re-checked per reader on every read, never a grant) and
+    ``snippet`` (LUM-1015). When the snippets push the list over the limits (non-ASCII
+    text is 6 bytes a character once JSON-escaped) it is validated again without them;
+    if that fails too the refs are not saved, the answer is.
+    """
+    # VERIFY-PLAN: reuse the append model's limits instead of copying them (Step 4g).
+    chosen = citations[:_MAX_SAVED_SOURCE_REFS]
+    if not chosen:
+        return None
+
+    def build(with_snippets: bool) -> list[dict]:
+        out = []
+        for c in chosen:
+            ref: dict = {
+                "chunk_index": c.chunk_index,
+                "file_path": c.file_path,
+                "score": c.score,
+                "score_kind": c.score_kind,
+            }
+            if c.document_id is not None:
+                ref["document_id"] = c.document_id
+            # LUM-972: two small ints; kept in the no-snippet retry too.
+            if c.page_start is not None:
+                ref["page_start"] = c.page_start
+            if c.page_end is not None:
+                ref["page_end"] = c.page_end
+            if with_snippets and c.snippet is not None:
+                ref["snippet"] = c.snippet
+            out.append(ref)
+        return out
+
+    for with_snippets in (True, False):
+        refs = build(with_snippets)
+        try:
+            ConversationMessageAppendRequest(
+                message_id=str(_uuid.uuid4()), role="assistant", content="", source_refs=refs
+            )
+        except ValidationError:
+            continue
+        return refs
+    return None
+
+
+def _begin_turn_or_http(
+    *,
+    user_id: str,
+    ids: TurnIdsIn,
+    question: str,
+    seed: list[ChatMessageDTO],
+    model: str,
+    attachment_ids: list[str] | None = None,
+):
+    """``begin_turn`` with its failures mapped to the contract's HTTP errors."""
+    conversation_id, user_message_id, after_message_id, replaces_message_id = ids
+    try:
+        return begin_turn(
+            user_id=user_id,
+            conversation_id=conversation_id,
+            user_message_id=user_message_id,
+            after_message_id=after_message_id,
+            question=question,
+            seed=seed,
+            model=model,
+            replaces_message_id=replaces_message_id,
+            attachment_ids=attachment_ids or (),
+        )
+    except ConversationNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"error": "conversation_not_found"},
+        ) from exc
+    except DuplicateMessageError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"error": "duplicate_message_id"},
+        ) from exc
+    except StaleHistoryError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"error": "stale_history"},
+        ) from exc
+    except ReplaceTargetNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"error": "message_not_found"},
+        ) from exc
+    except AnswerInProgressError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"error": "answer_in_progress"},
+        ) from exc
+    except Exception as exc:  # noqa: BLE001 — the model must not run without a saved question
+        refusal = _attachment_http_error(exc)
+        if refusal is not None:
+            # Raised by ``bind_for_turn`` under the lock: the whole turn rolled back, so
+            # the question was not saved either.
+            _log.info("api_v1.chat: attachments refused at save (%s)", type(exc).__name__)
+            raise refusal from exc
+        _log.warning("api_v1.chat: could not save the turn (%s)", type(exc).__name__)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"error": "conversation_store_unavailable"},
+        ) from exc
 
 
 def _validate_messages(messages: list[ChatMessageDTO]) -> None:
@@ -96,8 +562,132 @@ def _citations_to_dto(citations) -> list[DocumentCitationDTO]:
             file_path=c.file_path,
             score=c.score,
             score_kind=c.score_kind,
+            document_id=c.document_id,
+            snippet=c.snippet if c.document_id is not None else None,
+            page_start=getattr(c, "page_start", None),
+            page_end=getattr(c, "page_end", None),
         )
         for c in citations
+    ]
+
+
+def _link_citations(user: Any, citations: list) -> list:
+    """Resolve each citation to the library document this caller may open (LUM-1015).
+
+    The key is ``(file_path, scope, owner)`` of the chunk the model was given, so two
+    members' ``report.pdf`` never cross. A citation that resolves to nothing loses its
+    snippet: the stream's one "no link, no snippet" rule. A lookup failure never fails
+    the chat: every citation is returned with no ``document_id`` and no snippet.
+    """
+    if not citations:
+        return citations
+    try:
+        found = resolve_citation_documents(
+            user,
+            [(c.file_path, c.scope, c.owner_user_id) for c in citations if c.owner_user_id],
+        )
+    except Exception as exc:  # noqa: BLE001 — a lookup failure must not fail the chat
+        _log.warning("api_v1.chat: citation lookup failed (%s)", type(exc).__name__)
+        found = {}
+    linked = []
+    for c in citations:
+        doc_id = found.get((c.file_path, c.scope, c.owner_user_id or ""))
+        linked.append(
+            dataclasses.replace(
+                c, document_id=doc_id, snippet=c.snippet if doc_id is not None else None
+            )
+        )
+    return linked
+
+
+def _load_attachment_context(
+    *,
+    user_id: str,
+    turn_ids: TurnIdsIn | None,
+    attachment_ids: list[str],
+    model: str,
+) -> tuple[
+    list[attachments_svc.TurnAttachment],
+    list[attachments_svc.TurnAttachment],
+    attachments_svc.ImageSelection,
+]:
+    """Check this turn's attachments, then load the chat's context files and choose photos.
+
+    Returns ``(this turn's attachments, the context list, the photo selection)``. Every
+    refusal (not found, still reading, failed, in another chat) is raised here, before the
+    model runs and before anything is saved. When the member sent attachments, a failure to
+    load them refuses the turn (503); a failure to load only the chat's *earlier* files
+    (a degraded read) is logged and the turn goes on without them.
+    """
+    empty = attachments_svc.ImageSelection([], 0, [])
+    if turn_ids is None:
+        return [], [], empty
+    current: list[attachments_svc.TurnAttachment] = []
+    if attachment_ids:
+        try:
+            current = attachments_svc.load_for_turn(
+                user_id=user_id, ids=attachment_ids, conversation_id=turn_ids.conversation_id
+            )
+        except Exception as exc:  # noqa: BLE001
+            refusal = _attachment_http_error(exc)
+            if refusal is not None:
+                _log.info(
+                    "api_v1.chat: attachments refused user=%s count=%d (%s)",
+                    user_id,
+                    len(attachment_ids),
+                    type(exc).__name__,
+                )
+                raise refusal from exc
+            _log.warning("api_v1.chat: attachment check failed (%s)", type(exc).__name__)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail={"error": "attachment_context_failed"},
+            ) from exc
+    budget = context_budget.get_budget(model)
+    try:
+        # LUM-1014: earlier files come from the path this turn follows (the shown path, or a
+        # replace target's ancestors), never from an abandoned version.
+        path_ids = path_ids_for_turn(
+            user_id, turn_ids.conversation_id, turn_ids.replaces_message_id
+        )
+        ctx = attachments_svc.context_attachments(
+            user_id=user_id,
+            conversation_id=turn_ids.conversation_id,
+            current=current,
+            path_message_ids=path_ids,
+            max_chars=attachments_svc.context_text_chars(budget),
+        )
+    except Exception as exc:  # noqa: BLE001
+        _log.warning("api_v1.chat: attachment context failed (%s)", type(exc).__name__)
+        if current:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail={"error": "attachment_context_failed"},
+            ) from exc
+        return [], [], empty
+    if not ctx:
+        return current, [], empty
+    try:
+        selection = attachments_svc.images_for_model(ctx, model=model, budget_tokens=budget)
+    except Exception as exc:  # noqa: BLE001 - no photos is a degraded answer, not a failed turn
+        _log.warning("api_v1.chat: photo selection failed (%s)", type(exc).__name__)
+        selection = empty
+    return current, ctx, selection
+
+
+def _attachment_turn_info(
+    current: list[attachments_svc.TurnAttachment],
+    images: attachments_svc.ImageSelection,
+    report: dict[str, str],
+) -> list[ChatAttachmentTurnInfo]:
+    """What this turn did with each attachment it carried (not the chat's earlier ones)."""
+    return [
+        ChatAttachmentTurnInfo(
+            attachment_id=a.id,
+            image_sent=a.id in images.attachment_ids,
+            text=report.get(a.id, "none"),  # type: ignore[arg-type]
+        )
+        for a in current
     ]
 
 
@@ -106,8 +696,27 @@ def _resolve_scoped_injection(
     request: Request,
     *,
     chat_model: str,
-) -> tuple[str, list[dict], set[str], list[DocumentCitationDTO], bool]:
-    """When document_id is set, resolve path and inject scoped context."""
+    attachments: Sequence[attachments_svc.TurnAttachment] = (),
+    image_tokens: int = 0,
+    attachment_report: dict[str, str] | None = None,
+    member_tokens: int = 0,
+    history_fit_out: dict | None = None,
+) -> tuple[str, list[dict], set[str], list[DocumentCitationDTO], bool, str | None]:
+    """When document_id is set, resolve path and inject scoped context.
+
+    ``member_tokens`` (LUM-1018) is the cost of the member's personal-instructions block,
+    which the caller joins into the system string; it comes off the history share.
+
+    ``attachments`` and ``image_tokens`` (LUM-1017) go to ``build_injected_context``;
+    ``attachment_report`` is filled with how much of each file's text went in (id to
+    "whole", "partial" or "none"). A failed injection normally answers with no context at
+    all; with attachments that would answer as if no file were attached, so it is tried
+    once more without retrieval, and if that fails the turn is refused (503), unsaved.
+
+    ``history_fit_out`` (LUM-1013) is an out-parameter, like ``attachment_report``: when
+    the injection succeeded, ``history_fit_out["fit"]`` is its ``HistoryFit``. The 6-tuple
+    return stays as it is, because tests fake this function with that shape.
+    """
     user = get_user(request)
     if body.document_id is not None and body.document_id <= 0:
         raise HTTPException(
@@ -128,6 +737,9 @@ def _resolve_scoped_injection(
                 chat_model,
                 user.user_id,
                 auto_rag_point_ids=auto_rag_point_ids,
+                attachments=attachments,
+                image_tokens=image_tokens,
+                member_tokens=member_tokens,
             )
         except Exception:
             _log.warning(
@@ -135,14 +747,43 @@ def _resolve_scoped_injection(
                 user.user_id,
                 exc_info=True,
             )
-            return question, history, set(), [], use_tools
+            if not attachments:
+                return question, history, set(), [], use_tools, None
+            auto_rag_point_ids = set()
+            try:
+                injection = build_injected_context(
+                    question,
+                    history,
+                    chat_model,
+                    user.user_id,
+                    auto_rag_point_ids=auto_rag_point_ids,
+                    attachments=attachments,
+                    image_tokens=image_tokens,
+                    skip_retrieval=True,
+                    member_tokens=member_tokens,
+                )
+            except Exception as exc:
+                _log.warning(
+                    "api_v1.chat attachment-only context failed user=%s exc=%s",
+                    user.user_id,
+                    type(exc).__name__,
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail={"error": "attachment_context_failed"},
+                ) from exc
+        if attachment_report is not None:
+            attachment_report.update(injection.attachment_text)
+        if history_fit_out is not None:
+            history_fit_out["fit"] = injection.history_fit
         # LUM-308: name the documents the answer drew on, as scoped chat does.
         return (
             question,
             injection.messages,
             auto_rag_point_ids,
-            _citations_to_dto(injection.citations),
+            _citations_to_dto(_link_citations(user, injection.citations)),
             use_tools,
+            injection.system_note,
         )
 
     try:
@@ -162,6 +803,7 @@ def _resolve_scoped_injection(
             user.user_id,
             auto_rag_point_ids=auto_rag_point_ids,
             scoped_file_path=scoped_path,
+            member_tokens=member_tokens,
         )
     except Exception as exc:
         _log.warning(
@@ -184,8 +826,17 @@ def _resolve_scoped_injection(
             },
         )
 
-    citation_dtos = _citations_to_dto(injection.citations)
-    return question, injection.messages, auto_rag_point_ids, citation_dtos, use_tools
+    citation_dtos = _citations_to_dto(_link_citations(user, injection.citations))
+    if history_fit_out is not None:
+        history_fit_out["fit"] = injection.history_fit
+    return (
+        question,
+        injection.messages,
+        auto_rag_point_ids,
+        citation_dtos,
+        use_tools,
+        injection.system_note,
+    )
 
 
 @router.post("/chat/completions")
@@ -197,6 +848,8 @@ def chat_completions(body: ChatCompletionRequest, request: Request) -> Any:
     user_id = get_user(request).user_id
 
     _validate_messages(body.messages)
+    turn_ids = _validate_turn_ids(body)
+    attachment_ids = _validate_attachment_ids(body, turn_ids)
 
     blocks_remote = blocks_remote_models(user_id)
     try:
@@ -214,9 +867,53 @@ def chat_completions(body: ChatCompletionRequest, request: Request) -> Any:
             detail=f"invalid_model:{effective_model}",
         )
 
-    question, history, auto_rag_point_ids, citation_dtos, use_tools = _resolve_scoped_injection(
-        body, request, chat_model=effective_model
+    # LUM-1017: the chat's attached files (this turn's first) and the photos this model
+    # may see. Photos are decided on ``effective_model``, after any privacy fallback, so a
+    # model the member may not use never receives bytes. Before the injection, because the
+    # photos' cost is taken off the files' share of the context.
+    current_attachments, ctx_attachments, images = _load_attachment_context(
+        user_id=user_id,
+        turn_ids=turn_ids,
+        attachment_ids=attachment_ids,
+        model=effective_model,
     )
+    attachment_report: dict[str, str] = {}
+    history_fit_out: dict = {}
+    # LUM-1018: the member's personal instructions (fail-soft; never raises). Read after
+    # privacy and attachment checks so a refused request costs no read. Their cost comes
+    # off the history share inside the context builders.
+    member = member_instructions_svc.system_block(user_id)
+    member_tokens = member.tokens if member else 0
+    (
+        question,
+        history,
+        auto_rag_point_ids,
+        citation_dtos,
+        use_tools,
+        system_note,
+    ) = _resolve_scoped_injection(
+        body,
+        request,
+        chat_model=effective_model,
+        member_tokens=member_tokens,
+        history_fit_out=history_fit_out,
+        **(
+            {
+                "attachments": ctx_attachments,
+                "image_tokens": images.image_tokens,
+                "attachment_report": attachment_report,
+            }
+            if ctx_attachments
+            else {}
+        ),
+    )
+    # One system string: base prompt, then the member's block, then ADR 282's looked-up
+    # note, which stays last. Every branch (including a failed injection, which returns
+    # no note) gets the block.
+    system_note = member_instructions_svc.join_system_text(
+        member.text if member else None, system_note
+    )
+    attachment_infos = _attachment_turn_info(current_attachments, images, attachment_report)
 
     if body.stream:
         try:
@@ -251,41 +948,72 @@ def chat_completions(body: ChatCompletionRequest, request: Request) -> Any:
                 detail={"error": "llm_provider_unavailable", "model": effective_model},
             ) from exc
 
-        events = ask_stream(
-            question,
-            history=history,
-            model=effective_model,
-            use_tools=use_tools,
+        # NOTE (LUM-994): the server still trusts the browser's history. Reading it from
+        # ``web_messages`` instead is the follow-up; ``after_message_id`` guards the
+        # multi-device case until then.
+        turn = None
+        if turn_ids is not None:
+            turn = _begin_turn_or_http(
+                user_id=user_id,
+                ids=turn_ids,
+                question=question,
+                seed=list(body.messages[:-1]),
+                model=effective_model,
+                attachment_ids=attachment_ids,
+            )
+        finish = None
+        if turn is not None:
+            finish = partial(
+                finish_turn,
+                user_id=user_id,
+                conversation_id=turn_ids.conversation_id,
+                assistant_message_id=turn.assistant_message_id,
+                source_refs=_source_refs_for_save(citation_dtos or []),
+            )
+        try:
+            return _stream_response(
+                question=question,
+                history=history,
+                effective_model=effective_model,
+                use_tools=use_tools,
+                user_id=user_id,
+                auto_rag_point_ids=auto_rag_point_ids,
+                system_note=system_note,
+                citation_dtos=citation_dtos,
+                privacy_meta=privacy_meta,
+                turn=turn,
+                turn_ids=turn_ids,
+                finish=finish,
+                question_images=images.images,
+                attachment_infos=attachment_infos,
+                history_fit=history_fit_out.get("fit"),
+                attachment_paths={a.stored_path for a in ctx_attachments if a.stored_path},
+                attached_read=sum(1 for v in attachment_report.values() if v != "none"),
+            )
+        except Exception:
+            # The reserved row would otherwise read ``streaming`` for 15 minutes.
+            if finish is not None:
+                finish(content="", status="error")
+            raise
+
+    if turn_ids is not None:
+        turn = _begin_turn_or_http(
             user_id=user_id,
-            auto_rag_point_ids=auto_rag_point_ids or None,
+            ids=turn_ids,
+            question=question,
+            seed=list(body.messages[:-1]),
+            model=effective_model,
+            attachment_ids=attachment_ids,
         )
-        from models.context_injection import DocumentCitation
-
-        context_citations = (
-            [
-                DocumentCitation(
-                    chunk_index=c.chunk_index,
-                    file_path=c.file_path,
-                    score=c.score,
-                    score_kind=c.score_kind,
-                )
-                for c in citation_dtos
-            ]
-            if citation_dtos
-            else None
+        finish = partial(
+            finish_turn,
+            user_id=user_id,
+            conversation_id=turn_ids.conversation_id,
+            assistant_message_id=turn.assistant_message_id,
+            source_refs=_source_refs_for_save(citation_dtos or []),
         )
-
-        return StreamingResponse(
-            stream_completion(
-                events,
-                effective_model,
-                prepend_loading_note=should_prepend_local_loading_note(effective_model),
-                context_citations=context_citations,
-                privacy_metadata=privacy_meta,
-            ),
-            media_type="text/event-stream",
-        )
-
+    else:
+        turn, finish = None, None
     try:
         answer = ask(
             question,
@@ -294,18 +1022,26 @@ def chat_completions(body: ChatCompletionRequest, request: Request) -> Any:
             use_tools=use_tools,
             user_id=user_id,
             auto_rag_point_ids=auto_rag_point_ids or None,
+            system_note=system_note,
+            question_images=images.images or None,
         )
     except ConnectorNotConfigured as exc:
+        if finish is not None:
+            finish(content="", status="error")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail={"error": "llm_provider_unavailable", "model": effective_model},
         ) from exc
     except CredentialUnavailable as exc:
+        if finish is not None:
+            finish(content="", status="error")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail={"error": "llm_provider_key_missing", "model": effective_model},
         ) from exc
     except Exception as exc:  # noqa: BLE001
+        if finish is not None:
+            finish(content="", status="error")
         from services.egress_guard import EgressBlockedError
 
         if isinstance(exc, EgressBlockedError):
@@ -324,11 +1060,28 @@ def chat_completions(body: ChatCompletionRequest, request: Request) -> Any:
         ) from exc
 
     lumogis = None
-    if citation_dtos or privacy_meta:
+    if citation_dtos or privacy_meta or turn is not None:
         lumogis = LumogisChatExtensions(
             context_citations=citation_dtos or [],
             privacy=privacy_meta,
+            attachments=attachment_infos or None,
+            conversation=(
+                {
+                    "conversation_id": turn_ids.conversation_id,
+                    "user_message_id": turn.user_message_id,
+                    "assistant_message_id": turn.assistant_message_id,
+                }
+                if turn is not None
+                else None
+            ),
         )
+
+    if finish is not None:
+        # NOTE (LUM-1015): this path saves no cut-off flag even when the model hit its
+        # length limit (``ask()`` has no such signal). Only Lumogis Web's streamed turns
+        # show "Cut off" and Continue.
+        status_, content = _final_status(answer, False, True)
+        finish(content=content, status=status_)
 
     return ChatCompletionResponse(
         id=f"chatcmpl-{uuid4().hex[:12]}",
@@ -336,6 +1089,147 @@ def chat_completions(body: ChatCompletionRequest, request: Request) -> Any:
         message=ChatMessageDTO(role="assistant", content=answer),
         finished_at=_utcnow(),
         lumogis=lumogis,
+    )
+
+
+def _documents_steps(
+    citation_dtos: Sequence[DocumentCitationDTO],
+    attachment_paths: set[str],
+    attached_read: int = 0,
+) -> list[dict]:
+    """The "documents" steps of a turn: searched documents and attached files, counted apart.
+
+    A citation whose ``file_path`` is one of this turn's attachments is a retrieval hit
+    inside an attached file, not a search hit (LUM-1013), so it is left out of "Searched
+    your documents". ``attached_read`` is how many attached files the answer got any text of
+    (from the injection's report): a file whose text fits whole adds no citation at all, so
+    the citations alone would miss it. Counts are distinct documents.
+    """
+    searched: set[Any] = set()
+    attached: set[Any] = set()
+    for c in citation_dtos or []:
+        key = c.document_id if c.document_id is not None else c.file_path
+        (attached if c.file_path in attachment_paths else searched).add(key)
+    attached_count = max(attached_read, len(attached))
+    steps: list[dict] = []
+    if searched:
+        steps.append(
+            {"kind": "documents", "label": "Searched your documents", "count": len(searched)}
+        )
+    if attached_count:
+        steps.append(
+            {"kind": "documents", "label": "Read your attached files", "count": attached_count}
+        )
+    return steps
+
+
+def _stream_response(
+    *,
+    question: str,
+    history: list[dict],
+    effective_model: str,
+    use_tools: bool,
+    user_id: str,
+    auto_rag_point_ids: set[str],
+    system_note: str | None,
+    citation_dtos: list[DocumentCitationDTO],
+    privacy_meta: dict | None,
+    turn: Any,
+    turn_ids: TurnIdsIn | None,
+    finish: Callable[..., None] | None,
+    question_images: list | None = None,
+    attachment_infos: list[ChatAttachmentTurnInfo] | None = None,
+    history_fit: Any = None,
+    attachment_paths: set[str] | None = None,
+    attached_read: int = 0,
+) -> StreamingResponse:
+    """Build the SSE response; with a saved turn, a ``_SavingStreamingResponse``."""
+    from models.context_injection import DocumentCitation
+
+    events = ask_stream(
+        question,
+        history=history,
+        model=effective_model,
+        use_tools=use_tools,
+        user_id=user_id,
+        auto_rag_point_ids=auto_rag_point_ids or None,
+        system_note=system_note,
+        question_images=question_images or None,
+        thinking=True,  # LUM-1013: only Lumogis Web shows it; legacy /v1 never asks
+    )
+    # LUM-1013: the documents step comes first, so the recorder saves it and the browser
+    # sees it before any text.
+    doc_steps = _documents_steps(citation_dtos, attachment_paths or set(), attached_read)
+    if doc_steps:
+        events = itertools.chain(
+            [StreamEvent(type="step", content="", data=s) for s in doc_steps], events
+        )
+    context_extra = (
+        {"context": {"history_dropped": history_fit.dropped, "history_share": history_fit.share}}
+        if history_fit is not None
+        else {}
+    )
+    context_citations = (
+        [
+            DocumentCitation(
+                chunk_index=c.chunk_index,
+                file_path=c.file_path,
+                score=c.score,
+                score_kind=c.score_kind,
+                snippet=c.snippet,
+                document_id=c.document_id,
+                page_start=c.page_start,
+                page_end=c.page_end,
+            )
+            for c in citation_dtos
+        ]
+        if citation_dtos
+        else None
+    )
+
+    if turn is None or finish is None or turn_ids is None:
+        return StreamingResponse(
+            _iterate_abandonable(
+                stream_completion(
+                    events,
+                    effective_model,
+                    prepend_loading_note=should_prepend_local_loading_note(effective_model),
+                    context_citations=context_citations,
+                    privacy_metadata=privacy_meta,
+                    extra_lumogis=context_extra or None,
+                ),
+                heartbeat_s=_HEARTBEAT_S,
+            ),
+            media_type="text/event-stream",
+        )
+
+    recorder = _TurnRecorder(events, finish)
+    return _SavingStreamingResponse(
+        _iterate_abandonable(
+            stream_completion(
+                recorder,
+                effective_model,
+                prepend_loading_note=should_prepend_local_loading_note(effective_model),
+                context_citations=context_citations,
+                privacy_metadata=privacy_meta,
+                extra_lumogis={
+                    "conversation": {
+                        "conversation_id": turn_ids.conversation_id,
+                        "user_message_id": turn.user_message_id,
+                        "assistant_message_id": turn.assistant_message_id,
+                    },
+                    **(
+                        {"attachments": [i.model_dump() for i in attachment_infos]}
+                        if attachment_infos
+                        else {}
+                    ),
+                    **context_extra,
+                },
+            ),
+            heartbeat_s=_HEARTBEAT_S,
+        ),
+        on_close=recorder.finalize,
+        media_type="text/event-stream",
     )
 
 
@@ -393,6 +1287,7 @@ def list_models(request: Request) -> ModelsResponse:
                 enabled=reason is None,
                 provider=provider,
                 disabled_reason=reason,
+                accepts_images=config.model_accepts_images(name, cfg),
             )
         )
     descriptors.sort(key=lambda m: (not m.enabled, m.label.lower()))

@@ -6,7 +6,7 @@
 # Each item below has a directly-justified reason for being here.
 
 # HTTP server framework + ASGI runner.
-fastapi>=0.115.0
+fastapi>=0.165.1
 uvicorn[standard]>=0.32.0
 
 # Wire-contract validation for /webhook + /context envelopes.

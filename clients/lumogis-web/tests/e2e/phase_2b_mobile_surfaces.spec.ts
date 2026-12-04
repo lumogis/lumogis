@@ -6,14 +6,7 @@
 import { test, expect } from "@playwright/test";
 
 import { hasSmokeCreds, loginWithSmokeCredentials, smokeCredsSkipMessage } from "./smoke-auth";
-
-async function expectNoPageHorizontalOverflow(page: import("@playwright/test").Page): Promise<void> {
-  const { scrollW, clientW } = await page.evaluate(() => ({
-    scrollW: document.documentElement.scrollWidth,
-    clientW: document.documentElement.clientWidth,
-  }));
-  expect(scrollW).toBeLessThanOrEqual(clientW + 1);
-}
+import { expectNoPageHorizontalOverflow } from "./layout";
 
 test.describe("Phase 2B mobile surfaces (/approvals, /chat, /search)", () => {
   test.use({ viewport: { width: 390, height: 844 } });

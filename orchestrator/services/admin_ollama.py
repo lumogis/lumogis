@@ -55,8 +55,7 @@ def build_ollama_discovery() -> dict[str, Any]:
     alias_map: dict[str, str] = {}
     for alias, cfg in all_models.items():
         ollama_model = cfg.get("model", "")
-        base_url = (cfg.get("base_url") or "").lower()
-        if "ollama" in base_url or cfg.get("dynamic_ollama"):
+        if config.is_ollama_config(cfg):
             alias_map[ollama_model] = alias
 
     store = config.get_metadata_store()

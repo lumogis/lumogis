@@ -10,6 +10,7 @@ import main
 import pytest
 from fastapi.testclient import TestClient
 from models.memory import DocumentContextHit
+from routes.chat import PLAIN_BLOCK_HEADER
 from services.injection_sanitiser import sanitize_attribute_source_token
 
 
@@ -64,13 +65,15 @@ def test_chat_injects_document_context_when_enabled(monkeypatch, alice) -> None:
     call_hist = mock_ask.call_args.kwargs.get("history") or []
     assert call_hist, "ask should receive injected context messages"
     joined = "\n".join(str(m.get("content", "")) for m in call_hist)
+    assert isinstance(mock_ask.call_args.kwargs["system_note"], str)
+    assert mock_ask.call_args.kwargs["system_note"]
 
     if cfg.is_injection_sanitiser_enabled():
         expected_sub = sanitize_attribute_source_token("document:/docs/note.md")
         assert joined.count(expected_sub) == 1
     else:
         assert "SYNTHETIC_CHUNK_TEXT" in joined
-        assert "Retrieved excerpts for grounding:" in joined
+        assert PLAIN_BLOCK_HEADER in joined
 
 
 def test_chat_streaming_search_files_dedupe(monkeypatch, alice) -> None:

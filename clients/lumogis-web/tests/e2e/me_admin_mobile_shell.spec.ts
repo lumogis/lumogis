@@ -2,22 +2,19 @@
 // Copyright (C) 2026 Lumogis
 //
 // Phase 2A — Me/Admin compact sub-shell (viewport ~390×844). Same creds contract as admin_shell.spec.
+//
+// "Sign out everywhere" (LUM-917) is checked here only up to Cancel. Confirming it revokes every
+// session of the account, and the smoke suites share one account across parallel tests, so it
+// would break the others mid-run. The confirm path is proven by the Vitest suite
+// (SignOutEverywhereSection.test.tsx) and by the orchestrator tests (what the server revokes is
+// not asserted through a browser).
 
 import { test, expect } from "@playwright/test";
 
 import { hasSmokeCreds, loginWithSmokeCredentials, smokeCredsSkipMessage } from "./smoke-auth";
+import { expectNoPageHorizontalOverflow } from "./layout";
 
 /** Page-level horizontal overflow — allow 1px subpixel tolerance. */
-async function expectNoPageHorizontalOverflow(page: import("@playwright/test").Page): Promise<void> {
-  const { scrollW, clientW } = await page.evaluate(() => ({
-    scrollW: document.documentElement.scrollWidth,
-    clientW: document.documentElement.clientWidth,
-  }));
-  expect(scrollW, `scrollWidth ${scrollW} should not exceed clientWidth ${clientW} much`).toBeLessThanOrEqual(
-    clientW + 1,
-  );
-}
-
 test.describe("Phase 2A mobile Me/Admin sub-shell", () => {
   test.use({ viewport: { width: 390, height: 844 } });
 
@@ -41,6 +38,30 @@ test.describe("Phase 2A mobile Me/Admin sub-shell", () => {
     await page.goBack();
 
     await expectNoPageHorizontalOverflow(page);
+  });
+
+  test("/settings/profile: Sign out everywhere opens a dialog that starts on Cancel, and Cancel is safe", async ({
+    page,
+  }) => {
+    await loginWithSmokeCredentials(page);
+    await page.goto("/settings/profile");
+    const main = page.locator("#lumogis-main");
+    await expect(main.getByRole("heading", { level: 2, name: "Sign out everywhere" })).toBeVisible();
+
+    await page.getByTestId("sign-out-everywhere-open").click();
+    const consequence = page.getByTestId("sign-out-everywhere-consequence");
+    await expect(consequence).toBeVisible();
+    await expect(consequence).toContainText("including this one");
+    await expect(consequence).toContainText("ntfy");
+
+    // Real-browser half of the Vitest focus check: the safe button has focus first.
+    const cancel = page.getByRole("button", { name: "Cancel" });
+    await expect(cancel).toBeFocused();
+    await expectNoPageHorizontalOverflow(page);
+
+    await cancel.click();
+    await expect(consequence).toBeHidden();
+    await expect(main.getByRole("heading", { level: 1, name: "Profile" })).toBeVisible();
   });
 
   test("/settings/members: phone page + no page horizontal overflow when user is admin", async ({

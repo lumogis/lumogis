@@ -78,6 +78,7 @@ echo "--- Playwright: email_body.spec.ts (desktop + mobile) ---"
 if [[ -z "${LUMOGIS_WEB_SMOKE_EMAIL:-}" || -z "${LUMOGIS_WEB_SMOKE_PASSWORD:-}" ]]; then
   if [[ -f .env ]]; then
     set -a
+    # Sources .env as shell: only for a checkout you control. Core's writer does not refuse shell syntax in values (LUM-1019; see services/host_env.py).
     # shellcheck disable=SC1091
     source .env
     set +a

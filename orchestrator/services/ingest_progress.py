@@ -107,6 +107,9 @@ def _derive_stage(row: dict[str, Any]) -> IngestProgressStage:
     return "queued"
 
 
+WAITING_FOR_MODEL_MESSAGE = "Waiting for the AI model to finish downloading"
+
+
 def job_row_to_progress_response(row: dict[str, Any]) -> dict[str, Any]:
     """Stable JSON for poll endpoints and SSE."""
     payload = _payload_dict(row)
@@ -118,6 +121,14 @@ def job_row_to_progress_response(row: dict[str, Any]) -> dict[str, Any]:
     pct = row.get("progress_pct")
     if pct is None:
         pct = STAGE_PROGRESS_PCT.get(stage)
+    message = row.get("progress_message")
+    if status == "pending" and not message:
+        # Computed at read time (LUM-1009): a held kind is simply not claimed, so nothing
+        # is written to the row while Core downloads its AI models.
+        from services import batch_queue
+
+        if batch_queue.kind_is_held(str(row.get("kind") or "")):
+            message = WAITING_FOR_MODEL_MESSAGE
     return {
         "job_id": int(row["id"]),
         "file_id": payload.get("file_id"),
@@ -125,7 +136,7 @@ def job_row_to_progress_response(row: dict[str, Any]) -> dict[str, Any]:
         "status": status,
         "stage": stage,
         "progress_pct": int(pct) if pct is not None else None,
-        "status_message": row.get("progress_message"),
+        "status_message": message,
         "error": err,
         "enqueued_at": _iso(row.get("enqueued_at")),
         "started_at": _iso(row.get("started_at")),

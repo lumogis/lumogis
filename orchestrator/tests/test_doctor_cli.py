@@ -201,6 +201,9 @@ def _docker_stub(ps_path: Path, config_path: Path, root: Path) -> str:
                   exit 1
                 fi
                 exit 0 ;;
+              *psql*data_folder_marks*)
+                if [ -f "{root}/_marks.txt" ]; then cat "{root}/_marks.txt"; exit 0; fi
+                exit 1 ;;
               *ollama*pull*)
                 echo "stub-pull-ok" >>"{root}/_stub_exec.log"
                 exit 0 ;;
@@ -2294,3 +2297,117 @@ def test_doctor_client_ip_check_is_wired_and_executable():
     check = REPO / "scripts" / "doctor" / "checks" / "client-ip.sh"
     assert os.access(check, os.X_OK)
     assert "checks/client-ip.sh" in RUN_SH.read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------
+# LUM-970 — data-folders rows
+# ---------------------------------------------------------------------------
+
+_MARK_WS = "11111111-1111-4111-8111-111111111111"
+_MARK_BK = "22222222-2222-4222-8222-222222222222"
+
+
+def _folders_fixture(tmp_path: Path, *, marks: str | None, markers: dict[str, str]):
+    """A fixture repo whose compose config binds the workspace and backups."""
+    ws, bk = tmp_path / "hostws", tmp_path / "hostbk"
+    ws.mkdir(parents=True)
+    bk.mkdir(parents=True)
+    for host, (fid, mid) in {
+        ws: ("workspace", markers.get("workspace")),
+        bk: ("backups", markers.get("backups")),
+    }.items():
+        if mid:
+            (host / ".lumogis-folder").write_text(json.dumps({"folder": fid, "mark_id": mid}))
+    cfg = {
+        "services": {
+            "orchestrator": {
+                "environment": {"WORKSPACE_PATH": "/workspace"},
+                "volumes": [
+                    {"type": "bind", "source": str(ws), "target": "/workspace"},
+                    {"type": "bind", "source": str(bk), "target": "/workspace/backups"},
+                ],
+            }
+        }
+    }
+    root = _fixture_repo(tmp_path, ps_body=_healthy_ps_ndjson(), config_body=json.dumps(cfg) + "\n")
+    if marks is not None:
+        (root / "_marks.txt").write_text(marks)
+    return root
+
+
+def _folder_rows(proc) -> dict[str, dict]:
+    doc = json.loads(proc.stdout)
+    return {c["name"]: c for c in doc["checks"] if c["name"].startswith("data-folder:")}
+
+
+def test_doctor_data_folders_json_matches_python():
+    spec = json.loads((RUN_SH.parent / "data-folders.json").read_text())
+    from services import data_folders
+
+    assert [f["id"] for f in spec["folders"]] == list(data_folders.FOLDER_IDS)
+    assert spec["marker"] == data_folders.MARKER_NAME
+    assert spec["marks_table"] == "data_folder_marks"
+    by_id = {f["id"]: f for f in spec["folders"]}
+    assert by_id["workspace"]["env"] == "WORKSPACE_PATH"
+    assert by_id["uploads"]["env"] == "LUMOGIS_UPLOADS_PATH"
+    assert by_id["captures"]["env"] == "CAPTURE_MEDIA_ROOT"
+    assert (
+        by_id["inbox"]["env"] == "LUMOGIS_INBOX_PATH"
+        and by_id["inbox"]["only_outside"] == "workspace"
+    )
+    assert by_id["backups"]["host_env"] == "BACKUP_HOST_DIR"
+
+
+def test_doctor_data_folders_ok(tmp_path):
+    root = _folders_fixture(
+        tmp_path,
+        marks=f"workspace {_MARK_WS}\nbackups {_MARK_BK}\n",
+        markers={"workspace": _MARK_WS, "backups": _MARK_BK},
+    )
+    rows = _folder_rows(_run(root, "--json"))
+    assert rows["data-folder:workspace"]["status"] == "ok"
+    assert rows["data-folder:backups"]["status"] == "ok"
+    assert "data-folder:inbox" not in rows  # under the workspace
+
+
+def test_doctor_data_folders_marker_missing_is_error(tmp_path):
+    root = _folders_fixture(
+        tmp_path,
+        marks=f"workspace {_MARK_WS}\nbackups {_MARK_BK}\n",
+        markers={"backups": _MARK_BK},
+    )
+    proc = _run(root, "--json")
+    row = _folder_rows(proc)["data-folder:workspace"]
+    assert row["status"] == "error"
+    assert "Core will refuse to start" in row["message"]
+    assert proc.returncode == 2
+
+
+def test_doctor_data_folders_backups_with_snapshots_is_not_an_error(tmp_path):
+    """VERIFY-PLAN: Core re-marks a backups folder that holds snapshots; doctor agrees."""
+    root = _folders_fixture(
+        tmp_path,
+        marks=f"workspace {_MARK_WS}\nbackups {_MARK_BK}\n",
+        markers={"workspace": _MARK_WS},
+    )
+    assert _folder_rows(_run(root, "--json"))["data-folder:backups"]["status"] == "error"
+    snap = tmp_path / "hostbk" / "snapshots" / "20261101-030000"
+    snap.mkdir(parents=True)
+    (snap / "manifest.json").write_text("{}")
+    row = _folder_rows(_run(root, "--json"))["data-folder:backups"]
+    assert row["status"] == "ok" and "re-marks" in row["message"]
+
+
+def test_doctor_data_folders_db_unreadable_warns(tmp_path):
+    root = _folders_fixture(tmp_path, marks=None, markers={"workspace": _MARK_WS})
+    rows = _folder_rows(_run(root, "--json"))
+    assert rows["data-folder:workspace"]["status"] == "ok"
+    assert "database not checked" in rows["data-folder:workspace"]["message"]
+    assert rows["data-folder:backups"]["status"] == "warn"
+    assert "cannot confirm" in rows["data-folder:backups"]["message"]
+
+
+def test_doctor_data_folders_unmarked_is_skipped(tmp_path):
+    root = _folders_fixture(tmp_path, marks="", markers={})
+    rows = _folder_rows(_run(root, "--json"))
+    assert rows["data-folder:workspace"]["status"] == "skipped"

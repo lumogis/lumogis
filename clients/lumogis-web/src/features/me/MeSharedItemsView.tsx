@@ -8,22 +8,21 @@
 // phone, "Stop sharing" sits in the row's "…" menu and is confirmed first.
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
-import { toast } from "sonner";
+import { useMemo, useState } from "react";
+import { notifyDone } from "@/copy/feedback";
 
 import {
   listMySharedItems,
   unshareMyItem,
   type SharedItem,
 } from "../../api/sharedItems";
-import { ApiError } from "../../api/client";
 import { useAuth } from "../../auth/AuthProvider";
 import { EmptyState } from "../../components/page/EmptyState";
+import { ErrorAlert } from "../../components/page/ErrorAlert";
 import { ErrorState } from "../../components/page/ErrorState";
 import { LoadingPlaceholder, SkeletonText } from "../../components/page/LoadingState";
 import { PageSection } from "../../components/page/PageSection";
 import { RowActions } from "../../components/page/RowActions";
-import { Alert, AlertDescription } from "../../components/ui/alert";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -35,6 +34,7 @@ import {
   AlertDialogTitle,
 } from "../../components/ui/alert-dialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../components/ui/table";
+import { describeError, type DescribedError } from "../../copy/errors";
 import { formatDateTime } from "../../util/formatTimestamp";
 
 const RESOURCE_LABELS: Record<SharedItem["resource_type"], string> = {
@@ -46,24 +46,6 @@ const RESOURCE_LABELS: Record<SharedItem["resource_type"], string> = {
   signals: "signal",
 };
 
-function errMsg(e: unknown): string {
-  if (e instanceof ApiError) {
-    try {
-      const parsed = JSON.parse(e.detail) as {
-        detail?: { message?: unknown };
-        message?: unknown;
-      };
-      const msg = parsed?.detail?.message ?? parsed?.message;
-      if (typeof msg === "string" && msg.length > 0) return msg;
-    } catch {
-      /* not JSON — fall back to the raw detail */
-    }
-    return e.detail;
-  }
-  if (e instanceof Error) return e.message;
-  return "Request failed";
-}
-
 function rowKey(item: SharedItem): string {
   return `${item.resource_type}:${item.resource_id}`;
 }
@@ -71,7 +53,7 @@ function rowKey(item: SharedItem): string {
 export function MeSharedItemsView(): JSX.Element {
   const { client } = useAuth();
   const qc = useQueryClient();
-  const [err, setErr] = useState<string | null>(null);
+  const [err, setErr] = useState<DescribedError | null>(null);
   const [confirming, setConfirming] = useState<SharedItem | null>(null);
 
   const listQ = useQuery({
@@ -83,11 +65,17 @@ export function MeSharedItemsView(): JSX.Element {
     mutationFn: (item: SharedItem) =>
       unshareMyItem(client, item.resource_type, item.resource_id),
     onSuccess: () => {
-      toast("Stopped sharing.");
+      notifyDone("Stopped sharing.");
       void qc.invalidateQueries({ queryKey: ["me", "shared-items"] });
     },
-    onError: (e) => setErr(errMsg(e)),
+    // The governance routes answer with a sentence written for people (D11).
+    onError: (e) => setErr(describeError(e, { action: "stop sharing that", trustServerMessage: true })),
   });
+
+  const loadError = useMemo(
+    () => (listQ.error ? describeError(listQ.error, { action: "load your shared items" }) : null),
+    [listQ.error],
+  );
 
   const items = listQ.data?.items ?? [];
   const confirmType = confirming ? RESOURCE_LABELS[confirming.resource_type] : "";
@@ -100,11 +88,7 @@ export function MeSharedItemsView(): JSX.Element {
         it again anytime.
       </p>
 
-      {err && (
-        <Alert variant="destructive" className="mb-4 max-w-2xl">
-          <AlertDescription>{err}</AlertDescription>
-        </Alert>
-      )}
+      <ErrorAlert error={err} className="mb-4 max-w-2xl" />
 
       {listQ.isPending && (
         <LoadingPlaceholder label="Loading what you've shared…" className="max-w-2xl">
@@ -112,7 +96,11 @@ export function MeSharedItemsView(): JSX.Element {
         </LoadingPlaceholder>
       )}
       {listQ.isError && (
-        <ErrorState message="Lumogis couldn't load your shared items." onRetry={() => void listQ.refetch()} />
+        <ErrorState
+          message={loadError?.message ?? "Lumogis couldn't load your shared items."}
+          details={loadError?.details}
+          onRetry={() => void listQ.refetch()}
+        />
       )}
       {listQ.isSuccess && items.length === 0 && (
         <EmptyState

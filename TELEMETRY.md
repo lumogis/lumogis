@@ -28,7 +28,9 @@ When you configure a cloud LLM provider (Anthropic, OpenAI, etc.)
 and use cloud routing:
 - Document excerpts are sent to that provider's API for processing
 - This is disclosed in the UI before each cloud-routed query
-- You can disable cloud routing entirely in Admin → Privacy Mode (`/admin/privacy-mode`)
+- You can disable cloud routing entirely in **Settings → Online or local AI** (the Household view, for admins)
+- A member's personal instructions (Settings → How Lumogis answers you) are part of the system prompt of every chat of that member, so they go to an online model along with the message when you pick one and privacy mode allows it. They are not sent anywhere else, and nothing new is contacted.
+- Files and photos attached in a chat, including those attached earlier in the same chat, go to an online model when you pick one for that chat and privacy mode allows it; photos are sent as resized copies without location or camera data.
 
 When you use Tailscale for remote access:
 - Your device registers with Tailscale's coordination server
@@ -57,13 +59,13 @@ When you install or update Lumogis:
   (`llama3.2:3b`). After that they run offline. Leave out the chat model with
   `OLLAMA_EXTRA_MODELS=` (empty) in `.env`.
 
-When an admin opens the update notice in Admin → System status:
+When an admin opens the update notice in **Settings → Health and backups** (the Software updates section):
 - Lumogis asks GitHub (`api.github.com`) for the newest Lumogis release, at most
   once an hour. The request names only the Lumogis repository; it carries no
   data about you or your install. Switch it off with
   `LUMOGIS_UPDATE_CHECK_ENABLED=0`.
 
-When you turn on the secure address (Admin → Secure address; off by default):
+When you turn on the secure address (**Settings → Home address**; off by default):
 - Lumogis registers with Lumogis's name service (`dns.homes.lumogis.app`), sending
   this computer's public device key and its home-network address (for example
   `192.168.1.20`). The name and that address become visible in public DNS.

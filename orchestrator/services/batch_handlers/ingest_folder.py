@@ -6,27 +6,47 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from pathlib import PurePosixPath
 
 from pydantic import BaseModel
 from pydantic import Field
+from pydantic import field_validator
 from services.batch_queue import register_batch_handler
 from services.ingest import ingest_folder
 from services.path_containment import _resolved_path_under_any_root
 
 import config
+from services import ollama_model_install
 
 _log = logging.getLogger(__name__)
 
 
 class IngestFolderPayload(BaseModel):
     path: str = Field(..., min_length=1, max_length=4096)
+    # LUM-972: jobs queued before the update validate (both default off).
+    reread_older: bool = False
+    # Relative path of the last file the previous slice of a re-reading scan
+    # processed. Only compared with walk paths, never opened.
+    resume_after: str | None = Field(default=None, max_length=4096)
+
+    @field_validator("resume_after")
+    @classmethod
+    def _resume_after_is_relative(cls, v: str | None) -> str | None:
+        if v is None:
+            return v
+        pp = PurePosixPath(v)
+        if pp.is_absolute() or ".." in pp.parts or not v.strip():
+            raise ValueError("resume_after must be a relative path without '..'")
+        return v
 
 
 class IngestFolderRejected(ValueError):
     """The job's path or user is not allowed to start a library scan."""
 
 
-@register_batch_handler("ingest_folder", IngestFolderPayload)
+@register_batch_handler(
+    "ingest_folder", IngestFolderPayload, ready=ollama_model_install.jobs_may_run
+)
 def handle(*, user_id: str, payload: IngestFolderPayload, job_id: int) -> None:
     """Scan a library folder, after re-validating the job (LUM-884).
 
@@ -52,4 +72,9 @@ def handle(*, user_id: str, payload: IngestFolderPayload, job_id: int) -> None:
             "ingest_folder job rejected: path is outside the configured library "
             "folders or the user is not the library owner"
         )
-    ingest_folder(payload.path, user_id=user_id)
+    ingest_folder(
+        payload.path,
+        user_id=user_id,
+        reread_older=payload.reread_older,
+        resume_after=payload.resume_after,
+    )

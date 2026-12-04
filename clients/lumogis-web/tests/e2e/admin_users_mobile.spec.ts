@@ -13,19 +13,9 @@
 import { test, expect, type Page } from "@playwright/test";
 
 import { hasSmokeCreds, loginWithSmokeCredentials, smokeCredsSkipMessage } from "./smoke-auth";
+import { expectNoPageHorizontalOverflow } from "./layout";
 
 /** Page-level horizontal overflow — allow 1px subpixel tolerance. */
-async function expectNoPageHorizontalOverflow(page: Page): Promise<void> {
-  const { scrollW, clientW } = await page.evaluate(() => ({
-    scrollW: document.documentElement.scrollWidth,
-    clientW: document.documentElement.clientWidth,
-  }));
-  expect(
-    scrollW,
-    `scrollWidth ${scrollW} should not exceed clientWidth ${clientW} much`,
-  ).toBeLessThanOrEqual(clientW + 1);
-}
-
 /** Navigate to /settings/members; returns true when the admin panel actually loaded
  * (a non-admin smoke user is sent to Profile — mirrors the API 403). */
 async function gotoAdminUsers(page: Page): Promise<boolean> {
@@ -35,6 +25,15 @@ async function gotoAdminUsers(page: Page): Promise<boolean> {
   // A non-admin is sent on to Profile once the user loads; wait for a title so it has settled.
   await page.getByRole("heading", { level: 1 }).waitFor({ timeout: 60_000 });
   return page.url().includes("/settings/members");
+}
+
+const demoMemberEmail = process.env.DEMO_MEMBER_EMAIL ?? "";
+
+/** The "…" button of the DEMO_MEMBER row when that member exists, else the first row's. */
+function memberActionsButton(page: Page) {
+  if (!demoMemberEmail) return page.getByRole("button", { name: /more actions/i }).first();
+  const escaped = demoMemberEmail.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return page.getByRole("button", { name: new RegExp(`more actions for ${escaped}`, "i") });
 }
 
 test.describe("LUM-545 mobile admin users table", () => {
@@ -65,7 +64,9 @@ test.describe("LUM-545 mobile admin users table", () => {
     }
 
     // Open the first row's "…" menu and pick the role item, which must be enabled.
-    await page.getByRole("button", { name: /more actions/i }).first().click();
+    // LUM-1011: with the second member present, open THEIR row. `.first()` is the admin's own
+    // row (oldest first), whose role item is disabled (last admin), so the test would skip.
+    await memberActionsButton(page).click();
     const roleItem = page.getByRole("menuitem", { name: /^make (admin|member)$/i }).first();
     if ((await roleItem.getAttribute("aria-disabled")) === "true") {
       // No eligible row (single-user household, or only the last admin present).

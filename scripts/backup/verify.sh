@@ -61,12 +61,8 @@ if [[ -f "$manifest" ]]; then
 fi
 
 pg_dump="${snapshot_dir%/}/postgres.dump"
-if [[ ! -s "$pg_dump" ]]; then
-  errors+=("postgres.dump missing or empty")
-else
-  if ! pg_restore --list "$pg_dump" >/dev/null 2>&1; then
-    errors+=("pg_restore --list failed on postgres.dump")
-  fi
+if problem="$(postgres_dump_problem "$pg_dump" "$manifest")"; then
+  errors+=("$problem")
 fi
 
 falkor_skipped="$(read_manifest_field "$manifest" '.stores.falkordb.skipped')"

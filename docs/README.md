@@ -4,6 +4,8 @@
 > Verified against commit: 738a1965
 > Owner: Docs Librarian
 
+> **Using Lumogis?** Start at [`help.md`](help.md). This page indexes maintainer documentation.
+
 ## Canonical docs
 
 - [`LUMOGIS_REFERENCE_MANUAL.md`](LUMOGIS_REFERENCE_MANUAL.md) — consolidated operator and contributor reference
@@ -15,7 +17,7 @@
 
 | Directory | Contents |
 |-----------|----------|
-| `deployment/` | First-run quickstart (published GHCR images): [`deployment/quickstart.md`](deployment/quickstart.md); remote access (Tailscale / Cloudflare Tunnel): [`deployment/remote-access.md`](deployment/remote-access.md) |
+| `deployment/` | First-run quickstart (published GHCR images): [`deployment/quickstart.md`](deployment/quickstart.md); secure address at home and remote access: [`deployment/remote-access.md`](deployment/remote-access.md) |
 | `guides/` | Operational guides for self-hosters |
 | `extending/` | Guides for contributors and plugin authors |
 | `architecture/` | Implementation architecture notes |
@@ -45,7 +47,7 @@
 ## Operations
 
 - [`deployment/quickstart.md`](deployment/quickstart.md) — first run from published **GHCR** images
-- [`deployment/remote-access.md`](deployment/remote-access.md) — Tailscale Serve / Cloudflare Tunnel for secure off-LAN access
+- [`deployment/remote-access.md`](deployment/remote-access.md) — secure address at home (HTTPS on your home network) and using Lumogis away from home
 - [`guides/troubleshooting.md`](guides/troubleshooting.md)
 - [`guides/gpu-setup.md`](guides/gpu-setup.md)
 - [`guides/connector-credentials.md`](guides/connector-credentials.md)

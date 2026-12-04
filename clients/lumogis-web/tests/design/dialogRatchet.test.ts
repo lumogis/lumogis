@@ -11,19 +11,24 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
+import { stripComments } from "../helpers/sourceFiles";
+
 const SRC = resolve(__dirname, "../../src");
 
+// Empty since LUM-1016 Pass 3 (useConfirm replaced the native boxes).
 const ALLOWED = new Set<string>([]);
 
-const PATTERN = /role=\{?["']dialog["']|<dialog[\s>]|window\.confirm\s*\(|lumogis-modal/;
+const PATTERN = /role=\{?["']dialog["']|<dialog[\s>]|(?:window|globalThis|self)\.confirm\s*\(|(?<![\w.$])confirm\s*\((?!\s*\{)|lumogis-modal/;
 
 export function offenders(files: Record<string, string>): string[] {
   return Object.entries(files)
-    .filter(([path, text]) => !path.startsWith("components/ui/") && PATTERN.test(text))
+    .filter(([path, text]) => !path.startsWith("components/ui/") && PATTERN.test(stripComments(text)))
     .map(([path]) => path)
     .sort();
 }
 
+// Own walker, older than tests/helpers/sourceFiles.ts `walkSourceFiles` (pageBodyRatchet has a
+// twin). Cosmetic duplication: switch both to the shared helper when next touched (LUM-1016).
 function sources(dir: string, out: Record<string, string> = {}): Record<string, string> {
   for (const name of readdirSync(dir)) {
     const full = join(dir, name);
@@ -52,8 +57,18 @@ describe("dialog ratchet", () => {
         "features/x/C.tsx": "if (window.confirm('Sure?'))",
         "features/x/D.tsx": '<div className="lumogis-modal">',
         "features/x/E.tsx": "<Dialog open>",
+        "features/x/F.tsx": "if (globalThis.confirm('Sure?'))",
+        "features/x/G.tsx": "if (!confirm('Sure?'))",
+        "features/x/H.tsx": "const ok = await confirm({ title: 'x' }); doConfirm(); useConfirm(); confirmLeaveTemporary();",
         "components/ui/dialog.tsx": '<div role="dialog">',
       }),
-    ).toEqual(["features/x/A.tsx", "features/x/B.tsx", "features/x/C.tsx", "features/x/D.tsx"]);
+    ).toEqual([
+      "features/x/A.tsx",
+      "features/x/B.tsx",
+      "features/x/C.tsx",
+      "features/x/D.tsx",
+      "features/x/F.tsx",
+      "features/x/G.tsx",
+    ]);
   });
 });

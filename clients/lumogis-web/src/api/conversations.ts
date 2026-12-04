@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Lumogis
 //
-// Conversation history API client (LUM-162).
+// Conversation history API client (LUM-162). Chats are saved on the server (LUM-994):
+// the list, the detail and the rename read and write those saved chats.
 
-import type { ChatMessageDTO } from "./chat";
+import type { ChatMessageDTO, MessageStep } from "./chat";
+import type { MessageAttachment } from "./chatAttachments";
 import type { ApiClient } from "./client";
 
 // LUM-582 Rung 1 — household conversation sharing (synchronous publish).
@@ -21,14 +23,54 @@ export interface ConversationSummary extends ConversationShareFields {
   ended_at: string;
   scope: string;
   message_count: number | null;
+  /** LUM-1014: the owner pinned this saved chat. */
+  pinned?: boolean;
+}
+
+/** A saved answer's fate (LUM-994). A `streaming` row older than 15 minutes reads as `stopped`. */
+export type ConversationMessageStatus = "complete" | "streaming" | "stopped" | "error";
+
+/** One cited chunk, as the first chunk of the chat stream sends it (`routes/chat.py`). */
+export interface ConversationSourceRef {
+  chunk_index?: number | null;
+  file_path: string;
+  score?: number;
+  score_kind?: string;
+  /** LUM-1015: re-checked for the reader on every read. Absent on chats saved before. */
+  document_id?: number | null;
+  snippet?: string | null;
+  /** LUM-972: the page(s) of the cited chunk. Absent on chats saved before pages existed. */
+  page_start?: number | null;
+  page_end?: number | null;
 }
 
 export interface ConversationMessage {
   message_id: string;
+  /** LUM-1047: the caller's own thumbs on this answer; null when unrated. */
+  rating?: "up" | "down" | null;
+  /** The chat's order, assigned by the database (LUM-994). */
+  seq: number;
   role: "user" | "assistant" | "system";
   content: string;
+  status: ConversationMessageStatus;
+  /** The model hit its length limit; `status` stays "complete" (LUM-1015). */
+  cut_off?: boolean;
   created_at: string;
   model: string | null;
+  source_refs?: ConversationSourceRef[] | null;
+  /** LUM-1017: files and photos attached to a user message; owner only, absent or null otherwise. */
+  attachments?: MessageAttachment[] | null;
+  /** LUM-1013: the model's thinking for an answer. Display only; never part of `content`. */
+  thinking?: string | null;
+  /** LUM-1013: what the answer did (documents searched, tools used). */
+  steps?: MessageStep[] | null;
+  /**
+   * LUM-1014: ids of this message and its versions (same parent), ordered by `seq`; null or
+   * absent when there is only one. The shown version is this message.
+   */
+  siblings?: string[] | null;
+  /** True when a version's text differs (an edit); false for regenerates: arrows go on the answer. */
+  siblings_differ?: boolean;
 }
 
 export interface ConversationDetail extends ConversationShareFields {
@@ -40,10 +82,26 @@ export interface ConversationDetail extends ConversationShareFields {
   ended_at: string;
   scope: string;
   messages: ConversationMessage[];
+  /** The chat's last model. */
+  model?: string | null;
+  /** True for another member's household-shared chat: summary view only. */
+  read_only?: boolean;
+  /** LUM-1014 */
+  pinned?: boolean;
 }
 
 export interface ConversationListResponse {
   conversations: ConversationSummary[];
+  /** Opaque cursor for the next page; null or absent on the last page. */
+  next_cursor?: string | null;
+  /** LUM-1014: the caller's pinned chats, newest pin first; first page only. */
+  pinned?: ConversationSummary[];
+}
+
+export type ChatSummaryStatus = "queued" | "up_to_date" | "pending" | "empty" | "unavailable";
+
+export interface ConversationSummariseResponse {
+  status: ChatSummaryStatus;
 }
 
 export interface ConversationDeleteResponse {
@@ -57,11 +115,24 @@ export interface ConversationContinueResponse {
   conversation_id: string | null;
 }
 
+export interface ListConversationsParams {
+  cursor?: string | null;
+  limit?: number;
+}
+
 export async function listConversations(
   client: ApiClient,
+  params: ListConversationsParams = {},
   signal?: AbortSignal,
 ): Promise<ConversationListResponse> {
-  return client.getJson<ConversationListResponse>("/api/v1/conversations", { signal });
+  const query = new URLSearchParams();
+  if (params.limit !== undefined) query.set("limit", String(params.limit));
+  if (params.cursor) query.set("cursor", params.cursor);
+  const qs = query.toString();
+  return client.getJson<ConversationListResponse>(
+    `/api/v1/conversations${qs ? `?${qs}` : ""}`,
+    { signal },
+  );
 }
 
 export async function getConversation(
@@ -110,9 +181,9 @@ export async function unpublishConversation(
 export async function continueConversation(
   client: ApiClient,
   conversationId: string,
-  body?: { model?: string },
+  body?: { model?: string; summary_only?: boolean },
 ): Promise<ConversationContinueResponse> {
-  return client.postJson<{ model?: string }, ConversationContinueResponse>(
+  return client.postJson<{ model?: string; summary_only?: boolean }, ConversationContinueResponse>(
     `/api/v1/conversations/${encodeURIComponent(conversationId)}/continue`,
     body ?? {},
   );
@@ -142,5 +213,95 @@ export async function upsertWebConversation(
   return client.putJson<{ title?: string; model?: string }, ConversationSummary>(
     `/api/v1/conversations/${encodeURIComponent(conversationId)}`,
     body,
+  );
+}
+
+/** Rename a chat (LUM-994). The title is trimmed server-side; empty or over 200 characters is a 422. */
+export async function renameConversation(
+  client: ApiClient,
+  conversationId: string,
+  title: string,
+): Promise<ConversationSummary> {
+  return client.putJson<{ title: string }, ConversationSummary>(
+    `/api/v1/conversations/${encodeURIComponent(conversationId)}`,
+    { title },
+  );
+}
+
+/**
+ * Ask Core to summarise a chat now (LUM-994). Fire and forget when a chat is left;
+ * Share reads the answer (`unavailable` means no local summary model).
+ */
+export async function requestChatSummary(
+  client: ApiClient,
+  conversationId: string,
+): Promise<ConversationSummariseResponse> {
+  return client.postJson<Record<string, never>, ConversationSummariseResponse>(
+    `/api/v1/conversations/${encodeURIComponent(conversationId)}/summarise`,
+    {},
+  );
+}
+
+/**
+ * Show the version that holds `messageId` (LUM-1014) and get the chat back. Core remembers the
+ * shown version per chat, so every device shows the same one. 409 `answer_in_progress` while
+ * the shown answer is still being written.
+ */
+export async function switchBranch(
+  client: ApiClient,
+  conversationId: string,
+  messageId: string,
+): Promise<ConversationDetail> {
+  return client.postJson<{ message_id: string }, ConversationDetail>(
+    `/api/v1/conversations/${encodeURIComponent(conversationId)}/branch`,
+    { message_id: messageId },
+  );
+}
+
+/** Copy the chat up to an answer into a new chat of your own (LUM-1014). */
+export async function forkConversation(
+  client: ApiClient,
+  conversationId: string,
+  messageId: string,
+): Promise<ConversationSummary> {
+  return client.postJson<{ message_id: string }, ConversationSummary>(
+    `/api/v1/conversations/${encodeURIComponent(conversationId)}/fork`,
+    { message_id: messageId },
+  );
+}
+
+/** Pin or unpin a saved chat (LUM-1014). 409 `too_many_pinned` at 50. */
+export async function setPinned(
+  client: ApiClient,
+  conversationId: string,
+  pinned: boolean,
+): Promise<ConversationSummary> {
+  return client.putJson<{ pinned: boolean }, ConversationSummary>(
+    `/api/v1/conversations/${encodeURIComponent(conversationId)}`,
+    { pinned },
+  );
+}
+
+/** LUM-1047: rate one of your own saved answers up or down (changes an earlier rating). */
+export async function setMessageRating(
+  client: ApiClient,
+  conversationId: string,
+  messageId: string,
+  rating: "up" | "down",
+): Promise<{ message_id: string; rating: "up" | "down" }> {
+  return client.putJson<{ rating: "up" | "down" }, { message_id: string; rating: "up" | "down" }>(
+    `/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/rating`,
+    { rating },
+  );
+}
+
+/** LUM-1047: remove your rating of an answer (204, also when there was none). */
+export async function clearMessageRating(
+  client: ApiClient,
+  conversationId: string,
+  messageId: string,
+): Promise<void> {
+  await client.delete(
+    `/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/rating`,
   );
 }

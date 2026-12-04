@@ -61,7 +61,7 @@ import {
   wipeMemberClientState,
 } from "./clientStateBoundary";
 
-import { ApiClient } from "../api/client";
+import { ApiClient, ApiError } from "../api/client";
 import { AUTH_ERROR_LITERALS, type LoginResponse, type UserPublic } from "../api/auth";
 import { getSetupStatus } from "../api/setup";
 import { AccessTokenStore } from "../api/tokens";
@@ -70,7 +70,9 @@ import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
 import { AUTH_LINK_CLASS, AuthCard } from "../features/auth/AuthCard";
-import { SIGN_IN_DOC_URL } from "./docLinks";
+import { SIGN_IN_DOC_URL } from "../copy/docLinks";
+import { describeError } from "../copy/errors";
+import { ViewerRoleProvider } from "../components/page/viewerRole";
 import {
   createQueryPersistenceOptions,
   isQueryPersistenceRuntimeEnabled,
@@ -456,7 +458,9 @@ function AuthProviderCore({
 
   return (
     <AuthContext.Provider value={value}>
-      <QueryClientProvider client={sessionClient}>{children}</QueryClientProvider>
+      <ViewerRoleProvider isAdmin={user?.role === "admin"}>
+        <QueryClientProvider client={sessionClient}>{children}</QueryClientProvider>
+      </ViewerRoleProvider>
     </AuthContext.Provider>
   );
 }
@@ -616,5 +620,6 @@ export function humaniseLoginError(status: number, detail: string): string {
   if (status === 503 && detail === AUTH_ERROR_LITERALS.LOGIN_DISABLED_DEV_MODE) {
     return SIGN_IN_OFF_LOGIN_COPY;
   }
-  return detail || `Sign-in failed (HTTP ${status}).`;
+  // Anything else: one plain sentence, never the server's own text (LUM-1016).
+  return describeError(new ApiError(status, detail), { action: "sign you in" }).message;
 }

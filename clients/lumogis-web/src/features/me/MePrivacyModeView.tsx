@@ -5,24 +5,20 @@
 // Pass 6): the household rule and your effective rule as facts, and one switch
 // to keep your own AI local when the household would allow online.
 
+import { notifySaved } from "@/copy/feedback";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMemo } from "react";
 
 import { fetchMePrivacyMode, patchMePrivacyMode } from "../../api/privacyMode";
-import { ApiError } from "../../api/client";
 import { useAuth } from "../../auth/AuthProvider";
+import { ErrorAlert } from "../../components/page/ErrorAlert";
 import { ErrorState } from "../../components/page/ErrorState";
 import { LoadingPlaceholder, SkeletonText } from "../../components/page/LoadingState";
 import { PageSection, Row } from "../../components/page/PageSection";
-import { Alert, AlertDescription } from "../../components/ui/alert";
 import { Label } from "../../components/ui/label";
 import { Switch } from "../../components/ui/switch";
+import { describeError } from "../../copy/errors";
 import { privacyWords } from "../admin/privacyWords";
-
-function errMsg(e: unknown): string {
-  if (e instanceof ApiError) return e.detail;
-  if (e instanceof Error) return e.message;
-  return "Request failed";
-}
 
 export function MePrivacyModeView(): JSX.Element {
   const { client } = useAuth();
@@ -39,9 +35,19 @@ export function MePrivacyModeView(): JSX.Element {
         user_restriction: localOnly ? "local_only" : "inherit",
       }),
     onSuccess: () => {
+      notifySaved("privacy setting");
       void queryClient.invalidateQueries({ queryKey: ["me", "privacy-mode"] });
     },
   });
+
+  const loadError = useMemo(
+    () => (q.error ? describeError(q.error, { action: "load your privacy setting" }) : null),
+    [q.error],
+  );
+  const saveError = useMemo(
+    () => (mutation.error ? describeError(mutation.error, { action: "save your privacy setting" }) : null),
+    [mutation.error],
+  );
 
   if (q.isLoading) {
     return (
@@ -53,7 +59,8 @@ export function MePrivacyModeView(): JSX.Element {
   if (q.isError) {
     return (
       <ErrorState
-        message="Lumogis couldn't load your privacy setting."
+        message={loadError?.message ?? "Lumogis couldn't load your privacy setting."}
+        details={loadError?.details}
         onRetry={() => void q.refetch()}
       />
     );
@@ -93,11 +100,7 @@ export function MePrivacyModeView(): JSX.Element {
               : "Your household uses local AI only, so online AI is not available to you."}
           </p>
         )}
-        {mutation.isError ? (
-          <Alert variant="destructive" className="mt-3">
-            <AlertDescription>{errMsg(mutation.error)}</AlertDescription>
-          </Alert>
-        ) : null}
+        <ErrorAlert error={mutation.isError ? saveError : null} className="mt-3" />
       </PageSection>
     </section>
   );

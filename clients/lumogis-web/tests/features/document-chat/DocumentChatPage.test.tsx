@@ -65,6 +65,8 @@ interface BuildOpts {
   chatBodies?: Record<string, unknown>[];
   /** Counts `GET /api/v1/me/privacy-mode` requests. */
   privacyCalls?: { n: number };
+  /** `GET /api/v1/me/instructions` answer (LUM-1018); the hint shows when `active`. */
+  instructionsActive?: boolean;
 }
 
 function buildClient(chatBody: ReadableStream<Uint8Array>, opts: BuildOpts = {}): ApiClient {
@@ -88,6 +90,15 @@ function buildClient(chatBody: ReadableStream<Uint8Array>, opts: BuildOpts = {})
         can_allow_cloud: false,
       });
     }
+    if (url.includes("/api/v1/me/instructions"))
+      return jsonResponse(200, {
+        about_you: opts.instructionsActive ? "a" : "",
+        answer_style: "",
+        enabled: true,
+        active: Boolean(opts.instructionsActive),
+        limits: { about_you: 1000, answer_style: 1000 },
+        updated_at: null,
+      });
     if (url.endsWith("/api/v1/documents/7"))
       return jsonResponse(200, { title: "notes.md", file_path: "/docs/notes.md" });
     if (url.endsWith("/api/v1/chat/completions")) {
@@ -101,6 +112,34 @@ function buildClient(chatBody: ReadableStream<Uint8Array>, opts: BuildOpts = {})
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+describe("DocumentChatPage — personal instructions hint (LUM-1018, W14)", () => {
+  function mount(instructionsActive: boolean) {
+    const client = buildClient(new ReadableStream<Uint8Array>(), { instructionsActive });
+    renderWithRouter(
+      <AuthProvider client={client} tokens={new AccessTokenStore()}>
+        <Routes>
+          <Route path="/documents/:documentId/chat" element={<DocumentChatPage />} />
+        </Routes>
+      </AuthProvider>,
+      { route: "/documents/7/chat" },
+    );
+  }
+
+  it("shows the hint in the page header when the instructions are on", async () => {
+    mount(true);
+    const hint = await screen.findByTestId("personal-instructions-hint");
+    expect(hint).toHaveTextContent("Your personal instructions are on.");
+    expect(hint.closest("header")).not.toBeNull();
+  });
+
+  it("shows nothing when they are off", async () => {
+    mount(false);
+    await screen.findByPlaceholderText(/ask about this document/i);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(screen.queryByTestId("personal-instructions-hint")).toBeNull();
+  });
 });
 
 describe("DocumentChatPage — stream status (LUM-876)", () => {

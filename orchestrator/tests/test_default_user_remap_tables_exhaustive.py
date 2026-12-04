@@ -38,7 +38,16 @@ _ALTER_ADD_USER_ID_RE = re.compile(
 
 # Tables with a ``user_id`` column that are never *owned* rows to remap.
 # ``users`` is the identity table (``id`` is the PK, not an ownership column).
-_REMAP_INTENTIONAL_EXCLUSIONS: frozenset[str] = frozenset({"users"})
+_REMAP_INTENTIONAL_EXCLUSIONS: frozenset[str] = frozenset(
+    {
+        "users",
+        # LUM-970: the Data check report is a derived read model. Its ``user_id`` names
+        # the owner of the row a finding points at and is shown to admins only; actions
+        # re-read the owner from ``file_index`` / ``capture_attachments`` at action time,
+        # and the next check rewrites ``user_id`` from those rows after a remap.
+        "integrity_findings",
+    }
+)
 
 
 def _user_scoped_tables_from_sql() -> set[str]:

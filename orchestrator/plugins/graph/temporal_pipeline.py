@@ -65,6 +65,7 @@ from pydantic import Field
 
 import config
 from services import context_budget
+from services import llm_truncation
 from services import task_models
 
 _log = logging.getLogger(__name__)
@@ -335,6 +336,7 @@ def extract_valid_at(
                 system=_EXTRACT_SYSTEM,
                 max_tokens=200,
             )
+        resp = llm_truncation.require_complete(resp, task="temporal_extract")
         parsed = ValidAtExtraction.model_validate(_parse_llm_json(resp.text))
     except Exception:
         _log.warning("temporal: valid_at extraction failed — using ingestion default")
@@ -618,6 +620,7 @@ def judge_contradictions(
                 system=_JUDGE_SYSTEM,
                 max_tokens=1024,
             )
+        resp = llm_truncation.require_complete(resp, task="temporal_judge")
         payload = _parse_llm_json(resp.text)
         if not isinstance(payload, list):
             raise ValueError("judge reply is not a JSON array")

@@ -17,22 +17,16 @@ import { ShieldCheck } from "lucide-react";
 
 import { fetchPublicSecureAddress } from "../api/secureAddress";
 import { useAuth } from "../auth/AuthProvider";
-import { canCheckFromHere, checkReachable, isSecurePageOrigin } from "../pwa/secureAddressCheck";
+import { canCheckFromHere, findReachableSecureAddress, isSecurePageOrigin } from "../pwa/secureAddressCheck";
+import {
+  rememberSecureAddressNoticeDismissed,
+  secureAddressNoticeDismissedFor,
+} from "../pwa/secureAddressDismissal";
 import { Alert, AlertAction, AlertDescription } from "./ui/alert";
 import { Button } from "./ui/button";
 
-export const SECURE_ADDRESS_NOTICE_DISMISS_KEY = "lumogis:secure-address-notice-dismissed";
-
 export const SECURE_ADDRESS_NOTICE_COPY =
   "This Lumogis has a secure address. Voice input, installing the app and notifications work there. You'll sign in again at the new address.";
-
-function dismissedFor(url: string): boolean {
-  try {
-    return localStorage.getItem(SECURE_ADDRESS_NOTICE_DISMISS_KEY) === url;
-  } catch {
-    return false;
-  }
-}
 
 export interface SecureAddressNoticeProps {
   /** The page location; tests pass one, the shell uses window.location. */
@@ -48,16 +42,12 @@ export function SecureAddressNotice({ loc }: SecureAddressNoticeProps = {}): JSX
     if (status !== "authenticated") return;
     if (isSecurePageOrigin(here) || !canCheckFromHere(here)) return;
     let cancelled = false;
+    // No secure address, an older server, offline, or a dismissed address (never probed): show nothing.
     void (async () => {
-      try {
-        const body = await fetchPublicSecureAddress(client);
-        if (cancelled || !body.url || dismissedFor(body.url)) return;
-        if (await checkReachable(body.url)) {
-          if (!cancelled) setUrl(body.url);
-        }
-      } catch {
-        /* no secure address, an older server, or offline: show nothing */
-      }
+      const reachable = await findReachableSecureAddress(here, () => fetchPublicSecureAddress(client), {
+        skip: secureAddressNoticeDismissedFor,
+      });
+      if (!cancelled && reachable) setUrl(reachable);
     })();
     return () => {
       cancelled = true;
@@ -81,11 +71,8 @@ export function SecureAddressNotice({ loc }: SecureAddressNoticeProps = {}): JSX
           variant="ghost"
           size="sm"
           onClick={() => {
-            try {
-              localStorage.setItem(SECURE_ADDRESS_NOTICE_DISMISS_KEY, url);
-            } catch {
-              /* storage blocked — hide for this page view only */
-            }
+            // Blocked storage: hide for this page view only.
+            rememberSecureAddressNoticeDismissed(url);
             setUrl(null);
           }}
         >

@@ -127,7 +127,6 @@ services:
       # which is intentionally removed here. The egress overlay MUST be composed and
       # the `community-egress` profile active (see Makefile RC-stack targets); Pass C
       # verifies the mock is on the isolated network only.
-      LUMOGIS_RC_CHAT_STUB: ${LUMOGIS_RC_CHAT_STUB:-true}
       LUMOGIS_RC_APPROVAL_FIXTURE_ACTIONS: ${LUMOGIS_RC_APPROVAL_FIXTURE_ACTIONS:-true}
       # RC gate runs the AUTHENTICATED webhook path, matching production. The value
       # comes from config/test.env.example (the gate's --env-file). That file is public

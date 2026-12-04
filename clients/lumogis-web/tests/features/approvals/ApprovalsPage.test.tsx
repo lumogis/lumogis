@@ -242,7 +242,7 @@ describe("ApprovalsPage", () => {
       within(dialog).getByRole("button", { name: /switch capability\.notes to do mode/i }),
     );
     const alert = await waitFor(() => screen.getByRole("alert"));
-    expect(alert.textContent).toContain("This connector can't be switched to DO mode right now.");
+    expect(alert.textContent).toContain("This connected service can't be switched to DO mode right now.");
     expect(alert.textContent).not.toMatch(/action registry/i);
   });
 
@@ -314,7 +314,7 @@ describe("ApprovalsPage", () => {
     await waitFor(() => {
       expect(screen.getByRole("alertdialog")).toBeInTheDocument();
     });
-    expect(screen.getByText(/switch connector to do mode/i)).toBeInTheDocument();
+    expect(screen.getByText(/switch this connected service to do mode/i)).toBeInTheDocument();
   });
 
   it("confirmation dialog has a description and exactly two footer buttons", async () => {
@@ -413,7 +413,7 @@ describe("ApprovalsPage", () => {
         <ApprovalsPage />
       </AuthProvider>,
     );
-    expect(await screen.findByText(/failed to load pending approvals/i)).toBeInTheDocument();
+    expect(await screen.findByText(/couldn.t load the pending approvals/i)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /try again/i })).toBeInTheDocument();
   });
 

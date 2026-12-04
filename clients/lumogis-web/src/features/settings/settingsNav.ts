@@ -17,8 +17,10 @@ import {
   HeartPulse,
   History,
   KeyRound,
+  ListChecks,
   Lock,
   Mail,
+  MessageSquareText,
   Network,
   Palette,
   Plug,
@@ -26,6 +28,7 @@ import {
   Share2,
   ShieldCheck,
   SlidersHorizontal,
+  Smartphone,
   Sparkles,
   Star,
   Stethoscope,
@@ -43,6 +46,7 @@ import { AdminConnectorCredentialsView } from "../admin/AdminConnectorCredential
 import { AdminConnectorPermissionsView } from "../admin/AdminConnectorPermissionsView";
 import { AdminDiagnosticsView } from "../admin/AdminDiagnosticsView";
 import { AdminFeatureFlagsView } from "../admin/AdminFeatureFlagsView";
+import { AdminIntegrityView } from "../admin/AdminIntegrityView";
 import { AdminKnowledgeGraphView } from "../admin/AdminKnowledgeGraphView";
 import { AdminMcpTokensView } from "../admin/AdminMcpTokensView";
 import { AdminPrivacyModeView } from "../admin/AdminPrivacyModeView";
@@ -54,10 +58,12 @@ import { AdminSystemMailView } from "../admin/AdminSystemMailView";
 import { AdminSystemStatusView } from "../admin/AdminSystemStatusView";
 import { AdminUsersView } from "../admin/AdminUsersView";
 import { AuditLogView } from "../audit/AuditLogView";
+import { PhoneAppView } from "../install/PhoneAppView";
 import { MeAppearanceView } from "../me/MeAppearanceView";
 import { MeConnectorsView } from "../me/MeConnectorsView";
 import { MeEmailLabelsView } from "../me/MeEmailLabelsView";
 import { MeExportView } from "../me/MeExportView";
+import { MeInstructionsView } from "../me/MeInstructionsView";
 import { MeLlmProvidersView } from "../me/MeLlmProvidersView";
 import { MeMcpTokensView } from "../me/MeMcpTokensView";
 import { MeNotificationsView } from "../me/MeNotificationsView";
@@ -124,8 +130,10 @@ const C = (c: ComponentType<never>): ComponentType => c as ComponentType;
 export const SETTINGS: ReadonlyArray<SettingsEntry> = [
   // You
   { group: "you", slug: "profile", title: "Profile", icon: User, helpKey: "profile", audience: "everyone", Component: C(MeProfileView), redirectsFrom: ["/me/profile"] },
+  { group: "you", slug: "instructions", title: "How Lumogis answers you", icon: MessageSquareText, helpKey: "instructions", audience: "everyone", Component: C(MeInstructionsView), redirectsFrom: [] },
   { group: "you", slug: "appearance", title: "Look and feel", icon: Palette, helpKey: "appearance", audience: "everyone", Component: C(MeAppearanceView), redirectsFrom: ["/me/appearance"] },
   { group: "you", slug: "notifications", title: "Notifications", icon: Bell, helpKey: "notifications", audience: "everyone", Component: C(MeNotificationsView), redirectsFrom: ["/me/notifications"] },
+  { group: "you", slug: "phone", title: "Phone app", icon: Smartphone, helpKey: "phone", audience: "everyone", Component: C(PhoneAppView), redirectsFrom: [] },
   // Email and documents
   { group: "email", slug: "email", title: "Email accounts", icon: Mail, helpKey: "email", audience: "everyone", Component: C(EmailSignalsView), redirectsFrom: ["/me/email-signals"] },
   { group: "email", slug: "email-labels", title: "Email labels and rules", icon: Tags, helpKey: "emailLabels", audience: "everyone", Component: C(MeEmailLabelsView), redirectsFrom: ["/me/email-labels"] },
@@ -145,6 +153,7 @@ export const SETTINGS: ReadonlyArray<SettingsEntry> = [
   // Household (admin)
   { group: "household", slug: "members", title: "Members and invites", icon: Users, helpKey: "members", audience: "admin", Component: C(AdminUsersView), redirectsFrom: ["/admin/users"] },
   { group: "household", slug: "health", title: "Health and backups", icon: HeartPulse, helpKey: "health", audience: "admin", Component: C(AdminSystemStatusView), redirectsFrom: ["/admin/system-status"] },
+  { group: "household", slug: "data-check", title: "Data check", icon: ListChecks, helpKey: "dataCheck", audience: "admin", Component: C(AdminIntegrityView), redirectsFrom: ["/admin/integrity"] },
   { group: "household", slug: "home-address", title: "Home address", icon: Globe, helpKey: "homeAddress", audience: "admin", Component: C(AdminSecureAddressView), redirectsFrom: ["/admin/secure-address"] },
   { group: "household", slug: "system-mail", title: "Email Lumogis sends from", icon: Send, helpKey: "systemMail", audience: "admin", Component: C(AdminSystemMailView), redirectsFrom: ["/admin/system-mail"] },
   // Advanced (admin, collapsed)

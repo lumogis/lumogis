@@ -9,6 +9,9 @@ Core read are proven here. Qdrant is the in-memory ``MockVectorStore`` (the arm
 logic is what is under test; the adapter has its own suite). Members carry a
 per-run suffix and are cleaned up afterwards.
 
+L12 proves that a late edit refresh never brings back an unshared or deleted
+entry, and never writes an older name into the household copy (LUM-1023).
+
 Fails (does not skip) without Postgres under ``LUMOGIS_REQUIRE_INTEGRATION_DB=1``.
 """
 
@@ -26,6 +29,7 @@ import pytest
 from auth import UserContext
 from models.entities import ExtractedEntity
 from services.projection import projection_pk
+from services.projection import projection_point_id
 from tests.conftest import MockEmbedder
 from tests.conftest import MockVectorStore
 from tests.integration._kg_live import _ent
@@ -39,6 +43,7 @@ from services import entity_browser
 from services import entity_deletions
 from services import entity_edit
 from services import entity_name_rules as enr
+from services import projection
 from services import wow_state
 
 TABLES = (
@@ -697,3 +702,187 @@ def test_L11_rename_alias_and_kind_change_lift_a_block_and_mcp_endpoints_respect
         )
         == 0
     )
+
+
+# ── L12: a late edit refresh never brings back an unshared or deleted entry (LUM-1023)
+
+
+def _projection_points(vs, src):
+    return vs.search(
+        "entities",
+        [0.0],
+        limit=10,
+        threshold=0.0,
+        filter={"must": [{"key": "published_from", "match": {"value": str(src)}}]},
+    )
+
+
+def _projection_rows(ms, src):
+    return _count(ms, "SELECT count(*) AS n FROM entities WHERE published_from = %s", str(src))
+
+
+def _published_from_filter(src):
+    return {"must": [{"key": "published_from", "match": {"value": str(src)}}]}
+
+
+def _row(ms, entity_id):
+    return dict(ms.fetch_one("SELECT * FROM entities WHERE entity_id = %s", (entity_id,)))
+
+
+def test_L12a_a_refresh_after_an_unshare_recreates_nothing(env):
+    ms, vs, alice = env["ms"], env["vs"], env["alice"]
+    src = _ent(ms, "Gardenplan", alice)
+    _share(ms, alice, src)
+    row = dict(_row(ms, src), name="Gardenplan 2")  # the edit's snapshot, taken before
+    projection.unproject_entity(src, "shared")  # the member's unshare lands first
+
+    assert (
+        projection.refresh_entity_projection(row, target_scope="shared", actor=_user(alice))
+        is False
+    )
+
+    assert _projection_rows(ms, src) == 0
+    assert vs.count_where("entities", _published_from_filter(src)) == 0
+
+
+def test_L12b_a_rename_refreshes_the_shared_copy_in_place(env):
+    ms, vs, alice = env["ms"], env["vs"], env["alice"]
+    src = _ent(ms, "Gardenplan", alice)
+    pk = _share(ms, alice, src)
+    # A pre-LUM-586 projection: the refresh must leave a NULL origin alone.
+    ms.execute("UPDATE entities SET share_origin = NULL WHERE entity_id = %s", (pk,))
+
+    entity_edit.rename_entity(
+        _user(alice),
+        src,
+        name="Gardenplan 2",
+        aliases_add=[],
+        aliases_remove=[],
+        version=_version(ms, src),
+    )
+
+    proj = ms.fetch_one(
+        "SELECT entity_id::text AS entity_id, name, graph_projected_at, share_origin "
+        "FROM entities WHERE published_from = %s AND scope = 'shared'",
+        (src,),
+    )
+    assert proj["entity_id"] == pk
+    assert proj["name"] == "Gardenplan 2"
+    assert proj["graph_projected_at"] is None
+    assert proj["share_origin"] is None
+    # ``_share`` writes no point, so this one came from the refresh.
+    hits = _projection_points(vs, src)
+    assert len(hits) == 1
+    assert hits[0]["id"] == projection_point_id("entities", src, "shared")
+    assert hits[0]["payload"]["name"] == "Gardenplan 2"
+    assert hits[0]["payload"]["entity_id"] == pk
+
+
+def _personal_points(vs, src, uid):
+    return vs.count_where(
+        "entities",
+        {
+            "must": [
+                {"key": "entity_id", "match": {"value": str(src)}},
+                {"key": "user_id", "match": {"value": uid}},
+            ]
+        },
+    )
+
+
+def test_L12c_a_late_search_refresh_after_a_delete_leaves_no_point(env):
+    ms, vs, alice = env["ms"], env["vs"], env["alice"]
+    src = _ent(ms, "Gardenplan", alice)
+    row = _row(ms, src)  # the edit's snapshot, taken before the delete
+    _delete(env, alice, src)
+    # Drain the background ENTITY_DELETED point clear first, or it could remove the
+    # refresh's point and pass on the old code. ``shutdown()`` also clears every
+    # listener (``hooks.py``); nothing after this line may rely on a hook.
+    hooks.shutdown()
+
+    assert entity_edit._refresh_search_point(row) is False
+
+    assert _personal_points(vs, src, alice) == 0
+
+
+def test_L12d_a_search_refresh_of_a_live_entry_keeps_one_point(env):
+    ms, vs, alice = env["ms"], env["vs"], env["alice"]
+    src = _ent(ms, "Gardenplan", alice)
+
+    assert entity_edit._refresh_search_point(_row(ms, src)) is True
+
+    assert _personal_points(vs, src, alice) == 1
+
+
+def test_L12e_an_unshare_inside_the_refresh_window_leaves_no_point(env, monkeypatch):
+    ms, vs, alice = env["ms"], env["vs"], env["alice"]
+    src = _ent(ms, "Gardenplan", alice)
+    _share(ms, alice, src)
+    row = _row(ms, src)
+    real = projection._qdrant_upsert_safe
+
+    def _unshare_then_upsert(*a, **k):
+        projection.unproject_entity(src, "shared")  # the member's unshare lands in the window
+        return real(*a, **k)
+
+    monkeypatch.setattr(projection, "_qdrant_upsert_safe", _unshare_then_upsert)
+
+    assert (
+        projection.refresh_entity_projection(row, target_scope="shared", actor=_user(alice))
+        is False
+    )
+
+    assert _projection_rows(ms, src) == 0
+    assert vs.count_where("entities", _published_from_filter(src)) == 0
+
+
+def test_L12f_an_undo_repoint_inside_the_refresh_window_leaves_no_point(env, monkeypatch):
+    ms, vs, alice = env["ms"], env["vs"], env["alice"]
+    src = _ent(ms, "Gardenplan", alice)
+    other = _ent(ms, "Other", alice)
+    pk = _share(ms, alice, src)
+    row = _row(ms, src)
+    real = projection._qdrant_upsert_safe
+
+    def _repoint_then_upsert(*a, **k):
+        # What an undo or merge does to the projection row inside the window.
+        ms.execute("UPDATE entities SET published_from = %s WHERE entity_id = %s", (other, pk))
+        return real(*a, **k)
+
+    monkeypatch.setattr(projection, "_qdrant_upsert_safe", _repoint_then_upsert)
+
+    assert (
+        projection.refresh_entity_projection(row, target_scope="shared", actor=_user(alice))
+        is False
+    )
+
+    assert (
+        _count(
+            ms,
+            "SELECT count(*) AS n FROM entities WHERE entity_id = %s AND published_from = %s",
+            pk,
+            other,
+        )
+        == 1
+    )
+    assert vs.count_where("entities", _published_from_filter(src)) == 0
+
+
+def test_L12g_a_stale_refresh_writes_the_live_name(env):
+    ms, vs, alice = env["ms"], env["vs"], env["alice"]
+    src = _ent(ms, "Gardenplan", alice)
+    pk = _share(ms, alice, src)
+    stale = _row(ms, src)  # name "Gardenplan"
+    # A later rename that committed first.
+    ms.execute("UPDATE entities SET name = 'Gardenplan 2' WHERE entity_id = %s", (src,))
+
+    assert (
+        projection.refresh_entity_projection(stale, target_scope="shared", actor=_user(alice))
+        is True
+    )
+
+    name = ms.fetch_one("SELECT name FROM entities WHERE entity_id = %s", (pk,))["name"]
+    assert name == "Gardenplan 2"
+    hits = _projection_points(vs, src)
+    assert len(hits) == 1
+    assert hits[0]["payload"]["name"] == "Gardenplan 2"

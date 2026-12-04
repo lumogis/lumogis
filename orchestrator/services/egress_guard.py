@@ -494,10 +494,11 @@ def build_allowlist(*, user_id: str | None, for_ceiling: bool) -> frozenset[str]
             # re-break the exact case this fixes on a privacy-locked instance,
             # which is where a corporate egress proxy is most likely to exist.
             # Residual, stated rather than hidden: an operator who sets a CLOUD
-            # `proxy_url` on a model whose `base_url` marks it local (`is_local_model`
-            # is a substring test for "ollama") gets that host allowlisted even
-            # under local-only. That configuration is self-contradictory and
-            # operator-authored; the place to refuse it is the privacy/model-enablement
+            # `proxy_url` on a model that `is_local_model` counts as local (an
+            # Ollama base_url, the OLLAMA_URL host, or a discovered Ollama model)
+            # gets that host allowlisted even under local-only. That configuration
+            # is self-contradictory and operator-authored; the place to refuse it
+            # is the privacy/model-enablement
             # path, not a silent omission here that surfaces as an unexplained
             # connection error. Pinned by test so the choice stays visible.
             proxy_host = _host_from_url(cfg.get("proxy_url"))
@@ -577,8 +578,11 @@ class EgressGuardingLLMProvider:
                 _reraise_if_egress_blocked(exc, user_id=self._user_id)
                 raise
 
-    def chat_stream(self, messages, tools=None, system=None, max_tokens=4096):
+    def chat_stream(self, messages, tools=None, system=None, max_tokens=4096, thinking=False):
         """Stream from the inner adapter with every step of it scoped (LUM-909).
+
+        ``thinking`` is forwarded only when True, so an inner provider written before the
+        keyword (LUM-1013) keeps working.
 
         The scope is entered around each step of the inner stream — creating
         it, every ``next()``, and ``close()`` — and is never open across our own
@@ -613,7 +617,11 @@ class EgressGuardingLLMProvider:
                 try:
                     stream = iter(
                         self._inner.chat_stream(
-                            messages, tools=tools, system=system, max_tokens=max_tokens
+                            messages,
+                            tools=tools,
+                            system=system,
+                            max_tokens=max_tokens,
+                            **({"thinking": True} if thinking else {}),
                         )
                     )
                 except Exception as exc:

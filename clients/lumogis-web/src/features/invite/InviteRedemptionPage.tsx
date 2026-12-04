@@ -12,10 +12,17 @@ import {
 } from "../../api/invites";
 import { useAuth } from "../../auth/AuthProvider";
 import { AuthCard } from "../auth/AuthCard";
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import { ErrorAlert } from "@/components/page/ErrorAlert";
+import { describeError, type DescribedError } from "@/copy/errors";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+
+const INVITE_INVALID_COPY = "Invite link is invalid or expired";
+
+function plain(message: string): DescribedError {
+  return { message, details: null, code: null, status: null };
+}
 
 export function InviteRedemptionPage(): JSX.Element {
   const [searchParams] = useSearchParams();
@@ -27,7 +34,7 @@ export function InviteRedemptionPage(): JSX.Element {
   const [allowsShared, setAllowsShared] = useState<boolean | null>(null);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<DescribedError | null>(null);
   const [busy, setBusy] = useState(false);
   const [peekDone, setPeekDone] = useState(false);
 
@@ -43,7 +50,7 @@ export function InviteRedemptionPage(): JSX.Element {
 
   useEffect(() => {
     if (!token) {
-      setError("Invite link is invalid or expired");
+      setError(plain(INVITE_INVALID_COPY));
       setPeekDone(true);
       return;
     }
@@ -57,7 +64,10 @@ export function InviteRedemptionPage(): JSX.Element {
         window.history.replaceState({}, "", "/invite");
       } catch (e) {
         if (cancelled) return;
-        setError(e instanceof Error ? e.message : "Invite link is invalid or expired");
+        // peekInvite throws a plain Error when the server answered (any
+        // non-2xx), and a TypeError when the request never got there.
+        const d = describeError(e, { action: "check the invite" });
+        setError(e instanceof TypeError ? d : { ...d, message: INVITE_INVALID_COPY });
         setPeekDone(true);
       }
     })();
@@ -80,7 +90,7 @@ export function InviteRedemptionPage(): JSX.Element {
       sessionStorage.setItem(INVITE_ONBOARDING_STORAGE_KEY, JSON.stringify(hint));
       navigate("/chat");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Redemption failed");
+      setError(describeError(err, { action: "create your account" }));
     } finally {
       setBusy(false);
     }
@@ -97,9 +107,7 @@ export function InviteRedemptionPage(): JSX.Element {
   if (error !== null && allowsShared === null) {
     return (
       <AuthCard title="Join household">
-        <Alert variant="destructive">
-          <AlertDescription>{error}</AlertDescription>
-        </Alert>
+        <ErrorAlert error={error} />
       </AuthCard>
     );
   }
@@ -139,11 +147,7 @@ export function InviteRedemptionPage(): JSX.Element {
             disabled={busy}
           />
         </div>
-        {error !== null && (
-          <Alert variant="destructive">
-            <AlertDescription>{error}</AlertDescription>
-          </Alert>
-        )}
+        <ErrorAlert error={error} />
         <Button type="submit" disabled={busy}>
           {busy ? "Creating account…" : "Create account"}
         </Button>

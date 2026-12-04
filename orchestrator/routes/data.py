@@ -71,13 +71,16 @@ def rescan_endpoint(
     Takes no folder argument (LUM-884): folders come from ``INGEST_PATHS`` /
     ``FILESYSTEM_ROOT`` only, and documents are filed under the configured
     library owner, otherwise under the calling admin.
+
+    Also re-reads files an older ingest pipeline indexed, once (LUM-972): the
+    start-up scan does not; this admin action does.
     """
     owner = config.get_ingest_paths_owner_user_id() or user.user_id
     configured = config.get_configured_ingest_paths()
     if not any(Path(p).is_dir() for p in configured):
         _log.warning("Rescan refused: no library folder exists (%d configured)", len(configured))
         raise HTTPException(status_code=409, detail="no_library_folders")
-    result = enqueue_library_rescan(owner_user_id=owner)
+    result = enqueue_library_rescan(owner_user_id=owner, reread_older=True)
     return {
         "status": "rescan queued",
         "roots": result.queued,

@@ -32,6 +32,7 @@ from services.llm_json import strip_code_fence
 
 import config
 from services import email_quote_strip
+from services import llm_truncation
 from services import relevance_learning
 from services import task_models
 
@@ -556,7 +557,10 @@ def _call_llm(
             system="You are a concise content analyst. Always respond with valid JSON only.",
             max_tokens=512,
         )
+        response = llm_truncation.require_complete(response, task="signal_enrichment")
         return json.loads(strip_code_fence(response.text))
+    except llm_truncation.LLMOutputTruncated:
+        _log.info("signal_llm: answer cut off; enrichment skipped")
     except json.JSONDecodeError as exc:
         _log.warning("LLM returned non-JSON for signal %r: %s", title[:60], exc)
     except ConnectorNotConfigured as exc:

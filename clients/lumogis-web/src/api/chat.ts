@@ -22,6 +22,8 @@
 // snapshot test (`tests/test_api_v1_openapi_snapshot.py`, parent plan
 // Phase 0 DoD) will catch it before any client work breaks.
 
+import type { ChatAttachmentTurnInfo } from "./chatAttachments";
+
 export type ChatRole = "system" | "user" | "assistant";
 
 export interface ChatMessageDTO {
@@ -36,6 +38,25 @@ export interface ChatCompletionRequest {
   stream: boolean;
   /** When set, scopes retrieval to one library document (LUM-175). */
   document_id?: number;
+  /** LUM-994: save this turn in the chat with this id (a UUID the page minted for a new chat). */
+  conversation_id?: string;
+  /** LUM-994: the id of this question; required with `conversation_id`. */
+  user_message_id?: string;
+  /**
+   * LUM-994: the id of the newest saved message the page knows. When it is not the
+   * chat's latest, Core answers 409 `stale_history`. `null` for a chat not yet saved.
+   */
+  after_message_id?: string | null;
+  /**
+   * LUM-1015: the saved user message this turn replaces (Regenerate, Edit, Retry). Core
+   * deletes it and every later row. Needs `after_message_id`; streamed requests only.
+   */
+  replaces_message_id?: string | null;
+  /**
+   * LUM-1017: the files and photos attached to this question, uploaded first and `ready`
+   * (`POST /api/v1/chat/attachments`). Needs `conversation_id`. Sent only when non-empty.
+   */
+  attachment_ids?: string[];
 }
 
 export interface DocumentCitationDTO {
@@ -43,6 +64,13 @@ export interface DocumentCitationDTO {
   file_path: string;
   score: number;
   score_kind: string;
+  /** The library document the caller may open; null/absent = cannot open (LUM-1015). */
+  document_id?: number | null;
+  /** The opening text of the cited chunk; absent when `document_id` is. */
+  snippet?: string | null;
+  /** LUM-972: the page(s) the cited chunk came from (1-based); absent when unknown. */
+  page_start?: number | null;
+  page_end?: number | null;
 }
 
 /**
@@ -55,9 +83,53 @@ export interface LumogisStreamStatus {
   message: string;
 }
 
+/** LUM-994: the ids Core gave this turn, sent on the first chunk of a saved turn. */
+export interface LumogisConversationMeta {
+  conversation_id: string;
+  user_message_id: string;
+  assistant_message_id: string;
+}
+
+/**
+ * LUM-1013: one thing an answer did, shown under it ("Searched your documents: 3 found").
+ * One shape on the stream (`lumogis.step`) and in a saved message (`steps`). Never a tool's
+ * arguments or results. Mirrors `MessageStep` in `orchestrator/models/api_v1.py`.
+ */
+export interface MessageStep {
+  kind: "documents" | "tool";
+  label: string;
+  /** Documents steps only. */
+  count?: number | null;
+  /** Tool steps only; stored by Core, not shown. */
+  tool?: string | null;
+  /** The tool can change something (used by a later "regenerate" warning). */
+  write?: boolean;
+  /** False when Lumogis itself refused the call (it did not run). */
+  ran?: boolean;
+}
+
+/**
+ * LUM-1013: how full the chat's history is for this model, on the first chunk of a turn.
+ * `history_share` is the untrimmed history over the plain-turn slice (1.0 = exactly full);
+ * `history_dropped` counts messages left out on THIS turn.
+ */
+export interface LumogisContextFit {
+  history_dropped: number;
+  history_share: number;
+}
+
 export interface LumogisChatExtensions {
   context_citations?: DocumentCitationDTO[];
   status?: LumogisStreamStatus;
+  conversation?: LumogisConversationMeta;
+  /** LUM-1017: what the model got of each file attached to this turn (first chunk only). */
+  attachments?: ChatAttachmentTurnInfo[];
+  /** LUM-1013: a piece of the model's thinking (empty-delta chunk). Never answer text. */
+  thinking?: string;
+  /** LUM-1013: one step the answer took (empty-delta chunk). */
+  step?: MessageStep;
+  /** LUM-1013: history fit, first chunk only. */
+  context?: LumogisContextFit;
 }
 
 /**
@@ -95,4 +167,12 @@ export const CHAT_ERROR_LITERALS = {
   DOCUMENT_NOT_FOUND: "document_not_found",
   DOCUMENT_CONTEXT_UNAVAILABLE: "document_context_unavailable",
   INVALID_DOCUMENT_ID: "invalid_document_id",
+  /** LUM-994 saved turns: 404, the chat was deleted (or is not yours). */
+  CONVERSATION_NOT_FOUND: "conversation_not_found",
+  /** LUM-994: 409, this question id was already saved. */
+  DUPLICATE_MESSAGE_ID: "duplicate_message_id",
+  /** LUM-994: 409, the chat has newer messages than the page knew. */
+  STALE_HISTORY: "stale_history",
+  /** LUM-994: 503, Core could not save the chat; the model was not called. */
+  CONVERSATION_STORE_UNAVAILABLE: "conversation_store_unavailable",
 } as const;

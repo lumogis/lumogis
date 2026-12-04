@@ -6,6 +6,8 @@
 * ``FAKE_TOOL`` — one Python script installed as ``docker``, ``sudo``, ``iptables``,
   ``openssl``, ``dig`` and ``ip`` on ``PATH``. It records every call as a JSON line and
   keeps a small amount of compose state (container generations, recreate-on-nth-up).
+  A rule's ``touch`` creates files on every matching call; ``touch_seq`` (a list of
+  ``touch`` lists) creates the n-th list on the n-th matching call, the last repeating.
 """
 
 from __future__ import annotations
@@ -107,9 +109,14 @@ elif name == "dig":
     out(sc.get("dig_out", ""))
 elif name == "ip":
     out(sc.get("ip_out", "1.1.1.1 via 10.0.0.1 dev eth0 src 10.0.0.7 uid 0\n"))
-for r in sc.get("rules", []):
+for ri, r in enumerate(sc.get("rules", [])):
     if r["cmd"] == name and all(t in args for t in r.get("has", [])):
-        for rel in r.get("touch", []):
+        touches = r.get("touch", [])
+        if "touch_seq" in r:
+            k = "touch:%d" % ri
+            i = state["n"].get(k, 0); state["n"][k] = i + 1
+            touches = r["touch_seq"][min(i, len(r["touch_seq"]) - 1)]
+        for rel in touches:
             p = os.path.join(os.getcwd(), rel); os.makedirs(os.path.dirname(p), exist_ok=True)
             open(p, "w").write("x")
         if state.get("wiped") and "stdout_wiped" in r:

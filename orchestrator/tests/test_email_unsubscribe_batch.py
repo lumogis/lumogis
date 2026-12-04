@@ -216,7 +216,7 @@ def test_the_queued_payload_is_revalidated_on_claim(env):
     edited to carry a malformed recipient must fail to claim, not to send."""
     from services.batch_queue import _handlers
 
-    _fn, model = _handlers["email_unsubscribe"]
+    model = _handlers["email_unsubscribe"].payload_model
     assert model is smtp_send.EmailUnsubscribeInput
 
     tampered = _payload(1)

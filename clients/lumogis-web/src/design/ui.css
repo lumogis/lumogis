@@ -112,3 +112,17 @@
   }
 }
 
+
+/*
+ * LUM-1047: iOS Safari zooms the page when a text box under 16 px takes focus. This rule is
+ * UNLAYERED on purpose: tokens.css sits in `@layer base`, the root font is 15 px, and Tailwind
+ * utilities such as `text-xs` / `md:text-sm` live in `@layer utilities`, so only an unlayered
+ * rule beats them all. Phones (coarse pointer) and narrow windows only; desktop keeps its sizes.
+ */
+@media (pointer: coarse), (max-width: 719px) {
+  input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="color"], [type="button"], [type="submit"], [type="reset"], [type="hidden"]),
+  textarea,
+  select {
+    font-size: max(16px, 1em);
+  }
+}

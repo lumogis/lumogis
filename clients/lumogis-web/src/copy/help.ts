@@ -17,6 +17,8 @@ export const help = {
     about: "Everyone in the household signs in separately. What you add stays yours unless you share it.",
     role: "Admins can invite people and change household settings. Members can use everything else.",
     password: "Forgot it? Ask a household admin to set a new one for you.",
+    signOutEverywhere:
+      "Lost a phone, or think someone else is using your account? This signs you out on every phone, tablet and computer at once.",
   },
   settings: {
     page: "Everything you can set up in Lumogis, grouped by what it is for.",
@@ -28,6 +30,15 @@ export const help = {
   notifications: {
     page: "Choose what Lumogis tells you about, and where.",
     about: "Notifications go to this browser or to a phone app. Turn on the ones that matter and Lumogis stays quiet otherwise.",
+  },
+  instructions: {
+    page: "Tell Lumogis about yourself and how you like answers.",
+    about: "Lumogis takes this into account in your Lumogis Web chats. Other members can't see it, and you can turn it off.",
+  },
+  phone: {
+    page: "Put Lumogis on your phone's Home Screen so it opens like an app.",
+    about:
+      "Scan the code with your phone, then add Lumogis to its Home Screen. Notifications, voice and offline use need a secure address.",
   },
   email: {
     page: "Connect your mailbox so Lumogis can sort your mail and tell you what needs you.",
@@ -89,6 +100,10 @@ export const help = {
     page: "Whether everything is running, the last backup, and disk space.",
     about: "Check here first when something seems wrong. Each line says which part needs attention.",
   },
+  dataCheck: {
+    page: "Things on disk, in the database and in the search index that disagree.",
+    about: "Nothing here is changed until you confirm it, one item at a time.",
+  },
   homeAddress: {
     page: "A secure web address for Lumogis on your home network.",
     about: "Phones need a secure address for voice input, notifications and installing the app.",
@@ -121,15 +136,44 @@ export const help = {
     page: "Try out what the safety checks would allow or block.",
     about: "Test runs here change nothing. They show how Lumogis would treat a real request.",
   },
+  search: {
+    about: "Search finds words and meaning across your documents, notes and chats. Open a result to see where it came from.",
+  },
+  library: {
+    about: "Everything Lumogis has read for you. Upload files here, or connect sources in Settings.",
+  },
+  capture: {
+    about: "Notes wait in the inbox until you add them to memory. Then Lumogis can find and use them.",
+  },
+  approvals: {
+    about: "When Lumogis wants to act for you, it asks here first. Approve once, or allow it for good.",
+  },
+  emailInbox: {
+    about: "Lumogis sorts your mail into what needs you, what is good to know and what is done.",
+  },
+  entities: {
+    about: "People, places and topics Lumogis found. Correct or delete an entry and it learns from that.",
+  },
+  documentChat: {
+    about: "Answers here come only from this document. Ask about something else in the main chat.",
+  },
   chat: {
-    history: "Open chats stay in this tab. Closed chats are kept as summaries in History.",
-    historyAbout: "Lumogis keeps a short summary of each closed chat, not the full text. Those summaries are what History shows and what Lumogis can recall later.",
+    about: "Ask anything. Lumogis answers from your documents when they help, and says which ones it used.",
+    history: "Chats are saved to your account. Open them on any device.",
+    keyboard: "Esc stops an answer. Ctrl+Shift+O (⌘+Shift+O on a Mac) starts a new chat.",
+    historyAbout: "A little while after you stop, Lumogis also keeps a short summary of the chat, which it can recall later. Deleting a chat removes both.",
   },
   scope: {
     about: "Household shows everyone's. Only admins see this switch.",
   },
   devTools: {
     about: "Shows pages for troubleshooting Lumogis. Nothing here is needed day to day.",
+  },
+  thinking: {
+    about: "Some models think before they answer. Lumogis keeps that thinking folded away under the answer, and turning this off only hides it on this device.",
+  },
+  followUps: {
+    about: "After each answer, the same AI suggests up to three next questions: one more request, which an online AI may charge for. Without a graphics card they may not appear.",
   },
   errors: {
     persistent: "If this keeps happening, ask whoever looks after Lumogis to check its Health page.",

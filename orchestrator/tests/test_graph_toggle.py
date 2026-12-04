@@ -328,6 +328,33 @@ def test_disable_when_off_is_blocked(install):
     assert exc.value.code == "already_off"
 
 
+def test_enable_with_an_unclosed_quote_in_env_is_blocked_and_writes_nothing(install, caplog):
+    """The writer refuses a leading quote (LUM-1019); ``get_value`` returns an unclosed
+    quoted value as written, so a hand edit reaches ``set_key``. Before LUM-1019 the
+    write went through and Compose read the value across lines."""
+    install.env.write_text("A=1\nGRAPH_MODE=disabled\nCOMPOSE_PROFILES='stt\n")
+    before = install.env.read_bytes()
+    record_before = graph_toggle.read_record()
+    with pytest.raises(graph_toggle.Blocked) as exc:
+        graph_toggle.enable(confirm_low_memory=True, actor="a", now=NOW)
+    assert exc.value.code == "env_unwritable"
+    assert install.env.read_bytes() == before
+    assert graph_toggle.read_record() == record_before
+    assert "'stt" not in caplog.text
+
+
+def test_disable_with_an_unclosed_quote_in_env_is_blocked_and_writes_nothing(install):
+    _on(install)
+    install.env.write_text(install.env_text() + "CAPABILITY_SERVICE_URLS='http://x\n")
+    before = install.env.read_bytes()
+    record_before = graph_toggle.read_record()
+    with pytest.raises(graph_toggle.Blocked) as exc:
+        graph_toggle.disable(actor="a", now=NOW)
+    assert exc.value.code == "env_unwritable"
+    assert install.env.read_bytes() == before
+    assert graph_toggle.read_record() == record_before
+
+
 # -------------------------------------------------------------------- audit
 
 

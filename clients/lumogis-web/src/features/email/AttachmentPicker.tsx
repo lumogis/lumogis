@@ -101,6 +101,8 @@ export function AttachmentPicker({
     [client, maxFiles, onStaged, staged.length],
   );
 
+  // D7 (LUM-1016): removing a staged attachment gets no confirmation. It only
+  // takes the file off a draft, and the original is still on the device.
   const handleRemove = useCallback(
     async (stagedId: string) => {
       // Drop it from the message first — the user asked for it gone, and a

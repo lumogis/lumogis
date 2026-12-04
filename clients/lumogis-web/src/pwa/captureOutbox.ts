@@ -15,6 +15,7 @@ import { del, get, set } from "idb-keyval";
 import type { ApiClient } from "../api/client";
 import { ApiError } from "../api/client";
 import { createCapture, formatCaptureErrorMessage, uploadCaptureAttachment } from "../api/captures";
+import { describeError } from "../copy/errors";
 import { randomUuid } from "../util/uuid";
 
 /** Pending voice clips cap (plan §13). */
@@ -200,11 +201,8 @@ export async function listLegacyOutboxItems(): Promise<CaptureOutboxItemMeta[]> 
 async function saveMeta(m: CaptureOutboxItemMeta): Promise<void> {
   try {
     await backend().set(metaKey(m.local_capture_id), m);
-  } catch (e) {
-    throw new CaptureOutboxError(
-      "idb_unavailable",
-      e instanceof Error ? e.message : "Could not save to local storage.",
-    );
+  } catch {
+    throw new CaptureOutboxError("idb_unavailable", "Could not save to local storage.");
   }
 }
 
@@ -336,11 +334,8 @@ export async function addAudioOutboxItem(input: {
 
   try {
     await backend().set(blobKey(local_attachment_id), input.blob);
-  } catch (e) {
-    throw new CaptureOutboxError(
-      "idb_unavailable",
-      e instanceof Error ? e.message : "Could not save audio on this device.",
-    );
+  } catch {
+    throw new CaptureOutboxError("idb_unavailable", "Could not save audio on this device.");
   }
 
   const meta: CaptureOutboxAudioMeta = {
@@ -363,16 +358,13 @@ export async function addAudioOutboxItem(input: {
   try {
     await appendToIndex(local_capture_id);
     await saveMeta(meta);
-  } catch (e) {
+  } catch {
     try {
       await backend().del(blobKey(local_attachment_id));
     } catch {
       /* ignore */
     }
-    throw new CaptureOutboxError(
-      "idb_unavailable",
-      e instanceof Error ? e.message : "Could not save outbox metadata.",
-    );
+    throw new CaptureOutboxError("idb_unavailable", "Could not save outbox metadata.");
   }
 
   return meta;
@@ -475,7 +467,7 @@ export async function syncOutbox(
       if (m.kind === "audio") {
         const blob = await loadBlob(m);
         if (!blob) {
-          throw new Error("Local audio blob is missing; discard this item.");
+          throw new CaptureOutboxError("blob_missing", "The audio for this capture is missing from this device. Discard it.");
         }
         const ext = m.mime_type.includes("webm") ? "webm" : m.mime_type.includes("mp4") ? "m4a" : "bin";
         const file = new File([blob], `sync.${ext}`, { type: m.mime_type });
@@ -497,7 +489,7 @@ export async function syncOutbox(
           : e instanceof CaptureOutboxError
             ? e.message
             : e instanceof Error
-              ? e.message
+              ? describeError(e, { action: "sync this capture" }).message
               : "Sync failed.";
       errors.push(msg);
       const failMeta: CaptureOutboxItemMeta = { ...meta, status: "failed", last_error: msg };
@@ -510,6 +502,6 @@ export async function syncOutbox(
 
 export function outboxErrorToMessage(err: unknown): string {
   if (err instanceof CaptureOutboxError) return err.message;
-  if (err instanceof Error) return err.message;
+  if (err instanceof Error) return describeError(err).message;
   return "Something went wrong.";
 }

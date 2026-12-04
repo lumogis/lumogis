@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   canCheckFromHere,
   checkReachable,
+  findReachableSecureAddress,
   isHomeNetworkHost,
   isSecurePageOrigin,
 } from "../../src/pwa/secureAddressCheck";
@@ -72,5 +73,58 @@ describe("where the check may run", () => {
   it("https pages are secure origins", () => {
     expect(isSecurePageOrigin({ protocol: "https:" })).toBe(true);
     expect(isSecurePageOrigin({ protocol: "http:" })).toBe(false);
+  });
+});
+
+describe("findReachableSecureAddress", () => {
+  const home = { protocol: "http:", hostname: "192.168.1.20" };
+  const pub = (url: string | null) => vi.fn(async () => ({ url }));
+
+  it("an https page → null; getPublic is not called", async () => {
+    const getPublic = pub(URL_);
+    expect(await findReachableSecureAddress({ protocol: "https:", hostname: "192.168.1.20" }, getPublic)).toBeNull();
+    expect(getPublic).not.toHaveBeenCalled();
+  });
+
+  it("a host that may not run the check → null; getPublic is not called", async () => {
+    const getPublic = pub(URL_);
+    expect(await findReachableSecureAddress({ protocol: "http:", hostname: "lumogis.local" }, getPublic)).toBeNull();
+    expect(getPublic).not.toHaveBeenCalled();
+  });
+
+  it("no url → null; the probe is not run", async () => {
+    const reachable = vi.fn(async () => true);
+    expect(await findReachableSecureAddress(home, pub(null), { reachable })).toBeNull();
+    expect(reachable).not.toHaveBeenCalled();
+  });
+
+  it("unreachable → null", async () => {
+    expect(await findReachableSecureAddress(home, pub(URL_), { reachable: async () => false })).toBeNull();
+  });
+
+  it("getPublic throws → null (never throws)", async () => {
+    const getPublic = vi.fn(async () => {
+      throw new Error("offline");
+    });
+    expect(await findReachableSecureAddress(home, getPublic)).toBeNull();
+  });
+
+  it("skip true → null, and the probe is NOT run (a dismissed address is never contacted)", async () => {
+    const reachable = vi.fn(async () => true);
+    expect(await findReachableSecureAddress(home, pub(URL_), { reachable, skip: () => true })).toBeNull();
+    expect(reachable).not.toHaveBeenCalled();
+  });
+
+  it.each(["http://k.homes.lumogis.app", "https://evil.example", "https://homes.lumogis.app.evil.example", "not a url"])(
+    "refuses %s as a secure address, without probing it",
+    async (bad) => {
+      const reachable = vi.fn(async () => true);
+      expect(await findReachableSecureAddress(home, pub(bad), { reachable })).toBeNull();
+      expect(reachable).not.toHaveBeenCalled();
+    },
+  );
+
+  it("happy path → the url", async () => {
+    expect(await findReachableSecureAddress(home, pub(URL_), { reachable: async () => true })).toBe(URL_);
   });
 });

@@ -16,6 +16,10 @@ import { gzipSync } from "node:zlib";
 const KB = 1024;
 // Entry raised from 320 to 400 KB: Thomas accepted a larger first load for the new
 // components (LUM-993, 18 Nov 2026). Still a tripwire: past these, decide on purpose.
+// Status 25 Nov 2026 (LUM-988 verify-plan): "all JS" was already over before LUM-988 (411.2 KB on
+// cycle/2 @ 92c9fd9e) and is 425.1 KB after it (lazy QR chunk 7.1 KB); the entry is 399.9 KB, so
+// the next eager import trips it. Not yet decided: the remedy above (lazy Settings and admin pages)
+// or a new budget.
 export const BUDGET = { entryJs: 400 * KB, allJs: 400 * KB, allCss: 25 * KB };
 
 const argv = process.argv.slice(2);

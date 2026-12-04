@@ -23,6 +23,7 @@ import {
   loginWithSmokeCredentials,
   smokeCredsSkipMessage,
 } from "./smoke-auth";
+import { expectNoPageHorizontalOverflow } from "./layout";
 
 const SOURCE_ID = "11111111-1111-1111-1111-111111111111";
 
@@ -44,17 +45,6 @@ const SIGNALS = [
     triage_status: "done",
   },
 ];
-
-async function expectNoPageHorizontalOverflow(page: Page): Promise<void> {
-  const { scrollW, clientW } = await page.evaluate(() => ({
-    scrollW: document.documentElement.scrollWidth,
-    clientW: document.documentElement.clientWidth,
-  }));
-  expect(
-    scrollW,
-    `scrollWidth ${scrollW} should not exceed clientWidth ${clientW} much`,
-  ).toBeLessThanOrEqual(clientW + 1);
-}
 
 function installMocks(page: Page, opts: { mailbox?: boolean } = {}): void {
   const mailbox = opts.mailbox ?? true;

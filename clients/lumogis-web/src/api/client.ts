@@ -101,23 +101,101 @@ export class ApiClient {
     const sentAs = this.sessionUserId;
     const first = await this.fetchImpl(url, this.withAuthHeaders(init));
     if (first.status !== 401) return first;
-    if (this.sessionUserId !== sentAs) return first; // 401 for the previous member's request
+    if ((await this.refreshDecision(sentAs)) === "return") return first;
+    return this.fetchImpl(url, this.withAuthHeaders(init));
+  }
 
-    // Only auto-refresh when there was a previous session to recover; on a
-    // first-load 401 (no token) `tryRefresh` will still attempt the cookie
-    // path and fail cleanly to onAuthExpired without an extra retry.
+  /**
+   * What to do with a 401 for a request sent as `sentAs`: the member-switch rules of
+   * LUM-886 (ADR 242), shared by `fetch` and `uploadWithProgress` so no request path can
+   * replay one member's request under the next member's token.
+   *
+   *  * the session changed before we looked: return the 401 untouched (it belongs to the
+   *    previous member's request);
+   *  * otherwise refresh once. A refresh that fails expires the session, but only while it
+   *    is still `sentAs` (a failure across a session change must not sign the new member out);
+   *  * replay only when the refresh worked and the session is still `sentAs`.
+   *
+   * Only auto-refresh when there was a previous session to recover; on a first-load 401 (no
+   * token) `tryRefresh` still attempts the cookie path and fails cleanly to `onAuthExpired`
+   * without a retry.
+   */
+  private async refreshDecision(sentAs: string | null): Promise<"replay" | "return"> {
+    if (this.sessionUserId !== sentAs) return "return";
     const refreshed = await this.tryRefresh();
     if (!refreshed) {
-      // A refresh that failed because the session changed meanwhile belongs to the
-      // previous member's request: do not sign the NEW session out (LUM-886 verify).
-      if (this.sessionUserId !== sentAs) return first;
-      this.onAuthExpired();
-      return first;
+      if (this.sessionUserId === sentAs) this.onAuthExpired();
+      return "return";
     }
-    // The session changed while the refresh ran: do not replay, and do not expire the
-    // NEW session either — this 401 belongs to the previous member's request.
-    if (this.sessionUserId !== sentAs) return first;
-    return this.fetchImpl(url, this.withAuthHeaders(init));
+    return this.sessionUserId === sentAs ? "replay" : "return";
+  }
+
+  /**
+   * POST a multipart form with upload progress (LUM-1017). `fetch` cannot report upload
+   * progress, so this uses `XMLHttpRequest`. Auth is `fetch`'s: `Authorization: Bearer`,
+   * credentials, and one refresh-and-resend on a 401 under the member-switch rules
+   * ({@link refreshDecision}). Resolves with a `Response` for any HTTP status, so callers
+   * use {@link apiErrorFrom} like everywhere else. Abort rejects with an `AbortError`; a
+   * network failure rejects with `ApiError(0, "network")`.
+   */
+  async uploadWithProgress(
+    path: string,
+    form: FormData,
+    opts: { onProgress?: (loaded: number, total: number) => void; signal?: AbortSignal } = {},
+  ): Promise<Response> {
+    const url = this.resolveUrl(path);
+    const sentAs = this.sessionUserId;
+    const first = await this.sendForm(url, form, opts);
+    if (first.status !== 401) return first;
+    if ((await this.refreshDecision(sentAs)) === "return") return first;
+    return this.sendForm(url, form, opts);
+  }
+
+  private sendForm(
+    url: string,
+    form: FormData,
+    opts: { onProgress?: (loaded: number, total: number) => void; signal?: AbortSignal },
+  ): Promise<Response> {
+    const { onProgress, signal } = opts;
+    return new Promise<Response>((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(new DOMException("Upload aborted", "AbortError"));
+        return;
+      }
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", url);
+      xhr.withCredentials = true;
+      const token = this.tokens.get();
+      if (token) xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+      const done = (): void => signal?.removeEventListener("abort", onAbort);
+      const onAbort = (): void => xhr.abort();
+      signal?.addEventListener("abort", onAbort, { once: true });
+      if (onProgress) {
+        xhr.upload.onprogress = (e) => {
+          if (e.lengthComputable) onProgress(e.loaded, e.total);
+        };
+      }
+      xhr.onload = () => {
+        done();
+        const bodyless = xhr.status === 204 || xhr.status === 205 || xhr.status === 304;
+        resolve(
+          new Response(bodyless ? null : xhr.responseText, {
+            status: xhr.status,
+            headers: { "Content-Type": xhr.getResponseHeader("Content-Type") ?? "application/json" },
+          }),
+        );
+      };
+      xhr.onerror = () => {
+        done();
+        reject(new ApiError(0, "network"));
+      };
+      xhr.ontimeout = xhr.onerror;
+      xhr.onabort = () => {
+        done();
+        reject(new DOMException("Upload aborted", "AbortError"));
+      };
+      xhr.send(form);
+    });
   }
 
   /**

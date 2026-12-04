@@ -17,9 +17,8 @@ import type {
   TurnOnBlock,
 } from "../../api/knowledgeGraph";
 
-/** Public handbook anchor; must match the quickstart heading "Turn on the knowledge graph". */
-export const KG_DOCS_URL =
-  "https://github.com/lumogis/lumogis/blob/main/docs/deployment/quickstart.md#turn-on-the-knowledge-graph";
+/** Public handbook anchor (quickstart, "Turn on the knowledge graph"); built in src/copy/docLinks.ts. */
+export { KG_DOCS_URL } from "../../copy/docLinks";
 
 export const ADMIN_DIAGNOSTICS_PATH = "/settings/diagnostics";
 

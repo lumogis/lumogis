@@ -127,11 +127,26 @@ jobs:
       - name: LUM-486 — backup integration path gate contract tests
         run: bash .github/scripts/test-backup-integration-paths.sh
 
+      - name: LUM-1011 — web-e2e path gate contract tests
+        run: bash .github/scripts/test-web-e2e-paths.sh
+
+      - name: LUM-1012 — stale CI stack sweep contract tests
+        run: bash .github/scripts/test-sweep-stale-ci-stacks.sh
+
+      - name: LUM-1025 — web-e2e memory watchdog contract tests
+        run: bash .github/scripts/test-run-with-memory-watchdog.sh
+
       - name: LUM-485 — backup retention prune unit test
         run: make test-backup-retention
 
       - name: LUM-892 — backup files store unit tests (rsync)
         run: make test-backup-files
+
+      - name: LUM-999 — restore refuses while FalkorDB runs
+        run: make test-backup-restore-falkordb
+
+      - name: LUM-1021 — restore resets the schema only after its checks
+        run: make test-backup-restore-reset-schema
 
       - name: LUM-60 — web-e2e path script syntax
         run: bash -n .github/scripts/web-e2e-paths.sh
@@ -149,6 +164,10 @@ jobs:
             sudo apt-get install -y -qq shellcheck
           }
           shellcheck .github/scripts/web-e2e-paths.sh
+          shellcheck .github/scripts/sweep-stale-ci-stacks.sh
+          shellcheck .github/scripts/test-sweep-stale-ci-stacks.sh
+          shellcheck .github/scripts/run-with-memory-watchdog.sh
+          shellcheck .github/scripts/test-run-with-memory-watchdog.sh
           shellcheck .github/scripts/test-security-audit-paths.sh
           shellcheck scripts/release-preflight.sh
           shellcheck scripts/test-release-preflight.sh
@@ -198,6 +217,15 @@ jobs:
             ruff check services/lumogis-graph/
             ruff format --check services/lumogis-graph/
           fi
+
+      - name: LUM-972 — OCR binaries for the ingest tests
+        # tesseract and pdftoppm are not on the self-hosted runner image. The real-OCR
+        # tests fail (not skip) in CI without them. No-op after the first run.
+        run: |
+          command -v tesseract >/dev/null 2>&1 && command -v pdftoppm >/dev/null 2>&1 || {
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq tesseract-ocr poppler-utils
+          }
 
       # LUM-718 — the integration lane needs a provisioned database, not just a
       # reachable one: base schema plus every migration. Most of those tests build
@@ -834,6 +862,12 @@ jobs:
   doctor-integration:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    # LUM-1012 follow-up (in-code): this job has the same shape backup-integration had before
+    # LUM-1012 (fixed project `lumogis-test`, per-ref concurrency), so a dev and a main run can
+    # collide on the shared daemon. Fix pattern: BACKUP_ROUNDTRIP_PROJECT +
+    # docker-compose.backup-roundtrip.yml + .github/scripts/sweep-stale-ci-stacks.sh (sweep and
+    # --teardown). When a third lane adopts it, pick one owner-variable name
+    # (LUMOGIS_E2E_OWNER and LUMOGIS_BACKUP_ROUNDTRIP_OWNER are the same idea).
     concurrency:
       group: doctor-integration-${{ github.event.pull_request.number || github.ref }}
       cancel-in-progress: true
@@ -950,6 +984,11 @@ jobs:
   backup-integration:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      # LUM-1012: one compose project per run; `lumogis-ci-` is reserved for CI (stale sweep below).
+      BACKUP_ROUNDTRIP_PROJECT: lumogis-ci-backup-${{ github.run_id }}-${{ github.run_attempt }}
+      LUMOGIS_BACKUP_ROUNDTRIP_OWNER: ci
+    # dev and main runs may overlap; each has its own project (LUM-1012).
     concurrency:
       group: backup-integration-${{ github.event.pull_request.number || github.ref }}
       cancel-in-progress: true
@@ -969,6 +1008,7 @@ jobs:
           }
           shellcheck .github/scripts/backup-integration-paths.sh
           shellcheck .github/scripts/test-backup-integration-paths.sh
+          shellcheck scripts/integration-backup-roundtrip.sh .github/scripts/sweep-stale-ci-stacks.sh
 
       - name: Determine if backup integration is needed
         id: paths
@@ -993,32 +1033,64 @@ jobs:
           command -v jq >/dev/null 2>&1 || { echo "backup-integration: jq missing after apt install" >&2; exit 1; }
           jq --version
 
+      # A runner that died mid-job never reaches the teardown step below. Remove only what is THIS
+      # lane's and OLD: the CI-only project prefix, the ownership label the overlay sets
+      # (org.lumogis.backup-roundtrip=ci) and an age over 135 minutes (3 x timeout-minutes: 45, so a
+      # run in progress on the other runner is never touched). This sweep is the BACKSTOP; the
+      # `always()` teardown step at the end of the job is the mechanism.
+      - name: Sweep stale backup round-trip stacks
+        if: steps.paths.outputs.should_run == 'true' && runner.environment == 'self-hosted'
+        run: bash .github/scripts/sweep-stale-ci-stacks.sh --prefix lumogis-ci-backup- --label org.lumogis.backup-roundtrip=ci --max-age-min 135 --keep "$BACKUP_ROUNDTRIP_PROJECT"
+
+      # Fail fast on a host that is already short of memory, before anything is built or started.
+      # 1280 MB = the sampled peaks of one round trip (about 0.7 GB with a full Core's 320 MiB for the
+      # orchestrator) x 1.5, rounded up to 256 MB (docker-compose.backup-roundtrip.yml header).
+      - name: Preflight (memory)
+        if: steps.paths.outputs.should_run == 'true' && runner.environment == 'self-hosted'
+        run: |
+          set -euo pipefail
+          avail_mb=$(( $(awk '/^MemAvailable:/ {print $2}' /proc/meminfo) / 1024 ))
+          if (( avail_mb < 1280 )); then
+            echo "::error::host has ${avail_mb} MB available; the backup round trip needs about 1.3 GB beside any other stack"
+            free -m
+            exit 1
+          fi
+          echo "preflight: ${avail_mb} MB available"
+
       - name: Run compose-test-backup (DR volume-wipe round-trip)
         if: steps.paths.outputs.should_run == 'true'
         env:
           BACKUP_INCLUDE_FALKORDB: "true"
-          QDRANT_HOST_PORT: "6336"
-          FALKORDB_HOST_PORT: "6381"
         run: make compose-test-backup
 
+      # The script's own trap has usually torn the stack down by now; `up_wait` prints the useful
+      # logs itself when a service does not become healthy. This step only helps when the stack is
+      # still there (a cancelled or killed script).
       - name: Compose diagnostics (bounded)
         if: always() && steps.paths.outputs.should_run == 'true'
         shell: bash
         env:
-          COMPOSE_PROJECT_NAME: lumogis-test-backup
+          COMPOSE_PROJECT_NAME: ${{ env.BACKUP_ROUNDTRIP_PROJECT }}
         run: |
           set +e
           cd "$GITHUB_WORKSPACE"
           if [[ -f docker-compose.falkordb.yml ]]; then
-            export COMPOSE_FILE=docker-compose.yml:docker-compose.falkordb.yml
+            export COMPOSE_FILE=docker-compose.yml:docker-compose.falkordb.yml:docker-compose.backup-roundtrip.yml:docker-compose.backup-roundtrip.falkordb.yml
             services="backup falkordb orchestrator postgres qdrant"
           else
-            export COMPOSE_FILE=docker-compose.yml
+            export COMPOSE_FILE=docker-compose.yml:docker-compose.backup-roundtrip.yml
             services="backup orchestrator postgres qdrant"
           fi
           docker compose --env-file config/test.env.example ps -a
           # shellcheck disable=SC2086  # $services is an intentional space-separated service list
           docker compose --env-file config/test.env.example logs --tail=200 $services
+
+      # A cancelled run's EXIT trap is killed within seconds (cancel-in-progress above), and each run
+      # has its own project, so nothing else would remove its stack. `always()` steps run after a cancel.
+      - name: Teardown backup round-trip stack
+        if: always() && steps.paths.outputs.should_run == 'true'
+        timeout-minutes: 5
+        run: bash .github/scripts/sweep-stale-ci-stacks.sh --teardown "$BACKUP_ROUNDTRIP_PROJECT" --label org.lumogis.backup-roundtrip=ci
 
       - name: Skip backup integration (path contract)
         if: steps.paths.outputs.should_run != 'true'

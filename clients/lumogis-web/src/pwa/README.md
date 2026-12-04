@@ -4,10 +4,12 @@
 
 The web app manifest and launcher icons live under **`clients/lumogis-web/public/`** so Vite copies them into **`dist/`** at the site root (`/manifest.webmanifest`, `/icons/*`).
 
-Regenerate launcher icons:
+Regenerate launcher icons (`icon-192`, `icon-512` and the 180×180 `apple-touch-icon-180`):
 
 ```bash
 python3 scripts/generate-pwa-icons.py
+# no system Pillow:
+uv run --with pillow python3 scripts/generate-pwa-icons.py
 ```
 
 ## Phase 3B — static bundle precache (`sw.ts`)

@@ -69,7 +69,7 @@ def test_api_v1_egress_blocked_returns_503_non_stream(
     _ask, _enabled, _resolve_inj, _resolve_model, api_v1_client, monkeypatch
 ):
     monkeypatch.setenv("LUMOGIS_FF_EGRESS_GUARD", "true")
-    _resolve_inj.return_value = ("hi", [], set(), [], False)
+    _resolve_inj.return_value = ("hi", [], set(), [], False, None)
     resp = api_v1_client.post(
         "/api/v1/chat/completions",
         json={"model": "chatgpt", "stream": False, "messages": [{"role": "user", "content": "hi"}]},
@@ -179,7 +179,7 @@ def test_stream_preflight_egress_blocked_chat_route(monkeypatch, chat_client):
 def test_api_v1_stream_preflight_egress_blocked(monkeypatch, api_v1_client):
     monkeypatch.setenv("LUMOGIS_FF_EGRESS_GUARD", "true")
     with patch("routes.api_v1.chat._resolve_scoped_injection") as resolve:
-        resolve.return_value = ("hi", [], set(), [], False)
+        resolve.return_value = ("hi", [], set(), [], False, None)
         with patch("routes.api_v1.chat.config.is_model_enabled", return_value=True):
             with patch(
                 "routes.api_v1.chat.config.get_llm_provider",

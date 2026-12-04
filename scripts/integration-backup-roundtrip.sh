@@ -16,7 +16,14 @@
 # admin route into <workspace>/config, must be in force after restore and gone
 # after the second wipe, and the stopped-container rescue copies an edited list.
 #
-# Safety: forces COMPOSE_PROJECT_NAME=lumogis-test-backup (never touches dev stack).
+# LUM-1012 — runs in a compose project of its own with no host ports and memory caps
+# (docker-compose.backup-roundtrip*.yml), so two CI runs on one Docker daemon cannot collide.
+# The wipe really wipes (`down`, then a checked `volume rm`) and the stores are proven empty
+# before the restore; the graph read fails loudly.
+#
+# Safety: runs only as `lumogis-test-backup` (local default) or `lumogis-ci-backup-<run>-<attempt>`
+# (CI, BACKUP_ROUNDTRIP_PROJECT); never touches the dev stack. No host ports
+# (docker-compose.backup-roundtrip*.yml): every read goes over the compose network.
 
 # The single-quoted snippets passed to backup_sh are run by sh INSIDE the container,
 # so their $1 must not expand here.
@@ -27,18 +34,32 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 ENV_FILE="${INTEGRATION_ENV_FILE:-config/test.env.example}"
+
+log() {
+  echo "[integration-backup-roundtrip] $*" >&2
+}
+
 export COMPOSE_PROFILES=
-export COMPOSE_PROJECT_NAME=lumogis-test-backup
-export QDRANT_HOST_PORT="${QDRANT_HOST_PORT:-6336}"
-export FALKORDB_HOST_PORT="${FALKORDB_HOST_PORT:-6381}"
+# LUM-1012: per-run project in CI. Deliberately NOT read from COMPOSE_PROJECT_NAME, which a
+# developer shell often sets to the dev stack's name.
+# The Makefile target `compose-test-backup` still passes QDRANT_HOST_PORT; the overlay resets every
+# port, so it is inert. Drop it from that recipe the next time the Makefile is edited (LUM-1012).
+export COMPOSE_PROJECT_NAME="${BACKUP_ROUNDTRIP_PROJECT:-lumogis-test-backup}"
+
+# The guard runs before the EXIT trap and before any docker call: a refused name must never reach
+# `compose down -v` (the trap would run it on whatever project the name points at).
+if [[ "$COMPOSE_PROJECT_NAME" != "lumogis-test-backup" && ! "$COMPOSE_PROJECT_NAME" =~ ^lumogis-ci-backup-[0-9]+-[0-9]+$ ]]; then
+  log "refusing: project must be lumogis-test-backup or lumogis-ci-backup-<run>-<attempt> (got ${COMPOSE_PROJECT_NAME})"
+  exit 2
+fi
 
 FALKORDB_OVERLAY="${ROOT}/docker-compose.falkordb.yml"
 INCLUDE_FALKORDB=false
 if [[ -f "$FALKORDB_OVERLAY" ]]; then
   INCLUDE_FALKORDB=true
-  export COMPOSE_FILE=docker-compose.yml:docker-compose.falkordb.yml
+  export COMPOSE_FILE=docker-compose.yml:docker-compose.falkordb.yml:docker-compose.backup-roundtrip.yml:docker-compose.backup-roundtrip.falkordb.yml
 else
-  export COMPOSE_FILE=docker-compose.yml
+  export COMPOSE_FILE=docker-compose.yml:docker-compose.backup-roundtrip.yml
 fi
 
 BACKUP_INCLUDE_FALKORDB="${BACKUP_INCLUDE_FALKORDB:-$INCLUDE_FALKORDB}"
@@ -58,8 +79,18 @@ compose() {
   docker compose --env-file "$ROOT/$ENV_FILE" "$@"
 }
 
-log() {
-  echo "[integration-backup-roundtrip] $*" >&2
+# `up --wait` with a bound; on failure print what was unhealthy before the EXIT trap tears it down.
+up_wait() {
+  if compose up -d --wait --wait-timeout "${BACKUP_ROUNDTRIP_WAIT_TIMEOUT:-300}" "$@"; then
+    return 0
+  fi
+  log "compose up --wait failed for: $* (project ${COMPOSE_PROJECT_NAME})"
+  compose ps -a >&2 || true
+  # Every service of the project, not only the requested ones: on 20 Nov the useful log was
+  # another container's. The project has at most six services.
+  log "---- logs: all services of ${COMPOSE_PROJECT_NAME} (last 100 lines each)"
+  compose logs --no-color --tail 100 >&2 || true
+  exit 1
 }
 
 # Every `compose run` whose stdout is read uses --quiet-build: the repo compose
@@ -73,9 +104,17 @@ qdrant_point_count() {
     -d '{}' | jq -r '.result.count'
 }
 
+# redis-cli exits 0 on an error reply, and FalkorDB errors carry no ERR prefix ("errMsg: …";
+# checked 2026-11-24, falkordb v4.18.1). A result set has the column header and the statistics line.
 falkor_graph_read_name() {
-  compose exec -T falkordb redis-cli GRAPH.QUERY "$GRAPH_NAME" \
-    "MATCH (n:Entity {lumogis_id: '${ENTITY_ID}'}) RETURN n.name LIMIT 1" 2>/dev/null || true
+  local out rc=0
+  out="$(compose exec -T falkordb redis-cli GRAPH.QUERY "$GRAPH_NAME" \
+    "MATCH (n:Entity {lumogis_id: '${ENTITY_ID}'}) RETURN n.name LIMIT 1" 2>&1)" || rc=$?
+  if (( rc != 0 )) || ! grep -qx 'n.name' <<<"$out" || ! grep -q '^Query internal execution time' <<<"$out"; then
+    log "graph read failed (exit ${rc}): $(printf '%s' "$out" | tr '\n' ' ' | tail -c 300)"
+    return 1
+  fi
+  printf '%s\n' "$out"
 }
 
 # Runs a shell snippet as root in the backup container (the workspace and the
@@ -102,17 +141,19 @@ orchestrator_py() {
 SEED_MOUNT=()
 
 cleanup() {
+  local rc=$?
+  trap - EXIT
   log "tearing down ${COMPOSE_PROJECT_NAME}"
   clear_test_workspace
   compose down -v --remove-orphans >/dev/null 2>&1 || true
+  if [[ "$COMPOSE_PROJECT_NAME" == lumogis-ci-backup-* ]]; then
+    bash "$ROOT/.github/scripts/sweep-stale-ci-stacks.sh" --teardown "$COMPOSE_PROJECT_NAME" \
+      --label org.lumogis.backup-roundtrip=ci >/dev/null 2>&1 || true
+  fi
   [[ -n "${SEED_TMP:-}" ]] && rm -rf "$SEED_TMP"
+  exit "$rc"
 }
 trap cleanup EXIT
-
-if [[ "${COMPOSE_PROJECT_NAME}" != "lumogis-test-backup" ]]; then
-  log "refusing: COMPOSE_PROJECT_NAME must be lumogis-test-backup"
-  exit 2
-fi
 
 # docker-compose.yml services declare env_file: .env (same as compose-test-doctor).
 cp -f "$ROOT/$ENV_FILE" "$ROOT/.env"
@@ -127,6 +168,9 @@ if [[ "$ws_resolved" != "$ROOT/ai-workspace/workspace-test" ]]; then
   exit 2
 fi
 WORKSPACE_DIR="$ws_resolved"
+
+log "removing leftovers of ${COMPOSE_PROJECT_NAME}, if any"
+compose down -v --remove-orphans --timeout 5 >/dev/null || { log "could not remove leftovers of ${COMPOSE_PROJECT_NAME}"; exit 1; }
 
 log "building the backup and orchestrator images"
 compose build backup orchestrator
@@ -207,10 +251,10 @@ compose run --rm --no-deps -v "$ROOT:/src:ro" --entrypoint bash backup /src/test
 
 if [[ "$INCLUDE_FALKORDB" == "true" ]]; then
   log "starting postgres + qdrant + falkordb"
-  compose up -d --wait postgres qdrant falkordb
+  up_wait postgres qdrant falkordb
 else
   log "docker-compose.falkordb.yml absent — postgres + qdrant DR round-trip only"
-  compose up -d --wait postgres qdrant
+  up_wait postgres qdrant
 fi
 
 log "seeding fixtures"
@@ -234,7 +278,7 @@ entity_count_before="$(compose exec -T postgres \
 qdrant_count_before="$(qdrant_point_count "$COLLECTION")"
 graph_before=""
 if [[ "$INCLUDE_FALKORDB" == "true" ]]; then
-  graph_before="$(falkor_graph_read_name)"
+  graph_before="$(falkor_graph_read_name)" || exit 1
 fi
 
 if [[ "$entity_count_before" != "1" || "$qdrant_count_before" != "1" ]]; then
@@ -267,6 +311,7 @@ fi
 log "running backup"
 compose run --rm -e "BACKUP_INCLUDE_FALKORDB=${BACKUP_INCLUDE_FALKORDB}" backup /scripts/backup/backup.sh run
 
+# shellcheck disable=SC2010  # snapshot dirs are YYYYMMDD-HHMMSS stamps
 latest="$(ls -1t "$ROOT/ai-workspace/backups-test/snapshots" 2>/dev/null | grep -v '^\.tmp$' | head -1 || true)"
 if [[ -z "$latest" ]]; then
   log "no snapshot directory under ai-workspace/backups-test/snapshots"
@@ -314,8 +359,10 @@ if [[ "$INCLUDE_FALKORDB" == "true" ]]; then
   fi
 fi
 
-log "stopping stack and wiping data volumes and the test workspace"
-compose stop >/dev/null 2>&1 || true
+log "removing the stack's containers (volumes kept), then wiping data volumes and the test workspace"
+# `down` (no -v), not `stop`: Docker refuses `volume rm` while a stopped container still
+# references the volume, which made this wipe a silent no-op before LUM-1012.
+compose down --remove-orphans --timeout 30 >/dev/null || { log "compose down failed before the wipe"; exit 1; }
 clear_test_workspace
 volumes=(
   "${COMPOSE_PROJECT_NAME}_postgres_data"
@@ -325,16 +372,44 @@ if [[ "$INCLUDE_FALKORDB" == "true" ]]; then
   volumes+=("$FALKOR_VOLUME")
 fi
 for vol in "${volumes[@]}"; do
-  docker volume rm "$vol" >/dev/null 2>&1 || true
+  if ! docker volume rm "$vol" >/dev/null; then
+    log "could not remove volume ${vol}; containers holding it:"
+    docker ps -a --filter "volume=${vol}" >&2 || true
+    exit 1
+  fi
+  if docker volume inspect "$vol" >/dev/null 2>&1; then
+    log "volume ${vol} still exists after removal"
+    exit 1
+  fi
 done
+log "wiped: ${volumes[*]}"
 
 if [[ "$INCLUDE_FALKORDB" == "true" ]]; then
   log "starting fresh postgres + qdrant + falkordb"
-  compose up -d --wait postgres qdrant falkordb
+  up_wait postgres qdrant falkordb
 else
   log "starting fresh postgres + qdrant"
-  compose up -d --wait postgres qdrant
+  up_wait postgres qdrant
 fi
+
+# LUM-1012: the fixtures must be gone now; if they are not, the wipe did nothing and the
+# restore assertions below would prove nothing.
+# `|| echo error`: a failed read must reach the message below, and can never equal the wanted answer.
+entity_count_wiped="$(compose exec -T postgres \
+  psql -U lumogis -d lumogis -tA -c "SELECT count(*) FROM entities WHERE entity_id = '${ENTITY_ID}'::uuid")" || entity_count_wiped=error
+# A positive answer, not "the count failed": the collection must answer 404 (an error is not "empty").
+qdrant_status_wiped="$(compose run --rm --no-deps --quiet-build backup \
+  curl -s -o /dev/null -w '%{http_code}' "http://qdrant:6333/collections/${COLLECTION}")" || qdrant_status_wiped=error
+workspace_left="$(backup_sh 'find /workspace -mindepth 1 | head -1')"
+if [[ "$entity_count_wiped" != "0" || "$qdrant_status_wiped" != "404" || -n "$workspace_left" ]]; then
+  log "wipe did not empty the stores (entities=${entity_count_wiped}, qdrant collection HTTP ${qdrant_status_wiped:-none}, workspace ${workspace_left:-empty})"
+  exit 1
+fi
+if [[ "$INCLUDE_FALKORDB" == "true" ]]; then
+  graph_wiped="$(falkor_graph_read_name)" || exit 1
+  if grep -Fq "$ENTITY_NAME" <<<"$graph_wiped"; then log "wipe did not empty the graph"; exit 1; fi
+fi
+log "wipe verified: fixtures absent before restore"
 
 if [[ "$INCLUDE_FALKORDB" == "true" ]]; then
   log "restoring snapshot (falkordb stopped for dump load)"
@@ -352,7 +427,7 @@ compose run --rm --no-deps \
 
 if [[ "$INCLUDE_FALKORDB" == "true" ]]; then
   log "restarting falkordb to load restored dump.rdb"
-  compose up -d --wait falkordb
+  up_wait falkordb
 fi
 
 entity_count_after="$(compose exec -T postgres \
@@ -360,7 +435,7 @@ entity_count_after="$(compose exec -T postgres \
 qdrant_count_after="$(qdrant_point_count "$COLLECTION")"
 graph_after=""
 if [[ "$INCLUDE_FALKORDB" == "true" ]]; then
-  graph_after="$(falkor_graph_read_name)"
+  graph_after="$(falkor_graph_read_name)" || exit 1
 fi
 
 if [[ "$entity_count_after" != "1" || "$qdrant_count_after" != "1" ]]; then
@@ -404,6 +479,71 @@ compose run --rm \
   -v "$ROOT/tests:/integration-tests:ro" \
   backup \
   bash /integration-tests/integration/test_backup_restore_roundtrip.sh
+
+# LUM-1021 — Going back: restore.sh --reset-schema empties the database only after its
+# checks pass. A table a newer release added (with a foreign key into the snapshot's
+# tables) stops a plain restore, as in the 0.14.0-rc.1 smoke.
+log "going back (LUM-1021): a newer release's table, then restore with --reset-schema"
+reset_restore() {
+  local snap="$1"
+  shift
+  compose run --rm --no-deps \
+    -e RESTORE_SKIP_QUIESCE=1 \
+    -e RESTORE_CONFIRM=1 \
+    -e RESTORE_SNAPSHOT="$snap" \
+    -e "BACKUP_INCLUDE_FALKORDB=${BACKUP_INCLUDE_FALKORDB}" \
+    backup \
+    /scripts/backup/restore.sh "$snap" "$@" --yes
+}
+pg_query() {
+  compose exec -T postgres psql -v ON_ERROR_STOP=1 -U lumogis -d lumogis -tA -c "$1"
+}
+pg_query "CREATE TABLE lum1021_newer_release (entity_id UUID REFERENCES entities(entity_id)); INSERT INTO lum1021_newer_release VALUES ('${ENTITY_ID}'::uuid);" >/dev/null
+if [[ "$INCLUDE_FALKORDB" == "true" ]]; then
+  compose stop falkordb >/dev/null 2>&1 || true
+fi
+
+# A wrong snapshot id must leave the database untouched.
+if reset_restore 19990101-000000 --reset-schema; then
+  log "restore of an unknown snapshot id with --reset-schema succeeded"
+  exit 1
+fi
+newer_rows="$(pg_query "SELECT count(*) FROM lum1021_newer_release")"
+if [[ "$newer_rows" != "1" ]]; then
+  log "a refused --reset-schema restore changed the database (lum1021_newer_release rows=${newer_rows:-none})"
+  exit 1
+fi
+
+# Control: without the flag the newer table must stop the restore; otherwise the
+# --reset-schema proof below would prove nothing.
+# leaves a mixed schema; the --reset-schema restore must follow — do not move this after it
+if reset_restore "$latest"; then
+  log "control did not reproduce the newer-table failure; the reset-schema proof below would prove nothing"
+  exit 1
+fi
+
+if ! reset_restore "$latest" --reset-schema; then
+  log "restore with --reset-schema failed for ${latest}"
+  exit 1
+fi
+newer_gone="$(pg_query "SELECT to_regclass('public.lum1021_newer_release') IS NULL")"
+entity_count_reset="$(pg_query "SELECT count(*) FROM entities WHERE entity_id = '${ENTITY_ID}'::uuid")"
+trgm_count="$(pg_query "SELECT count(*) FROM pg_extension WHERE extname = 'pg_trgm'")"
+qdrant_count_reset="$(qdrant_point_count "$COLLECTION")"
+if [[ "$newer_gone" != "t" || "$entity_count_reset" != "1" || "$trgm_count" != "1" || "$qdrant_count_reset" != "1" ]]; then
+  log "assertion failed after --reset-schema restore (newer table gone=${newer_gone}, entities=${entity_count_reset}, pg_trgm=${trgm_count}, qdrant=${qdrant_count_reset})"
+  exit 1
+fi
+if [[ "$INCLUDE_FALKORDB" == "true" ]]; then
+  up_wait falkordb
+  graph_reset="$(falkor_graph_read_name)" || exit 1
+  if ! grep -Fq "$ENTITY_NAME" <<<"$graph_reset"; then
+    log "falkordb assertion failed after --reset-schema restore — graph read did not return entity name"
+    log "graph response: ${graph_reset}"
+    exit 1
+  fi
+fi
+log "ok — --reset-schema: a bad id leaves the database untouched; a newer table is removed and the snapshot restored"
 
 if [[ "$INCLUDE_FALKORDB" == "true" ]]; then
   log "ok — full DR volume-wipe round-trip passed (postgres + qdrant + falkordb)"

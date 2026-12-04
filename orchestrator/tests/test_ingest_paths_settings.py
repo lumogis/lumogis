@@ -353,3 +353,310 @@ def test_partial_write_healed_on_second_put(
     assert second.status_code == 200, second.text
     assert "docker-compose.override.yml" in env_file.read_text()
     assert second.json()["ingest_compose_override_written"] is True
+
+
+# ------------------------------------------------- .env value injection (LUM-1019)
+
+import compose_ingest_binds  # noqa: E402
+
+import config  # noqa: E402
+from services import host_env  # noqa: E402
+
+_CONTROL = [
+    "\n",
+    "\r",
+    "\x0b",
+    "\x0c",
+    "\x1c",
+    "\x1d",
+    "\x1e",
+    "\x85",
+    "\u2028",
+    "\u2029",
+    "\x00",
+    "\t",
+    "\x7f",
+    "\x9b",
+    "\ud800",
+]
+
+
+@pytest.mark.parametrize("index", [0, 1])
+@pytest.mark.parametrize("ch", _CONTROL, ids=repr)
+def test_validator_refuses_control_and_separator_characters(ingest_env, ch, index):
+    with pytest.raises(ValueError, match="control characters"):
+        config.validate_ingest_path_entry(f"/data/x{ch}y", index=index)
+
+
+@pytest.mark.parametrize("index", [0, 1])
+@pytest.mark.parametrize(
+    "path", ["/data/${AUTH_SECRET}", "/data/$HOME", "/data/a$b", "/data/${X:?boom}"]
+)
+def test_validator_refuses_dollar(ingest_env, path, index):
+    with pytest.raises(ValueError, match=r"'\$'"):
+        config.validate_ingest_path_entry(path, index=index)
+
+
+_ORDINARY_NAMES = ["/data/Fotos/Zürich", "/data/Документы", "/data/a_b-c.d"]
+
+
+@pytest.mark.parametrize("path", _ORDINARY_NAMES)
+def test_validator_accepts_ordinary_non_ascii_names(ingest_env, path):
+    config.validate_ingest_path_entry(path, index=0)
+    assert config.ingest_path_env_problem(path, index=0) is None
+
+
+def test_env_problem_helper_is_pure(monkeypatch):
+    def _boom(*_a, **_k):
+        raise AssertionError("ingest_path_env_problem touched the filesystem")
+
+    with monkeypatch.context() as m:
+        m.setattr(pathlib.Path, "exists", _boom)
+        m.setattr(pathlib.Path, "is_dir", _boom)
+        control = config.ingest_path_env_problem("/nonexistent/\x0b", index=0)
+        ok = config.ingest_path_env_problem("/nonexistent/ok", index=0)
+        quote = config.ingest_path_env_problem("'x", index=1)
+        volume = config.ingest_path_env_problem("caddy_data", index=0)
+    assert "control characters" in control
+    assert ok is None
+    assert "quote mark" in quote
+    assert "Docker volume" in volume
+
+
+_QUOTE_REFUSED = [
+    "'AUTH_ENABLED=off",
+    '"x',
+    "/host/'x/y",
+    '/host/"x/y',
+    "/host/\u00a0'x/y",
+    "/host/\u3000'x/y",
+]
+_QUOTE_ACCEPTED = ["/data/Mum's", '/data/a"b', "/host/c/Users/x'y"]
+
+
+@pytest.mark.parametrize("host_os", [None, "windows"])
+@pytest.mark.parametrize("path", _QUOTE_REFUSED, ids=repr)
+def test_validator_refuses_a_leading_quote(ingest_env, monkeypatch, path, host_os):
+    if host_os is None:
+        monkeypatch.delenv("HOST_OS", raising=False)
+    else:
+        monkeypatch.setenv("HOST_OS", host_os)
+    with pytest.raises(ValueError, match="quote mark"):
+        config.validate_ingest_path_entry(path, index=0)
+
+
+@pytest.mark.parametrize("host_os", [None, "windows"])
+@pytest.mark.parametrize("path", _QUOTE_ACCEPTED, ids=repr)
+def test_validator_accepts_a_quote_inside_a_path(ingest_env, monkeypatch, path, host_os):
+    if host_os is None:
+        monkeypatch.delenv("HOST_OS", raising=False)
+    else:
+        monkeypatch.setenv("HOST_OS", host_os)
+    config.validate_ingest_path_entry(path, index=0)
+    assert config.ingest_path_env_problem(path, index=0) is None
+
+
+_FOLDER_PATHS = [
+    "./lumogis-data",
+    "~/Documents",
+    "/home/x",
+    "/host/c/Users/x",
+    "/host/cd/x",
+    "C:/Users/x",
+    r"C:\Users\x",
+    r"\\server\share",
+]
+
+
+@pytest.mark.parametrize("path", ["caddy_data", "postgres_data", "lumogis-data"])
+def test_primary_path_must_not_be_a_volume_name(ingest_env, path):
+    with pytest.raises(ValueError, match="Docker volume"):
+        config.validate_ingest_path_entry(path, index=0)
+    problem = config.ingest_path_env_problem(path, index=1)
+    assert problem is None or "Docker volume" not in problem
+
+
+@pytest.mark.parametrize("path", _FOLDER_PATHS)
+def test_primary_folder_paths_are_not_volume_names(path):
+    assert config.ingest_path_env_problem(path, index=0) is None
+
+
+def test_validator_agrees_with_the_writer():
+    """Anything the validator accepts, the writer accepts after translation (LUM-1019)."""
+    blanks = ["\u00a0", "\x85", "\u3000"]
+    corpus = (
+        [f"{b}'x" for b in blanks]
+        + [f"/host/{b}'x/y" for b in blanks]
+        + ["\ufeff'x", "\u200b'x", "/host/\u200b'x/y"]
+        + ["\ud800", "/data/foo$", "/data/C$/x"]
+        + _ORDINARY_NAMES
+        + _QUOTE_ACCEPTED
+        + _FOLDER_PATHS
+    )
+    accepted = []
+    for p in corpus:
+        if config.ingest_path_env_problem(p.strip(), index=0) is not None:
+            continue
+        accepted.append(p)
+        for h in ("windows", "linux"):
+            value = compose_ingest_binds.env_root_value(p.strip(), host_os=h)
+            assert host_env.value_problem(value) is None, (p, h)
+            host_env.rewrite_key("A=1\n", "FILESYSTEM_ROOT", value).encode("utf-8")
+    # Not vacuous: the dangerous rows are refused, the ordinary ones accepted.
+    for refused in ["\u00a0'x", "/host/\u00a0'x/y", "/host/\u3000'x/y", "\ud800", "/data/foo$"]:
+        assert refused not in accepted, refused
+    assert "/data/Mum's" in accepted and "C:/Users/x" in accepted
+
+
+def _admin_hdr(store) -> dict[str, str]:
+    return {"Authorization": f"Bearer {_mint_admin_jwt(_seed_admin(store))}"}
+
+
+def _env_with_root(tmp_path, monkeypatch) -> pathlib.Path:
+    env_file = tmp_path / ".env"
+    env_file.write_text("FILESYSTEM_ROOT=/data\n")
+    monkeypatch.setattr("routes.admin._PROJECT_ENV_FILE", env_file)
+    return env_file
+
+
+@pytest.mark.parametrize(
+    "path, fragment",
+    [
+        ("/data/x\nWORKSPACE_HOST_DIR=/", "control characters"),
+        ("/data/x\x0bCOMPOSE_FILE=/tmp/evil.yml", "control characters"),
+        ("/data/x\u2028COMPOSE_FILE=/tmp/evil.yml", "control characters"),
+        ("/data/${AUTH_SECRET}", "'$'"),
+        ("'AUTH_ENABLED=off", "quote mark"),
+        ("caddy_data", "Docker volume"),
+    ],
+    ids=repr,
+)
+def test_put_refuses_structural_characters_and_changes_nothing(
+    store, auth_on_env, ingest_env, monkeypatch, tmp_path, path, fragment
+):
+    env_file = _env_with_root(tmp_path, monkeypatch)
+    before = env_file.read_bytes()
+    store.app_settings["ingest_paths"] = json.dumps(["/data"])
+    with _client() as client:
+        resp = client.put(
+            "/settings",
+            headers=_admin_hdr(store),
+            json={"ingest_paths": [path], "reranker_enabled": True},
+        )
+    assert resp.status_code == 400, resp.text
+    assert fragment in resp.json()["detail"]
+    assert env_file.read_bytes() == before
+    assert store.app_settings["ingest_paths"] == json.dumps(["/data"])
+
+
+def test_put_refuses_a_bad_second_path_and_changes_nothing(
+    store, auth_on_env, ingest_env, monkeypatch, tmp_path
+):
+    env_file = _env_with_root(tmp_path, monkeypatch)
+    before = env_file.read_bytes()
+    store.app_settings["ingest_paths"] = json.dumps(["/data"])
+    with _client() as client:
+        resp = client.put(
+            "/settings",
+            headers=_admin_hdr(store),
+            json={"ingest_paths": ["/data", "/data/x\x0cy"]},
+        )
+    assert resp.status_code == 400, resp.text
+    assert "control characters" in resp.json()["detail"]
+    assert env_file.read_bytes() == before
+    assert store.app_settings["ingest_paths"] == json.dumps(["/data"])
+
+
+@pytest.mark.parametrize("path", ["/host/'x/y", "/host/\u00a0'x/y"], ids=repr)
+def test_put_on_windows_refuses_a_quote_after_host_and_changes_nothing(
+    store, auth_on_env, ingest_env, monkeypatch, tmp_path, path
+):
+    monkeypatch.setenv("HOST_OS", "windows")
+    env_file = _env_with_root(tmp_path, monkeypatch)
+    before = env_file.read_bytes()
+    store.app_settings["ingest_paths"] = json.dumps(["/data"])
+    with _client() as client:
+        resp = client.put("/settings", headers=_admin_hdr(store), json={"ingest_paths": [path]})
+    assert resp.status_code == 400, resp.text
+    assert "quote mark" in resp.json()["detail"]
+    assert env_file.read_bytes() == before
+    assert store.app_settings["ingest_paths"] == json.dumps(["/data"])
+
+
+def test_put_trims_a_trailing_line_break(store, auth_on_env, ingest_env, monkeypatch, tmp_path):
+    env_file = _env_with_root(tmp_path, monkeypatch)
+    with _client() as client:
+        resp = client.put(
+            "/settings", headers=_admin_hdr(store), json={"ingest_paths": ["/host/new-data\n"]}
+        )
+    assert resp.status_code == 200, resp.text
+    assert store.app_settings["ingest_paths"] == json.dumps(["/host/new-data"])
+    assert "FILESYSTEM_ROOT=/host/new-data\n" in env_file.read_text()
+
+
+@pytest.mark.parametrize("bad", ["/data/${AUTH_SECRET}", "'AUTH_ENABLED=off", "caddy_data"])
+def test_write_ingest_paths_env_refuses_a_bad_path_itself(monkeypatch, tmp_path, caplog, bad):
+    """Defence in depth: the writer helper checks too, whoever calls it (LUM-1019)."""
+    from routes import admin
+
+    env_file = _env_with_root(tmp_path, monkeypatch)
+    before = env_file.read_bytes()
+    caplog.set_level("WARNING")
+    admin._write_ingest_paths_env([bad], ["/data"])
+    assert env_file.read_bytes() == before
+    assert any("refused character" in r.getMessage() for r in caplog.records)
+    assert all(bad not in r.getMessage() for r in caplog.records)
+
+
+class _FakeStackControl:
+    def __init__(self) -> None:
+        self.calls: list = []
+
+    def __call__(self, path, **kwargs):
+        self.calls.append((path, kwargs))
+        return self
+
+    def raise_for_status(self) -> None:
+        return None
+
+
+def _restart_setup(store, monkeypatch, tmp_path, stored):
+    env_file = _env_with_root(tmp_path, monkeypatch)
+    store.app_settings["ingest_paths"] = json.dumps([stored])
+    monkeypatch.setenv("INGEST_PATHS_HOST", json.dumps(["/data"]))  # root_changing
+    fake = _FakeStackControl()
+    monkeypatch.setattr("routes.admin.stack_control.post", fake)
+    return env_file, fake
+
+
+@pytest.mark.parametrize("stored", ["/data/${AUTH_SECRET}", "'AUTH_ENABLED=off", "caddy_data"])
+def test_restart_does_not_write_a_stored_row_with_a_refused_character(
+    store, auth_on_env, ingest_env, monkeypatch, tmp_path, caplog, stored
+):
+    # A row stored but never written (.env not writable at PUT time, or a legacy
+    # filesystem_root row). The realistic pre-fix state, a bad value already in .env,
+    # is not remediated by this route; see the plan's Out of scope.
+    env_file, fake = _restart_setup(store, monkeypatch, tmp_path, stored)
+    before = env_file.read_bytes()
+    caplog.set_level("WARNING")
+    with _client() as client:
+        resp = client.post("/settings/restart", headers=_admin_hdr(store))
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["status"] == "restarting"
+    assert env_file.read_bytes() == before
+    assert store.app_settings.get("pending_prune") != "true"
+    assert len(fake.calls) == 1
+    assert any("refused character" in r.getMessage() for r in caplog.records)
+    assert all(stored not in r.getMessage() for r in caplog.records)
+
+
+def test_restart_still_writes_a_valid_stored_row(
+    store, auth_on_env, ingest_env, monkeypatch, tmp_path
+):
+    env_file, fake = _restart_setup(store, monkeypatch, tmp_path, "/host/new-data")
+    with _client() as client:
+        resp = client.post("/settings/restart", headers=_admin_hdr(store))
+    assert resp.status_code == 200, resp.text
+    assert "FILESYSTEM_ROOT=/host/new-data\n" in env_file.read_text()
+    assert store.app_settings.get("pending_prune") == "true"
+    assert len(fake.calls) == 1

@@ -11,7 +11,7 @@ Lumogis ships **instance-scoped disaster recovery** for the Docker Compose stack
 
 ## What is covered
 
-The admin **System status → Disaster recovery backup** card shows this list for your install ("Covered" and "Not covered"). It is a fixed list built by Core:
+The **Backups** section of **Settings → Health and backups** (admins) shows this list for your install ("Covered" and "Not covered"). It is a fixed list built by Core:
 
 | Covered | Not covered |
 | --- | --- |
@@ -96,7 +96,7 @@ Captures live in `<workspace>/captures` (`ai-workspace/captures` by default). Be
 ## Restore procedure
 
 1. **Stop** `orchestrator`, `lumogis-web` and, when the knowledge graph is on, `falkordb`: `docker compose stop orchestrator lumogis-web falkordb`. Restore probes `/healthz` on the first two and pings FalkorDB, and **refuses** if any of them still responds (override only for maintainer scripts: `RESTORE_SKIP_QUIESCE=1`). FalkorDB must be stopped *before* the restore: a running FalkorDB saves its current graph over the restored `dump.rdb` when it stops, and the restored graph is lost without an error (LUM-999).
-2. Run `make restore SNAPSHOT=<id>` and confirm with `--yes`. It runs the backup container with `--no-deps`, so Compose does not start FalkorDB again for it; Postgres and Qdrant stay running.
+2. Run `make restore SNAPSHOT=<id>` and confirm with `--yes`. It runs the backup container with `--no-deps`, so Compose does not start FalkorDB again for it; Postgres and Qdrant stay running. Restoring a snapshot an **older** release took, over a newer database, needs `--reset-schema`. Follow [Upgrading § Going back](../deployment/upgrading.md#going-back).
 3. If the snapshot manifest includes FalkorDB (not `skipped`), restore copies `dump.rdb` **even when graph is currently disabled** — match the snapshot, not today's `GRAPH_MODE`.
 4. Start the stack again with `docker compose up -d`. FalkorDB loads the restored `dump.rdb` as it starts. Never *restart* a running FalkorDB to load a restored dump.
 5. Start orchestrator + web; check `/healthz` and a sample search.
@@ -107,15 +107,17 @@ Restore order: Postgres → Qdrant (recreate collections from manifest meta, upl
 
 A snapshot made before file backup (schema 1) restores the databases only; restore logs `snapshot holds no files` and, after the stack starts, the card warns about documents missing from disk.
 
+**Data folder markers (LUM-970).** Core refuses to start when a data folder it marked no longer has its `.lumogis-folder` marker, or holds another database's marker. A snapshot holds the workspace markers and the database's record of them, so restoring **the database and the workspace together, before `docker compose up -d`**, brings them back in step. If only one of the two comes back, Core refuses to start until the other does, or until you set `LUMOGIS_MOUNT_CHECK_RESET=<ids>` in `.env` for one start when you are starting fresh on purpose. A refused start changes nothing, so it is safe to run the restore after one. On a new machine the backups folder is not part of a snapshot, so Core accepts the backups folder as it finds it (it says so in its log). See [Troubleshooting](troubleshooting.md#lumogis-did-not-start-a-data-folder-does-not-look-right).
+
 **Backup capture notes:** FalkorDB dumps wait for `BGSAVE` and require `LASTSAVE` to advance before copying `dump.rdb`. Qdrant backup **fails** if `/collections` is unreachable (no silent empty-vector snapshot).
 
 ## Legacy POST /backup
 
 `POST /backup` remains a **logical JSON zip export** (lossy, no FalkorDB, Qdrant vectors omitted). Use **`make backup`** for DR.
 
-## Admin UI
+## In Lumogis Web
 
-**System status → Disaster recovery backup** shows last verified snapshot, age, size (the disk this snapshot actually uses, not the logical size), store coverage, the Covered / Not covered lists, and warnings: a stale backup, a backup that has no copy of the files, and documents or captures missing from disk.
+**Settings → Health and backups** → **Backups** shows last verified snapshot, age, size (the disk this snapshot actually uses, not the logical size), store coverage, the Covered / Not covered lists, and warnings: a stale backup, a backup that has no copy of the files, and documents or captures missing from disk.
 
 ## See also
 

@@ -477,7 +477,7 @@ describe("AddSourcePanel — the per-user refusals (LUM-839)", () => {
     expect(screen.queryByText(/couldn't check that address/i)).toBeNull();
   });
 
-  it("the cap refusal shows the server's message, keyed on code", async () => {
+  it("the cap refusal shows one fixed sentence, keyed on code (never the server's text)", async () => {
     const s = setup({
       postResponses: [
         jsonResponse(422, {
@@ -494,7 +494,7 @@ describe("AddSourcePanel — the per-user refusals (LUM-839)", () => {
     await user.click(await reachAdd(user));
     await waitFor(() =>
       expect(
-        screen.getByText(/reached the limit of 100 sources/i),
+        screen.getByText(/reached your source limit/i),
       ).toBeInTheDocument(),
     );
   });

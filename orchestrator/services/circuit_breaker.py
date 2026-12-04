@@ -254,14 +254,18 @@ class CircuitBreakingLLMProvider:
         self._breaker.record_success()
         return response
 
-    def chat_stream(self, messages, tools=None, system=None, max_tokens=4096):
+    def chat_stream(self, messages, tools=None, system=None, max_tokens=4096, thinking=False):
         from services.egress_guard import EgressBlockedError
 
         self._breaker.allow()
         failed = False
         try:
             for event in self._inner.chat_stream(
-                messages, tools=tools, system=system, max_tokens=max_tokens
+                messages,
+                tools=tools,
+                system=system,
+                max_tokens=max_tokens,
+                **({"thinking": True} if thinking else {}),
             ):
                 yield event
         except Exception as exc:

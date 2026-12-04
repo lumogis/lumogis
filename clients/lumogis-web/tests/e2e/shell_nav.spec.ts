@@ -15,6 +15,7 @@ import { expect, test, type Page } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 
 import { hasSmokeCreds, loginWithSmokeCredentials, smokeCredsSkipMessage } from "./smoke-auth";
+import { expectNoPageHorizontalOverflow } from "./layout";
 
 async function mockShell(page: Page, state: { can_act: boolean; pending_approvals: number }): Promise<void> {
   await page.route("**/api/v1/me/shell", (route) =>
@@ -30,19 +31,6 @@ async function mockShell(page: Page, state: { can_act: boolean; pending_approval
       }),
     }),
   );
-}
-
-async function expectNoPageHorizontalOverflow(page: Page): Promise<void> {
-  // Both the page and #lumogis-main, which is the scroll container since LUM-993
-  // Pass 2a: wide content scrolls inside main and never widens body.
-  const over = await page.evaluate(() => {
-    const main = document.getElementById("lumogis-main");
-    return Math.max(
-      document.body.scrollWidth - document.body.clientWidth,
-      main ? main.scrollWidth - main.clientWidth : 0,
-    );
-  });
-  expect(over).toBeLessThanOrEqual(1);
 }
 
 test.describe("shell navigation, wide screen", () => {

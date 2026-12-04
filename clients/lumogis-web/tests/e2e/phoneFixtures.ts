@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Lumogis
+//
+// Route mocks with LONG names for the 390 px sweep (LUM-1016). An empty list cannot
+// overflow, so the data routes are served from here: every name is at least 80
+// characters and carries one 60-character unbroken token, which is what makes wrapping
+// actually get tested. The response shapes are copied from the mocks in
+// entity-browser.spec.ts, documents.spec.ts, search.spec.ts and the generated OpenAPI
+// types. Mocking is fine here: the spec asserts client layout, not server logic.
+
+import type { Page, Route } from "@playwright/test";
+
+import { PHONE_DOCUMENT_ID, PHONE_ENTRY_ID } from "./phonePages";
+
+export const LONG_TOKEN = "unbrokenlongtoken".repeat(4).slice(0, 60);
+/** 80+ characters with a 60-character unbroken token inside. */
+export const LONG_NAME = `Household insurance renewal and boiler service paperwork ${LONG_TOKEN} final`;
+
+function json(route: Route, status: number, body: unknown): Promise<void> {
+  return route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
+}
+
+function entityCard(id: string, name: string): Record<string, unknown> {
+  return {
+    entity_id: id,
+    name,
+    type: "PROJECT",
+    aliases: [`${LONG_NAME} (alias)`],
+    summary: `${LONG_NAME}. ${LONG_NAME}.`,
+    sources: [],
+    scope: "personal",
+    owner_user_id: null,
+    share_status: "personal",
+    is_owner: true,
+    version: 1,
+  };
+}
+
+function documentSummary(id: number): Record<string, unknown> {
+  return {
+    document_id: id,
+    display_name: `${LONG_NAME}.pdf`,
+    file_path: `/library/${LONG_NAME}.pdf`,
+    file_type: "pdf",
+    chunk_count: 3,
+    entity_count: 1,
+    scope: "personal",
+    status: "indexed",
+    indexed_at: "2026-11-01T12:00:00+00:00",
+    error_message: null,
+    share_status: "personal",
+    in_flight_share_job_id: null,
+    is_owner: true,
+  };
+}
+
+/** Serve the data routes with long names. Call before `page.goto`. */
+export async function mockPhoneData(page: Page): Promise<void> {
+  // Entries (What Lumogis knows, the entry page, search hits).
+  await page.route("**/api/v1/kg/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/api/v1/kg/search") return json(route, 200, { entities: [entityCard(PHONE_ENTRY_ID, LONG_NAME)] });
+    if (path === "/api/v1/kg/entities") {
+      return json(route, 200, {
+        entities: [
+          {
+            entity_id: PHONE_ENTRY_ID,
+            name: LONG_NAME,
+            type: "PROJECT",
+            kind: "project",
+            aliases: [`${LONG_NAME} (alias)`],
+            alias_count: 1,
+            scope: "personal",
+            share_status: "personal",
+            is_owner: true,
+            mention_count: 2,
+            last_mentioned_at: "2026-11-03T10:00:00Z",
+          },
+        ],
+        counts: { person: 0, org: 0, project: 1, concept: 0, other: 0 },
+        total: 1,
+      });
+    }
+    if (path.endsWith("/mentions")) {
+      return json(route, 200, {
+        mentions: [{ kind: "document", ref_id: String(PHONE_DOCUMENT_ID), title: `${LONG_NAME}.pdf`, mentioned_at: "2026-11-03T10:00:00Z" }],
+        counts: { document: 1, chat: 0, ai_tool: 0 },
+        total: 1,
+      });
+    }
+    if (path.endsWith("/related")) return json(route, 200, { related: [] });
+    if (path.endsWith("/history")) return json(route, 200, { items: [] });
+    if (path === `/api/v1/kg/entities/${PHONE_ENTRY_ID}`) return json(route, 200, entityCard(PHONE_ENTRY_ID, LONG_NAME));
+    return route.continue();
+  });
+  await page.route("**/api/v1/memory/search**", (route) =>
+    json(route, 200, {
+      hits: [
+        {
+          id: "mem-phone-1",
+          title: LONG_NAME,
+          snippet: `${LONG_NAME} ${LONG_NAME}`,
+          scope: "personal",
+          source: "conversation",
+          score: 0.82,
+        },
+      ],
+      degraded: false,
+      reason: null,
+    }),
+  );
+
+  // Documents (the Library and one document page).
+  await page.route("**/api/v1/documents", async (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    return json(route, 200, { documents: [documentSummary(PHONE_DOCUMENT_ID), documentSummary(PHONE_DOCUMENT_ID + 1)] });
+  });
+  await page.route(`**/api/v1/documents/${PHONE_DOCUMENT_ID}`, async (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    return json(route, 200, {
+      ...documentSummary(PHONE_DOCUMENT_ID),
+      file_hash: "deadbeef",
+      entities: [{ entity_id: PHONE_ENTRY_ID, name: LONG_NAME, entity_type: "PROJECT" }],
+      source_available: true,
+    });
+  });
+
+  // Approvals: two denied actions with long connector names.
+  await page.route("**/api/v1/approvals/pending**", (route) =>
+    json(route, 200, {
+      pending: [0, 1].map((i) => ({
+        kind: "denied_action",
+        action_log_id: 9100 + i,
+        connector: `${LONG_NAME}-${i}`,
+        action_type: `send_${LONG_TOKEN}`,
+        risk_tier: "medium",
+        input_summary: `${LONG_NAME} ${LONG_NAME}`,
+        occurred_at: "2026-11-24T09:00:00Z",
+        elevation_eligible: true,
+        suggested_action: "set_connector_do",
+      })),
+    }),
+  );
+
+  // Capture inbox: one pending capture.
+  await page.route(/\/api\/v1\/captures(\?.*)?$/, async (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    return json(route, 200, {
+      captures: [
+        {
+          id: "cap-phone-1",
+          attachment_count: 0,
+          capture_type: "text",
+          created_at: "2026-11-24T09:00:00Z",
+          status: "pending",
+          title: LONG_NAME,
+          text: `${LONG_NAME} ${LONG_NAME}`,
+          transcript_count: 0,
+          updated_at: "2026-11-24T09:00:00Z",
+        },
+      ],
+      limit: 50,
+      offset: 0,
+      total: 1,
+    });
+  });
+}

@@ -84,6 +84,8 @@ REQUIRED_V1_PATHS = frozenset(
         "/api/v1/admin/ollama/delete",
         # Speech-to-text foundation (STT-1)
         "/api/v1/voice/transcribe",
+        # Personal instructions (LUM-1018)
+        "/api/v1/me/instructions",
     }
 )
 

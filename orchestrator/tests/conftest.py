@@ -332,6 +332,14 @@ def _override_config(
     the apscheduler package — it is only available inside the Docker image.
     """
     monkeypatch.setenv("RERANKER_BACKEND", "none")
+    # LUM-1009: lifespan tests (``TestClient(app)``) must not start the Ollama model
+    # download against an unreachable ``http://ollama:11434``: its state is module-global
+    # and would hold the model-dependent batch kinds for every later test. Tests of the
+    # service itself ``monkeypatch.delenv`` this.
+    monkeypatch.setenv("OLLAMA_SKIP_WAIT", "true")
+    from services import ollama_model_install
+
+    ollama_model_install._reset_for_tests()
     # Test defaults: tests assume the legacy in-process graph plugin and an
     # empty capability registry. The test container inherits the live stack's
     # env (`GRAPH_MODE=service`, `CAPABILITY_SERVICE_URLS=...`) which would
@@ -453,10 +461,25 @@ def _mock_watcher(monkeypatch):
 _BATCH_QUEUE_REAL_TEST_FILES = frozenset(
     {
         "test_batch_queue.py",
+        # LUM-1009: held kinds are claimed (or not) from a real enqueue.
+        "test_batch_held_kinds.py",
         "test_ingest_paths_watcher.py",
         # LUM-710: the unsubscribe action's whole job is now to enqueue, so a
         # stubbed enqueue would leave nothing to assert.
         "test_email_unsubscribe_batch.py",
+        # LUM-994: queue_chat_summary / the quiet-chat sweep enqueue for real.
+        "test_chat_saved_live.py",
+        # LUM-972: test_initial_scan_does_not_reread needs the real
+        # enqueue_initial_ingest_scan; every other test there patches its own seams.
+        "test_ingest_version_rescan.py",
+        # LUM-1017: a chat turn with attachments enqueues the Library ``ingest_upload`` job
+        # inside ``begin_turn``'s transaction; these suites read the job back.
+        "test_api_v1_chat_attachments_turn.py",
+        "test_api_v1_chat_attachments_turn_errors.py",
+        "test_chat_attachments_replace.py",
+        "test_chat_attachment_images_to_model.py",
+        "test_conversation_read_attachments.py",
+        "test_chat_attachments_live.py",
     }
 )
 
@@ -495,6 +518,24 @@ def _stub_lifespan_stop_entities_copy(monkeypatch, request):
     if _pytest_node_basename(request) == "test_stop_entities_store.py":
         return
     monkeypatch.setattr("config.ensure_stop_entities_file", lambda: False)
+
+
+@pytest.fixture(autouse=True)
+def _stub_lifespan_mount_check(monkeypatch, request):
+    """``main.lifespan`` runs the data-folder mount check (LUM-970).
+
+    Under ``make compose-test`` the real check would mark the developer's real
+    workspace. ``test_data_folders.py`` covers the check itself and opts out.
+
+    ``config/test.env.example`` sets ``LUMOGIS_MOUNT_CHECK_RESET=all`` and
+    ``docker-compose.test.yml`` pins it into the test container, so the variable is
+    cleared for every test: otherwise each backup-status and diagnostics test would
+    gain a ``mount_check_override_set`` warning. Tests that need it set it themselves.
+    """
+    monkeypatch.delenv("LUMOGIS_MOUNT_CHECK_RESET", raising=False)
+    if _pytest_node_basename(request) == "test_data_folders.py":
+        return
+    monkeypatch.setattr("services.data_folders.enforce_data_folders", lambda: None)
 
 
 @pytest.fixture(autouse=True)

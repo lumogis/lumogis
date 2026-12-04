@@ -46,9 +46,29 @@ describe("ModelChip", () => {
 
   it("says when models cannot be loaded and offers Retry", async () => {
     const onRetry = vi.fn();
-    render(<ModelChip models={[]} value="claude" onChange={() => {}} error="timeout" onRetry={onRetry} />);
-    expect(screen.getByRole("alert")).toHaveTextContent("Unable to load models: timeout.");
+    render(<ModelChip models={[]} value="claude" onChange={() => {}} error="Lumogis couldn't load the models. Try again." onRetry={onRetry} />);
+    expect(screen.getByRole("alert")).toHaveTextContent("Lumogis couldn't load the models. Try again.");
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a friendly name over a transparent select that still fills the chip", () => {
+    render(<ModelChip models={MODELS} value="llama" onChange={() => {}} error={null} onRetry={() => {}} />);
+    const select = screen.getByRole("combobox", { name: "Model" });
+    expect(select.className).toContain("opacity-0");
+    expect(select.className).toContain("absolute");
+    expect(select.className).toContain("text-[16px]");
+    const visible = select.parentElement!.querySelector("[aria-hidden='true']");
+    expect(visible).toHaveTextContent("Local · Llama");
+  });
+
+  it("the error branch keeps role=alert, the Retry name and the sentence in the DOM", () => {
+    render(<ModelChip models={[]} value="x" onChange={() => {}} error="Couldn't load the models." onRetry={() => {}} />);
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("Couldn't load the models.");
+    expect(alert).toHaveAttribute("title", "Couldn't load the models.");
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    // On the phone row the sentence is for screen readers only (a container query jsdom cannot run).
+    expect(screen.getByText("Couldn't load the models.").className).toContain("@max-[559px]:sr-only");
   });
 });

@@ -17,6 +17,8 @@
 //  * Hard-limited rows render the action button disabled with tooltip.
 /* eslint-disable react-refresh/only-export-components */
 
+import { pageDocs } from "../../copy/helpDocs";
+import { help } from "../../copy/help";
 import {
   useCallback,
   useEffect,
@@ -41,6 +43,7 @@ import { openReconnectingSse } from "../../api/sse";
 import { PageHeader } from "@/components/page/PageHeader";
 import { ErrorState } from "@/components/page/ErrorState";
 import { LoadingPlaceholder, SkeletonText } from "@/components/page/LoadingState";
+import { ErrorAlert } from "@/components/page/ErrorAlert";
 import { PageSection } from "@/components/page/PageSection";
 import {
   AlertDialog,
@@ -52,12 +55,12 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { ChevronDown } from "lucide-react";
+import { describeError, type DescribedError } from "../../copy/errors";
 import { formatDateTime } from "../../util/formatTimestamp";
 import { RiskBadge } from "./RiskBadge";
 import { RecoverableSends } from "./RecoverableSends";
@@ -67,7 +70,7 @@ import { RecoverableSends } from "./RecoverableSends";
 export interface ApprovalsState {
   items: PendingApprovalItem[];
   loading: boolean;
-  error: string | null;
+  error: DescribedError | null;
 }
 
 export function useApprovals(
@@ -76,7 +79,7 @@ export function useApprovals(
 ): ApprovalsState {
   const [items, setItems] = useState<PendingApprovalItem[]>([]);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<DescribedError | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -95,8 +98,7 @@ export function useApprovals(
       })
       .catch((err: unknown) => {
         if (ctrl.signal.aborted) return;
-        const msg = err instanceof Error ? err.message : String(err);
-        setError(`Failed to load pending approvals: ${msg}`);
+        setError(describeError(err, { action: "load the pending approvals" }));
         setLoading(false);
       });
 
@@ -152,7 +154,7 @@ export function ApprovalsPage(): JSX.Element {
   const [refreshCount, setRefreshCount] = useState(0);
   const [modal, setModal] = useState<ModalState>(null);
   const [actionLoading, setActionLoading] = useState(false);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<DescribedError | null>(null);
   /** Element to restore focus when confirmation dialog closes (Phase 2D a11y). */
   const modalReturnFocusRef = useRef<HTMLElement | null>(null);
 
@@ -164,7 +166,7 @@ export function ApprovalsPage(): JSX.Element {
 
   useApprovalsInvalidation(tokens, invalidate);
 
-  const { items, loading, error } = useApprovals(client, refreshCount);
+  const { items, loading, error: loadError } = useApprovals(client, refreshCount);
 
   const openSetModeModal = useCallback(
     (connector: string, isHardLimited: boolean) => {
@@ -205,8 +207,7 @@ export function ApprovalsPage(): JSX.Element {
       closeModal();
       invalidate();
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setActionError(humanizeApprovalError(msg));
+      setActionError(describeApprovalError(err, "switch this connected service to DO mode"));
     } finally {
       setActionLoading(false);
     }
@@ -221,8 +222,7 @@ export function ApprovalsPage(): JSX.Element {
       closeModal();
       invalidate();
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setActionError(humanizeApprovalError(msg));
+      setActionError(describeApprovalError(err, "mark this action as always allowed"));
     } finally {
       setActionLoading(false);
     }
@@ -252,6 +252,8 @@ export function ApprovalsPage(): JSX.Element {
     <section className="mx-auto w-full max-w-3xl p-4" aria-label="Pending approvals">
       <PageHeader
         title="Approvals"
+        info={help.approvals.about}
+        docs={pageDocs("approvals")}
         description="Things Lumogis stopped to ask about, and actions you have approved often enough to allow for good."
         action={
           <Button
@@ -267,7 +269,9 @@ export function ApprovalsPage(): JSX.Element {
         }
       />
 
-      {error && <ErrorState message={error} onRetry={invalidate} doctorHint={false} />}
+      {loadError && (
+        <ErrorState message={loadError.message} details={loadError.details} onRetry={invalidate} doctorHint={false} />
+      )}
 
       <PendingSendProposals client={client} />
 
@@ -276,13 +280,13 @@ export function ApprovalsPage(): JSX.Element {
           not arrive. */}
       <RecoverableSends client={client} />
 
-      {loading && items.length === 0 && !error && (
+      {loading && items.length === 0 && !loadError && (
         <LoadingPlaceholder label="Loading approvals">
           <SkeletonText lines={3} />
         </LoadingPlaceholder>
       )}
 
-      {!loading && items.length === 0 && !error && (
+      {!loading && items.length === 0 && !loadError && (
         <p className="m-0 py-8 text-center text-sm text-muted-foreground" role="status">
           No pending approvals. Lumogis is operating normally.
         </p>
@@ -456,7 +460,7 @@ function ElevationCandidateRow({ item, onElevate }: ElevationCandidateRowProps):
 interface ApprovalsModalProps {
   modal: NonNullable<ModalState>;
   actionLoading: boolean;
-  actionError: string | null;
+  actionError: DescribedError | null;
   onClose: () => void;
   onSetMode: () => void;
   onElevate: () => void;
@@ -486,13 +490,13 @@ function ApprovalsModal({
       >
         <AlertDialogHeader>
           <AlertDialogTitle data-testid="approvals-modal-title">
-            {isSetMode ? "Switch connector to DO mode?" : "Always allow this action type?"}
+            {isSetMode ? "Switch this connected service to DO mode?" : "Always allow this action type?"}
           </AlertDialogTitle>
           <AlertDialogDescription render={<div />}>
             {isSetMode ? (
               <p className="m-0">
                 Switching <strong>{modal.connector}</strong> to <strong>DO mode</strong> means Lumogis
-                will execute actions for this connector without asking. You can switch back at any
+                will execute actions for this connected service without asking. You can switch back at any
                 time.
               </p>
             ) : (
@@ -507,11 +511,7 @@ function ApprovalsModal({
           </AlertDialogDescription>
         </AlertDialogHeader>
 
-        {actionError && (
-          <Alert variant="destructive">
-            <AlertDescription>{actionError}</AlertDescription>
-          </Alert>
-        )}
+        <ErrorAlert error={actionError} />
 
         <AlertDialogFooter>
           <AlertDialogCancel disabled={actionLoading}>Cancel</AlertDialogCancel>
@@ -530,17 +530,19 @@ function ApprovalsModal({
 
 // ── Error humanisation ────────────────────────────────────────────────────
 
-function humanizeApprovalError(msg: string): string {
-  if (msg.includes("hard_limited_connector"))
-    return "This connector is hard-limited and cannot be switched to DO mode.";
-  if (msg.includes("hard_limited_action"))
-    return "This action type is hard-limited and cannot be elevated.";
-  if (msg.includes("unknown_connector"))
-    return "This connector can't be switched to DO mode right now.";
-  if (msg.includes("unknown_action"))
-    return "This action type can't be elevated right now.";
-  if (msg.includes("429")) return "Too many approval changes. Try again in a minute.";
-  return `Action failed: ${msg}`;
+const APPROVAL_ERROR_CODES = {
+  hard_limited_connector: "This connected service is hard-limited and cannot be switched to DO mode.",
+  hard_limited_action: "This action type is hard-limited and cannot be elevated.",
+  unknown_connector: "This connected service can't be switched to DO mode right now.",
+  unknown_action: "This action type can't be elevated right now.",
+} as const;
+
+function describeApprovalError(err: unknown, action: string): DescribedError {
+  return describeError(err, {
+    action,
+    codes: APPROVAL_ERROR_CODES,
+    statuses: { 429: "Too many approval changes. Try again in a minute." },
+  });
 }
 
 // ── LUM-652: send/save-draft proposal recovery listing ─────────────────────

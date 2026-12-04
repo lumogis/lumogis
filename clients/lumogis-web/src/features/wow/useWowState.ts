@@ -4,7 +4,7 @@
 // React Query hook for /api/v1/me/wow-state (LUM-216).
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback } from "react";
+import { useCallback, useMemo } from "react";
 
 import type { ApiClient } from "../../api/client";
 import {
@@ -12,7 +12,7 @@ import {
   patchMeWowDismissed,
   type MeWowStateResponse,
 } from "../../api/meWow";
-import { describeApiError } from "../../api/webPush";
+import { describeError } from "../../copy/errors";
 
 export function useWowState(client: ApiClient) {
   const qc = useQueryClient();
@@ -36,10 +36,16 @@ export function useWowState(client: ApiClient) {
     await dismissMutation.mutateAsync();
   }, [dismissMutation]);
 
+  // describeError pretty-prints its details: describe once per error, not per render.
+  const dismissError = useMemo(
+    () => (dismissMutation.error ? describeError(dismissMutation.error, { action: "dismiss this" }).message : null),
+    [dismissMutation.error],
+  );
+
   return {
     query,
     dismissWow,
-    dismissError: dismissMutation.error ? describeApiError(dismissMutation.error) : null,
+    dismissError,
     isDismissing: dismissMutation.isPending,
   };
 }

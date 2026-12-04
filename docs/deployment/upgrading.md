@@ -31,9 +31,33 @@ Run every command below from the install folder, the one that holds `docker-comp
    curl -fsS http://localhost:8000/health
    ```
 
+If Lumogis Web does not open afterwards, run `docker compose logs orchestrator | tail -20`. A message about **data folders** means a folder is not mounted: see [Lumogis did not start](../guides/troubleshooting.md#lumogis-did-not-start-a-data-folder-does-not-look-right).
+
 Updating stops Lumogis for a minute or two. Avoid the backup hour (03:00 by default): recreating the backup container stops a backup that is running.
 
 ---
+
+## The first start after this update marks your data folders
+
+Lumogis now writes a hidden `.lumogis-folder` file into each folder it keeps your data in (workspace, uploaded documents, capture photos and voice notes, backups) and refuses to start when a folder it marked has lost it, instead of starting empty. The first start after this update does the marking. Before it marks a folder that already holds indexed files, it checks up to 20 of the newest uploaded files in that folder. If none of them exist, Core refuses and says so: the folder really is not where Core looks (`make doctor` shows the folders Docker mounts). A refused start changes nothing. See [Lumogis did not start](../guides/troubleshooting.md#lumogis-did-not-start-a-data-folder-does-not-look-right) for the messages and fixes.
+
+---
+
+## Documents you added before this update
+
+This update changes how Lumogis reads documents: Word tables and headings are kept, PDFs are read page by page (scanned pages are scanned one at a time), and every piece of text remembers its page. Documents you added earlier keep the old reading until they are read again. Nothing is re-read automatically, so the first start after the update does not spend an hour re-reading your library.
+
+- **One document:** open it in **Library**, then choose **Read again**.
+- **A library folder:** an admin can run a Rescan (`POST /ingest`). It reads once again every file the old version indexed and skips the rest. The start-up scan does not do this.
+- **Time:** a large library is read again in slices of about five minutes that queue themselves, so an upload you make meanwhile waits a few minutes at most. On the test computer (6 CPU cores, Ollama on the same machine) Lumogis read about 600 documents an hour at most, because it paces itself to 10 files a minute; scanning a page took about half a second and the embedding model about 150 passages a second. A slower computer reads fewer.
+- **A file in a library folder that cannot be read** now stays where it is (it is no longer moved to the quarantine folder) and the next Rescan tries it again.
+- **Paperless documents and email attachments** are read again when they next change.
+
+---
+
+## A model that is missing after an update
+
+Lumogis downloads its AI models itself, after it starts. If a model is missing when it starts (you added one to `OLLAMA_EXTRA_MODELS`, or deleted a default one), it is downloaded then, everyone sees the progress notice at the top of the page, and documents you add meanwhile wait until it finishes.
 
 ## When the compose file changed
 
@@ -53,9 +77,9 @@ Updating stops Lumogis for a minute or two. Avoid the backup hour (03:00 by defa
 
 3. Then `docker compose pull && docker compose up -d` as above.
 
-If you forget, **Settings → Diagnostics** shows the warning `compose_file_stale` (the file does not match the images you run), and the orchestrator log says the same at start-up.
+If you forget, **Settings → Diagnostics** (turn on **Show developer tools** at the foot of the Settings menu first) shows the warning `compose_file_stale` (the file does not match the images you run), and the orchestrator log says the same at start-up.
 
-**Never edit `docker-compose.yml`:** the next download would undo it. Put local changes in **`docker-compose.override.yml`** next to it, which Compose merges automatically. The **Settings → Ingest paths** page already writes its folder mounts there.
+**Never edit `docker-compose.yml`:** the next download would undo it. Put local changes in **`docker-compose.override.yml`** next to it, which Compose merges automatically. Lumogis writes the mounts for extra library folders (`INGEST_PATHS`) there itself.
 
 ---
 
@@ -96,18 +120,26 @@ Every image is signed with build provenance by the public repository's workflow.
 
 ## Going back
 
-Database migrations only go forward, so going back to an older release needs the backup you took before updating.
+Database migrations only go forward, so going back to an older release means restoring the backup taken before you updated. Do these steps in this order: the restore runs with the release you are leaving, which knows how to empty the newer database safely.
 
-1. Set the previous version in `.env`, for example `LUMOGIS_VERSION=0.12.0`, and download that release's `docker-compose.yml` (`https://github.com/lumogis/lumogis/releases/download/v0.12.0/docker-compose.yml`) if the compose file changed in between.
-2. Stop Lumogis and empty the database. The newer release added tables the older backup does not know about, and they would stop the restore:
+1. Back up what you have now: `docker compose run --rm backup /scripts/backup/backup.sh run`. If anything goes wrong, or you want to come back, this snapshot holds everything up to this moment. It ends with `backup complete:` and the new snapshot's name. If it says `skipping` instead, a backup is already running (or backups are off, `BACKUP_ENABLED=false`): wait for it to finish, or switch backups on, and run this step again. If it ends with `backup saved databases only`, the snapshot still holds your databases and you can go on. If it fails in any other way, fix that before you go on (see Backup and restore below): without this snapshot, a restore that fails half way cannot be undone.
+2. Find the snapshot taken **before** the update. This lists every snapshot with the release that took it:
 
    ```bash
-   docker compose stop orchestrator lumogis-web falkordb
-   docker compose exec -T postgres sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "DROP SCHEMA public CASCADE; CREATE SCHEMA public;"'
+   grep -H '"lumogis_version"' ai-workspace/backups/snapshots/*/manifest.json
    ```
 
-3. Restore the backup taken before the update: `docker compose run --rm --no-deps -it backup /scripts/backup/restore.sh <YYYYMMDD-HHMMSS> --yes` (see Backup and restore below).
-4. `docker compose pull && docker compose up -d`.
+   Names are dates (`YYYYMMDD-HHMMSS`). Pick the last one taken by the release you are going back to, not the one step 1 just made.
+3. Stop Lumogis: `docker compose stop orchestrator lumogis-web falkordb lumogis-graph`.
+4. Restore it, while `.env` still names the newer version:
+
+   ```bash
+   docker compose run --rm --no-deps -it backup /scripts/backup/restore.sh <YYYYMMDD-HHMMSS> --reset-schema --yes
+   ```
+
+   `--reset-schema` empties the database just before restoring, because the newer release added tables that would stop the older backup from loading. It does that only after it has found the snapshot, checked its manifest and that the database dump is the one the backup wrote, and seen that Lumogis is stopped and no backup is running. Its first line names the snapshot and the release that took it. If the restore stops before the line `emptying the database`, nothing has changed. After that line, the database restore can take several minutes and prints nothing: do not interrupt it. If it answers `Usage: restore.sh <snapshot-dir> [--yes]`, the backup image you ran does not know `--reset-schema`, and nothing has changed. Either `.env` already names the older version (put the newer one back and run this step again), or the release you are leaving is older than this procedure: then follow § Going back in that release's own `docs/deployment/upgrading.md` (`https://github.com/lumogis/lumogis/blob/v<version>/docs/deployment/upgrading.md`), and before its `psql` step check the snapshot with `docker compose run --rm --no-deps backup /scripts/backup/verify.sh /backups/snapshots/<YYYYMMDD-HHMMSS> && echo snapshot ok`, which must end with `snapshot ok`. If it fails after it emptied the database, restore the snapshot from step 1 the same way, and you are back where you started. `restore finished with damaged files` is not such a failure: the database is back, and the lines above it list the files the snapshot could not bring back.
+5. Set the previous version in `.env`, for example `LUMOGIS_VERSION=0.12.0`, and download that release's `docker-compose.yml` (`https://github.com/lumogis/lumogis/releases/download/v0.12.0/docker-compose.yml`) if the compose file changed in between. When you want updates again, set it back to `LUMOGIS_VERSION=release`.
+6. `docker compose pull && docker compose up -d`.
 
 Going back without a restore is not supported: an older orchestrator may not understand a database a newer one migrated.
 
@@ -146,6 +178,7 @@ git pull && make update
 `make update` keeps the images it replaces (tagged `lumogis-rollback/…`) until the next successful update, so `make rollback` works offline. They take about as much disk as the current Lumogis images; `docker image prune -a` deletes them. The `lumogis-rollback/<project>/<service>:<time>` names are made by `make update` on purpose; leave them while you may still need `make rollback`.
 
 - If an update fails its health check and you run `make update` again while the stack is still unhealthy, the rollback still goes back to the version from before the first attempt, and the update says so on its last line. If the stack became healthy in the meantime (a slow first start), the next update records the images running then.
+- After a rollback past the chat-tools update (migration 094), a chat with more than one version of a message shows all its versions in order of writing until you update again; no data is lost, and new messages are still attached correctly.
 - Rollback also returns Postgres and Qdrant to their previous images. If the update changed their version, restore the backup after the rollback (`make restore`).
 - A `docker compose build` without `up` leaves the running containers on images that no longer exist. `make update` then stops and tells you to run `make build` first.
 

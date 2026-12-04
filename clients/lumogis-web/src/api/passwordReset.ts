@@ -41,11 +41,14 @@ const CODE_MESSAGES: Record<string, string> = {
 /** Error carrying the server's machine code alongside a readable message. */
 export class PasswordResetError extends Error {
   readonly code?: string;
+  /** HTTP status of the refusal, so the page can tell a lapsed link from a rate limit or an outage. */
+  readonly status?: number;
 
-  constructor(message: string, code?: string) {
+  constructor(message: string, code?: string, status?: number) {
     super(message);
     this.name = "PasswordResetError";
     this.code = code;
+    this.status = status;
   }
 }
 
@@ -90,7 +93,7 @@ export async function getAltchaChallenge(): Promise<AltchaChallenge> {
   const res = await fetch("/api/v1/altcha/challenge");
   if (!res.ok) {
     const d = await detailOf(res, "Verification is unavailable");
-    throw new PasswordResetError(d.message, d.code);
+    throw new PasswordResetError(d.message, d.code, res.status);
   }
   return (await res.json()) as AltchaChallenge;
 }
@@ -117,7 +120,7 @@ export async function requestPasswordReset(email: string, altcha: string): Promi
   }
   if (!res.ok) {
     const d = await detailOf(res, "Could not send the reset email");
-    throw new PasswordResetError(d.message, d.code);
+    throw new PasswordResetError(d.message, d.code, res.status);
   }
 }
 
@@ -132,6 +135,6 @@ export async function redeemPasswordReset(
   });
   if (!res.ok) {
     const d = await detailOf(res, "Reset link is invalid or expired");
-    throw new PasswordResetError(d.message, d.code);
+    throw new PasswordResetError(d.message, d.code, res.status);
   }
 }

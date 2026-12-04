@@ -254,6 +254,7 @@ def test_embedding_readiness_retry_enqueues_resync_when_prior_index(monkeypatch)
     def _spy_add_job(fn, *args, **kwargs):
         if kwargs.get("id") == "embedding_readiness_retry":
             captured["fn"] = fn
+            captured["args"] = kwargs.get("args") or []
         return _real_add_job(fn, *args, **kwargs)
 
     scheduler.add_job = _spy_add_job
@@ -267,7 +268,7 @@ def test_embedding_readiness_retry_enqueues_resync_when_prior_index(monkeypatch)
             # Invoke the closure inside the patch context so the late-binding
             # `from services.ingest import enqueue_initial_ingest_scan` inside
             # the closure still resolves to the mock.
-            captured["fn"]()
+            captured["fn"](*captured["args"])
             enqueue.assert_called_once()
     finally:
         scheduler.add_job = _real_add_job  # restore unconditionally

@@ -68,12 +68,24 @@ class DocumentCitationDTO(BaseModel):
     file_path: str
     score: float
     score_kind: str
+    # LUM-1015: the library document this caller may open (None = cannot open), and the
+    # opening text of the cited chunk (None whenever document_id is None).
+    document_id: int | None = None
+    snippet: str | None = None
+    # LUM-972: the page(s) the cited chunk came from (1-based; absent when unknown).
+    page_start: int | None = None
+    page_end: int | None = None
 
 
 class LumogisChatExtensions(BaseModel):
     model_config = _RES
     context_citations: List[DocumentCitationDTO] = []
     privacy: dict | None = None
+    # LUM-994: ids of the saved turn (non-stream responses; the SSE first chunk carries
+    # the same object) when the request named a ``conversation_id``.
+    conversation: dict | None = None
+    # LUM-1017: what this turn did with each attachment it carried (current turn only).
+    attachments: List[ChatAttachmentTurnInfo] | None = None
 
 
 class ChatCompletionRequest(BaseModel):
@@ -82,6 +94,23 @@ class ChatCompletionRequest(BaseModel):
     messages: List[ChatMessageDTO] = Field(min_length=1, max_length=200)
     stream: bool = True
     document_id: int | None = None
+    # LUM-994 — save this turn in the chat ``conversation_id``. UUID strings, the
+    # route validates them. ``user_message_id`` is required with ``conversation_id``;
+    # ``after_message_id`` (the last saved message the client had) is the stale-view
+    # guard and is only valid with them. Without ``conversation_id`` nothing is saved.
+    conversation_id: str | None = Field(default=None, max_length=36)
+    user_message_id: str | None = Field(default=None, max_length=36)
+    after_message_id: str | None = Field(default=None, max_length=36)
+    # LUM-1015 — the saved *user* message this turn replaces (regenerate, edit and
+    # resend, Retry of a saved question). Core deletes it and every later row of the
+    # chat, then saves this turn's question and answer. Needs conversation_id,
+    # user_message_id and after_message_id, and a streamed response. LUM-1014 will turn
+    # this into a sibling.
+    replaces_message_id: str | None = Field(default=None, max_length=36)
+    # LUM-1017 — files and photos attached in this chat (ids from ``POST
+    # /chat/attachments``). Needs ``conversation_id``; each item is a UUID, and the route
+    # validates them and rejects duplicates.
+    attachment_ids: list[str] = Field(default_factory=list, max_length=10)
 
 
 class ChatCompletionResponse(BaseModel):
@@ -93,6 +122,27 @@ class ChatCompletionResponse(BaseModel):
     message: ChatMessageDTO
     finished_at: datetime
     lumogis: LumogisChatExtensions | None = None
+
+
+class ChatFollowUpsRequest(BaseModel):
+    """LUM-1041 — the latest answer's model, question and answer, from this member's browser."""
+
+    model_config = _REQ
+    model: str = Field(min_length=1, max_length=64)
+    question: str = Field(min_length=1, max_length=8_000)
+    answer: str = Field(min_length=1, max_length=32_000)
+
+
+class ChatFollowUpsResponse(BaseModel):
+    """LUM-1041 — at most three follow-up questions; empty on any failure. Never stored.
+
+    ``skipped: "slow_model"`` is reserved: Core sends it only while the slow-model rule
+    is on.
+    """
+
+    model_config = _RES
+    suggestions: list[str] = Field(default_factory=list, max_length=3)
+    skipped: Literal["slow_model", "rate_limited"] | None = None
 
 
 # LUM-881. The only Python declaration of the vocabulary; ``config.py`` imports
@@ -116,6 +166,9 @@ class ModelDescriptor(BaseModel):
     # ``api_key_env`` with no registered ``llm_*`` connector
     # (``connector_for_api_key_env`` -> ``None``), which no key form can fix.
     disabled_reason: Optional[ModelDisabledReason] = None
+    # LUM-1017. True when Core can send this model an image (``models.yaml`` ``vision`` key, or
+    # Ollama's own ``capabilities`` for a pulled model). Lumogis Web may offer photos on it.
+    accepts_images: bool = False
 
 
 class ModelsResponse(BaseModel):
@@ -1575,6 +1628,20 @@ class BackupCoverageItem(BaseModel):
     note: str | None = None
 
 
+class DataFolderStatusItem(BaseModel):
+    """One Lumogis data folder and whether it still looks like the one in use (LUM-970)."""
+
+    model_config = _RES
+    id: Literal["workspace", "uploads", "captures", "inbox", "backups"]
+    label: str
+    path: str  # container path, not secret
+    status: Literal["ok", "unmarked", "missing", "foreign", "damaged", "looks_lost", "unwritable"]
+    # e.g. "marked at this start-up", "re-marked by LUMOGIS_MOUNT_CHECK_RESET"
+    detail: Optional[str] = None
+    # The .env variable(s) that place this folder, e.g. "WORKSPACE_HOST_DIR"
+    host_hint: str
+
+
 class BackupStatusResponse(BaseModel):
     """Response for ``GET /api/v1/admin/diagnostics/backup-status``."""
 
@@ -1597,6 +1664,8 @@ class BackupStatusResponse(BaseModel):
     # Keys: uploads, captures, inbox, workspace_other. The inbox is informational:
     # it is not part of ``files_missing`` (LUM-892).
     files_missing_by_area: Dict[str, int] | None = None
+    # LUM-970: each Lumogis data folder and whether it still looks like the one in use.
+    data_folders: List[DataFolderStatusItem] = Field(default_factory=list)
 
 
 class UpdateStatusResponse(BaseModel):
@@ -1768,6 +1837,66 @@ class IngestBatchSummaryResponse(BaseModel):
     in_progress: int
 
 
+class IngestLimitsResponse(BaseModel):
+    """``GET /api/v1/ingest/limits`` — what both pickers may offer (LUM-1017)."""
+
+    model_config = _RES
+    max_file_bytes: int
+    max_image_bytes: int
+    max_image_pixels: int
+    document_extensions: list[str]
+    image_extensions: list[str]
+    image_mime_types: list[str]
+    ocr_enabled: bool
+    max_attachments_per_message: int
+    chat_ocr_max_pages: int
+
+
+# ── Chat attachments (LUM-1017) ──────────────────────────────────────
+
+# "uploading" is a Web-only state (before Core has the file).
+AttachmentStatus = Literal["uploading", "reading", "ready", "failed"]
+LibraryState = Literal["filing", "kept", "removed", "not_filed", "failed"]
+
+
+class ChatAttachmentResponse(BaseModel):
+    """``POST /api/v1/chat/attachments`` (202), ``GET`` (200) and ``retry`` (202)."""
+
+    model_config = _RES
+    attachment_id: str
+    filename: str
+    kind: Literal["image", "document"]
+    mime_type: str
+    size_bytes: int
+    status: Literal["reading", "ready", "failed"]
+    error: Literal["extract_failed", "interrupted", "storage_missing"] | None = None
+    has_text: bool = False
+    text_truncated: bool = False
+    # > 0 means "Read the first N pages" (N = ``pages_read_limit``).
+    ocr_pages_skipped: int = 0
+    pages_read_limit: int | None = None
+
+
+class MessageAttachmentDTO(BaseModel):
+    """A chip on a saved user message; ``document_id`` is resolved per reader at read time."""
+
+    model_config = _RES
+    attachment_id: str
+    filename: str
+    kind: Literal["image", "document"]
+    document_id: int | None = None
+    library: LibraryState
+
+
+class ChatAttachmentTurnInfo(BaseModel):
+    """What this turn did with one attachment (SSE first chunk, non-stream ``lumogis``)."""
+
+    model_config = _RES
+    attachment_id: str
+    image_sent: bool
+    text: Literal["whole", "partial", "none"]
+
+
 # ── Conversations (LUM-162) ──────────────────────────────────────────
 
 
@@ -1788,6 +1917,15 @@ class _ConversationShareMixin(BaseModel):
 
 
 class ConversationSummary(_ConversationShareMixin):
+    """One row of the chat list.
+
+    ``ended_at`` means "last activity" (LUM-994): ``last_message_at`` for any chat
+    with saved messages, the summary's ``updated_at`` for summary-only and
+    household-shared rows. Never ``web_conversations.updated_at``, which the
+    ``set_updated_at`` trigger bumps on every rename, model change and
+    ``mark_summarised``. The name is kept: the Web groups the list by it.
+    """
+
     model_config = _RES
     conversation_id: str
     title: str
@@ -1795,17 +1933,70 @@ class ConversationSummary(_ConversationShareMixin):
     ended_at: datetime
     scope: str = "personal"
     message_count: int | None = None
+    pinned: bool = False  # LUM-1014: the owner pinned this saved chat
+
+
+# LUM-1013: the one home of both limits. The recorder imports them, and the migration test
+# pins the CHECK constraints of migration 093 to them (SQL cannot import a constant).
+THINKING_MAX_CHARS = 32_000
+STEPS_MAX = 20
+
+
+class MessageStep(BaseModel):
+    """One thing an answer did: documents searched, or a tool called (LUM-1013).
+
+    The same shape is sent over SSE, saved in ``web_messages.steps`` and returned here.
+    Never carries tool arguments or results.
+    """
+
+    model_config = _RES
+    kind: Literal["documents", "tool"]
+    label: str = Field(max_length=80)
+    count: int | None = None  # documents only
+    tool: str | None = Field(default=None, max_length=128)  # tool only
+    write: bool = False
+    ran: bool = True
 
 
 class ConversationMessage(BaseModel):
     model_config = _RES
     message_id: str
+    # LUM-994: the order of a chat, assigned by the database (never by created_at).
+    seq: int = 0
     role: Literal["user", "assistant", "system"]
     content: str
+    # An answer's fate. A ``streaming`` row older than 15 minutes reads as ``stopped``.
+    status: Literal["complete", "streaming", "stopped", "error"] = "complete"
+    # LUM-1015: the model hit its length limit. The status stays "complete".
+    cut_off: bool = False
     created_at: datetime
     model: str | None = None
     source_refs: list[dict[str, Any]] | None = None
     action_proposal_id: int | None = None
+    # LUM-1017: files and photos attached to a user message, for the owner only.
+    attachments: list[MessageAttachmentDTO] | None = None
+    # LUM-1013: the model's thinking for an answer (<= THINKING_MAX_CHARS + 1 chars).
+    # Display data: never in content, summaries, memory, the graph or a continue seed.
+    thinking: str | None = None
+    # LUM-1013: what the answer did (documents searched, tools called), <= STEPS_MAX.
+    steps: list[MessageStep] | None = None
+    # LUM-1014: ids of this message and its versions (same parent), ordered by seq; None
+    # when there is only one. The shown one is this message.
+    siblings: list[str] | None = None
+    # True when any version's text differs from this one (an edit); False when every
+    # version asks the same thing (regenerates): the Web draws the arrows on the answer.
+    siblings_differ: bool = False
+    # LUM-1047: the caller's own rating of this answer. Set only by ``GET /conversations/{id}``
+    # (and routes that return that detail); null on every other response that carries messages,
+    # such as append-message.
+    rating: Literal["up", "down"] | None = Field(
+        default=None,
+        description=(
+            "The caller's own rating of this answer. Set only by GET /conversations/{id} "
+            "(and routes that return that detail); null on every other response that carries "
+            "messages, such as append-message."
+        ),
+    )
 
 
 class ConversationDetail(_ConversationShareMixin):
@@ -1818,11 +2009,31 @@ class ConversationDetail(_ConversationShareMixin):
     ended_at: datetime
     scope: str
     messages: list[ConversationMessage] = Field(default_factory=list)
+    # LUM-994: the chat's last model, and whether the viewer may only read it
+    # (another member's household-shared chat).
+    model: str | None = None
+    read_only: bool = False
+    pinned: bool = False  # LUM-1014
 
 
 class ConversationListResponse(BaseModel):
     model_config = _RES
     conversations: list[ConversationSummary]
+    next_cursor: str | None = None
+    # LUM-1014: the caller's pinned saved chats, newest pin first; filled on the first page
+    # only (no cursor). Pinned chats are not repeated in ``conversations``.
+    pinned: list[ConversationSummary] = Field(default_factory=list)
+
+
+class ConversationSummariseResponse(BaseModel):
+    """Answer to ``POST /conversations/{id}/summarise`` (LUM-994).
+
+    ``unavailable`` means no local summary model resolves for the member: clients
+    treat it as "no summary model", not as an error.
+    """
+
+    model_config = _RES
+    status: Literal["queued", "up_to_date", "pending", "empty", "unavailable"]
 
 
 class ConversationDeleteResponse(BaseModel):
@@ -1927,6 +2138,8 @@ class ConversationContinueResponse(BaseModel):
 class ConversationContinueRequest(BaseModel):
     model_config = _REQ
     model: str | None = Field(default=None, max_length=64)
+    # LUM-1013: return the chat's summary as the seed even when its messages are saved.
+    summary_only: bool = False
 
 
 class ConversationCreateRequest(BaseModel):
@@ -1939,6 +2152,48 @@ class ConversationPatchRequest(BaseModel):
     model_config = _REQ
     title: str | None = None
     model: str | None = None
+    pinned: bool | None = None  # LUM-1014
+
+
+class MessageRatingRequest(BaseModel):
+    """``PUT /conversations/{id}/messages/{mid}/rating`` (LUM-1047)."""
+
+    model_config = _REQ
+    rating: Literal["up", "down"]
+
+
+class MessageRatingResponse(BaseModel):
+    model_config = _RES
+    message_id: str
+    rating: Literal["up", "down"]
+
+
+class AnswerRatingCount(BaseModel):
+    """Thumbs per model, added up across members: counts only (LUM-1047)."""
+
+    model_config = _RES
+    model: str | None  # web_messages.model; None for answers saved without a model
+    up: int
+    down: int
+
+
+class AnswerRatingsResponse(BaseModel):
+    model_config = _RES
+    models: list[AnswerRatingCount]  # sorted by (up + down) desc, then model asc (None last)
+
+
+class ConversationBranchRequest(BaseModel):
+    """``POST /conversations/{id}/branch``: show the version that holds this message (LUM-1014)."""
+
+    model_config = _REQ
+    message_id: str
+
+
+class ConversationForkRequest(BaseModel):
+    """``POST /conversations/{id}/fork``: copy the path up to this answer into a new chat."""
+
+    model_config = _REQ
+    message_id: str
 
 
 class ConversationMessageAppendRequest(BaseModel):
@@ -2116,6 +2371,8 @@ __all__ = [
     "ChatMessageDTO",
     "ChatCompletionRequest",
     "ChatCompletionResponse",
+    "ChatFollowUpsRequest",
+    "ChatFollowUpsResponse",
     "ModelDescriptor",
     "ModelsResponse",
     "MemorySearchHit",

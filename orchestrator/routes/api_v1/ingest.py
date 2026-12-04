@@ -19,14 +19,16 @@ from fastapi import UploadFile
 from fastapi import status
 from models.api_v1 import IngestBatchSummaryResponse
 from models.api_v1 import IngestJobProgressResponse
+from models.api_v1 import IngestLimitsResponse
 from models.api_v1 import IngestUploadQueuedResponse
-from services.media_storage import _reject_unsafe_path_component
+from services.upload_storage import UploadTooLarge
+from services.upload_storage import sanitize_upload_basename
+from services.upload_storage import stored_upload_path
+from services.upload_storage import stream_to_path
 
 import config
 
 _log = logging.getLogger(__name__)
-
-_READ_CHUNK_BYTES = 1024 * 1024
 
 router = APIRouter(
     prefix="/api/v1/ingest",
@@ -35,25 +37,9 @@ router = APIRouter(
 )
 
 
-def _sanitize_upload_basename(filename: str | None) -> str:
-    """Single safe leaf name for ``{file_id}_{basename}`` storage."""
-    leaf = Path(filename or "upload").name.strip()
-    if not leaf or leaf in {".", ".."}:
-        leaf = "upload"
-    _reject_unsafe_path_component(leaf, field="filename")
-    return leaf
-
-
-def _stored_upload_path(*, user_id: str, file_id: str, basename: str) -> Path:
-    _reject_unsafe_path_component(user_id, field="user_id")
-    dest_dir = config.get_uploads_path() / user_id
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    stored_name = f"{file_id}_{basename}"
-    candidate = (dest_dir / stored_name).resolve(strict=False)
-    root = config.get_uploads_path().resolve(strict=False)
-    if not candidate.is_relative_to(root):
-        raise ValueError(f"path traversal detected for upload destination {candidate!r}")
-    return candidate
+# Aliases kept for callers that imported the route's private names (LUM-1017 lifted them).
+_sanitize_upload_basename = sanitize_upload_basename
+_stored_upload_path = stored_upload_path
 
 
 @router.post(
@@ -90,29 +76,18 @@ async def upload_ingest_file(
         )
 
     file_id = uuid.uuid4().hex
-    basename = _sanitize_upload_basename(file.filename)
-    dest = _stored_upload_path(user_id=user.user_id, file_id=file_id, basename=basename)
+    basename = sanitize_upload_basename(file.filename)
+    dest = stored_upload_path(user_id=user.user_id, file_id=file_id, basename=basename)
     max_bytes = config.get_inbox_max_file_bytes()
-    total = 0
 
     try:
-        with dest.open("wb") as out:
-            while True:
-                chunk = await file.read(_READ_CHUNK_BYTES)
-                if not chunk:
-                    break
-                total += len(chunk)
-                if total > max_bytes:
-                    raise HTTPException(
-                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                        detail="file exceeds maximum upload size",
-                    )
-                out.write(chunk)
-    except HTTPException:
-        dest.unlink(missing_ok=True)
-        raise
+        total = await stream_to_path(file, dest, max_bytes=max_bytes)
+    except UploadTooLarge as exc:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="file exceeds maximum upload size",
+        ) from exc
     except Exception as exc:
-        dest.unlink(missing_ok=True)
         _log.exception("upload write failed for user=%s", user.user_id)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -172,6 +147,37 @@ async def upload_ingest_file(
         ) from exc
 
     return IngestUploadQueuedResponse(file_id=file_id, job_id=job_id)
+
+
+_LIMITS_IMAGE_EXTENSIONS = [".jpg", ".jpeg", ".png", ".webp"]
+_LIMITS_IMAGE_MIME_TYPES = ["image/jpeg", "image/png", "image/webp"]
+
+
+@router.get(
+    "/limits",
+    response_model=IngestLimitsResponse,
+    responses={401: {"description": "Unauthenticated"}},
+    summary="What a file picker may offer (types and size limits)",
+)
+def get_ingest_limits(user: UserContext = Depends(require_user)) -> IngestLimitsResponse:
+    """One answer for the Library picker and the chat attachment picker (LUM-1017)."""
+    from services.chat_attachments import MAX_ATTACHMENTS_PER_MESSAGE
+
+    from services import image_prepare
+
+    extractors = config.get_extractors() or {}
+    return IngestLimitsResponse(
+        max_file_bytes=config.get_inbox_max_file_bytes(),
+        max_image_bytes=config.get_chat_attachment_max_image_bytes(),
+        max_image_pixels=image_prepare.MAX_IMAGE_PIXELS,
+        document_extensions=sorted(k for k in extractors if k not in _LIMITS_IMAGE_EXTENSIONS),
+        image_extensions=list(_LIMITS_IMAGE_EXTENSIONS),
+        image_mime_types=list(_LIMITS_IMAGE_MIME_TYPES),
+        ocr_enabled=config.is_extractor_ocr_enabled()
+        and all(ext in extractors for ext in _LIMITS_IMAGE_EXTENSIONS),
+        max_attachments_per_message=MAX_ATTACHMENTS_PER_MESSAGE,
+        chat_ocr_max_pages=config.get_chat_attachment_ocr_max_pages(),
+    )
 
 
 @router.get(

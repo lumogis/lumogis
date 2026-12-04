@@ -112,6 +112,11 @@ function installMocks(page: Page, items: object[]): Recorder {
   return { saved: () => saved, dismissed: () => dismissed };
 }
 
+/** The shared toast list (sonner's "Notifications" region). */
+function toasts(page: Page) {
+  return page.getByRole("region", { name: /^Notifications/ });
+}
+
 async function openApprovals(page: Page) {
   await page.goto("/approvals");
   const section = page.getByRole("region", { name: "Messages that didn't send" });
@@ -136,7 +141,11 @@ test.describe("failed-send recovery (LUM-793)", () => {
     await expect(section.getByText(/Not sent/)).toBeVisible();
 
     await section.getByRole("button", { name: "Save to Drafts" }).click();
-    await expect(section.getByText("Saved to Drafts.")).toBeVisible();
+    // A plain save confirms with the shared toast (LUM-1016, copy/feedback.ts); the row
+    // stays listed and its Save button retires, so a second click cannot write a second draft.
+    await expect(toasts(page).getByText("Saved to Drafts.", { exact: true })).toBeVisible();
+    await expect(section.getByRole("button", { name: "Save to Drafts" })).toHaveCount(0);
+    await expect(section.getByText("Saturday dinner")).toBeVisible();
     expect(rec.saved()).toEqual([501]);
   });
 
@@ -197,6 +206,7 @@ test.describe("failed-send recovery on mobile (LUM-793)", () => {
     }
 
     await section.getByRole("button", { name: "Save to Drafts" }).click();
-    await expect(section.getByText("Saved to Drafts.")).toBeVisible();
+    await expect(toasts(page).getByText("Saved to Drafts.", { exact: true })).toBeVisible();
+    await expect(section.getByRole("button", { name: "Save to Drafts" })).toHaveCount(0);
   });
 });

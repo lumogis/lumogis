@@ -25,6 +25,8 @@ from .audit import router as audit_router
 from .biography_conflicts import router as biography_conflicts_router
 from .captures import router as captures_router
 from .chat import router as chat_router
+from .chat_attachments import router as chat_attachments_router
+from .chat_followups import router as chat_followups_router
 from .conversations import router as conversations_router
 from .documents import router as documents_router
 from .email_attachment_ingest import router as email_attachment_ingest_router
@@ -44,6 +46,7 @@ from .health import router as health_router
 from .ingest import router as ingest_router
 from .kg import router as kg_router
 from .me_shell import router as me_shell_router
+from .member_instructions import router as member_instructions_router
 from .memory import router as memory_router
 from .notification_preferences import admin_router as notification_prefs_admin_router
 from .notification_preferences import me_router as notification_prefs_me_router
@@ -54,6 +57,8 @@ from .voice import router as voice_router
 router = APIRouter(tags=["v1"])
 
 router.include_router(chat_router)
+router.include_router(chat_followups_router)
+router.include_router(chat_attachments_router)
 router.include_router(conversations_router)
 router.include_router(documents_router)
 router.include_router(memory_router)
@@ -77,6 +82,7 @@ router.include_router(notifications_router)
 router.include_router(notification_prefs_me_router)
 router.include_router(notification_prefs_admin_router)
 router.include_router(privacy_mode_router)
+router.include_router(member_instructions_router)
 router.include_router(me_shell_router)
 router.include_router(voice_router)
 router.include_router(events_router)

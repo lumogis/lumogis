@@ -16,6 +16,9 @@
 // change message), theme/sidebar preferences and the capture outbox, which can hold the
 // only copy of an unsynced capture. Remove keys by name or prefix only.
 //
+// Temporary chat (LUM-1014): React state inside `ChatPage` only — no module store, no storage,
+// no drafts; dropped when `RequireAuth` unmounts the page. Adding any store for it needs a step here.
+//
 // Imports only pure store helpers and TanStack types — no React.
 //
 // LUM-897 — session epoch. Wiping the query cache is not enough: TanStack still runs a
@@ -32,6 +35,7 @@ import type { ApiClient } from "../api/client";
 import { clearInviteOnboardingHint } from "../api/invites";
 import { clearCachedEmailActivated } from "../features/email/activation";
 import { clearPersistedThreads } from "../features/chat/threadStore";
+import { setLastOpenConversationId } from "../features/chat/useConversations";
 import { clearAllDrafts } from "../pwa/drafts";
 import { clearPersistedQueryCache } from "../pwa/queryPersistence";
 import {
@@ -140,6 +144,8 @@ async function runWipe(queryClient: QueryClient, opts: WipeOptions | undefined):
 
   const keep = opts?.keepQueryKey;
   await step("threads", () => clearPersistedThreads());
+  // LUM-994: the id of the open chat is kept in memory so Chat reopens it; the next member must not be sent into it.
+  await step("lastOpenChat", () => setLastOpenConversationId(null));
   // Bounded: a hung IndexedDB open must not wedge every later wipe, the splash or login.
   await step("drafts", () => bounded(clearAllDrafts(), IDB_WIPE_TIMEOUT_MS, false));
   await step("queries", () => {

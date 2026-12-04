@@ -29,6 +29,12 @@ def _merge_file_path_filter(base_filter: dict, file_path: str) -> dict:
     }
 
 
+def _owner_of(payload: dict) -> str | None:
+    """The chunk's owner (LUM-1015): the payload's ``user_id`` as a string, else None."""
+    uid = payload.get("user_id")
+    return str(uid) if uid else None
+
+
 def _parse_chunk_index(pl: dict) -> int | None:
     idx = pl.get("chunk_index")
     if idx is None:
@@ -40,6 +46,18 @@ def _parse_chunk_index(pl: dict) -> int | None:
     if isinstance(idx, str) and idx.isdigit():
         return int(idx)
     return None
+
+
+def _parse_page(pl: dict, key: str) -> int | None:
+    """A payload page number (LUM-972): an int in 1..100 000, else ``None``.
+
+    Booleans, strings, zero, negatives and absurd values are ignored, so a corrupt
+    payload never reaches a DTO or a saved ref.
+    """
+    v = pl.get(key)
+    if isinstance(v, bool) or not isinstance(v, int):
+        return None
+    return v if 1 <= v <= 100_000 else None
 
 
 def _project_metadata(payload: dict) -> dict:
@@ -188,6 +206,9 @@ def _retrieve_document_context_inner(
                         ingested=ingested_s,
                         metadata=_project_metadata(pl),
                         chunk_index=chunk_index,
+                        page_start=_parse_page(pl, "page_start"),
+                        page_end=_parse_page(pl, "page_end"),
+                        owner_user_id=_owner_of(pl),
                     )
                 )
         except Exception:
@@ -196,22 +217,70 @@ def _retrieve_document_context_inner(
                 extra={"event": "auto_rag_rerank_failed", "user_id": user_id},
                 exc_info=True,
             )
-            hits = _hits_without_rerank(raw, top_post, min_bi)
+            hits = _hits_without_rerank(
+                raw,
+                top_post,
+                min_bi,
+                dense_scores=_dense_gate(vs, query_vec, filt, top_pre, min_bi, raw, scoped),
+            )
 
     else:
-        hits = _hits_without_rerank(raw, top_post, min_bi)
+        hits = _hits_without_rerank(
+            raw,
+            top_post,
+            min_bi,
+            dense_scores=_dense_gate(vs, query_vec, filt, top_pre, min_bi, raw, scoped),
+        )
 
     cap = max_tokens if max_tokens is not None else config.get_auto_rag_max_tokens()
     hits = _apply_max_tokens(hits, cap)
     return hits
 
 
+def _dense_gate(
+    vs,
+    query_vec: list[float],
+    filt: dict,
+    top_pre: int,
+    min_bi: float,
+    raw: list[dict],
+    scoped: bool,
+) -> dict[str, float] | None:
+    """Dense cosine per point for gating fused (RRF) rows without a reranker (LUM-1044).
+
+    The fused RRF score is a rank, not a relevance: the top hybrid hit scores the same
+    whatever it matched, and the BM25 leg has no floor, so one shared word ("hi", "make")
+    used to inject an unrelated document. Without a reranker, a fused row is kept only if
+    its dense cosine, checked on its own before fusion, clears ``min_bi``.
+
+    Returns ``None`` (no gate) for the scoped path, where the person chose the document and
+    a vague question ("summarise this") must still reach it, or when no row is fused.
+    """
+    if scoped or not any(_score_space(r) == "rrf" for r in raw):
+        return None
+    dense = vs.search(
+        collection="documents",
+        vector=query_vec,
+        limit=top_pre * 4,  # the hybrid search's dense prefetch depth
+        threshold=min_bi,
+        filter=filt,
+    )
+    return {str(r["id"]): float(r.get("score") or 0.0) for r in dense}
+
+
 def _hits_without_rerank(
     raw: list[dict],
     top_post: int,
     min_bi: float,
+    *,
+    dense_scores: dict[str, float] | None = None,
 ) -> list[DocumentContextHit]:
-    """Order by score desc, apply bi-encoder floor only for dense cosine rows."""
+    """Order by score desc and gate each row on a relevance score.
+
+    Dense cosine rows need ``score >= min_bi``. Fused (RRF) rows need their dense cosine
+    in ``dense_scores`` to reach ``min_bi`` (LUM-1044); with ``dense_scores=None`` (scoped
+    chat) they are not gated.
+    """
     rows = sorted(raw, key=lambda r: float(r.get("score") or 0.0), reverse=True)
     picked: list[DocumentContextHit] = []
     for r in rows:
@@ -220,6 +289,12 @@ def _hits_without_rerank(
         space = _score_space(r)
         score = float(r.get("score") or 0.0)
         if space == "cosine" and score < min_bi:
+            continue
+        if (
+            space == "rrf"
+            and dense_scores is not None
+            and (dense_scores.get(str(r["id"]), 0.0) < min_bi)
+        ):
             continue
         pl = r.get("payload") or {}
         scope_val = str(pl.get("scope") or "personal")
@@ -241,6 +316,9 @@ def _hits_without_rerank(
                 ingested=ingested_s,
                 metadata=_project_metadata(pl),
                 chunk_index=chunk_index,
+                page_start=_parse_page(pl, "page_start"),
+                page_end=_parse_page(pl, "page_end"),
+                owner_user_id=_owner_of(pl),
             )
         )
     return picked

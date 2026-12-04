@@ -7,9 +7,18 @@
 // shared smoke env's household roles are never mutated — the accept→PATCH /
 // cancel→no-PATCH branches are proven exhaustively in the Vitest unit suite.
 
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
 
 import { hasSmokeCreds, loginWithSmokeCredentials, smokeCredsSkipMessage } from "./smoke-auth";
+
+const demoMemberEmail = process.env.DEMO_MEMBER_EMAIL ?? "";
+
+/** The "…" button of the DEMO_MEMBER row when that member exists, else the first row's. */
+function memberActionsButton(page: Page) {
+  if (!demoMemberEmail) return page.getByRole("button", { name: /more actions/i }).first();
+  const escaped = demoMemberEmail.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return page.getByRole("button", { name: new RegExp(`more actions for ${escaped}`, "i") });
+}
 
 test.describe("Lumogis Web admin users panel (LUM-520)", () => {
   test.skip(!hasSmokeCreds, smokeCredsSkipMessage);
@@ -75,7 +84,9 @@ test.describe("Lumogis Web admin users panel (LUM-520)", () => {
     }
 
     // Open the first row's "…" menu and pick the role item, which must be enabled.
-    await page.getByRole("button", { name: /more actions/i }).first().click();
+    // LUM-1011: with the second member present, open THEIR row. `.first()` is the admin's own
+    // row (oldest first), whose role item is disabled (last admin), so the test would skip.
+    await memberActionsButton(page).click();
     const roleItem = page.getByRole("menuitem", { name: /^make (admin|member)$/i }).first();
     if ((await roleItem.getAttribute("aria-disabled")) === "true") {
       // No eligible row (e.g. single-user household, or only the last admin present).

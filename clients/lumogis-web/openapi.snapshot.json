@@ -1110,6 +1110,53 @@
         "title": "AdminUserPasswordResetRequest",
         "type": "object"
       },
+      "AnswerRatingCount": {
+        "description": "Thumbs per model, added up across members: counts only (LUM-1047).",
+        "properties": {
+          "down": {
+            "title": "Down",
+            "type": "integer"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "up": {
+            "title": "Up",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "model",
+          "up",
+          "down"
+        ],
+        "title": "AnswerRatingCount",
+        "type": "object"
+      },
+      "AnswerRatingsResponse": {
+        "properties": {
+          "models": {
+            "items": {
+              "$ref": "#/components/schemas/AnswerRatingCount"
+            },
+            "title": "Models",
+            "type": "array"
+          }
+        },
+        "required": [
+          "models"
+        ],
+        "title": "AnswerRatingsResponse",
+        "type": "object"
+      },
       "ArchiveInventoryEntry": {
         "properties": {
           "archive_filename": {
@@ -1582,6 +1629,13 @@
             "title": "Coverage",
             "type": "array"
           },
+          "data_folders": {
+            "items": {
+              "$ref": "#/components/schemas/DataFolderStatusItem"
+            },
+            "title": "Data Folders",
+            "type": "array"
+          },
           "enabled": {
             "title": "Enabled",
             "type": "boolean"
@@ -1835,6 +1889,7 @@
         "properties": {
           "file": {
             "contentMediaType": "application/octet-stream",
+            "format": "binary",
             "title": "File",
             "type": "string"
           }
@@ -1851,6 +1906,7 @@
             "anyOf": [
               {
                 "contentMediaType": "application/octet-stream",
+                "format": "binary",
                 "type": "string"
               },
               {
@@ -1889,6 +1945,7 @@
           },
           "file": {
             "contentMediaType": "application/octet-stream",
+            "format": "binary",
             "title": "File",
             "type": "string"
           }
@@ -1899,10 +1956,30 @@
         "title": "Body_upload_attachment_api_v1_captures__capture_id__attachments_post",
         "type": "object"
       },
+      "Body_upload_chat_attachment_api_v1_chat_attachments_post": {
+        "properties": {
+          "file": {
+            "anyOf": [
+              {
+                "contentMediaType": "application/octet-stream",
+                "format": "binary",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File"
+          }
+        },
+        "title": "Body_upload_chat_attachment_api_v1_chat_attachments_post",
+        "type": "object"
+      },
       "Body_upload_ingest_file_api_v1_ingest_upload_post": {
         "properties": {
           "file": {
             "contentMediaType": "application/octet-stream",
+            "format": "binary",
             "title": "File",
             "type": "string"
           }
@@ -3050,9 +3127,131 @@
         "title": "ChannelId",
         "type": "string"
       },
+      "ChatAttachmentResponse": {
+        "description": "``POST /api/v1/chat/attachments`` (202), ``GET`` (200) and ``retry`` (202).",
+        "properties": {
+          "attachment_id": {
+            "title": "Attachment Id",
+            "type": "string"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "enum": [
+                  "extract_failed",
+                  "interrupted",
+                  "storage_missing"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "has_text": {
+            "default": false,
+            "title": "Has Text",
+            "type": "boolean"
+          },
+          "kind": {
+            "enum": [
+              "image",
+              "document"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "mime_type": {
+            "title": "Mime Type",
+            "type": "string"
+          },
+          "ocr_pages_skipped": {
+            "default": 0,
+            "title": "Ocr Pages Skipped",
+            "type": "integer"
+          },
+          "pages_read_limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pages Read Limit"
+          },
+          "size_bytes": {
+            "title": "Size Bytes",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "reading",
+              "ready",
+              "failed"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "text_truncated": {
+            "default": false,
+            "title": "Text Truncated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "attachment_id",
+          "filename",
+          "kind",
+          "mime_type",
+          "size_bytes",
+          "status"
+        ],
+        "title": "ChatAttachmentResponse",
+        "type": "object"
+      },
       "ChatCompletionRequest": {
         "additionalProperties": false,
         "properties": {
+          "after_message_id": {
+            "anyOf": [
+              {
+                "maxLength": 36,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "After Message Id"
+          },
+          "attachment_ids": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 10,
+            "title": "Attachment Ids",
+            "type": "array"
+          },
+          "conversation_id": {
+            "anyOf": [
+              {
+                "maxLength": 36,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conversation Id"
+          },
           "document_id": {
             "anyOf": [
               {
@@ -3079,10 +3278,34 @@
             "title": "Model",
             "type": "string"
           },
+          "replaces_message_id": {
+            "anyOf": [
+              {
+                "maxLength": 36,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Replaces Message Id"
+          },
           "stream": {
             "default": true,
             "title": "Stream",
             "type": "boolean"
+          },
+          "user_message_id": {
+            "anyOf": [
+              {
+                "maxLength": 36,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User Message Id"
           }
         },
         "required": [
@@ -3115,6 +3338,67 @@
           "messages"
         ],
         "title": "ChatCompletionsRequest",
+        "type": "object"
+      },
+      "ChatFollowUpsRequest": {
+        "additionalProperties": false,
+        "description": "LUM-1041 — the latest answer's model, question and answer, from this member's browser.",
+        "properties": {
+          "answer": {
+            "maxLength": 32000,
+            "minLength": 1,
+            "title": "Answer",
+            "type": "string"
+          },
+          "model": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Model",
+            "type": "string"
+          },
+          "question": {
+            "maxLength": 8000,
+            "minLength": 1,
+            "title": "Question",
+            "type": "string"
+          }
+        },
+        "required": [
+          "model",
+          "question",
+          "answer"
+        ],
+        "title": "ChatFollowUpsRequest",
+        "type": "object"
+      },
+      "ChatFollowUpsResponse": {
+        "description": "LUM-1041 — at most three follow-up questions; empty on any failure. Never stored.\n\n``skipped: \"slow_model\"`` is reserved: Core sends it only while the slow-model rule\nis on.",
+        "properties": {
+          "skipped": {
+            "anyOf": [
+              {
+                "enum": [
+                  "slow_model",
+                  "rate_limited"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Skipped"
+          },
+          "suggestions": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 3,
+            "title": "Suggestions",
+            "type": "array"
+          }
+        },
+        "title": "ChatFollowUpsResponse",
         "type": "object"
       },
       "ChatMessage": {
@@ -3694,6 +3978,21 @@
         "title": "ConnectorTestResponse",
         "type": "object"
       },
+      "ConversationBranchRequest": {
+        "additionalProperties": false,
+        "description": "``POST /conversations/{id}/branch``: show the version that holds this message (LUM-1014).",
+        "properties": {
+          "message_id": {
+            "title": "Message Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message_id"
+        ],
+        "title": "ConversationBranchRequest",
+        "type": "object"
+      },
       "ConversationContinueRequest": {
         "additionalProperties": false,
         "properties": {
@@ -3708,6 +4007,11 @@
               }
             ],
             "title": "Model"
+          },
+          "summary_only": {
+            "default": false,
+            "title": "Summary Only",
+            "type": "boolean"
           }
         },
         "title": "ConversationContinueRequest",
@@ -3815,6 +4119,27 @@
             "title": "Messages",
             "type": "array"
           },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "pinned": {
+            "default": false,
+            "title": "Pinned",
+            "type": "boolean"
+          },
+          "read_only": {
+            "default": false,
+            "title": "Read Only",
+            "type": "boolean"
+          },
           "scope": {
             "title": "Scope",
             "type": "string"
@@ -3867,6 +4192,21 @@
         "title": "ConversationDetail",
         "type": "object"
       },
+      "ConversationForkRequest": {
+        "additionalProperties": false,
+        "description": "``POST /conversations/{id}/fork``: copy the path up to this answer into a new chat.",
+        "properties": {
+          "message_id": {
+            "title": "Message Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message_id"
+        ],
+        "title": "ConversationForkRequest",
+        "type": "object"
+      },
       "ConversationListResponse": {
         "properties": {
           "conversations": {
@@ -3874,6 +4214,24 @@
               "$ref": "#/components/schemas/ConversationSummary"
             },
             "title": "Conversations",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "pinned": {
+            "items": {
+              "$ref": "#/components/schemas/ConversationSummary"
+            },
+            "title": "Pinned",
             "type": "array"
           }
         },
@@ -3896,6 +4254,20 @@
             ],
             "title": "Action Proposal Id"
           },
+          "attachments": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/MessageAttachmentDTO"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Attachments"
+          },
           "content": {
             "title": "Content",
             "type": "string"
@@ -3904,6 +4276,11 @@
             "format": "date-time",
             "title": "Created At",
             "type": "string"
+          },
+          "cut_off": {
+            "default": false,
+            "title": "Cut Off",
+            "type": "boolean"
           },
           "message_id": {
             "title": "Message Id",
@@ -3920,6 +4297,22 @@
             ],
             "title": "Model"
           },
+          "rating": {
+            "anyOf": [
+              {
+                "enum": [
+                  "up",
+                  "down"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The caller's own rating of this answer. Set only by GET /conversations/{id} (and routes that return that detail); null on every other response that carries messages, such as append-message.",
+            "title": "Rating"
+          },
           "role": {
             "enum": [
               "user",
@@ -3928,6 +4321,30 @@
             ],
             "title": "Role",
             "type": "string"
+          },
+          "seq": {
+            "default": 0,
+            "title": "Seq",
+            "type": "integer"
+          },
+          "siblings": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Siblings"
+          },
+          "siblings_differ": {
+            "default": false,
+            "title": "Siblings Differ",
+            "type": "boolean"
           },
           "source_refs": {
             "anyOf": [
@@ -3943,6 +4360,42 @@
               }
             ],
             "title": "Source Refs"
+          },
+          "status": {
+            "default": "complete",
+            "enum": [
+              "complete",
+              "streaming",
+              "stopped",
+              "error"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "steps": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/MessageStep"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Steps"
+          },
+          "thinking": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Thinking"
           }
         },
         "required": [
@@ -4037,6 +4490,17 @@
             ],
             "title": "Model"
           },
+          "pinned": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pinned"
+          },
           "title": {
             "anyOf": [
               {
@@ -4052,7 +4516,29 @@
         "title": "ConversationPatchRequest",
         "type": "object"
       },
+      "ConversationSummariseResponse": {
+        "description": "Answer to ``POST /conversations/{id}/summarise`` (LUM-994).\n\n``unavailable`` means no local summary model resolves for the member: clients\ntreat it as \"no summary model\", not as an error.",
+        "properties": {
+          "status": {
+            "enum": [
+              "queued",
+              "up_to_date",
+              "pending",
+              "empty",
+              "unavailable"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "ConversationSummariseResponse",
+        "type": "object"
+      },
       "ConversationSummary": {
+        "description": "One row of the chat list.\n\n``ended_at`` means \"last activity\" (LUM-994): ``last_message_at`` for any chat\nwith saved messages, the summary's ``updated_at`` for summary-only and\nhousehold-shared rows. Never ``web_conversations.updated_at``, which the\n``set_updated_at`` trigger bumps on every rename, model change and\n``mark_summarised``. The name is kept: the Web groups the list by it.",
         "properties": {
           "can_share": {
             "default": true,
@@ -4083,6 +4569,11 @@
               }
             ],
             "title": "Message Count"
+          },
+          "pinned": {
+            "default": false,
+            "title": "Pinned",
+            "type": "boolean"
           },
           "scope": {
             "default": "personal",
@@ -4195,6 +4686,67 @@
           "count"
         ],
         "title": "DanglingReference",
+        "type": "object"
+      },
+      "DataFolderStatusItem": {
+        "description": "One Lumogis data folder and whether it still looks like the one in use (LUM-970).",
+        "properties": {
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "host_hint": {
+            "title": "Host Hint",
+            "type": "string"
+          },
+          "id": {
+            "enum": [
+              "workspace",
+              "uploads",
+              "captures",
+              "inbox",
+              "backups"
+            ],
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "ok",
+              "unmarked",
+              "missing",
+              "foreign",
+              "damaged",
+              "looks_lost",
+              "unwritable"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "path",
+          "status",
+          "host_hint"
+        ],
+        "title": "DataFolderStatusItem",
         "type": "object"
       },
       "DecideRequest": {
@@ -6822,6 +7374,69 @@
         "title": "IngestJobProgressResponse",
         "type": "object"
       },
+      "IngestLimitsResponse": {
+        "description": "``GET /api/v1/ingest/limits`` — what both pickers may offer (LUM-1017).",
+        "properties": {
+          "chat_ocr_max_pages": {
+            "title": "Chat Ocr Max Pages",
+            "type": "integer"
+          },
+          "document_extensions": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Document Extensions",
+            "type": "array"
+          },
+          "image_extensions": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Image Extensions",
+            "type": "array"
+          },
+          "image_mime_types": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Image Mime Types",
+            "type": "array"
+          },
+          "max_attachments_per_message": {
+            "title": "Max Attachments Per Message",
+            "type": "integer"
+          },
+          "max_file_bytes": {
+            "title": "Max File Bytes",
+            "type": "integer"
+          },
+          "max_image_bytes": {
+            "title": "Max Image Bytes",
+            "type": "integer"
+          },
+          "max_image_pixels": {
+            "title": "Max Image Pixels",
+            "type": "integer"
+          },
+          "ocr_enabled": {
+            "title": "Ocr Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "max_file_bytes",
+          "max_image_bytes",
+          "max_image_pixels",
+          "document_extensions",
+          "image_extensions",
+          "image_mime_types",
+          "ocr_enabled",
+          "max_attachments_per_message",
+          "chat_ocr_max_pages"
+        ],
+        "title": "IngestLimitsResponse",
+        "type": "object"
+      },
       "IngestUploadQueuedResponse": {
         "description": "``POST /api/v1/ingest/upload`` — queued push ingest (opaque ``file_id``).",
         "properties": {
@@ -6975,6 +7590,414 @@
           "key_version"
         ],
         "title": "InstanceSystemConnectorCredentialPublic",
+        "type": "object"
+      },
+      "IntegrityActionRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "confirm": {
+            "title": "Confirm",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "confirm"
+        ],
+        "title": "IntegrityActionRequest",
+        "type": "object"
+      },
+      "IntegrityActionResponse": {
+        "properties": {
+          "finding": {
+            "$ref": "#/components/schemas/IntegrityFindingOut"
+          },
+          "result": {
+            "title": "Result",
+            "type": "string"
+          }
+        },
+        "required": [
+          "finding",
+          "result"
+        ],
+        "title": "IntegrityActionResponse",
+        "type": "object"
+      },
+      "IntegrityFindingListResponse": {
+        "properties": {
+          "findings": {
+            "items": {
+              "$ref": "#/components/schemas/IntegrityFindingOut"
+            },
+            "title": "Findings",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "findings"
+        ],
+        "title": "IntegrityFindingListResponse",
+        "type": "object"
+      },
+      "IntegrityFindingOut": {
+        "properties": {
+          "actions": {
+            "items": {
+              "enum": [
+                "reingest",
+                "remove",
+                "download"
+              ],
+              "type": "string"
+            },
+            "title": "Actions",
+            "type": "array"
+          },
+          "actions_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actions Note"
+          },
+          "area": {
+            "title": "Area",
+            "type": "string"
+          },
+          "detail": {
+            "additionalProperties": true,
+            "title": "Detail",
+            "type": "object"
+          },
+          "first_seen_at": {
+            "format": "date-time",
+            "title": "First Seen At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "informational": {
+            "title": "Informational",
+            "type": "boolean"
+          },
+          "kind": {
+            "enum": [
+              "file_untracked",
+              "file_missing",
+              "document_no_vectors",
+              "vectors_orphaned",
+              "checksum_mismatch"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "last_seen_at": {
+            "format": "date-time",
+            "title": "Last Seen At",
+            "type": "string"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Path"
+          },
+          "resolved_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved At"
+          },
+          "user_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User Id"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "area",
+          "detail",
+          "first_seen_at",
+          "last_seen_at",
+          "informational",
+          "actions"
+        ],
+        "title": "IntegrityFindingOut",
+        "type": "object"
+      },
+      "IntegrityRunAccepted": {
+        "properties": {
+          "run_id": {
+            "title": "Run Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "run_id"
+        ],
+        "title": "IntegrityRunAccepted",
+        "type": "object"
+      },
+      "IntegrityRunCounts": {
+        "properties": {
+          "kinds": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "propertyNames": {
+              "enum": [
+                "file_untracked",
+                "file_missing",
+                "document_no_vectors",
+                "vectors_orphaned",
+                "checksum_mismatch"
+              ]
+            },
+            "title": "Kinds",
+            "type": "object"
+          },
+          "stats": {
+            "$ref": "#/components/schemas/IntegrityRunStats"
+          }
+        },
+        "title": "IntegrityRunCounts",
+        "type": "object"
+      },
+      "IntegrityRunOut": {
+        "properties": {
+          "counts": {
+            "$ref": "#/components/schemas/IntegrityRunCounts"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "mode": {
+            "enum": [
+              "full",
+              "recheck"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "started_at": {
+            "format": "date-time",
+            "title": "Started At",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "running",
+              "done",
+              "failed",
+              "interrupted"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "trigger": {
+            "enum": [
+              "schedule",
+              "admin"
+            ],
+            "title": "Trigger",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "mode",
+          "trigger",
+          "started_at",
+          "status",
+          "counts"
+        ],
+        "title": "IntegrityRunOut",
+        "type": "object"
+      },
+      "IntegrityRunRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "finding_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "maxItems": 200,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finding Ids"
+          },
+          "mode": {
+            "enum": [
+              "full",
+              "recheck"
+            ],
+            "title": "Mode",
+            "type": "string"
+          }
+        },
+        "required": [
+          "mode"
+        ],
+        "title": "IntegrityRunRequest",
+        "type": "object"
+      },
+      "IntegrityRunStats": {
+        "properties": {
+          "checksum_checked": {
+            "default": 0,
+            "title": "Checksum Checked",
+            "type": "integer"
+          },
+          "deleted_document_files": {
+            "default": 0,
+            "title": "Deleted Document Files",
+            "type": "integer"
+          },
+          "duration_ms": {
+            "default": 0,
+            "title": "Duration Ms",
+            "type": "integer"
+          },
+          "skipped_legacy": {
+            "default": 0,
+            "title": "Skipped Legacy",
+            "type": "integer"
+          },
+          "vectors_skipped": {
+            "default": 0,
+            "title": "Vectors Skipped",
+            "type": "integer"
+          }
+        },
+        "title": "IntegrityRunStats",
+        "type": "object"
+      },
+      "IntegritySummaryResponse": {
+        "properties": {
+          "checksum_last_full_pass_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checksum Last Full Pass At"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "last_run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IntegrityRunOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "open_counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "propertyNames": {
+              "enum": [
+                "file_untracked",
+                "file_missing",
+                "document_no_vectors",
+                "vectors_orphaned",
+                "checksum_mismatch"
+              ]
+            },
+            "title": "Open Counts",
+            "type": "object"
+          },
+          "running": {
+            "title": "Running",
+            "type": "boolean"
+          },
+          "schedule": {
+            "title": "Schedule",
+            "type": "string"
+          }
+        },
+        "required": [
+          "enabled",
+          "schedule",
+          "running",
+          "open_counts"
+        ],
+        "title": "IntegritySummaryResponse",
         "type": "object"
       },
       "InviteAdminRow": {
@@ -8224,6 +9247,91 @@
         "title": "MeWowStateResponse",
         "type": "object"
       },
+      "MemberInstructionsLimits": {
+        "properties": {
+          "about_you": {
+            "default": 1000,
+            "title": "About You",
+            "type": "integer"
+          },
+          "answer_style": {
+            "default": 1000,
+            "title": "Answer Style",
+            "type": "integer"
+          }
+        },
+        "title": "MemberInstructionsLimits",
+        "type": "object"
+      },
+      "MemberInstructionsPut": {
+        "additionalProperties": false,
+        "properties": {
+          "about_you": {
+            "default": "",
+            "maxLength": 1000,
+            "title": "About You",
+            "type": "string"
+          },
+          "answer_style": {
+            "default": "",
+            "maxLength": 1000,
+            "title": "Answer Style",
+            "type": "string"
+          },
+          "enabled": {
+            "default": true,
+            "title": "Enabled",
+            "type": "boolean"
+          }
+        },
+        "title": "MemberInstructionsPut",
+        "type": "object"
+      },
+      "MemberInstructionsResponse": {
+        "properties": {
+          "about_you": {
+            "title": "About You",
+            "type": "string"
+          },
+          "active": {
+            "title": "Active",
+            "type": "boolean"
+          },
+          "answer_style": {
+            "title": "Answer Style",
+            "type": "string"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "limits": {
+            "$ref": "#/components/schemas/MemberInstructionsLimits"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          }
+        },
+        "required": [
+          "about_you",
+          "answer_style",
+          "enabled",
+          "active",
+          "limits",
+          "updated_at"
+        ],
+        "title": "MemberInstructionsResponse",
+        "type": "object"
+      },
       "MemorySearchHit": {
         "properties": {
           "created_at": {
@@ -8358,6 +9466,155 @@
         "title": "MergeRequest",
         "type": "object"
       },
+      "MessageAttachmentDTO": {
+        "description": "A chip on a saved user message; ``document_id`` is resolved per reader at read time.",
+        "properties": {
+          "attachment_id": {
+            "title": "Attachment Id",
+            "type": "string"
+          },
+          "document_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document Id"
+          },
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "image",
+              "document"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "library": {
+            "enum": [
+              "filing",
+              "kept",
+              "removed",
+              "not_filed",
+              "failed"
+            ],
+            "title": "Library",
+            "type": "string"
+          }
+        },
+        "required": [
+          "attachment_id",
+          "filename",
+          "kind",
+          "library"
+        ],
+        "title": "MessageAttachmentDTO",
+        "type": "object"
+      },
+      "MessageRatingRequest": {
+        "additionalProperties": false,
+        "description": "``PUT /conversations/{id}/messages/{mid}/rating`` (LUM-1047).",
+        "properties": {
+          "rating": {
+            "enum": [
+              "up",
+              "down"
+            ],
+            "title": "Rating",
+            "type": "string"
+          }
+        },
+        "required": [
+          "rating"
+        ],
+        "title": "MessageRatingRequest",
+        "type": "object"
+      },
+      "MessageRatingResponse": {
+        "properties": {
+          "message_id": {
+            "title": "Message Id",
+            "type": "string"
+          },
+          "rating": {
+            "enum": [
+              "up",
+              "down"
+            ],
+            "title": "Rating",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message_id",
+          "rating"
+        ],
+        "title": "MessageRatingResponse",
+        "type": "object"
+      },
+      "MessageStep": {
+        "description": "One thing an answer did: documents searched, or a tool called (LUM-1013).\n\nThe same shape is sent over SSE, saved in ``web_messages.steps`` and returned here.\nNever carries tool arguments or results.",
+        "properties": {
+          "count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Count"
+          },
+          "kind": {
+            "enum": [
+              "documents",
+              "tool"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "maxLength": 80,
+            "title": "Label",
+            "type": "string"
+          },
+          "ran": {
+            "default": true,
+            "title": "Ran",
+            "type": "boolean"
+          },
+          "tool": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tool"
+          },
+          "write": {
+            "default": false,
+            "title": "Write",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "kind",
+          "label"
+        ],
+        "title": "MessageStep",
+        "type": "object"
+      },
       "MintMcpTokenRequest": {
         "additionalProperties": false,
         "description": "Body for ``POST /api/v1/me/mcp-tokens``.\n\nStrict — D4 promises ``expires_at`` is rejected, not silently dropped.\nWithout ``ConfigDict(extra=\"forbid\")`` Pydantic v2 would ignore the\nfield by default and contradict the contract (D16).",
@@ -8426,6 +9683,11 @@
       },
       "ModelDescriptor": {
         "properties": {
+          "accepts_images": {
+            "default": false,
+            "title": "Accepts Images",
+            "type": "boolean"
+          },
           "disabled_reason": {
             "anyOf": [
               {
@@ -8471,6 +9733,115 @@
           "provider"
         ],
         "title": "ModelDescriptor",
+        "type": "object"
+      },
+      "ModelDownloadItem": {
+        "properties": {
+          "bytes_done": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bytes Done"
+          },
+          "bytes_total": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bytes Total"
+          },
+          "role": {
+            "enum": [
+              "search",
+              "chat"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "waiting",
+              "checking",
+              "downloading",
+              "ready",
+              "failed"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "role",
+          "state"
+        ],
+        "title": "ModelDownloadItem",
+        "type": "object"
+      },
+      "ModelDownloadStatus": {
+        "description": "Start-up model download (LUM-1009). Roles, bytes and a time only: never a model\nname, digest or error text (a custom ``OLLAMA_EXTRA_MODELS`` is household config).",
+        "properties": {
+          "items": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ModelDownloadItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "disk_full",
+                  "other"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "seconds_left": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seconds Left"
+          },
+          "state": {
+            "enum": [
+              "checking",
+              "waiting_for_ollama",
+              "downloading",
+              "ready",
+              "failed"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "title": "ModelDownloadStatus",
         "type": "object"
       },
       "ModelsResponse": {
@@ -11700,6 +13071,16 @@
       },
       "SetupStatus": {
         "properties": {
+          "models": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModelDownloadStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "needs_setup": {
             "title": "Needs Setup",
             "type": "boolean"
@@ -13651,6 +15032,28 @@
         ]
       }
     },
+    "/api/v1/admin/answer-ratings": {
+      "get": {
+        "description": "Up and down counts per model, added up across every member and every version.",
+        "operationId": "answer_ratings_api_v1_admin_answer_ratings_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnswerRatingsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Answer Ratings",
+        "tags": [
+          "admin-answer-ratings"
+        ]
+      }
+    },
     "/api/v1/admin/connector-credentials/household": {
       "get": {
         "description": "Admin-only enumeration of household-tier credential rows.\n\nNo registry filtering — historical-but-still-stored connectors\nappear so admins can offer a delete affordance for stale rows.",
@@ -14082,6 +15485,287 @@
         "tags": [
           "v1",
           "v1-feature-flags"
+        ]
+      }
+    },
+    "/api/v1/admin/integrity": {
+      "get": {
+        "operationId": "summary_api_v1_admin_integrity_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntegritySummaryResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Summary",
+        "tags": [
+          "admin-integrity"
+        ]
+      }
+    },
+    "/api/v1/admin/integrity/findings": {
+      "get": {
+        "operationId": "list_findings_api_v1_admin_integrity_findings_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "file_untracked",
+                    "file_missing",
+                    "document_no_vectors",
+                    "vectors_orphaned",
+                    "checksum_mismatch"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Kind"
+            }
+          },
+          {
+            "in": "query",
+            "name": "area",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Area"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "default": "open",
+              "enum": [
+                "open",
+                "resolved"
+              ],
+              "title": "Status",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntegrityFindingListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Findings",
+        "tags": [
+          "admin-integrity"
+        ]
+      }
+    },
+    "/api/v1/admin/integrity/findings/{finding_id}/actions/{action}": {
+      "post": {
+        "operationId": "act_api_v1_admin_integrity_findings__finding_id__actions__action__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "finding_id",
+            "required": true,
+            "schema": {
+              "title": "Finding Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "action",
+            "required": true,
+            "schema": {
+              "enum": [
+                "reingest",
+                "remove"
+              ],
+              "title": "Action",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IntegrityActionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntegrityActionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Act",
+        "tags": [
+          "admin-integrity"
+        ]
+      }
+    },
+    "/api/v1/admin/integrity/findings/{finding_id}/download": {
+      "get": {
+        "operationId": "download_api_v1_admin_integrity_findings__finding_id__download_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "finding_id",
+            "required": true,
+            "schema": {
+              "title": "Finding Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Download",
+        "tags": [
+          "admin-integrity"
+        ]
+      }
+    },
+    "/api/v1/admin/integrity/runs": {
+      "post": {
+        "operationId": "start_api_v1_admin_integrity_runs_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IntegrityRunRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntegrityRunAccepted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Start",
+        "tags": [
+          "admin-integrity"
         ]
       }
     },
@@ -17823,6 +19507,193 @@
         ]
       }
     },
+    "/api/v1/chat/attachments": {
+      "post": {
+        "operationId": "upload_chat_attachment_api_v1_chat_attachments_post",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_upload_chat_attachment_api_v1_chat_attachments_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatAttachmentResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Unauthenticated"
+          },
+          "413": {
+            "description": "file_too_large or image_too_large"
+          },
+          "415": {
+            "description": "unsupported_type or unsupported_image"
+          },
+          "422": {
+            "description": "file_required"
+          },
+          "429": {
+            "description": "too_many_pending"
+          },
+          "500": {
+            "description": "store_failed"
+          },
+          "507": {
+            "description": "storage_full"
+          }
+        },
+        "summary": "Attach a file or photo to a chat (stored and read in the background)",
+        "tags": [
+          "v1",
+          "v1-chat-attachments"
+        ]
+      }
+    },
+    "/api/v1/chat/attachments/{attachment_id}": {
+      "delete": {
+        "operationId": "delete_chat_attachment_api_v1_chat_attachments__attachment_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "attachment_id",
+            "required": true,
+            "schema": {
+              "title": "Attachment Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "attachment_not_found"
+          },
+          "409": {
+            "description": "attachment_sent"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Remove an attachment that was never sent",
+        "tags": [
+          "v1",
+          "v1-chat-attachments"
+        ]
+      },
+      "get": {
+        "operationId": "get_chat_attachment_api_v1_chat_attachments__attachment_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "attachment_id",
+            "required": true,
+            "schema": {
+              "title": "Attachment Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatAttachmentResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "attachment_not_found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Poll one attachment",
+        "tags": [
+          "v1",
+          "v1-chat-attachments"
+        ]
+      }
+    },
+    "/api/v1/chat/attachments/{attachment_id}/retry": {
+      "post": {
+        "operationId": "retry_chat_attachment_api_v1_chat_attachments__attachment_id__retry_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "attachment_id",
+            "required": true,
+            "schema": {
+              "title": "Attachment Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatAttachmentResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "attachment_not_found"
+          },
+          "409": {
+            "description": "not_failed or not_retryable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Read a failed attachment again",
+        "tags": [
+          "v1",
+          "v1-chat-attachments"
+        ]
+      }
+    },
     "/api/v1/chat/completions": {
       "post": {
         "operationId": "chat_completions_api_v1_chat_completions_post",
@@ -17865,8 +19736,51 @@
         ]
       }
     },
+    "/api/v1/chat/followups": {
+      "post": {
+        "operationId": "chat_followups_api_v1_chat_followups_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatFollowUpsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatFollowUpsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Chat Followups",
+        "tags": [
+          "v1",
+          "v1-chat"
+        ]
+      }
+    },
     "/api/v1/conversations": {
       "get": {
+        "description": "The caller's chats, newest first (LUM-994). ``next_cursor`` is opaque to clients.",
         "operationId": "list_conversations_api_v1_conversations_get",
         "parameters": [
           {
@@ -17875,8 +19789,26 @@
             "required": false,
             "schema": {
               "default": 50,
+              "maximum": 100,
+              "minimum": 1,
               "title": "Limit",
               "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
             }
           }
         ],
@@ -18084,6 +20016,60 @@
         ]
       }
     },
+    "/api/v1/conversations/{conversation_id}/branch": {
+      "post": {
+        "description": "Show the version that holds ``message_id`` and return the chat (LUM-1014).",
+        "operationId": "switch_branch_api_v1_conversations__conversation_id__branch_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversation_id",
+            "required": true,
+            "schema": {
+              "title": "Conversation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConversationBranchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConversationDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Switch Branch",
+        "tags": [
+          "v1",
+          "v1-conversations"
+        ]
+      }
+    },
     "/api/v1/conversations/{conversation_id}/continue": {
       "post": {
         "operationId": "continue_conversation_api_v1_conversations__conversation_id__continue_post",
@@ -18144,6 +20130,60 @@
         ]
       }
     },
+    "/api/v1/conversations/{conversation_id}/fork": {
+      "post": {
+        "description": "Copy the path up to the answer ``message_id`` into a new chat (LUM-1014).",
+        "operationId": "fork_conversation_api_v1_conversations__conversation_id__fork_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversation_id",
+            "required": true,
+            "schema": {
+              "title": "Conversation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConversationForkRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConversationSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Fork Conversation",
+        "tags": [
+          "v1",
+          "v1-conversations"
+        ]
+      }
+    },
     "/api/v1/conversations/{conversation_id}/messages": {
       "post": {
         "operationId": "append_message_api_v1_conversations__conversation_id__messages_post",
@@ -18191,6 +20231,157 @@
           }
         },
         "summary": "Append Message",
+        "tags": [
+          "v1",
+          "v1-conversations"
+        ]
+      }
+    },
+    "/api/v1/conversations/{conversation_id}/messages/{message_id}/rating": {
+      "delete": {
+        "description": "Remove the caller's rating of an answer; 204 even when there was none (LUM-1047).",
+        "operationId": "unrate_message_api_v1_conversations__conversation_id__messages__message_id__rating_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversation_id",
+            "required": true,
+            "schema": {
+              "title": "Conversation Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "message_id",
+            "required": true,
+            "schema": {
+              "title": "Message Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Unrate Message",
+        "tags": [
+          "v1",
+          "v1-conversations"
+        ]
+      },
+      "put": {
+        "description": "Rate one of the caller's answers up or down; changes an earlier rating (LUM-1047).",
+        "operationId": "rate_message_api_v1_conversations__conversation_id__messages__message_id__rating_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversation_id",
+            "required": true,
+            "schema": {
+              "title": "Conversation Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "message_id",
+            "required": true,
+            "schema": {
+              "title": "Message Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MessageRatingRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageRatingResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Rate Message",
+        "tags": [
+          "v1",
+          "v1-conversations"
+        ]
+      }
+    },
+    "/api/v1/conversations/{conversation_id}/summarise": {
+      "post": {
+        "description": "Ask for this chat's summary now (New chat, switching away, Share) — LUM-994.\n\nQueues a ``chat_summary`` job when one is due; ``status`` says why when not\n(``unavailable`` = no local summary model, not an error). A missing, foreign or\npurged chat is the same 404.",
+        "operationId": "summarise_conversation_api_v1_conversations__conversation_id__summarise_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversation_id",
+            "required": true,
+            "schema": {
+              "title": "Conversation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConversationSummariseResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Summarise Conversation",
         "tags": [
           "v1",
           "v1-conversations"
@@ -20534,6 +22725,32 @@
         ]
       }
     },
+    "/api/v1/ingest/limits": {
+      "get": {
+        "description": "One answer for the Library picker and the chat attachment picker (LUM-1017).",
+        "operationId": "get_ingest_limits_api_v1_ingest_limits_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IngestLimitsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Unauthenticated"
+          }
+        },
+        "summary": "What a file picker may offer (types and size limits)",
+        "tags": [
+          "v1",
+          "v1-ingest"
+        ]
+      }
+    },
     "/api/v1/ingest/upload": {
       "post": {
         "description": "Stream upload to persistent storage and enqueue ``ingest_upload`` batch work.",
@@ -22044,6 +24261,68 @@
         "summary": "Export Self",
         "tags": [
           "me"
+        ]
+      }
+    },
+    "/api/v1/me/instructions": {
+      "get": {
+        "operationId": "get_my_instructions_api_v1_me_instructions_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemberInstructionsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get My Instructions",
+        "tags": [
+          "v1",
+          "v1-member-instructions"
+        ]
+      },
+      "put": {
+        "operationId": "put_my_instructions_api_v1_me_instructions_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MemberInstructionsPut"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemberInstructionsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Put My Instructions",
+        "tags": [
+          "v1",
+          "v1-member-instructions"
         ]
       }
     },
@@ -24309,7 +26588,7 @@
     },
     "/ingest": {
       "post": {
-        "description": "Admin-only Rescan of the configured library folders.\n\nTakes no folder argument (LUM-884): folders come from ``INGEST_PATHS`` /\n``FILESYSTEM_ROOT`` only, and documents are filed under the configured\nlibrary owner, otherwise under the calling admin.",
+        "description": "Admin-only Rescan of the configured library folders.\n\nTakes no folder argument (LUM-884): folders come from ``INGEST_PATHS`` /\n``FILESYSTEM_ROOT`` only, and documents are filed under the configured\nlibrary owner, otherwise under the calling admin.\n\nAlso re-reads files an older ingest pipeline indexed, once (LUM-972): the\nstart-up scan does not; this admin action does.",
         "operationId": "rescan_endpoint_ingest_post",
         "requestBody": {
           "content": {
@@ -26009,7 +28288,7 @@
     },
     "/settings/prune": {
       "post": {
-        "description": "Remove stale index entries whose files no longer exist on disk.\n\nCalled after the orchestrator container is recreated with a new /data\nmount. Deletes Qdrant vectors and Postgres rows for files that are\nno longer accessible, then clears the pending_prune flag.",
+        "description": "Remove stale index entries whose files no longer exist on disk.\n\nCalled after the orchestrator container is recreated with a new /data\nmount. Deletes Qdrant vectors and Postgres rows for files that are\nno longer accessible, then clears the pending_prune flag.\n\nLUM-970: refuses (409) while a data folder is not mounted or a library root is\nempty. With a lost mount every row's file is \"gone\", so this would remove the\nhousehold's whole index in one call. It proceeds only on a positive all-ok\nanswer; a failed folder check counts as a refusal. ``pending_prune`` stays set,\nso the dashboard retries after the folder is back.",
         "operationId": "prune_index_settings_prune_post",
         "responses": {
           "200": {

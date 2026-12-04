@@ -5,15 +5,15 @@
 // captures that are pending or failed. Notes live here until committed to
 // memory (indexed), which removes them from the inbox.
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 
-import { ApiError } from "../../api/client";
 import { useAuth } from "../../auth/AuthProvider";
 import type { CaptureListItem, CaptureStatus } from "../../api/captures";
 import { EmptyState } from "../../components/page/EmptyState";
 import { ErrorState } from "../../components/page/ErrorState";
 import { LoadingPlaceholder, SkeletonText } from "../../components/page/LoadingState";
 import { Button } from "../../components/ui/button";
+import { describeError } from "../../copy/errors";
 import { CaptureCard } from "./CaptureCard";
 import { CaptureDetailPanel } from "./CaptureDetailPanel";
 import { CAPTURE_PAGE_SIZE, useCaptureList } from "./useCaptureList";
@@ -27,6 +27,11 @@ export function CaptureInboxView(): JSX.Element {
 
   const q = useCaptureList(client, INBOX_STATUSES, limit);
 
+  const loadError = useMemo(
+    () => (q.error ? describeError(q.error) : null),
+    [q.error],
+  );
+
   if (q.isPending) {
     return (
       <LoadingPlaceholder label="Loading inbox…">
@@ -35,13 +40,14 @@ export function CaptureInboxView(): JSX.Element {
     );
   }
   if (q.isError) {
-    const detail =
-      q.error instanceof ApiError
-        ? q.error.status === 401
-          ? "You are signed out or your session expired."
-          : q.error.detail
-        : "Inbox unavailable.";
-    return <ErrorState title="Could not load your inbox" message={detail} onRetry={() => void q.refetch()} />;
+    return (
+      <ErrorState
+        title="Could not load your inbox"
+        message={loadError?.message ?? "Lumogis couldn't load your inbox."}
+        details={loadError?.details}
+        onRetry={() => void q.refetch()}
+      />
+    );
   }
 
   const { captures, total } = q.data;

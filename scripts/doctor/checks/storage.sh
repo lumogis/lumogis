@@ -3,6 +3,8 @@
 set -euo pipefail
 ROOT="${LUMOGIS_REPO_ROOT:?}"
 export ROOT BACKUP_DIR="${BACKUP_DIR:-}"
+DOCTOR_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export DOCTOR_DIR
 
 exec python3 - <<'PY'
 import json
@@ -63,6 +65,145 @@ def row7(
     if "\t" in tgt:
         tgt = json.dumps(fix_target, ensure_ascii=True)
     print(f"{category}\t{name}\t{status}\t{clean(message)}\t{clean(remediation)}\t{fix_kind}\t{tgt}")
+
+
+def _compose_orchestrator() -> dict | None:
+    """The orchestrator service from the cached `docker compose config` (LUM-970)."""
+    cache = os.environ.get("DOCTOR_CONFIG_CACHE", "")
+    if os.environ.get("DOCTOR_CONFIG_EC", "1") != "0" or not cache:
+        return None
+    try:
+        cfg = json.loads(Path(cache).read_text(encoding="utf-8", errors="replace"))
+    except (OSError, ValueError):
+        return None
+    svc = (cfg.get("services") or {}).get("orchestrator") if isinstance(cfg, dict) else None
+    return svc if isinstance(svc, dict) else None
+
+
+def _marks_from_db(dot: dict[str, str]) -> dict[str, str] | None:
+    """folder_id -> mark_id from Postgres, or None when it cannot be read."""
+    user = dot.get("POSTGRES_USER") or os.environ.get("POSTGRES_USER") or "lumogis"
+    db = dot.get("POSTGRES_DB") or os.environ.get("POSTGRES_DB") or "lumogis"
+    try:
+        proc = subprocess.run(
+            [
+                "timeout", "20s", "docker", "compose", "exec", "-T", "postgres",
+                "psql", "-U", user, "-d", db, "-tAc",
+                "SELECT folder_id || ' ' || mark_id FROM data_folder_marks",
+            ],
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+            timeout=25,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+    marks: dict[str, str] = {}
+    for line in proc.stdout.splitlines():
+        parts = line.split()
+        if len(parts) == 2:
+            marks[parts[0]] = parts[1].lower()
+    return marks
+
+
+def data_folder_rows(dot: dict[str, str]) -> None:
+    """One `data-folder:<id>` row per Lumogis data folder (LUM-970).
+
+    Never imports the orchestrator (ADR 061): the folder list and the marker name
+    come from scripts/doctor/data-folders.json, which a test keeps equal to
+    services/data_folders.py.
+    """
+    try:
+        spec = json.loads((Path(os.environ["DOCTOR_DIR"]) / "data-folders.json").read_text("utf-8"))
+    except (OSError, ValueError):
+        row("storage", "data-folders", "skipped", "data-folders.json not readable", "")
+        return
+    marker_name = spec["marker"]
+    orch = _compose_orchestrator()
+    env: dict[str, str] = {}
+    binds: list[tuple[str, str]] = []
+    if orch is not None:
+        raw_env = orch.get("environment") or {}
+        if isinstance(raw_env, list):
+            raw_env = dict(e.split("=", 1) for e in raw_env if isinstance(e, str) and "=" in e)
+        env = {str(k): str(v) for k, v in raw_env.items()} if isinstance(raw_env, dict) else {}
+        for vol in orch.get("volumes") or []:
+            if isinstance(vol, dict) and vol.get("type") == "bind":
+                binds.append((str(vol.get("target", "")).rstrip("/"), str(vol.get("source", ""))))
+    if orch is None or not orch.get("volumes"):
+        row("storage", "data-folders", "skipped",
+            "compose config lists no orchestrator volumes; data folders not checked", "")
+        return
+
+    ws = env.get("WORKSPACE_PATH") or "/workspace"
+    paths: dict[str, str] = {}
+    for f in spec["folders"]:
+        value = env.get(f["env"]) if f["env"] else None
+        if f["id"] == "captures" and not value and env.get("LUMOGIS_DATA_DIR"):
+            value = str(Path(env["LUMOGIS_DATA_DIR"]) / "captures")
+        if f["id"] == "workspace":
+            value = ws
+        elif not value:
+            value = f["default"] if f["id"] == "backups" else str(Path(ws) / Path(f["default"]).name)
+        if f["id"] == "inbox" and not Path(value).is_absolute():
+            value = str(Path(ws) / value)  # Core resolves a relative inbox against the workspace
+        paths[f["id"]] = str(Path(value))
+
+    marks = _marks_from_db(dot)
+    claimed: set[str] = set()
+    for f in spec["folders"]:
+        fid, label, cpath = f["id"], f["label"], paths[f["id"]]
+        if cpath in claimed:
+            continue  # two ids on one path share one marker (the earlier id owns it)
+        claimed.add(cpath)
+        if f.get("only_outside") and Path(cpath).is_relative_to(paths[f["only_outside"]]):
+            continue
+        name = f"data-folder:{fid}"
+        best = None
+        for target, source in binds:
+            if (cpath == target or cpath.startswith(target + "/")) and (
+                best is None or len(target) > len(best[0])
+            ):
+                best = (target, source)
+        if best is None:
+            row(
+                "storage", name, "warn",
+                f"{label} ({cpath}) is not on a host folder; it is lost when the container is recreated",
+                f"Mount it: set {f['host_env']} in .env",
+            )
+            continue
+        host = Path(best[1]) / cpath[len(best[0]):].lstrip("/")
+        try:
+            marker = json.loads((host / marker_name).read_text(encoding="utf-8"))
+            marker_id = str(marker.get("mark_id", "")).lower() or None
+        except (OSError, ValueError, AttributeError):
+            marker_id = None
+        mark_id = None if marks is None else marks.get(fid)
+        if marks is None:
+            if marker_id is None:
+                row("storage", name, "warn", f"{label}: no marker file in {host}; cannot confirm without the database",
+                    "Start the stack, then run make doctor again")
+            else:
+                row("storage", name, "ok", f"{label}: marker found in {host} (database not checked)", "")
+        elif mark_id is None and marker_id is None:
+            row("storage", name, "skipped", f"{label}: not marked yet; Core marks it at the next start", "")
+        elif mark_id is not None and marker_id == mark_id:
+            row("storage", name, "ok", f"{label}: marker matches the database ({host})", "")
+        elif fid == "backups" and marker_id is not None:
+            row("storage", name, "ok", f"{label}: another marker; Core adopts it at the next start", "")
+        elif fid == "backups" and any((host / "snapshots").glob("*/manifest.json")):
+            # Core re-marks a backups folder that holds snapshots (LUM-970 backups exception).
+            row("storage", name, "ok", f"{label}: no marker, but it holds backups; Core re-marks it at the next start", "")
+        elif marker_id is None:
+            row("storage", name, "error",
+                f"{label}: marked, but {marker_name} is missing in {host}. Core will refuse to start",
+                f"Mount the right folder ({f['host_env']}), or set LUMOGIS_MOUNT_CHECK_RESET={fid} for one start if it is fresh on purpose")
+        else:
+            row("storage", name, "error",
+                f"{label}: {marker_name} in {host} belongs to a different Lumogis database. Core will refuse to start",
+                f"Finish the restore, or set LUMOGIS_MOUNT_CHECK_RESET={fid} for one start")
 
 
 def main() -> int:
@@ -155,6 +296,7 @@ def main() -> int:
                 except OSError as exc:
                     row("storage", "BACKUP_HOST_DIR", "warn", f"Cannot stat BACKUP_HOST_DIR: {exc}", "")
 
+    data_folder_rows(dot)
     return 0
 
 

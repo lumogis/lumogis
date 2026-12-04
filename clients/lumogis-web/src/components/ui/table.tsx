@@ -1,11 +1,22 @@
 import * as React from "react"
 import { cn } from "cn"
 
-function Table({ className, ...props }: React.ComponentProps<"table">) {
+// Lumogis: `scrollLabel` names the scroll container and puts it in the tab order, for a
+// wide table that scrolls sideways on a phone (axe scrollable-region-focusable): a keyboard
+// user can then focus it and scroll with the arrow keys.
+function Table({
+  className,
+  scrollLabel,
+  ...props
+}: React.ComponentProps<"table"> & { scrollLabel?: string }) {
   return (
     <div
       data-slot="table-container"
-      className="relative w-full overflow-x-auto"
+      className={cn(
+        "relative w-full overflow-x-auto",
+        scrollLabel && "outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+      )}
+      {...(scrollLabel ? { role: "region", "aria-label": scrollLabel, tabIndex: 0 } : {})}
     >
       <table
         data-slot="table"

@@ -432,6 +432,16 @@ def test_per_user_export_roundtrip_full_route_stack(
             "body": "BOB-PERSONAL-DO-NOT-LEAK",
         },
     ]
+    # LUM-1018: personal instructions are a user_id-PK table; alice's travels, bob's stays.
+    store.tables["member_instructions"] = [
+        {
+            "user_id": alice_id,
+            "about_you": "ALICE-ABOUT",
+            "answer_style": "ALICE-STYLE",
+            "enabled": True,
+        },
+        {"user_id": bob_id, "about_you": "BOB-ABOUT", "answer_style": "", "enabled": True},
+    ]
 
     with _booted_client() as client:
         alice_token = _login(client, "alice@home.lan")
@@ -602,6 +612,17 @@ def test_per_user_export_roundtrip_full_route_stack(
                 f"user_id ({r['user_id']!r}); the import service must "
                 "rewrite user_id to the freshly minted account."
             )
+
+        imported_mi = [
+            r for r in store.tables.get("member_instructions", []) if r["user_id"] == new_user_id
+        ]
+        assert [(r["about_you"], r["answer_style"]) for r in imported_mi] == [
+            ("ALICE-ABOUT", "ALICE-STYLE")
+        ], "personal instructions must be restored under the new account (LUM-1018)"
+        assert not any(
+            r["about_you"] == "BOB-ABOUT" and r["user_id"] != bob_id
+            for r in store.tables["member_instructions"]
+        ), "bob's instructions must not leak into alice's archive"
 
         # --------------------------------------------------------------
         # 7. Bob's row stayed bob's; the import did not silently merge

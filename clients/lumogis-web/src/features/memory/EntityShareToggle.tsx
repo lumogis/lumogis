@@ -14,6 +14,7 @@
 // is a single-point 200/204, not a 202 background job, so there is no
 // share-progress / transient state.
 
+import { notifyDone } from "@/copy/feedback";
 import { useState } from "react";
 
 import type { ApiClient } from "../../api/client";
@@ -79,12 +80,13 @@ export function EntityShareToggle({
       } else {
         await unshareMutation.mutateAsync(entityId);
       }
+      notifyDone(publish ? "Shared with the household." : "No longer shared.");
       onChanged?.();
     } catch {
       setError(
         publish
-          ? "Couldn't share this entity. You can only share your own items."
-          : "Couldn't stop sharing this entity. Please try again.",
+          ? "Couldn't share this entry. You can only share your own items."
+          : "Couldn't stop sharing this entry. Please try again.",
       );
     }
   };

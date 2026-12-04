@@ -6,6 +6,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import { ViewerRoleProvider } from "../../../src/components/page/viewerRole";
 import { ResetPasswordPage } from "../../../src/features/auth/ResetPasswordPage";
 
 const navigateSpy = vi.fn();
@@ -100,5 +101,57 @@ describe("ResetPasswordPage", () => {
       "Reset link is invalid or expired",
     );
     expect(navigateSpy).not.toHaveBeenCalled();
+  });
+
+  it("keeps the server's wording out of the alert and shows it to admins as details", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => json({ detail: "Too many reset attempts from 10.0.0.7" }, 429)),
+    );
+    render(
+      <ViewerRoleProvider isAdmin>
+        <MemoryRouter initialEntries={["/reset-password?token=prst_abc"]}>
+          <ResetPasswordPage />
+        </MemoryRouter>
+      </ViewerRoleProvider>,
+    );
+
+    await userEvent.type(screen.getByLabelText(/^new password$/i), "a-long-password-1");
+    await userEvent.type(screen.getByLabelText(/confirm/i), "a-long-password-1");
+    await userEvent.click(screen.getByRole("button", { name: /set new password/i }));
+
+    const alert = await screen.findByRole("alert");
+    // VERIFY-PLAN: a rate limit is not a lapsed link — the 429 status sentence, not "invalid or expired".
+    expect(alert).toHaveTextContent(
+      "Lumogis couldn't set your new password. Too many tries. Wait a minute and try again.",
+    );
+    expect(alert).not.toHaveTextContent("invalid or expired");
+    expect(alert).not.toHaveTextContent("10.0.0.7");
+    await userEvent.click(screen.getByText("Details for whoever looks after Lumogis"));
+    expect(screen.getByTestId("error-details")).toHaveTextContent("Too many reset attempts from 10.0.0.7");
+  });
+
+  // VERIFY-PLAN: a refused password (422) is not a lapsed link either.
+  it("says to check the password when the server refuses it (422)", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => json({ detail: "Password must contain a digit" }, 422)),
+    );
+    render(
+      <MemoryRouter initialEntries={["/reset-password?token=prst_abc"]}>
+        <ResetPasswordPage />
+      </MemoryRouter>,
+    );
+
+    await userEvent.type(screen.getByLabelText(/^new password$/i), "a-long-password-1");
+    await userEvent.type(screen.getByLabelText(/confirm/i), "a-long-password-1");
+    await userEvent.click(screen.getByRole("button", { name: /set new password/i }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
+      "Lumogis couldn't set your new password. Check what you entered and try again.",
+    );
+    expect(alert).not.toHaveTextContent("invalid or expired");
+    expect(alert).not.toHaveTextContent("digit");
   });
 });

@@ -7,21 +7,17 @@
 // rejected by the API (409 on indexed) — this UI simply never offers them.
 
 import { useQuery } from "@tanstack/react-query";
+import { useMemo } from "react";
 
 import { ApiError } from "../../api/client";
 import type { ApiClient } from "../../api/client";
 import { formatCaptureErrorMessage, getCapture } from "../../api/captures";
-import { Alert, AlertDescription } from "../../components/ui/alert";
+import { ErrorAlert } from "../../components/page/ErrorAlert";
 import { Button } from "../../components/ui/button";
 import { Card, CardContent } from "../../components/ui/card";
 import { LoadingPlaceholder, SkeletonText } from "../../components/page/LoadingState";
+import { describeError } from "../../copy/errors";
 import { formatDateTime } from "../../util/formatTimestamp";
-
-function errMsg(e: unknown): string {
-  if (e instanceof ApiError) return formatCaptureErrorMessage(e.status, e.detail);
-  if (e instanceof Error) return e.message;
-  return "Request failed";
-}
 
 // Defence-in-depth: only render a live link for http(s) URLs. The API already
 // enforces this scheme allowlist at write time (_validate_url), but this guards
@@ -50,6 +46,14 @@ export function CaptureArchiveDetail({
     queryFn: () => getCapture(client, captureId),
   });
 
+  const loadError = useMemo(() => {
+    if (!q.error) return null;
+    const described = describeError(q.error, { action: "load this capture" });
+    return q.error instanceof ApiError
+      ? { ...described, message: formatCaptureErrorMessage(q.error.status, q.error.detail) }
+      : described;
+  }, [q.error]);
+
   return (
     <section aria-label="Committed capture" className="mb-4">
       <Card>
@@ -59,9 +63,7 @@ export function CaptureArchiveDetail({
               <SkeletonText lines={3} />
             </LoadingPlaceholder>
           ) : q.isError ? (
-            <Alert variant="destructive" role="alert">
-              <AlertDescription>{errMsg(q.error)}</AlertDescription>
-            </Alert>
+            <ErrorAlert error={loadError} />
           ) : (
             <>
               {q.data.title ? <h3 className="m-0 text-base font-semibold">{q.data.title}</h3> : null}

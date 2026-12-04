@@ -342,6 +342,17 @@ def _compose_freshness_warnings() -> list[AdminDiagnosticsWarning]:
     return []
 
 
+def _data_folder_warnings() -> list[AdminDiagnosticsWarning]:
+    """LUM-970: a data folder that is not mounted, the reset override, an empty library."""
+    try:
+        from services import data_folders
+
+        return data_folders.diagnostic_warnings()
+    except Exception:  # noqa: BLE001 - advisory; diagnostics must still render
+        _log.exception("data folder check failed")
+    return []
+
+
 def build_admin_diagnostics_response(
     admin_user_id: str,
     *,
@@ -407,6 +418,7 @@ def build_admin_diagnostics_response(
     ]
     warnings.extend(_foundation_extra_warnings(foundation_signals))
     warnings.extend(_compose_freshness_warnings())
+    warnings.extend(_data_folder_warnings())
     tasks, task_warnings = _tasks_block(admin_user_id)
     warnings.extend(task_warnings)
 

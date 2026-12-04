@@ -13,8 +13,22 @@ import { useSyncExternalStore } from "react";
 import { MemoryRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
 
 import type { LoginResponse } from "../../../src/api/auth";
-import { SIGN_IN_DOC_URL } from "../../../src/auth/docLinks";
-import { SetupPage } from "../../../src/features/setup/SetupPage";
+import type { ModelDownload } from "../../../src/api/setup";
+import { SIGN_IN_DOC_URL } from "../../../src/copy/docLinks";
+import {
+  EMAIL_422_COPY,
+  HOST_NOT_ALLOWED_COPY,
+  ORIGIN_MISMATCH_COPY,
+  OWN_ADDRESS_SUMMARY,
+  PASSWORD_422_COPY,
+  SetupPage,
+} from "../../../src/features/setup/SetupPage";
+
+// LUM-1009: the page shows the model download; the poll is replaced by a settable block.
+const download = { value: null as ModelDownload | null };
+vi.mock("../../../src/features/setup/useModelDownload", () => ({
+  useModelDownload: () => download.value,
+}));
 
 interface AuthState {
   needsSetup: boolean;
@@ -106,6 +120,7 @@ beforeEach(() => {
   fetchMock = vi.fn(async () => json(200, LOGIN));
   globalThis.fetch = fetchMock as unknown as typeof fetch;
   auth.state = { needsSetup: true, status: "anonymous" };
+  download.value = null;
   auth.listeners.clear();
   auth.adoptSession.mockReset();
   auth.leaveSetup.mockReset();
@@ -168,36 +183,70 @@ describe("SetupPage (LUM-981)", () => {
     expect(screen.getByTestId("path").textContent).toBe("/");
   });
 
-  it.each(["setup_host_not_allowed", "origin mismatch"])(
-    "S4b a 403 (%s) tells the visitor to use the network address",
-    async (detail) => {
-      fetchMock.mockResolvedValue(json(403, { detail }));
-      renderPage();
-      const user = await fill();
-      await user.click(screen.getByRole("button", { name: "Create account" }));
-      const alert = await screen.findByRole("alert");
-      expect(alert.textContent).toContain("Open Lumogis at this computer's network address");
-      expect(alert.textContent).toContain("LUMOGIS_PUBLIC_ORIGIN");
-      expect(screen.queryByRole("button", { name: "Go to sign in" })).toBeNull();
-    },
-  );
+  it.each([
+    ["setup_host_not_allowed", HOST_NOT_ALLOWED_COPY],
+    ["origin mismatch", ORIGIN_MISMATCH_COPY],
+  ])("S4b a 403 (%s) explains the address in plain words", async (detail, copy) => {
+    fetchMock.mockResolvedValue(json(403, { detail }));
+    renderPage();
+    const user = await fill();
+    await user.click(screen.getByRole("button", { name: "Create account" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe(copy);
+    // The settings-file name is not in the main text, only inside the collapsed disclosure.
+    expect(alert.textContent).not.toMatch(/\.env|LUMOGIS_PUBLIC_ORIGIN/);
+    const help = screen.getByTestId("setup-address-help") as HTMLDetailsElement;
+    expect(help.open).toBe(false);
+    expect(help.textContent).toContain(OWN_ADDRESS_SUMMARY);
+    expect(help.textContent).toContain("LUMOGIS_PUBLIC_ORIGIN");
+    expect(screen.queryByRole("button", { name: "Go to sign in" })).toBeNull();
+  });
 
-  it("S5 a string 422 detail is shown as is", async () => {
+  it("S5 a 422 about the password shows one fixed sentence, never the raw detail", async () => {
     fetchMock.mockResolvedValue(json(422, { detail: "password must be at least 12 characters" }));
     renderPage();
     const user = await fill();
     await user.click(screen.getByRole("button", { name: "Create account" }));
-    expect((await screen.findByRole("alert")).textContent).toBe("password must be at least 12 characters");
+    expect((await screen.findByRole("alert")).textContent).toBe(PASSWORD_422_COPY);
+    expect(document.body.textContent).not.toContain("password must be at least 12 characters");
   });
 
-  it("S5 an array 422 detail (Pydantic) shows the generic copy", async () => {
+  it("S5 a 422 about the email shows the email sentence, never the raw detail", async () => {
+    fetchMock.mockResolvedValue(json(422, { detail: "email must be non-empty" }));
+    renderPage();
+    const user = await fill();
+    await user.click(screen.getByRole("button", { name: "Create account" }));
+    expect((await screen.findByRole("alert")).textContent).toBe(EMAIL_422_COPY);
+    expect(document.body.textContent).not.toContain("email must be non-empty");
+  });
+
+  it("S5 an array 422 detail (Pydantic) shows the email sentence", async () => {
     fetchMock.mockResolvedValue(json(422, { detail: [{ loc: ["body", "email"], msg: "bad", type: "value_error" }] }));
     renderPage();
     const user = await fill();
     await user.click(screen.getByRole("button", { name: "Create account" }));
-    expect((await screen.findByRole("alert")).textContent).toBe(
-      "Check the email address and use a password of at least 12 characters.",
-    );
+    expect((await screen.findByRole("alert")).textContent).toBe(EMAIL_422_COPY);
+  });
+
+  it("S12 shows the model download above the form while it runs", () => {
+    download.value = {
+      state: "downloading",
+      seconds_left: 410,
+      reason: null,
+      items: [
+        { role: "search", state: "ready", bytes_done: 10, bytes_total: 10 },
+        { role: "chat", state: "downloading", bytes_done: 5, bytes_total: 20 },
+      ],
+    };
+    renderPage();
+    expect(screen.getByText("Lumogis is downloading its AI models")).toBeTruthy();
+    expect(screen.getByText(/You can create the account now/)).toBeTruthy();
+    expect(screen.getByTestId("setup-form")).toBeTruthy();
+  });
+
+  it("S12 shows nothing about models when there is no block", () => {
+    renderPage();
+    expect(screen.queryByTestId("model-download-card")).toBeNull();
   });
 
   it("S6 a 429 asks the visitor to wait a minute", async () => {

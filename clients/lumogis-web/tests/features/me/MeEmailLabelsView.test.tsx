@@ -183,6 +183,9 @@ describe("MeEmailLabelsView", () => {
         : jsonResponse(500, { detail: "boom" }),
     ) as unknown as typeof fetch;
     renderView(fetchImpl);
-    expect(await screen.findByText("Lumogis couldn't load your labels.")).toBeInTheDocument();
+    expect(
+      await screen.findByText(/Lumogis couldn't load your labels\. Something went wrong on Lumogis's side/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/boom/)).not.toBeInTheDocument();
   });
 });

@@ -28,8 +28,13 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 // Plain success is a toast (LUM-993 Pass 5); the suite asserts on the call.
-const toastMock = vi.hoisted(() => vi.fn());
-vi.mock("sonner", () => ({ toast: toastMock }));
+const feedback = vi.hoisted(() => ({ saved: vi.fn(), done: vi.fn() }));
+vi.mock("../../../src/copy/feedback", () => ({
+  notifySaved: feedback.saved,
+  notifyRemoved: vi.fn(),
+  notifyDone: feedback.done,
+  notifyError: vi.fn(),
+}));
 
 import { ApiClient } from "../../../src/api/client";
 import { AccessTokenStore } from "../../../src/api/tokens";
@@ -42,7 +47,8 @@ import { seedSignedInDevice } from "../../helpers/signedInDevice";
 // first-sign-in wipe does not remove the view's own queries.
 beforeEach(() => {
   seedSignedInDevice("u1");
-  toastMock.mockClear();
+  feedback.saved.mockClear();
+  feedback.done.mockClear();
 });
 
 /** The form sits behind the card's primary button (Connect, or Edit once saved). */
@@ -669,7 +675,7 @@ describe("ConnectorCard — per-card mutations", () => {
 
     const paperlessCard = screen.getByRole("heading", { name: /^Paperless documents/ }).closest('[data-slot="card"]')! as HTMLElement;
     await waitFor(() => {
-      expect(within(paperlessCard).getByRole("alert").textContent).toMatch(/save failed/i);
+      expect(within(paperlessCard).getByRole("alert").textContent).toMatch(/Lumogis couldn't save that\. Something went wrong on Lumogis's side/i);
     });
   });
 
@@ -769,7 +775,7 @@ describe("ConnectorCard — privacy-mode hint after an LLM key save (LUM-881)", 
     await u.type(await screen.findByLabelText(/server address/i), "http://paperless.lan");
     await u.type(screen.getByLabelText(/api token/i), "tok-0123456789abcdef");
     await u.click(screen.getByRole("button", { name: "Apply" }));
-    await waitFor(() => expect(toastMock).toHaveBeenCalledWith("Saved."));
+    await waitFor(() => expect(feedback.saved).toHaveBeenCalledWith());
     expect(calls.some((c) => c.method === "PUT")).toBe(true);
     expect(calls.some((c) => c.url.includes("/api/v1/models"))).toBe(false);
     expect(calls.some((c) => c.url.includes("/me/privacy-mode"))).toBe(false);
@@ -780,14 +786,14 @@ describe("ConnectorCard — privacy-mode hint after an LLM key save (LUM-881)", 
     // The auth-off Web-saved-key case: following the link would not turn Claude on.
     mount({ registry: LLM_REG, llmOnly: true, role: "admin", models: NO_KEY });
     await saveKey();
-    await waitFor(() => expect(toastMock).toHaveBeenCalledWith("Saved."));
+    await waitFor(() => expect(feedback.saved).toHaveBeenCalledWith());
     await waitFor(() => expect(screen.queryByTestId(HINT)).not.toBeInTheDocument());
   });
 
   it("a failed catalog read shows no hint and keeps 'Saved.'", async () => {
     mount({ registry: LLM_REG, llmOnly: true, role: "admin", models: 500 });
     await saveKey();
-    await waitFor(() => expect(toastMock).toHaveBeenCalledWith("Saved."));
+    await waitFor(() => expect(feedback.saved).toHaveBeenCalledWith());
     expect(screen.queryByTestId(HINT)).not.toBeInTheDocument();
   });
 
@@ -805,7 +811,7 @@ describe("ConnectorCard — privacy-mode hint after an LLM key save (LUM-881)", 
       },
     });
     await saveKey();
-    await waitFor(() => expect(toastMock).toHaveBeenCalledWith("Saved."));
+    await waitFor(() => expect(feedback.saved).toHaveBeenCalledWith());
     await waitFor(() => expect(screen.queryByTestId(HINT)).not.toBeInTheDocument());
   });
 
@@ -835,7 +841,7 @@ describe("ConnectorCard — privacy-mode hint after an LLM key save (LUM-881)", 
     const u = await saveKey();
     await screen.findByTestId(HINT);
     await disconnect(u);
-    await screen.findByText("nope");
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Lumogis couldn't disconnect that/i);
     expect(screen.getByTestId(HINT)).toBeInTheDocument();
   });
 
@@ -850,7 +856,7 @@ describe("ConnectorCard — privacy-mode hint after an LLM key save (LUM-881)", 
     const u = await saveKey();
     await screen.findByTestId(HINT);
     await disconnect(u);
-    await waitFor(() => expect(toastMock).toHaveBeenCalledWith("Disconnected."));
+    await waitFor(() => expect(feedback.done).toHaveBeenCalledWith("Disconnected."));
     await waitFor(() => expect(screen.queryByTestId(HINT)).not.toBeInTheDocument());
   });
 });
@@ -872,7 +878,8 @@ describe("ConnectorCard — plain words, Disconnect and Advanced (LUM-993 Pass 5
     expect(screen.queryByText("paperless")).not.toBeInTheDocument();
     const card = screen.getByTestId("connector-paperless");
     await userEvent.setup().click(within(card).getByRole("button", { name: "Details" }));
-    expect(await within(card).findByText("paperless")).toBeInTheDocument();
+    // The technical name is dropped altogether (LUM-1016): not even Details shows it.
+    expect(within(card).queryByText("paperless")).not.toBeInTheDocument();
   });
 
   it("an LLM key card is named for the provider, not llm_*", async () => {
@@ -904,7 +911,7 @@ describe("ConnectorCard — plain words, Disconnect and Advanced (LUM-993 Pass 5
     await u.type(await screen.findByLabelText(/server address/i), "https://p.example");
     await u.type(screen.getByLabelText(/api token/i), "0123456789012345");
     await u.click(screen.getByRole("button", { name: /apply/i }));
-    await waitFor(() => expect(toastMock).toHaveBeenCalledWith("Saved."));
+    await waitFor(() => expect(feedback.saved).toHaveBeenCalledWith());
     await waitFor(() => expect(screen.queryByLabelText(/server address/i)).not.toBeInTheDocument());
   });
 
@@ -932,7 +939,7 @@ describe("ConnectorCard — plain words, Disconnect and Advanced (LUM-993 Pass 5
       const del = calls.find((c) => c.method === "DELETE");
       expect(del?.url).toContain("/connector-credentials/paperless");
     });
-    await waitFor(() => expect(toastMock).toHaveBeenCalledWith("Disconnected."));
+    await waitFor(() => expect(feedback.done).toHaveBeenCalledWith("Disconnected."));
   });
 
   it("a failed Disconnect shows the error in the card", async () => {
@@ -940,7 +947,8 @@ describe("ConnectorCard — plain words, Disconnect and Advanced (LUM-993 Pass 5
     const u = userEvent.setup();
     await screen.findByRole("button", { name: "Edit" });
     await disconnect(u);
-    expect(await screen.findByRole("alert")).toHaveTextContent("nope");
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Lumogis couldn't disconnect that/i);
+    expect(screen.queryByText(/nope/)).not.toBeInTheDocument();
   });
 
   it("the test connector sits under a collapsed Advanced section", async () => {
@@ -951,9 +959,9 @@ describe("ConnectorCard — plain words, Disconnect and Advanced (LUM-993 Pass 5
       ],
     });
     await screen.findByRole("heading", { name: /^Paperless documents/ });
-    expect(screen.queryByRole("heading", { name: /^Test connector/ })).not.toBeInTheDocument();
-    await userEvent.setup().click(screen.getByRole("button", { name: /advanced: test connector/i }));
-    expect(await screen.findByRole("heading", { name: /^Test connector/ })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: /^Test service/ })).not.toBeInTheDocument();
+    await userEvent.setup().click(screen.getByRole("button", { name: /advanced: test service/i }));
+    expect(await screen.findByRole("heading", { name: /^Test service/ })).toBeInTheDocument();
   });
 
   it("a connector with no guided form keeps its JSON box under Details, not in the main view", async () => {

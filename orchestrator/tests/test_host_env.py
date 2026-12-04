@@ -281,3 +281,78 @@ def test_placeholders_include_the_entrypoint_set_and_the_lum937_sample():
 def test_set_key_refuses_a_line_break(value):
     with pytest.raises(ValueError):
         host_env.set_key("A=1\n", "K", value)
+
+
+# ------------------------------------------------------------ value guard (LUM-1019)
+
+_WRITERS = [host_env.rewrite_key, host_env.set_key]
+
+
+@pytest.mark.parametrize("fn", _WRITERS, ids=["rewrite_key", "set_key"])
+@pytest.mark.parametrize("ch", sorted(host_env._LINE_BREAKS), ids=repr)
+def test_rewrite_key_and_set_key_refuse_every_line_boundary(fn, ch):
+    with pytest.raises(ValueError, match="line break"):
+        fn("A=1\n", "FILESYSTEM_ROOT", f"/data/x{ch}COMPOSE_FILE=/tmp/evil.yml")
+
+
+def test_the_refused_set_is_every_splitlines_boundary_plus_nul():
+    boundaries = host_env._LINE_BREAKS - {"\x00"}
+    for cp in range(0x110000):
+        if 0xD800 <= cp <= 0xDFFF:
+            continue
+        c = chr(cp)
+        assert (len(f"a{c}b".splitlines()) > 1) == (c in boundaries), hex(cp)
+    assert "\x00" in host_env._LINE_BREAKS
+
+
+_ORDINARY = [
+    "/data/Fotos/Zürich",
+    "/data/Документы",
+    '["/data","/data-1"]',
+    "a$b",
+    "tab\there",
+    "/data/Mum's",
+    '/data/a"b',
+]
+
+
+@pytest.mark.parametrize("v", _ORDINARY)
+def test_ordinary_values_are_written_unchanged(v):
+    assert host_env.rewrite_key("A=1\n", "K", v) == f"A=1\nK={v}\n"
+    assert host_env.set_key("A=1\n", "K", v) == f"A=1\nK={v}\n"
+    assert host_env.rewrite_key("A=1\r\n", "K", v) == f"A=1\r\nK={v}\r\n"
+
+
+def test_update_with_a_refused_value_leaves_the_file_unchanged(env_file):
+    before = env_file.read_bytes()
+    with pytest.raises(ValueError):
+        host_env.update(lambda t: host_env.rewrite_key(t, "K", "a\x0bB=2"), env_file)
+    assert env_file.read_bytes() == before
+    assert [p.name for p in env_file.parent.iterdir()] == [".env"]
+
+
+_LEADING_QUOTES = ["'FOO=bar", '"FOO=bar', " 'FOO=bar"]
+
+
+@pytest.mark.parametrize("fn", _WRITERS, ids=["rewrite_key", "set_key"])
+@pytest.mark.parametrize("v", _LEADING_QUOTES)
+def test_rewrite_key_and_set_key_refuse_a_leading_quote(fn, v):
+    with pytest.raises(ValueError, match="quote mark"):
+        fn("A=1\n", "FILESYSTEM_ROOT", v)
+
+
+@pytest.mark.parametrize(
+    "v",
+    [f"/data/x{ch}COMPOSE_FILE=/tmp/evil.yml" for ch in sorted(host_env._LINE_BREAKS)]
+    + _LEADING_QUOTES
+    + ["\u00a0'X:/y"]
+    + _ORDINARY,
+    ids=repr,
+)
+def test_value_problem_is_the_non_raising_form(v):
+    try:
+        host_env.rewrite_key("A=1\n", "K", v)
+    except ValueError as exc:
+        assert str(exc) == host_env.value_problem(v)
+    else:
+        assert host_env.value_problem(v) is None

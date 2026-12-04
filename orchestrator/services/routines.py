@@ -3,14 +3,16 @@
 """Routine scheduling and execution service.
 
 register_routine(spec): saves to routines table, schedules via APScheduler if approved.
-run_routine(name): executes the routine, writes audit trail, saves output to outbox/.
+run_routine(name): executes the routine, writes audit trail, saves output to the outbox
+(weekly_review: one folder per member, outbox/<user_id>/).
 register_all(): called from main.py — registers two built-in routines on startup.
 
 Built-in routines:
   weekly_review — Sunday 18:00, collects week's signals/sessions/entities into JSON.
     Requires approval. Optionally appends LLM prose summary.
     Context budget: top 10 signals (relevance DESC), top 10 entities (mention_count DESC),
-    5 session summaries (recency DESC). Truncated if it still exceeds llama budget - 600.
+    5 session summaries the member may see (Postgres `sessions`, visible_filter,
+    updated_at DESC). Truncated if it still exceeds llama budget - 600.
   inbox_digest — daily at DIGEST_TIME - 30min, lists new inbox files with metadata.
     Auto-approved.
 """
@@ -189,17 +191,40 @@ def _target_user_ids() -> list[str]:
     return ["default"]
 
 
+def _user_outbox(user_id: str) -> Path:
+    """This member's folder under the outbox, created if missing (LUM-959).
+
+    The id must be one plain path component, and the resolved folder must
+    sit inside the outbox (a symlink cannot point it elsewhere). Same shape
+    as routes/api_v1/ingest.py::_stored_upload_path.
+    """
+    from services.media_storage import _reject_unsafe_path_component
+
+    _reject_unsafe_path_component(user_id, field="user_id")
+    if "\\" in user_id:
+        raise ValueError(f"unsafe user_id: {user_id!r}")
+    root = _OUTBOX.resolve()
+    candidate = (root / user_id).resolve()
+    if candidate == root or not candidate.is_relative_to(root):
+        raise ValueError(f"user_id {user_id!r} resolves outside the outbox")
+    candidate.mkdir(parents=True, exist_ok=True)
+    return candidate
+
+
 def _run_weekly_review(*, user_id: str) -> str:
     """Collect week's signals, entities, sessions → JSON + optional LLM prose."""
     from services.context_budget import get_budget
     from services.context_budget import truncate_text
 
+    # Fails before any read or model call when the id is not one safe folder name.
+    out_dir = _user_outbox(user_id)
+
     ms = config.get_metadata_store()
-    vs = config.get_vector_store()
 
     # Weekly review is a user-facing retrospective; per plan §2.6 retrieval
     # surfaces use the household visibility helper so the user sees their
-    # own personal items plus all shared/system items.
+    # own personal items plus all shared/system items (signals, entities and
+    # sessions alike).
     from auth import UserContext
     from visibility import not_hidden_sql
     from visibility import visible_filter
@@ -221,27 +246,21 @@ def _run_weekly_review(*, user_id: str) -> str:
         (*vis_params, *hidden_params),
     )
 
-    # 5 most recent session summaries from Qdrant conversations collection.
-    sessions: list[dict] = []
-    try:
-        scroll = getattr(vs, "scroll_collection", None)
-        if scroll:
-            pts = scroll("conversations", with_vectors=False)
-            pts_sorted = sorted(
-                pts, key=lambda p: p.get("payload", {}).get("created_at", ""), reverse=True
-            )
-            for pt in pts_sorted[:5]:
-                payload = pt.get("payload", {})
-                sessions.append(
-                    {
-                        "session_id": pt.get("id"),
-                        "summary": payload.get("summary", ""),
-                        "topics": payload.get("topics", []),
-                        "created_at": payload.get("created_at"),
-                    }
-                )
-    except Exception as exc:
-        _log.debug("weekly_review: session fetch error: %s", exc)
+    # 5 most recently updated sessions this member may see: Postgres
+    # `sessions` through the same visible_filter as signals and entities
+    # above (ADR 015; LUM-959). Fail-soft: [] on a DB error.
+    from services.memory import recent_sessions
+
+    sessions = [
+        {
+            "session_id": str(s.session_id),
+            "summary": s.summary,
+            "topics": list(s.topics),
+            "scope": s.scope,
+            "updated_at": s.updated_at.isoformat() if s.updated_at else None,
+        }
+        for s in recent_sessions(limit=5, user_id=user_id)
+    ]
 
     review = {
         "period": "last_7_days",
@@ -306,10 +325,9 @@ def _run_weekly_review(*, user_id: str) -> str:
     if prose:
         review["prose_summary"] = prose
 
-    # Save to outbox.
-    _OUTBOX.mkdir(parents=True, exist_ok=True)
+    # Save to this member's own folder under the outbox.
     date_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    out_path = _OUTBOX / f"weekly_review_{date_str}.json"
+    out_path = out_dir / f"weekly_review_{date_str}.json"
     out_path.write_text(json.dumps(review, default=str, indent=2))
     _log.info("weekly_review saved: %s", out_path)
     return str(out_path)
@@ -346,6 +364,10 @@ def _run_inbox_digest(*, user_id: str) -> str:
         "files": files,
     }
 
+    # Flat on purpose: the inbox is household-wide (LUMOGIS_INBOX_PATH), so every
+    # member's digest is identical and the overwrite loses nothing. If the inbox
+    # ever becomes per-member, write to _user_outbox(user_id) like weekly_review
+    # (LUM-959).
     _OUTBOX.mkdir(parents=True, exist_ok=True)
     date_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     out_path = _OUTBOX / f"inbox_digest_{date_str}.json"
@@ -464,8 +486,8 @@ def _ensure_weekly_review() -> None:
                 name="weekly_review",
                 description=(
                     "Collects the week's signals, entities, and session "
-                    "summaries into a structured JSON report "
-                    "saved to ai-workspace/outbox/."
+                    "summaries you can see into a structured JSON report "
+                    "saved to your own folder in ai-workspace/outbox/."
                 ),
                 schedule_cron="0 18 * * 0",  # Sunday 18:00
                 user_id=uid,

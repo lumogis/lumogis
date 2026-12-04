@@ -69,6 +69,7 @@ Revisit this decision when **any** of the following becomes true:
 - 2026-05-27: Draft created by `/explore --headless LUM-124`.
 - 2026-05-27: Revised during `/review-plan --arbitrate` R1 — **Decision** confidence inputs updated: removed references to non-existent `entities.co_occurrence_count` / `entities.last_mention_at`; documented v1 `g(mention_count)` × exponential decay, **FILE** half-life bucket, and **0.6** unknown-age dampening; injection-sanitiser path uses **prepended** hedge before nonce ack per plan.
 - 2026-05-27: Finalised by `/verify-plan --headless` — code review: `orchestrator/routes/chat.py`, `services/lumogis-graph/graph/query.py`, migration **`026-entities-memory-type.sql`**, `memory_types.py`, writer placeholder path; tests green under **`cd orchestrator && .venv/bin/python -m pytest`** + graph package tests.
+- 2026-11-23: **Amended by [ADR 282](282-lum-1006-chat-context-injection-shape.md)** (LUM-1006). The memory-as-hint instruction moved from the `_inject_context` ack scaffolding into the per-request chat **system note**; there is no ack message any more. `LUMOGIS_MEMORY_HINT_ENABLED` keeps its meaning. The entity `memory_type` / confidence parts of this ADR are unchanged.
 
 ## Implementation notes (as-shipped)
 

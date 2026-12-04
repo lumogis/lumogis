@@ -35,7 +35,7 @@ export function ServiceDegradationBanner({ health }: ServiceDegradationBannerPro
           <TriangleAlert aria-hidden="true" />
           <AlertDescription>
             <span>
-              <strong>Local AI unavailable.</strong> Lumogis can&rsquo;t reach Ollama, so messages may fail until
+              <strong>Local AI unavailable.</strong> Lumogis can&rsquo;t reach its local AI, so messages may fail until
               it&rsquo;s back. {help.errors.persistent}
             </span>
           </AlertDescription>
@@ -47,7 +47,7 @@ export function ServiceDegradationBanner({ health }: ServiceDegradationBannerPro
           <TriangleAlert aria-hidden="true" className="text-warning" />
           <AlertDescription className="text-foreground">
             <span>
-              <strong>Document search unavailable.</strong> Chat is using your knowledge graph only.
+              <strong>Document search unavailable.</strong> Chat answers from what Lumogis knows only.
             </span>
           </AlertDescription>
         </Alert>
@@ -58,8 +58,8 @@ export function ServiceDegradationBanner({ health }: ServiceDegradationBannerPro
           <TriangleAlert aria-hidden="true" className="text-warning" />
           <AlertDescription className="text-foreground">
             <span>
-              <strong>Knowledge graph temporarily unavailable.</strong> Basic chat still works; entity links may
-              not resolve.
+              <strong>The map is temporarily unavailable.</strong> Chat still works; some links between entries may
+              not show.
             </span>
           </AlertDescription>
         </Alert>

@@ -5,6 +5,8 @@
 // Reads GET /api/v1/kg/entities (Postgres, identical in every GRAPH_MODE).
 // Reached from the Search page; /entities* highlights the Search nav item.
 
+import { pageDocs } from "../../copy/helpDocs";
+import { help } from "../../copy/help";
 import { keepPreviousData, useInfiniteQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link, useLocation } from "react-router-dom";
@@ -141,6 +143,8 @@ export function EntityListPage(): JSX.Element {
       </p>
       <PageHeader
         title="What Lumogis knows"
+        info={help.entities.about}
+        docs={pageDocs("entities")}
         description="The people, organisations, projects and ideas Lumogis has found in your documents and chats."
       />
 
@@ -258,7 +262,7 @@ function EntityRow({ entity: e }: { entity: EntityListItem }): JSX.Element {
       <div className="flex items-center gap-2">
         <Link
           to={`/entities/${encodeURIComponent(e.entity_id)}`}
-          className="text-accent-text font-medium underline underline-offset-2"
+          className="min-w-0 break-words text-accent-text font-medium underline underline-offset-2"
         >
           {e.name}
         </Link>
@@ -269,7 +273,7 @@ function EntityRow({ entity: e }: { entity: EntityListItem }): JSX.Element {
         )}
       </div>
       {shownAliases.length > 0 && (
-        <p className="m-0 text-sm text-muted-foreground">
+        <p className="m-0 text-sm break-words text-muted-foreground">
           also: {shownAliases.join(", ")}
           {more > 0 ? ` +${more} more` : ""}
         </p>

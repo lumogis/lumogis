@@ -28,10 +28,15 @@ _LIBRECHAT_CONFIG_PATH = Path(
 from ollama_client import _prettify_name  # noqa: E402
 
 
+def _is_ollama_config(cfg: dict) -> bool:
+    import config
+
+    return config.is_ollama_config(cfg)
+
+
 def _model_label(alias: str, cfg: dict, param_size: str | None) -> str:
     """Build a display label like 'Qwen 2.5 7B (Local)' or 'Claude (Cloud)'."""
-    base_url = (cfg.get("base_url") or "").lower()
-    is_local = "ollama" in base_url or cfg.get("dynamic_ollama")
+    is_local = _is_ollama_config(cfg)
     model_field = cfg.get("model", alias)
 
     # For the display name, prefer the alias (user-facing) over the raw model ID.
@@ -108,8 +113,7 @@ def generate_librechat_yaml() -> bool:
             ps = param_sizes.get(ollama_model) or param_sizes.get(alias)
             label = _model_label(alias, cfg, ps)
 
-            base_url = (cfg.get("base_url") or "").lower()
-            is_local = "ollama" in base_url or cfg.get("dynamic_ollama")
+            is_local = _is_ollama_config(cfg)
 
             if is_local:
                 base_name = cfg.get("model", alias).split(":")[0]

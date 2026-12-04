@@ -4,7 +4,7 @@
 // React Query hook for /api/v1/me/onboarding (LUM-165).
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback } from "react";
+import { useCallback, useMemo } from "react";
 
 import type { ApiClient } from "../../api/client";
 import {
@@ -13,7 +13,7 @@ import {
   type MeOnboardingResponse,
 } from "../../api/meOnboarding";
 import { INVITE_ONBOARDING_STORAGE_KEY } from "../../api/invites";
-import { describeApiError } from "../../api/webPush";
+import { describeError } from "../../copy/errors";
 
 export function useOnboardingStatus(client: ApiClient) {
   const qc = useQueryClient();
@@ -46,10 +46,16 @@ export function useOnboardingStatus(client: ApiClient) {
     }
   }, [completion]);
 
+  // describeError pretty-prints its details: describe once per error, not per render.
+  const completeError = useMemo(
+    () => (completion.error ? describeError(completion.error, { action: "finish setup" }).message : null),
+    [completion.error],
+  );
+
   return {
     query,
     completeOnboarding,
-    completeError: completion.error ? describeApiError(completion.error) : null,
+    completeError,
     clearCompleteError,
     isCompleting: completion.isPending,
   };

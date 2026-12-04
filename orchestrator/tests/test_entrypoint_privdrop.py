@@ -459,3 +459,46 @@ def test_final_exec_uses_drop_prefix():
     assert lines[-1] == 'exec "${_LUM_DROP[@]}" "$@"'
     text = _ENTRYPOINT.read_text()
     assert text.index("# >>> privdrop-section") > text.index("end OLLAMA_SKIP_WAIT guard")
+
+
+def test_entrypoint_pulls_no_models():
+    """LUM-1009: Core downloads the Ollama models after it starts; the entrypoint only
+    waits for Ollama, inside the OLLAMA_SKIP_WAIT guard."""
+    text = _ENTRYPOINT.read_text()
+    code = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
+    assert "/api/pull" not in code
+    assert "OLLAMA_EXTRA_MODELS" not in code
+    guard = code.index('"${OLLAMA_SKIP_WAIT:-}" = "true"')
+    wait = code.index("/api/tags")
+    assert guard < wait < code.index("end OLLAMA_SKIP_WAIT guard")
+
+
+def test_ollama_wait_probe_is_time_bounded(tmp_path):
+    """An Ollama that drops packets (a firewalled host) must not stall each probe
+    for the kernel's ~2-minute connect timeout: 60 unbounded tries kept the
+    lumogis-dev orchestrator unhealthy for over two hours (2026-12-03). Runs the
+    real wait block with stub curl/sleep and checks every probe carries a limit."""
+    text = _ENTRYPOINT.read_text()
+    m = re.search(
+        r'^if \[ "\$\{OLLAMA_SKIP_WAIT:-\}" = "true" \]; then\n'
+        r".*?^fi  # end OLLAMA_SKIP_WAIT guard$",
+        text,
+        re.S | re.M,
+    )
+    assert m, "OLLAMA_SKIP_WAIT wait block missing from docker-entrypoint.sh"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "curl.log"
+    (bin_dir / "curl").write_text(f'#!/bin/sh\necho "$*" >> {log}\nexit 28\n')
+    (bin_dir / "sleep").write_text("#!/bin/sh\nexit 0\n")
+    for stub in ("curl", "sleep"):
+        (bin_dir / stub).chmod(0o755)
+    env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "OLLAMA_URL": "http://ollama-down:11434"}
+    r = subprocess.run(
+        ["bash", "-c", m.group(0)], env=env, capture_output=True, text=True, timeout=30
+    )
+    assert r.returncode == 0, r.stderr
+    calls = log.read_text().splitlines()
+    assert len(calls) == 60
+    for call in calls:
+        assert re.search(r"(--max-time|-m)[ =]?\d+", call), f"unbounded Ollama probe: curl {call}"

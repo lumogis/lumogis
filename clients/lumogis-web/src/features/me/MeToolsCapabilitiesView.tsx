@@ -9,7 +9,6 @@
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 
-import { ApiError } from "../../api/client";
 import { fetchMeTools } from "../../api/meTools";
 import { useAuth } from "../../auth/AuthProvider";
 import { EmptyState } from "../../components/page/EmptyState";
@@ -20,6 +19,7 @@ import { Badge } from "../../components/ui/badge";
 import { Label } from "../../components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../components/ui/table";
+import { describeError } from "../../copy/errors";
 
 const SOURCE_LABELS: Record<string, string> = {
   core: "Core",
@@ -85,6 +85,11 @@ export function MeToolsCapabilitiesView(): JSX.Element {
     });
   }, [q.data?.tools, sourceFilter, availFilter]);
 
+  const loadError = useMemo(
+    () => (q.error ? describeError(q.error, { action: "load the tools list" }) : null),
+    [q.error],
+  );
+
   if (q.isPending) {
     return (
       <LoadingPlaceholder label="Loading tools…" className="max-w-2xl">
@@ -94,14 +99,13 @@ export function MeToolsCapabilitiesView(): JSX.Element {
   }
 
   if (q.isError) {
-    const err = q.error;
-    const detail =
-      err instanceof ApiError
-        ? err.status === 401
-          ? "Your session expired or you are not signed in. Refresh the page or sign in again."
-          : err.detail
-        : "Something went wrong loading the catalog.";
-    return <ErrorState message={detail} onRetry={() => void q.refetch()} />;
+    return (
+      <ErrorState
+        message={loadError?.message ?? "Lumogis couldn't load the tools list."}
+        details={loadError?.details}
+        onRetry={() => void q.refetch()}
+      />
+    );
   }
 
   const { summary } = q.data!;
@@ -178,7 +182,8 @@ export function MeToolsCapabilitiesView(): JSX.Element {
       ) : filtered.length === 0 ? (
         <EmptyState title="No tools match the current filters." />
       ) : (
-        <Table>
+        // Six columns scroll sideways on a phone.
+        <Table scrollLabel="Tools">
           <TableHeader>
             <TableRow>
               <TableHead>Tool</TableHead>

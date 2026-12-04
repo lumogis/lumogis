@@ -2,16 +2,15 @@
 // Copyright (C) 2026 Lumogis
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { toast } from "sonner";
+import { notifyDone } from "@/copy/feedback";
 import { useAuth, useUser } from "../../auth/AuthProvider";
-import { ApiError } from "../../api/client";
 import type { McpTokenAdminRow } from "../../api/mcpTokens";
 import { EmptyState } from "../../components/page/EmptyState";
+import { ErrorAlert } from "../../components/page/ErrorAlert";
 import { ErrorState } from "../../components/page/ErrorState";
 import { LoadingPlaceholder, SkeletonText } from "../../components/page/LoadingState";
 import { PageSection } from "../../components/page/PageSection";
 import { RowActions } from "../../components/page/RowActions";
-import { Alert, AlertDescription } from "../../components/ui/alert";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -23,14 +22,10 @@ import {
   AlertDialogTitle,
 } from "../../components/ui/alert-dialog";
 import { Badge } from "../../components/ui/badge";
+import { describeError, type DescribedError } from "../../copy/errors";
 import { formatDateTime } from "../../util/formatTimestamp";
 import { UserPicker } from "../_shared/UserPicker";
 import { accessLabel } from "../me/mcpTokenDisplay";
-
-function errMsg(e: unknown): string {
-  if (e instanceof ApiError) return e.detail;
-  return "Could not revoke the key. Try again.";
-}
 
 // Admins list + revoke other users' MCP tokens; minting is self-service only
 // (each user mints their own at /me/mcp-tokens — LUM-291 D12). The former
@@ -42,7 +37,7 @@ export function AdminMcpTokensView(): JSX.Element {
   const isAdmin = me?.role === "admin";
   const qc = useQueryClient();
   const [userId, setUserId] = useState("");
-  const [err, setErr] = useState<string | null>(null);
+  const [err, setErr] = useState<DescribedError | null>(null);
   const [revoking, setRevoking] = useState<McpTokenAdminRow | null>(null);
 
   const base = userId
@@ -59,18 +54,14 @@ export function AdminMcpTokensView(): JSX.Element {
     mutationFn: (id: string) => client.delete(`${base!}/${encodeURIComponent(id)}`),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["mcp", "admin", userId] });
-      toast("Key revoked.");
+      notifyDone("Key revoked.");
     },
-    onError: (e) => setErr(errMsg(e)),
+    onError: (e) => setErr(describeError(e, { action: "revoke the key" })),
   });
 
   return (
     <div className="flex flex-col gap-2">
-      {err && (
-        <Alert variant="destructive" className="max-w-2xl">
-          <AlertDescription>{err}</AlertDescription>
-        </Alert>
-      )}
+      <ErrorAlert error={err} className="max-w-2xl" />
       <PageSection
         title="Keys for one person"
         description="Choose a person to see the keys that let AI apps reach their Lumogis. People create their own keys; you can take one away."

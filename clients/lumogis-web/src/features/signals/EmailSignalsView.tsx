@@ -2,11 +2,10 @@
 // Copyright (C) 2026 Lumogis
 import { useMemo, useState, type ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
-import { toast } from "sonner";
+import { notifyDone } from "@/copy/feedback";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "../../auth/AuthProvider";
-import { ApiError } from "../../api/client";
 import {
   deleteSource,
   listEmailProviders,
@@ -28,10 +27,12 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { ErrorAlert } from "@/components/page/ErrorAlert";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { describeError, type DescribedError } from "../../copy/errors";
 import { formatDateTime } from "../../util/formatTimestamp";
 import { AttachmentIngestToggle } from "../email/AttachmentIngestToggle";
 import { AttachmentRuleList } from "../email/AttachmentRuleList";
@@ -87,7 +88,7 @@ function MailboxSection({ title, children }: { title: string; children: ReactNod
 export function EmailSignalsView(): JSX.Element {
   const { client } = useAuth();
   const qc = useQueryClient();
-  const [syncMsg, setSyncMsg] = useState<string | null>(null);
+  const [syncMsg, setSyncMsg] = useState<DescribedError | null>(null);
   const [removing, setRemoving] = useState<SourceRow | null>(null);
 
   // LUM-769: send state is the existence of an `smtp` credential row, so it comes
@@ -126,11 +127,11 @@ export function EmailSignalsView(): JSX.Element {
     mutationFn: (sourceId: string) => syncSourceNow(client, sourceId),
     onSuccess: () => {
       setSyncMsg(null);
-      toast.success("Sync queued.");
+      notifyDone("Sync queued.");
       void qc.invalidateQueries({ queryKey: ["email", "signals"] });
     },
     onError: (e) => {
-      setSyncMsg(e instanceof ApiError ? String(e.detail) : "Sync failed");
+      setSyncMsg(describeError(e, { action: "start the sync" }));
     },
   });
 
@@ -139,7 +140,7 @@ export function EmailSignalsView(): JSX.Element {
     mutationFn: (sourceId: string) => deleteSource(client, sourceId),
     onSuccess: () => {
       setDeleteMsg(null);
-      toast.success("Mailbox removed.");
+      notifyDone("Mailbox removed.");
       void qc.invalidateQueries({ queryKey: ["email", "sources"] });
       // LUM-769: removing a mailbox destroys its SMTP credential row too, so the
       // credentials query is stale. Only the two flows that create or destroy an
@@ -157,7 +158,7 @@ export function EmailSignalsView(): JSX.Element {
       updateSource(client, vars.id, { full_ingest: vars.fullIngest }),
     onSuccess: (res) => {
       setModeMsg(null);
-      toast.success(
+      notifyDone(
         res.extraction_method === "imap_full_ingest" && !res.full_ingest_active
           ? "Switched to full messages (waiting for the household admin to allow it)."
           : `Switched to ${res.extraction_method === "imap_full_ingest" ? "full messages" : "subject and sender only"}.`,
@@ -214,9 +215,9 @@ export function EmailSignalsView(): JSX.Element {
             </Alert>
           ) : null}
           {syncMsg ? (
-            <Alert variant="destructive" data-testid="sync-msg">
-              <AlertDescription>{syncMsg}</AlertDescription>
-            </Alert>
+            <div data-testid="sync-msg">
+              <ErrorAlert error={syncMsg} />
+            </div>
           ) : null}
           {deleteMsg ? (
             <Alert variant="destructive" data-testid="delete-msg">

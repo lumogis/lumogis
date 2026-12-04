@@ -7,28 +7,22 @@
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { toast } from "sonner";
+import { notifySaved } from "@/copy/feedback";
 
 import {
   type AdminSettingsPrivacy,
   type InstancePrivacyMode,
   putAdminPrivacySettings,
 } from "../../api/privacyMode";
-import { ApiError } from "../../api/client";
 import { useAuth } from "../../auth/AuthProvider";
+import { ErrorAlert } from "../../components/page/ErrorAlert";
 import { PageSection, Row } from "../../components/page/PageSection";
-import { Alert, AlertDescription } from "../../components/ui/alert";
 import { Button } from "../../components/ui/button";
 import { Checkbox } from "../../components/ui/checkbox";
 import { Label } from "../../components/ui/label";
 import { RadioGroup, RadioGroupItem } from "../../components/ui/radio-group";
-import { privacyWords } from "./privacyWords";
-
-function errMsg(e: unknown): string {
-  if (e instanceof ApiError) return e.detail;
-  if (e instanceof Error) return e.message;
-  return "Request failed";
-}
+import { describeError, type DescribedError } from "../../copy/errors";
+import { ONLINE_MODEL_RECEIVES, privacyWords } from "./privacyWords";
 
 interface Props {
   initial: AdminSettingsPrivacy;
@@ -39,7 +33,7 @@ export function PrivacyModePanel({ initial }: Props): JSX.Element {
   const queryClient = useQueryClient();
   const [mode, setMode] = useState<InstancePrivacyMode>(initial.privacy_mode);
   const [locked, setLocked] = useState(initial.privacy_mode_locked);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<DescribedError | null>(null);
 
   const mutation = useMutation({
     mutationFn: () =>
@@ -49,7 +43,7 @@ export function PrivacyModePanel({ initial }: Props): JSX.Element {
       }),
     onSuccess: (data) => {
       setError(null);
-      toast("Saved.");
+      notifySaved();
       // PUT /settings returns the full freshly-persisted settings (same builder
       // as GET) — seed AdminPrivacyModeView's query directly instead of
       // invalidating, so the effective-policy readout updates without a refetch.
@@ -57,7 +51,7 @@ export function PrivacyModePanel({ initial }: Props): JSX.Element {
       // LUM-881: the model-picker hint reads the caller's own view of the policy.
       void queryClient.invalidateQueries({ queryKey: ["me", "privacy-mode"] });
     },
-    onError: (e) => setError(errMsg(e)),
+    onError: (e) => setError(describeError(e, { action: "save the privacy settings" })),
   });
 
   return (
@@ -66,7 +60,7 @@ export function PrivacyModePanel({ initial }: Props): JSX.Element {
           section below is titled by what it decides. */}
       <PageSection
         title="Which AI may Lumogis use?"
-        description="Decide whether Lumogis may send questions to online AI services, or keep everything on your own machine."
+        description={`Decide whether Lumogis may send questions to online AI services, or keep everything on your own machine. ${ONLINE_MODEL_RECEIVES}`}
         info="This is a rule inside Lumogis, not a network block. With local only, online models are hidden and cannot be used; chat falls back to your local model and tells you so."
       >
         <RadioGroup
@@ -109,11 +103,7 @@ export function PrivacyModePanel({ initial }: Props): JSX.Element {
           <Row label="In effect now">{privacyWords(initial.privacy_effective)}</Row>
         </dl>
 
-        {error ? (
-          <Alert variant="destructive" className="mt-3">
-            <AlertDescription>{error}</AlertDescription>
-          </Alert>
-        ) : null}
+        <ErrorAlert error={error} className="mt-3" />
         <div className="mt-4">
           <Button type="button" disabled={mutation.isPending} onClick={() => mutation.mutate()}>
             Save privacy settings

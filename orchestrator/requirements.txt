@@ -3,3 +3,5 @@
 -r requirements-core.txt
 # Optional BGE cross-encoder reranker (RERANKER_BACKEND=bge in Compose).
 sentence-transformers>=5.0.0
+# Already installed via sentence-transformers; declared because services.chunking uses it (LUM-972).
+tokenizers>=0.20

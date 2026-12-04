@@ -35,6 +35,7 @@ import logging
 import os
 import re
 import tempfile
+import time
 from dataclasses import dataclass
 from typing import Optional
 
@@ -42,6 +43,7 @@ from typing import Optional
 # tests and call sites already bind. See services/email_message_locate.py.
 from services.email_message_locate import message_id_for as _message_id_for
 from services.email_message_locate import organize_folder_for as _organize_folder_for
+from services.extract_read import read_text
 
 import config
 
@@ -64,6 +66,13 @@ INGEST_TICK_INTERVAL_SECONDS: int = int(
 # inside each call and takes no ``client=``, unlike ``apply_organize``), so a
 # 50-attachment tick spread over 50 messages is 50 logins. This constant is what
 # bounds that; session reuse is a follow-up.
+# LUM-972: wall-clock bound for one rule-filing tick. Scanned attachments are now
+# OCR'd page by page (<= 60 s each); the tick stops starting new attachments after
+# this long and leaves the rest pending (no ledger row) for the next tick.
+_TICK_BUDGET_S = 300.0
+# Per-attachment OCR budget (one hostile attachment holds the tick about a minute).
+_ATTACHMENT_OCR_BUDGET_S = 60.0
+
 MAX_ATTACHMENTS_PER_TICK: int = int(os.environ.get("EMAIL_ATTACHMENT_INGEST_MAX_PER_TICK", "50"))
 
 # Skip reasons. A row carrying one is a DECISION, not a filing.
@@ -226,19 +235,32 @@ def _extract_text(*, data: bytes, filename: str) -> Optional[str]:
         with os.fdopen(fd, "wb") as fh:
             os.fchmod(fh.fileno(), 0o600)
             fh.write(data)
-        text = extractor(path)
+        # LUM-972: through extract_elements (tables, per-page OCR). Pages survive as
+        # form feeds, so ingest_email_attachment recovers them with elements_from_text.
+        # LUM-1017: the read itself lives in extract_read.read_text (never raises).
+        outcome = read_text(path, suffix, ocr_time_budget_s=_ATTACHMENT_OCR_BUDGET_S)
     except Exception:
+        # The temp-file write failed (read_text itself never raises).
         _log.exception("email_attachment_extract_failed suffix=%s", suffix)
         return None
     finally:
-        # Runs on every path, including an extractor that raised.
+        # Runs on every path.
         try:
             os.unlink(path)
         except OSError:  # pragma: no cover - already gone
             pass
-    if not isinstance(text, str) or not text.strip():
+    if outcome.error == "extract_failed":
+        _log.warning("email_attachment_extract_failed suffix=%s", suffix)
         return None
-    return text
+    if outcome.ocr_pages_skipped > 0:
+        # The verdict is still final (one per part, ever): the attachment is
+        # searchable by the pages read in the budget.
+        _log.warning(
+            "email_attachment_ocr_incomplete suffix=%s skipped=%d",
+            suffix,
+            outcome.ocr_pages_skipped,
+        )
+    return outcome.text
 
 
 # --------------------------------------------------------------------------- #
@@ -608,8 +630,9 @@ def ingest_tick(*, limit: int = MAX_ATTACHMENTS_PER_TICK) -> IngestTickResult:
     """
     result = IngestTickResult()
     budget = int(limit)
+    deadline = time.monotonic() + _TICK_BUDGET_S
     for row in _opted_in_sources():
-        if budget <= 0:
+        if budget <= 0 or time.monotonic() > deadline:
             break
         # Defensive: the opt-in route refuses a metadata-mode mailbox, but a
         # mailbox can be downgraded after opting in, and such a mailbox has no
@@ -623,6 +646,7 @@ def ingest_tick(*, limit: int = MAX_ATTACHMENTS_PER_TICK) -> IngestTickResult:
                 since=row.get("attachment_ingest_since"),
                 budget=budget,
                 result=result,
+                deadline=deadline,
             )
         except Exception:
             # One broken mailbox must not stop the others.
@@ -632,7 +656,13 @@ def ingest_tick(*, limit: int = MAX_ATTACHMENTS_PER_TICK) -> IngestTickResult:
 
 
 def _apply_rules_for_source(
-    *, source_id: str, user_id: str, since, budget: int, result: IngestTickResult
+    *,
+    source_id: str,
+    user_id: str,
+    since,
+    budget: int,
+    result: IngestTickResult,
+    deadline: Optional[float] = None,
 ) -> int:
     """File the candidates a rule matches. Everything else is left pending.
 
@@ -671,6 +701,7 @@ def _apply_rules_for_source(
         result=accept,
         rule_ids={(c.signal_id, c.part_index): str(r["id"]) for c, r in matched},
         tick=result,
+        deadline=deadline,
     )
     result.filed += int(accept["accepted"])
     # `failed` is owned by `tick` (transient fetch failures and per-attachment
@@ -1479,8 +1510,14 @@ def _accept_for_source(
     result: dict,
     rule_ids: Optional[dict] = None,
     tick: Optional[IngestTickResult] = None,
+    deadline: Optional[float] = None,
 ) -> None:
+    # NOTE (LUM-972): on the request path (`accept_candidates`, up to 25 parts) the
+    # bound is 25 x the per-attachment cost (60 s OCR budget + one page + embed);
+    # it has no deadline because it reports a result per requested part. The rule
+    # tick passes ``deadline`` and stops starting attachments after it.
     extensions = ingestible_extensions()
+    left_unstarted = 0
     session = _Session(source_id=source_id, user_id=user_id)
     # `_fetch_parts` records transient-vs-terminal outcomes on this. When the
     # sweep is the caller it passes its own, so a mailbox that went unreachable
@@ -1492,6 +1529,10 @@ def _accept_for_source(
             by_signal.setdefault(c.signal_id, []).append(c)
 
         for signal_id, group in by_signal.items():
+            if deadline is not None and time.monotonic() > deadline:
+                # LUM-972: tick budget spent; no fetch, no ledger row — next tick.
+                left_unstarted += len(group)
+                continue
             atts = [_as_pending(c) for c in group]
             # The caps and the blocklist still apply. Picking a file is consent
             # to file it, not consent to bypass the executable refusal or the
@@ -1522,6 +1563,9 @@ def _accept_for_source(
                 session=session,
             )
             for att in wanted:
+                if deadline is not None and time.monotonic() > deadline:
+                    left_unstarted += 1
+                    continue
                 part = (parts or {}).get(att.part_index)
                 if part is None:
                     result["skipped"].append(
@@ -1569,6 +1613,12 @@ def _accept_for_source(
                     )
     finally:
         session.close()
+        if left_unstarted:
+            _log.info(
+                "email_attachment_tick_budget_reached done=%d left=%d",
+                int(result.get("accepted", 0)),
+                left_unstarted,
+            )
 
 
 def unreachable_count(*, user_id: str, source_id: Optional[str] = None) -> int:

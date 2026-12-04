@@ -7,6 +7,8 @@ Every get_*() call returns the same object after first construction.
 Call shutdown() during app teardown to close connections.
 """
 
+import contextlib
+import contextvars
 import ipaddress
 import json
 import logging
@@ -14,6 +16,8 @@ import os
 import re
 import threading
 import time
+import unicodedata
+from collections.abc import Callable
 from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -21,14 +25,19 @@ from typing import Literal
 from urllib.parse import urlparse
 from urllib.parse import urlunparse
 
+import compose_ingest_binds
 import yaml
 from ports.embedder import Embedder
 from ports.llm_provider import LLMProvider
 from ports.metadata_store import MetadataStore
 from ports.vector_store import VectorStore
 
+from services import host_env
+
 if TYPE_CHECKING:  # annotations only — config must not import models.api_v1 at runtime
     from models.api_v1 import ModelDisabledReason
+    from models.ingest import DocElement
+    from models.ingest import ExtractResult
 
 _log = logging.getLogger(__name__)
 _instances: dict[str, object] = {}
@@ -332,6 +341,112 @@ def _load_tasks_yaml() -> dict:
 
 _OLLAMA_BASE_URL = os.environ.get("OLLAMA_URL", "http://ollama:11434").rstrip("/") + "/v1"
 
+# LUM-974: Ollama's /v1 API ignores a per-request context size, so the size is set on the
+# ``ollama`` service (compose ``OLLAMA_CONTEXT_LENGTH``, default 8192). Core reads the same
+# variable as the ceiling for every Ollama model's planning budget.
+_OLLAMA_CONTEXT_DEFAULT = 8192
+# Ollama ignores an unparseable value and runs at its own default, 4096 on every box below
+# 24 GiB of VRAM. Planning more than that would break "the ceiling never exceeds what runs".
+_OLLAMA_CONTEXT_UNPARSEABLE = 4096
+# Core plans in estimated tokens (chars/4); Ollama counts real ones. LUM-974 Pass 0 step 3
+# (2026-11-23, llama3.2 tokenizer, Ollama 0.20.3): estimate / real = 0.872 on an English
+# household chat and 0.8499 on a German one, so r = 0.8499 < 0.85 -> plan within 0.75 of the
+# context. Only a real tokenizer would remove the gap.
+_OLLAMA_PLANNING_FACTOR: float = 0.75
+_ollama_context_warned: set[tuple[str, str]] = set()
+
+
+def get_ollama_context_length() -> int:
+    """Context length (tokens) Ollama runs every model with: ``OLLAMA_CONTEXT_LENGTH``.
+
+    Unset or blank -> 8192. A positive integer -> that value (a warning below 2048, never
+    clamped up: Core would then plan more than Ollama runs). Anything else -> 4096, what
+    Ollama itself falls back to. Both warnings are logged once per distinct raw value
+    (this runs on every chat turn).
+    """
+    raw = os.environ.get("OLLAMA_CONTEXT_LENGTH")
+    if raw is None or not raw.strip():
+        return _OLLAMA_CONTEXT_DEFAULT
+    text = raw.strip()
+    shown = text if len(text) <= 32 else text[:32] + "..."
+    try:
+        value = int(text)
+    except ValueError:
+        value = 0
+    if value <= 0:
+        if ("invalid", text) not in _ollama_context_warned:
+            _ollama_context_warned.add(("invalid", text))
+            _log.warning(
+                "ollama_context_length_invalid: OLLAMA_CONTEXT_LENGTH=%r is not a positive "
+                "whole number; Ollama ignores it and runs at its default, so Core assumes "
+                "a context of %d",
+                shown,
+                _OLLAMA_CONTEXT_UNPARSEABLE,
+            )
+        return _OLLAMA_CONTEXT_UNPARSEABLE
+    if value < 2048 and ("small", text) not in _ollama_context_warned:
+        _ollama_context_warned.add(("small", text))
+        _log.warning(
+            "ollama_context_length_small: OLLAMA_CONTEXT_LENGTH=%d is below 2048; local "
+            "models will have very little room for a chat",
+            value,
+        )
+    return value
+
+
+def get_ollama_planning_ceiling() -> int:
+    """The most Core plans into one Ollama prompt: the context length times the factor."""
+    return int(get_ollama_context_length() * _OLLAMA_PLANNING_FACTOR)
+
+
+def _url_host_port(url: str) -> tuple[str, int | None] | None:
+    from urllib.parse import urlsplit
+
+    try:
+        parts = urlsplit(url if "://" in url else f"http://{url}")
+        host = (parts.hostname or "").lower()
+        port = parts.port or {"http": 80, "https": 443}.get(parts.scheme)
+    except ValueError:
+        return None
+    return (host, port) if host else None
+
+
+def _is_configured_ollama_url(base_url: str) -> bool:
+    """True if ``base_url`` points at the same host and port as ``OLLAMA_URL``.
+
+    LUM-1036: on a host install ``OLLAMA_URL`` is an IP or ``host.docker.internal``,
+    which has no "ollama" in it. Only the operator-set Ollama address counts, never an
+    arbitrary ``base_url``.
+    """
+    target = _url_host_port(base_url)
+    ollama = _url_host_port(os.environ.get("OLLAMA_URL", "http://ollama:11434"))
+    return target is not None and target == ollama
+
+
+def is_ollama_config(cfg: dict) -> bool:
+    """True for a model config that runs on Ollama.
+
+    By URL ("ollama" in it, or the same host and port as ``OLLAMA_URL``), or found by
+    asking Ollama (``dynamic_ollama``).
+    """
+    if cfg.get("dynamic_ollama"):
+        return True
+    base = (cfg.get("base_url") or "").strip().lower()
+    if not base:
+        return False
+    return "ollama" in base or _is_configured_ollama_url(base)
+
+
+def log_ollama_context_length() -> None:
+    """One boot line naming the context Ollama runs with and the one Core plans within."""
+    _log.info(
+        "ollama_context_length: Ollama runs local models with %d tokens and Core plans "
+        "prompts within %d (OLLAMA_CONTEXT_LENGTH). The bundled ollama service uses the "
+        "same value; an Ollama outside this compose file must set it too.",
+        get_ollama_context_length(),
+        get_ollama_planning_ceiling(),
+    )
+
 
 def _dynamic_ollama_models() -> dict:
     """Return synthetic config entries for Ollama models not in models.yaml.
@@ -350,7 +465,7 @@ def _dynamic_ollama_models() -> dict:
     yaml_models = _load_models_yaml()
     yaml_ollama_names = set()
     for cfg in yaml_models.values():
-        if "ollama" in (cfg.get("base_url") or "").lower():
+        if is_ollama_config(cfg):
             yaml_ollama_names.add(cfg.get("model", ""))
 
     embedding_model = os.environ.get("EMBEDDING_MODEL", "nomic-embed-text")
@@ -371,6 +486,8 @@ def _dynamic_ollama_models() -> dict:
             "base_url": _OLLAMA_BASE_URL,
             "tools": False,
             "dynamic_ollama": True,
+            # LUM-974: pulled models run at the context Ollama is started with.
+            "context_budget": get_ollama_context_length(),
         }
     return dynamic
 
@@ -400,6 +517,31 @@ def get_model_config(model_name: str) -> dict:
     if model_name in dynamic:
         return dynamic[model_name]
     raise UnknownModelError(f"Unknown model '{model_name}'. Available: {list(models.keys())}")
+
+
+def model_accepts_images(name: str, cfg: dict | None = None) -> bool:
+    """True when the model can be sent an image (LUM-1017). Never raises.
+
+    1. ``models.yaml`` ``vision: true|false`` decides when present (no probe).
+    2. Otherwise an Ollama model is asked once (cached): ``"vision"`` among the
+       capabilities ``/api/show`` reports.
+    3. Anything else is False. An unknown model is False.
+
+    ``cfg`` is the model's config entry when the caller already holds it (``GET /models``
+    does), which saves a second Ollama listing per model.
+    """
+    if cfg is None:
+        try:
+            cfg = get_model_config(name)
+        except UnknownModelError:
+            return False
+    if "vision" in cfg:
+        return bool(cfg["vision"])
+    if is_ollama_config(cfg):
+        import ollama_client
+
+        return "vision" in ollama_client.show_capabilities(cfg.get("model") or name)
+    return False
 
 
 def _close_llm_provider_hierarchy(provider) -> None:
@@ -464,11 +606,12 @@ def invalidate_llm_cache_for_user(user_id: str | None) -> None:
 
 
 def is_local_model(model_name: str) -> bool:
-    """True if the model runs locally (e.g. via Ollama); used for loading hints."""
+    """True if the model runs locally on Ollama (see ``is_ollama_config``).
+
+    Privacy mode, the egress guard and the model list all read this.
+    """
     try:
-        cfg = get_model_config(model_name)
-        base = (cfg.get("base_url") or "").lower()
-        return "ollama" in base
+        return is_ollama_config(get_model_config(model_name))
     except ValueError:
         return False
 
@@ -739,6 +882,8 @@ def get_llm_provider(
             model=cfg["model"],
             api_key=effective_key or "",
             base_url=proxy,
+            thinking=cfg.get("thinking", "off"),
+            thinking_budget=cfg.get("thinking_budget", 2048),
         )
     elif adapter_type == "openai":
         from adapters.openai_llm import OpenAILLM
@@ -748,6 +893,9 @@ def get_llm_provider(
             base_url=proxy or cfg.get("base_url"),
             api_key=effective_key or None,
             context_budget=cfg.get("context_budget"),
+            # An Ollama at an IP address counts; Ollama behind a LiteLLM proxy_url does not
+            # (the adapter then talks to the proxy). One predicate for config and adapter.
+            is_ollama=is_ollama_config(cfg) and not proxy,
         )
     else:
         raise ValueError(f"Unknown adapter type '{adapter_type}' for model '{model_name}'")
@@ -788,6 +936,10 @@ def _check_background_model_defaults() -> None:
     from services import task_models
 
     task_models.check_tasks_at_boot()
+    try:
+        log_ollama_context_length()
+    except Exception:
+        _log.warning("ollama_context_length boot line failed", exc_info=True)
 
 
 def get_vector_store() -> VectorStore:
@@ -918,9 +1070,20 @@ _extractor_registry: dict[str, callable] = {}
 
 _ocr_adapters = {"ocr_extractor"}
 
+# LUM-972: an extractor returns ``str`` (parsed by
+# ``services.document_elements.elements_from_text``), ``list[DocElement]`` or
+# ``ExtractResult``. Always read a file through
+# ``services.document_elements.extract_elements``, never by calling it directly.
+ExtractorFn = Callable[[str], "str | list[DocElement] | ExtractResult"]
+
 
 def extractor(*extensions):
-    """Decorator: registers a function as the extractor for given file extensions."""
+    """Decorator: registers a function as the extractor for given file extensions.
+
+    The function takes a path and returns ``str`` or ``list[DocElement]`` (or an
+    ``ExtractResult`` carrying OCR counts). ``str`` is parsed by
+    ``services.document_elements.elements_from_text`` (LUM-972).
+    """
 
     def decorator(fn):
         for ext in extensions:
@@ -930,6 +1093,107 @@ def extractor(*extensions):
     return decorator
 
 
+def is_extractor_ocr_enabled() -> bool:
+    """``EXTRACTOR_OCR_ENABLED`` (default true). The one copy of this read."""
+    return os.environ.get("EXTRACTOR_OCR_ENABLED", "true").lower() == "true"
+
+
+_warned_bad_ocr_env: set[str] = set()
+
+
+def _clamped_int_env(name: str, default: int, lo: int, hi: int) -> int:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = int(raw.strip())
+    except ValueError:
+        if name not in _warned_bad_ocr_env:
+            _warned_bad_ocr_env.add(name)
+            _log.warning("%s=%r is not an integer; using %d", name, raw, default)
+        return default
+    return max(lo, min(hi, value))
+
+
+def get_extractor_ocr_dpi() -> int:
+    """``EXTRACTOR_OCR_DPI`` — render resolution for PDF OCR (default 200, clamp 72..300)."""
+    return _clamped_int_env("EXTRACTOR_OCR_DPI", 200, 72, 300)
+
+
+def get_extractor_ocr_min_page_chars() -> int:
+    """``EXTRACTOR_OCR_MIN_PAGE_CHARS`` — PDF pages with fewer characters are OCR candidates."""
+    return _clamped_int_env("EXTRACTOR_OCR_MIN_PAGE_CHARS", 20, 0, 500)
+
+
+# Per-call OCR page cap (LUM-1017). A contextvar for the same reason as the time budget
+# below: the extractor signature ``fn(path)`` stays unchanged. The chat attachment read
+# wraps its extractor call in ``extractor_ocr_page_cap``; the Library keeps the env value.
+_ocr_page_cap: contextvars.ContextVar[int | None] = contextvars.ContextVar(
+    "extractor_ocr_page_cap", default=None
+)
+
+
+@contextlib.contextmanager
+def extractor_ocr_page_cap(n: int):
+    """Lower the OCR page cap of every extractor call made inside the ``with`` block.
+
+    It can only lower the env value, never raise it (``min`` in the getter). ``0`` means
+    no OCR pages at all.
+    """
+    token = _ocr_page_cap.set(max(0, int(n)))
+    try:
+        yield
+    finally:
+        _ocr_page_cap.reset(token)
+
+
+def get_extractor_ocr_max_pages() -> int:
+    """``EXTRACTOR_OCR_MAX_PAGES`` — most pages OCR'd per PDF (default 100, clamp 0..5000).
+
+    Lowered, never raised, by an enclosing ``extractor_ocr_page_cap`` (LUM-1017).
+    """
+    env_value = _clamped_int_env("EXTRACTOR_OCR_MAX_PAGES", 100, 0, 5000)
+    override = _ocr_page_cap.get()
+    return env_value if override is None else min(env_value, override)
+
+
+def get_chat_attachment_max_image_bytes() -> int:
+    """``LUMOGIS_CHAT_ATTACHMENT_MAX_IMAGE_MB`` — largest chat photo (default 20, clamp 1..100)."""
+    return _clamped_int_env("LUMOGIS_CHAT_ATTACHMENT_MAX_IMAGE_MB", 20, 1, 100) * 1024 * 1024
+
+
+def get_chat_attachment_ocr_max_pages() -> int:
+    """``LUMOGIS_CHAT_ATTACHMENT_OCR_MAX_PAGES`` — scanned-PDF pages the chat read OCRs.
+
+    Default 20, clamp 0..500. The Library keeps ``EXTRACTOR_OCR_MAX_PAGES``.
+    """
+    return _clamped_int_env("LUMOGIS_CHAT_ATTACHMENT_OCR_MAX_PAGES", 20, 0, 500)
+
+
+# Per-file OCR wall-clock budget (LUM-972). A contextvar, so the extractor
+# signature ``fn(path)`` stays unchanged: a caller that wants a tighter budget
+# (an email attachment) wraps the call in ``extractor_ocr_time_budget``.
+_OCR_FILE_BUDGET_DEFAULT_S = 300.0
+_ocr_time_budget: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "extractor_ocr_time_budget", default=None
+)
+
+
+@contextlib.contextmanager
+def extractor_ocr_time_budget(seconds: float):
+    """Bound the OCR time of every extractor call made inside the ``with`` block."""
+    token = _ocr_time_budget.set(float(seconds))
+    try:
+        yield
+    finally:
+        _ocr_time_budget.reset(token)
+
+
+def get_extractor_ocr_time_budget_s() -> float:
+    value = _ocr_time_budget.get()
+    return _OCR_FILE_BUDGET_DEFAULT_S if value is None else value
+
+
 def get_extractors() -> dict[str, callable]:
     if "extractors" not in _instances:
         import importlib
@@ -937,7 +1201,7 @@ def get_extractors() -> dict[str, callable]:
 
         from adapters import __path__ as adapters_path
 
-        ocr_enabled = os.environ.get("EXTRACTOR_OCR_ENABLED", "true").lower() == "true"
+        ocr_enabled = is_extractor_ocr_enabled()
         for _, name, _ in pkgutil.iter_modules(adapters_path):
             if name in _ocr_adapters and not ocr_enabled:
                 continue
@@ -1522,7 +1786,7 @@ def get_auto_rag_min_rerank_score() -> float:
 
 
 def get_auto_rag_min_bi_encoder_score() -> float:
-    """Dense cosine floor when reranker is off; ignored for RRF / hybrid scores."""
+    """Dense cosine floor without a reranker; hybrid rows are gated on their cosine (LUM-1044)."""
     return _safe_float_env("LUMOGIS_AUTO_RAG_MIN_BI_ENCODER_SCORE", 0.55)
 
 
@@ -1559,6 +1823,52 @@ def get_inbox_path() -> Path:
     if candidate.is_absolute():
         return candidate.resolve(strict=False)
     return (get_workspace_path() / candidate).resolve(strict=False)
+
+
+def get_integrity_check_enabled() -> bool:
+    """``LUMOGIS_INTEGRITY_CHECK_ENABLED`` (default on): the nightly data check (LUM-970)."""
+    raw = os.environ.get("LUMOGIS_INTEGRITY_CHECK_ENABLED", "true").strip().lower()
+    return raw not in {"0", "false", "no", "off"}
+
+
+INTEGRITY_CHECK_DEFAULT_CRON = "30 4 * * *"
+
+
+def get_integrity_check_cron() -> tuple[str, str, str, str, str]:
+    """``LUMOGIS_INTEGRITY_CHECK_CRON`` as ``(minute, hour, day, month, day_of_week)``.
+
+    Five whitespace-separated fields, like APScheduler's other cron jobs; anything
+    else logs a warning and uses the default (04:30, after the 03:00 backup).
+    """
+    raw = os.environ.get("LUMOGIS_INTEGRITY_CHECK_CRON", "").strip()
+    fields = raw.split()
+    if raw and len(fields) != 5:
+        _log.warning(
+            "LUMOGIS_INTEGRITY_CHECK_CRON=%r is not five cron fields; using %r",
+            raw,
+            INTEGRITY_CHECK_DEFAULT_CRON,
+        )
+        fields = []
+    if not fields:
+        fields = INTEGRITY_CHECK_DEFAULT_CRON.split()
+    return (fields[0], fields[1], fields[2], fields[3], fields[4])
+
+
+def get_integrity_checksum_budget_seconds() -> int:
+    """``LUMOGIS_INTEGRITY_CHECKSUM_BUDGET_SECONDS`` (default 600; 0 turns checksums off)."""
+    raw = os.environ.get("LUMOGIS_INTEGRITY_CHECKSUM_BUDGET_SECONDS", "").strip()
+    if not raw:
+        return 600
+    try:
+        value = int(raw)
+    except ValueError:
+        value = -1
+    if value < 0:
+        _log.warning(
+            "LUMOGIS_INTEGRITY_CHECKSUM_BUDGET_SECONDS=%r is not an integer >= 0; using 600", raw
+        )
+        return 600
+    return value
 
 
 def get_quarantine_path() -> Path:
@@ -1749,11 +2059,63 @@ def resolved_path_under_prefix(path: str, prefixes: list[str] | None = None) -> 
     return False
 
 
+# Characters an indexed-folder path may not contain (LUM-1019). Cc: control characters
+# (line breaks, tab, DEL, C1); Cs: a lone surrogate from JSON ``"\ud800"``, which
+# passes everything else and then fails the UTF-8 write, which
+# ``_write_ingest_paths_env`` swallows into a silent 200; Zl/Zp: U+2028/U+2029.
+_INGEST_PATH_REFUSED_CATEGORIES = frozenset({"Cc", "Cs", "Zl", "Zp"})
+
+# compose-go's file-path test for a short-syntax volume source: anything else is a
+# named Docker volume.
+_DRIVE_LETTER_PATH = re.compile(r"[A-Za-z]:[\\/]")
+
+
+def ingest_path_env_problem(path: str, *, index: int) -> str | None:
+    """The user-facing reason ``path`` cannot reach ``.env``/Compose, or None (LUM-1019).
+
+    Pure string rules, no filesystem access, so ``POST /settings/restart`` can apply
+    them to a stored row. Callers pass the stripped path. The quote rule is the
+    writer's own predicate (``host_env.value_problem``), applied to the path and to
+    both ``env_root_value`` translations, so validator and writer cannot disagree
+    about a value the writer will receive.
+    """
+    if any(unicodedata.category(c) in _INGEST_PATH_REFUSED_CATEGORIES for c in path):
+        return "Indexed folder path cannot contain line breaks or other control characters."
+    if "$" in path:
+        return (
+            "Indexed folder path cannot contain '$' (Docker Compose can read it as a "
+            "variable). Move or rename the folder to a path without '$'."
+        )
+    written = {
+        path,
+        compose_ingest_binds.env_root_value(path, host_os="windows"),
+        compose_ingest_binds.env_root_value(path, host_os="linux"),
+    }
+    if any(host_env.value_problem(v) is not None for v in written):
+        return (
+            "Indexed folder path cannot start with a quote mark, and neither can the "
+            "folder name right after /host/. Move or rename the folder."
+        )
+    # Checked on the untranslated path: a ``/host/…`` path always becomes an absolute
+    # path or a drive form, and the Windows translation of a Linux ``/host/cd/…``
+    # would be wrongly refused.
+    if index == 0 and not (path[:1] in ("/", ".", "~", "\\") or _DRIVE_LETTER_PATH.match(path)):
+        return (
+            "The primary indexed folder must be a full folder path (starting with /, ./, "
+            "~ or a drive letter such as C:/). Docker Compose reads a bare name such as "
+            "'caddy_data' as a Docker volume."
+        )
+    return None
+
+
 def validate_ingest_path_entry(path: str, *, index: int) -> None:
     """Raise ValueError with a user-facing message when a path is invalid."""
     stripped = path.strip()
     if not stripped:
         raise ValueError("Ingest path cannot be empty")
+    problem = ingest_path_env_problem(stripped, index=index)
+    if problem:
+        raise ValueError(problem)
     if " " in stripped:
         raise ValueError(
             "Indexed folder path cannot contain spaces (Docker Compose limitation). "
@@ -1845,7 +2207,8 @@ _correction_placeholder_invalid_warned: bool = False
 
 
 def get_memory_hint_enabled() -> bool:
-    """When true, chat ack messages remind the model that retrieved excerpts are hints."""
+    """When true, the per-request chat system note reminds the model that what Lumogis looked
+    up may be out of date."""
     raw = os.environ.get("LUMOGIS_MEMORY_HINT_ENABLED")
     if raw is None or str(raw).strip() == "":
         return True
@@ -2156,6 +2519,42 @@ def get_stt_timeout_sec() -> int:
 
 def get_stt_sidecar_ping_timeout_sec() -> int:
     return _stt_optional_nonnegative_int_env("STT_SIDECAR_PING_TIMEOUT_SEC", "3")
+
+
+# ── Ollama models downloaded after Core starts (LUM-1009) ─────────────────
+# Before LUM-1009 the container entrypoint pulled these before uvicorn bound, so a first
+# ``docker compose up -d`` showed nothing for minutes. Core now downloads them in the
+# background (``services/ollama_model_install``) and reports progress on the public setup
+# status. The defaults keep the entrypoint's meaning.
+DEFAULT_EMBEDDING_MODEL = "nomic-embed-text"
+DEFAULT_OLLAMA_EXTRA_MODELS = "llama3.2:3b"
+
+
+def ollama_skip_wait() -> bool:
+    """``OLLAMA_SKIP_WAIT=true``: no Ollama wait and no start-up download (as the entrypoint)."""
+    return os.environ.get("OLLAMA_SKIP_WAIT", "") == "true"
+
+
+def get_ollama_startup_models() -> list[tuple[Literal["search", "chat"], str]]:
+    """Models Core makes sure Ollama has, in download order: the embedder (role
+    ``search``) first, then each ``OLLAMA_EXTRA_MODELS`` entry (role ``chat``).
+
+    ``OLLAMA_EXTRA_MODELS`` unset means the default model; set but empty means none
+    (the entrypoint's ``${VAR-default}`` semantics). Blank entries and a repeat of an
+    earlier model are dropped.
+    """
+    embedder = os.environ.get("EMBEDDING_MODEL", "").strip() or DEFAULT_EMBEDDING_MODEL
+    out: list[tuple[Literal["search", "chat"], str]] = [("search", embedder)]
+    raw = os.environ.get("OLLAMA_EXTRA_MODELS")
+    if raw is None:
+        raw = DEFAULT_OLLAMA_EXTRA_MODELS
+    seen = {embedder}
+    for part in raw.split(","):
+        name = part.strip()
+        if name and name not in seen:
+            seen.add(name)
+            out.append(("chat", name))
+    return out
 
 
 STT_DEFAULT_MODEL = "Systran/faster-whisper-base.en"

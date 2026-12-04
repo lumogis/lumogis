@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Lumogis
+//
+// LUM-988 — every word the "put Lumogis on your phone" surfaces show (the tour step, Settings →
+// Phone app, the iPhone sheet, the invite QR). Plain words, no paths or ids (help.ts style).
+// tests/copy/installCopy.test.ts pins this whole table, so a wording change must change the test.
+
+/** A plain string, or segments where `{ b }` renders bold. One renderer: components/RichText.tsx. */
+export type Rich = string | ReadonlyArray<string | { b: string }>;
+/** One entry per numbered step. */
+export type Steps = ReadonlyArray<Rich>;
+
+export const INSTALL_COPY = {
+  pageSection: "Use Lumogis on your phone",
+  tourLabel: "Use Lumogis on your phone",
+  scanLine: "Scan this with your phone's camera, then add Lumogis to its Home Screen.",
+  secureFallback: "If your phone can't open it, use the home network address.",
+  usePlainSwitch: "Use the home network address instead",
+  useDifferentAddress: "Use a different address",
+  pinnedHedge: "If your phone opens this address but can't sign in, see the remote access guide.",
+  hostIsNameLine:
+    "Some phones can't open a name like this one. If yours can't, use this computer's network address, such as 192.168.1.20.",
+  tourNoAddress:
+    'A phone can\'t open "localhost". The Phone app page helps you find this computer\'s network address and shows a code to scan.',
+  findAddressButton: "Find my computer's address — this finishes the tour",
+  finding: "Finding the best address for your phone…",
+  installButton: "Install Lumogis",
+  menuInstall: "Install Lumogis",
+  menuPhone: "Use on your phone",
+  otherSteps: "Use your browser's menu to add Lumogis to your Home Screen.",
+  openSecure: "Open the secure address",
+  signInAgain: "You'll sign in again there.",
+  androidPlainShortcut: [
+    "Chrome can add a shortcut from its ⋮ menu (",
+    { b: "Add to Home screen" },
+    "), but it opens in Chrome. The full app, with notifications and offline use, needs the secure address.",
+  ] as Rich,
+  installedHere: "Lumogis is installed on this device.",
+  httpsLine: "Phones, the microphone and notifications need a secure address.",
+  /** Rendered for admins only. */
+  homeAddressLink: ["You can turn one on in ", { b: "Settings → Home address" }, "."] as Rich,
+  remoteAccessLink: "How remote access works",
+  formLabel: "Your computer's network address",
+  save: "Save",
+  forget: "Forget this address",
+  invalidAddress:
+    "Enter this computer's home network address, like 192.168.1.20 or http://192.168.1.20:8080.",
+  howToFind: "Not sure what it is?",
+  howToFindLink: "How to find this computer's address",
+  detecting: "Looking for this computer's address…",
+  detectFailed: "Lumogis couldn't find this computer's address. Type it here.",
+  detectAgain: "Look again",
+  ios: {
+    safari: [
+      ["Tap ", { b: "Share" }, "."],
+      ["Tap ", { b: "Add to Home Screen" }, ". Scroll down the menu if you don't see it."],
+      ["Tap ", { b: "Add" }, "."],
+    ] as Steps,
+    chromeEdge: [
+      ["Tap ", { b: "Share" }, " in the address bar, or in the ⋯ menu."],
+      ["Tap ", { b: "Add to Home Screen" }, "."],
+      ["Tap ", { b: "Add" }, "."],
+    ] as Steps,
+    other: [
+      "Use your browser's Share menu and choose ",
+      { b: "Add to Home Screen" },
+      ", or open this page in Safari.",
+    ] as Rich,
+  },
+  appSignIn: "Open Lumogis from your Home Screen and sign in once more there.",
+  sheetTitle: "Add Lumogis to your Home Screen",
+  sheetLine: "It opens full screen, like any other app.",
+  orAddThis: "Or add this address",
+  sheetPlainLine: "Notifications and offline use need the secure address.",
+  notNow: "Not now",
+  dontShowAgain: "Don't show again",
+  alreadyAdded: "Already added it? Tap Don't show again.",
+  inviteShowQr: "Show QR code",
+  inviteHideQr: "Hide QR code",
+  inviteCaption: (origin: string): string => `Scan with the new member's phone. It opens ${origin}.`,
+  inviteQrLabel: "QR code for the invite link",
+  qrLabel: (url: string): string => `QR code for ${url}`,
+  qrTooLong: "This address is too long for a QR code.",
+  qrLoading: "Loading the code…",
+  qrUnavailable: "The code couldn't be shown. Reload the page to try again.",
+} as const;

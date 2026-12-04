@@ -174,7 +174,9 @@ describe("MeToolsCapabilitiesView", () => {
       },
       { timeout: 5_000 },
     );
-    expect(screen.getByRole("alert").textContent).toMatch(/server oops|500/i);
+    const text = screen.getByRole("alert").textContent ?? "";
+    expect(text).toMatch(/Lumogis couldn't load the tools list/);
+    expect(text).not.toMatch(/server oops/);
   });
 
   it("has no action or run buttons (read-only surface)", async () => {

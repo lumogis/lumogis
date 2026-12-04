@@ -58,7 +58,7 @@ Use Lumogis Web **System status** for a curated view, or inspect raw JSON from t
 
 ## Section 3 — Minimal self-evaluation commands
 
-Replace `http://localhost` with your deployment origin if different (LAN IP, Tailscale hostname, etc.).
+Replace `http://localhost` with your deployment origin if different (LAN IP, secure home address, etc.).
 
 ```bash
 # Liveness — no authentication required

@@ -3,7 +3,9 @@
 //
 // Authenticated REST calls for Web Push (Phase 4C). Mirrors OpenAPI façade; no secrets logged.
 
-import { ApiClient, ApiError } from "./client";
+import { statusSentence } from "@/copy/errors";
+
+import { ApiClient } from "./client";
 
 export interface VapidPublicKeyResponse {
   public_key: string;
@@ -115,18 +117,14 @@ export function deleteWebPushSubscription(client: ApiClient, subscriptionId: num
   return client.delete<void>(`/api/v1/notifications/subscriptions/${subscriptionId}`);
 }
 
-/** Map API errors for user-visible copy — never echoes secret material. */
-export function formatWebPushUserMessage(status: number, detail: string): string {
+/**
+ * Page copy for the two web-push-specific failures; `null` means "no specific copy": the
+ * caller falls through to `describeError` (LUM-1016). Never echoes the server's text.
+ */
+export function formatWebPushUserMessage(status: number, detail: string): string | null {
   if (status === 503 && /webpush_not_configured/i.test(detail)) {
     return "Web Push is not configured on this Lumogis server.";
   }
-  if (status === 401) return "Your session expired. Sign in again to manage browser push.";
-  if (detail.length > 260) return "Request failed.";
-  return detail;
-}
-
-export function describeApiError(error: unknown): string {
-  if (error instanceof ApiError) return formatWebPushUserMessage(error.status, error.detail);
-  if (error instanceof Error && error.message) return error.message.length > 300 ? "Something went wrong." : error.message;
-  return "Something went wrong.";
+  if (status === 401) return statusSentence(401);
+  return null;
 }

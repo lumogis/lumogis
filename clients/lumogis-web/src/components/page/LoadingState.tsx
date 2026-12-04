@@ -2,8 +2,7 @@
 // Copyright (C) 2026 Lumogis
 //
 // Loading placeholders (LUM-212 behaviour, LUM-993 look). Same exports and props
-// as before; `features/_shared/Skeleton.tsx` re-exports these. The shimmer blocks
-// stay hidden from assistive tech; one polite status announces the load.
+// as before. The shimmer blocks stay hidden from assistive tech; one polite status announces the load.
 
 import { type CSSProperties, type ReactNode } from "react";
 

@@ -6,8 +6,12 @@ Install Lumogis from the published images in an empty folder, start it with Dock
 
 ## Prerequisites
 
-- Docker and Docker Compose installed (Docker Engine + Compose v2, or Docker Desktop). Intel/AMD (x86-64) and ARM (arm64, including Apple Silicon) machines both work.
-- 8 GB RAM minimum (default Ollama embedder + chat model). With Docker Desktop, give it at least 8 GB in **Settings → Resources**.
+- **Operating system:** Linux (Docker Engine + Compose v2); macOS on Apple Silicon or Intel with Docker Desktop; Windows 10/11 with Docker Desktop on WSL 2, which should work, but the release checks test Linux only ([Windows: Docker Desktop or WSL problems](../guides/troubleshooting.md#windows-docker-desktop-or-wsl-problems)). Intel/AMD (x86-64) and ARM (arm64) both work.
+- **Memory:** 8 GB RAM minimum (default Ollama embedder + chat model; the chat model takes about 2.7 GB of that while it is loaded). With Docker Desktop, give it at least 8 GB in **Settings → Resources**.
+- **Disk:** at least **30 GB free** before you start, plus room for your documents and backups.
+- **GPU:** not needed. Lumogis runs on the CPU. A GPU only makes answers faster ([GPU setup](../guides/gpu-setup.md)).
+- **First download:** about **8.5 GB** on Intel/AMD (about 7.5 GB on arm64): the Lumogis images, Ollama, the speech engine and three models. That is about 45 minutes at 25 Mbit/s or 12 minutes at 100 Mbit/s, plus a few minutes to unpack. (Measured 2026-11-24 for 0.13.1 plus the speech engine; later releases are about the same.) If it seems stuck, see [The first download seems stuck](../guides/troubleshooting.md#the-first-download-seems-stuck).
+  <!-- LUM-1010: re-measure when a release changes the images or default models. Method (2026-11-24): `docker buildx imagetools inspect --raw <ref>` for every image in the release compose, then the amd64/arm64 manifest; sum `.layers[].size` with each layer digest counted once; add the default models (llama3.2:3b, nomic-embed-text, faster-whisper-base.en). 2026-11-24: 5.78 GB images + 2.55 GB models on amd64, rounded up to 8.5 GB. Plan: LUM-1010 D3. -->
 
 Before you start, open a **new** terminal and check that Docker answers:
 
@@ -16,7 +20,7 @@ docker version
 docker compose version
 ```
 
-Both should print version information, and `docker version` should show a **Server** section (Docker is running). On a Mac, if the shell says `command not found: docker` after installing Docker Desktop, start Docker Desktop once, then open a new terminal. If it is still not found, Docker Desktop installed its commands in your home folder: add them to your shell with `echo 'export PATH="$HOME/.docker/bin:$PATH"' >> ~/.zprofile` and open a new terminal, or choose **System** under Docker Desktop **Settings → Advanced**.
+Both should print version information, and `docker version` should show a **Server** section (Docker is running). If it shows no **Server** section, Docker is not running: start Docker Desktop (or `sudo systemctl start docker` on Linux) and try again. On a Mac, if the shell says `command not found: docker` after installing Docker Desktop, start Docker Desktop once, then open a new terminal. If it is still not found, Docker Desktop installed its commands in your home folder: add them to your shell with `echo 'export PATH="$HOME/.docker/bin:$PATH"' >> ~/.zprofile` and open a new terminal, or choose **System** under Docker Desktop **Settings → Advanced**.
 
 ---
 
@@ -59,7 +63,7 @@ Both should print version information, and `docker version` should show a **Serv
 
 **Updating:** `docker compose pull && docker compose up -d`, from the same folder. Take a backup first and read the release notes: [Upgrading](upgrading.md).
 
-**Staying on one version:** set `LUMOGIS_VERSION=0.13.0` (no leading `v`) in `.env`. The default, `release`, follows the latest release.
+**Staying on one version:** set `LUMOGIS_VERSION=0.15.0` (no leading `v`) in `.env`. The default, `release`, follows the latest release.
 
 ### For contributors: run from a git checkout
 
@@ -78,25 +82,33 @@ Update a checkout with `git pull && make update`. To pull the published images w
 
 ## Pull the default Ollama model
 
-On first start, the orchestrator entrypoint (`orchestrator/docker-entrypoint.sh`) waits for Ollama and pulls:
+Lumogis downloads its AI models itself, after it starts, so `docker compose up -d` returns at once and Lumogis Web opens straight away:
 
-- **`nomic-embed-text`** — embedding model (`EMBEDDING_MODEL` in `.env`)
-- **`llama3.2:3b`** — default chat model (`OLLAMA_EXTRA_MODELS`; add it to `.env` to choose others, see `.env.example` on GitHub)
+- **`nomic-embed-text`** — the search model (`EMBEDDING_MODEL` in `.env`), about 0.3 GB, downloaded first so search and reading documents work early
+- **`llama3.2:3b`** — the default chat model (`OLLAMA_EXTRA_MODELS`; add it to `.env` to choose others, see `.env.example` on GitHub), about 2 GB
 
-Watch progress:
+The first page shows what is downloading, how far it is and roughly how long until chat is ready; after you sign in, the same notice shows at the top of every page until it finishes. Documents you add meanwhile wait and are read once the models are there. Watch progress in the logs too:
 
 ```bash
 docker compose logs -f orchestrator
 ```
 
-If a pull fails (entrypoint logs a WARNING and continues in degraded mode), pull manually:
+(look for `event=ollama_model_install`). If the download fails, Lumogis tries again every few minutes. You can also pull the models by hand:
 
 ```bash
 docker compose exec ollama ollama pull nomic-embed-text
 docker compose exec ollama ollama pull llama3.2:3b
 ```
 
-Or use **Settings → Models** in the web UI.
+Or use **Settings → Health and backups** → **Local AI models** in Lumogis Web (admins).
+
+### A bigger chat model (optional)
+
+`llama3.2:3b` is the default because it fits the 8 GB minimum. A bigger model such as `llama3.1:8b` (a 4.9 GB download, about 5.3 GB of memory while loaded) can give better answers, but it needs a machine with about 16 GB. On a smaller machine Ollama refuses to load it and chat shows an error. Pull it in **Settings → Health and backups** (Local AI models), then choose it in the chat's model picker.
+
+Background jobs (summaries, entity extraction, email sorting) keep using the default model in an install from the Release files. In a checkout, the `tasks:` table in `config/models.yaml` can send chosen jobs to a bigger model (see [ADR 241](../decisions/241-lum-877-task-model-routing.md)).
+
+On a computer without a graphics card, a bigger model answers more slowly.
 
 ---
 
@@ -143,7 +155,7 @@ The **Dictate** button in chat and in the email composer turns speech into text.
 - **Memory:** up to about **0.6 GB** while it transcribes, less when idle (about 0.2 GB on arm64 after a transcription).
 - **One more connection:** the speech engine fetches the speech model from `huggingface.co` once, the first time Lumogis installs it (and again if you reset it), and checks it for updates when it starts. Nothing else, and never your audio; see [TELEMETRY.md](../../TELEMETRY.md).
 
-**First use.** Lumogis installs the speech model itself, a few minutes after the first start (longer on a slow connection). If you press Dictate before it is ready, Lumogis says *"The speech model is still downloading. Try again in a minute."* Admins can see the state in **Settings → Diagnostics** (`speech_to_text.model_state`: `ready` when done).
+**First use.** Lumogis installs the speech model itself, a few minutes after the first start (longer on a slow connection). If you press Dictate before it is ready, Lumogis says *"The speech model is still downloading. Try again in a minute."* Admins can see the state in **Settings → Diagnostics** (`speech_to_text.model_state`: `ready` when done); turn on **Show developer tools** at the foot of the Settings menu first.
 
 **English only by default.** The default model, `Systran/faster-whisper-base.en`, understands English. For other languages set `STT_MODEL=Systran/faster-whisper-base` in `.env` and run `docker compose up -d`; Lumogis installs the new model.
 
@@ -201,9 +213,13 @@ All core services should show **healthy** (or **running** for short-lived helper
 | --- | --- |
 | **Port already in use** (`failed to bind host port … address already in use`) | The stack publishes **80** and **443** (Caddy), **8000** (orchestrator, `127.0.0.1` only) and **6334** (Qdrant, `127.0.0.1` only); Postgres and Ollama are not published, so other databases or an Ollama already on this machine do not clash. Find the owner with `sudo ss -ltnp | grep -E ':(80|443|8000|6334) '`, stop it, or move Lumogis in `.env`: `CADDY_HTTP_HOST_PORT`, `CADDY_HTTPS_HOST_PORT`, `ORCHESTRATOR_HOST_PORT`, `QDRANT_HOST_PORT`. Then `docker compose up -d` again. |
 | **Insufficient RAM / Ollama OOM** | Default models need ~8 GB RAM. Reduce `OLLAMA_EXTRA_MODELS`, disable optional reranker (`RERANKER_BACKEND=none` is the default), add swap, or wait for first pulls to finish before load-testing chat. |
+| **Docker isn't running** (`docker version` shows no **Server** section, or `Cannot connect to the Docker daemon`) | Start Docker Desktop (or `sudo systemctl start docker` on Linux), then `docker compose up -d`. See [Lumogis Web doesn't open](../guides/troubleshooting.md#lumogis-web-doesnt-open). |
+| **The first download seems stuck** | It is about 8.5 GB and takes a while on a slow connection. See [The first download seems stuck](../guides/troubleshooting.md#the-first-download-seems-stuck). |
 | **Ollama not running / model not pulled** | Check `docker compose ps ollama` and `docker compose logs ollama orchestrator`. Pull models manually (see **Pull the default Ollama model** above) or restart after Ollama is healthy. |
 
-For more issues, see **`docs/guides/troubleshooting.md`**.
+If Lumogis Web does not open, or says it cannot reach Lumogis, run `docker compose logs orchestrator | tail -20`. A message about **data folders** means a folder Lumogis keeps your data in is not mounted: see [Lumogis did not start](../guides/troubleshooting.md#lumogis-did-not-start-a-data-folder-does-not-look-right).
+
+For more issues, see [Troubleshooting](../guides/troubleshooting.md) or the [help start page](../help.md).
 
 ---
 
@@ -249,4 +265,4 @@ On a small test machine you can cap the graph service's memory with `KG_MEM_LIMI
 
 ## Next steps
 
-For HTTPS and access from phones or laptops off your LAN (Tailscale Serve, Cloudflare Tunnel), see **[Remote access](remote-access.md)**.
+For HTTPS on phones and laptops at home (**Settings → Home address**), and what to know about using Lumogis away from home, see **[Remote access](remote-access.md)**.

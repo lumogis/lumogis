@@ -17,11 +17,23 @@ vi.mock("../../../src/auth/AuthProvider", () => ({
   useAuth: () => ({ logout: auth.logout }),
 }));
 
+// LUM-988: the install store is the subject of two menu items; the suite drives it.
+const install = {
+  platform: { os: "desktop", browser: "chrome", standalone: false } as Platform,
+  canPrompt: false,
+  promptInstall: vi.fn(async () => "accepted" as const),
+};
+vi.mock("../../../src/pwa/install/useInstallState", () => ({
+  useInstallState: () => ({ ...install, installed: false }),
+}));
+
+import type { Platform } from "../../../src/pwa/install/platform";
 import { AppSidebar } from "../../../src/components/shell/AppSidebar";
 import { MobileNav } from "../../../src/components/shell/MobileNav";
 import { initialsFor } from "../../../src/components/shell/initials";
 import { buildShellNav, pathToNavKey } from "../../../src/components/shell/navItems";
 import { TooltipProvider } from "../../../src/components/ui/tooltip";
+import { HELP_START_URL } from "../../../src/copy/docLinks";
 
 const labels = (items: ReadonlyArray<{ label: string }>) => items.map((i) => i.label);
 
@@ -144,6 +156,15 @@ describe("AppSidebar", () => {
     expect(auth.logout).toHaveBeenCalledTimes(1);
   });
 
+  it("has a Help item that opens the help start page in a new tab (LUM-1009)", async () => {
+    sidebar();
+    await userEvent.click(screen.getByRole("button", { name: "Account menu" }));
+    const help = await screen.findByRole("menuitem", { name: /^Help/ });
+    expect(help).toHaveAttribute("href", HELP_START_URL);
+    expect(help).toHaveAttribute("target", "_blank");
+    expect(help.getAttribute("rel")).toContain("noopener");
+  });
+
   it("shows a member as Member and has no Admin place for them", async () => {
     auth.user = { id: "u2", email: "ben@home.lan", role: "user" };
     const nav = buildShellNav({ emailActive: false, canAct: false, isAdmin: false });
@@ -154,8 +175,65 @@ describe("AppSidebar", () => {
   });
 });
 
+describe("AppSidebar install items (LUM-988)", () => {
+  beforeEach(() => {
+    auth.user = { id: "u1", email: "anna.meier@home.lan", role: "admin" };
+    install.platform = { os: "desktop", browser: "chrome", standalone: false };
+    install.canPrompt = false;
+    install.promptInstall.mockClear();
+  });
+
+  async function open() {
+    sidebar();
+    await userEvent.click(screen.getByRole("button", { name: "Account menu" }));
+  }
+
+  it("offers Use on your phone on a desktop, and no Install without a prompt", async () => {
+    await open();
+    expect(await screen.findByRole("menuitem", { name: "Use on your phone" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Install Lumogis" })).toBeNull();
+  });
+
+  it("with a captured prompt, offers BOTH Install Lumogis and Use on your phone", async () => {
+    install.canPrompt = true;
+    await open();
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Install Lumogis" }));
+    expect(install.promptInstall).toHaveBeenCalledTimes(1);
+  });
+
+  it("an installed iPhone app gets neither", async () => {
+    install.platform = { os: "ios", browser: "safari", standalone: true };
+    install.canPrompt = true;
+    await open();
+    await screen.findByRole("menuitem", { name: "Profile" });
+    expect(screen.queryByRole("menuitem", { name: "Use on your phone" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Install Lumogis" })).toBeNull();
+  });
+
+  it("Use on your phone goes to the Phone page", async () => {
+    const onNavigate = sidebarNav();
+    await userEvent.click(screen.getByRole("button", { name: "Account menu" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Use on your phone" }));
+    expect(onNavigate).toHaveBeenCalledWith("/settings/phone");
+  });
+});
+
+function sidebarNav() {
+  const nav = buildShellNav({ emailActive: true, canAct: true, isAdmin: true, pendingApprovals: 3 });
+  const onNavigate = vi.fn();
+  render(
+    <TooltipProvider>
+      <AppSidebar primary={nav.primary} secondary={nav.secondary} activeKey="chat" onNavigate={onNavigate} />
+    </TooltipProvider>,
+  );
+  return onNavigate;
+}
+
 describe("MobileNav", () => {
   beforeEach(() => {
+    install.platform = { os: "android", browser: "chrome", standalone: false };
+    install.canPrompt = false;
+    install.promptInstall.mockClear();
     auth.user = { id: "u1", email: "anna.meier@home.lan", role: "admin" };
     auth.logout.mockClear();
   });
@@ -184,7 +262,15 @@ describe("MobileNav", () => {
     const onNavigate = mobile();
     await userEvent.click(screen.getByRole("button", { name: /^More/ }));
     const sheet = await screen.findByRole("dialog", { name: "More" });
-    expect(within(sheet).getAllByRole("link").map((a) => a.getAttribute("href"))).toEqual(["/email", "/approvals", "/settings"]);
+    expect(within(sheet).getAllByRole("link").map((a) => a.getAttribute("href"))).toEqual([
+      "/email",
+      "/approvals",
+      "/settings",
+      HELP_START_URL,
+    ]);
+    const help = within(sheet).getByRole("link", { name: /^Help/ });
+    expect(help).toHaveAttribute("target", "_blank");
+    expect(help.getAttribute("rel")).toContain("noopener");
     expect(within(sheet).getByText("anna.meier@home.lan")).toBeInTheDocument();
     await userEvent.click(within(sheet).getByRole("link", { name: /Approvals/ }));
     expect(onNavigate).toHaveBeenCalledWith("/approvals");
@@ -205,5 +291,31 @@ describe("MobileNav", () => {
     await userEvent.click(screen.getByRole("button", { name: /^More/ }));
     await userEvent.click(await screen.findByRole("button", { name: "Sign out" }));
     expect(auth.logout).toHaveBeenCalledTimes(1);
+  });
+
+  it("has no Install Lumogis row while the browser has offered no prompt (LUM-988)", async () => {
+    mobile();
+    await userEvent.click(screen.getByRole("button", { name: /^More/ }));
+    const without = await screen.findByRole("dialog", { name: "More" });
+    expect(within(without).queryByRole("button", { name: "Install Lumogis" })).toBeNull();
+  });
+
+  it("Install Lumogis in the More sheet calls promptInstall once and closes it", async () => {
+    install.canPrompt = true;
+    mobile();
+    await userEvent.click(screen.getByRole("button", { name: /^More/ }));
+    const sheet = await screen.findByRole("dialog", { name: "More" });
+    await userEvent.click(within(sheet).getByRole("button", { name: "Install Lumogis" }));
+    expect(install.promptInstall).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(screen.queryByRole("dialog", { name: "More" })).toBeNull());
+  });
+
+  it("an installed phone app has no Install row", async () => {
+    install.canPrompt = true;
+    install.platform = { os: "android", browser: "chrome", standalone: true };
+    mobile();
+    await userEvent.click(screen.getByRole("button", { name: /^More/ }));
+    const sheet = await screen.findByRole("dialog", { name: "More" });
+    expect(within(sheet).queryByRole("button", { name: "Install Lumogis" })).toBeNull();
   });
 });

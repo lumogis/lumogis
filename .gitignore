@@ -58,6 +58,13 @@ ai-workspace/restore-displaced/
 ai-workspace/backups/snapshots/
 ai-workspace/backups/users/
 ai-workspace/workspace-test/
+# Runtime state the dev stack writes into the bind-mounted workspace:
+# folder markers (data_folders.py), the backup lock, the stop-entities list,
+# and the secure-address device key and state (never commit the key).
+ai-workspace/**/.lumogis-folder
+ai-workspace/backups/.backup.lock
+ai-workspace/config/
+ai-workspace/home-dns/
 
 # LibreChat — regenerated at runtime from models.yaml + Ollama; do not commit.
 # Tracked template: config/librechat.coldstart.yaml

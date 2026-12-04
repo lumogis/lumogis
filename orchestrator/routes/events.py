@@ -14,6 +14,8 @@ Architecture:
   - A 5-minute circular buffer enables reconnection via Last-Event-ID.
   - Keepalive comments (": ping") sent every 15s to prevent proxy timeouts.
   - Events are user-scoped: only events matching the connected user_id are sent.
+  - ``close_streams_for_user`` ends a member's open streams after a credential
+    revocation commits (LUM-917): a stream authenticates once, when it opens.
 """
 
 import asyncio
@@ -102,6 +104,45 @@ def _push_to_connections(event_type: str, data: dict, *, user_id: str) -> None:
 def enqueue_user_sse(event_type: str, data: dict, *, user_id: str) -> None:
     """Public wrapper for in-app notification delivery (LUM-93)."""
     _push_to_connections(event_type, data, user_id=user_id)
+
+
+# Put on a stream's queue to tell ``generate()`` to end (LUM-917).
+_STREAM_CLOSE = object()
+
+
+def _offer_close(queue: asyncio.Queue) -> None:
+    """Runs on the stream's loop: queue the close sentinel, dropping the oldest item if full."""
+    try:
+        queue.put_nowait(_STREAM_CLOSE)
+    except asyncio.QueueFull:
+        # The stream is closing anyway, so the oldest queued event can go.
+        try:
+            queue.get_nowait()
+        except asyncio.QueueEmpty:
+            pass
+        try:
+            queue.put_nowait(_STREAM_CLOSE)
+        except asyncio.QueueFull:
+            pass
+
+
+def close_streams_for_user(user_id: str) -> int:
+    """Ends every open stream of ``user_id`` (LUM-917).
+
+    Called after a credential revocation commits; the client's reconnect then
+    meets the new ``token_version``. Returns how many streams were told to close.
+    """
+    closed = 0
+    for conn_user, queue, loop in list(_connections):
+        if conn_user != user_id:
+            continue
+        try:
+            loop.call_soon_threadsafe(_offer_close, queue)
+            closed += 1
+        except RuntimeError:
+            # The stream's loop is already closed; nothing left to end.
+            continue
+    return closed
 
 
 def on_signal_received(**kwargs) -> None:
@@ -281,6 +322,8 @@ async def sse_stream(request: Request):
                     break
                 try:
                     event = await asyncio.wait_for(queue.get(), timeout=15)
+                    if event is _STREAM_CLOSE:
+                        break
                     yield event
                 except asyncio.TimeoutError:
                     yield ": ping\n\n"

@@ -12,6 +12,7 @@ from collections.abc import Callable
 from datetime import datetime
 from datetime import timezone
 from typing import Any
+from typing import NamedTuple
 
 from pydantic import BaseModel
 
@@ -21,7 +22,16 @@ _log = logging.getLogger(__name__)
 
 _KIND_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 
-_handlers: dict[str, tuple[Callable[..., None], type[BaseModel]]] = {}
+
+class _Handler(NamedTuple):
+    fn: Callable[..., None]
+    payload_model: type[BaseModel]
+    # Lock-only readiness check (LUM-1009): while it is False the kind is not claimed.
+    ready: Callable[[], bool] | None = None
+
+
+_handlers: dict[str, _Handler] = {}
+_ready_error_logged: set[str] = set()
 
 BATCH_QUEUE_PER_USER_MAX_CONCURRENT = int(
     os.environ.get("BATCH_QUEUE_PER_USER_MAX_CONCURRENT", "2")
@@ -35,7 +45,9 @@ BATCH_QUEUE_STUCK_SWEEPER_SECONDS = int(os.environ.get("BATCH_QUEUE_STUCK_SWEEPE
 _CLAIM_PREFIX = (
     "WITH next_eligible AS ( "
     "SELECT id FROM user_batch_jobs WHERE status = 'pending' "
-    "AND run_after <= NOW() AND ( SELECT COUNT(*) FROM user_batch_jobs r "
+    "AND run_after <= NOW() "
+    "AND NOT (kind = ANY(%s::text[])) "  # held kinds (LUM-1009); '{}' excludes nothing
+    "AND ( SELECT COUNT(*) FROM user_batch_jobs r "
 )
 # SCOPE-EXEMPT: user_batch_jobs is operational queue state, no scope column
 _CLAIM_SQL = (
@@ -106,8 +118,19 @@ class ClaimedJob(BaseModel):
     enqueued_at: datetime
 
 
-def register_batch_handler(kind: str, payload_model: type[BaseModel]):
-    """Decorator: register ``kind`` → handler + Pydantic payload model."""
+def register_batch_handler(
+    kind: str,
+    payload_model: type[BaseModel],
+    *,
+    ready: Callable[[], bool] | None = None,
+):
+    """Decorator: register ``kind`` → handler + Pydantic payload model.
+
+    ``ready`` (optional) holds the kind while it returns False: held jobs are not claimed,
+    stay ``pending``, spend no attempt and write nothing. It runs on every claim, so it must
+    be lock-only (no I/O) and may only hold for a condition that ends on its own. An
+    exception counts as "ready" and is logged once, so a broken check cannot stop the queue.
+    """
 
     if not _KIND_RE.fullmatch(kind):
         raise ValueError(f"invalid batch handler kind: {kind!r}")
@@ -115,14 +138,43 @@ def register_batch_handler(kind: str, payload_model: type[BaseModel]):
     def decorator(fn: Callable[..., None]) -> Callable[..., None]:
         if kind in _handlers:
             raise ValueError(f"duplicate batch handler kind: {kind!r}")
-        _handlers[kind] = (fn, payload_model)
+        _handlers[kind] = _Handler(fn, payload_model, ready)
         return fn
 
     return decorator
 
 
+def _is_ready(kind: str, entry: _Handler) -> bool:
+    if entry.ready is None:
+        return True
+    try:
+        return bool(entry.ready())
+    except Exception:
+        if kind not in _ready_error_logged:
+            _ready_error_logged.add(kind)
+            _log.exception(
+                "batch_queue: readiness check for kind=%s failed; treating as ready", kind
+            )
+        return True
+
+
+def held_kinds() -> list[str]:
+    """Kinds whose readiness check says "not now". Calls each check outside any lock."""
+    return [kind for kind, entry in list(_handlers.items()) if not _is_ready(kind, entry)]
+
+
+def kind_is_held(kind: str) -> bool:
+    entry = _handlers.get(kind)
+    return entry is not None and not _is_ready(kind, entry)
+
+
 def cancel_pending_session_end_jobs(*, user_id: str, session_id: str) -> int:
-    """Mark pending session_end jobs dead so a purge cannot be resurrected by the queue."""
+    """Mark pending summary jobs dead so a purge cannot be resurrected by the queue.
+
+    Covers both summary kinds for a chat: ``session_end`` (browser-supplied
+    messages) and ``chat_summary`` (saved transcript, LUM-994). The name is kept so
+    callers are unchanged.
+    """
     ms = config.get_metadata_store()
     rows = ms.fetch_all(
         """
@@ -133,7 +185,7 @@ def cancel_pending_session_end_jobs(*, user_id: str, session_id: str) -> int:
             worker_id = NULL,
             started_at = NULL
         WHERE user_id = %s
-          AND kind = 'session_end'
+          AND kind IN ('session_end', 'chat_summary')
           AND status = 'pending'
           AND payload->>'session_id' = %s
         RETURNING id
@@ -152,7 +204,7 @@ def enqueue(
 ) -> int:
     if kind not in _handlers:
         raise ValueError(f"unknown batch handler kind: {kind!r}")
-    _, payload_model = _handlers[kind]
+    payload_model = _handlers[kind].payload_model
     raw: dict[str, Any]
     if isinstance(payload, BaseModel):
         raw = payload.model_dump()
@@ -175,9 +227,12 @@ def enqueue(
 
 def claim_next(worker_id: str) -> ClaimedJob | None:
     ms = config.get_metadata_store()
+    held = held_kinds()
+    if held:
+        _log.debug("batch_queue: kinds held this tick: %s", ",".join(held))
     row = ms.fetch_one(
         _CLAIM_SQL,
-        (BATCH_QUEUE_PER_USER_MAX_CONCURRENT, worker_id),
+        (held, BATCH_QUEUE_PER_USER_MAX_CONCURRENT, worker_id),
     )
     if not row:
         return None
@@ -266,7 +321,7 @@ def _run_one_tick(worker_id: str) -> bool:
         )
         return True
 
-    handler, payload_model = entry
+    handler, payload_model = entry.fn, entry.payload_model
     try:
         model = payload_model.model_validate(job.payload)
         _log.info(

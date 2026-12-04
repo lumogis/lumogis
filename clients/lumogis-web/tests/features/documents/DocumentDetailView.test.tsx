@@ -235,7 +235,7 @@ describe("DocumentDetailView", () => {
     await deleteViaMenu(user);
 
     expect(
-      await screen.findByText("Knowledge graph entries for this document may still exist."),
+      await screen.findByText("Entries learned from this document may still be listed in What Lumogis knows."),
     ).toBeTruthy();
   });
 

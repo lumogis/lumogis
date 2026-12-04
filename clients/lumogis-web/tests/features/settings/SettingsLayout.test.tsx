@@ -16,7 +16,13 @@ const auth = { user: { id: "u1", email: "anna@home.lan", role: "admin" as "admin
 const authValue = { logout: vi.fn(async () => {}) };
 vi.mock("../../../src/auth/AuthProvider", () => ({ useUser: () => auth.user, useAuth: () => authValue }));
 const toast = vi.fn();
-vi.mock("sonner", () => ({ toast: (m: string) => toast(m) }));
+vi.mock("../../../src/copy/feedback", () => ({
+  notifySaved: vi.fn(),
+  notifyRemoved: vi.fn(),
+  notifyDone: vi.fn(),
+  notifyInfo: (m: string) => toast(m),
+  notifyError: vi.fn(),
+}));
 
 // Each view renders its name, so the test can see which one is on screen.
 vi.mock("../../../src/features/settings/settingsNav", async (orig) => {

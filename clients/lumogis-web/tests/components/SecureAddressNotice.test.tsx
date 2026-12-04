@@ -10,10 +10,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiClient } from "../../src/api/client";
 import { AccessTokenStore } from "../../src/api/tokens";
 import { AuthProvider } from "../../src/auth/AuthProvider";
-import {
-  SECURE_ADDRESS_NOTICE_DISMISS_KEY,
-  SecureAddressNotice,
-} from "../../src/components/SecureAddressNotice";
+import { SecureAddressNotice } from "../../src/components/SecureAddressNotice";
+import { SECURE_ADDRESS_NOTICE_DISMISS_KEY } from "../../src/pwa/secureAddressDismissal";
 import { jsonResponse } from "../helpers/jsonResponse";
 import { seedSignedInDevice } from "../helpers/signedInDevice";
 

@@ -2,13 +2,14 @@
 // Copyright (C) 2026 Lumogis
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { ApiClient } from "../../../src/api/client";
 import { AccessTokenStore } from "../../../src/api/tokens";
 import { AuthProvider } from "../../../src/auth/AuthProvider";
 import { AdminPrivacyModeView } from "../../../src/features/admin/AdminPrivacyModeView";
+import { STATUS_COPY } from "../../../src/copy/errors";
 import { PrivacyModePanel } from "../../../src/features/admin/PrivacyModePanel";
 import { MePrivacyModeView } from "../../../src/features/me/MePrivacyModeView";
 import { jsonResponse } from "../../helpers/jsonResponse";
@@ -148,7 +149,11 @@ describe("PrivacyModePanel", () => {
 
     renderPanel(fetchImpl);
     await userEvent.click(screen.getByRole("button", { name: "Save privacy settings" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(/nope/);
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(`Lumogis couldn't save the privacy settings. ${STATUS_COPY.server}`);
+    // The raw server text is for admins, in the collapsed details.
+    await userEvent.click(within(await screen.findByTestId("error-details")).getByText("Details for whoever looks after Lumogis"));
+    expect(await screen.findByText(/nope/)).toBeInTheDocument();
   });
 
   it("explains the in-effect policy in words, not codes", async () => {
@@ -157,6 +162,15 @@ describe("PrivacyModePanel", () => {
     renderPanel(fetchImpl);
     expect(screen.getByText("Local AI only")).toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(/local_only|allow_cloud/);
+  });
+
+  it("says that files and photos attached in a chat, earlier ones included, reach an online model (LUM-1017)", () => {
+    const fetchImpl = vi.fn(async () => jsonResponse(404, {})) as unknown as typeof fetch;
+    globalThis.fetch = fetchImpl;
+    renderPanel(fetchImpl);
+    expect(
+      screen.getByText(/files and photos attached in a chat, including earlier ones in that chat/),
+    ).toBeInTheDocument();
   });
 });
 

@@ -24,6 +24,7 @@ import {
 import { INVITE_ONBOARDING_STORAGE_KEY } from "../../src/api/invites";
 import { addTextUrlOutboxItem, listOutboxItems } from "../../src/pwa/captureOutbox";
 import { getDraft, makeCaptureDraftKey, makeChatDraftKey, setDraft } from "../../src/pwa/drafts";
+import { getLastOpenConversationId, setLastOpenConversationId } from "../../src/features/chat/useConversations";
 import { clear as clearIdb } from "idb-keyval";
 import { jsonResponse } from "../helpers/jsonResponse";
 import { installServiceWorker, removeServiceWorker } from "../helpers/serviceWorkerStub";
@@ -61,6 +62,17 @@ describe("wipeMemberClientState", () => {
     expect(await getDraft(makeCaptureDraftKey("__quickcapture__"))).toBeUndefined();
     expect(localStorage.getItem("lumogis:query-cache")).toBeNull();
     expect(localStorage.getItem("lumogis:email:activated")).toBeNull();
+  });
+
+  it("LUM-994: forgets the open chat id on a sign-out wipe and on a member-switch (keep-mode) wipe", async () => {
+    // The id lives in memory so Chat reopens the chat; the next member must never be sent into it.
+    setLastOpenConversationId("11111111-1111-4111-8111-111111111111");
+    await wipeMemberClientState(newQc());
+    expect(getLastOpenConversationId()).toBeNull();
+
+    setLastOpenConversationId("22222222-2222-4222-8222-222222222222");
+    await wipeMemberClientState(newQc(), { keepQueryKey: ME });
+    expect(getLastOpenConversationId()).toBeNull();
   });
 
   it("keeps the outbox, the login flash and device keys", async () => {
@@ -217,6 +229,16 @@ describe("reconcileSignedInMember", () => {
     expect(push.unsubscribe).not.toHaveBeenCalled();
     expect(await getDraft(makeChatDraftKey("t"))).toBe("keep");
     expect(sessionStorage.getItem(THREADS_KEY)).toBe("{}");
+  });
+
+  it("LUM-994: a member switch on this device forgets the previous member's open chat", async () => {
+    localStorage.setItem(LAST_SIGNED_IN_USER_KEY, "u-a");
+    setLastOpenConversationId("33333333-3333-4333-8333-333333333333");
+
+    const r = await reconcileSignedInMember("u-b", opts());
+
+    expect(r.wiped).toBe(true);
+    expect(getLastOpenConversationId()).toBeNull();
   });
 
   it("with a different marker wipes and unsubscribes", async () => {

@@ -6,11 +6,15 @@
 // Email and Approvals when they apply). Bottom: Settings and the account menu. Collapsed, it shows icons
 // with tooltips; the choice is kept per browser (sidebarCollapse.ts).
 
-import { ChevronsUpDown, LogOut, Palette, PanelLeft, User } from "lucide-react";
+import { ChevronsUpDown, CircleHelp, Download, LogOut, Palette, PanelLeft, Smartphone, User } from "lucide-react";
 import { useEffect, useState, type MouseEvent } from "react";
 
 import { useAuth, useUser } from "../../auth/AuthProvider";
+import { HELP_START_URL } from "../../copy/docLinks";
+import { INSTALL_COPY } from "../../copy/install";
 import { getSidebarCollapsed, setSidebarCollapsed } from "../../design/sidebarCollapse";
+import { phoneSurfacesUseful } from "../../pwa/install/platform";
+import { useInstallState } from "../../pwa/install/useInstallState";
 import { Avatar, AvatarFallback } from "../ui/avatar";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -103,6 +107,7 @@ function AccountMenu({
 }): JSX.Element | null {
   const user = useUser();
   const { logout } = useAuth();
+  const { platform, canPrompt, promptInstall } = useInstallState();
   if (!user) return null;
   return (
     <DropdownMenu>
@@ -137,6 +142,27 @@ function AccountMenu({
         <DropdownMenuItem onClick={() => onNavigate("/settings/appearance")}>
           <Palette aria-hidden="true" />
           Look and feel
+        </DropdownMenuItem>
+        {/* LUM-988: two independent items. Desktop Chrome offers "install" AND wants the phone code. */}
+        {canPrompt && !platform.standalone ? (
+          <DropdownMenuItem onClick={() => void promptInstall()}>
+            <Download aria-hidden="true" />
+            {INSTALL_COPY.menuInstall}
+          </DropdownMenuItem>
+        ) : null}
+        {phoneSurfacesUseful(platform) ? (
+          <DropdownMenuItem onClick={() => onNavigate("/settings/phone")}>
+            <Smartphone aria-hidden="true" />
+            {INSTALL_COPY.menuPhone}
+          </DropdownMenuItem>
+        ) : null}
+        {/* LUM-1009: Help opens the household docs in a new tab. */}
+        <DropdownMenuItem
+          render={<a href={HELP_START_URL} target="_blank" rel="noopener noreferrer" />}
+        >
+          <CircleHelp aria-hidden="true" />
+          Help
+          <span className="sr-only"> (opens in a new tab)</span>
         </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem variant="destructive" onClick={() => void logout()}>

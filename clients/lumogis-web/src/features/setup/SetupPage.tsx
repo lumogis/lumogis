@@ -9,23 +9,37 @@ import { Navigate, useNavigate } from "react-router-dom";
 
 import { SetupClaimError, claimSetup } from "../../api/setup";
 import { useAuth } from "../../auth/AuthProvider";
-import { SIGN_IN_DOC_URL } from "../../auth/docLinks";
+import { SIGN_IN_DOC_URL, docUrl } from "../../copy/docLinks";
 import { AUTH_LINK_CLASS, AuthCard } from "../auth/AuthCard";
+import { LoadingPlaceholder, SkeletonText } from "@/components/page/LoadingState";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { ModelDownloadStatus } from "./ModelDownloadStatus";
 
 const MIN_PASSWORD_LENGTH = 12;
 
-const HOST_NOT_ALLOWED_COPY =
-  "Open Lumogis at this computer's network address (for example http://192.168.1.20) to create the admin account. If you reach Lumogis through a public name, set LUMOGIS_PUBLIC_ORIGIN in .env first.";
+// LUM-1009 (A1): plain sentences. The settings-file name lives only in the disclosure.
+export const HOST_NOT_ALLOWED_COPY =
+  "You opened Lumogis at an address it does not recognise as this computer. Open it on the computer that runs Lumogis (http://localhost), or at that computer's network address, for example http://192.168.1.20.";
+export const ORIGIN_MISMATCH_COPY =
+  "Your browser reached Lumogis through a different address than the page shows. Open Lumogis directly at this computer's address and try again.";
+export const OWN_ADDRESS_SUMMARY = "Reaching Lumogis through your own web address?";
+export const OWN_ADDRESS_BODY =
+  "The person who installed Lumogis adds that address as LUMOGIS_PUBLIC_ORIGIN in its settings file, then restarts it.";
+export const PASSWORD_422_COPY = "Use a password of at least 12 characters.";
+export const EMAIL_422_COPY =
+  "Check the email address. Use an ordinary address, for example name@example.com.";
+const TROUBLESHOOTING_URL = docUrl("docs/guides/troubleshooting.md", "lumogis-web-doesnt-open");
 
 interface Failure {
   message: string;
   /** Setup is over (409) or the outcome is unknown (500): offer "Go to sign in". */
   offerSignIn: boolean;
   alreadyCreated: boolean;
+  /** Show the "your own web address" disclosure (an address problem). */
+  addressHelp?: boolean;
 }
 
 function failureFor(err: unknown): Failure {
@@ -37,16 +51,26 @@ function failureFor(err: unknown): Failure {
         alreadyCreated: true,
       };
     }
-    if (
-      err.status === 403 &&
-      (err.detail === "setup_host_not_allowed" || err.detail === "origin mismatch")
-    ) {
-      return { message: HOST_NOT_ALLOWED_COPY, offerSignIn: false, alreadyCreated: false };
+    if (err.status === 403 && err.detail === "setup_host_not_allowed") {
+      return {
+        message: HOST_NOT_ALLOWED_COPY,
+        offerSignIn: false,
+        alreadyCreated: false,
+        addressHelp: true,
+      };
+    }
+    if (err.status === 403 && err.detail === "origin mismatch") {
+      return {
+        message: ORIGIN_MISMATCH_COPY,
+        offerSignIn: false,
+        alreadyCreated: false,
+        addressHelp: true,
+      };
     }
     if (err.status === 422) {
+      // Fixed sentences only: the raw detail is Core's wording and never shown.
       return {
-        message:
-          err.detail ?? "Check the email address and use a password of at least 12 characters.",
+        message: typeof err.detail === "string" && /password/i.test(err.detail) ? PASSWORD_422_COPY : EMAIL_422_COPY,
         offerSignIn: false,
         alreadyCreated: false,
       };
@@ -92,8 +116,10 @@ export function SetupPage(): JSX.Element {
 
   if (status === "loading" && !done) {
     return (
-      <main role="status" aria-live="polite" className="flex min-h-svh items-center justify-center p-4">
-        Loading…
+      <main className="flex min-h-svh items-center justify-center p-4">
+        <LoadingPlaceholder label="Loading…" className="w-full max-w-sm">
+          <SkeletonText lines={3} />
+        </LoadingPlaceholder>
       </main>
     );
   }
@@ -132,6 +158,9 @@ export function SetupPage(): JSX.Element {
       titleId="lumogis-setup-title"
       description="This is the first account on this Lumogis. It becomes the household admin, and you can invite everyone else afterwards. It can only be created once."
     >
+      <div className="mb-4 empty:hidden">
+        <ModelDownloadStatus variant="card" />
+      </div>
       <form
         className="flex flex-col gap-4"
         onSubmit={(e) => void onSubmit(e)}
@@ -190,6 +219,22 @@ export function SetupPage(): JSX.Element {
           <Alert variant="destructive">
             <AlertDescription>{failure.message}</AlertDescription>
           </Alert>
+        )}
+        {failure?.addressHelp && (
+          <details className="text-sm text-muted-foreground" data-testid="setup-address-help">
+            <summary className="cursor-pointer">{OWN_ADDRESS_SUMMARY}</summary>
+            <p className="m-0 mt-1">
+              {OWN_ADDRESS_BODY}{" "}
+              <a
+                href={TROUBLESHOOTING_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className={AUTH_LINK_CLASS}
+              >
+                Troubleshooting
+              </a>
+            </p>
+          </details>
         )}
         {failure?.offerSignIn && (
           <Button type="button" variant="default" onClick={goToSignIn}>

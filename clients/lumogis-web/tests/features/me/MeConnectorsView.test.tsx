@@ -61,7 +61,7 @@ describe("MeConnectorsView", () => {
     expect(screen.getByRole("heading", { name: /^Cal dav 1/ })).toBeInTheDocument();
     expect(screen.queryByText("cal_dav_1")).not.toBeInTheDocument();
     await userEvent.setup().click(screen.getByRole("button", { name: /details and advanced setup/i }));
-    expect(await screen.findByText("cal_dav_1")).toBeInTheDocument();
+    expect(screen.queryByText("cal_dav_1")).not.toBeInTheDocument();
     // No guided form for it: the JSON box lives under Details, not in the main view.
     expect(screen.getByRole("textbox", { name: /credential payload/i })).toBeInTheDocument();
   });

@@ -78,8 +78,9 @@ The two runners are treated as **one shared environment**. Anything that is per-
 - **`make test-export-gates`:** 34 of 34.
 - **Hermeticity lane:** 204 skipped, exit 0.
 - **Negative proofs:** with Qdrant at a dead port, 8 errors (these used to be skips). With Greenmail at a dead port, 7 errors. Mutations on both guard tests were all caught.
-- **Known gaps:** the Ollama live-embedder case, and fixed ports across refs in `doctor-integration` and `backup-integration`.
+- **Known gaps:** the Ollama live-embedder case, and fixed ports across refs in `doctor-integration` and `backup-integration`. (`backup-integration` closed by ADR 294, LUM-1012: per-run compose project, no host ports; `doctor-integration` still open, in-code note in `ci.yml`.)
 
 ## Status history
 
 - 2026-11-11: Finalised by /record-retro (retrospective).
+- 2026-11-24: Known gaps amended by /verify-plan LUM-1012 (ADR 294 closes the `backup-integration` half).

@@ -72,11 +72,15 @@ class _FakeBatchQueueStore:
             return {"id": rid}
 
         if "with next_eligible as" in q and "for update skip locked" in q:
-            cap, worker_id = p
+            held, cap, worker_id = p
             cap = int(cap)
             now = datetime.now(timezone.utc)
             candidates = sorted(
-                (r for r in self.rows.values() if r["status"] == "pending"),
+                (
+                    r
+                    for r in self.rows.values()
+                    if r["status"] == "pending" and r["kind"] not in held
+                ),
                 key=lambda r: r["id"],
             )
             for row in candidates:

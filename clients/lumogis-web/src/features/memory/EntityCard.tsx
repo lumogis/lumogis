@@ -87,7 +87,7 @@ export function useEntityCard(
       if (cardRes.status === "fulfilled") {
         setCard(cardRes.value);
       } else {
-        setError("Entity not found or unavailable.");
+        setError("That entry isn't there or can't be shown.");
         setCard(null);
       }
 
@@ -186,10 +186,10 @@ export function EntityCardPanel({
   return (
     <article
       className="mt-2 flex flex-col gap-3 rounded-lg border border-border bg-card p-4 text-card-foreground"
-      aria-label={`Entity: ${displayed?.name ?? entityId}`}
+      aria-label={`Entry: ${displayed?.name ?? entityId}`}
     >
       {loading && !displayed && (
-        <LoadingPlaceholder label="Loading entity…">
+        <LoadingPlaceholder label="Loading entry…">
           <Skeleton width="55%" height="1.3rem" />
           <SkeletonText lines={3} />
         </LoadingPlaceholder>
@@ -197,7 +197,7 @@ export function EntityCardPanel({
 
       {error && !displayed && (
         <ErrorState
-          title="Couldn't load this entity"
+          title="Couldn't load this entry"
           message={error}
           onRetry={reload}
           doctorHint={false}
@@ -223,12 +223,12 @@ export function EntityCardPanel({
           {/* The household state is shown once, by the share control below
               (its label reads Personal or Shared); no separate scope badge. */}
           <header className="flex flex-wrap items-center gap-2">
-            <h3 className="m-0 text-lg font-semibold">{displayed.name}</h3>
+            <h3 className="m-0 min-w-0 break-words text-lg font-semibold">{displayed.name}</h3>
             {displayed.type && <Badge variant="secondary">{displayed.type}</Badge>}
           </header>
 
           {displayed.summary && (
-            <p className="m-0 text-sm text-muted-foreground">{displayed.summary}</p>
+            <p className="m-0 text-sm break-words text-muted-foreground">{displayed.summary}</p>
           )}
 
           <EntityShareToggle
@@ -244,15 +244,17 @@ export function EntityCardPanel({
           />
 
           <div className="flex flex-wrap items-center gap-2">
+            {/* The name is the household's own text: it wraps instead of widening the page at 390 px. */}
             <Button
               type="button"
+              className="h-auto max-w-full py-2 text-left whitespace-normal"
               onClick={() => {
                 navigateToChatWithPrefill(navigate, buildAskAboutQuery(displayed.name), {
                   wowDismissOnSend: true,
                 });
               }}
             >
-              Ask Lumogis about {displayed.name}
+              <span className="min-w-0 break-words">Ask Lumogis about {displayed.name}</span>
             </Button>
             {canEdit && (
               <Button type="button" variant="outline" onClick={() => setEditing(true)}>
@@ -323,8 +325,10 @@ export function EntityCardPanel({
               <h4 className="m-0 text-sm font-medium">Also known as</h4>
               <ul className="m-0 flex list-none flex-wrap gap-1.5 p-0" role="list">
                 {displayed.aliases.map((a) => (
-                  <li key={a}>
-                    <Badge variant="outline">{a}</Badge>
+                  <li key={a} className="min-w-0 max-w-full">
+                    <Badge variant="outline" className="h-auto max-w-full whitespace-normal">
+                      <span className="min-w-0 break-words">{a}</span>
+                    </Badge>
                   </li>
                 ))}
               </ul>

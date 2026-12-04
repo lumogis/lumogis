@@ -1,0 +1,12 @@
+{
+  "model": "llama",
+  "messages": [
+    { "role": "user", "content": "What did we decide about the garden?" },
+    { "role": "assistant", "content": "You decided to plant tomatoes." },
+    { "role": "user", "content": "And the fence?" }
+  ],
+  "stream": true,
+  "conversation_id": "00000000-0000-4000-8000-000000000001",
+  "user_message_id": "00000000-0000-4000-8000-000000000002",
+  "after_message_id": "00000000-0000-4000-8000-000000000003"
+}

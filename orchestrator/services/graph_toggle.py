@@ -33,6 +33,7 @@ from datetime import timezone
 from pathlib import Path
 from typing import Callable
 from typing import Literal
+from typing import NoReturn
 
 import httpx
 import settings_store
@@ -343,6 +344,21 @@ def enable(*, confirm_low_memory: bool, actor: str, now: datetime | None = None)
     )
 
 
+def _refused_env_value(exc: ValueError) -> NoReturn:
+    """The writer refused a value read back from ``.env`` (LUM-1019).
+
+    Reachable only with a hand-edited unclosed quote in ``COMPOSE_PROFILES`` or
+    ``CAPABILITY_SERVICE_URLS`` (``get_value`` returns it as written). Nothing was
+    written; the existing block's copy ("Lumogis cannot change its settings file") is
+    accurate. The value is not logged.
+    """
+    _log.warning(
+        "Knowledge graph toggle: .env has a value Lumogis will not rewrite "
+        "(an unclosed quote?); nothing written (LUM-1019)"
+    )
+    raise Blocked("env_unwritable") from exc
+
+
 def _write_enable_keys() -> None:
     def apply(content: str) -> str:
         profiles = host_env.list_with(
@@ -362,6 +378,8 @@ def _write_enable_keys() -> None:
         host_env.update(apply)
     except host_env.EnvUnwritable as exc:
         raise Blocked("env_unwritable") from exc
+    except ValueError as exc:
+        _refused_env_value(exc)
 
 
 def disable(*, actor: str, now: datetime | None = None) -> None:
@@ -398,6 +416,8 @@ def _write_disable_keys() -> None:
         host_env.update(apply)
     except host_env.EnvUnwritable as exc:
         raise Blocked("env_unwritable") from exc
+    except ValueError as exc:
+        _refused_env_value(exc)
 
 
 # -------------------------------------------------------------------- background

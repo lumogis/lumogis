@@ -3,6 +3,9 @@
 //
 // QuickCapture — Phase 5E connected flow + Phase 5F local outbox / manual sync.
 
+import { describeError, type DescribedError } from "../../copy/errors";
+import { pageDocs } from "../../copy/helpDocs";
+import { help } from "../../copy/help";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 
@@ -20,6 +23,7 @@ import { useAuth } from "../../auth/AuthProvider";
 import { ChevronDown } from "lucide-react";
 
 import { EmptyState } from "../../components/page/EmptyState";
+import { ErrorAlert } from "../../components/page/ErrorAlert";
 import { PageHeader } from "../../components/page/PageHeader";
 import { PageSection } from "../../components/page/PageSection";
 import {
@@ -115,12 +119,18 @@ function legacyPreview(item: CaptureOutboxItemMeta): string {
   return "Voice clip";
 }
 
-function errorToMessage(err: unknown): string {
+/** A page-written sentence shown in the error alert (no raw details). */
+function plainError(message: string): DescribedError {
+  return { message, details: null, code: null, status: null };
+}
+
+/** Capture-specific copy for an API failure; the raw text goes to `details` (admins only). */
+function captureError(err: unknown, action: string): DescribedError {
+  const described = describeError(err, { action });
   if (err instanceof ApiError) {
-    return formatCaptureErrorMessage(err.status, err.detail);
+    return { ...described, message: formatCaptureErrorMessage(err.status, err.detail) };
   }
-  if (err instanceof Error) return err.message;
-  return "Something went wrong.";
+  return described;
 }
 
 export function QuickCapturePage(): JSX.Element {
@@ -150,7 +160,10 @@ export function QuickCapturePage(): JSX.Element {
   const [detail, setDetail] = useState<CaptureDetail | null>(null);
 
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setErrorState] = useState<DescribedError | null>(null);
+  const setError = useCallback((e: string | DescribedError | null) => {
+    setErrorState(typeof e === "string" ? plainError(e) : e);
+  }, []);
   const [info, setInfo] = useState<string | null>(null);
 
   const [recorderMime, setRecorderMime] = useState<string>("");
@@ -188,7 +201,7 @@ export function QuickCapturePage(): JSX.Element {
     setSearchParams(new URLSearchParams(), { replace: true });
     setError(null);
     setInfo("Prefilled from share or link — nothing is saved until you tap Save.");
-  }, [searchParams, setSearchParams]);
+  }, [searchParams, setSearchParams, setError]);
 
   const refreshOutbox = useCallback(async () => {
     const [items, stats, legacy] = await Promise.all([
@@ -302,7 +315,7 @@ export function QuickCapturePage(): JSX.Element {
       setInfo("Capture saved.");
       await setDraft(DRAFT_KEY, "");
     } catch (e) {
-      setError(errorToMessage(e));
+      setError(captureError(e, "save the capture"));
     } finally {
       setBusy(false);
     }
@@ -362,7 +375,7 @@ export function QuickCapturePage(): JSX.Element {
         setInfo("Nothing to sync.");
       }
     } catch (e) {
-      setError(errorToMessage(e));
+      setError(captureError(e, "sync your captures"));
     } finally {
       setBusy(false);
     }
@@ -402,7 +415,7 @@ export function QuickCapturePage(): JSX.Element {
       }
       await refreshOutbox();
     } catch (e) {
-      setError(errorToMessage(e));
+      setError(captureError(e, "sync that capture"));
     } finally {
       setBusy(false);
     }
@@ -423,7 +436,7 @@ export function QuickCapturePage(): JSX.Element {
       await refreshDetail(captureId);
       setInfo("Image uploaded.");
     } catch (e) {
-      setError(errorToMessage(e));
+      setError(captureError(e, "upload the photo"));
     } finally {
       setBusy(false);
     }
@@ -440,7 +453,7 @@ export function QuickCapturePage(): JSX.Element {
       await refreshDetail(captureId);
       setInfo("Audio uploaded. You can transcribe below.");
     } catch (e) {
-      setError(errorToMessage(e));
+      setError(captureError(e, "upload the audio"));
     } finally {
       setBusy(false);
     }
@@ -556,7 +569,7 @@ export function QuickCapturePage(): JSX.Element {
         setInfo("Recording uploaded. You can transcribe below.");
       }
     } catch (e) {
-      setError(forLocal ? outboxErrorToMessage(e) : errorToMessage(e));
+      setError(forLocal ? outboxErrorToMessage(e) : captureError(e, "upload the recording"));
     } finally {
       setBusy(false);
     }
@@ -576,7 +589,7 @@ export function QuickCapturePage(): JSX.Element {
       await refreshDetail(captureId);
       setInfo("Transcription updated.");
     } catch (e) {
-      setError(errorToMessage(e));
+      setError(captureError(e, "transcribe the audio"));
     } finally {
       setBusy(false);
     }
@@ -592,7 +605,7 @@ export function QuickCapturePage(): JSX.Element {
       await refreshDetail(captureId);
       setInfo("Added to memory. Status is indexed — open Search to find this note.");
     } catch (e) {
-      setError(errorToMessage(e));
+      setError(captureError(e, "add the capture to memory"));
     } finally {
       setBusy(false);
     }
@@ -714,6 +727,8 @@ export function QuickCapturePage(): JSX.Element {
     <div data-testid="quick-capture-page" className="pb-8">
       <PageHeader
         title="Quick capture"
+        info={help.capture.about}
+        docs={pageDocs("capture")}
         description="Jot something down. It stays in your inbox until you add it to memory."
       />
 
@@ -738,9 +753,9 @@ export function QuickCapturePage(): JSX.Element {
       )}
 
       {error && (
-        <Alert variant="destructive" role="alert" data-testid="quick-capture-error" className="mb-4 max-w-2xl">
-          <AlertDescription>{error}</AlertDescription>
-        </Alert>
+        <div data-testid="quick-capture-error">
+          <ErrorAlert error={error} className="mb-4 max-w-2xl" />
+        </div>
       )}
       {info && (
         <Alert role="status" data-testid="quick-capture-info" className="mb-4 max-w-2xl">

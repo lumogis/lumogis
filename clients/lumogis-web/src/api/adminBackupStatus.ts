@@ -28,6 +28,18 @@ export interface BackupStatusWarning {
   message: string;
 }
 
+/** One Lumogis data folder and whether it still looks like the one in use (LUM-970). */
+export interface DataFolderStatusItem {
+  id: "workspace" | "uploads" | "captures" | "inbox" | "backups";
+  label: string;
+  /** Container path. */
+  path: string;
+  status: "ok" | "unmarked" | "missing" | "foreign" | "damaged" | "looks_lost" | "unwritable";
+  detail?: string | null;
+  /** The .env variable(s) that place this folder, e.g. "WORKSPACE_HOST_DIR". */
+  host_hint: string;
+}
+
 export interface BackupStatusResponse {
   enabled: boolean;
   backup_dir: string;
@@ -48,6 +60,8 @@ export interface BackupStatusResponse {
   /** Uploaded documents and capture files not on disk; null = could not count. */
   files_missing?: number | null;
   files_missing_by_area?: Record<string, number> | null;
+  /** LUM-970. Optional: an older Core omits it, so read `data_folders ?? []`. */
+  data_folders?: DataFolderStatusItem[];
 }
 
 export function fetchAdminBackupStatus(client: ApiClient): Promise<BackupStatusResponse> {

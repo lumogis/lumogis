@@ -432,7 +432,15 @@ def _project_file_chunks(src: dict, *, target_scope: str) -> tuple[int, int]:
             continue  # only project the personal source chunks, never a projection
         vector = pt.get("vector")
         if vector is None:
-            vector = _embed_for_projection(payload.get("text") or "")
+            # LUM-972: the personal vector embeds the heading path before the text,
+            # so a re-embedded shared copy must too, to match its source.
+            _hp = payload.get("heading_path")
+            _prefix = (
+                " > ".join(_hp) + "\n\n"
+                if isinstance(_hp, list) and _hp and all(isinstance(h, str) for h in _hp)
+                else ""
+            )
+            vector = _embed_for_projection(_prefix + (payload.get("text") or ""))
         if vector is None:
             failed += 1  # no usable vector — honest partial, not a silent skip
             continue
@@ -460,6 +468,14 @@ def _project_file_chunks(src: dict, *, target_scope: str) -> tuple[int, int]:
         }
         if payload.get("section_header"):
             new_payload["section_header"] = payload["section_header"]
+        # LUM-972: page and heading fields survive projection (explicit allowlist).
+        for _pk in ("page_start", "page_end"):
+            _pv = payload.get(_pk)
+            if isinstance(_pv, int) and not isinstance(_pv, bool):
+                new_payload[_pk] = _pv
+        _hp = payload.get("heading_path")
+        if isinstance(_hp, list) and all(isinstance(h, str) for h in _hp):
+            new_payload["heading_path"] = list(_hp)
         try:
             _qdrant_upsert_safe("documents", point_id, vector, new_payload)
             projected += 1
@@ -773,6 +789,154 @@ def project_entity(
     return row or {"entity_id": new_pk, "scope": target_scope, "published_from": src_pk}
 
 
+# SCOPE-EXEMPT: owner's own projection row, keyed by (published_from, scope); values
+# come from the owner's live personal source row ``s`` in the same statement.
+_REFRESH_ENTITY_PROJECTION_SQL = """
+    UPDATE entities p
+       SET name = s.name, entity_type = s.entity_type, aliases = s.aliases,
+           context_tags = s.context_tags, mention_count = s.mention_count,
+           updated_at = NOW(), graph_projected_at = NULL
+      FROM entities s
+     WHERE s.entity_id = %s AND s.user_id = %s
+       AND s.scope = 'personal' AND s.published_from IS NULL
+       AND p.published_from = s.entity_id AND p.user_id = s.user_id AND p.scope = %s
+    RETURNING p.entity_id::text AS entity_id, p.name, p.entity_type
+"""
+
+# SCOPE-EXEMPT: owner's own projection row, keyed by (published_from, scope).
+_ENTITY_PROJECTION_PRESENT_SQL = (
+    "SELECT 1 AS present FROM entities WHERE entity_id = %s AND published_from = %s AND scope = %s"
+)
+
+
+def _entity_projection_present(row_id: str, src_pk: str, target_scope: str) -> bool:
+    """True when the projection row still exists under this source and scope.
+
+    Errors propagate; :func:`refresh_entity_projection` handles them (fail closed).
+    """
+    row = config.get_metadata_store().fetch_one(
+        _ENTITY_PROJECTION_PRESENT_SQL, (row_id, src_pk, target_scope)
+    )
+    return bool(row)
+
+
+def refresh_entity_projection(src: dict, *, target_scope: str, actor: UserContext) -> bool:
+    """Refresh an **existing** shared/system projection of an edited entry (LUM-1023).
+
+    **Update-only.** Unlike :func:`project_entity` (the publish path, ``INSERT … ON
+    CONFLICT``) this never creates a projection. An edit (rename, kind change, merge,
+    undo, mention move) refreshes its projections after commit; an unshare landing
+    between the edit and that refresh used to be undone by the re-insert, so other
+    members saw the entry again. That re-inserted **Postgres row** was the leak:
+    Postgres reads, the KG API and the graph reconcile treat it as household-visible.
+
+    **Live-row copy.** The UPDATE takes its values from the owner's personal source
+    row as committed when it runs (``UPDATE … FROM entities s``), not from ``src``.
+    Two refreshes finishing out of order therefore cannot write an older name back
+    into the household copy's **row**. Only ``src["entity_id"]`` is read from
+    ``src``. The Qdrant payload is built from ``RETURNING``. ``graph_projected_at =
+    NULL`` (the graph re-projection mark) is part of the same statement. Residual:
+    the two refreshes' Qdrant upserts can still land out of order, leaving an older
+    name in the point's payload and vector until the next edit. Readers display the
+    re-confirmed row, never the payload, so only the semantic match is affected.
+
+    **Write the point, then re-check the row.** Removers delete the row **and
+    commit** first, then delete the point (:func:`_unproject_uuid_pk`); refreshers
+    write the point, then re-check the row. Either the unshare's row delete commits
+    before the re-check (the re-check sees no row and deletes the point), or after
+    it (the unshare's own point delete runs after our upsert). The re-check keys on
+    ``published_from`` as well as the row id, so a row a concurrent undo or merge
+    re-points to another source between the UPDATE and the re-check also counts as
+    gone (its point id belongs to the old source, which ``after_undo_commit`` /
+    ``after_merge_commit`` clear). This re-check is **defence in depth**: every
+    current reader of the ``entities`` collection re-confirms a hit against Postgres
+    (``services/tools.py``, ``services/lumogis-graph/graph/query.py``), so an orphan
+    point exposes nothing today; it would matter to a future payload-trusting reader.
+
+    Benign inverse: unshare → re-share → this re-check's delete can leave a shared
+    row without its point. Nothing leaks; the entry is missing from household
+    semantic search until the next edit, publish or unpublish restores the point.
+
+    Outcomes: ``True`` = refreshed (row updated; point written, or skipped because
+    the embedder failed). ``False`` = the projection or its personal source was gone,
+    a normal outcome. Raises on an abnormal outcome: the UPDATE failed; the upsert
+    failed with the row still present (the re-raised error does not say whether the
+    point was written — a timeout may have applied it); or the re-check failed. A
+    re-check failure **fails closed**: the point is deleted (a row without a point
+    is benign), then the error is raised so the caller logs it at ERROR. If the
+    upsert and the re-check both fail, the re-check error is raised.
+
+    Pattern rule for any future edit-then-refresh path (notes, sessions, signals,
+    the LUM-968 split): reuse this **pattern** — update-only from the live source
+    row, write the point, re-check the row — not this entity-specific function, and
+    never a ``project_*`` publish function.
+    """
+    _validate_target_scope(target_scope)
+    src_pk = str(src["entity_id"])
+    point_id = projection_point_id("entities", src_pk, target_scope)
+
+    updated = config.get_metadata_store().fetch_one(
+        _REFRESH_ENTITY_PROJECTION_SQL, (src_pk, actor.user_id, target_scope)
+    )
+    if not updated:
+        _log.info(
+            "projection: entity refresh skipped src=%s scope=%s (projection or source gone)",
+            src_pk,
+            target_scope,
+        )
+        return False
+
+    row_id = str(updated["entity_id"])
+    name = updated["name"] or ""
+    entity_type = updated["entity_type"] or ""
+    vector = _embed_for_projection(f"{name} {entity_type}")
+    if vector is None:
+        _log.warning(
+            "projection: entity refresh wrote no point src=%s scope=%s (embedder unavailable)",
+            src_pk,
+            target_scope,
+        )
+        return True
+
+    payload = {
+        "entity_id": row_id,
+        "name": name,
+        "entity_type": entity_type,
+        "user_id": actor.user_id,
+        "scope": target_scope,
+        "published_from": src_pk,
+    }
+    # Re-check even if the upsert raised: a timed-out upsert may still have applied.
+    upsert_error: Exception | None = None
+    try:
+        _qdrant_upsert_safe("entities", point_id, vector, payload)
+    except Exception as exc:  # noqa: BLE001
+        upsert_error = exc
+    try:
+        present = _entity_projection_present(row_id, src_pk, target_scope)
+    except Exception:
+        # Fail closed: the row's state is unknown; a row without a point is benign.
+        _qdrant_delete_safe("entities", point_id)  # logs its own WARNING on failure
+        _log.warning(
+            "projection: entity refresh re-check failed src=%s scope=%s; "
+            "point removed (fail closed)",
+            src_pk,
+            target_scope,
+        )
+        raise
+    if not present:
+        _qdrant_delete_safe("entities", point_id)
+        _log.warning(
+            "projection: entity projection removed during refresh src=%s scope=%s; removing point",
+            src_pk,
+            target_scope,
+        )
+        return False
+    if upsert_error is not None:
+        raise upsert_error
+    return True
+
+
 def project_signal(src: dict, *, target_scope: str, actor: UserContext) -> dict:
     _validate_target_scope(target_scope)
     src_pk = str(src["signal_id"])
@@ -865,6 +1029,9 @@ def _unproject_uuid_pk(
     """Delete a UUID-PK projection row + its Qdrant mirror.
 
     Returns the number of Postgres rows deleted (0 or 1).
+
+    Order matters: row first, point second. ``refresh_entity_projection`` relies on
+    it (LUM-1023).
     """
     ms = config.get_metadata_store()
     deleted = ms.fetch_one(
@@ -1067,6 +1234,7 @@ __all__ = [
     "project_session",
     "project_file",
     "project_entity",
+    "refresh_entity_projection",
     "project_signal",
     "unproject_note",
     "unproject_audio_memo",

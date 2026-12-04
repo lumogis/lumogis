@@ -18,7 +18,8 @@ import {
   mayOpen,
 } from "../../../src/features/settings/settingsNav";
 
-// The 34 old addresses the plan names: 16 /me/*, 15 /admin/*, /audit, /me, /admin.
+// The 34 old addresses the plan names: 16 /me/*, 15 /admin/*, /audit, /me, /admin;
+// plus /admin/integrity, the address the Data check page (LUM-970) answers to.
 const OLD_ME = [
   "profile", "appearance", "notifications", "email-signals", "email-labels", "relevance", "sources", "connectors",
   "llm-providers", "mcp-tokens", "permissions", "privacy-mode", "shared-items", "wont-learn", "export", "tools-capabilities",
@@ -26,11 +27,11 @@ const OLD_ME = [
 const OLD_ADMIN = [
   "users", "connector-credentials", "system-mail", "connector-permissions", "mcp-tokens", "shared-items", "audit",
   "diagnostics", "system-status", "privacy-mode", "search-settings", "knowledge-graph", "secure-address",
-  "feature-flags", "safety",
+  "feature-flags", "safety", "integrity",
 ].map((s) => `/admin/${s}`);
 
 describe("settingsNav", () => {
-  it("covers exactly the 34 old addresses, each with one target", () => {
+  it("covers exactly the 35 addresses, each with one target", () => {
     const map = legacyRedirectMap();
     expect(Object.keys(map).sort()).toEqual([...OLD_ME, ...OLD_ADMIN, "/audit", "/me", "/admin"].sort());
     const slugs = new Set(SETTINGS.map((e) => e.slug));
@@ -56,6 +57,17 @@ describe("settingsNav", () => {
     expect(mergeQuery("/settings/activity?view=household", "?offset=40&x=1")).toBe("/settings/activity?offset=40&x=1&view=household");
     expect(mergeQuery("/settings/activity?view=household", "?view=mine")).toBe("/settings/activity?view=household");
     expect(mergeQuery("/settings/profile", "")).toBe("/settings/profile");
+  });
+
+  it("LUM-1018: lists How Lumogis answers you under You for a member and an admin, after Profile", () => {
+    const entry = SETTINGS.find((e) => e.slug === "instructions")!;
+    expect(entry).toMatchObject({ group: "you", title: "How Lumogis answers you", audience: "everyone", helpKey: "instructions" });
+    for (const who of [{ isAdmin: false, devTools: false }, { isAdmin: true, devTools: false }]) {
+      expect(isListed(entry, who)).toBe(true);
+      const you = listedGroups(who).find((g) => g.group.id === "you")!;
+      const slugs = you.entries.map((e) => e.slug);
+      expect(slugs.indexOf("instructions")).toBe(slugs.indexOf("profile") + 1);
+    }
   });
 
   it("has unique slugs, a known group, and help text for every page", () => {

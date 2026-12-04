@@ -125,10 +125,10 @@ def test_claim_next_two_workers_do_not_claim_same_row(_pg_available):
         try:
             cap = batch_queue.BATCH_QUEUE_PER_USER_MAX_CONCURRENT
             with worker_a.cursor() as cur_a:
-                cur_a.execute(batch_queue._CLAIM_SQL, (cap, "worker-a"))
+                cur_a.execute(batch_queue._CLAIM_SQL, ([], cap, "worker-a"))
                 row_a = cur_a.fetchone()
             with worker_b.cursor() as cur_b:
-                cur_b.execute(batch_queue._CLAIM_SQL, (cap, "worker-b"))
+                cur_b.execute(batch_queue._CLAIM_SQL, ([], cap, "worker-b"))
                 row_b = cur_b.fetchone()
             assert row_a is not None, "first worker must claim the only pending row"
             assert row_b is None, (

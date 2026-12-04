@@ -138,7 +138,7 @@ class FakeProvider:
             raise RuntimeError("upstream down")
         return "ok"
 
-    def chat_stream(self, messages, tools=None, system=None, max_tokens=4096):
+    def chat_stream(self, messages, tools=None, system=None, max_tokens=4096, thinking=False):
         self.stream_calls += 1
         if self.fail:
             raise RuntimeError("upstream down")
@@ -193,7 +193,7 @@ def test_wrap_stream_early_break_on_end_records_success(monkeypatch):
             self.type = type
 
     class _StreamProvider:
-        def chat_stream(self, messages, tools=None, system=None, max_tokens=4096):
+        def chat_stream(self, messages, tools=None, system=None, max_tokens=4096, thinking=False):
             yield _Event("text")
             yield _Event("end")
             yield _Event("text")  # never consumed when breaking on end
@@ -223,3 +223,39 @@ def test_wrap_stream_failure_opens(monkeypatch):
     with pytest.raises(RuntimeError):
         list(wrapped.chat_stream([{"role": "user", "content": "hi"}]))
     assert cb.get_breaker("llm:u:m", max_failures=1).state == "open"
+
+
+def test_breaker_wrapped_stream_close_reaches_adapter(monkeypatch):
+    """LUM-1041: closing the wrapped generator closes the adapter's (and so its HTTP stream)."""
+
+    class _Event:
+        def __init__(self, type: str) -> None:
+            self.type = type
+
+    class _ClosingProvider:
+        closed = False
+
+        def chat_stream(self, messages, tools=None, system=None, max_tokens=4096, thinking=False):
+            try:
+                yield _Event("text")
+                yield _Event("text")
+                yield _Event("end")
+            finally:
+                _ClosingProvider.closed = True
+
+    monkeypatch.setenv("LUMOGIS_LLM_CIRCUIT_ENABLED", "true")
+    monkeypatch.setenv("LUMOGIS_LLM_CIRCUIT_MAX_FAILURES", "3")
+    wrapped = cb.wrap_llm_provider(_ClosingProvider(), "u:close")
+    breaker = cb.get_breaker("llm:u:close", max_failures=3)
+    breaker.record_failure()
+    breaker.record_failure()
+
+    gen = wrapped.chat_stream([{"role": "user", "content": "hi"}])
+    assert next(gen).type == "text"
+    assert _ClosingProvider.closed is False
+    gen.close()
+    assert _ClosingProvider.closed is True
+    # Closing is success: the two earlier failures were reset.
+    breaker.record_failure()
+    breaker.record_failure()
+    assert breaker.state == "closed"

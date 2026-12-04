@@ -1,0 +1,485 @@
+{
+ "config": {
+  "note": "trimmed: the summary script reads only suites[] and stats"
+ },
+ "suites": [
+  {
+   "title": "lan_signin.spec.ts",
+   "file": "lan_signin.spec.ts",
+   "column": 0,
+   "line": 0,
+   "specs": [],
+   "suites": [
+    {
+     "title": "lan",
+     "file": "lan_signin.spec.ts",
+     "line": 3,
+     "column": 6,
+     "specs": [
+      {
+       "title": "lan sign in",
+       "ok": true,
+       "tags": [],
+       "tests": [
+        {
+         "timeout": 30000,
+         "annotations": [
+          {
+           "type": "skip",
+           "description": "Set LUMOGIS_E2E_LAN_BASE_URL to a second host name.",
+           "location": {
+            "file": "/repo/clients/lumogis-web/.tmp-pw/t/lan_signin.spec.ts",
+            "line": 2,
+            "column": 6
+           }
+          }
+         ],
+         "expectedStatus": "skipped",
+         "projectId": "chromium",
+         "projectName": "chromium",
+         "results": [
+          {
+           "workerIndex": -1,
+           "parallelIndex": -1,
+           "status": "skipped",
+           "duration": 0,
+           "errors": [],
+           "stdout": [],
+           "stderr": [],
+           "retry": 0,
+           "startTime": "2026-11-23T16:46:41.339Z",
+           "annotations": [
+            {
+             "type": "skip",
+             "description": "Set LUMOGIS_E2E_LAN_BASE_URL to a second host name.",
+             "location": {
+              "file": "/repo/clients/lumogis-web/.tmp-pw/t/lan_signin.spec.ts",
+              "line": 2,
+              "column": 6
+             }
+            }
+           ],
+           "attachments": []
+          }
+         ],
+         "status": "skipped"
+        }
+       ],
+       "id": "a03488e292151e0fff2d-3fbb0d812ada58f6b505",
+       "file": "lan_signin.spec.ts",
+       "line": 4,
+       "column": 3
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "smoke.spec.ts",
+   "file": "smoke.spec.ts",
+   "column": 0,
+   "line": 0,
+   "specs": [
+    {
+     "title": "passes",
+     "ok": true,
+     "tags": [],
+     "tests": [
+      {
+       "timeout": 30000,
+       "annotations": [],
+       "expectedStatus": "passed",
+       "projectId": "chromium",
+       "projectName": "chromium",
+       "results": [
+        {
+         "workerIndex": 0,
+         "parallelIndex": 1,
+         "status": "passed",
+         "duration": 7,
+         "errors": [],
+         "stdout": [],
+         "stderr": [],
+         "retry": 0,
+         "startTime": "2026-11-23T16:46:41.934Z",
+         "annotations": [],
+         "attachments": []
+        }
+       ],
+       "status": "expected"
+      },
+      {
+       "timeout": 30000,
+       "annotations": [],
+       "expectedStatus": "passed",
+       "projectId": "chromium-smoke-shared-user",
+       "projectName": "chromium-smoke-shared-user",
+       "results": [
+        {
+         "workerIndex": 1,
+         "parallelIndex": 2,
+         "status": "passed",
+         "duration": 7,
+         "errors": [],
+         "stdout": [],
+         "stderr": [],
+         "retry": 0,
+         "startTime": "2026-11-23T16:46:41.933Z",
+         "annotations": [],
+         "attachments": []
+        }
+       ],
+       "status": "expected"
+      }
+     ],
+     "id": "4219922fea2e2bd3c691-9cf6ab172650faca828e",
+     "file": "smoke.spec.ts",
+     "line": 2,
+     "column": 1
+    },
+    {
+     "title": "runtime skip",
+     "ok": true,
+     "tags": [],
+     "tests": [
+      {
+       "timeout": 30000,
+       "annotations": [
+        {
+         "type": "skip",
+         "description": "Set LUMOGIS_E2E_EXPECT_ADMIN=1 (admin smoke user required).",
+         "location": {
+          "file": "/repo/clients/lumogis-web/.tmp-pw/t/smoke.spec.ts",
+          "line": 3,
+          "column": 41
+         }
+        }
+       ],
+       "expectedStatus": "skipped",
+       "projectId": "chromium",
+       "projectName": "chromium",
+       "results": [
+        {
+         "workerIndex": 0,
+         "parallelIndex": 1,
+         "status": "skipped",
+         "duration": 2,
+         "errors": [],
+         "stdout": [],
+         "stderr": [],
+         "retry": 0,
+         "startTime": "2026-11-23T16:46:41.976Z",
+         "annotations": [
+          {
+           "type": "skip",
+           "description": "Set LUMOGIS_E2E_EXPECT_ADMIN=1 (admin smoke user required).",
+           "location": {
+            "file": "/repo/clients/lumogis-web/.tmp-pw/t/smoke.spec.ts",
+            "line": 3,
+            "column": 41
+           }
+          }
+         ],
+         "attachments": []
+        }
+       ],
+       "status": "skipped"
+      },
+      {
+       "timeout": 30000,
+       "annotations": [
+        {
+         "type": "skip",
+         "description": "Set LUMOGIS_E2E_EXPECT_ADMIN=1 (admin smoke user required).",
+         "location": {
+          "file": "/repo/clients/lumogis-web/.tmp-pw/t/smoke.spec.ts",
+          "line": 3,
+          "column": 41
+         }
+        }
+       ],
+       "expectedStatus": "skipped",
+       "projectId": "chromium-smoke-shared-user",
+       "projectName": "chromium-smoke-shared-user",
+       "results": [
+        {
+         "workerIndex": 1,
+         "parallelIndex": 2,
+         "status": "skipped",
+         "duration": 2,
+         "errors": [],
+         "stdout": [],
+         "stderr": [],
+         "retry": 0,
+         "startTime": "2026-11-23T16:46:41.972Z",
+         "annotations": [
+          {
+           "type": "skip",
+           "description": "Set LUMOGIS_E2E_EXPECT_ADMIN=1 (admin smoke user required).",
+           "location": {
+            "file": "/repo/clients/lumogis-web/.tmp-pw/t/smoke.spec.ts",
+            "line": 3,
+            "column": 41
+           }
+          }
+         ],
+         "attachments": []
+        }
+       ],
+       "status": "skipped"
+      }
+     ],
+     "id": "4219922fea2e2bd3c691-f8a253c34e94f369d184",
+     "file": "smoke.spec.ts",
+     "line": 3,
+     "column": 1
+    },
+    {
+     "title": "bare skip",
+     "ok": true,
+     "tags": [],
+     "tests": [
+      {
+       "timeout": 30000,
+       "annotations": [
+        {
+         "type": "skip",
+         "location": {
+          "file": "/repo/clients/lumogis-web/.tmp-pw/t/smoke.spec.ts",
+          "line": 4,
+          "column": 38
+         }
+        }
+       ],
+       "expectedStatus": "skipped",
+       "projectId": "chromium",
+       "projectName": "chromium",
+       "results": [
+        {
+         "workerIndex": 0,
+         "parallelIndex": 1,
+         "status": "skipped",
+         "duration": 2,
+         "errors": [],
+         "stdout": [],
+         "stderr": [],
+         "retry": 0,
+         "startTime": "2026-11-23T16:46:41.993Z",
+         "annotations": [
+          {
+           "type": "skip",
+           "location": {
+            "file": "/repo/clients/lumogis-web/.tmp-pw/t/smoke.spec.ts",
+            "line": 4,
+            "column": 38
+           }
+          }
+         ],
+         "attachments": []
+        }
+       ],
+       "status": "skipped"
+      },
+      {
+       "timeout": 30000,
+       "annotations": [
+        {
+         "type": "skip",
+         "location": {
+          "file": "/repo/clients/lumogis-web/.tmp-pw/t/smoke.spec.ts",
+          "line": 4,
+          "column": 38
+         }
+        }
+       ],
+       "expectedStatus": "skipped",
+       "projectId": "chromium-smoke-shared-user",
+       "projectName": "chromium-smoke-shared-user",
+       "results": [
+        {
+         "workerIndex": 1,
+         "parallelIndex": 2,
+         "status": "skipped",
+         "duration": 3,
+         "errors": [],
+         "stdout": [],
+         "stderr": [],
+         "retry": 0,
+         "startTime": "2026-11-23T16:46:41.991Z",
+         "annotations": [
+          {
+           "type": "skip",
+           "location": {
+            "file": "/repo/clients/lumogis-web/.tmp-pw/t/smoke.spec.ts",
+            "line": 4,
+            "column": 38
+           }
+          }
+         ],
+         "attachments": []
+        }
+       ],
+       "status": "skipped"
+      }
+     ],
+     "id": "4219922fea2e2bd3c691-7b32c27e17a9613ef2b1",
+     "file": "smoke.spec.ts",
+     "line": 4,
+     "column": 1
+    },
+    {
+     "title": "flaky then passes",
+     "ok": true,
+     "tags": [],
+     "tests": [
+      {
+       "timeout": 30000,
+       "annotations": [],
+       "expectedStatus": "passed",
+       "projectId": "chromium",
+       "projectName": "chromium",
+       "results": [
+        {
+         "workerIndex": 0,
+         "parallelIndex": 1,
+         "status": "failed",
+         "duration": 10,
+         "error": {
+          "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32mtrue\u001b[39m\nReceived: \u001b[31mfalse\u001b[39m",
+          "stack": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32mtrue\u001b[39m\nReceived: \u001b[31mfalse\u001b[39m\n    at /repo/clients/lumogis-web/.tmp-pw/t/smoke.spec.ts:6:111",
+          "location": {
+           "file": "/repo/clients/lumogis-web/.tmp-pw/t/smoke.spec.ts",
+           "column": 111,
+           "line": 6
+          },
+          "snippet": "  4 | test(\"bare skip\", async () => { test.skip(); });\n  5 | let n = 0;\n> 6 | test(\"flaky then passes\", async () => { n += 1; expect(process.env.FLAKY_OK === \"1\" || test.info().retry > 0).toBe(true); });\n    |                                                                                                               ^\n  7 |"
+         },
+         "errors": [
+          {
+           "location": {
+            "file": "/repo/clients/lumogis-web/.tmp-pw/t/smoke.spec.ts",
+            "column": 111,
+            "line": 6
+           },
+           "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32mtrue\u001b[39m\nReceived: \u001b[31mfalse\u001b[39m\n\n  4 | test(\"bare skip\", async () => { test.skip(); });\n  5 | let n = 0;\n> 6 | test(\"flaky then passes\", async () => { n += 1; expect(process.env.FLAKY_OK === \"1\" || test.info().retry > 0).toBe(true); });\n    |                                                                                                               ^\n  7 |\n    at /repo/clients/lumogis-web/.tmp-pw/t/smoke.spec.ts:6:111"
+          }
+         ],
+         "stdout": [],
+         "stderr": [],
+         "retry": 0,
+         "startTime": "2026-11-23T16:46:42.023Z",
+         "annotations": [],
+         "attachments": [
+          {
+           "name": "error-context",
+           "contentType": "text/markdown",
+           "path": "/repo/clients/lumogis-web/test-results/smoke-flaky-then-passes-chromium/error-context.md"
+          }
+         ],
+         "errorLocation": {
+          "file": "/repo/clients/lumogis-web/.tmp-pw/t/smoke.spec.ts",
+          "column": 111,
+          "line": 6
+         }
+        },
+        {
+         "workerIndex": 3,
+         "parallelIndex": 1,
+         "status": "passed",
+         "duration": 7,
+         "errors": [],
+         "stdout": [],
+         "stderr": [],
+         "retry": 1,
+         "startTime": "2026-11-23T16:46:42.683Z",
+         "annotations": [],
+         "attachments": []
+        }
+       ],
+       "status": "flaky"
+      },
+      {
+       "timeout": 30000,
+       "annotations": [],
+       "expectedStatus": "passed",
+       "projectId": "chromium-smoke-shared-user",
+       "projectName": "chromium-smoke-shared-user",
+       "results": [
+        {
+         "workerIndex": 1,
+         "parallelIndex": 2,
+         "status": "failed",
+         "duration": 5,
+         "error": {
+          "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32mtrue\u001b[39m\nReceived: \u001b[31mfalse\u001b[39m",
+          "stack": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32mtrue\u001b[39m\nReceived: \u001b[31mfalse\u001b[39m\n    at /repo/clients/lumogis-web/.tmp-pw/t/smoke.spec.ts:6:111",
+          "location": {
+           "file": "/repo/clients/lumogis-web/.tmp-pw/t/smoke.spec.ts",
+           "column": 111,
+           "line": 6
+          },
+          "snippet": "  4 | test(\"bare skip\", async () => { test.skip(); });\n  5 | let n = 0;\n> 6 | test(\"flaky then passes\", async () => { n += 1; expect(process.env.FLAKY_OK === \"1\" || test.info().retry > 0).toBe(true); });\n    |                                                                                                               ^\n  7 |"
+         },
+         "errors": [
+          {
+           "location": {
+            "file": "/repo/clients/lumogis-web/.tmp-pw/t/smoke.spec.ts",
+            "column": 111,
+            "line": 6
+           },
+           "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32mtrue\u001b[39m\nReceived: \u001b[31mfalse\u001b[39m\n\n  4 | test(\"bare skip\", async () => { test.skip(); });\n  5 | let n = 0;\n> 6 | test(\"flaky then passes\", async () => { n += 1; expect(process.env.FLAKY_OK === \"1\" || test.info().retry > 0).toBe(true); });\n    |                                                                                                               ^\n  7 |\n    at /repo/clients/lumogis-web/.tmp-pw/t/smoke.spec.ts:6:111"
+          }
+         ],
+         "stdout": [],
+         "stderr": [],
+         "retry": 0,
+         "startTime": "2026-11-23T16:46:42.013Z",
+         "annotations": [],
+         "attachments": [
+          {
+           "name": "error-context",
+           "contentType": "text/markdown",
+           "path": "/repo/clients/lumogis-web/test-results/smoke-flaky-then-passes-chromium-smoke-shared-user/error-context.md"
+          }
+         ],
+         "errorLocation": {
+          "file": "/repo/clients/lumogis-web/.tmp-pw/t/smoke.spec.ts",
+          "column": 111,
+          "line": 6
+         }
+        },
+        {
+         "workerIndex": 2,
+         "parallelIndex": 0,
+         "status": "passed",
+         "duration": 7,
+         "errors": [],
+         "stdout": [],
+         "stderr": [],
+         "retry": 1,
+         "startTime": "2026-11-23T16:46:42.654Z",
+         "annotations": [],
+         "attachments": []
+        }
+       ],
+       "status": "flaky"
+      }
+     ],
+     "id": "4219922fea2e2bd3c691-bf29034dbabecdc852b6",
+     "file": "smoke.spec.ts",
+     "line": 6,
+     "column": 1
+    }
+   ]
+  }
+ ],
+ "errors": [],
+ "stats": {
+  "startTime": "2026-11-23T16:46:41.298Z",
+  "duration": 1443.1689999999999,
+  "expected": 2,
+  "skipped": 5,
+  "unexpected": 0,
+  "flaky": 2
+ }
+}

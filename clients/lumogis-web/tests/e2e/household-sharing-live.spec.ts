@@ -8,6 +8,12 @@
 //
 // Requires a running stack (make web-e2e-prove) with smoke admin + member creds.
 // No route mocks — real Postgres, Qdrant, and session-end pipeline.
+//
+// LUM-1011: the CI lane's slim stack has no embedder, so an upload never becomes a document.
+// It sets LUMOGIS_E2E_NO_EMBEDDER=1, under which LUM-583 and LUM-585 (both upload a document)
+// skip with a reason that the skip-summary allowlist names. LUM-582 (conversation share) runs.
+// The gate is negative: a lane that does not set it (the RC recipe, a local stack with Ollama)
+// behaves as before. Once the lane has an embedder, remove the gate and the allowlist entry.
 
 import { test, expect, type BrowserContext, type Page } from "@playwright/test";
 import path from "node:path";
@@ -153,6 +159,10 @@ test.describe("household sharing live (two-user)", () => {
   test("LUM-583: admin /settings/shared lists shares; member sees empty", async ({
     browser,
   }) => {
+    test.skip(
+      process.env.LUMOGIS_E2E_NO_EMBEDDER === "1",
+      "LUMOGIS_E2E_NO_EMBEDDER=1: this stack has no embedder, so an upload never becomes a document (Later in LUM-1011).",
+    );
     const adminCtx: BrowserContext = await browser.newContext();
     const admin = await adminCtx.newPage();
     let conversationId: string;
@@ -209,6 +219,10 @@ test.describe("household sharing live (two-user)", () => {
   test("LUM-585: member sees Shared by attribution on shared document detail", async ({
     browser,
   }) => {
+    test.skip(
+      process.env.LUMOGIS_E2E_NO_EMBEDDER === "1",
+      "LUMOGIS_E2E_NO_EMBEDDER=1: this stack has no embedder, so an upload never becomes a document (Later in LUM-1011).",
+    );
     const adminCtx: BrowserContext = await browser.newContext();
     const admin = await adminCtx.newPage();
     try {

@@ -20,6 +20,7 @@
 //    resolves it and this renders the answer — including `partially_sent`,
 //    which still offers recovery, because the refused recipients did not get it.
 
+import { notifyDone } from "@/copy/feedback";
 import { useCallback, useEffect, useState } from "react";
 import type { JSX } from "react";
 
@@ -36,6 +37,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { formatDateTime } from "@/util/formatTimestamp";
 import { ApiError } from "../../api/client";
+import { describeError } from "../../copy/errors";
 import type { ApiClient } from "../../api/client";
 import type { RecoverableSendItem, SendOutcomeState } from "../../api/approvals";
 import {
@@ -160,18 +162,22 @@ function RecoverableSendRow({
         setMessage(
           res.code === "no_drafts_folder"
             ? "This mailbox has no Drafts folder, so it couldn't be saved there."
-            : `Couldn't save to Drafts: ${res.error ?? "unknown error"}`,
+            : // res.error is the mail server's own text: keep it off the page (LUM-1016).
+              "Couldn't save to Drafts. Try again.",
         );
         return;
       }
       setSaved(true);
-      setMessage(
-        res.attachments_dropped > 0
-          ? `Saved to Drafts — ${res.attachments_dropped} file${
-              res.attachments_dropped === 1 ? " was" : "s were"
-            } no longer available, you'll need to re-attach.`
-          : "Saved to Drafts.",
-      );
+      if (res.attachments_dropped > 0) {
+        // Needs reading, not a passing toast: the person must re-attach files.
+        setMessage(
+          `Saved to Drafts — ${res.attachments_dropped} file${
+            res.attachments_dropped === 1 ? " was" : "s were"
+          } no longer available, you'll need to re-attach.`,
+        );
+      } else {
+        notifyDone("Saved to Drafts.");
+      }
     } catch (err) {
       // A 409 means the server re-resolved the row as sent while this page sat
       // open. That is the guard working, not a bug — explain it.
@@ -183,8 +189,7 @@ function RecoverableSendRow({
       if (err instanceof ApiError && err.status === 409) {
         setMessage("This message was actually sent, so there's nothing to recover.");
       } else {
-        const text = err instanceof Error ? err.message : String(err);
-        setMessage(`Couldn't save to Drafts: ${text}`);
+        setMessage(describeError(err, { action: "save to Drafts" }).message);
       }
     } finally {
       setBusy(false);

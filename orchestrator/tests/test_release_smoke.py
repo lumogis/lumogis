@@ -81,6 +81,33 @@ def fake_time(monkeypatch):
     return t
 
 
+class ProbeStub:
+    """Replaces the name-service network probe (LUM-1012): no test may reach the network."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str]] = []
+        self.answers: list = [(0, "accepted")]
+
+    def __call__(self, value: str, url: str):
+        self.calls.append((value, url))
+        ans = self.answers[min(len(self.calls) - 1, len(self.answers) - 1)]
+        if isinstance(ans, Exception):
+            raise ans
+        return ans
+
+
+@pytest.fixture(autouse=True)
+def probe(monkeypatch):
+    stub = ProbeStub()
+    monkeypatch.setattr(smoke, "_probe_name_service", stub)
+    # The smoke reads the runner's LUMOGIS_HOME_DNS_URL before the install's .env (Compose's
+    # order). Inside the orchestrator container that variable is set (docker-compose.yml), so a
+    # test that puts the URL only in .env would reach the real name service. Tests that need it
+    # set it themselves.
+    monkeypatch.delenv("LUMOGIS_HOME_DNS_URL", raising=False)
+    return stub
+
+
 class World:
     """One install: files on disk, a fake Core, and the fake tools' scenario."""
 
@@ -151,7 +178,12 @@ class World:
                 {
                     "cmd": "docker",
                     "has": ["run", "backup", "/scripts/backup/backup.sh"],
-                    "touch": ["ai-workspace/backups/snapshots/20261120-100000/falkordb/dump.rdb"],
+                    # One new snapshot per backup: the pre-update one, then the fresh
+                    # backup Going back takes first (LUM-1021).
+                    "touch_seq": [
+                        ["ai-workspace/backups/snapshots/20261120-100000/falkordb/dump.rdb"],
+                        ["ai-workspace/backups/snapshots/20261120-110000/falkordb/dump.rdb"],
+                    ],
                 },
             ],
         }
@@ -996,7 +1028,7 @@ def graph_routes(w: World, *, enable=(202, {"state": "starting"}), states=("star
     seq = list(states)
     w.core.routes[("GET", "/api/v1/admin/knowledge-graph")] = lambda q: (
         200,
-        {"state": seq.pop(0) if len(seq) > 1 else seq[0]},
+        {"state": seq.pop(0) if len(seq) > 1 else seq[0], "failed_code": None},
     )
     w.core.routes[("POST", "/api/v1/admin/knowledge-graph/enable")] = lambda q: enable
     w.core.routes[("POST", "/api/v1/admin/knowledge-graph/disable")] = lambda q: (
@@ -1157,6 +1189,16 @@ def test_restore_uses_tty_less_run(world):
     assert {"run", "--rm", "-T", "--no-deps"} <= set(restore) and "-it" not in restore
 
 
+def test_restore_stamp_reset_flag(world):
+    world.work.mkdir()
+    compose = smoke.Compose(world.work)
+    smoke.restore_stamp(compose, "20261120-100000", reset_schema=True)
+    smoke.restore_stamp(compose, "20261120-100000")
+    flagged, plain = [a for a in world.argvs() if "/scripts/backup/restore.sh" in a]
+    assert flagged[-3:] == ["20261120-100000", "--reset-schema", "--yes"]
+    assert smoke.RESTORE_RESET_FLAG not in plain
+
+
 def test_snapshot_stamp_validated(world):
     world.work.mkdir()
     with pytest.raises(smoke.CheckFailed, match="stamp"):
@@ -1227,21 +1269,70 @@ def test_upgrade_from_auth_off_runs_the_whole_path(tmp_path, monkeypatch):
         ctx, res = run_upgrade(w)
         for cid in ("UPGRADE-PREV", "UPGRADE-PULL", "UPGRADE-SIGNIN", "UPGRADE-BACK"):
             assert res[cid]["result"] == "pass", (cid, res[cid]["detail"])
-        argv = w.argvs()
-        stop = next(a for a in argv if a[:2] == ["compose", "stop"] and "orchestrator" in a)
-        assert stop[2:] == ["orchestrator", "lumogis-web", "falkordb"]
-        restore = next(a for a in argv if "/scripts/backup/restore.sh" in a)
-        assert {"--no-deps", "-T", "--rm"} <= set(restore) and "-it" not in restore
-        # upgrading.md § Going back: empty the schema between the stop and the restore.
-        reset = next(
-            i for i, a in enumerate(argv) if a[:4] == ["compose", "exec", "-T", "postgres"]
+        calls = [c for c in w.calls() if c["cmd"] == "docker"]
+        argv = [c["argv"] for c in calls]
+        # upgrading.md § Going back, in order (LUM-1021). Anchor on the second backup:
+        # the first is UPGRADE-PREV's, and UPGRADE-SIGNIN also calls `up`.
+        backups = [i for i, a in enumerate(argv) if "/scripts/backup/backup.sh" in a and "run" in a]
+        assert len(backups) == 2
+        stop_line = ["compose", "stop", "orchestrator", "lumogis-web", "falkordb", "lumogis-graph"]
+        i_stop = next(i for i in range(backups[1], len(argv)) if argv[i] == stop_line)
+        i_restore = next(
+            i for i in range(i_stop, len(argv)) if "/scripts/backup/restore.sh" in argv[i]
         )
-        assert "DROP SCHEMA public CASCADE" in argv[reset][-1]
-        assert argv.index(stop) < reset < argv.index(restore)
+        i_pull = next(i for i in range(i_restore, len(argv)) if argv[i][:2] == ["compose", "pull"])
+        i_up = next(i for i in range(i_pull, len(argv)) if argv[i][:3] == ["compose", "up", "-d"])
+        restore = argv[i_restore]
+        assert {"--no-deps", "-T", "--rm"} <= set(restore) and "-it" not in restore
+        assert "--reset-schema" in restore and "20261120-100000" in restore
+        assert "20261120-110000" not in restore
+        # No manual schema reset any more: restore.sh does it after its checks.
+        assert not any(a[:4] == ["compose", "exec", "-T", "postgres"] for a in argv)
+        # The restore runs with the newer release's backup image; the switch comes after.
+        assert "LUMOGIS_VERSION=0.14.0" in calls[i_restore]["env"]
+        assert "LUMOGIS_VERSION=0.13.1" in calls[i_up]["env"]
         # Going back restores the kept .env copy: previous version pinned, sign-in off.
         env = smoke.read_env(w.work / ".env")
         assert env["LUMOGIS_VERSION"] == "0.13.1" and env["AUTH_ENABLED"] == "false"
         assert "UPGRADE-BACK" in res and "previous digests" in res["UPGRADE-BACK"]["detail"]
+        assert "fresh backup 20261120-110000" in res["UPGRADE-BACK"]["detail"]
+    finally:
+        w.close()
+
+
+def test_going_back_fails_when_the_fresh_backup_makes_no_snapshot(tmp_path, monkeypatch):
+    w = upgrade_world(tmp_path, monkeypatch)
+    try:
+        rule = next(r for r in w.scenario["rules"] if "touch_seq" in r)
+        rule["touch"] = rule.pop("touch_seq")[0]  # every backup "makes" the same stamp
+        w.write_scenario()
+        _, res = run_upgrade(w)
+        assert res["UPGRADE-BACK"]["result"] == "fail"
+        assert "backup made no new snapshot directory" in res["UPGRADE-BACK"]["detail"]
+        argv = w.argvs()
+        backups = [i for i, a in enumerate(argv) if "/scripts/backup/backup.sh" in a and "run" in a]
+        assert len(backups) == 2
+        after = argv[backups[1] + 1 :]
+        assert not any("/scripts/backup/restore.sh" in a for a in after)
+        assert not any(a[:2] == ["compose", "stop"] and "lumogis-graph" in a for a in after)
+    finally:
+        w.close()
+
+
+def test_going_back_restore_failure_stops_before_version_switch(tmp_path, monkeypatch):
+    w = upgrade_world(tmp_path, monkeypatch)
+    try:
+        w.scenario["rules"].insert(
+            0, {"cmd": "docker", "has": ["/scripts/backup/restore.sh"], "rc": 1, "stderr": "boom"}
+        )
+        w.write_scenario()
+        _, res = run_upgrade(w)
+        assert res["UPGRADE-BACK"]["result"] == "fail"
+        assert "restore.sh failed" in res["UPGRADE-BACK"]["detail"]
+        assert smoke.read_env(w.work / ".env")["LUMOGIS_VERSION"] == "0.14.0"
+        argv = w.argvs()
+        i_restore = max(i for i, a in enumerate(argv) if "/scripts/backup/restore.sh" in a)
+        assert not any(a[:2] == ["compose", "pull"] for a in argv[i_restore:])
     finally:
         w.close()
 
@@ -1332,7 +1423,7 @@ STAGING_CERT = (
 )
 
 
-def secure_routes(w: World, states=("registering", "ready")):
+def secure_routes(w: World, states=("registering", "ready"), extra: dict | None = None):
     seq = list(states)
     after = {"disabled": False}
 
@@ -1340,7 +1431,7 @@ def secure_routes(w: World, states=("registering", "ready")):
         if after["disabled"]:
             return 200, {"state": "off"}
         st = seq.pop(0) if len(seq) > 1 else seq[0]
-        return 200, {"state": st, "name": "abc.homes.lumogis.app"}
+        return 200, {"state": st, "name": "abc.homes.lumogis.app", **(extra or {})}
 
     def disable(q):
         after["disabled"] = True
@@ -1502,9 +1593,33 @@ def test_fixture_path_matches_core_upload_name():
     assert not smoke.is_fixture_path("/workspace/uploads/default/xsmoke-document.txt")
 
 
-def test_going_back_schema_reset_matches_the_upgrade_doc():
+def test_going_back_doc_matches_the_smoke_steps():
+    """upgrading.md § Going back runs the steps back() runs, in the same order (LUM-1021)."""
     doc = (_ROOT / "docs/deployment/upgrading.md").read_text()
-    assert smoke.RESET_SCHEMA_SH in doc
+    start = doc.index("## Going back\n")
+    end = doc.find("\n## ", start + 1)
+    section = doc[start : end if end != -1 else len(doc)]
+    # First occurrences, not a subsequence: a `LUMOGIS_VERSION=` anywhere before the
+    # restore is the order that runs the older restore.sh, even if step 5 still has one.
+    firsts = [section.find(fragment) for fragment in smoke.GOING_BACK_STEPS]
+    for fragment, hit in zip(smoke.GOING_BACK_STEPS, firsts):
+        assert hit != -1, f"{fragment!r} missing from § Going back"
+    assert all(a < b for a, b in zip(firsts, firsts[1:])), (
+        f"§ Going back steps out of order: {list(zip(smoke.GOING_BACK_STEPS, firsts))}"
+    )
+    # The manual reset is gone: restore.sh does it after its checks.
+    assert "DROP SCHEMA" not in doc
+    assert smoke.RESTORE_RESET_FLAG in smoke.GOING_BACK_STEPS[2]
+    for sentence in (
+        smoke.PRE_FLAG_USAGE,  # what a backup image without the flag answers
+        "older than this procedure",  # ... also when leaving a release older than this doc
+        "cannot be undone",  # step 1 failing
+        "backup saved databases only",
+        "lumogis_version",
+        "do not interrupt",
+        "/scripts/backup/verify.sh",
+    ):
+        assert sentence in section, sentence
 
 
 def test_graph_suite_keeps_the_chat_model_and_waits_for_it(tmp_path, monkeypatch):
@@ -1517,3 +1632,580 @@ def test_graph_suite_keeps_the_chat_model_and_waits_for_it(tmp_path, monkeypatch
         assert any("ollama" in a and "list" in a for a in w.argvs())
     finally:
         w.close()
+
+
+# --- wait_models_ready (LUM-1009) -------------------------------------------------
+
+
+class _ApiSeq:
+    """``ctx.api.get`` answering a scripted sequence for the setup status route."""
+
+    def __init__(self, answers):
+        self.answers = list(answers)
+        self.calls = 0
+
+    def get(self, path):
+        assert path == "/api/v1/setup/status"
+        self.calls += 1
+        return self.answers[min(self.calls - 1, len(self.answers) - 1)]
+
+
+class _WaitCtx:
+    def __init__(self, answers):
+        self.api = _ApiSeq(answers)
+        self.deadline = None
+
+    def wait(self, predicate, timeout_s, interval_s, desc):
+        ok, _secs, last = smoke.poll(predicate, timeout_s, interval_s, desc, self.deadline)
+        if not ok:
+            raise smoke.CheckFailed(f"timed out waiting for {desc}")
+        return last
+
+
+def test_wait_models_ready_missing_key_returns():
+    ctx = _WaitCtx([(200, {"needs_setup": False})])
+    smoke.wait_models_ready(ctx)
+    assert ctx.api.calls == 1
+
+
+def test_wait_models_ready_null_returns():
+    ctx = _WaitCtx([(200, {"needs_setup": False, "models": None})])
+    smoke.wait_models_ready(ctx)
+    assert ctx.api.calls == 1
+
+
+def test_wait_models_ready_ready_returns():
+    ctx = _WaitCtx([(200, {"models": {"state": "ready", "items": []}})])
+    smoke.wait_models_ready(ctx)
+
+
+def test_wait_models_ready_failed_raises():
+    ctx = _WaitCtx([(200, {"models": {"state": "failed", "items": []}})])
+    with pytest.raises(smoke.CheckFailed, match="model download failed"):
+        smoke.wait_models_ready(ctx)
+
+
+def test_wait_models_ready_downloading_then_ready():
+    ctx = _WaitCtx(
+        [
+            (200, {"models": {"state": "downloading", "items": []}}),
+            (200, {"models": {"state": "ready", "items": []}}),
+        ]
+    )
+    smoke.wait_models_ready(ctx)
+    assert ctx.api.calls == 2
+
+
+# ---------------------------------------------------------------- LUM-1012: say why
+
+import inspect  # noqa: E402
+import threading  # noqa: E402
+import urllib.request  # noqa: E402
+from http.server import BaseHTTPRequestHandler  # noqa: E402
+from http.server import HTTPServer  # noqa: E402
+
+
+def _failing_summary(tmp_path, capsys, files: dict[tuple[str, str], list], **kw):
+    d = tmp_path / "res"
+    d.mkdir(exist_ok=True)
+    suites = []
+    for (suite, arch), checks in files.items():
+        _result_file(d, suite, arch, checks)
+        if suite not in suites:
+            suites.append(suite)
+    capsys.readouterr()
+    rc, md, out = _summary(
+        tmp_path, suites=kw.get("suites", suites), arches=kw.get("arches", ("amd64", "arm64"))
+    )
+    return rc, capsys.readouterr().out
+
+
+def test_summary_prints_failed_rows_and_verdict_to_stdout(tmp_path, capsys):
+    rc, text = _failing_summary(
+        tmp_path,
+        capsys,
+        {
+            ("install", "amd64"): [
+                ("MS-001", "fail", True, "port 80 busy"),
+                ("EMPTY", "fail", True, ""),
+            ],
+            ("install", "arm64"): [
+                ("MS-001", "pass"),
+                ("RUNNER-FOOTPRINT", "fail", False, "9 GiB"),
+            ],
+            ("cloud-llm", "amd64"): [("MS-006", "fail", False, "no key")],
+        },
+        suites=("install", "cloud-llm@amd64"),
+    )
+    lines = text.splitlines()
+    assert rc == 1
+    assert "FAIL MS-001 [install/amd64]: port 80 busy" in lines
+    assert "FAIL EMPTY [install/amd64]: failed" in lines
+    assert "note: MS-006 [cloud-llm/amd64] failed (not required): no key" in lines
+    assert lines[-1] == "Verdict: failed (2 required check(s) failed)"
+    assert not any("[install/arm64]" in ln for ln in lines)
+    assert "RUNNER-FOOTPRINT" not in text
+
+
+def test_summary_emits_one_error_annotation_per_failed_required_check(tmp_path, capsys):
+    rc, text = _failing_summary(
+        tmp_path,
+        capsys,
+        {
+            ("install", "amd64"): [("MS-001", "fail", True, "a"), ("MS-003", "fail", True, "b")],
+            ("install", "arm64"): [("MS-001", "pass")],
+            ("cloud-llm", "amd64"): [("MS-006", "fail", False, "no key")],
+        },
+        suites=("install", "cloud-llm@amd64"),
+    )
+    errors = [ln for ln in text.splitlines() if ln.startswith("::error ")]
+    assert len(errors) == 2
+    assert "title=Release smoke MS-001 (install/amd64)::a" in errors[0]
+    assert not any("MS-006" in e for e in errors)
+
+
+def test_gh_escape_rules():
+    assert smoke._gh_escape_data("50% a\r\nb") == "50%25 a%0D%0Ab"
+    assert smoke._gh_escape_prop("x: y, z\n") == "x%3A y%2C z%0A"
+    assert smoke._gh_escape_data("x: y, z") == "x: y, z"
+
+
+def test_summary_annotation_detail_is_escaped(tmp_path, capsys):
+    _, text = _failing_summary(
+        tmp_path,
+        capsys,
+        {("install", "amd64"): [("MS-001", "fail", True, "50% done\nnext, line: x")]},
+        arches=("amd64",),
+    )
+    lines = text.splitlines()
+    assert any(
+        ln.endswith("::50%25 done%0Anext, line: x") for ln in lines if ln.startswith("::error")
+    )
+    assert "FAIL MS-001 [install/amd64]: 50% done | next, line: x" in lines
+
+
+@pytest.mark.parametrize("n,more", [(8, 0), (9, 1), (12, 4)])
+def test_summary_caps_annotations_at_eight_plus_more_line(tmp_path, capsys, n, more):
+    checks = [(f"CHK-{i:02d}", "fail", True, f"bad {i}") for i in range(n)]
+    _, text = _failing_summary(tmp_path, capsys, {("install", "amd64"): checks}, arches=("amd64",))
+    lines = text.splitlines()
+    assert len([ln for ln in lines if ln.startswith("FAIL ")]) == n
+    errors = [ln for ln in lines if ln.startswith("::error ")]
+    assert len(errors) == min(n, 8) + (1 if more else 0)
+    if more:
+        assert f"and {more} more failed required check(s)" in errors[-1]
+
+
+def test_summary_passed_prints_only_the_verdict(tmp_path, capsys):
+    rc, text = _failing_summary(
+        tmp_path,
+        capsys,
+        {("install", "amd64"): [("MS-001", "pass")], ("install", "arm64"): [("MS-001", "pass")]},
+    )
+    assert rc == 0 and text == "Verdict: passed\n"
+
+
+def test_summary_skipped_prints_reason_and_verdict(tmp_path, capsys):
+    (tmp_path / "res").mkdir()
+    capsys.readouterr()
+    rc, _, _ = _summary(tmp_path, reason="LUM-123 outage")
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "Release smoke SKIPPED: LUM-123 outage" in out and "Verdict: skipped" in out
+
+
+def test_summary_stdout_includes_synthesised_rows(tmp_path, capsys):
+    _, text = _failing_summary(
+        tmp_path, capsys, {("install", "amd64"): [("MS-001", "pass")]}, suites=("install",)
+    )
+    assert "FAIL SUITE-MISSING [install/arm64]: install on arm64" in text.splitlines()
+    assert any(
+        ln.startswith("::error title=Release smoke SUITE-MISSING (install/arm64)::")
+        for ln in text.splitlines()
+    )
+
+
+# ---- waits
+
+
+def test_pending_is_falsy_and_says_why():
+    p = smoke.Pending("x")
+    assert not p and str(p) == "x" and repr(p) == "Pending('x')"
+
+
+def test_wait_timeout_reports_last_pending(world):
+    ctx = world.ctx()
+    ctx.start()
+    with pytest.raises(smoke.WaitTimeout) as exc:
+        ctx.wait(
+            lambda: smoke.Pending("state=registering error_code=worker_unreachable"), 30, 10, "x"
+        )
+    assert "last seen: state=registering error_code=worker_unreachable" in str(exc.value)
+    assert "last=" not in str(exc.value)
+
+
+def test_wait_timeout_is_checkfailed_not_deadline():
+    assert issubclass(smoke.WaitTimeout, smoke.CheckFailed)
+    assert not issubclass(smoke.WaitTimeout, smoke.DeadlineReached)
+
+
+def test_wait_returns_the_truthy_value(world):
+    ctx = world.ctx()
+    ctx.start()
+    assert ctx.wait(lambda: {"ok": 1}, 30, 10, "x") == {"ok": 1}
+
+
+def _wait_predicates() -> list[tuple[str, ast.FunctionDef]]:
+    tree = ast.parse(_SCRIPT.read_text())
+    found: list[tuple[str, ast.FunctionDef]] = []
+    for top in tree.body:
+        if not isinstance(top, ast.FunctionDef):
+            continue
+        for node in ast.walk(top):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "wait"
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "ctx"
+            ):
+                first = node.args[0]
+                assert not isinstance(first, ast.Lambda), f"{top.name}: wait on a lambda"
+                assert isinstance(first, ast.Name), top.name
+                inner = [
+                    n
+                    for n in ast.walk(top)
+                    if isinstance(n, ast.FunctionDef) and n.name == first.id and n is not top
+                ]
+                assert len(inner) == 1, (top.name, first.id)
+                found.append((f"{top.name}.{first.id}", inner[0]))
+    return found
+
+
+def _own_returns(fn: ast.FunctionDef) -> list[ast.Return]:
+    out: list[ast.Return] = []
+
+    def walk(node: ast.AST) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+                continue
+            if isinstance(child, ast.Return):
+                out.append(child)
+            walk(child)
+
+    walk(fn)
+    return out
+
+
+def test_every_ctx_wait_predicate_explains_itself():
+    preds = _wait_predicates()
+    assert len(preds) == 11
+    for name, fn in preds:
+        returns = _own_returns(fn)
+        for r in returns:
+            v = r.value
+            assert v is not None, f"{name}: bare return"
+            bad = (
+                (isinstance(v, ast.Constant) and v.value in (False, None))
+                or isinstance(v, (ast.Compare, ast.BoolOp))
+                or (isinstance(v, ast.UnaryOp) and isinstance(v.op, ast.Not))
+            )
+            assert not bad, f"{name} line {r.lineno}: returns a bare falsy/boolean expression"
+        assert any(
+            isinstance(r.value, ast.Call)
+            and isinstance(r.value.func, ast.Name)
+            and r.value.func.id == "Pending"
+            for r in returns
+        ), f"{name}: never returns Pending(...)"
+        assert isinstance(fn.body[-1], (ast.Return, ast.Raise)), f"{name}: falls off the end"
+    src = inspect.getsource(smoke.Ctx.wait)
+    assert "last seen: {last}" in src and "!r}" not in src
+
+
+def test_secure_address_timeout_names_state_and_error_code(world, monkeypatch):
+    secure_routes(
+        world, states=("issuing",), extra={"error_code": None, "retry_after_seconds": None}
+    )
+    row = run_secure(world, monkeypatch)
+    assert row["result"] == "fail"
+    assert "last seen: state=issuing" in row["detail"] and "resolver=" in row["detail"]
+    assert "NAME-SERVICE" not in results(world)
+
+
+def test_ingest_timeout_names_stage(world):
+    world.jobs = ["embedding"]
+    row = run_install(world)["MS-004"]
+    assert row["result"] == "fail"
+    assert "last seen: stage=embedding status=running" in row["detail"]
+
+
+def test_graph_on_timeout_names_state_and_failed_code(tmp_path, monkeypatch):
+    w = graph_world(tmp_path, monkeypatch)
+    try:
+        graph_routes(w, states=("starting",))
+        ctx = started_graph_ctx(w)
+        with pytest.raises(smoke.WaitTimeout, match="last seen: state=starting"):
+            smoke.graph_on(ctx)
+    finally:
+        w.close()
+
+
+# ---- name service
+
+
+@pytest.mark.parametrize("code", sorted(smoke.NAME_SERVICE_ERROR_CODES))
+def test_classify_unavailable(code):
+    out = smoke.classify_secure_timeout(
+        {"state": "registering", "error_code": code},
+        (2, "HTTP 503 from the name service: try again later"),
+    )
+    assert out.startswith("name service unavailable: HTTP 503") and "outside Lumogis" in out
+
+
+@pytest.mark.parametrize(
+    "last", [{}, {"state": "issuing"}, {"state": "registering", "error_code": "x"}]
+)
+def test_classify_refused_ci_value(last):
+    assert "refuses the CI registration value" in smoke.classify_secure_timeout(last, (1, "no"))
+
+
+def test_classify_budget_inference():
+    out = smoke.classify_secure_timeout(
+        {"state": "registering", "error_code": "worker_unreachable"}, (0, "accepted")
+    )
+    assert "most likely" in out and "CI budget" in out and "inferred" in out
+    assert "not a Lumogis bug" not in out
+    assert not any(ch.isdigit() for ch in out)
+    low = out.lower()
+    assert not any(w in low for w in ("runbook", "operator", "lumogis-cloud"))
+
+
+def test_classify_lumogis_problem_returns_none():
+    ok = (0, "accepted")
+    assert smoke.classify_secure_timeout({"state": "issuing"}, ok) is None
+    assert (
+        smoke.classify_secure_timeout({"state": "registering", "error_code": "clock_skew"}, ok)
+        is None
+    )
+    assert smoke.classify_secure_timeout({}, ok) is None
+
+
+@pytest.mark.parametrize(
+    "last",
+    [
+        {"state": "issuing", "error_code": "caddy_reload_failed"},
+        {"state": "issuing", "error_code": "certificate_pending"},
+        {"state": "issuing"},
+        {},
+    ],
+)
+def test_classify_unavailable_does_not_hide_a_lumogis_state(last):
+    assert smoke.classify_secure_timeout(last, (2, "HTTP 503 from the name service")) is None
+
+
+def test_classify_budget_exhausted_is_name_service():
+    last = {"state": "issuing", "error_code": "budget_exhausted"}
+    out = smoke.classify_secure_timeout(last, (0, "accepted"))
+    assert "no certificate budget" in out and "not a Lumogis bug" in out
+    assert not any(ch.isdigit() for ch in out)
+    assert smoke.classify_secure_timeout(last, (2, "HTTP 503 x")).startswith(
+        "name service unavailable"
+    )
+    assert (
+        smoke.classify_secure_timeout(
+            {"state": "issuing", "error_code": "caddy_reload_failed"}, (0, "accepted")
+        )
+        is None
+    )
+
+
+def test_secure_address_budget_exhausted_reports_name_service(world, monkeypatch, probe):
+    secure_routes(world, states=("issuing",), extra={"error_code": "budget_exhausted"})
+    row = run_secure(world, monkeypatch)
+    res = results(world)
+    assert row["result"] == "na"
+    assert (
+        res["NAME-SERVICE"]["result"] == "fail"
+        and "no certificate budget" in res["NAME-SERVICE"]["detail"]
+    )
+
+
+UNAVAILABLE = (2, "HTTP 503 from the name service: try again later")
+
+
+def _registering(world, **extra):
+    secure_routes(
+        world,
+        states=("registering",),
+        extra={"error_code": "worker_unreachable", "retry_after_seconds": 40, **extra},
+    )
+
+
+def test_secure_address_name_service_unavailable_is_its_own_result(
+    world, monkeypatch, probe, fake_time
+):
+    _registering(world)
+    probe.answers = [UNAVAILABLE]
+    sleeps: list[float] = []
+    orig = fake_time.sleep
+    monkeypatch.setattr(smoke, "_sleep", lambda s: (sleeps.append(s), orig(s))[1])
+    row = run_secure(world, monkeypatch)
+    res = results(world)
+    ns = res["NAME-SERVICE"]
+    assert row["result"] == "na"
+    assert row["detail"] == "not checked: name-service problem, see NAME-SERVICE"
+    assert ns["result"] == "fail" and ns["required"] is True and "HTTP 503" in ns["detail"]
+    assert (
+        " | last seen: state=registering error_code=worker_unreachable retry_after=40s"
+        in ns["detail"]
+    )
+    assert ("POST", "/api/v1/admin/secure-address/disable") in [
+        (r["method"], r["path"]) for r in world.core.requests
+    ]
+    assert len(probe.calls) == 2 and sleeps.count(5) == 1
+    doc = json.loads(world.out.read_text())
+    assert any(c["result"] == "fail" and c["required"] for c in doc["checks"])
+
+
+def test_secure_address_probe_retry_recovers(world, monkeypatch, probe):
+    _registering(world)
+    probe.answers = [UNAVAILABLE, (0, "accepted")]
+    run_secure(world, monkeypatch)
+    assert "CI budget" in results(world)["NAME-SERVICE"]["detail"]
+    assert len(probe.calls) == 2
+
+
+def test_secure_address_unavailable_with_lumogis_state_stays_secure_address(
+    world, monkeypatch, probe
+):
+    secure_routes(world, states=("issuing",), extra={"error_code": "caddy_reload_failed"})
+    probe.answers = [UNAVAILABLE]
+    row = run_secure(world, monkeypatch)
+    assert row["result"] == "fail"
+    assert "last seen: state=issuing error_code=caddy_reload_failed" in row["detail"]
+    assert "NAME-SERVICE" not in results(world)
+
+
+def test_secure_address_budget_inference_when_probe_accepts(world, monkeypatch, probe):
+    _registering(world)
+    run_secure(world, monkeypatch)
+    ns = results(world)["NAME-SERVICE"]
+    assert "CI budget" in ns["detail"] and "inferred" in ns["detail"]
+    assert len(probe.calls) == 1
+
+
+def test_secure_address_sticky_error_does_not_probe(world, monkeypatch, probe):
+    secure_routes(world, states=("registering", "error"))
+    assert run_secure(world, monkeypatch)["result"] == "fail"
+    assert probe.calls == [] and "NAME-SERVICE" not in results(world)
+
+
+def test_secure_address_run_requires_ci_value(world, monkeypatch, probe):
+    param = inspect.signature(smoke.secure_address_run).parameters["ci_value"]
+    assert param.default is inspect.Parameter.empty
+    _registering(world)
+    ctx = world.ctx("secure-address", required_secure=True)
+    ctx.start()
+    smoke.prepare_install(ctx, world.files, VERSION)
+    smoke.fresh_install(ctx)
+    smoke.claim_admin(ctx)
+    with pytest.raises(smoke.WaitTimeout):
+        smoke.secure_address_run(ctx, "")
+    assert probe.calls == []
+
+
+def test_name_service_probe_gets_the_ci_value_and_never_leaks_it(world, monkeypatch, probe, capsys):
+    _registering(world)
+    probe.answers = [UNAVAILABLE]
+    capsys.readouterr()
+    run_secure(world, monkeypatch)
+    assert probe.calls[0] == ("ci-registration-value", "https://dns.homes.lumogis.app")
+    cap = capsys.readouterr()
+    assert "ci-registration-value" not in world.out.read_text()
+    assert "ci-registration-value" not in cap.out + cap.err
+
+
+def _set_core_env(world, line: str) -> None:
+    with open(world.files / "example.env", "a") as fh:
+        fh.write(line + "\n")
+    world.write_sums()
+
+
+def test_real_check_never_leaks_the_value(world, monkeypatch, capsys):
+    seen: list[bytes] = []
+
+    class H(BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802
+            body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            seen.append(body)
+            reply = json.dumps({"error": "x", "message": body.decode()}).encode()
+            self.send_response(503)
+            self.send_header("Content-Length", str(len(reply)))
+            self.end_headers()
+            self.wfile.write(reply)
+
+        def log_message(self, *a):  # silence
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        monkeypatch.setattr(smoke, "_probe_name_service", None)
+        _set_core_env(world, f"LUMOGIS_HOME_DNS_URL=http://127.0.0.1:{srv.server_port}")
+        _registering(world)
+        capsys.readouterr()
+        run_secure(world, monkeypatch)
+    finally:
+        srv.shutdown()
+    cap = capsys.readouterr()
+    assert seen and b"ci-registration-value" in seen[0]  # the real request was made
+    ns = results(world)["NAME-SERVICE"]
+    assert "HTTP 503" in ns["detail"]
+    assert "ci-registration-value" not in world.out.read_text()
+    assert "ci-registration-value" not in cap.out + cap.err
+
+
+def test_name_service_probe_crash_keeps_a_secure_address_failure(world, monkeypatch, probe):
+    _registering(world)
+    probe.answers = [RuntimeError("boom")]
+    row = run_secure(world, monkeypatch)
+    assert row["result"] == "fail" and "name-service probe failed (RuntimeError)" in row["detail"]
+    assert "NAME-SERVICE" not in results(world)
+
+
+def test_name_service_check_loads_by_path_without_network(monkeypatch):
+    def no_network(*a, **k):
+        raise AssertionError("loading must not open a request")
+
+    monkeypatch.setattr(urllib.request, "urlopen", no_network)
+    mod = smoke._load_name_service_check()
+    assert mod.DEFAULT_URL == "https://dns.homes.lumogis.app" and callable(mod.check)
+    assert mod.classify(400, b'{"error":"bad_input"}')[0] == 0
+
+
+def test_name_service_probe_url_precedence(world, monkeypatch, probe):
+    monkeypatch.setenv("LUMOGIS_HOME_DNS_URL", "http://127.0.0.1:9")
+    smoke.probe_name_service("v", "https://core.example")
+    smoke.probe_name_service("v", "")
+    monkeypatch.delenv("LUMOGIS_HOME_DNS_URL")
+    smoke.probe_name_service("v", "")
+    assert [u for _, u in probe.calls] == [
+        "https://core.example",
+        "http://127.0.0.1:9",
+        "https://dns.homes.lumogis.app",
+    ]
+    probe.calls.clear()
+    _set_core_env(world, "LUMOGIS_HOME_DNS_URL=https://core.example")
+    _registering(world)
+    run_secure(world, monkeypatch)
+    assert probe.calls[0][1] == "https://core.example"
+
+
+def test_secure_flow_probe_url_follows_compose_precedence(world, monkeypatch, probe):
+    # VERIFY-PLAN: the implementation reads the runner's env before the install's .env, because
+    # docker-compose.yml interpolates ${LUMOGIS_HOME_DNS_URL} from the shell first; pin that order.
+    _set_core_env(world, "LUMOGIS_HOME_DNS_URL=https://core.example")
+    monkeypatch.setenv("LUMOGIS_HOME_DNS_URL", "https://runner.example")
+    _registering(world)
+    run_secure(world, monkeypatch)
+    assert probe.calls[0][1] == "https://runner.example"

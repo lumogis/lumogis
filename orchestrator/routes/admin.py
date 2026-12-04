@@ -18,6 +18,7 @@ from auth import get_user
 from authz import require_admin
 from authz import require_user
 from compose_ingest_binds import chain_compose_file_in_env
+from compose_ingest_binds import env_root_value
 from compose_ingest_binds import merge_override_with_ingest_binds
 from compose_ingest_binds import override_has_managed_binds
 from compose_ingest_binds import override_path
@@ -984,13 +985,12 @@ def _get_settings_response(
     models = []
     optional_models: dict[str, bool] = {}
     for name, cfg in all_models.items():
-        base = (cfg.get("base_url") or "").lower()
         is_optional = bool(cfg.get("optional", False))
         enabled = _safe_is_enabled(name)
         entry: dict = {
             "name": name,
             "label": name.replace("-", " ").title(),
-            "is_local": "ollama" in base,
+            "is_local": config.is_ollama_config(cfg),
             "api_key_env": cfg.get("api_key_env"),
             "optional": is_optional,
             "enabled": enabled,
@@ -1179,17 +1179,6 @@ def update_settings(body: SettingsUpdate, user: UserContext = Depends(get_user))
     )
 
 
-def _host_path_for_env(host_path: str) -> str:
-    """Translate browse path to host path written to FILESYSTEM_ROOT in .env."""
-    host_os = os.environ.get("HOST_OS", "").lower()
-    if host_os == "windows" and host_path.startswith("/host/"):
-        parts = host_path[len("/host/") :].split("/", 1)
-        drive = parts[0].upper()
-        rest = parts[1] if len(parts) > 1 else ""
-        return f"{drive}:/{rest}"
-    return host_path
-
-
 def _write_ingest_paths_env(host_paths: list[str], container_paths: list[str]) -> None:
     """Persist FILESYSTEM_ROOT, INGEST_PATHS_HOST, and INGEST_PATHS to /project/.env.
 
@@ -1204,11 +1193,18 @@ def _write_ingest_paths_env(host_paths: list[str], container_paths: list[str]) -
     if not project_env_writable(_PROJECT_ENV_FILE):
         _log.info("Project .env not writable; returning ingest snippet instead of writing")
         return
+    if any(config.ingest_path_env_problem(p, index=i) for i, p in enumerate(host_paths)):
+        # Do not log the path: it is admin-chosen and may embed a ${SECRET} reference.
+        _log.warning(
+            "Not writing ingest paths to /project/.env: a stored path has a refused "
+            "character or shape (LUM-1019)"
+        )
+        return
     try:
 
         def apply(content: str) -> str:
             content = host_env.rewrite_key(
-                content, "FILESYSTEM_ROOT", _host_path_for_env(host_paths[0])
+                content, "FILESYSTEM_ROOT", env_root_value(host_paths[0])
             )
             content = host_env.rewrite_key(content, "INGEST_PATHS_HOST", json.dumps(host_paths))
             return host_env.rewrite_key(content, "INGEST_PATHS", json.dumps(container_paths))
@@ -1220,6 +1216,10 @@ def _write_ingest_paths_env(host_paths: list[str], container_paths: list[str]) -
             container_paths,
         )
     except Exception as exc:
+        # A writer refusal lands here as a warning and PUT still answers 200; the
+        # user-facing gate is config.validate_ingest_path_entry, which runs before
+        # anything is stored and applies the writer's own predicate
+        # (host_env.value_problem) to the translated value (LUM-1019).
         _log.warning("Could not write ingest paths to /project/.env: %s", exc)
 
 
@@ -1262,9 +1262,19 @@ def restart_stack():
     )
 
     if root_changing and pending_paths:
-        host_paths, container_paths = config.build_ingest_paths_env_lists(pending_paths)
-        _write_ingest_paths_env(host_paths, container_paths)
-        put_settings(store, {"pending_prune": "true"})
+        # This guards a row that was stored but never written (.env not writable at
+        # PUT time, or a legacy filesystem_root row). It does not remediate a pre-fix
+        # install: that PUT already wrote its value into .env, and this restart
+        # applies it (LUM-1019).
+        if any(config.ingest_path_env_problem(p, index=i) for i, p in enumerate(pending_paths)):
+            _log.warning(
+                "Restart: stored ingest paths have a refused character or shape; "
+                ".env not updated (LUM-1019)"
+            )
+        else:
+            host_paths, container_paths = config.build_ingest_paths_env_lists(pending_paths)
+            _write_ingest_paths_env(host_paths, container_paths)
+            put_settings(store, {"pending_prune": "true"})
 
     # Always recreate (not `compose restart`) so env_file — e.g. RERANKER_BACKEND — is re-read.
     # Only orchestrator: LibreChat doesn't read RERANKER_BACKEND or other settings-written vars.
@@ -1317,7 +1327,33 @@ def prune_index():
     Called after the orchestrator container is recreated with a new /data
     mount. Deletes Qdrant vectors and Postgres rows for files that are
     no longer accessible, then clears the pending_prune flag.
+
+    LUM-970: refuses (409) while a data folder is not mounted or a library root is
+    empty. With a lost mount every row's file is "gone", so this would remove the
+    household's whole index in one call. It proceeds only on a positive all-ok
+    answer; a failed folder check counts as a refusal. ``pending_prune`` stays set,
+    so the dashboard retries after the folder is back.
     """
+    from services import data_folders
+
+    folder_items, folder_warnings = data_folders.live_status()
+    problem_codes = {"data_folder_problem", "library_folder_missing"}
+    if (
+        not folder_items
+        or any(i.status != "ok" for i in folder_items)
+        or any(w.code in problem_codes for w in folder_warnings)
+    ):
+        _log.warning("settings/prune refused: a data folder is not ok or not checkable")
+        return JSONResponse(
+            status_code=409,
+            content={
+                "error": "data_folder_problem",
+                "message": (
+                    "A data folder is missing or not mounted. Mount it and try again; "
+                    "nothing was removed."
+                ),
+            },
+        )
     store = config.get_metadata_store()
     vs = config.get_vector_store()
     rows = store.fetch_all("SELECT file_path, chunk_count FROM file_index")

@@ -2,8 +2,10 @@
 # Copyright (C) 2026 Lumogis
 """First-admin setup routes (LUM-981).
 
-``GET  /api/v1/setup/status`` — ``{"needs_setup": bool}``, from a process flag
-only (no database), so Lumogis Web can ask on every boot.
+``GET  /api/v1/setup/status`` — ``{"needs_setup": bool, "models": {...} | null}``, from
+process state only (no database), so Lumogis Web can ask on every boot. ``models`` is the
+start-up AI model download (LUM-1009): roles, bytes and a time, never a model name or an
+error text; ``null`` when it does not apply.
 
 ``POST /api/v1/setup/claim`` — the first visitor creates the household admin
 and is signed in. Public (``/api/v1/setup`` is an auth bypass prefix), so it
@@ -22,6 +24,7 @@ import logging
 
 import psycopg2
 import services.instance_setup as instance_setup
+import services.ollama_model_install as ollama_model_install
 from auth import auth_enabled
 from csrf import _proxied_client_ip
 from csrf import claim_host_allowed
@@ -34,6 +37,7 @@ from fastapi import Request
 from fastapi import Response
 from fastapi import status
 from models.auth import LoginResponse
+from models.setup import ModelDownloadStatus
 from models.setup import SetupClaimRequest
 from models.setup import SetupStatus
 from ports.metadata_store import PoolExhaustedError
@@ -73,7 +77,12 @@ def _remap_after_claim() -> None:
 def setup_status(response: Response) -> SetupStatus:
     """``needs_setup`` is true only while the first admin can still be created."""
     response.headers["Cache-Control"] = "no-store"
-    return SetupStatus(needs_setup=auth_enabled() and instance_setup.is_open())
+    models: ModelDownloadStatus | None = None
+    try:
+        models = ollama_model_install.public_status()
+    except Exception:  # noqa: BLE001 — the download block must never break setup
+        _log.exception("setup status: model download status failed")
+    return SetupStatus(needs_setup=auth_enabled() and instance_setup.is_open(), models=models)
 
 
 @router.post(

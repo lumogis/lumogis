@@ -5,18 +5,17 @@
 // optionally write, your Lumogis. Rebuilt on the shared components in LUM-993 plan B
 // Pass 5: "Create a key", the key shown once in a Dialog, Revoke confirmed.
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState, type FormEvent } from "react";
-import { toast } from "sonner";
+import { useMemo, useState, type FormEvent } from "react";
+import { notifyDone } from "@/copy/feedback";
 
-import { ApiError } from "../../api/client";
 import type { McpTokenRow } from "../../api/mcpTokens";
 import { useAuth } from "../../auth/AuthProvider";
 import { EmptyState } from "../../components/page/EmptyState";
+import { ErrorAlert } from "../../components/page/ErrorAlert";
 import { ErrorState } from "../../components/page/ErrorState";
 import { LoadingPlaceholder, SkeletonText } from "../../components/page/LoadingState";
 import { PageSection } from "../../components/page/PageSection";
 import { RowActions } from "../../components/page/RowActions";
-import { Alert, AlertDescription } from "../../components/ui/alert";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -31,6 +30,7 @@ import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { Label } from "../../components/ui/label";
 import { RadioGroup, RadioGroupItem } from "../../components/ui/radio-group";
+import { describeError, type DescribedError } from "../../copy/errors";
 import { formatDateTime } from "../../util/formatTimestamp";
 import { CopyOnceModal } from "../_shared/CopyOnceModal";
 import { accessLabel } from "./mcpTokenDisplay";
@@ -45,7 +45,7 @@ export function MeMcpTokensView(): JSX.Element {
   const qc = useQueryClient();
   const [label, setLabel] = useState("");
   const [writable, setWritable] = useState(false); // LUM-527: default least-privilege
-  const [err, setErr] = useState<string | null>(null);
+  const [err, setErr] = useState<DescribedError | null>(null);
   const [plain, setPlain] = useState<string | null>(null);
   const [showModal, setShowModal] = useState(false);
   const [revoking, setRevoking] = useState<McpTokenRow | null>(null);
@@ -69,7 +69,7 @@ export function MeMcpTokensView(): JSX.Element {
       void qc.invalidateQueries({ queryKey: ["mcp", "me"] });
     },
     onError: (e) => {
-      setErr(e instanceof ApiError ? e.detail : "Could not create the key. Try again.");
+      setErr(describeError(e, { action: "create the key" }));
     },
   });
 
@@ -77,12 +77,17 @@ export function MeMcpTokensView(): JSX.Element {
     mutationFn: (id: string) => client.delete(`/api/v1/me/mcp-tokens/${encodeURIComponent(id)}`),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["mcp", "me"] });
-      toast("Key revoked.");
+      notifyDone("Key revoked.");
     },
     onError: (e) => {
-      setErr(e instanceof ApiError ? e.detail : "Could not revoke the key. Try again.");
+      setErr(describeError(e, { action: "revoke the key" }));
     },
   });
+
+  const loadError = useMemo(
+    () => (listQ.error ? describeError(listQ.error, { action: "load your keys" }) : null),
+    [listQ.error],
+  );
 
   if (listQ.isPending) {
     return (
@@ -92,7 +97,13 @@ export function MeMcpTokensView(): JSX.Element {
     );
   }
   if (listQ.isError) {
-    return <ErrorState message="Lumogis couldn't load your keys." onRetry={() => void listQ.refetch()} />;
+    return (
+      <ErrorState
+        message={loadError?.message ?? "Lumogis couldn't load your keys."}
+        details={loadError?.details}
+        onRetry={() => void listQ.refetch()}
+      />
+    );
   }
 
   const keys = listQ.data ?? [];
@@ -106,11 +117,7 @@ export function MeMcpTokensView(): JSX.Element {
 
   return (
     <div className="flex flex-col gap-2">
-      {err ? (
-        <Alert variant="destructive" className="max-w-2xl">
-          <AlertDescription>{err}</AlertDescription>
-        </Alert>
-      ) : null}
+      <ErrorAlert error={err} className="max-w-2xl" />
 
       <PageSection
         title="Your keys"

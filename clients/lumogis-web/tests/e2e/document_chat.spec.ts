@@ -7,6 +7,12 @@
 // deterministically asserts the assistant response renders and the Context-used strip shows
 // when citations are returned — without depending on a seeded document, Qdrant chunks, or a
 // live LLM (the seeded round-trip is LUM-503).
+//
+// LUM-972: the mocked citation carries page_start/page_end, so the strip reads
+// "chunks 2 (p. 2)". The chat "Looked at" pill page is covered by Vitest only
+// (SourcePills.test.tsx): the same mocked citation shape here would re-assert client
+// formatting already unit-tested, and the server side is computed in Core (vacuous-test
+// principle).
 
 import { test, expect, type Route } from "@playwright/test";
 
@@ -27,7 +33,7 @@ function buildChatSse(): string {
       choices: [{ index: 0, delta: { role: "assistant", content: "" }, finish_reason: null }],
       lumogis: {
         context_citations: [
-          { chunk_index: 2, file_path: MOCK_FILE_PATH, score: 0.92, score_kind: "rerank" },
+          { chunk_index: 2, file_path: MOCK_FILE_PATH, score: 0.92, score_kind: "rerank", page_start: 2, page_end: 2 },
         ],
       },
     },
@@ -81,30 +87,59 @@ async function mockDocumentChatRoutes(page: import("@playwright/test").Page): Pr
   });
 }
 
-test.describe("LUM-502 document chat (/documents/:documentId/chat)", () => {
+const VIEWPORTS = [
+  { label: "1280", size: { width: 1280, height: 800 } },
+  { label: "390", size: { width: 390, height: 844 } },
+] as const;
+
+for (const vp of VIEWPORTS) {
+  test.describe(`LUM-502 document chat (/documents/:documentId/chat, ${vp.label})`, () => {
+    test.use({ viewport: vp.size });
+    test.skip(!hasSmokeCreds, smokeCredsSkipMessage);
+
+    test("send a message: assistant response renders with the Context used strip", async ({
+      page,
+    }) => {
+      await mockDocumentChatRoutes(page);
+      await loginWithSmokeCredentials(page);
+
+      await page.goto(`/documents/${DOCUMENT_ID}/chat`);
+
+      // Title (mocked detail) + empty state before any message.
+      await expect(page.getByRole("heading", { name: MOCK_TITLE })).toBeVisible({ timeout: 15_000 });
+      await expect(page.getByText("Ask about this document")).toBeVisible();
+
+      await page.getByPlaceholder("Ask about this document…").fill("What does this say?");
+      await page.getByRole("button", { name: "Send" }).click();
+
+      // Assistant reply streamed from the mocked SSE.
+      await expect(page.getByText(ASSISTANT_REPLY)).toBeVisible({ timeout: 15_000 });
+
+      // Context used strip is shown because the stream returned citations.
+      const strip = page.getByTestId("context-used-strip");
+      await expect(strip).toBeVisible();
+      await expect(strip).toContainText("Context used: chunks 2 (p. 2)");
+    });
+  });
+}
+
+// LUM-1047: the document chat composer (no paperclip, one model so no chip) is one row on a phone.
+test.describe("LUM-1047 document chat composer (390, touch)", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
   test.skip(!hasSmokeCreds, smokeCredsSkipMessage);
 
-  test("send a message: assistant response renders with the Context used strip", async ({
-    page,
-  }) => {
+  test("is one row with a usable text box", async ({ page }) => {
     await mockDocumentChatRoutes(page);
     await loginWithSmokeCredentials(page);
-
     await page.goto(`/documents/${DOCUMENT_ID}/chat`);
-
-    // Title (mocked detail) + empty state before any message.
     await expect(page.getByRole("heading", { name: MOCK_TITLE })).toBeVisible({ timeout: 15_000 });
-    await expect(page.getByText("Ask about this document")).toBeVisible();
-
-    await page.getByPlaceholder("Ask about this document…").fill("What does this say?");
-    await page.getByRole("button", { name: "Send" }).click();
-
-    // Assistant reply streamed from the mocked SSE.
-    await expect(page.getByText(ASSISTANT_REPLY)).toBeVisible({ timeout: 15_000 });
-
-    // Context used strip is shown because the stream returned citations.
-    const strip = page.getByTestId("context-used-strip");
-    await expect(strip).toBeVisible();
-    await expect(strip).toContainText("Context used: chunks 2");
+    const form = page.locator("form[data-slot='chat-composer']");
+    const text = (await form.getByRole("textbox").boundingBox())!;
+    const send = (await form.getByRole("button", { name: "Send", exact: true }).boundingBox())!;
+    expect(text.width).toBeGreaterThanOrEqual(119);
+    // The text box starts at two lines (minRows 2) and the buttons sit at its bottom, so the
+    // button's top is inside the text box's vertical span: one row, not two.
+    expect(send.y).toBeGreaterThanOrEqual(text.y - 12);
+    expect(send.y + send.height).toBeLessThanOrEqual(text.y + text.height + 12);
   });
 });

@@ -9,6 +9,8 @@
 
 import type { ReactNode } from "react";
 
+import { useVisualViewportHeight } from "../hooks/useVisualViewportHeight";
+import { IosInstallSheet } from "./IosInstallSheet";
 import { AppSidebar } from "./shell/AppSidebar";
 import { MobileNav } from "./shell/MobileNav";
 import { ShellBanners } from "./shell/ShellBanners";
@@ -25,6 +27,8 @@ export interface AppShellProps {
 }
 
 export function AppShell({ children, nav, activeKey, onNavigate }: AppShellProps): JSX.Element {
+  // LUM-1047: on a phone the shell follows the visible viewport (keyboard, pan).
+  useVisualViewportHeight();
   return (
     <TooltipProvider>
       <div className="lumogis-shell" data-testid="lumogis-shell">
@@ -54,6 +58,8 @@ export function AppShell({ children, nav, activeKey, onNavigate }: AppShellProps
             pendingApprovals={nav.pendingApprovals}
           />
         </div>
+        {/* LUM-988: iPhone "Add to Home Screen" sheet; renders nothing anywhere else. */}
+        <IosInstallSheet />
       </div>
     </TooltipProvider>
   );

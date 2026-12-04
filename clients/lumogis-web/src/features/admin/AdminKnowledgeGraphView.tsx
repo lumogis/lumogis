@@ -12,8 +12,9 @@
 // confirmed in an AlertDialog. The written steps for a source checkout stay visible
 // because they are the page's only way to turn it on there.
 
+import { notifyDone } from "@/copy/feedback";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { cn } from "@/lib/utils";
 
@@ -27,6 +28,7 @@ import {
   KNOWLEDGE_GRAPH_QUERY_KEY,
 } from "../../api/knowledgeGraph";
 import { useAuth } from "../../auth/AuthProvider";
+import { ErrorAlert } from "../../components/page/ErrorAlert";
 import { ErrorState } from "../../components/page/ErrorState";
 import { LoadingPlaceholder, SkeletonText } from "../../components/page/LoadingState";
 import { PageSection } from "../../components/page/PageSection";
@@ -44,6 +46,7 @@ import { Alert, AlertDescription } from "../../components/ui/alert";
 import { Button } from "../../components/ui/button";
 import { Checkbox } from "../../components/ui/checkbox";
 import { Label } from "../../components/ui/label";
+import { describeError, errorCodeOf, type DescribedError } from "../../copy/errors";
 import {
   ADMIN_DIAGNOSTICS_PATH,
   ENABLE_ENV_LINES,
@@ -55,14 +58,18 @@ import {
   turnOnLabel,
 } from "./knowledgeGraphCopy";
 
-function actionError(e: unknown): string {
-  if (e instanceof ApiError && e.status === 409) {
-    if (e.detail === "busy") return "The graph is already starting or stopping. Wait for it to finish.";
-    if (e.detail === "blocked") return "The graph cannot be changed from here right now. See the note on this page.";
-    if (e.detail === "needs_confirmation") return "Confirm first that you want to turn it on on this machine.";
-  }
-  if (e instanceof ApiError && e.status === 403) return "Admin role required.";
-  return "That did not work. Try again.";
+const ACTION_CODES = {
+  busy: "The graph is already starting or stopping. Wait for it to finish.",
+  blocked: "The graph cannot be changed from here right now. See the note on this page.",
+  needs_confirmation: "Confirm first that you want to turn it on on this machine.",
+} as const;
+
+function actionError(e: unknown, action: string): DescribedError {
+  return describeError(e, {
+    action,
+    codes: ACTION_CODES,
+    statuses: { 403: "Admin role required." },
+  });
 }
 
 export function AdminKnowledgeGraphView(): JSX.Element {
@@ -82,22 +89,23 @@ export function AdminKnowledgeGraphView(): JSX.Element {
   const [confirmingOn, setConfirmingOn] = useState(false);
   const [understood, setUnderstood] = useState(false);
   const [confirmingOff, setConfirmingOff] = useState(false);
-  const [message, setMessage] = useState<string | null>(null);
+  const [message, setMessage] = useState<DescribedError | null>(null);
 
   const refresh = () => qc.invalidateQueries({ queryKey: KNOWLEDGE_GRAPH_QUERY_KEY });
   const enable = useMutation({
     mutationFn: (confirm: boolean) => enableKnowledgeGraph(client, confirm),
     onSuccess: () => {
       setMessage(null);
+      notifyDone("Knowledge graph turned on.");
       setConfirmingOn(false);
       setUnderstood(false);
       void refresh();
     },
     onError: (e) => {
-      if (e instanceof ApiError && e.status === 409 && e.detail === "needs_confirmation") {
+      if (e instanceof ApiError && e.status === 409 && errorCodeOf(e) === "needs_confirmation") {
         setConfirmingOn(true);
       }
-      setMessage(actionError(e));
+      setMessage(actionError(e, "turn the knowledge graph on"));
       void refresh();
     },
   });
@@ -105,15 +113,27 @@ export function AdminKnowledgeGraphView(): JSX.Element {
     mutationFn: () => disableKnowledgeGraph(client),
     onSuccess: () => {
       setMessage(null);
+      notifyDone("Knowledge graph turned off.");
       setConfirmingOff(false);
       void refresh();
     },
     onError: (e) => {
       setConfirmingOff(false);
-      setMessage(actionError(e));
+      setMessage(actionError(e, "turn the knowledge graph off"));
       void refresh();
     },
   });
+
+  const loadError = useMemo(
+    () =>
+      q.error
+        ? describeError(q.error, {
+            action: "load the knowledge graph status",
+            statuses: { 403: "Admin role required for the knowledge graph page." },
+          })
+        : null,
+    [q.error],
+  );
 
   if (q.isPending) {
     return (
@@ -126,16 +146,13 @@ export function AdminKnowledgeGraphView(): JSX.Element {
   // While the graph changes Core restarts and requests fail for a moment: keep the
   // last answer on screen rather than flashing an error.
   if (q.isError && !q.data) {
-    const err = q.error;
-    const detail =
-      err instanceof ApiError
-        ? err.status === 401
-          ? "Not signed in or session expired."
-          : err.status === 403
-            ? "Admin role required for the knowledge graph page."
-            : err.detail
-        : "Knowledge graph status unavailable.";
-    return <ErrorState message={detail} onRetry={() => void q.refetch()} />;
+    return (
+      <ErrorState
+        message={loadError?.message ?? "Lumogis couldn't load the knowledge graph status."}
+        details={loadError?.details}
+        onRetry={() => void q.refetch()}
+      />
+    );
   }
 
   const status = q.data!;
@@ -187,11 +204,7 @@ export function AdminKnowledgeGraphView(): JSX.Element {
               <AlertDescription>{copy.blockText}</AlertDescription>
             </Alert>
           ) : null}
-          {message ? (
-            <Alert variant="destructive">
-              <AlertDescription>{message}</AlertDescription>
-            </Alert>
-          ) : null}
+          <ErrorAlert error={message} />
         </div>
 
         {status.turn_on.available && !confirmingOn ? (

@@ -12,6 +12,8 @@ from services.batch_queue import register_batch_handler
 from services.entities import extract_entities
 from services.entities import store_entities
 
+from services import ollama_model_install
+
 
 class EntitiesExtractPayload(BaseModel):
     text: str
@@ -19,7 +21,9 @@ class EntitiesExtractPayload(BaseModel):
     evidence_type: Literal["SESSION", "DOCUMENT"] = "SESSION"
 
 
-@register_batch_handler("entities_extract", EntitiesExtractPayload)
+@register_batch_handler(
+    "entities_extract", EntitiesExtractPayload, ready=ollama_model_install.jobs_may_run
+)
 def handle(*, user_id: str, payload: EntitiesExtractPayload, job_id: int) -> None:
     entities = extract_entities(payload.text, user_id=user_id)
     store_entities(

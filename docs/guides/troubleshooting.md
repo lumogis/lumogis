@@ -1,104 +1,206 @@
 # Troubleshooting
 
-Common setup and runtime issues.
+Find what you see, try the most likely fix first. Commands run in the folder that holds `docker-compose.yml`. Each entry says what you see, what to check, and the fix. If it does not help, `docker compose logs <service> | tail -50` shows what a service last said, and the [help page](../help.md) lists where else to look.
 
 ---
 
-## Ollama model pull fails
+## Lumogis did not start: a data folder does not look right
 
-**Symptoms:** `docker compose up` hangs or exits with a pull error from the Ollama container.
+**Symptoms:** Lumogis Web does not open, or says it cannot reach Lumogis. `docker compose logs orchestrator | tail -20` shows a message like:
 
-**Causes and fixes:**
-
-- **Disk space** — model files are several GB. Run `df -h` and free space if needed.
-- **Network** — Ollama pulls from `registry.ollama.ai`. Check that outbound HTTPS is not blocked.
-- **Retry** — run `docker compose restart ollama` and check logs with `docker compose logs -f ollama`.
-
----
-
-## `ping()` failure on startup — Qdrant or Postgres unreachable
-
-**Symptoms:** Orchestrator exits immediately with `STARTUP FAILED: <backend> is unreachable`.
-
-**Causes and fixes:**
-
-- Qdrant and Postgres are hard requirements — the orchestrator will not start if either is unreachable. With Docker-first healthchecks, `depends_on: condition: service_healthy` should prevent this on a clean start.
-- If it still occurs: run `docker compose ps` to see which service is unhealthy.
-- Check the failing service's logs: `docker compose logs -f <service>`.
-- Restart the full stack: `docker compose up -d`. Services restart automatically (`restart: unless-stopped`).
-
----
-
-## Embedding model not available — search and ingest unavailable
-
-**Symptoms:** `GET /` returns `"embedding_model_ready": false`. Search, ingest, and RAG return HTTP 503.
-
-**Cause:** The embedding model (`nomic-embed-text` by default) has not been pulled into Ollama yet. On first start, the orchestrator entrypoint script pulls it automatically — but this can fail on slow or metered connections.
-
-**Fixes:**
-
-1. Check the entrypoint log: `docker compose logs orchestrator | grep entrypoint`
-2. Pull manually via the dashboard: open **http://localhost:8000/dashboard → Settings → Models** and click Pull next to `nomic-embed-text`.
-3. Or pull via CLI: `docker exec lumogis-ollama-1 ollama pull nomic-embed-text`
-4. After a successful pull, click **Restart** in the dashboard, or run `docker compose restart orchestrator`.
-
----
-
-## GPU not detected by Docker
-
-**Symptoms:** GPU is available on the host but Docker containers cannot see it.
-
-**Causes and fixes:**
-
-- `nvidia-container-toolkit` must be installed and the Docker daemon restarted after installation. See the [NVIDIA Container Toolkit install guide](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/install-guide.html).
-- Verify with: `docker run --rm --gpus all nvidia/cuda:12.0-base nvidia-smi`
-- Check driver version: `nvidia-smi` on the host. Driver must support the CUDA version used by the image.
-
----
-
-## LibreChat cannot reach the orchestrator
-
-**Symptoms:** LibreChat shows a connection error when sending messages.
-
-**Causes and fixes:**
-
-- Both services must be on the same Docker Compose network. Check `docker network inspect lumogis_default` (or the network name defined in `docker-compose.yml`).
-- Confirm the orchestrator URL in LibreChat's config matches the service name in Compose (e.g. `http://orchestrator:8000`).
-- Run `docker compose logs -f librechat` for the specific error.
-
----
-
-## Qdrant vector dimension mismatch
-
-**Symptoms:** Qdrant returns a `{"status": "error", "result": null}` on search or upsert after changing the embedding model.
-
-**Cause:** Each Qdrant collection is created with a fixed vector size. Switching embedding models (e.g. from Nomic Embed 768-dim to a 1536-dim model) requires dropping and recreating the collections.
-
-**Fix:**
-
-```bash
-# Stop the stack
-docker compose down
-
-# Delete the Qdrant volume
-docker volume rm lumogis_qdrant_data   # adjust name if different
-
-# Restart — collections are recreated on orchestrator startup
-docker compose up
+```
+STARTUP FAILED: Lumogis will not start because these data folders do not look like the ones it was using:
+- Uploaded documents (/workspace/uploads): its marker file .lumogis-folder is gone. Set by WORKSPACE_HOST_DIR.
 ```
 
-All previously indexed documents will need to be re-ingested.
-
----
-
-## Dashboard “Save & restart” fails (stack-control / Docker socket)
-
-**Symptoms:** `permission denied while trying to connect to the docker API at unix:///var/run/docker.sock` in `docker compose logs stack-control`, or a restart error in the dashboard that now includes the stack-control message.
-
-**Cause:** The `stack-control` service must mount the host’s Docker socket. The image uses an **entrypoint** that reads the socket’s group at **container start** and adds the `appuser` to that group so `docker compose restart` works on Linux, Docker Desktop (macOS/Windows), and different distros without setting `DOCKER_GID` in `.env`.
+**What it means:** Lumogis writes a small hidden file, `.lumogis-folder`, into each folder it keeps your data in (workspace, uploaded documents, capture photos and voice notes, backups, and the inbox when it is somewhere else) and remembers that it did so. If a folder it marked has lost that file, the folder is almost certainly not the one Lumogis was using: a disk or network share that is not mounted, a bind to the wrong path, or a restore that brought back only part of Lumogis. Starting anyway would show an empty library and report every file as missing. Nothing has been changed by the refused start.
 
 **Fixes:**
 
-- Confirm compose still has `- /var/run/docker.sock:/var/run/docker.sock` for `stack-control`.
-- **Recreate** the container after upgrading: `docker compose build stack-control && docker compose up -d stack-control`.
-- If you use a **custom** socket path, mount it at `/var/run/docker.sock` inside the container or adjust the stack-control service (advanced).
+- **A disk or folder is not mounted.** Mount it, check the variable named in the message (`WORKSPACE_HOST_DIR`, `BACKUP_HOST_DIR`, …) in `.env`, and run `docker compose up -d`. In a checkout of the Lumogis repository, `make doctor` also shows where each folder is expected and whether its marker is there.
+- **"belongs to a different Lumogis database".** The folder holds data from another Lumogis. If you are restoring, finish the restore first (database and files together, see [Backup and restore](backup-restore.md)).
+- **"the database lists N files here but none of the M checked exist".** The first start after an update checks up to 20 of the newest uploaded files. If none are there, the folder is not where Lumogis looks. If you removed those files yourself on purpose, use the override below.
+- **"cannot read or write it".** Fix the folder's owner (the message names the user id Lumogis runs as). The override cannot fix this.
+- **You are starting these folders fresh on purpose** (a new empty disk, a deliberate reset): add `LUMOGIS_MOUNT_CHECK_RESET=<ids>` (the folder ids from the message, or `all`) to `.env`, run `docker compose up -d` once, then **remove the line again**. It re-marks only the folders that would otherwise refuse, and Settings → Health and backups shows a warning while it is set.
+- **A folder inside the container itself** (`CAPTURE_MEDIA_ROOT` or `LUMOGIS_UPLOADS_PATH` pointing somewhere that is not a mounted volume) is marked at the first start and refused after the container is recreated, because its files really are gone. Mount it.
+
+---
+
+## Lumogis Web doesn't open
+
+**What you see:** the browser says it cannot connect, or the page never loads.
+
+**Check:**
+
+- **Docker is not running.** `docker version` shows a **Client** section but no **Server** section, or an error. Start Docker Desktop (or `sudo systemctl start docker` on Linux), then `docker compose up -d`.
+- **Lumogis is still starting.** `docker compose ps` shows services as `starting` or `unhealthy`. The first start takes several minutes while models download (see [The first download seems stuck](#the-first-download-seems-stuck)).
+- **Port 80 is in use** by something else on this computer. `docker compose ps` shows `caddy` not running, or `docker compose up` printed `address already in use`. See **Port already in use** in the [quickstart's Common errors](../deployment/quickstart.md#common-errors).
+- **Core refused to start.** `docker compose logs orchestrator | tail -20` mentions **data folders**: see [Lumogis did not start](#lumogis-did-not-start-a-data-folder-does-not-look-right) above.
+
+**Fix:** start Docker, wait for `docker compose ps` to show **healthy**, then open `http://localhost` on the computer that runs Lumogis.
+
+**Still stuck?** `docker compose logs caddy orchestrator | tail -50`.
+
+---
+
+## The first download seems stuck
+
+**What you see:** Lumogis opens but the AI does not answer yet, or the first page says it is downloading its AI models.
+
+**Check:**
+
+- **The size.** The first download is about **8.5 GB** on Intel/AMD and about **7.5 GB** on ARM (measured 2026-11-24): the Lumogis images, Ollama, the speech engine and three models. It takes about 45 minutes at 25 Mbit/s, 12 minutes at 100 Mbit/s and 3 minutes at 500 Mbit/s, plus a few minutes to unpack.
+- **Progress.** Lumogis Web opens straight away and shows the model download on its first page (and, once you are signed in, in a notice at the top of every page). `docker compose up -d` no longer waits for the models. `docker compose logs -f ollama orchestrator` shows each model as it downloads (`event=ollama_model_install` in the orchestrator log).
+- **Disk space.** You need at least 30 GB free; "not enough free disk space" on the first page means the AI model does not fit. `df -h` shows it; in Docker Desktop, check the disk limit in its **Settings → Resources**.
+- **Documents you added meanwhile** wait and are read once the models are there. If the download keeps failing, they wait for up to two hours, then Lumogis reads them without the chat model, which means no names are picked out of them. Once the model is present, read such a document again from **Library** (re-ingest).
+- **The network.** Your computer must reach `registry.ollama.ai`, `ghcr.io` and `huggingface.co` over HTTPS. A work network, VPN or proxy that blocks one of them stops that part of the download.
+
+**Fix:** free disk space or fix the network. Lumogis tries again every few minutes and downloads resume where they stopped; `docker compose up -d` also restarts it. To pull the models by hand:
+
+```bash
+docker compose exec ollama ollama pull nomic-embed-text
+docker compose exec ollama ollama pull llama3.2:3b
+```
+
+**Still stuck?** `docker compose logs ollama | tail -50`.
+
+---
+
+## The AI isn't answering
+
+**What you see:** chat spins, shows an error, or search says the embedding model is not ready.
+
+**Check:**
+
+- **A model is still downloading.** `docker compose logs orchestrator | grep ollama_model_install`, and **Settings → Health and backups** → **Local AI models** (admins) shows which models are present.
+- **Not enough memory.** Lumogis needs 8 GB, and the chat model takes about 2.7 GB of it while loaded. In Docker Desktop, give it at least 8 GB in **Settings → Resources**. A bigger chat model needs more: see [A bigger chat model](../deployment/quickstart.md#a-bigger-chat-model-optional).
+- **A cloud model is switched off by your privacy choice.** **Settings → Online or local AI** shows whether online models are allowed.
+- **"Embedding model not ready".** Search and adding documents answer with an error until `nomic-embed-text` is on the computer.
+
+**Fix:** for the embedding model, pull it, then restart Lumogis's core service:
+
+```bash
+docker compose exec ollama ollama pull nomic-embed-text
+docker compose restart orchestrator
+```
+
+An admin can also pull it from **Settings → Health and backups** → **Local AI models**.
+
+**Still stuck?** `docker compose logs orchestrator | tail -50`.
+
+---
+
+## It's slow
+
+**What you see:** answers take a long time, or the computer struggles while Lumogis works.
+
+**Check:**
+
+- **Memory and model size.** A computer with 8 GB and a bigger chat model swaps to disk and slows down. Use the default `llama3.2:3b` unless you have about 16 GB.
+- **No graphics card.** Lumogis runs on the CPU. A GPU is optional and only makes answers faster: see [GPU setup](gpu-setup.md).
+- **First indexing.** Many documents take time the first time. Search works on what is already indexed while the rest finishes.
+
+**Fix:** close other heavy programs, stay on the default model, and give indexing time. If a GPU is installed but not used, see [GPU not detected by Docker](#gpu-not-detected-by-docker).
+
+**Still stuck?** `docker compose logs orchestrator | tail -50`.
+
+---
+
+## My phone can't reach Lumogis
+
+**What you see:** Lumogis opens on the computer but not on a phone or another computer, or the microphone and "install app" do not work.
+
+**Check:**
+
+- **Use the computer's network address, not `localhost`.** `localhost` always means the device you are typing on. Use the computer's name or its IP address on your network.
+- **Same Wi-Fi.** The phone must be on the same network as the computer.
+- **The computer's firewall** must allow port 80 (and 443 if you use a secure address).
+- **Microphone, installing the app and notifications** need a secure (HTTPS) address, which browsers require. An admin turns it on in **Settings → Home address**: see [Secure address at home](../deployment/remote-access.md#secure-address-at-home).
+
+**Fix:** open the network address on the phone. For the microphone or the installed app, set up the secure address.
+
+**Still stuck?** `docker compose logs caddy | tail -50`, and [Remote access](../deployment/remote-access.md).
+
+---
+
+## A mailbox doesn't sync
+
+**What you see:** a mailbox shows an error, or no new mail arrives.
+
+**Check:** the mailbox's health line in **Settings → Email accounts** says what failed. Most often it is a wrong password (use an app password where your provider needs one) or a sign-in that has expired. For Outlook and Gmail sign-in, see [OAuth email setup](../operators/oauth-email-setup.md).
+
+**Fix:** correct the password or sign in again in **Settings → Email accounts**.
+
+### The form said it won't sync until an admin restarts Lumogis
+
+A default install never shows this. It appears when the household has tightened which outside addresses Lumogis may contact. Two cases:
+
+- **"restricts outbound connections at start-up".** The outbound ceiling (`LUMOGIS_FF_EGRESS_GUARD_CEILING`) fixes its list of allowed addresses when Lumogis starts. After the member finishes adding the mailbox, an admin runs `docker compose restart orchestrator`.
+- **"automatic updates to the outbound connection rules are switched off".** `LUMOGIS_EGRESS_ALLOW_WATCH=0` is set for the outbound proxy, so it does not notice new mailboxes. An admin runs `docker compose restart egress-proxy`, or better removes that `=0` setting so the proxy picks up new mailboxes by itself.
+
+**Still stuck?** `docker compose logs orchestrator | tail -50`.
+
+---
+
+## Windows: Docker Desktop or WSL problems
+
+**What you see:** Docker Desktop will not start, says WSL is missing, or Lumogis is very slow on Windows.
+
+Windows 10 and 11 with Docker Desktop on WSL 2 **should work, but the release checks do not test Windows**, so expect to do some of the setup yourself.
+
+**Check:**
+
+- **WSL 2 is installed and Docker Desktop uses it.** In a PowerShell window, `wsl --status` shows the default version; Docker Desktop's **Settings → General** has **Use the WSL 2 based engine**.
+- **Virtualisation is on** in the computer's firmware (BIOS/UEFI). Without it, WSL 2 and Docker Desktop cannot start.
+- **Memory.** Give Docker Desktop at least 8 GB in **Settings → Resources**.
+- **Where the install folder lives.** Keep the folder with `docker-compose.yml` inside the WSL file system (for example under your Linux home folder), not on `C:\`. It is much faster.
+
+**Fix:** install or update WSL (`wsl --install`), restart Windows, start Docker Desktop, then `docker compose up -d`.
+
+**Still stuck?** Docker Desktop's own troubleshooting pages cover its start-up problems.
+
+---
+
+## Advanced
+
+### Qdrant or Postgres unreachable at start-up
+
+**What you see:** the orchestrator exits at once with `STARTUP FAILED: <backend> is unreachable`.
+
+Qdrant and Postgres are required: Lumogis will not start without them. On a clean start Compose waits for both to be healthy, so this usually means one of them is unhealthy.
+
+- `docker compose ps` shows which service is not healthy.
+- `docker compose logs <service> | tail -50` shows why.
+- `docker compose up -d` restarts the stack. Services restart automatically (`restart: unless-stopped`).
+
+### Qdrant vector dimension mismatch
+
+**What you see:** Qdrant returns `{"status": "error", "result": null}` on search or save after you changed the embedding model.
+
+Each Qdrant collection is created with a fixed vector size. Switching embedding models (for example from a 768-dimension model to a 1536-dimension one) means dropping and recreating the collections. **All indexed documents are indexed again afterwards.**
+
+```bash
+docker compose down
+docker volume rm <project>_qdrant_data   # <project> is the folder name; `docker volume ls` shows it
+docker compose up -d
+```
+
+### GPU not detected by Docker
+
+**What you see:** the computer has an NVIDIA GPU, but containers cannot use it.
+
+- `nvidia-container-toolkit` must be installed and the Docker service restarted afterwards. See the [NVIDIA Container Toolkit install guide](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/install-guide.html).
+- Check with `docker run --rm --gpus all nvidia/cuda:12.0-base nvidia-smi`.
+- `nvidia-smi` on the computer shows the driver version, which must support the CUDA version in the image.
+
+A GPU is optional: see [GPU setup](gpu-setup.md).
+
+### Turning the knowledge graph on, or a restart, fails (stack-control and the Docker socket)
+
+**What you see:** `permission denied while trying to connect to the docker API at unix:///var/run/docker.sock` in `docker compose logs stack-control`, or an error from the button that turns the knowledge graph on or restarts a service.
+
+The `stack-control` service must mount the computer's Docker socket. Its start-up script reads the socket's group and adds its user to it, so restarts work on Linux and Docker Desktop without setting `DOCKER_GID` in `.env`.
+
+- Confirm `docker-compose.yml` still has `- /var/run/docker.sock:/var/run/docker.sock` for `stack-control`.
+- Recreate the service after an update: `docker compose up -d --force-recreate stack-control`. (In a source checkout, `docker compose build stack-control` first.)
+- With a custom socket path, mount it at `/var/run/docker.sock` inside the container.

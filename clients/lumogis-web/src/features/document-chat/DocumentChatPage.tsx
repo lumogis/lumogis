@@ -3,6 +3,9 @@
 //
 // Document-scoped chat — conversation pinned to one library document (LUM-175).
 
+import { PageHeader } from "../../components/page/PageHeader";
+import { help } from "../../copy/help";
+import { pageDocs } from "../../copy/helpDocs";
 import {
   useCallback,
   useEffect,
@@ -18,6 +21,7 @@ import { cn } from "@/lib/utils";
 import type { ChatMessageDTO, DocumentCitationDTO } from "../../api/chat";
 import { CHAT_ERROR_LITERALS } from "../../api/chat";
 import { useAuth } from "../../auth/AuthProvider";
+import { describeError } from "../../copy/errors";
 import { ChatComposer } from "../../components/ChatComposer";
 import { transcribeVoice } from "../../api/voice";
 import { useShellState } from "../../api/meShell";
@@ -27,7 +31,9 @@ import {
   humanizeStoredName,
 } from "../../util/humanizeStoredName";
 import { consumeChatStream } from "../chat/ChatStream";
-import { EmptyState } from "../_shared/EmptyState";
+import { humaniseStreamError } from "../chat/chatErrors";
+import { EmptyState } from "../../components/page/EmptyState";
+import { PersonalInstructionsHint } from "../_shared/PersonalInstructionsHint";
 import { PrivacyBlockedHint } from "../_shared/PrivacyBlockedHint";
 import { catalogHasPrivacyBlock } from "../_shared/privacyBlockCopy";
 import { useModelCatalog } from "../chat/ChatPage";
@@ -145,6 +151,9 @@ export function DocumentChatPage(): JSX.Element {
       { role: "user", content: text },
     ];
 
+    // NOTE (LUM-1015): this page has no idle timeout. Core sends `: ping` heartbeats on this
+    // stream too, so adding one is `createStreamWatchdog` from `../chat/streamWatchdog`, wired
+    // as in ChatPage's `sendTurn`.
     const controller = new AbortController();
     abortRef.current = controller;
 
@@ -188,7 +197,7 @@ export function DocumentChatPage(): JSX.Element {
             ),
           );
         },
-        onError: (msg) => setSubmitError(msg),
+        onError: (msg) => setSubmitError(humaniseStreamError(msg)),
         onDone: () => {
           setMessages((prev) =>
             prev.map((m) =>
@@ -202,7 +211,7 @@ export function DocumentChatPage(): JSX.Element {
       });
     } catch (err) {
       if (!isAbort(err)) {
-        setSubmitError(err instanceof Error ? err.message : "send_failed");
+        setSubmitError(describeError(err, { action: "get an answer" }).message);
       }
       setStreaming(false);
     } finally {
@@ -221,13 +230,16 @@ export function DocumentChatPage(): JSX.Element {
         <Link to={`/documents/${numericId}`} className="text-sm text-accent-text underline underline-offset-2">
           ← Back to document
         </Link>
-        <h1 className="mt-2 mb-0 text-xl font-bold">{displayTitle}</h1>
+        <div className="mt-2">
+          <PageHeader title={displayTitle} info={help.documentChat.about} docs={pageDocs("documentChat")} />
+        </div>
         <MetadataCaption
           value={documentMetadataCaption(numericId, storedName, filePath)}
           label="Copy id"
         />
         {titleError !== null ? <p className="m-0 text-sm text-destructive">{titleError}</p> : null}
         {catalogHasPrivacyBlock(catalog) ? <PrivacyBlockedHint surface="picker" /> : null}
+        <PersonalInstructionsHint />
       </header>
 
       <div className="grid min-h-0 flex-1 grid-rows-[1fr_auto] gap-3 rounded-xl border bg-card p-4">

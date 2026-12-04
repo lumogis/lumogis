@@ -51,21 +51,22 @@ def _tp():
 
 
 class _Provider:
-    def __init__(self, text: str):
+    def __init__(self, text: str, stop_reason: str = "stop"):
         self.text = text
+        self.stop_reason = stop_reason
 
     def chat(self, messages, system=None, max_tokens=None, **kw):
-        return SimpleNamespace(text=self.text)
+        return SimpleNamespace(text=self.text, stop_reason=self.stop_reason)
 
 
 @pytest.fixture
 def llm(monkeypatch):
     """Record every model name asked of ``config.get_llm_provider``."""
-    rec = SimpleNamespace(models=[], text="[]")
+    rec = SimpleNamespace(models=[], text="[]", stop_reason="stop")
 
     def fake(name, *, user_id=None):
         rec.models.append(name)
-        return _Provider(rec.text)
+        return _Provider(rec.text, rec.stop_reason)
 
     monkeypatch.setattr(config, "get_llm_provider", fake)
     return rec
@@ -244,6 +245,7 @@ def test_default_config_call_sites_request_todays_model(
 
 def test_budget_uses_resolved_model_memory(monkeypatch, llm, budgets):
     install(monkeypatch, models={"big": dict(BIG)}, tasks={"session_summary": ["big"]})
+    monkeypatch.setenv("OLLAMA_CONTEXT_LENGTH", "32768")  # BIG's budget is under the ceiling
     llm.text = '{"summary": "s"}'
     memory.summarize_session([{"role": "user", "content": "hi"}], "s1", user_id="u1")
     assert llm.models == ["big"]
@@ -253,6 +255,7 @@ def test_budget_uses_resolved_model_memory(monkeypatch, llm, budgets):
 
 def test_budget_uses_resolved_model_routines(monkeypatch, tmp_path, llm, budgets):
     install(monkeypatch, models={"big": dict(BIG)}, tasks={"routine_weekly_review": ["big"]})
+    monkeypatch.setenv("OLLAMA_CONTEXT_LENGTH", "32768")
     monkeypatch.setattr(task_models, "is_on_box_local", lambda name, **kw: True)
     _run_weekly(monkeypatch, tmp_path)
     assert llm.models == ["big"]
@@ -261,6 +264,7 @@ def test_budget_uses_resolved_model_routines(monkeypatch, tmp_path, llm, budgets
 
 def test_signal_budget_and_call_use_same_model(monkeypatch, budgets, pipeline):
     install(monkeypatch, models={"big": dict(BIG)}, tasks={"signal_enrichment": ["big"]})
+    monkeypatch.setenv("OLLAMA_CONTEXT_LENGTH", "32768")
     seen = {}
 
     def fake(title, content, *, user_id=None, model_override=None, categories=None):
@@ -273,7 +277,7 @@ def test_signal_budget_and_call_use_same_model(monkeypatch, budgets, pipeline):
     assert budgets.trunc == [32768 - 500]
 
 
-def test_dynamic_alias_gets_the_fallback_budget(monkeypatch, llm, budgets, caplog):
+def test_dynamic_alias_gets_the_ollama_ceiling(monkeypatch, llm, budgets, caplog):
     dyn = {
         "qwen": {
             "adapter": "openai",
@@ -288,8 +292,9 @@ def test_dynamic_alias_gets_the_fallback_budget(monkeypatch, llm, budgets, caplo
     with caplog.at_level(logging.WARNING):
         memory.summarize_session([{"role": "user", "content": "hi"}], "s1", user_id="u1")
     assert llm.models == ["qwen"]
-    assert 2048 - 500 in budgets.trunc
-    assert any("No context_budget" in r.getMessage() for r in caplog.records)
+    # LUM-974: a pulled model gets the Ollama ceiling, not the 2048 fallback, and no warning.
+    assert 8192 - 500 in budgets.trunc
+    assert not any("No context_budget" in r.getMessage() for r in caplog.records)
 
 
 # ---------------------------------------------------------------------------
@@ -450,13 +455,11 @@ def _standard_install(monkeypatch, *, ollama_tags, ollama_down=False):
 
 
 def _default_pull() -> list[str]:
-    """OLLAMA_EXTRA_MODELS as shipped in .env.example and the entrypoint fallback."""
+    """OLLAMA_EXTRA_MODELS as shipped in .env.example and as Core defaults it (LUM-1009:
+    the default moved from the entrypoint into ``config.DEFAULT_OLLAMA_EXTRA_MODELS``)."""
     env = (_REPO / ".env.example").read_text()
     shipped = re.search(r"^OLLAMA_EXTRA_MODELS=(.*)$", env, re.M).group(1)
-    entry = (_REPO / "orchestrator/docker-entrypoint.sh").read_text()
-    fallback = re.search(r'OLLAMA_EXTRA_MODELS="\$\{OLLAMA_EXTRA_MODELS-([^}]*)\}"', entry)
-    assert fallback, "entrypoint OLLAMA_EXTRA_MODELS fallback not found"
-    assert shipped.strip() == fallback.group(1).strip(), "the two defaults drifted"
+    assert shipped.strip() == config.DEFAULT_OLLAMA_EXTRA_MODELS, "the two defaults drifted"
     return [t.strip() for t in shipped.replace(",", " ").split() if t.strip()]
 
 
@@ -740,3 +743,57 @@ def test_retired_env_names_not_read_in_code():
             if name in text:
                 offenders.append((rel, name))
     assert offenders == []
+
+
+# ---------------------------------------------------------------------------
+# LUM-974: an answer cut off at max_tokens, per caller kind
+# ---------------------------------------------------------------------------
+
+
+def test_relation_extraction_length_returns_empty(monkeypatch, llm):
+    install(monkeypatch, tasks={})
+    # A cut-off array that would still parse if it were complete.
+    llm.text = '[{"src_name": "Ann", "dst_name": "Bob", "relation_type": "RELATES_TO"}]'
+    llm.stop_reason = "length"
+    assert mcp_write.extract_relations("Ann met Bob.", _two_entities(), user_id="u1") == []
+    llm.stop_reason = "stop"
+    assert len(mcp_write.extract_relations("Ann met Bob.", _two_entities(), user_id="u1")) == 1
+
+
+def test_signal_enrichment_length_returns_empty_without_failure_line(
+    monkeypatch, llm, pipeline, caplog
+):
+    install(monkeypatch, tasks={})
+    llm.text = '{"importance_score": 0.5, "content_summary": "x"}'
+    llm.stop_reason = "length"
+    with caplog.at_level(logging.INFO):
+        assert sp._call_llm("Title", "body", user_id="u1") == {}
+    messages = [r.getMessage() for r in caplog.records]
+    assert any("answer cut off" in m for m in messages)
+    assert not any("LLM call failed" in m for m in messages)
+
+
+def test_weekly_review_length_keeps_prose(monkeypatch, tmp_path):
+    # The review is read, never parsed: a cut-off one is still worth showing.
+    install(monkeypatch, tasks={})
+    monkeypatch.setattr(
+        config,
+        "get_llm_provider",
+        lambda name, *, user_id=None: _Provider("This week you filed two bills and", "length"),
+    )
+    review = _run_weekly(monkeypatch, tmp_path)
+    assert review["prose_summary"] == "This week you filed two bills and"
+
+
+def test_temporal_extract_length_uses_default_and_judge_takes_no_action(monkeypatch, llm):
+    install(monkeypatch, tasks={})
+    tp = _tp()
+    ref = datetime(2026, 7, 3, 6, 0, 0, tzinfo=timezone.utc)
+    llm.text = '{"valid_at": "2026-05-01T00:00:00Z"}'
+    llm.stop_reason = "length"
+    valid_at, status = tp.extract_valid_at("text", ref, "u1")
+    assert (valid_at, status) == (ref, "extract_failed")
+
+    llm.text = '[{"edge_uid": "e1", "verdict": "supersedes", "confidence": 0.9, "reason": "r"}]'
+    cand = [{"edge_uid": "e1", "fact_texts": ["x"]}]
+    assert tp.judge_contradictions("text", cand, "u1", ref) is None

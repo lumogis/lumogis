@@ -44,6 +44,76 @@ function makeChunkObject(content: string, opts: { finish?: "stop" | null; role?:
 }
 
 describe("consumeChatStream", () => {
+  it("LUM-1013: reports the model Core ran once, from the first chunk", async () => {
+    const onModel = vi.fn();
+    const stream = streamFrom([
+      chunk({ ...makeChunkObject("", { role: "assistant" }), model: "llama" }),
+      chunk({ ...makeChunkObject("Hi"), model: "llama" }),
+      chunk(makeChunkObject("!", { finish: "stop" })),
+      chunk("[DONE]"),
+    ]);
+    await consumeChatStream(stream, { onDelta: vi.fn(), onModel });
+    expect(onModel.mock.calls).toEqual([["llama"]]);
+  });
+
+  it("LUM-1013: reports thinking, valid steps and the context fit; never as answer text (W1)", async () => {
+    const onDelta = vi.fn();
+    const onThinking = vi.fn();
+    const onStep = vi.fn();
+    const onContext = vi.fn();
+    const step = { kind: "tool", label: "Searched your files", write: false, ran: true };
+    const docs = { kind: "documents", label: "Searched your documents", count: 3 };
+    const stream = streamFrom([
+      chunk({ ...makeChunkObject("", { role: "assistant" }), lumogis: { context: { history_dropped: 2, history_share: 1.4 } } }),
+      chunk({ ...makeChunkObject(""), lumogis: { step: docs } }),
+      chunk({ ...makeChunkObject(""), lumogis: { thinking: "Let me " } }),
+      chunk({ ...makeChunkObject(""), lumogis: { thinking: "think." } }),
+      chunk({ ...makeChunkObject(""), lumogis: { step } }),
+      // Not valid: unknown kind, no label, not an object. Dropped, no error.
+      chunk({ ...makeChunkObject(""), lumogis: { step: { kind: "other", label: "x" } } }),
+      chunk({ ...makeChunkObject(""), lumogis: { step: { kind: "tool" } } }),
+      chunk({ ...makeChunkObject(""), lumogis: { step: "Searched" } }),
+      // Not valid: empty or non-string thinking.
+      chunk({ ...makeChunkObject(""), lumogis: { thinking: "" } }),
+      chunk({ ...makeChunkObject(""), lumogis: { thinking: 5 } }),
+      chunk(makeChunkObject("The answer.", { finish: "stop" })),
+      chunk("[DONE]"),
+    ]);
+
+    await consumeChatStream(stream, { onDelta, onThinking, onStep, onContext });
+
+    expect(onThinking.mock.calls).toEqual([["Let me "], ["think."]]);
+    expect(onStep.mock.calls).toEqual([[docs], [step]]);
+    expect(onContext).toHaveBeenCalledTimes(1);
+    expect(onContext).toHaveBeenCalledWith({ history_dropped: 2, history_share: 1.4 });
+    // The answer text is only the answer: no thinking, no step.
+    expect(onDelta.mock.calls).toEqual([["The answer."]]);
+  });
+
+  it("LUM-1013: a context fit that is not two finite numbers is ignored (W1)", async () => {
+    const onContext = vi.fn();
+    const stream = streamFrom([
+      chunk({ ...makeChunkObject(""), lumogis: { context: { history_dropped: 1 } } }),
+      chunk({ ...makeChunkObject(""), lumogis: { context: { history_dropped: "1", history_share: 2 } } }),
+      chunk({ ...makeChunkObject(""), lumogis: { context: { history_dropped: 1, history_share: null } } }),
+      chunk({ ...makeChunkObject(""), lumogis: { context: null } }),
+      chunk("[DONE]"),
+    ]);
+    await consumeChatStream(stream, { onDelta: vi.fn(), onContext });
+    expect(onContext).not.toHaveBeenCalled();
+  });
+
+  it("LUM-1013: a stream without any thinking handler still delivers the answer", async () => {
+    const onDelta = vi.fn();
+    const stream = streamFrom([
+      chunk({ ...makeChunkObject(""), lumogis: { thinking: "hmm", step: { kind: "tool", label: "x" } } }),
+      chunk(makeChunkObject("Hi", { finish: "stop" })),
+      chunk("[DONE]"),
+    ]);
+    await consumeChatStream(stream, { onDelta });
+    expect(onDelta.mock.calls).toEqual([["Hi"]]);
+  });
+
   it("LUM-876: reports lumogis.status via onStatus, never as answer text", async () => {
     const onDelta = vi.fn();
     const onStatus = vi.fn();
@@ -244,5 +314,93 @@ describe("consumeChatStream", () => {
     expect(onContextCitations).toHaveBeenCalledWith([
       { chunk_index: 4, file_path: "/doc.pdf", score: 0.9, score_kind: "rerank" },
     ]);
+  });
+
+  it("LUM-994: reports the saved turn's ids from lumogis.conversation, never as answer text", async () => {
+    const onDelta = vi.fn();
+    const onConversation = vi.fn();
+    const conversation = {
+      conversation_id: "00000000-0000-4000-8000-000000000001",
+      user_message_id: "00000000-0000-4000-8000-000000000002",
+      assistant_message_id: "00000000-0000-4000-8000-000000000003",
+    };
+    const stream = streamFrom([
+      chunk({ ...makeChunkObject("", { role: "assistant" }), lumogis: { conversation } }),
+      chunk(makeChunkObject("Hi", { finish: "stop" })),
+      chunk("[DONE]"),
+    ]);
+
+    await consumeChatStream(stream, { onDelta, onConversation });
+
+    expect(onConversation).toHaveBeenCalledTimes(1);
+    expect(onConversation).toHaveBeenCalledWith(conversation);
+    expect(onDelta.mock.calls).toEqual([["Hi"]]);
+  });
+
+  it("LUM-994: ignores a lumogis.conversation that is not three ids (a turn that was not saved)", async () => {
+    const onConversation = vi.fn();
+    const stream = streamFrom([
+      chunk({
+        ...makeChunkObject("", { role: "assistant" }),
+        lumogis: { conversation: { conversation_id: "c", user_message_id: 7 } },
+      }),
+      chunk(makeChunkObject("Hi")),
+      chunk("[DONE]"),
+    ]);
+
+    await consumeChatStream(stream, { onDelta: vi.fn(), onConversation });
+
+    expect(onConversation).not.toHaveBeenCalled();
+  });
+
+  it("LUM-1017: reports lumogis.attachments via onAttachments, never as answer text", async () => {
+    const onDelta = vi.fn();
+    const onAttachments = vi.fn();
+    const attachments = [
+      { attachment_id: "a1", image_sent: false, text: "none" },
+      { attachment_id: "a2", image_sent: true, text: "whole" },
+    ];
+    const stream = streamFrom([
+      chunk({ ...makeChunkObject("", { role: "assistant" }), lumogis: { attachments } }),
+      chunk(makeChunkObject("Hi", { finish: "stop" })),
+      chunk("[DONE]"),
+    ]);
+
+    await consumeChatStream(stream, { onDelta, onAttachments });
+
+    expect(onAttachments).toHaveBeenCalledTimes(1);
+    expect(onAttachments).toHaveBeenCalledWith(attachments);
+    expect(onDelta.mock.calls).toEqual([["Hi"]]);
+  });
+
+  it("LUM-1017: a stream with no lumogis.attachments never calls onAttachments", async () => {
+    const onAttachments = vi.fn();
+    const stream = streamFrom([chunk(makeChunkObject("Hi", { finish: "stop" })), chunk("[DONE]")]);
+    await consumeChatStream(stream, { onDelta: vi.fn(), onAttachments });
+    expect(onAttachments).not.toHaveBeenCalled();
+  });
+
+  it("LUM-1015: onActivity fires for a heartbeat-only chunk and onDelta does not", async () => {
+    const onDelta = vi.fn();
+    const onActivity = vi.fn();
+    const stream = streamFrom([": ping\n\n", ": ping\n\n", chunk(makeChunkObject("Hi")), chunk("[DONE]")]);
+
+    await consumeChatStream(stream, { onDelta, onActivity });
+
+    expect(onActivity).toHaveBeenCalledTimes(4);
+    expect(onDelta).toHaveBeenCalledTimes(1);
+    expect(onDelta).toHaveBeenCalledWith("Hi");
+  });
+
+  it("LUM-1015: onActivity runs before the chunk is parsed", async () => {
+    const order: string[] = [];
+    const stream = streamFrom([chunk(makeChunkObject("Hi")), chunk("[DONE]")]);
+
+    await consumeChatStream(stream, {
+      onActivity: () => order.push("activity"),
+      onDelta: () => order.push("delta"),
+    });
+
+    expect(order.slice(0, 2)).toEqual(["activity", "delta"]);
   });
 });

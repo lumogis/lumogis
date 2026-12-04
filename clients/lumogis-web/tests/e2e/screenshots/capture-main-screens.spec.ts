@@ -126,7 +126,7 @@ test("capture main screens", async ({ browser }) => {
 
   await page.goto("/search");
   await waitForShell(page);
-  await page.getByPlaceholder("Search memories and entities…").waitFor({ timeout: 15_000 });
+  await page.getByPlaceholder("Search memories and entries…").waitFor({ timeout: 15_000 });
   await capture(page, "03-search.png");
 
   await page.goto("/documents");

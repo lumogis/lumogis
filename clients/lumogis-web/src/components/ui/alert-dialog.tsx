@@ -143,7 +143,7 @@ function AlertDialogDescription({
 
 /**
  * The confirming button. A second click within half a second of the first is
- * ignored (LUM-993 plan B review): window.confirm blocked until answered, but
+ * ignored (LUM-993 plan B review): the browser's own confirm box blocked until answered, but
  * this dialog takes a moment to animate closed, and a double-click could run a
  * delete or dismiss twice. A dialog that stays open after a failure can still
  * be confirmed again once the half second has passed.

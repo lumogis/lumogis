@@ -5,3 +5,7 @@
 export function privacyWords(policy: string): string {
   return policy === "allow_cloud" ? "Online AI allowed" : "Local AI only";
 }
+
+/** What an online model receives when one is allowed (LUM-1017 added the files and photos). */
+export const ONLINE_MODEL_RECEIVES =
+  "An online model receives your question, the chat so far, and files and photos attached in a chat, including earlier ones in that chat.";

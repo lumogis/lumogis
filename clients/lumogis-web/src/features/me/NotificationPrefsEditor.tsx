@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Lumogis
 
+import { notifySaved } from "@/copy/feedback";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 
 import type { ApiClient } from "../../api/client";
@@ -111,6 +112,7 @@ export function NotificationPrefsEditor({ client, prefs }: Props): JSX.Element {
       }
       return { previous };
     },
+    onSuccess: () => notifySaved("notification setting"),
     onError: (_err, _item, context) => {
       if (context?.previous) {
         queryClient.setQueryData(["me", "notification-preferences"], context.previous);

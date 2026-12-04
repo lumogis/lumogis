@@ -13,7 +13,6 @@ import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronDown } from "lucide-react";
 
-import { ApiError } from "../../api/client";
 import { fetchMeNotifications } from "../../api/meNotifications";
 import { fetchNotificationPreferences } from "../../api/notificationPreferences";
 import { useAuth } from "../../auth/AuthProvider";
@@ -25,6 +24,7 @@ import { Button } from "../../components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../../components/ui/collapsible";
 import { Label } from "../../components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui/select";
+import { describeError } from "../../copy/errors";
 import {
   Table,
   TableBody,
@@ -94,6 +94,11 @@ export function MeNotificationsView(): JSX.Element {
     return channels.filter((c) => c.active_tier === filter);
   }, [q.data?.channels, filter]);
 
+  const loadError = useMemo(
+    () => (q.error ? describeError(q.error, { action: "load your notification settings" }) : null),
+    [q.error],
+  );
+
   if (q.isPending) {
     return (
       <LoadingPlaceholder label="Loading your notification settings…" className="max-w-2xl">
@@ -103,16 +108,10 @@ export function MeNotificationsView(): JSX.Element {
   }
 
   if (q.isError) {
-    const err = q.error;
-    const detail =
-      err instanceof ApiError
-        ? err.status === 401
-          ? "Your session expired or you are not signed in. Refresh the page or sign in again."
-          : err.detail
-        : "Something went wrong loading notification status.";
     return (
       <ErrorState
-        message={typeof detail === "string" ? detail : "Lumogis couldn't load your notification settings."}
+        message={loadError?.message ?? "Lumogis couldn't load your notification settings."}
+        details={loadError?.details}
         onRetry={() => void q.refetch()}
       />
     );

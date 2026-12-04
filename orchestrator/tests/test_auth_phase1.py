@@ -44,7 +44,8 @@ def _csrf_origin_headers() -> dict[str, str]:
 
 
 class FakeUsersStore:
-    """Tiny in-memory MetadataStore: ``users``, ``auth_sessions``, ``app_settings``."""
+    """Tiny in-memory MetadataStore: ``users``, ``auth_sessions``, ``app_settings``,
+    plus MCP tokens, invites and ``webpush_subscriptions`` (LUM-917)."""
 
     def __init__(self):
         self.rows: dict[str, dict] = {}
@@ -59,6 +60,8 @@ class FakeUsersStore:
         # can be asserted without a real database.
         self.mcp_tokens: dict[str, dict] = {}
         self.invites: dict[str, dict] = {}
+        # LUM-917: Web Push subscriptions, keyed by row id.
+        self.webpush_subscriptions: dict[int, dict] = {}
 
     def ping(self) -> bool:
         return True
@@ -308,6 +311,13 @@ class FakeUsersStore:
             ]
             rows.sort(key=lambda r: r["created_at"], reverse=True)
             return rows[:100]
+
+        if q.startswith("delete from webpush_subscriptions where user_id = %s returning id"):
+            uid = str(p[0])
+            gone = [i for i, row in self.webpush_subscriptions.items() if row["user_id"] == uid]
+            for i in gone:
+                del self.webpush_subscriptions[i]
+            return [{"id": i} for i in gone]
 
         if q.startswith("select id from auth_sessions where user_id ="):
             uid = str(p[0])
