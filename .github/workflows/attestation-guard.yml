@@ -44,7 +44,7 @@ jobs:
           set -euo pipefail
           base="${{ github.event.pull_request.base.sha }}"
           head="${{ github.event.pull_request.head.sha }}"
-          if git diff --name-only "$base" "$head" | grep -qE '^\.github/workflows/'; then
+          if grep -qE '^\.github/workflows/' < <(git diff --name-only "$base" "$head"); then
             echo "changed=true" >> "$GITHUB_OUTPUT"
           else
             echo "changed=false" >> "$GITHUB_OUTPUT"
@@ -193,7 +193,7 @@ jobs:
             echo "::error::$ASSETS must contain exactly one SHA-pinned attest-build-provenance step (found $n_attest)"
             exit 1
           fi
-          if yq e '.jobs[].steps[] | select((.uses // "") | test("^actions/attest-build-provenance@")) | (has("if") or has("continue-on-error"))' "$ASSETS" | grep -qx true; then
+          if grep -qx true < <(yq e '.jobs[].steps[] | select((.uses // "") | test("^actions/attest-build-provenance@")) | (has("if") or has("continue-on-error"))' "$ASSETS"); then
             echo "::error::The attest step in $ASSETS must not have 'if:' or continue-on-error (bypass risk)"
             exit 1
           fi
@@ -202,7 +202,7 @@ jobs:
             echo "::error::Expected job 'record-publish-digests' in $PUBLISH (attestation-verify downloads publish-digests artifact)"
             exit 1
           fi
-          if ! yq e '.jobs["record-publish-digests"].steps[].uses // ""' "$PUBLISH" | grep -q '^actions/upload-artifact@'; then
+          if ! grep -q '^actions/upload-artifact@' < <(yq e '.jobs["record-publish-digests"].steps[].uses // ""' "$PUBLISH"); then
             echo "::error::Job record-publish-digests must include actions/upload-artifact step (publish-digests artifact)"
             exit 1
           fi

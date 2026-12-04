@@ -226,7 +226,7 @@ jobs:
         run: |
           set -euo pipefail
           running=$(docker compose --env-file config/test.env.example ps --services --status running || true)
-          if printf '%s\n' "$running" | grep -qx ollama; then
+          if grep -qx ollama <<<"$running"; then
             echo "FAIL: ollama must not be running in slim web-e2e stack" >&2
             exit 1
           fi

@@ -67,6 +67,17 @@ const DEV_GROUP_TITLE = GROUPS.find((g) => g.id === "developers")!.title;
 const readDoc = (rel: string): string => readFileSync(path.join(REPO, rel), "utf8");
 const isFile = (rel: string): boolean => existsSync(path.join(REPO, rel)) && statSync(path.join(REPO, rel)).isFile();
 const exists = (rel: string): boolean => existsSync(path.join(REPO, rel));
+/**
+ * Paths the public export strips (scripts/public-export-strip-list.txt; the list ships in the
+ * export). A household doc that links into one has a dead link on GitHub, though the file is
+ * here: 0.15.0's README linked docs/release/, and only the public CI saw it.
+ */
+const STRIPPED: string[] = readFileSync(path.join(REPO, "scripts/public-export-strip-list.txt"), "utf8")
+  .split("\n")
+  .map((l) => l.replace(/#.*/, "").trim())
+  .filter(Boolean);
+const existsInExport = (rel: string): boolean =>
+  !STRIPPED.some((s) => rel === s || rel.startsWith(`${s}/`)) && exists(rel);
 
 describe("checker", () => {
   it("githubSlug: simple", () => expect(githubSlug("Sign-in")).toBe("sign-in"));
@@ -279,9 +290,9 @@ describe("household docs and in-app links", () => {
         const [rawFile, rawAnchor] = target.split("#");
         const file = rawFile.split("?")[0];
         const repoRel = file === "" ? doc : path.posix.normalize(path.posix.join(dir, decodeURIComponent(file))).replace(/\/$/, "");
-        const real = resolveRepoPath(repoRel, exists);
+        const real = resolveRepoPath(repoRel, existsInExport);
         if (!real) {
-          problems.push(`${doc}:${line} — ${target} does not exist`);
+          problems.push(`${doc}:${line} — ${target} does not exist in the public tree`);
           continue;
         }
         if (rawAnchor && real.endsWith(".md") && isFile(real)) {

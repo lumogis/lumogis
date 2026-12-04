@@ -176,7 +176,7 @@ jobs:
           set -euo pipefail
           running=$(docker compose -f docker-compose.yml -f docker-compose.web-e2e-ollama-ci.yml \
             --env-file config/test.env.example ps --services --status running || true)
-          if ! printf '%s\n' "$running" | grep -qx ollama; then
+          if ! grep -qx ollama <<<"$running"; then
             echo "FAIL: ollama must be running for the mutation subset (got: ${running:-<none>})" >&2
             exit 1
           fi

@@ -78,7 +78,7 @@ jobs:
         env:
           PR_BODY: ${{ github.event.pull_request.body || '' }}
         run: |
-          if printf '%s' "${PR_BODY}" | grep -qiF '[skip changelog]'; then
+          if grep -qiF '[skip changelog]' <<<"${PR_BODY}"; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"

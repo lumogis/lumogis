@@ -222,10 +222,10 @@ jobs:
         # tesseract and pdftoppm are not on the self-hosted runner image. The real-OCR
         # tests fail (not skip) in CI without them. No-op after the first run.
         run: |
-          command -v tesseract >/dev/null 2>&1 && command -v pdftoppm >/dev/null 2>&1 || {
+          if ! command -v tesseract >/dev/null 2>&1 || ! command -v pdftoppm >/dev/null 2>&1; then
             sudo apt-get update -qq
             sudo apt-get install -y -qq tesseract-ocr poppler-utils
-          }
+          fi
 
       # LUM-718 — the integration lane needs a provisioned database, not just a
       # reachable one: base schema plus every migration. Most of those tests build
@@ -345,7 +345,7 @@ jobs:
         if: github.event_name == 'pull_request'
         run: |
           git fetch origin "${{ github.base_ref }}"
-          if git diff --name-only "origin/${{ github.base_ref }}"...HEAD | grep -qE '^(clients/lumogis-mcp/|scripts/install-cursor-mcp\.sh|Makefile|tests/fixtures/coding_bank\.json|orchestrator/(mcp_server|auth)\.py|orchestrator/(services|routes)/mcp_tokens\.py)'; then
+          if grep -qE '^(clients/lumogis-mcp/|scripts/install-cursor-mcp\.sh|Makefile|tests/fixtures/coding_bank\.json|orchestrator/(mcp_server|auth)\.py|orchestrator/(services|routes)/mcp_tokens\.py)' < <(git diff --name-only "origin/${{ github.base_ref }}"...HEAD); then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
@@ -800,7 +800,7 @@ jobs:
             echo "$out" >&2
             exit 1
           fi
-          echo "$out" | grep -Fq "::warning::OpenAPI breaking gate bypassed (OPENAPI_BREAKING_FAIL_ON=off)" || {
+          grep -Fq "::warning::OpenAPI breaking gate bypassed (OPENAPI_BREAKING_FAIL_ON=off)" <<<"$out" || {
             echo "openapi-breaking-check: missing audit line for OPENAPI_BREAKING_FAIL_ON=off" >&2
             echo "$out" >&2
             exit 1
