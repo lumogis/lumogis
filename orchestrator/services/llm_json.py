@@ -53,3 +53,33 @@ def parse_json_list(text: str) -> list | None:
         if isinstance(data, list):
             return data
     return None
+
+
+def salvage_json_array_items(text: str) -> list[dict]:
+    """Every well-formed object inside the reply's JSON array, in order, or ``[]``.
+
+    For a reply that :func:`parse_json_list` rejects. A small local model often gets
+    a long array right except for one item (a ``'`` closing a ``"`` string, a key
+    with no value, ``None``, a ``//`` comment), and that one slip makes the whole
+    array unparseable. From the first ``[`` on (a reply with no array salvages
+    nothing, as before), each ``{`` is tried as the start of an object; an object
+    that parses is kept whole (nested objects included) and scanning resumes after
+    it, so one broken item costs only itself. Trailing commas are forgiven first.
+    """
+    raw = _TRAILING_COMMA.sub(r"\1", strip_code_fence(text))
+    start = raw.find("[")
+    if start == -1:
+        return []
+    decoder = json.JSONDecoder()
+    found: list[dict] = []
+    i = raw.find("{", start)
+    while i != -1:
+        try:
+            value, end = decoder.raw_decode(raw, i)
+        except ValueError:
+            i = raw.find("{", i + 1)
+            continue
+        if isinstance(value, dict):
+            found.append(value)
+        i = raw.find("{", end)
+    return found

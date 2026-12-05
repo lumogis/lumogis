@@ -29,6 +29,7 @@ from auth import UserContext
 from events import Event
 from models.entities import ExtractedEntity
 from services.llm_json import parse_json_list
+from services.llm_json import salvage_json_array_items
 from visibility import not_hidden_sql
 from visibility import visible_filter
 
@@ -137,6 +138,17 @@ def extract_entities(session_text: str, *, user_id: str | None = None) -> list[E
             response = llm_truncation.require_complete(response, task="entity_extraction")
             data = parse_json_list(response.text)
             if data is not None:
+                break
+            # One broken item used to cost every entity in the reply, and the retry
+            # often slipped too: about 1 document in 4 got none on llama3.2:3b
+            # (0.16.0 release smoke, GRAPH-ENTITIES). Keep the items that parse.
+            salvaged = salvage_json_array_items(response.text)
+            if salvaged:
+                _log.info(
+                    "Entity extraction: reply was not a JSON array; kept %d well-formed item(s)",
+                    len(salvaged),
+                )
+                data = salvaged
                 break
             _log.warning(
                 "Entity extraction: reply was not a JSON array (attempt %d of 2)", attempt + 1

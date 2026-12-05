@@ -7,7 +7,9 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [0.16.0] — 2026-12-05
+## [0.16.1] — 2026-12-05
+
+0.16.0 was tagged but not published: its release check found the name-learning problem below.
 
 ### Added
 
@@ -24,6 +26,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **One broken entry no longer costs Lumogis every name in a document.** With the default local model, about one document in four gave no entries in **What Lumogis knows**: the model's list of names was right except for one broken entry (a quote that does not match, a name with no value), and that one entry made Lumogis discard the whole list, often on the second try too. Now only the broken entry is skipped and the rest are kept.
 - **On a phone, a tap on a button near the bottom of the screen is no longer lost while you type.** The tab bar steps aside while a text field has focus; it used to come back the moment the tap began, which moved the page and lost a tap on a button such as **Save** or **Add label** near the bottom edge. It now comes back a moment later. In the Chats drawer, **Esc** while renaming a chat cancels the rename and leaves the drawer open (it closed the drawer too).
 - **Small fixes in Lumogis Web.** Every close button on a sheet or dialog, the Settings back link and "Your account" are at least 44 px across (they were 41 px). A very long name no longer runs off the edge of a Search result or a remembered item. An empty chat sits in the middle of the screen on a desktop (it sat low).
 

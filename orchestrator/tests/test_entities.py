@@ -231,6 +231,37 @@ class TestExtractEntities:
         assert mock_get_llm.return_value.chat.call_count == 2
 
     @patch("services.entities.config.get_llm_provider")
+    def test_one_broken_item_keeps_the_well_formed_ones(self, mock_get_llm):
+        # Real llama3.2:3b replies to the release-smoke fixture (0.16.0 GRAPH-ENTITIES):
+        # one slip anywhere made the whole array unparseable, the retry often slipped too,
+        # and the document got no entities at all (about 1 run in 4 on CPU).
+        replies = [
+            '[\n  {"name": "Maren Voss", "entity_type": "PERSON",\n'
+            '   "aliases": ["Maren"], "context_tags": ["harbour", "keeper"]},\n'
+            '  {"name": "Tobias Hale", "entity_type": "PERSON",\n'
+            '   "aliases": [], "context_tags": ["bayery", "baker"]},\n'
+            '  {"name": "Councillor Priya Anand", "entity_type": "PERSON",\n'
+            '   "aliases", "context_tags": ["town-government", "law"]} \n]',
+            '[\n  {"name": "Maren Voss", "entity_type": "PERSON",\n'
+            '   "aliases": ["Maren"], "context_tags": ["household", "lore"]},\n'
+            '  {"name": "Councillor Priya Anand", "entity_type": "PERSON",\n'
+            '   "aliases": ["Priya Anand"], "context_tags": ["government", "leader\']},\n'
+            '  {"name": "Jonas Berg", "entity_type": "PERSON",\n'
+            '   "aliases": ["Jonas"], "context_tags": ["engineering"]},\n'
+            '  {"name": "Gull Rock", "entity_type": "GEO", },\n]',
+        ]
+        expected = [["Maren Voss", "Tobias Hale"], ["Maren Voss", "Jonas Berg", "Gull Rock"]]
+        for reply, names in zip(replies, expected):
+            mock_get_llm.reset_mock()
+            mock_get_llm.return_value.chat.return_value = _llm_response(reply)
+
+            result = extract_entities("Notes from the household library.")
+
+            assert [e.name for e in result] == names
+            # Something usable came back, so no second 70-second call on a CPU box.
+            assert mock_get_llm.return_value.chat.call_count == 1
+
+    @patch("services.entities.config.get_llm_provider")
     def test_gives_up_after_two_bad_replies(self, mock_get_llm):
         mock_get_llm.return_value.chat.return_value = _llm_response("sorry, no entities")
 

@@ -6,6 +6,7 @@ import json
 
 import pytest
 from services.llm_json import parse_json_list
+from services.llm_json import salvage_json_array_items
 from services.llm_json import strip_code_fence
 
 
@@ -48,3 +49,27 @@ def test_parse_json_list_forgives_small_slips(text, expected):
 @pytest.mark.parametrize("text", ["", "sorry", '{"a": 1}', '[{"a": "b\']', None])
 def test_parse_json_list_returns_none_when_there_is_no_array(text):
     assert parse_json_list(text) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # One broken object between good ones: the good ones survive.
+        ('[{"a": 1}, {"b": "x\']}, {"c": 3}]', [{"a": 1}, {"c": 3}]),
+        ('[{"a": 1}, {"b", "c": 2}, {"d": 4}]', [{"a": 1}, {"d": 4}]),
+        # Trailing commas and a stray closing bracket.
+        ('[{"a": 1, }, {"b": [2]]}\n]', [{"a": 1}]),
+        # Python words and a comment do not take the neighbours with them.
+        ('[{"a": None}, // note\n {"b": 2}]', [{"b": 2}]),
+        # Nested objects come back whole, not as their inner parts.
+        ('[{"a": {"b": 1}}]', [{"a": {"b": 1}}]),
+        ("", []),
+        (None, []),
+        ("sorry", []),
+        ("[1, 2]", []),
+        # No array, nothing salvaged: a bare object was never an entity list.
+        ('{"a": 1}', []),
+    ],
+)
+def test_salvage_json_array_items_keeps_each_well_formed_object(text, expected):
+    assert salvage_json_array_items(text) == expected
