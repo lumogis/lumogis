@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Live proof that a kind correction relabels the graph node in place (LUM-967).
 
 ``create_node`` MERGEs on label + ``lumogis_id`` + ``user_id``. Projecting a

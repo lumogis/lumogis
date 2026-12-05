@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Postgres storage for the Data check: runs, findings and the checksum cursor (LUM-970)."""
 
 from __future__ import annotations

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Authenticated REST calls for Web Push (Phase 4C). Mirrors OpenAPI façade; no secrets logged.
 

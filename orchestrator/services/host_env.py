@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """The one place Core reads and writes the install folder's ``.env`` (LUM-989).
 
 Before this module, ``routes/admin.py`` and the RC seed script each carried a copy

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 // LUM-988 — the iPhone "add to Home Screen" sheet: when it shows, and when it must not.
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -205,9 +205,20 @@ describe("IosInstallSheet", () => {
     mount();
     await advance(3000);
     expect(screen.getByText("Already added it? Tap Don't show again.")).toBeInTheDocument();
+    // LUM-1048: the cap and the scroll now come from the bottom-sheet primitive, capped to
+    // the visible screen (`.lumogis-layer-viewport`) instead of 85dvh.
     const cls = screen.getByTestId(SHEET).className;
-    expect(cls).toContain("max-h-[85dvh]");
-    expect(cls).toContain("overflow-y-auto");
+    expect(cls).toContain("data-[side=bottom]:max-h-[calc(100%-1.5rem)]");
+    expect(cls).toContain("data-[side=bottom]:overflow-y-auto");
+  });
+
+  it("LUM-1048: the sheet's Close button is Not now (it snoozes and closes)", async () => {
+    mount();
+    await advance(3000);
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    await advance(500);
+    expect(JSON.parse(localStorage.getItem(INSTALL_SHEET_KEY) as string).snoozedUntil).toBe(NOW + 3000 + SNOOZE_MS);
+    expect(sheet()).toBeNull();
   });
 
   it("plain HTTP with no secure address says what needs one; the steps are the browser's", async () => {

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-1009 — the bodies of the tour's steps (components only; the step LIST is tourSteps.tsx).
 // No step asks for an address or a token, and none hedges.
@@ -54,8 +54,8 @@ export function FirstDocumentStep({ busy, onHandoff }: TourStepProps): JSX.Eleme
         Upload a file, such as a letter, a manual or a recipe, and ask about it in chat.
       </p>
       <p className="m-0">
-        Documents, feeds and Paperless can be connected later in{" "}
-        <strong>Settings → Documents, feeds and pages</strong>.
+        Feeds and web pages can be added later in{" "}
+        <strong>Settings → Feeds and web pages</strong>.
       </p>
       {downloading && (
         <p className="m-0 text-sm text-muted-foreground">
@@ -88,19 +88,18 @@ export function AiStep({ busy, onHandoff }: TourStepProps): JSX.Element {
         it.
       </p>
       <p className="m-0">
-        You can also add an online AI, such as Claude or ChatGPT, in{" "}
-        <strong>Settings → AI services</strong>. <strong>Settings → Online or local AI</strong>{" "}
-        decides whether Lumogis may use it.
+        You can also use an online AI, such as Claude or ChatGPT, from{" "}
+        <strong>Settings → AI models</strong>. Online AI is off until you allow it there; then add a key.
       </p>
       <div className="flex flex-wrap gap-2">
         <Button
           type="button"
           variant="outline"
           className="h-auto whitespace-normal py-2 text-left"
-          onClick={() => onHandoff("/settings/ai-services")}
+          onClick={() => onHandoff("/settings/models")}
           disabled={busy}
         >
-          Set up an online AI — this finishes the tour
+          Choose local or online AI — this finishes the tour
         </Button>
       </div>
     </div>

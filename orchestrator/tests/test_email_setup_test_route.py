@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Route tests for POST /me/email-sources/test — the pre-save live test (LUM-644).
 
 Credentials are request-scoped only: never written to any store, never logged.

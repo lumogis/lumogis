@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Admin diagnostics: GET /api/v1/admin/diagnostics + credential-key fingerprint.
 // Read-only — no restarts, invokes, or secret display.

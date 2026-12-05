@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Behavioural tests of the entrypoint's generated secrets (LUM-981, E1-E14).
 
 Like ``test_entrypoint_refresh_secret.py``, these run the real secrets section

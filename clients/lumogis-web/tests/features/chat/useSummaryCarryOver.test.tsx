@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Vitest unit — the summarise → poll → continue state machine behind "Start a new chat with a
 // summary" (LUM-1013). Fake timers drive the 3 s poll. W14, W15.

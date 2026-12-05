@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Unit tests for the member merge/undo/history/move path in ``services/entity_edit`` (LUM-965).
 
 Real SQL, ownership and isolation are in ``tests/integration/test_entity_merge_undo_live.py``;

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Make the real-Postgres lane's absence LOUD (LUM-718).
 
 Every test in this directory skips when its backing service is unreachable, which

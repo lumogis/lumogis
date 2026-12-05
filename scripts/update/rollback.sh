@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 #
 # LUM-187 — roll the stack back to the image refs captured by the last
 # `make update` (scripts/update/update.sh). Pins the local rollback tags that

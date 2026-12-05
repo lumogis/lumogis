@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """scripts/release/check_home_dns_registration.py against the Worker's real bodies (LUM-996).
 
 The fake answers what the name service answers: ``{"error": <code>, "message": …}``

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Action-execution error types.
 
 ``PermanentActionError`` marks a handler failure that cannot succeed on a retry —

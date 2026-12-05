@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Core-side temporal pipeline for LUM-104 (documented exception to the shim
 pattern in this directory — this module is Core-only, not a ``graph.*`` shim).
 

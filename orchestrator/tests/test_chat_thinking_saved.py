@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Saving how an answer was made: thinking, steps and model (LUM-1013, B8-B10, B16-B20, B24-B25).
 
 Unit lane, no database. Everything that needs a real column, a real CHECK or a real

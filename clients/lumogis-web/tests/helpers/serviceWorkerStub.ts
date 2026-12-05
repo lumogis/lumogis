@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 /**
  * Test helper (LUM-886): stub `navigator.serviceWorker` with a push subscription and two
  * shown notifications. Call `removeServiceWorker()` in `afterEach` (the descriptor is

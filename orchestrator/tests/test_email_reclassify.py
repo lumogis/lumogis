@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Reclassify guarantees (LUM-629).
 
 The two properties an implementation must never regress: reclassify is (1)

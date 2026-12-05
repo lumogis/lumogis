@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
--- Copyright (C) 2026 Lumogis
+-- Copyright (C) 2026 Proptagon Pty Ltd
 --
 -- LUM-820 — record a delivery-status notification against the send it reports on.
 --

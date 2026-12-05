@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // The desktop sidebar (LUM-993 Pass 2a). Top: the Lumogis wordmark and the
 // collapse button. Middle: the places (Chat, Search, Library, Capture, then
@@ -28,6 +28,7 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
 
 import { initialsFor } from "./initials";
+import { useSidebarSlotTarget } from "./SidebarSlot";
 import type { NavItem, NavKey } from "./navItems";
 import { cn } from "@/lib/utils";
 
@@ -39,6 +40,8 @@ export interface AppSidebarProps {
   /** Count shown on Approvals; 0 or undefined shows none. */
   pendingApprovals?: number;
   className?: string;
+  /** LUM-1048: shown on the account row instead of the email when set (from `me/shell`). */
+  accountLabel?: string | null;
 }
 
 function NavRow({
@@ -101,14 +104,17 @@ function NavRow({
 function AccountMenu({
   collapsed,
   onNavigate,
+  accountLabel,
 }: {
   collapsed: boolean;
   onNavigate: (href: string) => void;
+  accountLabel?: string | null;
 }): JSX.Element | null {
   const user = useUser();
   const { logout } = useAuth();
   const { platform, canPrompt, promptInstall } = useInstallState();
   if (!user) return null;
+  const label = accountLabel ?? user.email;
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
@@ -120,11 +126,13 @@ function AccountMenu({
         )}
       >
         <Avatar size="sm">
-          <AvatarFallback>{initialsFor(user.email)}</AvatarFallback>
+          <AvatarFallback>{initialsFor(label)}</AvatarFallback>
         </Avatar>
         {collapsed ? null : (
           <>
-            <span className="min-w-0 flex-1 truncate">{user.email}</span>
+            <span className="min-w-0 flex-1 truncate" data-testid="account-label">
+              {label}
+            </span>
             <ChevronsUpDown className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
           </>
         )}
@@ -181,8 +189,10 @@ export function AppSidebar({
   onNavigate,
   pendingApprovals,
   className,
+  accountLabel,
 }: AppSidebarProps): JSX.Element {
   const [collapsed, setCollapsed] = useState(() => getSidebarCollapsed());
+  const slotTarget = useSidebarSlotTarget();
 
   useEffect(() => {
     setSidebarCollapsed(collapsed);
@@ -204,7 +214,7 @@ export function AppSidebar({
       aria-label="Primary navigation"
       data-collapsed={collapsed ? "" : undefined}
       // Collapsed, the column is 64 px: p-2 leaves 48 px, room for 44 px touch targets.
-      className={cn("flex min-h-0 flex-col gap-1", collapsed ? "p-2" : "p-3", className)}
+      className={cn("flex h-full min-h-0 flex-col gap-1", collapsed ? "p-2" : "p-3", className)}
     >
       <div className={cn("mb-3 flex h-9 items-center", collapsed ? "justify-center" : "justify-between pl-2.5")}>
         {collapsed ? null : (
@@ -221,10 +231,16 @@ export function AppSidebar({
         </Button>
       </div>
       <div className="flex flex-col gap-0.5">{primary.map(row)}</div>
-      <div className="flex-1" aria-hidden="true" />
+      {collapsed ? (
+        <div className="flex-1" aria-hidden="true" />
+      ) : (
+        // LUM-1048: a page may portal content here (the chat list on /chat). It stays
+        // inside this nav as its own headed section; it scrolls on its own.
+        <div ref={slotTarget} data-testid="sidebar-chats" className="mt-2 flex min-h-0 flex-1 flex-col" />
+      )}
       <div className="flex flex-col gap-0.5 border-t border-border pt-2">{secondary.map(row)}</div>
       <div className="pt-1">
-        <AccountMenu collapsed={collapsed} onNavigate={onNavigate} />
+        <AccountMenu collapsed={collapsed} onNavigate={onNavigate} accountLabel={accountLabel} />
       </div>
     </nav>
   );

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Admin → System mail (LUM-65). A dedicated page rather than a row in
 // Connector credentials because the Send test is the point: this is the only

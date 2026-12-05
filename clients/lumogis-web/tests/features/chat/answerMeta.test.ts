@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Vitest unit — the pure helpers behind "how Lumogis answered" (LUM-1013): the model label,
 // the step text and the long-chat rule. W2, W3, W4.

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // The model choice inside the chat composer (LUM-993 Decision 9). A native
 // <select> styled as a chip, not a custom list: phones then show their own

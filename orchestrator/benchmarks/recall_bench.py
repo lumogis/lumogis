@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Recall latency benchmark at bank scale (LUM-542). Run with ``make bench-recall``.
 
 Loads a synthetic bank (``benchmarks.recall_bank``) into a throwaway Postgres +

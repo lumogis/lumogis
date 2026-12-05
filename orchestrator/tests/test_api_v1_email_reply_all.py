@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """``POST /api/v1/email/reply-all`` (LUM-705).
 
 The load-bearing case is the **UIDVALIDITY degrade**. A reset means the server

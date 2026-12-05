@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """TEMPR recall fusion — the read half of the MCP memory server (LUM-295).
 
 `recall` runs four retrieval legs concurrently over the LUM-291 write surface —

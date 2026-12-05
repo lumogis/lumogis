@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Hand-written DTOs for memory search + KG endpoints.
 // Mirrors orchestrator/models/api_v1.py (MemorySearchHit, EntityCard,

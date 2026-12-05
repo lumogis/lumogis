@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """The Data check against a real Postgres (LUM-970 Pass 2).
 
 Real SQL for the store, the producers, the runner and the actions; a fake vector

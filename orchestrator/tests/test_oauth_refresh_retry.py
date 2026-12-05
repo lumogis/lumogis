@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """OAuth token refresh: negative cache honouring Retry-After + one never-sent retry (LUM-761).
 
 Proven at the ``get_access_token`` seam through a real ``httpx.Client`` over a

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Consolidation advisory-lock singleton per (scope_owner, entity_type) — LUM-358.
 
 Cross-process coalescing via ``pg_try_advisory_lock`` on a **dedicated** checkout

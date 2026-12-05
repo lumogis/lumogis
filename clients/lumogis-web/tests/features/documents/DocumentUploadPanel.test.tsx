@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 
 import { type ReactNode } from "react";
 import { render, screen, waitFor } from "@testing-library/react";

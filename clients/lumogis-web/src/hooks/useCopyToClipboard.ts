@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Copy to the clipboard and report "copied" for two seconds (LUM-1015, lifted from
 // MetadataCaption). LUM-1047: `copyRich` writes formatted HTML next to the plain text, and a

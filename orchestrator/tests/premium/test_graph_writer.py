@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Unit tests for plugins/graph/writer.py.
 
 All tests use a MockGraphStore (in-memory) so no FalkorDB connection is needed.

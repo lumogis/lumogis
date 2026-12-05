@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-593 — Member audit log on mobile (viewport ~390×844).
 // Companion to audit_log.spec.ts (desktop smoke, LUM-197).

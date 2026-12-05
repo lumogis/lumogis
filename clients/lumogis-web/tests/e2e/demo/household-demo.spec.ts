@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LAUNCH DEMO recording (LUM-181) — the two-user household knowledge-base flow.
 // This is NOT a CI assertion spec: it drives the REAL backend (real ingest,

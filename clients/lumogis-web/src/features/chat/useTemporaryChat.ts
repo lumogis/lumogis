@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // A temporary chat's own turn machine (LUM-1014). Core is sent no `conversation_id`, so it
 // saves nothing, and this hook keeps the thread in React state only: no query cache, no

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-1041: follow-up suggestions service — prompt, parsing, cleaning, cancel, privacy.
 
 ``FakeProvider`` copies the real adapters' failure modes: a transport failure **raises**

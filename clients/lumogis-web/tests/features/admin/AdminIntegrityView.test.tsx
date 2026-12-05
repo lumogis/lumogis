@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Settings → Data check (LUM-970). Finding computation is server-side and proved by the
 // pytest suites; here: what the page renders, that nothing is sent before the person

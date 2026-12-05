@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Deterministic STT adapter for tests and dev (no real Whisper — STT‑2).
 
 See draft ADR ``voice_input``: ``fake_stt`` labels responses clearly; production

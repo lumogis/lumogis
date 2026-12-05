@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
-// LUM-970 — Settings → Data check: the nav reaches the page, and the page's own flows
+// LUM-970 — Data check (a section of Settings → Health and backups since LUM-1061): the nav reaches the page, and the page's own flows
 // (see the counts, filter by kind, Remove with a confirmation, Run full check, the
 // "already running" message) work on desktop and on a phone-sized screen.
 //
@@ -111,7 +111,10 @@ async function flows(page: Page): Promise<void> {
   await loginWithSmokeCredentials(page);
   const { posts } = await installMocks(page);
   await page.goto("/settings/data-check");
-  await expect(page.getByRole("heading", { level: 1, name: "Data check" })).toBeVisible();
+  // LUM-1061: the old address lands on the Data check section of Health and backups.
+  await expect(page).toHaveURL(/\/settings\/health#data-check$/);
+  await expect(page.getByRole("heading", { level: 1, name: "Health and backups" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Data check" })).toBeVisible();
 
   // The counts and the list.
   await expect(page.getByRole("button", { name: "All (1)" })).toBeVisible();

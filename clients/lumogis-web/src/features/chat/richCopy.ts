@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Copy that keeps formatting (LUM-1047). The rendered answer DOM (which never parses model
 // HTML: see AnswerText / markdownTokens) is cloned, stripped to a safe subset and written to

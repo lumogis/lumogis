@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Shows a secret once (a new key, a generated password) with a Copy button.
 // Rebuilt on the shared Dialog in LUM-993 plan B Pass 5; props unchanged so
@@ -44,6 +44,7 @@ export function CopyOnceModal({ open, title, plaintext, onClose, extraBanner }: 
 
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? undefined : onClose())}>
+      {/* LUM-1048 (P5): no X on purpose — a token shown once; its exit is the footer button. */}
       <DialogContent showCloseButton={false} initialFocus={copyBtnRef} className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>

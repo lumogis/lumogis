@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-988 — what kind of device and browser is this, and is Lumogis already running as an
 // installed app? Pure: classify once, from injectable inputs.

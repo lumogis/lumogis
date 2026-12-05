@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Seeding helpers for the live paperless fixture (LUM-309).
 
 Drives paperless's own REST API to put documents *into* the fixture, so the

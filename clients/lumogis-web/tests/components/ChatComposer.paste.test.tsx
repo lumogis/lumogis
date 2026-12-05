@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-1017 W3 — pasting into the composer. Files with no text become attachments. A
 // paste that carries text stays a text paste, even when the clipboard also holds a

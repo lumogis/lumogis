@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-837 chunk A — the sources list. `POST /sources` was the only one of five
 // source routes with no caller anywhere in the web app, so nothing could manage
@@ -20,6 +20,7 @@ import { useState } from "react";
 
 import { ApiError } from "../../api/client";
 import { useAuth } from "../../auth/AuthProvider";
+import { refreshShellState } from "../../api/meShell";
 import { useOnboardingArrivalFocus } from "../onboarding/useOnboardingArrivalFocus";
 import {
   deleteSource,
@@ -48,14 +49,13 @@ import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { formatDateTime } from "../../util/formatTimestamp";
 import { useSettingsHeading } from "../settings/settingsHeading";
-import { AddSourcePanel } from "./AddSourcePanel";
+import { AddSourcePanel, type SourceKind } from "./AddSourcePanel";
 import { EditSourceRow } from "./EditSourceRow";
 
 // Mailboxes are deliberately absent. They have a management surface already
 // (the email settings page), and `delete_source` on an IMAP row additionally
 // tears down cleanup jobs and removes the IMAP/SMTP credentials — a second,
 // less-explained path to that is a footgun.
-const MANAGED_TYPES = new Set(["paperless", "rss", "page"]);
 
 // `GET /sources` shares its cache with the email settings page, which reads the
 // same response. One key, so a delete here cannot leave that list stale.
@@ -145,7 +145,57 @@ function healthOf(row: SourceRow): { label: string; failing: boolean; paused: bo
   };
 }
 
-export function SourcesView(): JSX.Element {
+export type ManagedSourceType = "rss" | "page" | "paperless";
+
+const DEFAULT_TYPES: ReadonlyArray<ManagedSourceType> = ["paperless", "rss", "page"];
+
+/** The words this list uses for what it holds (LUM-1061: one page for feeds, one for Paperless). */
+function pageWords(types: ReadonlyArray<ManagedSourceType>): {
+  empty: string;
+  emptyHelp: string;
+  listDescription: string;
+  loading: string;
+} {
+  const feeds = types.includes("rss") || types.includes("page");
+  const paperless = types.includes("paperless");
+  if (feeds && !paperless) {
+    return {
+      empty: "No feeds or web pages yet",
+      emptyHelp: "Lumogis can read an RSS feed, or a web page you want watched.",
+      listDescription: "Feeds and web pages. Mailboxes are managed on the email settings page.",
+      loading: "Loading your feeds and web pages…",
+    };
+  }
+  if (paperless && !feeds) {
+    return {
+      empty: "No Paperless archive yet",
+      emptyHelp: "Lumogis can read a Paperless-ngx archive.",
+      listDescription: "Your Paperless archives.",
+      loading: "Loading your Paperless archives…",
+    };
+  }
+  return {
+    empty: "No document archives, feeds or watched pages yet",
+    emptyHelp: "Lumogis can read a Paperless-ngx archive, an RSS feed, or a page you want watched.",
+    listDescription: "Document archives, feeds and watched pages. Mailboxes are managed on the email settings page.",
+    loading: "Loading your sources…",
+  };
+}
+
+/**
+ * `types`: which rows this page lists; `addKind`: which add form it offers
+ * (LUM-1061: Settings → Feeds and web pages and Settings → Paperless render this
+ * with different props). Without props it lists and adds all three, as before.
+ */
+export function SourcesView({
+  types = DEFAULT_TYPES,
+  addKind,
+}: {
+  types?: ReadonlyArray<ManagedSourceType>;
+  addKind?: SourceKind;
+} = {}): JSX.Element {
+  const words = pageWords(types);
+  const managed = new Set<string>(types);
   const { client } = useAuth();
   const qc = useQueryClient();
   const [msg, setMsg] = useState<string | null>(null);
@@ -183,6 +233,8 @@ export function SourcesView(): JSX.Element {
       setConfirming(null);
       say("Source removed.");
       void qc.invalidateQueries({ queryKey: SOURCES_KEY });
+      // LUM-1061: the Settings menu's Add row / page row follows at once.
+      refreshShellState();
     },
     onError: onErr,
   });
@@ -255,7 +307,7 @@ export function SourcesView(): JSX.Element {
   });
 
   const rows = q.isSuccess
-    ? (q.data?.sources ?? []).filter((r) => MANAGED_TYPES.has(r.source_type))
+    ? (q.data?.sources ?? []).filter((r) => managed.has(r.source_type))
     : [];
 
   // One status line for both branches (zero state and list). Try again appears
@@ -283,9 +335,11 @@ export function SourcesView(): JSX.Element {
 
   const addPanel = (
     <AddSourcePanel
+      kinds={addKind ? [addKind] : undefined}
       onAdded={() => {
         say("Source added.");
         void qc.invalidateQueries({ queryKey: SOURCES_KEY });
+        refreshShellState();
       }}
     />
   );
@@ -295,7 +349,7 @@ export function SourcesView(): JSX.Element {
   let body: JSX.Element;
   if (q.isPending) {
     body = (
-      <LoadingPlaceholder label="Loading your sources…" className="max-w-2xl">
+      <LoadingPlaceholder label={words.loading} className="max-w-2xl">
         <SkeletonText lines={4} />
       </LoadingPlaceholder>
     );
@@ -326,19 +380,23 @@ export function SourcesView(): JSX.Element {
     // the panel directly below.
     //
     // The title names the missing CATEGORIES, never the state of the
-    // account: `rows` is filtered by MANAGED_TYPES, so this branch is also
+    // account: `rows` is filtered by `types`, so this branch is also
     // reached by someone with three mailboxes, for whom "you haven't
     // connected anything yet" would be false.
     body = (
       <>
         <EmptyState
-          title="No document archives, feeds or watched pages yet"
-          helperText="Lumogis can read a Paperless-ngx archive, an RSS feed, or a page you want watched."
+          title={words.empty}
+          helperText={words.emptyHelp}
         >
-          <p className="m-0 text-sm text-muted-foreground">
-            Paperless takes two steps: save its address and API token first, then add it
-            as a source below. Mailboxes are set up on the email settings page.
-          </p>
+          {types.includes("paperless") ? (
+            <p className="m-0 text-sm text-muted-foreground">
+              Paperless takes two steps: save its address and API token first, then add it
+              as a source below. Mailboxes are set up on the email settings page.
+            </p>
+          ) : (
+            <p className="m-0 text-sm text-muted-foreground">Mailboxes are set up on the email settings page.</p>
+          )}
         </EmptyState>
 
         {statusLine}
@@ -353,7 +411,7 @@ export function SourcesView(): JSX.Element {
 
         <PageSection
           title="Your sources"
-          description="Document archives, feeds and watched pages. Mailboxes are managed on the email settings page."
+          description={words.listDescription}
         >
           <ul role="list" className="m-0 flex list-none flex-col divide-y divide-border p-0">
             {rows.map((row) => {
@@ -453,4 +511,17 @@ export function SourcesView(): JSX.Element {
       </AlertDialog>
     </section>
   );
+}
+
+const FEED_TYPES: ReadonlyArray<ManagedSourceType> = ["rss", "page"];
+const PAPERLESS_TYPES: ReadonlyArray<ManagedSourceType> = ["paperless"];
+
+/** Settings → Feeds and web pages (LUM-1061). */
+export function FeedsView(): JSX.Element {
+  return <SourcesView types={FEED_TYPES} addKind="detect" />;
+}
+
+/** Settings → Paperless (LUM-1061). */
+export function PaperlessView(): JSX.Element {
+  return <SourcesView types={PAPERLESS_TYPES} addKind="paperless" />;
 }

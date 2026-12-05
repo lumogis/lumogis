@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-1017 W6 — the chips on a sent message: a kept file links to its Library page,
 // every other state says what happened and has no link.

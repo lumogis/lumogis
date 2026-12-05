@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // "Mentioned in" section on the entry page (LUM-161). The server returns only
 // items the viewer can open (GET /api/v1/kg/entities/{id}/mentions); this

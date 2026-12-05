@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """GRAPH_MODE parity test — Rescan to projection, then inprocess vs. service.
 
 Boots Core over the same `tests/fixtures/ada_lovelace.md` corpus in its own

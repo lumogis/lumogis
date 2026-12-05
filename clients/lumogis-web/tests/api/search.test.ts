@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-161 — parseEntityEditError on the documented PATCH /api/v1/kg/entities/{id}
 // error bodies, fed through the real ApiClient so `ApiError.code` / `.detail`

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-65 P2 #10 — the public reset client must never render a machine code as
 // user-facing text. Everyone reaching these pages is locked out and not

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Capture inbox (LUM-606): a light note-vault of the household member's server
 // captures that are pending or failed. Notes live here until committed to

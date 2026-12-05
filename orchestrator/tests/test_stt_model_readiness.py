@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Speech-model readiness: check, install, single flight, backoff (LUM-995).
 
 The fake installer fails the way the real adapter does: ``model_installed`` returns

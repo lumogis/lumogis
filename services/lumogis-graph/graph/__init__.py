@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Graph package for the standalone lumogis-graph service.
 
 This is the KG-side counterpart to Core's `orchestrator/plugins/graph/__init__.py`,

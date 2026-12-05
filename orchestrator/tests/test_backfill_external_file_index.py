@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """The LUM-724 backfill — a one-way, all-users, out-of-band write.
 
 Everything ingested before Phase 2 has no `file_index` row and stays invisible in

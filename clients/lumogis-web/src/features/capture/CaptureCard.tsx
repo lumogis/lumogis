@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // One capture summary row (LUM-606). Status-agnostic so LUM-607's archive can
 // reuse it for indexed captures.

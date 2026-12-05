@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """The quickstart quotes the graph's memory figure from one constant (LUM-989).
 
 ``GRAPH_MIN_TOTAL_MEMORY_BYTES`` drives the memory verdict, the copy on the admin

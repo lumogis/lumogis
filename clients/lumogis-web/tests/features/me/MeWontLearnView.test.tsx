@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-966 — Settings → Names Lumogis won't learn. Three sections with empty
 // states; removing a name is the undo of a delete and offers a re-read of the

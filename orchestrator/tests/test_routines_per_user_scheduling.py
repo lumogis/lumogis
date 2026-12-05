@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Per-user APScheduler routine id wiring (plan ``per_user_batch_jobs``)."""
 
 from __future__ import annotations

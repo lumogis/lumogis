@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Core-side HTTP dispatcher for the out-of-process lumogis-graph service.
 
 This module is the Core-side counterpart of `services/lumogis-graph/routes/`.

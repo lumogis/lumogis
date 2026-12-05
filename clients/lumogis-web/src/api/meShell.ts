@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // What the navigation shell shows (LUM-993 Decision 17): one read-only call,
 // GET /api/v1/me/shell. Until it answers, or if it fails, `useShellState`
@@ -18,7 +18,24 @@ export interface MeShellState {
   voice_available: boolean;
   online_ai_allowed: boolean;
   knowledge_graph_on: boolean;
+  /** The user has at least one feed or web-page source (LUM-1061). */
+  feeds_on: boolean;
+  /** The user has at least one Paperless source (LUM-1061). */
+  paperless_on: boolean;
+  /**
+   * How many email (IMAP) sources the user has (LUM-1048). Older servers and mocks may
+   * omit it: a missing count means "no value" on the Settings row, never "undefined".
+   */
+  mailbox_count: number;
+  /** The signed-in user's display label (display name, else email local part) (LUM-1048). */
+  account_label: string | null;
 }
+
+/** Shell state with its load status: Settings tells "loading" from "failed" (LUM-1061). */
+export type ShellQuery =
+  | { state: "loading" }
+  | { state: "error" }
+  | { state: "ready"; flags: MeShellState };
 
 export const ME_SHELL_QUERY_KEY = ["me", "shell"] as const;
 
@@ -39,6 +56,19 @@ export function refreshShellState(): void {
 }
 
 export function useShellState(): MeShellState | undefined {
+  const q = useShellQueryResult();
+  return q.data;
+}
+
+/** The same query as `useShellState`, with its status (LUM-1061: Settings rows). */
+export function useShellQuery(): ShellQuery {
+  const q = useShellQueryResult();
+  if (q.data !== undefined) return { state: "ready", flags: q.data };
+  if (q.isError) return { state: "error" };
+  return { state: "loading" };
+}
+
+function useShellQueryResult() {
   const { client } = useAuth();
   const q = useQuery({
     queryKey: ME_SHELL_QUERY_KEY,
@@ -52,5 +82,5 @@ export function useShellState(): MeShellState | undefined {
     window.addEventListener(REFRESH_EVENT, onRefresh);
     return () => window.removeEventListener(REFRESH_EVENT, onRefresh);
   }, [refetch]);
-  return q.data;
+  return q;
 }

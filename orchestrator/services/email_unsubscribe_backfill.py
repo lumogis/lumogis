@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Populate the Subscriptions list from mail ingested before LUM-697 (LUM-711).
 
 `email_unsubscribe.record_from_headers` is go-forward: a sender joins the list

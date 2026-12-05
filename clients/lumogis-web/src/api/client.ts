@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Typed fetch wrapper with auth-token interceptor and 401-refresh logic.
 // Implements parent plan §"Phase 1 Pass 1.1 item 2" + §Codebase context

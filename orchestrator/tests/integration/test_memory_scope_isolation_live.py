@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Memory-scope isolation against real stores (ADR 015, LUM-36).
 
 ADR 015 puts one visibility rule in front of three stores::

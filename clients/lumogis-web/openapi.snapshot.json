@@ -36,6 +36,69 @@
         "title": "AckOk",
         "type": "object"
       },
+      "AdminAppPart": {
+        "properties": {
+          "id": {
+            "enum": [
+              "email",
+              "feeds",
+              "paperless",
+              "knowledge_graph",
+              "voice"
+            ],
+            "title": "Id",
+            "type": "string"
+          },
+          "members_set_up": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Members with this part set up (email, feeds, paperless); null otherwise.",
+            "title": "Members Set Up"
+          },
+          "status": {
+            "enum": [
+              "on",
+              "set_up",
+              "not_set_up",
+              "not_installed",
+              "changing",
+              "needs_attention"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "status"
+        ],
+        "title": "AdminAppPart",
+        "type": "object"
+      },
+      "AdminAppsResponse": {
+        "description": "Every optional part of Lumogis and its status. Counts only, never who.",
+        "properties": {
+          "parts": {
+            "items": {
+              "$ref": "#/components/schemas/AdminAppPart"
+            },
+            "title": "Parts",
+            "type": "array"
+          }
+        },
+        "required": [
+          "parts"
+        ],
+        "title": "AdminAppsResponse",
+        "type": "object"
+      },
       "AdminDiagnosticsCapabilities": {
         "description": "Capability registry summary.",
         "properties": {
@@ -4589,6 +4652,17 @@
             "title": "Share Status",
             "type": "string"
           },
+          "shared_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shared By"
+          },
           "shared_summary": {
             "anyOf": [
               {
@@ -7017,6 +7091,35 @@
         "title": "HouseholdConnectorCredentialPublic",
         "type": "object"
       },
+      "HouseholdDefaultModelRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "model_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Model Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "model_id"
+        ],
+        "title": "HouseholdDefaultModelRequest",
+        "type": "object"
+      },
+      "HouseholdDefaultModelResponse": {
+        "properties": {
+          "default_model_id": {
+            "title": "Default Model Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "default_model_id"
+        ],
+        "title": "HouseholdDefaultModelResponse",
+        "type": "object"
+      },
       "ImportPlan": {
         "properties": {
           "dangling_references": {
@@ -8971,6 +9074,18 @@
       "MeShellState": {
         "description": "What Lumogis Web's navigation shell shows for the signed-in user.\n\nEvery field is required: a flag the server could not compute is sent as\n``false`` / ``0`` (never omitted), so a client never has to guess a default.",
         "properties": {
+          "account_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The signed-in user's display label (display name, else email local part); null when unknown.",
+            "title": "Account Label"
+          },
           "can_act": {
             "description": "Lumogis can act for the user: a mailbox with sending on, a healthy capability tool with a write scope, or an item already waiting.",
             "title": "Can Act",
@@ -8981,14 +9096,30 @@
             "title": "Email Connected",
             "type": "boolean"
           },
+          "feeds_on": {
+            "description": "The user has at least one feed or web-page (rss/page) source.",
+            "title": "Feeds On",
+            "type": "boolean"
+          },
           "knowledge_graph_on": {
             "description": "The knowledge graph is enabled.",
             "title": "Knowledge Graph On",
             "type": "boolean"
           },
+          "mailbox_count": {
+            "description": "How many email (IMAP) sources the user has.",
+            "minimum": 0.0,
+            "title": "Mailbox Count",
+            "type": "integer"
+          },
           "online_ai_allowed": {
             "description": "The effective privacy mode allows remote (online) AI models.",
             "title": "Online Ai Allowed",
+            "type": "boolean"
+          },
+          "paperless_on": {
+            "description": "The user has at least one Paperless source.",
+            "title": "Paperless On",
             "type": "boolean"
           },
           "pending_approvals": {
@@ -9009,7 +9140,11 @@
           "pending_approvals",
           "voice_available",
           "online_ai_allowed",
-          "knowledge_graph_on"
+          "knowledge_graph_on",
+          "feeds_on",
+          "paperless_on",
+          "mailbox_count",
+          "account_label"
         ],
         "title": "MeShellState",
         "type": "object"
@@ -9846,6 +9981,18 @@
       },
       "ModelsResponse": {
         "properties": {
+          "default_model_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The household default model for new chats; null when no model is configured.",
+            "title": "Default Model Id"
+          },
           "models": {
             "items": {
               "$ref": "#/components/schemas/ModelDescriptor"
@@ -10527,6 +10674,24 @@
             },
             "title": "Local",
             "type": "array"
+          },
+          "machine_memory_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Machine Memory Bytes"
+          },
+          "suggestions": {
+            "items": {
+              "$ref": "#/components/schemas/OllamaSuggestedModel"
+            },
+            "title": "Suggestions",
+            "type": "array"
           }
         },
         "required": [
@@ -10562,6 +10727,33 @@
               }
             ],
             "title": "Display Name"
+          },
+          "fit": {
+            "anyOf": [
+              {
+                "enum": [
+                  "fits",
+                  "tight",
+                  "too_big"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fit"
+          },
+          "memory_needed_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Memory Needed Bytes"
           },
           "modified_at": {
             "anyOf": [
@@ -10765,6 +10957,61 @@
           "job_id"
         ],
         "title": "OllamaPullStartResponse",
+        "type": "object"
+      },
+      "OllamaSuggestedModel": {
+        "description": "One row of the \"Add a model\" list (LUM-1061).",
+        "properties": {
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "fit": {
+            "anyOf": [
+              {
+                "enum": [
+                  "fits",
+                  "tight",
+                  "too_big"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fit"
+          },
+          "installed": {
+            "title": "Installed",
+            "type": "boolean"
+          },
+          "memory_needed_bytes": {
+            "title": "Memory Needed Bytes",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "size_bytes": {
+            "title": "Size Bytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "display_name",
+          "description",
+          "size_bytes",
+          "memory_needed_bytes",
+          "installed"
+        ],
+        "title": "OllamaSuggestedModel",
         "type": "object"
       },
       "PasswordResetRedeemBody": {
@@ -15054,6 +15301,27 @@
         ]
       }
     },
+    "/api/v1/admin/apps": {
+      "get": {
+        "operationId": "get_admin_apps_api_v1_admin_apps_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminAppsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Admin Apps",
+        "tags": [
+          "admin-apps"
+        ]
+      }
+    },
     "/api/v1/admin/connector-credentials/household": {
       "get": {
         "description": "Admin-only enumeration of household-tier credential rows.\n\nNo registry filtering — historical-but-still-stored connectors\nappear so admins can offer a delete affordance for stale rows.",
@@ -15858,6 +16126,40 @@
         "tags": [
           "v1",
           "v1-admin-knowledge-graph"
+        ]
+      }
+    },
+    "/api/v1/admin/models/default": {
+      "put": {
+        "operationId": "put_household_default_model_api_v1_admin_models_default_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HouseholdDefaultModelRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HouseholdDefaultModelResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "unknown_model, or model_disabled with its reason."
+          }
+        },
+        "summary": "Put Household Default Model",
+        "tags": [
+          "admin-models"
         ]
       }
     },
@@ -19809,6 +20111,26 @@
                 }
               ],
               "title": "Cursor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "section",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "mine",
+                    "household"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Section"
             }
           }
         ],

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """``POST /settings/prune`` refuses while a data folder is not mounted (LUM-970).
 
 With a lost mount every indexed file looks gone, so an unguarded prune would delete

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Admin safety-playground routes (LUM-141) — ``/api/v1/admin/safety/*``.
 
 Admin-only (``require_admin``); mutating verbs attach ``require_same_origin``

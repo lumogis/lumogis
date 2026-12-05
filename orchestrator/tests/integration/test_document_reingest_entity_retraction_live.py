@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Live re-ingest removed-entity diff retraction (LUM-604).
 
 Proves that ``reproject_shared_on_reingest`` tears down doc-origin shared

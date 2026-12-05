@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-1016 — the 390 px sweep. As an admin on a phone-sized screen, every Settings page
 // (plus each Household view) and the main routes: the right page loads (URL and h1), the
@@ -12,12 +12,10 @@
 // skipped. Mocking is fine here: the spec asserts client layout, not server logic.
 // The glossary import is relative: the `@/` alias is not resolved in tests/e2e.
 
-import { expect, test, type Page } from "@playwright/test";
-import AxeBuilder from "@axe-core/playwright";
+import { expect, test } from "@playwright/test";
 
-import { bannedWords } from "../../src/copy/glossary";
-import { expectNoPageHorizontalOverflow, pageOverflowPx } from "./layout";
-import { LONG_TOKEN, mockPhoneData } from "./phoneFixtures";
+import { expectNoPageHorizontalOverflow } from "./layout";
+import { mockPhoneData } from "./phoneFixtures";
 import {
   PHONE_ADMIN_SLUGS,
   PHONE_DEVELOPER_SLUGS,
@@ -29,125 +27,10 @@ import {
   PHONE_SETTINGS_TITLES,
 } from "./phonePages";
 import { hasSmokeCreds, loginWithSmokeCredentials, smokeCredsSkipMessage } from "./smoke-auth";
+// LUM-1048: the sweep helpers moved to sweep.ts so the 1440 and member sweeps reuse them.
+import { sweep, type Visit } from "./sweep";
 
 const EXPECT_ADMIN = process.env.LUMOGIS_E2E_EXPECT_ADMIN === "1";
-
-interface Visit {
-  url: string;
-  /** The h1 the page must show, when known (Settings pages). */
-  title?: string;
-  /** Check the rendered text for the glossary's banned words. */
-  words?: "member" | "admin";
-  /** Wait for the mocked long name to render before measuring (the h1 shows before the data). */
-  data?: boolean;
-  /** Open this tab first: the data is not on the page's first tab (Capture opens on Compose). */
-  tab?: string;
-}
-
-/**
- * LUM-1047: iOS Safari zooms the page when a text box under 16 px takes focus. Every visible
- * text box, text area and select on the page must compute to at least 16 px (the unlayered rule
- * at the end of ui.css), on a touch screen and in a narrow desktop window alike.
- */
-async function smallTextBoxes(page: Page): Promise<string[]> {
-  return page.evaluate(() => {
-    const skip = new Set(["checkbox", "radio", "range", "file", "color", "button", "submit", "reset", "hidden"]);
-    const out: string[] = [];
-    for (const el of Array.from(document.querySelectorAll<HTMLElement>("input, textarea, select"))) {
-      if (el instanceof HTMLInputElement && skip.has(el.type)) continue;
-      const box = el.getBoundingClientRect();
-      if (box.width === 0 || box.height === 0) continue;
-      const size = parseFloat(getComputedStyle(el).fontSize);
-      if (size < 16) {
-        const name = el.getAttribute("aria-label") ?? el.id ?? el.tagName.toLowerCase();
-        out.push(`text box "${name}" computes ${size}px (iOS zooms the page under 16px)`);
-      }
-    }
-    return out;
-  });
-}
-
-/**
- * LUM-1047: the shell is fixed and fills the screen, and `#lumogis-main` (not the document)
- * does the scrolling without moving the shell. The two document-level checks of LUM-1016 could
- * not fail with a fixed shell, so they are replaced by these.
- */
-async function shellProblems(page: Page): Promise<string[]> {
-  return page.evaluate(() => {
-    const out: string[] = [];
-    const shell = document.querySelector<HTMLElement>(".lumogis-shell");
-    if (shell === null) return ["there is no .lumogis-shell"];
-    if (getComputedStyle(shell).position !== "fixed") out.push("the shell is not position: fixed");
-    const r = shell.getBoundingClientRect();
-    if (Math.abs(r.top) > 1) out.push(`the shell starts ${r.top}px down the screen`);
-    if (Math.abs(r.height - innerHeight) > 1) out.push(`the shell is ${r.height}px tall on a ${innerHeight}px screen`);
-    const main = document.getElementById("lumogis-main");
-    if (main !== null) {
-      if (main.scrollWidth > main.clientWidth + 1) out.push("#lumogis-main scrolls sideways");
-      if (main.scrollHeight > main.clientHeight + 1) {
-        main.scrollTop = 200;
-        if (main.scrollTop <= 0) out.push("#lumogis-main does not scroll");
-        if (Math.abs(shell.getBoundingClientRect().top - r.top) > 1) out.push("scrolling #lumogis-main moved the shell");
-        main.scrollTop = 0;
-      }
-    }
-    return out;
-  });
-}
-
-async function visit(page: Page, v: Visit, touch = true): Promise<string[]> {
-  const problems: string[] = [];
-  const at = (msg: string): void => void problems.push(`${v.url}: ${msg}`);
-  await page.goto(v.url);
-  const h1 = page.locator("#lumogis-main h1").first();
-  try {
-    await expect(h1).toBeVisible({ timeout: 20_000 });
-  } catch {
-    at("no h1 became visible (blank page, 404 or redirect)");
-    return problems;
-  }
-  if (v.tab !== undefined) await page.getByRole("tab", { name: v.tab, exact: true }).click();
-  if (v.data) {
-    try {
-      await expect(page.locator("#lumogis-main").getByText(LONG_TOKEN).first()).toBeVisible({ timeout: 20_000 });
-    } catch {
-      at("the long-name data did not render, so the layout was not tested");
-      return problems;
-    }
-  }
-  const want = new URL(v.url, "http://x");
-  const got = new URL(page.url());
-  if (!got.pathname.startsWith(want.pathname)) at(`landed on ${got.pathname} instead`);
-  if (v.title !== undefined) {
-    const text = (await h1.innerText()).trim();
-    if (text !== v.title) at(`h1 is "${text}", expected "${v.title}"`);
-  }
-  const over = await pageOverflowPx(page);
-  if (over > 1) at(`the page is ${over}px wider than the screen`);
-  for (const line of await smallTextBoxes(page)) at(line);
-  if (touch) for (const line of await shellProblems(page)) at(line);
-
-  const axe = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
-  for (const x of axe.violations) at(`axe ${x.id} (${x.impact}): ${x.nodes.length} node(s)`);
-  const heading = await new AxeBuilder({ page }).withRules(["page-has-heading-one"]).analyze();
-  for (const x of heading.violations) at(`axe ${x.id}: the page has no h1`);
-
-  if (v.words) {
-    const text = await page.locator("#lumogis-main").innerText();
-    for (const w of bannedWords()) {
-      if (w.audience === "members" && v.words === "admin") continue;
-      const m = text.match(w.re);
-      if (m) at(`says "${m[0]}" (say ${w.say})`);
-    }
-  }
-  return problems;
-}
-
-async function sweep(page: Page, visits: Visit[], touch = true): Promise<void> {
-  const problems: string[] = [];
-  for (const v of visits) problems.push(...(await visit(page, v, touch)));
-  expect(problems, problems.join("\n")).toEqual([]);
-}
 
 test.describe("phone layout (390 px), signed in as an admin", () => {
   test.skip(!hasSmokeCreds, smokeCredsSkipMessage);
@@ -163,8 +46,14 @@ test.describe("phone layout (390 px), signed in as an admin", () => {
   // Developer pages may use technical words. The Health page lists the stack's services by
   // the names the server gives them ("Orchestrator", "Ollama"): server data, not client copy
   // (the source-level vocabulary test covers the page's own strings).
+  // Knowledge graph is an everyone page (LUM-1061), but an admin gets the admin view (the
+  // switch, "FalkorDB"), so this admin sweep checks it against the admin words.
   const wordsFor = (slug: string): Visit["words"] | undefined =>
-    PHONE_DEVELOPER_SLUGS.includes(slug) || slug === "health" ? undefined : PHONE_ADMIN_SLUGS.includes(slug) ? "admin" : "member";
+    PHONE_DEVELOPER_SLUGS.includes(slug) || slug === "health"
+      ? undefined
+      : PHONE_ADMIN_SLUGS.includes(slug) || slug === "knowledge-graph"
+        ? "admin"
+        : "member";
 
   test("Settings pages: you, email, connections", async ({ page }) => {
     const slugs = PHONE_SETTINGS_SLUGS.filter((s) => !PHONE_ADMIN_SLUGS.includes(s) && !PHONE_DEVELOPER_SLUGS.includes(s));
@@ -194,7 +83,11 @@ test.describe("phone layout (390 px), signed in as an admin", () => {
     const withData = new Set(["/approvals", "/entities", "/documents", "/capture"]);
     // Capture opens on Compose; the mocked captures are listed under Inbox.
     const tabs: Record<string, string> = { "/capture": "Inbox" };
-    await sweep(page, PHONE_ROUTES.map((url) => ({ url, data: withData.has(url), tab: tabs[url] })));
+    // LUM-1048: /search shows results (typed query, mocked /api/v1/memory/search).
+    await sweep(
+      page,
+      PHONE_ROUTES.map((url) => ({ url, data: withData.has(url), tab: tabs[url], search: url === "/search" ? "phone" : undefined })),
+    );
   });
 
   test("an entry page, a document page and a document chat (the two PageHeader changes)", async ({ page }) => {

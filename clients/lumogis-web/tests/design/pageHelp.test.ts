@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-1009 — every routed page has an (i) with a docs link. Reads the real routes in
 // src/App.tsx, resolves each page component to its file and checks the file renders a

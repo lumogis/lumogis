@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-625 Layer 2 — email-IMAP Squid allow-file generation (cooperative audit).
 
 Unit-level coverage of the security-relevant logic: which declared mailbox hosts

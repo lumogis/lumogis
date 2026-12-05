@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Compatibility shim: Core tests import ``plugins.graph.writer``."""
 
 from graph.writer import *  # noqa: F403

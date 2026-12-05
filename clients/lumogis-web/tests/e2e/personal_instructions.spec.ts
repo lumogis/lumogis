@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-1018 — personal instructions, end to end on a live stack: Settings → How Lumogis answers
 // you (fill, switch, Save, reload), and the line under the chat box while they are on.
@@ -151,6 +151,9 @@ test.describe("LUM-1018 personal instructions (live)", () => {
       await openPage(page);
       await noHorizontalScroll(page);
       await page.getByLabel("About you").fill(`${ABOUT} Night shifts.`);
+      // The tab bar steps aside while you type (tokens.css). The Save press below, with the
+      // field still focused, is the regression test for the tap its return used to eat (LUM-1048).
+      await expect(page.locator(".lumogis-shell__bottom")).toBeHidden();
       const save = page.getByRole("button", { name: "Save" });
       await save.scrollIntoViewIfNeeded();
       await expect(save).toBeVisible();

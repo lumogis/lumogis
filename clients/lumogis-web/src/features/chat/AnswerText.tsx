@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Lumogis's answers, formatted (LUM-993 follow-up, rebuilt on `marked` in LUM-1015).
 // Models answer in Markdown. `marked.lexer` turns the text into tokens and

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Every reader and writer of ``web_messages`` is a known one (LUM-1014).
 
 ``web_messages`` holds **every version** of a chat (migration 094): ``seq`` is insert order

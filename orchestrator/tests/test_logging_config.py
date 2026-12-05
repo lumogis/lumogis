@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Tests for the structured-logging bootstrap (chunk: structured_audit_logging).
 
 Covers the bits that are easiest to unit-test in isolation:

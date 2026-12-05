@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Unified notification layer (ADR 077 / LUM-93)."""
 
 from services.notifications.dispatcher import emit

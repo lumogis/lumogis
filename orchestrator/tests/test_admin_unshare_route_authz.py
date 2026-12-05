@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-584 — the authz core for the admin unshare surface (merge blockers).
 
 `require_admin` is the enforcement boundary; the UI affordance visibility is

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Empty state for any list or panel (LUM-993 page kit): an icon, one sentence,
 // at most a couple of actions. Same props as the LUM-165 component it replaces,

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Unit tests for services/media_storage.py — path safety + MIME/size guards.
 
 These tests do NOT hit the filesystem for writes; they exercise the

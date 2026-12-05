@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-981 — first-admin boot states. The committed form of the boot harness LUM-853 used
 // (real AuthProvider + RequireAuth, routed by pathname, globalThis.fetch stubbed), now inside a

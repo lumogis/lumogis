@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Fill `email_body_text` for mail ingested before search existed (LUM-819).
 
 The ingest write is go-forward: a message becomes searchable the next time it

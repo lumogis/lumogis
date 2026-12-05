@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-696: the `?` overlay. Renders from the SAME `SHORTCUTS` table the hook
 // binds from, so a new shortcut cannot ship undocumented — the test asserts the

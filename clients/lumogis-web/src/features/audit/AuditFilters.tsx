@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Activity filters on the shared components (LUM-993 plan B Pass 6). Members get
 // pill filters; the household view adds a person picker and, collapsed under

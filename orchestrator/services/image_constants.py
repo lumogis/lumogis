@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Planning constants for photos sent to a model (LUM-1017).
 
 One home for the numbers the LLM adapters (token estimate), ``chat_attachments.images_for_model``

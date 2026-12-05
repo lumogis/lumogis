@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Plugin-like :class:`ToolSpec` rows are classified as ``source=plugin`` because
 Core does not tag ToolSpec with provenance today (see ``tool-vocabulary.md``).
 """

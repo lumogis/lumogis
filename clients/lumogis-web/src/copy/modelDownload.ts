@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-1009 — the words for the start-up AI model download. One pure function, three
 // variants; the variant x state table in the LUM-1009 plan is its test oracle.

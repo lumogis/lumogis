@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Attachment metadata persistence through the ingest pipeline (LUM-695).
 
 Two regressions live here, both found by reviewing the plan against the code

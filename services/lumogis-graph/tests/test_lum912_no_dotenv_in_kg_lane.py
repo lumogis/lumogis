@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """No ``.env`` file reaches the KG unit lane, wherever pytest is launched (LUM-912).
 
 ``services/lumogis-graph/main.py``'s lifespan calls a bare ``load_dotenv()``.

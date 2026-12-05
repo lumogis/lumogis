@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Read-only AI services — GET /api/v1/me/llm-providers. No editing.
 //
@@ -14,8 +14,6 @@ import { Link } from "react-router-dom";
 
 import { fetchMeLlmProviders, type MeLlmProviderItem } from "../../api/meLlmProviders";
 import { useAuth } from "../../auth/AuthProvider";
-import { useOnboardingArrivalFocus } from "../onboarding/useOnboardingArrivalFocus";
-import { useSettingsHeading } from "../settings/settingsHeading";
 import { ErrorState } from "../../components/page/ErrorState";
 import { LoadingPlaceholder, SkeletonText } from "../../components/page/LoadingState";
 import { PageSection } from "../../components/page/PageSection";
@@ -118,8 +116,8 @@ function ProviderRow({ p }: { p: MeLlmProviderItem }): JSX.Element {
 export function MeLlmProvidersView(): JSX.Element {
   const { client } = useAuth();
   const [tierFilter, setTierFilter] = useState<string>("all");
-  // LUM-1009: the tour's "Set up an online AI" handoff lands on the Settings frame heading.
-  useOnboardingArrivalFocus(useSettingsHeading());
+  // LUM-1009's tour hand-off focus moved to Settings → AI models' "Online AI" heading
+  // (LUM-1061: this view is only mounted when online AI is allowed).
 
   const q = useQuery({
     queryKey: ["me", "llm-providers"],

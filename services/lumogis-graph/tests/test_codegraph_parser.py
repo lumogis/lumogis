@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Unit tests for the tree-sitter code parser (LUM-301).
 
 Pure parsing — no graph, no FalkorDB. Exercises the public ``CodeParser``

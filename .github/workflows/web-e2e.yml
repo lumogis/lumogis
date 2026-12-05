@@ -69,9 +69,11 @@ env:
 jobs:
   web-e2e:
     runs-on: ubuntu-latest
-    # Measured: the full suite takes 32-36 minutes of Playwright time on one worker (2026-12), so
-    # the limits stay at 50 job / 40 Playwright for it. The journey set takes about 10.
-    timeout-minutes: 50
+    # Measured: the full suite took 32-36 minutes of Playwright time on one worker in early 2026-12
+    # and about 41-44 by 2026-12-05 (LUM-1061 and LUM-1048 specs; run 47466929655 hit a 40-minute
+    # limit with four tests left), so the limits are 65 job / 55 Playwright. The journey set takes
+    # about 10.
+    timeout-minutes: 65
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -330,7 +332,7 @@ jobs:
       # not ours. ADR 284's limits: under 500 MB available, or memory pressure full avg10 over 10.
       - name: make web-e2e-prove (${{ env.LUMOGIS_E2E_SUITE }} suite)
         if: steps.gate.outputs.run_stack == 'true'
-        timeout-minutes: 40
+        timeout-minutes: 55
         env:
           LUMOGIS_E2E_EXPECT_ADMIN: "1"
           LUMOGIS_E2E_FRESH_STACK: "1"

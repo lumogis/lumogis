@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Page monitor: detects content changes on static web pages.
 
 Stores a SHA-256 content hash per URL in memory (keyed by source_id).

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Phase 3.1 — MCP per-request bearer wiring.
 
 Phase 3 introduced ``mcp_server._resolve_user_id()`` with a per-request

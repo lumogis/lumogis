@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-646 — inbox cleanup: open the per-mailbox "Clean up this mailbox" panel,
 // start a date-range pass, and see progress. Hybrid: smoke login + page.route mocks

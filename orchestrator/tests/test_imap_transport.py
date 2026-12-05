@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-625 Pass 3 — IMAP transport: direct vs. CONNECT-proxy routing.
 
 Hermetic / loopback: covers the routing decision, proxy-config parsing (incl.

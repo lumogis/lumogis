@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Per-member name rules: what a member's corrections teach extraction (LUM-967, LUM-966).
 
 Two actions live in the one ``entity_name_rules`` table, and this is the **only**

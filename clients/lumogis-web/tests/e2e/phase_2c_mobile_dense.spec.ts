@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Phase 2C — dense Admin / Me settings tables at ~390×844. Same smoke creds contract as 2A / 2B.
 
@@ -8,7 +8,7 @@ import { test, expect } from "@playwright/test";
 import { hasSmokeCreds, loginWithSmokeCredentials, smokeCredsSkipMessage } from "./smoke-auth";
 import { expectNoPageHorizontalOverflow } from "./layout";
 
-test.describe("Phase 2C mobile dense tables (/settings/members, /settings/ai-services)", () => {
+test.describe("Phase 2C mobile dense tables (/settings/members, /settings/models)", () => {
   test.use({ viewport: { width: 390, height: 844 } });
 
   test.skip(!hasSmokeCreds, smokeCredsSkipMessage);
@@ -27,10 +27,10 @@ test.describe("Phase 2C mobile dense tables (/settings/members, /settings/ai-ser
     await expect(page.getByRole("heading", { level: 1, name: "Members and invites" })).toBeVisible();
     await expectNoPageHorizontalOverflow(page);
 
-    await page.goto("/settings/ai-services");
-    await expect(page).toHaveURL(/\/settings\/ai-services$/);
+    await page.goto("/settings/models");
+    await expect(page).toHaveURL(/\/settings\/models$/);
     await expect(page.locator("#lumogis-main")).toBeVisible();
-    await expect(page.getByRole("heading", { level: 1, name: "AI services" })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: "AI models" })).toBeVisible();
     await expectNoPageHorizontalOverflow(page);
   });
 });

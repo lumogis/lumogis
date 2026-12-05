@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-211/512 code-review fix: a failed full-entity fetch must still surface an
 // error + retry even when a partial `initialCard` (from search) is displayed —

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Behavioural tests of the entrypoint's privilege-drop section (LUM-887).
 
 The section (``# >>> privdrop-section`` ... ``# <<< privdrop-section``) is run

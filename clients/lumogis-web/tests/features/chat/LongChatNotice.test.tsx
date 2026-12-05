@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Vitest unit — the long-chat notice component alone (LUM-1013). Whether it shows, and
 // stays, on the page is covered in ChatPage.test.tsx (W13); the flow behind the button in

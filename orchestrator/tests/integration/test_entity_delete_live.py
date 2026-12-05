@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Live Postgres proof of delete, Hide and the names Lumogis won't learn (LUM-966).
 
 Real SQL. The unit tests fake the store and pin statement shape and order; the

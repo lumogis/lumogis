@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-984 — `make rollback` restores the previous images after `make update`.
 
 `make update` rebuilds the Lumogis images under the same compose tag, so the old

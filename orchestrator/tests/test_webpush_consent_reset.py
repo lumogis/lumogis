@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-648 — one-time notify_on_signals reset for fresh consent (Sonnet R2)."""
 
 from __future__ import annotations

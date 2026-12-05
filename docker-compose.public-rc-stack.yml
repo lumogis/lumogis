@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 #
 # Deterministic “full product slice” overlay for public RC gates:
 # FalkorDB + lumogis-graph (GRAPH_MODE=service) + lumogis-mock-capability,

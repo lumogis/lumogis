@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Regression tests for migration 016-per-user-connector-permissions.
 
 Plan: ``.cursor/plans/per_user_connector_permissions.plan.md`` §"Test cases"

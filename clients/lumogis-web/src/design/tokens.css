@@ -77,7 +77,8 @@
   --lumogis-radius-lg: 0.875rem;
 
   --lumogis-tap-target-min: 44px;
-  --lumogis-shell-sidebar-w: 220px;
+  /* LUM-1048: 260px so the chat list in the sidebar has room for titles. */
+  --lumogis-shell-sidebar-w: 260px;
   --lumogis-shell-sidebar-w-collapsed: 64px;
   --lumogis-shell-bottomnav-h: 60px;
   /* LUM-993: the shell has no header bar any more; kept at 0 for pages that subtract it. */
@@ -306,6 +307,23 @@ input:focus-visible,
   padding-top: env(safe-area-inset-top, 0px);
 }
 
+/*
+ * LUM-1048: sheets and dialogs live on the VISIBLE screen, like .lumogis-shell. The
+ * Base UI Viewport (ui/sheet, ui/dialog, ui/alert-dialog) carries this class and
+ * positions the popup inside it, so no layer sits under the iPhone keyboard. The
+ * viewport receives outside presses (Base UI closes the layer on them) and Base UI
+ * sets `pointer-events: none` on it while it closes. Nested layers stack by DOM order.
+ */
+.lumogis-layer-viewport {
+  position: fixed;
+  top: var(--lumogis-app-top, 0px);
+  left: 0;
+  right: 0;
+  height: var(--lumogis-app-h, 100dvh);
+  z-index: 50;
+  display: flex;
+}
+
 .lumogis-shell__body {
   display: grid;
   grid-template-columns: 1fr;
@@ -378,13 +396,37 @@ summary,
  * the composer and the keyboard and eat a fifth of the screen, so it steps aside
  * until the text field loses focus (LUM-993 follow-up). Touch screens only — a
  * narrow desktop window keeps its bar.
+ *
+ * It hides at once but comes back 350 ms after the field loses focus (LUM-1048).
+ * A tap on a button blurs the field on touch-down and clicks on touch-up; had the
+ * bar come back in between, the page would shrink, the button would move and a
+ * button near the bottom edge would lose the tap. So the bar collapses to zero
+ * height (hidden: not tappable, not read out) instead of `display: none`, and the
+ * collapse is undone after a delay: a transition back from `display: none` shows
+ * the element at once, delay or not, while these properties honour the delay.
  */
 @media (pointer: coarse) {
+  .lumogis-shell__bottom {
+    max-height: 20rem;
+    transition:
+      visibility 0s 350ms,
+      min-height 0s 350ms,
+      max-height 0s 350ms,
+      padding 0s 350ms,
+      border-width 0s 350ms;
+  }
+
   .lumogis-shell:has(
       :is(textarea, input:not([type="checkbox"], [type="radio"], [type="range"], [type="button"], [type="submit"], [type="reset"], [type="file"], [type="color"])):focus
     )
     .lumogis-shell__bottom {
-    display: none;
+    visibility: hidden;
+    min-height: 0;
+    max-height: 0;
+    padding: 0;
+    border-width: 0;
+    overflow: hidden;
+    transition-delay: 0s;
   }
 }
 

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Regression tests for migration 043-biography-conflict-resolutions (LUM-514)."""
 
 from __future__ import annotations

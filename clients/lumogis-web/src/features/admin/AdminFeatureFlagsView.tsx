@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Admin feature-flags: read-only visibility onto the env-var experimental
 // gates registry (LUM-126). Surfacing for LUM-573 — operators can see which

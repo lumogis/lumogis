@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Real-store wiring for the live paperless pipeline lane (LUM-309, Pass 2).
 
 **This is the file the pipeline lane's honesty depends on**, and the reason is

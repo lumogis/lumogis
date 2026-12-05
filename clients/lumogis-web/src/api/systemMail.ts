@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Admin → System mail (LUM-65). The single write path for the `system_smtp`
 // credential: the generic connector-credential surfaces refuse that connector

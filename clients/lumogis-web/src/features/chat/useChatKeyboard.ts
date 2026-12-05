@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Chat keyboard shortcuts (LUM-1015): Esc stops a running answer, Ctrl/Cmd+Shift+O
 // starts a new chat. One `keydown` listener on `document`, bubble phase.

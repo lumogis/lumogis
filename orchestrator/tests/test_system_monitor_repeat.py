@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """The system monitor raises the same alert at most once per window (LUM-993).
 
 Before this, every 30-minute check stored a fresh copy of each alert while its

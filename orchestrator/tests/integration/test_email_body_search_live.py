@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Email search matching semantics against real Postgres (LUM-819).
 
 These cases **cannot** live in the unit lane. `tsvector`, `gin_trgm_ops`,

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-1017: the Anthropic adapter translates a canonical ``images`` key on a user message.
 
 Read through ``chat``, with the SDK's ``messages.create`` replaced by a recorder that

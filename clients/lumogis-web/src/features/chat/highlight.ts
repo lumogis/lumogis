@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Lazy syntax highlighting for answer code blocks (LUM-1015). lowlight turns code
 // into a hast tree; this module walks that tree into React text nodes and spans

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Shared seams for the task-model-routing tests (LUM-877).
 
 Hermetic: no Postgres, no Ollama, no DNS. ``install`` patches the model registry,

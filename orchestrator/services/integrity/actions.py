@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Per-item actions an admin confirms on a Data check finding (LUM-970 Pass 2).
 
 Every action and every download:

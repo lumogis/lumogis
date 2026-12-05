@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Quoted-reply stripping for the search index (LUM-826).
 
 The asymmetry that shapes every test here: duplicate hits are annoying, a

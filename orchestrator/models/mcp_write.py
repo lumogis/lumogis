@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Data contracts for the MCP memory write surface (LUM-291).
 
 Tool input/result models plus the two allowlists that are *load-bearing*:

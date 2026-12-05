@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Unit tests for :mod:`services.llm_connector_map`.
 
 Pinned by plan ``llm_provider_keys_per_user_migration`` §Implementation

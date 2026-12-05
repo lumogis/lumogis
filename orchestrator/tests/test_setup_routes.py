@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """``/api/v1/setup/*`` route contract (LUM-981: R1-R17, H4, C11).
 
 TestClient against ``main.app`` (no lifespan), with ``instance_setup`` forced

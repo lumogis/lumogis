@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // The legacy Button variants and sizes, and the classes for a link or other
 // element that must look like a Button (LUM-993). Its own file so Button.tsx

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Migration 089: ``web_messages.cut_off`` (LUM-1015).
 
 Static half reads the SQL (always runs). Live half builds a pre-089 database

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // The navigation shell (LUM-993 Pass 2a): what the menu shows (Decision 16),
 // the desktop sidebar with its account menu, and the phone tab bar with More.
@@ -142,6 +142,29 @@ describe("AppSidebar", () => {
     expect(screen.queryByText("Lumogis")).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Expand sidebar" }));
     expect(document.documentElement.hasAttribute("data-sidebar-collapsed")).toBe(false);
+  });
+
+  it("LUM-1048: has the chat-list slot when expanded and none when collapsed", async () => {
+    sidebar();
+    const nav = screen.getByRole("navigation", { name: "Primary navigation" });
+    expect(within(nav).getByTestId("sidebar-chats")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Collapse sidebar" }));
+    expect(screen.queryByTestId("sidebar-chats")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Expand sidebar" }));
+    expect(screen.getByTestId("sidebar-chats")).toBeInTheDocument();
+  });
+
+  it("LUM-1048: the account row shows the account label when the shell has it, the email otherwise", () => {
+    const { unmount } = render(
+      <TooltipProvider>
+        <AppSidebar primary={[]} secondary={[]} activeKey="chat" onNavigate={vi.fn()} accountLabel="Anna" />
+      </TooltipProvider>,
+    );
+    expect(screen.getByTestId("account-label")).toHaveTextContent(/^Anna$/);
+    expect(screen.getByRole("button", { name: "Account menu" })).toHaveAttribute("title", "anna.meier@home.lan");
+    unmount();
+    sidebar({ accountLabel: null });
+    expect(screen.getByTestId("account-label")).toHaveTextContent(/^anna\.meier@home\.lan$/);
   });
 
   it("opens the account menu with Profile, Look and feel and Sign out", async () => {

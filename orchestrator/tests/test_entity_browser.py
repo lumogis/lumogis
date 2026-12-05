@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """``services/entity_browser.py`` — row → response mapping and privacy nulling (LUM-161).
 
 The SQL (kind mapping, distinct-item counts, the viewer-openable mention rule,

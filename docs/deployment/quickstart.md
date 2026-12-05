@@ -100,11 +100,11 @@ docker compose exec ollama ollama pull nomic-embed-text
 docker compose exec ollama ollama pull llama3.2:3b
 ```
 
-Or use **Settings → Health and backups** → **Local AI models** in Lumogis Web (admins).
+Or use **Settings → AI models** → **Models on this computer** in Lumogis Web (admins).
 
 ### A bigger chat model (optional)
 
-`llama3.2:3b` is the default because it fits the 8 GB minimum. A bigger model such as `llama3.1:8b` (a 4.9 GB download, about 5.3 GB of memory while loaded) can give better answers, but it needs a machine with about 16 GB. On a smaller machine Ollama refuses to load it and chat shows an error. Pull it in **Settings → Health and backups** (Local AI models), then choose it in the chat's model picker.
+`llama3.2:3b` is the default because it fits the 8 GB minimum. A bigger model such as `llama3.1:8b` (a 4.9 GB download, about 5.3 GB of memory while loaded) can give better answers, but it needs a machine with about 16 GB. On a smaller machine Ollama refuses to load it and chat shows an error. Add it in **Settings → AI models** (Models on this computer; each model shows whether it fits this computer), then choose it in the chat's model picker.
 
 Background jobs (summaries, entity extraction, email sorting) keep using the default model in an install from the Release files. In a checkout, the `tasks:` table in `config/models.yaml` can send chosen jobs to a bigger model (see [ADR 241](../decisions/241-lum-877-task-model-routing.md)).
 

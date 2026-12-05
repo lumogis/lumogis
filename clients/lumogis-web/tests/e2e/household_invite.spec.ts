@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-186 — household invite flow smoke (desktop).
 // Gated on smoke credentials; dismiss-only where mutation would affect shared env.

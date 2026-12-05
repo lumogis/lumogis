@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 // LUM-642 — rich sender rendering (name preferred, address fallback, unknown).
 // LUM-649 — 👍/👎 feedback wiring + delta-aware Important dot.
 import { fireEvent, render, screen } from "@testing-library/react";

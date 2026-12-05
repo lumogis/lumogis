@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Integration-style tests for inbox watcher handler (LUM-330).
 
 Lives in ``orchestrator/tests/``, not ``tests/integration/`` (LUM-753): the

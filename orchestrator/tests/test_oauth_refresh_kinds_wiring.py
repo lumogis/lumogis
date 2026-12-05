@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """The kind survives from the raise site to the surfaces that consume it (LUM-757).
 
 `test_oauth_refresh_kinds.py` proves the mapping in isolation. This proves the

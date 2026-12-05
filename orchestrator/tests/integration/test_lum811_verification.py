@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-811 — pre-main verification for LUM-810 email body read view.
 
 Four obligations the LUM-810 plan marked *Required before merge* that need a

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-161 — Edit names dialog. The key property: the dialog sends alias
 // *deltas* against the card it opened with, and never puts the old name in

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // The "…" menu at the end of a row or card (LUM-993): the actions beyond the
 // one primary one. `label` is the trigger's accessible name and must name the

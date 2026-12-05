@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Recipient suggestions against real Postgres (LUM-818).
 
 These cases **cannot** live in the unit lane, for the reason ADR-211 records

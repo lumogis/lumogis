@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Read model for the admin Knowledge graph page (LUM-937).
 
 Aggregates three things Core already knows, without probing or writing:

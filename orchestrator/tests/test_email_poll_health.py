@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Per-source poll health (LUM-690 / LUM-633) — a mailbox that can't currently
 authenticate (revoked/expired OAuth grant, a soft-saved OAuth connect on an
 egress-proxied deployment whose first real sync then fails, or a broken

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """``/api/v1/notifications/*`` — VAPID key, subscribe/unsubscribe idempotency.
 
 Phase 0 ships routes + DB schema for Web Push; the actual sender lands

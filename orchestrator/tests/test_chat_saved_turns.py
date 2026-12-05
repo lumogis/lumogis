@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Saving a chat turn on the server — the unit lane, no database (LUM-994).
 
 ``begin_turn`` / ``finish_turn`` / ``ask_stream`` are monkeypatched here; everything

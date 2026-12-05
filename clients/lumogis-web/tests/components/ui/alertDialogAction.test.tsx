@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // AlertDialogAction ignores a second click within half a second (LUM-993 plan B
 // review): a double-click must not run a delete or dismiss twice, while a dialog

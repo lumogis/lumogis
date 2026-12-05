@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Unit tests for services/email_oauth.py (LUM-686 / 674a).
 
 Provider-agnostic token refresh + XOAUTH2 helpers, proven against a fake httpx

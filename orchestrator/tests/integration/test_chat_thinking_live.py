@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """How an answer was made, on a real Postgres (LUM-1013, I1-I4).
 
 I1 migration 093 and its two CHECKs, I2 the writer and reader round trip through the real

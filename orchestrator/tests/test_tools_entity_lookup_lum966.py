@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """The chat entity tool after a delete or a Hide (LUM-966).
 
 A Qdrant point is a hint, not the truth: a point left behind by a delete (or for

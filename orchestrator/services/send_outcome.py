@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Did this failed send actually go out? (LUM-793)
 
 A proposal that dead-lettered is *not* the same as a message that was never

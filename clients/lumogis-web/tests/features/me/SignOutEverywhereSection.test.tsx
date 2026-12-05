@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // "Sign out everywhere" on Settings → Profile (LUM-917). The server half (what logout-all revokes)
 // is proven in orchestrator/tests/test_account_state_cascade.py and the live Postgres file; here

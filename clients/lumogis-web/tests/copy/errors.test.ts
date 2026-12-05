@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 // LUM-1016 — describeError: one plain sentence, never server text.
 import { describe, expect, it } from "vitest";
 

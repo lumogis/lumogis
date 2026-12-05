@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Behavioural tests of the entrypoint's refresh-secret section (LUM-885).
 
 ``test_secret_sentinels.py`` only pins the entrypoint's *text*. These tests run

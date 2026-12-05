@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-584 — admin_unshare service: owner-independent retract, oracle-safe,
 teardown-verified, audit-loud.
 

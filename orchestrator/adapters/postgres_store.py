@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """MetadataStore adapter for PostgreSQL, backed by a connection pool (LUM-816).
 
 Before this, one psycopg2 connection served the whole process and

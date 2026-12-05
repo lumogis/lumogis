@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Route tests for the LUM-170 email-source + sync endpoints.
 
 POST /me/email-sources  — per-user IMAP mailbox registration

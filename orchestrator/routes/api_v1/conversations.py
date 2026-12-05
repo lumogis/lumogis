@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Conversation history API — browse, continue, delete (LUM-162)."""
 
 from __future__ import annotations
 
 import logging
 import uuid
+from typing import Literal
 
 from auth import UserContext
 from authz import require_user
@@ -62,17 +63,28 @@ def list_conversations(
     user: UserContext = Depends(require_user),
     limit: int = Query(default=50, ge=1, le=100),
     cursor: str | None = None,
+    # LUM-1048: ``mine`` (own chats) or ``household`` (other members' shared chats).
+    # ``None`` = the old union of both — unused by Lumogis Web since LUM-1048; kept for
+    # other clients.
+    section: Literal["mine", "household"] | None = Query(default=None),
 ) -> ConversationListResponse:
     """The caller's chats, newest first (LUM-994). ``next_cursor`` is opaque to clients."""
+    scope_filter = {None: None, "mine": "personal", "household": "household"}[section]
     try:
-        rows, next_cursor = conv_svc.list_conversations(user, limit=limit, cursor=cursor)
+        rows, next_cursor = conv_svc.list_conversations(
+            user, limit=limit, cursor=cursor, scope_filter=scope_filter
+        )
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail={"error": "invalid_cursor"},
         ) from exc
     # LUM-1014: the pinned chats ride on the first page only; they are not in ``rows``.
-    pinned = conv_svc.list_pinned_conversations(user) if cursor is None else []
+    pinned = (
+        conv_svc.list_pinned_conversations(user)
+        if cursor is None and section != "household"
+        else []
+    )
     return ConversationListResponse(conversations=rows, next_cursor=next_cursor, pinned=pinned)
 
 

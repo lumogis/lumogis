@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Admin household-sharing governance (LUM-584): review every item shared with
 // the household and retract one on a member's behalf (retract-only, audited).

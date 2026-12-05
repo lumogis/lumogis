@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Chat error and status copy (LUM-1015). Maps wire literals to plain sentences;
 // the literal itself is never shown.
@@ -25,7 +25,7 @@ export function humaniseChatError(status: number, detail: string): string {
   const attachmentCopy = attachmentSendError(status, detail);
   if (attachmentCopy !== null) return attachmentCopy;
   if (status === 503 && detail === "llm_provider_key_missing") {
-    return "No online AI service has a key yet. Add one in Settings → AI services.";
+    return "No online AI service has a key yet. Add one in Settings → AI models.";
   }
   if (status === 503 && detail === "llm_provider_unavailable") {
     return "The model is unavailable right now. Try again in a moment.";

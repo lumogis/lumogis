@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // The internal name of a new email label, made from the name a person types
 // (LUM-993 plan B). People never see or type it any more. It must match the

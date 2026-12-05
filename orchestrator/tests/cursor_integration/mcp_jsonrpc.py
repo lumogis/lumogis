@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Shared JSON-RPC helpers for MCP integration tests (LUM-299)."""
 
 from __future__ import annotations

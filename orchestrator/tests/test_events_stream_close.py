@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """``close_streams_for_user`` ends a member's open /events streams (LUM-917).
 
 A stream authenticates once, when it opens, so a credential revocation has to

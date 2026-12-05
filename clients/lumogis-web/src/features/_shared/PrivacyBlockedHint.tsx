@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-881 — one calm line explaining that cloud models are off because privacy
 // mode is local-only (ADR 147), with a link for people who can change it.

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Harness for ``scripts/check-coverage-matrix.mjs`` (LUM-429)."""
 
 from __future__ import annotations

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """One LIKE-wildcard escape for every query that matches on text it did not write.
 
 Pair the result with ``LIKE %s ESCAPE '\\'`` (or ``ILIKE``) and pass it as a

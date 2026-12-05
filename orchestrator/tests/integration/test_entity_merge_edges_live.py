@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Live Postgres: ``merge_entities`` repoints typed ``entity_edges`` (LUM-598).
 
 Covers the real SQL (unit tests in ``test_entity_merge.py`` only pin its shape):

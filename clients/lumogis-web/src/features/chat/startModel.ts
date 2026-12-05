@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Proptagon Pty Ltd
+//
+// The one client rule for "which model does a new chat start with" (LUM-1061):
+// the household default when this person can use it, else the first model they
+// can use, else the first listed. The server sends the household default as a
+// configured model; whether it is usable is per person (keys, privacy choice).
+
+import type { ModelDescriptor } from "../../api/models";
+
+export function pickStartModel(
+  models: ReadonlyArray<ModelDescriptor>,
+  defaultId: string | null | undefined,
+): string | undefined {
+  if (defaultId) {
+    const d = models.find((m) => m.id === defaultId);
+    if (d?.enabled) return d.id;
+  }
+  return (models.find((m) => m.enabled) ?? models[0])?.id;
+}

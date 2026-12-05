@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """OCR extractor for image files (.jpg, .png, .webp) via pytesseract.
 
 ``ocr_image_lines`` is the one OCR helper: the PDF extractor uses it for scanned

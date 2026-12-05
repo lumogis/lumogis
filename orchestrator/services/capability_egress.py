@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Capability egress + trust policy (LUM-613, pillar b of LUM-507).
 
 Pure policy over the capability manifest + registry — no `tethered`, no

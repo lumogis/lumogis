@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Conversation history CRUD — list, detail, continue seed, delete (LUM-162).
 
 LUM-994: Core saves every chat turn itself (``begin_turn`` / ``finish_turn``) into
@@ -565,6 +565,30 @@ def _row_to_summary(
     )
 
 
+def _fill_shared_by(summaries: list[ConversationSummary], rows: list[dict[str, Any]]) -> None:
+    """Set ``shared_by`` on another member's shared rows (LUM-1048). Never fails the page.
+
+    Only ``scope == "shared"`` rows the caller does not own: a ``system`` row keeps
+    ``None`` even when its ``user_id`` is a real user.
+    """
+    targets = [
+        (s, str(r.get("user_id")))
+        for s, r in zip(summaries, rows)
+        if s.is_owner is False and s.scope == "shared" and r.get("user_id")
+    ]
+    if not targets:
+        return
+    try:
+        from services import users
+
+        labels = users.display_labels_for(uid for _, uid in targets)
+    except Exception as exc:  # noqa: BLE001 — a label lookup must not fail the list
+        _log.warning("list_conversations: shared_by lookup failed — %s", exc.__class__.__name__)
+        return
+    for summary, uid in targets:
+        summary.shared_by = labels.get(uid)
+
+
 def _encode_cursor(activity: datetime, conversation_id: str) -> str:
     return f"{activity.isoformat()}|{conversation_id}"
 
@@ -609,6 +633,13 @@ def list_conversations(
       activity = the projection row's own ``updated_at``, with the caller's own
       projection collapsed out (they keep their personal source).
 
+    ``scope_filter``: ``None`` = all three arms; ``"personal"`` = A + B; ``"shared"`` /
+    ``"system"`` = C narrowed to that scope; ``"household"`` = C with shared **and** system
+    rows (LUM-1048, the chat list's "Shared with the household" section).
+
+    Another member's shared row carries ``shared_by`` (the LUM-585 label, never an email);
+    a failed label lookup leaves it ``None`` and still returns the page.
+
     Returns ``(rows, next_cursor)``; ``next_cursor`` is ``None`` on the last page. An
     invalid cursor raises ``ValueError``.
     """
@@ -616,7 +647,9 @@ def list_conversations(
     bound_ts, bound_id = _decode_cursor(cursor) if cursor else _CURSOR_TOP
     ms = config.get_metadata_store()
     caller = user.user_id
-    shared_source_ids = _fetch_shared_session_ids(caller)
+    # Household rows are never the caller's own, so the caller's shared-source ids
+    # (which only mark their own personal rows) are not needed there (LUM-1048).
+    shared_source_ids = set() if scope_filter == "household" else _fetch_shared_session_ids(caller)
     fetch = limit + 1
     rows: list[dict[str, Any]] = []
     try:
@@ -670,7 +703,7 @@ def list_conversations(
                     (caller, bound_ts, bound_id, fetch),
                 )
             )
-        if scope_filter in (None, "shared", "system"):
+        if scope_filter in (None, "shared", "system", "household"):
             vis_clause, vis_params = visible_filter(
                 user, scope_filter if scope_filter in ("shared", "system") else None
             )
@@ -710,6 +743,7 @@ def list_conversations(
     summaries = [
         _row_to_summary(r, caller_user_id=caller, shared_source_ids=shared_source_ids) for r in page
     ]
+    _fill_shared_by(summaries, page)
     next_cursor = None
     if more and page:
         last = page[-1]

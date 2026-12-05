@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-849 — the permissions LIST must be able to say it is incomplete.
 
 ``GET /api/v1/me/permissions`` has two branches. The healthy one asks the action

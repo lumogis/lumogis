@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
--- Copyright (C) 2026 Lumogis
+-- Copyright (C) 2026 Proptagon Pty Ltd
 --
 -- LUM-834 chunk B — a connector you can turn off, and a card that can say
 -- which fields are set without decrypting anything.

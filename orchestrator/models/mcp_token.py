@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Pydantic models for the per-user MCP token surface.
 
 Three layers of token representation, deliberately separate so handlers

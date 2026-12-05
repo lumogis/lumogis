@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // The raw text of an error, for whoever looks after Lumogis (LUM-1016). Renders
 // nothing for members and outside the signed-in app: the aim is to keep server

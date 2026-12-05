@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """
 Lumogis orchestrator – FastAPI app.
 
@@ -43,8 +43,10 @@ from ports.metadata_store import PoolExhaustedError
 from routes.actions import router as actions_router
 from routes.admin import router as admin_router
 from routes.admin_answer_ratings import router as admin_answer_ratings_router
+from routes.admin_apps import router as admin_apps_router
 from routes.admin_diagnostics import router as admin_diagnostics_router
 from routes.admin_integrity import router as admin_integrity_router
+from routes.admin_models import router as admin_models_router
 from routes.admin_ollama import router as admin_ollama_router
 from routes.admin_safety import router as admin_safety_router
 from routes.admin_secure_address import public_router as secure_address_public_router
@@ -1654,6 +1656,8 @@ app.include_router(connector_credentials_system_admin_router)
 app.include_router(admin_diagnostics_router)
 app.include_router(admin_integrity_router)
 app.include_router(admin_ollama_router)
+app.include_router(admin_models_router)
+app.include_router(admin_apps_router)
 app.include_router(admin_answer_ratings_router)
 app.include_router(admin_safety_router)
 app.include_router(chat_router)

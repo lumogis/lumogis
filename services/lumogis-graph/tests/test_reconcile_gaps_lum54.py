@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Reconcile and backfill paths that had no tests (LUM-54).
 
 Hermetic: fakes for the metadata and graph stores. Each section names the

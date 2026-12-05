@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 // LUM-644 Email Setup v2 — guided flow: provider pick, live test gates Save,
 // disabled Outlook, import-scope custom reveal, proxy-unverified soft-save.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

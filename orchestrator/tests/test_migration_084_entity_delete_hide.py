@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Migration 084: block name rules, per-member Hide, delete tombstones (LUM-966).
 
 Two halves. The static half reads the SQL text (it always runs). The live half

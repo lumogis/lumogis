@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Live admin_unshare with real Postgres + Qdrant teardown + audit (LUM-584 P1).
 
 Member Bob shares a document; admin Carol retracts it end-to-end through

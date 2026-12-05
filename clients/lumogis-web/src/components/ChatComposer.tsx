@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-1047 (P3): the composer is a pill on a phone. The form is the `@container`; its grid
 // is ONE DOM for both layouts. In a container 312-559 px wide it is one row of named areas

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-1009 — one case per cell of the variant x state table in the plan (3 variants x 6
 // states, admin and member for `failed`). The table is the oracle; this file is its copy.

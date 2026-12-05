@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Help copy keeps Thomas's style (LUM-993): one or two short sentences, plain
 // words, no developer leftovers. A fixture proves the check can fail.

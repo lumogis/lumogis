@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Shared smoke-credential login and Bearer handling for repo-root live tests.
 
 One place for the ``LUMOGIS_WEB_SMOKE_EMAIL`` / ``_PASSWORD`` login that the

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """``/api/v1/kg`` delete, hide and names-Lumogis-won't-learn routes (LUM-966).
 
 The service is mocked; this file pins the HTTP contract (status codes, error

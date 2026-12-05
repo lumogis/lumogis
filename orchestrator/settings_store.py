@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Dashboard settings persistence in app_settings table.
 
 Does not import config; the MetadataStore is always passed in by the caller

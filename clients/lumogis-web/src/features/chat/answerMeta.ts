@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Pure helpers for "how Lumogis answered" (LUM-1013): the model label under an
 // answer, the text of a step, and the long-chat rule. No React, no network.

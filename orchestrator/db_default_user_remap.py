@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Legacy ``user_id='default'`` row remap.
 
 Runs once on every container boot, immediately after ``db_migrations.py``

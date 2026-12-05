@@ -66,7 +66,7 @@ If we cannot meet a timeline, we explain why and propose next steps rather than 
 
 ## Safe harbour for security research
 
-This section is **not legal advice**. It summarises **community norms** we follow for **good-faith** security research coordinated through this policy.
+This section is **not legal advice**. It summarises **community norms** we follow for **good-faith** security research coordinated through this policy. In this policy, **we** means **Proptagon Pty Ltd**, which owns and maintains Lumogis.
 
 If you comply with this policy’s scope and reporting instructions, **we intend not to pursue legal action against you** solely for testing and reporting activities that we reasonably believe were **necessary** to discover and responsibly disclose a security issue.
 

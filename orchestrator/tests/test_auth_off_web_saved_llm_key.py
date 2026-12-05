@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Auth off: an LLM key saved in Lumogis Web enables its model (LUM-889).
 
 Lumogis Web saves a key with ``PUT /api/v1/me/connector-credentials/llm_<vendor>``,

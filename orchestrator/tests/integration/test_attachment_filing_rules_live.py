@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Migration 068 against a real Postgres (LUM-727).
 
 ``test_attachment_filing_decisions_migration.py`` asserts the SQL *text*. That

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Graph-aware entity sharing: document → extracted-entity cascade (LUM-586).
 
 When a household member shares a document, the document's **extracted

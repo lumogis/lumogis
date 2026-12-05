@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """The images a sender embedded *in* a message, identified by their bytes (LUM-713).
 
 Lumogis does not render sender HTML (ADR-207), so a `cid:` inline part has no

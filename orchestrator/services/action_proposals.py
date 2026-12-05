@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Ask/Do proposal *producer* — the enqueue/approve half of the act tier (LUM-623).
 
 The existing ``services.proposal_queue`` + ``actions.proposal_execute`` only cover

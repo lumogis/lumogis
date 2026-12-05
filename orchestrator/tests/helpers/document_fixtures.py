@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Builders for DOCX and PDF test documents (LUM-972). No binary files are committed.
 
 * ``make_docx`` — python-docx.

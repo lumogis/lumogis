@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 #
 # Idempotent coding-bank fixture seed (LUM-540). Lands `tests/fixtures/coding_bank.json`
 # into Postgres `memories` + Qdrant `memories` with deterministic fixture ids for the

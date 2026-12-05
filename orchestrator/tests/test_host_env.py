@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """``services/host_env.py`` — the one writer of the install folder's ``.env`` (LUM-989)."""
 
 from __future__ import annotations

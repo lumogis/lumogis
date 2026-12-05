@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Playwright config — parent plan Phase 1 Pass 1.5 step 17.
 // Default baseURL is http://127.0.0.1 (Caddy on port 80). Override with

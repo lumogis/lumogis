@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Reply threading — RFC-correct In-Reply-To / References (LUM-651).
 
 Covers the References construction (RFC 5322 §3.6.4 incl. the In-Reply-To

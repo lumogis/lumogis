@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Compose-backed temporal integration (LUM-567 / LUM-104 P1).
 
 Runs against a live FalkorDB when ``KG_INTEGRATION_FALKORDB=1`` and

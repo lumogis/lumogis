@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Entity extraction, resolution, and storage.
 
 Future entity-summary writers (LUM-108 write-back, LUM-109 consolidation) must

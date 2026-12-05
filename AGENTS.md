@@ -19,9 +19,9 @@ Do not duplicate long prose from those files into issues or comments; link paths
 
 ## What this repository is
 
-- **Self-hosted, local-first, privacy-first** household knowledge base under **AGPL-3.0-only** ([`LICENSE`](LICENSE)).
+- **Self-hosted, local-first, privacy-first** household knowledge base under **AGPL-3.0-only** ([`LICENSE`](LICENSE)); copyright Proptagon Pty Ltd ([`NOTICE`](NOTICE), **ADR 312**).
 - **Core** = FastAPI orchestrator ([`orchestrator/`](orchestrator/)).
-- **Lumogis Web** = first-party SPA ([`clients/lumogis-web/`](clients/lumogis-web/)), same-origin behind Caddy — search, document-chat, capture inbox/archive, household sharing, **email triage** (`/email`), unified document library, **Settings** (personal and admin sections, including the **safety playground**), and chat with saved chats, attachments, personal instructions and chat tools (ADRs **281**, **287**, **291**, **296–298**, **303**).
+- **Lumogis Web** = first-party SPA ([`clients/lumogis-web/`](clients/lumogis-web/)), same-origin behind Caddy — search, document-chat, capture inbox/archive, household sharing, **email triage** (`/email`), unified document library, **Settings** (five groups — You, AI models, Privacy and data, Apps, Household — with one AI models page and optional parts listed once set up, **ADR 309**; the admin sections include the **safety playground**), one desktop sidebar holding the chat list (**ADR 310**), and chat with saved chats, attachments, personal instructions and chat tools (ADRs **281**, **287**, **291**, **296–298**, **303**).
 - **Capability security** — invoke contract v1, permission scopes, community sandbox, optional egress containment — see [`docs/capabilities.md`](docs/capabilities.md) and ADRs **169–173**.
 - **Email connector arc** — IMAP signal source, taxonomy, optional write-back, SMTP send/reply/compose, attachments at `/email/attachments`, OAuth mailbox connect, poll-health banners, structured SMTP opt-in errors, post-setup send enablement, recoverable failed sends on Approvals, and unsubscribe; also extracted-text body reading, local email search, unified read across mailboxes, an on-demand sending address, mailbox auth method in source health, OAuth refresh back-off and IDNA host handling — see [`docs/capabilities.md`](docs/capabilities.md) and ADRs **174–202**, **205**, **207–214**, **225**, **228**, **237**.
 - **Action proposals** — atomic claim execution with terminal failure on the first attempt — ADR **201** (amends **ADR 040**).
@@ -43,7 +43,7 @@ This repository is the **public AGPL export** of Lumogis Core, Lumogis Web, Lumo
 - Work only against files **present in this checkout**.
 - Do **not** invent references to repositories, issue trackers, or tooling that are not documented here.
 - Do **not** commit secrets, API keys, tokens, or real `.env` files (only [`.env.example`](.env.example) patterns).
-- Respect **AGPL-3.0-only** licensing on contributed code ([`CONTRIBUTING.md`](CONTRIBUTING.md) CLA section).
+- Respect **AGPL-3.0-only** licensing on contributed code ([`CONTRIBUTING.md`](CONTRIBUTING.md) CLA section; CLA version 2.0 with Proptagon Pty Ltd).
 - **GHCR images** (`ghcr.io/lumogis/lumogis-orchestrator`, `-web`, `-stack-control`, `-backup`, `-caddy`, `-graph`) are published and attested from **this public repo** — see [`docs/decisions/037-ghcr-publish-public-repo-only.md`](docs/decisions/037-ghcr-publish-public-repo-only.md) and [`docs/decisions/262-lum-980-install-from-published-images.md`](docs/decisions/262-lum-980-install-from-published-images.md). A Release is published by `.github/workflows/release-assets.yml` only after it has pulled those images anonymously by digest.
 
 ## Common commands

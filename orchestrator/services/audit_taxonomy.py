@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Derived event_type taxonomy for audit_log rows (LUM-197).
 
 v1 maps existing ``action_name`` + ``connector`` to stable namespaced

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Pydantic models + dataclasses for the per-user export / import surface.
 
 Owned by ``services/user_export.py`` (see plan

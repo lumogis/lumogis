@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Graceful service-degradation banners (LUM-512). Encodes the
 // degraded-vs-hard-fail split:
@@ -58,7 +58,7 @@ export function ServiceDegradationBanner({ health }: ServiceDegradationBannerPro
           <TriangleAlert aria-hidden="true" className="text-warning" />
           <AlertDescription className="text-foreground">
             <span>
-              <strong>The map is temporarily unavailable.</strong> Chat still works; some links between entries may
+              <strong>The knowledge graph is temporarily unavailable.</strong> Chat still works; some links between entries may
               not show.
             </span>
           </AlertDescription>

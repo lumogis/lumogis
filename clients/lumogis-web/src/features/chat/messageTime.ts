@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // The time under a chat message (LUM-1047): a short 24-hour clock that grows with age.
 // Always 24-hour; month and weekday names are en-GB, the house format of `formatDateTime`

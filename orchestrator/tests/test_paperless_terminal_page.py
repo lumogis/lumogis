@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """The terminal page of a paperless walk is a 404, not an empty page (LUM-747).
 
 ``_poll_paperless_source`` stops when ``fetch_documents_page`` returns nothing,

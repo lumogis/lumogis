@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Admin → Knowledge graph (LUM-937, LUM-989): explains the optional knowledge
 // graph, says whether it is on and whether this machine has enough memory, and

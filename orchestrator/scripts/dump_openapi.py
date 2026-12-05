@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Dump the live FastAPI OpenAPI spec to a deterministic JSON file.
 
 Produced by plan ``cross_device_lumogis_web`` Pass 0.3 step 19. The

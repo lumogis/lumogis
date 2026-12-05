@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Thomas Kohlborn, trading as Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 #
 # Regenerate Tauri bundle + tray PNG/ICO assets from branding/logo-mark.svg
 # (full constellation — core + satellites). Transparent background throughout.

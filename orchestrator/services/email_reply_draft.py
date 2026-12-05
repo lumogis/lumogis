@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """On-demand, on-box reply-draft suggestion for a surfaced email (LUM-652).
 
 ``suggest_reply_draft`` produces a plain-text reply body for a flagged email using

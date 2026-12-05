@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 // LUM-645 — per-mailbox opt-in organization settings: label + folder-sort, with
 // the non-Gmail "labels may be invisible" steer, an apply-to-existing option, and
 // a bulk undo. Both opt-ins default off and are reversible.

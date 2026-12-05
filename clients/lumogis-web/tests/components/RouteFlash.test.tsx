@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // RouteFlash (LUM-993): a route-state toast shows once through sonner, is cleared
 // from history state at once, and anything but a non-empty string is ignored.

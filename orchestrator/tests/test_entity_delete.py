@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """``entity_edit.delete_entry`` / ``hide_entry`` / ``unhide_entry`` / rule removal (LUM-966).
 
 A fake store answers each statement by what it asks for and keeps every

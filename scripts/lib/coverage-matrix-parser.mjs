@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 /** @typedef {{ id: string, feature: string, testSources: string, layer: string, status: string, notes: string, line: number, matrixKey?: string }} MatrixRow */
 
 /** Lumogis: 1.x.y or 1.x.y.z with top-level prefix 1–4 (LUM-384). */

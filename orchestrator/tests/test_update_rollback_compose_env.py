@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-990 MS-1 fixes (2026-11-18): two failures only the live run showed.
 
 1. ``make rollback`` exported ``COMPOSE_FILE=docker-compose.yml:<override>`` when the

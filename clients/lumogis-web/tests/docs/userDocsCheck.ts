@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-1010 — pure checks that keep the household docs true to Lumogis Web.
 // No file access here: tests/docs/userDocs.test.ts reads the files and passes text in.

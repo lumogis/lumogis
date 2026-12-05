@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 #
 # scripts/test-env.sh — one entry point for running tests in a clean,
 # offline, throwaway environment (LUM-894, layers 1 and 2).

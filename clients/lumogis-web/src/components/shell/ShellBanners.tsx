@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Notices about the whole app, at the top of the page (LUM-993 Pass 2a): offline,
 // "this Lumogis has a secure address", and the start-up AI model download (LUM-1009: its

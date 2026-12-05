@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-988 — iPhone and iPad have no install prompt, so Lumogis offers its own, once: a bottom
 // sheet that says how to add it to the Home Screen. Rules that keep it from nagging:
@@ -77,11 +77,10 @@ export function IosInstallSheet({ delayMs = 3000 }: { delayMs?: number }): JSX.E
     <Sheet open onOpenChange={(next) => (next ? undefined : close("snooze"))}>
       <SheetContent
         side="bottom"
-        showCloseButton={false}
         data-testid="lumogis-ios-install-sheet"
-        // The bottom sheet is `h-auto` with no cap: on an iPhone SE, in landscape or at large text the
-        // footer buttons must stay reachable.
-        className="max-h-[85dvh] gap-0 overflow-y-auto rounded-t-xl pb-[max(1rem,env(safe-area-inset-bottom))]"
+        // LUM-1048: the primitive caps the height to the visible screen, scrolls and pads the
+        // safe area; its X closes as "Not now" (onOpenChange → close("snooze")).
+        className="gap-0"
       >
         <SheetHeader className="pb-2">
           <SheetTitle>{INSTALL_COPY.sheetTitle}</SheetTitle>

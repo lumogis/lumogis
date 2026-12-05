@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """IMAP connection transport — direct or via the LUM-625 CONNECT egress proxy.
 
 Pass 3 of LUM-625. When ``LUMOGIS_IMAP_EGRESS_PROXY`` is set (Docker deployments),

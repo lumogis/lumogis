@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Per-document advisory lock serialising share vs re-ingest vs purge (LUM-157).
 
 A share/unshare projection job, a re-ingest re-projection, or a document purge

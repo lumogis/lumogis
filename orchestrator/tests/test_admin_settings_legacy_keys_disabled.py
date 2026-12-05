@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Tests for legacy global LLM API key gating in admin settings.
 
 Plan ``llm_provider_keys_per_user_migration`` Pass 3.11 pins the

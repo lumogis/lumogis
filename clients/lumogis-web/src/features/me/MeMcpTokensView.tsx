@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Connected AI apps: keys that let an AI app (Claude Desktop and the like) read, and
 // optionally write, your Lumogis. Rebuilt on the shared components in LUM-993 plan B

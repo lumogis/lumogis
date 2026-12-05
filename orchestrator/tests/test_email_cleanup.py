@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-646 — email_cleanup service logic with an in-memory fake store.
 
 Covers the route-facing guards (single-active-job 409, approve state gate, undo enqueue,

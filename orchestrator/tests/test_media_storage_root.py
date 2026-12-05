@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-892 — where capture media lives by default.
 
 Captures used to default to ``/opt/lumogis/data/captures``, a path no compose

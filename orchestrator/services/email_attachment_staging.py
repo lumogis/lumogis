@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Outbound attachment staging — disk, ownership, quota, sweep (LUM-695).
 
 Attachment **bytes never enter the action payload**. ``action_proposals.payload``

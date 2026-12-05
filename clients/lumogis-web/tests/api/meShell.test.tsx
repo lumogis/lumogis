@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // useShellState (LUM-993 Pass 2a): reads GET /api/v1/me/shell, and
 // refreshShellState() makes it read again at once (the Approvals page calls it

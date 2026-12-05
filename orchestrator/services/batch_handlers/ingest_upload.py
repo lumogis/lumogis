@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Batch handler: push-ingest file uploaded via ``POST /api/v1/ingest/upload``.
 
 The stored file is **not** deleted after ingest (dedup, re-open on server).

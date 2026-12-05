@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 // LUM-331 — Admin → Secure address: one render per state, the address
 // confirmation, Turn off, Check on this device, and 3 s polling (fake timers).
 

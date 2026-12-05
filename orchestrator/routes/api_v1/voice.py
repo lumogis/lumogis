@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Push-to-talk / upload transcription — ``POST /api/v1/voice/transcribe``.
 
 STT‑1 ships ``fake_stt`` scaffolding only — see ``speech_to_text`` exploration + ADR.

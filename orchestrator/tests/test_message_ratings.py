@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-1047 — per-member answer ratings: routes, isolation, admin counts, export/import.
 
 Real routes through ``TestClient`` on the scratch Postgres (auth on; ``alice`` and ``bob``), so

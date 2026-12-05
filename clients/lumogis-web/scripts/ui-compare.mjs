@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Before/after comparison for a redesign pass (LUM-993). Two commands:
 //
@@ -104,7 +104,12 @@ function routeSlug(route) {
   return s.toLowerCase() || "home";
 }
 
-const MODE_LABELS = { "desktop-light": "Desktop, light", "desktop-dark": "Desktop, dark", "phone-light": "iPhone 13, light" };
+const MODE_LABELS = {
+  "desktop-1440": "Desktop 1440, light",
+  "desktop-light": "Desktop, light",
+  "desktop-dark": "Desktop, dark",
+  "phone-light": "iPhone 13, light",
+};
 const MODE_ORDER = Object.keys(MODE_LABELS);
 
 function escapeHtml(s) {
@@ -115,7 +120,7 @@ function escapeHtml(s) {
 export function groupCaptures(names) {
   const routes = new Map();
   for (const name of names) {
-    const m = /^([a-z-]+)__([a-z0-9.-]+)\.(?:png|jpe?g)$/.exec(name);
+    const m = /^([a-z0-9-]+)__([a-z0-9.-]+)\.(?:png|jpe?g)$/.exec(name);
     if (!m) continue;
     const [, mode, route] = m;
     if (!routes.has(route)) routes.set(route, new Set());

@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
--- Copyright (C) 2026 Lumogis
+-- Copyright (C) 2026 Proptagon Pty Ltd
 -- Phase 5 Capture: captures + capture_attachments + capture_transcripts.
 --
 -- Status enums and transcript_provenance are frozen per plan §12.1

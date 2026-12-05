@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Route-level tests for the LUM-652 send surface — asserted through the real
 FastAPI routes (TestClient), not the service layer, so they catch a route that
 drops ``code`` / forgets to surface ``first_contact``.

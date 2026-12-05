@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """The ADR's load-bearing guarantee, enforced by execution (LUM-697).
 
 *"Lumogis will not fetch a URI extracted from message content server-side."*

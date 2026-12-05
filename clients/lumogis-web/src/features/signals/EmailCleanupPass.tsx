@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 // LUM-646 — chunked inbox cleanup: pick a date range, watch Lumogis classify + label it,
 // then batch-approve moving categories into folders. A separate "empty spam to Trash"
 // action operates on the provider's Junk folder. Every action is reversible (job-scoped

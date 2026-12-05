@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """First-admin setup against real Postgres (LUM-981, L1-L8).
 
 Each test gets a scratch database (``tests/_fresh_db.fresh_db``), runs the real
@@ -52,6 +52,9 @@ def live(fresh_db, monkeypatch):  # noqa: F811
     monkeypatch.delenv("LUMOGIS_BASELINE_SQL", raising=False)
     monkeypatch.setenv("AUTH_ENABLED", "true")
     monkeypatch.delenv("LUMOGIS_BOOTSTRAP_ADMIN_EMAIL", raising=False)
+    # The remap prefers INBOX_OWNER_USER_ID over everything else; a developer .env
+    # that sets it would send the 'default' rows there instead of to the new admin.
+    monkeypatch.delenv("INBOX_OWNER_USER_ID", raising=False)
     assert db_migrations.main([]) == 0
 
     store = PostgresStore(

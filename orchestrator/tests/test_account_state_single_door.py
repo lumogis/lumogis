@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Structural guard: account-state SQL has one home (LUM-885).
 
 Security audit #2 ID-001 came from three divergent copies of "bump

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """scripts/integration-backup-roundtrip.sh — the guard and the shape (LUM-1012).
 
 The round trip itself needs a Docker daemon and is proven live (five consecutive local runs, the

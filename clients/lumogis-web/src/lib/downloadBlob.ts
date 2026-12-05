@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Save a Blob as a file through a temporary `<a download>` (LUM-1014). One home for the
 // sequence the account export, the admin backup, an email attachment, an integrity file and

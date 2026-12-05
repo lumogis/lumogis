@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """services.home_dns.service + worker_client (LUM-331).
 
 The fake Worker implements the real contract, including Ed25519 verification of

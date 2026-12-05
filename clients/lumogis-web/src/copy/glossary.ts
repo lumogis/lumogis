@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // One name per concept (LUM-1016). Data only: no imports, so Playwright can load
 // it. `tests/design/vocabulary.test.ts` bans the `avoid` words in user-visible
@@ -28,8 +28,8 @@ export const GLOSSARY: readonly GlossaryEntry[] = [
     avoid: [{ pattern: "\\b[Cc]orpus\\b", say: "Library", audience: "everyone" }],
   },
   {
-    concept: "Where Lumogis reads documents, feeds and pages from",
-    name: "Documents, feeds and pages (one: a source)",
+    concept: "Where Lumogis reads feeds, web pages and Paperless from",
+    name: "Feeds and web pages, Paperless (one: a source)",
     avoid: [],
     note: "Covered by the Connected service ban on \"connector\".",
   },
@@ -55,10 +55,11 @@ export const GLOSSARY: readonly GlossaryEntry[] = [
   },
   {
     concept: "The optional add-on that links entries",
-    name: "Knowledge graph (admin switch only); \"the map\" for members",
+    // One name for everyone since LUM-1061 (ADR 309): members see a "Knowledge graph" row and
+    // page once it is on (Thomas, 2026-12-04). The engine's name stays admin-only.
+    name: "Knowledge graph",
     avoid: [
-      { pattern: "\\b[Kk]nowledge graph\\b", say: "the map / What Lumogis knows", audience: "members" },
-      { pattern: "\\bFalkorDB\\b", say: "the map", audience: "members" },
+      { pattern: "\\bFalkorDB\\b", say: "Knowledge graph", audience: "members" },
     ],
   },
   {

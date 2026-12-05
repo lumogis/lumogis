@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """A file or photo attached in a chat, end to end, on the live backends (LUM-1017).
 
 Member A attaches a letter, sends a turn, and the letter is filed in the Library; member B

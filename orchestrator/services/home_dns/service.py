@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Secure address at home — orchestration (LUM-331).
 
 Turning it on: device key → ``/register`` → ``PUT /a`` → ``GET /budget`` →

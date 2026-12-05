@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """HTTP contract for ``GET /api/v1/email/search`` (LUM-819).
 
 The status codes carry decisions, not just plumbing:

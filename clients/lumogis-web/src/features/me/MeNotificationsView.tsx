@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Notification settings — GET /api/v1/me/notifications (channel status, read-only).
 // Phase 4C: enrol + manage browser Web Push in PushOptIn.

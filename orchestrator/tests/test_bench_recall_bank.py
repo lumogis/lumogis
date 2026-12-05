@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """The LUM-542 synthetic recall bank is deterministic and shaped like real data.
 
 No backend: this checks the generator only. The benchmark itself runs with

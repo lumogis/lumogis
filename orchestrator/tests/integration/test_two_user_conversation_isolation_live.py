@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Live two-user Postgres conversation isolation (LUM-395).
 
 Novel harness combination: real ``PostgresStore`` + JWT ``TestClient`` login +
@@ -200,3 +200,90 @@ def test_live_alice_and_bob_conversation_isolation(live_postgres):
                 ms.execute("DELETE FROM users WHERE id = %s", (uid,))
             except Exception:
                 pass
+
+
+# --- LUM-1048: the chat list's sections on real Postgres -------------------------
+
+
+def _seed_session(ms, owner_id: str, *, scope: str = "personal", published_from=None) -> str:
+    sid = str(uuid.uuid4())
+    ms.execute(
+        """
+        INSERT INTO sessions (
+            session_id, summary, topics, entities, entity_ids, user_id, scope, published_from
+        ) VALUES (%s::uuid, %s, %s, %s, %s, %s, %s, %s)
+        """,
+        (sid, f"summary {sid[:8]}", [], [], [], owner_id, scope, published_from),
+    )
+    return sid
+
+
+def _ctx(uid: str):
+    from auth import UserContext
+
+    return UserContext(user_id=uid, is_authenticated=True, role="user", allows_shared=True)
+
+
+def _drop(ms, sids, uids) -> None:
+    for sid in sids:
+        try:
+            ms.execute("DELETE FROM sessions WHERE session_id = %s::uuid", (sid,))
+        except Exception:
+            pass
+    for uid in uids:
+        try:
+            ms.execute("DELETE FROM users WHERE id = %s", (uid,))
+        except Exception:
+            pass
+
+
+def test_section_household_member_sees_admin_shared_not_personal(live_postgres):
+    from services import conversations as conv
+    from services import users as users_svc
+
+    ms = live_postgres
+    suffix = uuid.uuid4().hex[:8]
+    admin_id = _create_user(f"itest-admin-sec-{suffix}@home.lan", "admin")
+    member_id = _create_user(f"itest-member-sec-{suffix}@home.lan", "user")
+    users_svc.set_display_name(admin_id, f"Anna {suffix}")
+    sids: list[str] = []
+    try:
+        personal = _seed_session(ms, admin_id)
+        source = _seed_session(ms, admin_id)
+        shared = _seed_session(ms, admin_id, scope="shared", published_from=source)
+        sids += [personal, source, shared]
+
+        rows, _ = conv.list_conversations(_ctx(member_id), scope_filter="household", limit=100)
+        ids = [r.conversation_id for r in rows]
+        assert shared in ids
+        assert personal not in ids and source not in ids
+        row = next(r for r in rows if r.conversation_id == shared)
+        assert row.is_owner is False
+        assert row.shared_by == f"Anna {suffix}"
+        assert "@" not in row.shared_by
+    finally:
+        _drop(ms, sids, (admin_id, member_id))
+
+
+def test_section_mine_has_only_callers_rows(live_postgres):
+    from services import conversations as conv
+
+    ms = live_postgres
+    suffix = uuid.uuid4().hex[:8]
+    admin_id = _create_user(f"itest-admin-mine-{suffix}@home.lan", "admin")
+    member_id = _create_user(f"itest-member-mine-{suffix}@home.lan", "user")
+    sids: list[str] = []
+    try:
+        admin_personal = _seed_session(ms, admin_id)
+        admin_source = _seed_session(ms, admin_id)
+        admin_shared = _seed_session(ms, admin_id, scope="shared", published_from=admin_source)
+        mine = _seed_session(ms, member_id)
+        sids += [admin_personal, admin_source, admin_shared, mine]
+
+        rows, _ = conv.list_conversations(_ctx(member_id), scope_filter="personal", limit=100)
+        ids = [r.conversation_id for r in rows]
+        assert mine in ids
+        assert not {admin_personal, admin_source, admin_shared} & set(ids)
+        assert all(r.is_owner for r in rows)
+    finally:
+        _drop(ms, sids, (admin_id, member_id))

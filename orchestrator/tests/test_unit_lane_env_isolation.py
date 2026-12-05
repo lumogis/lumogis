@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """The unit lane tests the product, not the operator's machine (LUM-804).
 
 ``orchestrator/main.py`` calls ``load_dotenv()`` at import. The repo-root

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Knowledge-graph endpoints for the v1 façade.
 
 Fifteen routes backed by Postgres (entity cards, relations, search, and the

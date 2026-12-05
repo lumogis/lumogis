@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """CI guards: LUM-586 shared-graph projection requires ``GRAPH_MODE=service`` (LUM-603).
 
 v1 deliberately does **not** port ``project_entity_into_graph`` or

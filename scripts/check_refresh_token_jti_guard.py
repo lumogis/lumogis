@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Fail if obsolete ``refresh_token_jti`` string appears in orchestrator prod code.
 
 The column was dropped in ``postgres/migrations/037-drop-users-refresh-token-jti.sql``

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // A complete admin knowledge-graph status for tests (LUM-989). The server
 // computes `turn_on` / `turn_off`; this helper mirrors the plan's availability

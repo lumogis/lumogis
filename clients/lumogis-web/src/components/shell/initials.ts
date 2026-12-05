@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 
 /** Up to two letters from the part of the email before the @ ("anna.meier@…" → "AM"). */
 export function initialsFor(email: string | undefined): string {

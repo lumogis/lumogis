@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """GC mass-delete guard knobs in the graph service's config (LUM-952).
 
 Mirrored by orchestrator/tests/test_graph_gc_config.py: Core runs the graph

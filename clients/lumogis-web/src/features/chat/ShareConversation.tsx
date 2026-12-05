@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Share a conversation with the household (LUM-582 Rung 1). The owner shares an
 // editable AI summary that becomes searchable household knowledge — a
@@ -8,6 +8,9 @@
 // indicator. A chat Core has never summarised can't be shared yet (LUM-994): opening
 // Share asks Core for the summary at once, shows "Preparing a summary…" and checks
 // every 3 s for up to a minute.
+//
+// `ShareChatDialog` wraps it in the "Share with household" layer that the chat top bar's
+// "Chat options" and the phone chat list's row options both open.
 
 import { notifyDone } from "@/copy/feedback";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -22,6 +25,7 @@ import {
 } from "../../api/conversations";
 import { conversationDetailQueryKey, conversationsQueryKey } from "./useConversations";
 import { Badge } from "@/components/ui/badge";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { ErrorAlert } from "@/components/page/ErrorAlert";
@@ -252,5 +256,25 @@ export function ShareConversation({
         </div>
       )}
     </div>
+  );
+}
+
+export interface ShareChatDialogProps extends ShareConversationProps {
+  open: boolean;
+  onOpenChange(open: boolean): void;
+}
+
+/** "Share with household" as a layer (a bottom sheet on a phone, ADR 310). */
+export function ShareChatDialog({ open, onOpenChange, ...shareProps }: ShareChatDialogProps): JSX.Element {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Share with household</DialogTitle>
+          <DialogDescription>Choose what other members of your household can read.</DialogDescription>
+        </DialogHeader>
+        <ShareConversation {...shareProps} />
+      </DialogContent>
+    </Dialog>
   );
 }

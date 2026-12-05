@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-1017 — a chat turn that names attachments it may not use: refusals, validation, rollback.
 
 Every refusal happens before the model runs and before anything is saved. Real Postgres and

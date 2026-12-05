@@ -38,20 +38,22 @@ if [[ "$current_branch" != "main" ]]; then
   echo "check-main-hygiene: warning: branch is '$current_branch', not 'main' (checks still run)." >&2
 fi
 
-# --- Project license header (AGPL-3.0-only; no project SPDX or-later)
+# --- Project licence: pure AGPLv3 LICENSE + NOTICE (AGPL-3.0-only; no or-later)
 check_license_file() {
-  local lic="$1"
+  # LICENSE is the unmodified FSF AGPLv3 text (so GitHub detects AGPL-3.0);
+  # the project copyright and AGPL-3.0-only identifier live in NOTICE.
+  local lic="$1" notice
+  notice="$(dirname "$lic")/NOTICE"
   [[ -f "$lic" ]] || die "LICENSE missing at $lic"
-  local head
-  head="$(head -n 40 "$lic")"
-  if ! echo "$head" | grep -qiE 'AGPL-3\.0-only'; then
-    die "LICENSE first ~40 lines must mention AGPL-3.0-only (project identifier)"
+  if ! head -n 1 "$lic" | grep -qE '^[[:space:]]*GNU AFFERO GENERAL PUBLIC LICENSE[[:space:]]*$'; then
+    die "LICENSE must be the unmodified GNU AGPLv3 text (first line 'GNU AFFERO GENERAL PUBLIC LICENSE') — put project notices in NOTICE"
   fi
-  if grep -qE 'SPDX-License-Identifier:[[:space:]]*AGPL-3\.0-or-later|SPDX-License-Identifier:[[:space:]]*GPL-3\.0-or-later' "$lic"; then
-    die "LICENSE must not contain SPDX ...-or-later for the project"
+  [[ -f "$notice" ]] || die "NOTICE missing at $notice"
+  if ! grep -qE 'SPDX-License-Identifier:[[:space:]]*AGPL-3\.0-only' "$notice"; then
+    die "NOTICE must carry SPDX-License-Identifier: AGPL-3.0-only"
   fi
-  if head -n 15 "$lic" | grep -qi 'any later version'; then
-    die "LICENSE project header (first 15 lines) must not say 'any later version' — use v3.0-only wording"
+  if grep -qE '(AGPL|GPL)-3\.0-or-later' "$notice" || grep -qiE '(at your option|or any later version)' "$notice"; then
+    die "NOTICE must not grant 'any later version' — use v3.0-only wording"
   fi
 }
 

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Turn the knowledge graph on and off from Admin (LUM-989).
 
 Core **decides and records**; it never runs ``docker``. :func:`enable` and

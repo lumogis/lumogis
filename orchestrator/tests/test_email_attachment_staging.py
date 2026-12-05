@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Outbound attachment staging — ownership, quota, and the proposal-state sweep (LUM-695).
 
 The sweep is the subtle half. ``action_proposals`` rows **never expire**, so a

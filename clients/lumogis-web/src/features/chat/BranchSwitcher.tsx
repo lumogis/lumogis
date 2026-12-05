@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // "‹ 2/3 ›": switch between the versions of an edited question or a regenerated answer
 // (LUM-1014). Presentational: the page calls Core's /branch and redraws.

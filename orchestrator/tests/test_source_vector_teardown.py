@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Deleting a source must take its vectors AND its library rows with it.
 
 Found by the paperless-coexistence exploration. The per-path ledgers

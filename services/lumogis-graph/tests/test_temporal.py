@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Unit tests for graph/temporal.py — LUM-104 temporal mechanics.
 
 Covers the tz/format helpers (the #893 pattern), edge stamping (min-rule),

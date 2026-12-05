@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Caddy + Lumogis Web front-door smoke (parent plan Phase 1 Pass 1.5 step 16).
 
 Exercises same-origin routing through Caddy: SPA HTML, ``/health``,

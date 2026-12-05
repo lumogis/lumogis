@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """MCP tool annotations + spec-compliance posture for the Core surface.
 
 LUM-290 / LUM-297: every registered MCP tool must advertise the four

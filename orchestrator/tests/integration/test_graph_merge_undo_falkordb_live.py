@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Live proof that the graph follows an undo through reconcile (LUM-965, G2).
 
 Real Postgres and real FalkorDB. Undo fires no graph event: it stamps the rows

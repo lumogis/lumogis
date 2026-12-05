@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """``services/entity_name_rules.py`` — per-member kind-correction rules (LUM-967).
 
 A fake store executes the three ``record_retype`` statements' *semantics* on a

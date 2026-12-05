@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-729 — the gate at both doors, end to end through the routes.
 
 `test_external_consumer_guard.py` tests the predicate. This file tests that the

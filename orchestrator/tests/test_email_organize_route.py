@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-645 — route tests for the opt-in organization endpoints.
 
 PATCH /me/email-sources/{id}/organize        -> 202, owner-scoped, validated

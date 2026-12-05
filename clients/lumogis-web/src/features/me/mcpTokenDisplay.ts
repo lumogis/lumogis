@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Display helper for MCP token scope labels. Extracted from MeMcpTokensView so the
 // component module exports only its component (react-refresh/only-export-components);

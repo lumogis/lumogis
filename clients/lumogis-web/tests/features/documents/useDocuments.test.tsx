@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-853 — `pollWhileBusy`: chat only needs "is there any row", so it must not poll while an
 // upload is indexing; the /documents page keeps its own 2 s interval (default).

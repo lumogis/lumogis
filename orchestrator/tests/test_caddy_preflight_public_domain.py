@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-916: the Caddy preflight warns when sign-in is off on a public CADDY_DOMAIN.
 
 ``docker/caddy/preflight.sh`` runs as the Caddy container's entrypoint. It

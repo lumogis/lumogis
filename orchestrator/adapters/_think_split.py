@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Split a leading ``<think>…</think>`` block from answer text (LUM-1013).
 
 Some OpenAI-compatible servers put a reasoning model's thinking inline in the answer

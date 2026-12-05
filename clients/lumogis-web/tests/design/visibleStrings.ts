@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-1016 — a pure collector over the TypeScript AST (no type checker), used by
 // `vocabulary.test.ts`. Not a test file. It answers three questions about a source
@@ -409,6 +409,18 @@ function navImportMap(navSource: string, known?: ReadonlySet<string>): Map<strin
   return map;
 }
 
+/**
+ * Admin views that a page for everyone mounts only for admins (LUM-1061: Settings →
+ * AI models and Knowledge graph pick their blocks by role). The nav cannot see the
+ * role check, so these are seeded as admin here; each one's importer must gate it.
+ */
+export const ROLE_GATED_ADMIN_VIEWS: readonly string[] = [
+  "features/admin/AdminKnowledgeGraphView.tsx",
+  "features/admin/AdminPrivacyModeView.tsx",
+  "features/admin/AdminSearchSettingsView.tsx",
+  "features/admin/AnswerRatingsCard.tsx",
+];
+
 export function settingsAudienceFiles(
   navSource: string,
   known?: ReadonlySet<string>,
@@ -428,6 +440,7 @@ export function settingsAudienceFiles(
       bucket.add(file);
     }
   }
+  for (const f of ROLE_GATED_ADMIN_VIEWS) if (!known || known.has(f)) out.admin.add(f);
   return {
     developer: [...out.developer].sort(),
     admin: [...out.admin].sort(),
@@ -439,7 +452,7 @@ export function fileAudiences(files: ReadonlyMap<string, string>, navSource: str
   const known = new Set(files.keys());
   const seeds = settingsAudienceFiles(navSource, known);
   const seeded = new Map<string, Audience>();
-  for (const f of seeds.member) seeded.set(f, "member");
+  for (const f of seeds.member) if (!ROLE_GATED_ADMIN_VIEWS.includes(f)) seeded.set(f, "member");
   for (const f of seeds.admin) if (!seeded.has(f)) seeded.set(f, "admin");
   for (const f of seeds.developer) if (!seeded.has(f)) seeded.set(f, "developer");
   const importers = new Map<string, Set<string>>();

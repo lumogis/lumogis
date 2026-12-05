@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // What a temporary chat is, said above the thread (LUM-1014). It names what stays true:
 // documents, memory and personal instructions can still be used to answer, an online model's

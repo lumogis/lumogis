@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 // LUM-687 (674b) — device-flow connect panel: shows the user_code, polls until
 // connected, treats a 429 as "still waiting", and stops polling on unmount.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

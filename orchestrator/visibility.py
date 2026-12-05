@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Visibility helpers for the personal/shared/system memory-scope model.
 
 A single source of truth for the read-side rule that every user-facing

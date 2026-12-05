@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // "Start a new chat with a summary" (LUM-1013): ask Core to summarise the chat,
 // wait for it, fetch the summary-only seed, and hand the seed to the page, which

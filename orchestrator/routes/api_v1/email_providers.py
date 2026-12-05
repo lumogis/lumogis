@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """``/api/v1/me/email-providers`` — the static email provider registry (LUM-644).
 
 Read-only, non-secret provider host/port/app-password guidance for the guided

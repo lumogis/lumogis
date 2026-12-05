@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """``parse_list_unsubscribe`` — the security boundary of LUM-697.
 
 The header is written by whoever sent the message, so this parser is the only

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Cross-site check on secure-address hosts (``*.homes.lumogis.app``, LUM-331).
 
 Households share the registrable domain ``lumogis.app`` (no Public Suffix List

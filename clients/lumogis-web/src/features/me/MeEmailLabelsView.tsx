@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Email labels (taxonomy) + classification rules editor (LUM-629), rebuilt on
 // the shared components in LUM-993 plan B Pass 4: one row per label with its

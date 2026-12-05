@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """First-admin setup: boot state and claim ordering (LUM-981, U1-U12).
 
 Unit tests with the module's five SQL helpers and ``users_svc.count_users`` /

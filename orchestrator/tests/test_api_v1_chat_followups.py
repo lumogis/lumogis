@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """``POST /api/v1/chat/followups`` — contract, per-member checks, concurrency (LUM-1041).
 
 The model call is faked at the port (``config.get_llm_provider``). The fakes fail the way

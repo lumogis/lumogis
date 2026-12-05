@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Unit + route tests for per-user connector permissions.
 
 Pinned by the test matrix in plan ``per_user_connector_permissions``

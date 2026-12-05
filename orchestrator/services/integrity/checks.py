@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Finding producers for the Data check (LUM-970 Pass 2).
 
 Each producer compares two of the three stores (disk, Postgres, Qdrant) and yields

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Read-only façade for GET /api/v1/me/tools (orchestrator/models/api_v1.py).
 // Observational catalog only — no execution.

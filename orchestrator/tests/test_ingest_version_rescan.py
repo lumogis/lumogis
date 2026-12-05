@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-972 — ``ingest_version`` and the admin Rescan's one-off re-read."""
 
 from __future__ import annotations

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-816 — the shared-connection hazard is gone, proved against real Postgres.
 
 **This file used to assert the opposite.** Written for LUM-65, it proved that

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Operator entrypoint — copy plaintext LLM API keys from
 ``app_settings`` into per-user encrypted ``user_connector_credentials``
 rows.

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Headline integration test for the credential tier resolver.
 
 Pinned by ADR ``credential_scopes_shared_system`` and the

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-729 — the predicate, the existence query, and the copy.
 
 The predicate has **two arming clauses and either one alone looks complete**,

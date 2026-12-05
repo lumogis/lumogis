@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-758 — allow-file delta, the emit gate, and who gets told.
 
 The delta exists so the log can answer "what changed?" rather than "how many are

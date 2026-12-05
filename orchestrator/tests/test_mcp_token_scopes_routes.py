@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Route-level tests for the MCP token `scopes` mint field (LUM-527).
 
 Kept separate from ``test_mcp_tokens_routes.py`` (whose assertions predate the

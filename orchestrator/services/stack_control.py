@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Client for the stack-control sidecar — the only place Core knows its URL and token.
 
 stack-control restarts compose services and reports their status. It has no host

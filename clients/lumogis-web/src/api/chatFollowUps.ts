@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // `POST /api/v1/chat/followups` (LUM-1041): up to three follow-up questions for the
 // latest answer, made by the model that wrote it. Core answers 200 with an empty list

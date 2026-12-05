@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Tests for the request-correlation middleware (chunk: structured_audit_logging).
 
 These tests build a small standalone FastAPI app that mounts only

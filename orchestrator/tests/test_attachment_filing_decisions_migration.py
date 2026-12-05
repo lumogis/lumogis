@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Migration 068 shape (LUM-727) — static SQL assertions, no DB required.
 
 Mirrors ``test_attachment_migration.py``. The real round-trip runs in the

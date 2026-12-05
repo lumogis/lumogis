@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """IMAP email source adapter (LUM-170).
 
 Connections are opened via :mod:`services.imap_transport` (the sole importer of

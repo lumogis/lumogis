@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """First Lumogis Web slice — serves the static SPA shell.
 
 Single responsibility: hand back the static HTML at ``/web`` (and ``/web/``).

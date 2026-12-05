@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
--- Copyright (C) 2026 Lumogis
+-- Copyright (C) 2026 Proptagon Pty Ltd
 --
 -- Migration 034: add reconciliation-sweeper columns to purged_conversations (LUM-416).
 --

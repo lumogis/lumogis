@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Opt-in in-process egress allowlist (LUM-553).
 
 Defense-in-depth behind ADR 147 routing-policy enforcement. When enabled,

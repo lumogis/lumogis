@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-1006 — measure how a small local model answers with looked-up material injected.
 
 An opt-in evaluation, not a test: pytest never collects it and CI does not run it.

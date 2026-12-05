@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Structure-aware chunker and token counting (LUM-972).
 
 ``chunk_elements`` never splits a table row or a list item, keeps a table's header

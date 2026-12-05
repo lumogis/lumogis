@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Capture inbox detail (LUM-606): edit (PATCH), delete (DELETE), and Commit to
 // memory (POST …/index — labelled "Retry" for a failed capture). On commit or

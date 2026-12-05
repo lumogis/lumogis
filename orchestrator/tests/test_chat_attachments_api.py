@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-1017 — ``/api/v1/chat/attachments``: create, poll, delete, retry, on a real Postgres.
 
 Two members (alice, bob) with auth on. The read worker is replaced by ``FakeExecutor``:

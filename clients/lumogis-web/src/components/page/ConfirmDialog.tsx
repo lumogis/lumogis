@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // One confirmation dialog (LUM-1016), replacing the two native confirm boxes.
 // Use this for new confirmations; existing hand-composed AlertDialogs move over

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Read side of "What Lumogis knows": the entry list and "Mentioned in" (LUM-161).
 
 Postgres only, identical in every ``GRAPH_MODE`` (ADR 263). Two member-facing

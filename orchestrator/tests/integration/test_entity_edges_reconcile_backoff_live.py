@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Live Postgres: typed-edge reconcile retry budget (LUM-599) and its index (LUM-600).
 
 ``reconcile_entity_edges`` runs its real SQL against a real Postgres, in a

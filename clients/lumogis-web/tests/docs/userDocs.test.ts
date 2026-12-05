@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-1010 — keeps the household docs true to Lumogis Web.
 //
@@ -17,7 +17,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 
 import * as docLinks from "../../src/copy/docLinks";
 import { DOCS_BASE, docUrl } from "../../src/copy/docLinks";
-import { GROUPS, SETTINGS } from "../../src/features/settings/settingsNav";
+import { GROUPS, SETTINGS, oldAddressPaths } from "../../src/features/settings/settingsNav";
 import { SRC_DIR, stripComments, walkSourceFiles } from "../helpers/sourceFiles";
 import {
   anchorsOf,
@@ -120,7 +120,7 @@ describe("checker", () => {
   });
   it("menuPath: prefix is not a title", () => expect(menu(`Settings → ${NAV.titles[0]}zz`)).toHaveLength(1));
   it("menuPath: Docker menu name does not excuse a Lumogis group path", () =>
-    expect(menu("Settings → Advanced → Nonexistent")).toHaveLength(1));
+    expect(menu("Settings → Household → Nonexistent")).toHaveLength(1));
   it("menuPath: ascii arrow", () => expect(menu("Settings -> Models")).toHaveLength(1));
   it("menuPath: wrapped title", () => expect(menu("Settings → Health and\nbackups")).toEqual([]));
 
@@ -134,11 +134,11 @@ describe("checker", () => {
   it("devNote: group form", () => expect(dev("Open Settings → For developers → Diagnostics.")).toHaveLength(1));
 
   it("oldAddress: route caught", () => {
-    const re = oldAddressRule(SETTINGS.flatMap((e) => [...e.redirectsFrom]));
+    const re = oldAddressRule(SETTINGS.flatMap((e) => oldAddressPaths(e)));
     expect("`/admin/privacy-mode`".match(re)).not.toBeNull();
   });
   it("oldAddress: API path ignored", () => {
-    const re = oldAddressRule(SETTINGS.flatMap((e) => [...e.redirectsFrom]));
+    const re = oldAddressRule(SETTINGS.flatMap((e) => oldAddressPaths(e)));
     expect("POST /api/v1/me/export".match(re)).toBeNull();
   });
   it("banned: container name", () => {
@@ -238,7 +238,7 @@ describe("household docs and in-app links", () => {
       { name: "retired page 'System status'", re: /System status/ },
       { name: "retired dashboard", re: /localhost:8000\/dashboard/ },
       { name: "compose container name (use `docker compose exec <service>`)", re: /\blumogis[-_][a-z0-9_-]+[-_]\d+\b/ },
-      { name: "old Web address (use the Settings page name)", re: oldAddressRule(SETTINGS.flatMap((e) => [...e.redirectsFrom])) },
+      { name: "old Web address (use the Settings page name)", re: oldAddressRule(SETTINGS.flatMap((e) => oldAddressPaths(e))) },
     ];
     const findings = [
       ...collect(HOUSEHOLD_DOCS, (f, md) => bannedFindings(f, md, household)),

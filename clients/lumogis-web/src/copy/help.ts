@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Every page purpose line and (i) help text in one place (LUM-993).
 //
@@ -41,28 +41,28 @@ export const help = {
       "Scan the code with your phone, then add Lumogis to its Home Screen. Notifications, voice and offline use need a secure address.",
   },
   email: {
-    page: "Connect your mailbox so Lumogis can sort your mail and tell you what needs you.",
+    page: "Your mailboxes, the labels Lumogis sorts your mail into, and what matters to you.",
     about: "Lumogis reads your mail to sort it and spot what needs you. It sends mail only if you turn sending on.",
   },
-  emailLabels: {
-    page: "The labels Lumogis uses to sort your mail, and the rules behind them.",
-    about: "Lumogis sorts your mail into these labels. Edit them to match how you think about your mail.",
-  },
-  whatMatters: {
-    page: "Tell Lumogis which people and topics matter most to you.",
-    about: "Lumogis uses these to decide what to show you first.",
-  },
-  sources: {
-    page: "Folders, document archives, feeds and web pages Lumogis reads for you.",
+  feeds: {
+    page: "News feeds and web pages Lumogis reads for you.",
     about: "Lumogis checks each one on a schedule and adds what is new to your library.",
+  },
+  paperless: {
+    page: "Your Paperless-ngx archive, which Lumogis reads for you.",
+    about: "Lumogis checks it on a schedule and adds new documents to your library.",
   },
   connections: {
     page: "Accounts and services Lumogis can use for you, such as a document archive.",
     about: "Keys you save here are stored encrypted on this computer. Remove one and Lumogis stops using that service.",
   },
-  aiServices: {
-    page: "Online AI services Lumogis may use, and the keys for them.",
-    about: "Add a key only for a service you want to use. Online AI is off while privacy mode keeps everything local.",
+  models: {
+    page: "Which AI model new chats start with, the models on this computer, and whether online AI may be used.",
+    about: "Models on this computer keep everything at home. Online AI can be faster or better at some tasks, but what you ask then leaves this computer.",
+  },
+  apps: {
+    page: "Every optional part of Lumogis, and whether it is set up.",
+    about: "A part works only once it is set up. Members set up their own email, feeds and Paperless.",
   },
   connectedApps: {
     page: "Keys that let other AI apps, such as Claude Desktop, use your Lumogis memory. Remove one if a device is lost.",
@@ -71,10 +71,6 @@ export const help = {
   permissions: {
     page: "Decide what Lumogis may do on its own and what it asks you first.",
     about: "Ask means you approve each action. Do means Lumogis goes ahead and records it in Activity.",
-  },
-  privacy: {
-    page: "Choose whether Lumogis may use online AI. Local only keeps everything on this computer.",
-    about: "Online AI can be faster or better at some tasks. With local only, nothing you ask leaves this computer.",
   },
   shared: {
     page: "Everything you have shared with the rest of the household.",
@@ -97,12 +93,8 @@ export const help = {
     about: "Admins can invite people, reset passwords and change household settings. Members use everything else.",
   },
   health: {
-    page: "Whether everything is running, the last backup, and disk space.",
+    page: "Whether everything is running, the last backup, disk space, and a check of your data.",
     about: "Check here first when something seems wrong. Each line says which part needs attention.",
-  },
-  dataCheck: {
-    page: "Things on disk, in the database and in the search index that disagree.",
-    about: "Nothing here is changed until you confirm it, one item at a time.",
   },
   homeAddress: {
     page: "A secure web address for Lumogis on your home network.",
@@ -112,12 +104,8 @@ export const help = {
     page: "The mailbox Lumogis uses to send invitations and password resets.",
     about: "Without it, invitations still work as links you copy and send yourself.",
   },
-  searchRanking: {
-    page: "Fine-tune how Lumogis ranks search results.",
-    about: "The defaults suit most households. Change these only if search keeps missing what you expect.",
-  },
   knowledgeGraph: {
-    page: "The map of people, places and topics Lumogis builds from your documents.",
+    page: "The knowledge graph links the people, places and topics in your documents.",
     about: "It needs more memory than the rest of Lumogis. Turn it off and your documents and search still work.",
   },
   diagnostics: {

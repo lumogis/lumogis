@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Thomas Kohlborn, trading as Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 
 import { browser, expect } from "@wdio/globals";
 import { bootLoggedInAdmin, closeSettingsPanelIfOpen, openSettingsPanel } from "./helpers/bootOverlay.js";

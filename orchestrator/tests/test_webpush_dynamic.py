@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-648 — dynamic-body web push (send_dynamic_to_user) + channel branch.
 
 Proves the real wire contract (``{title, body, url}`` only, via the

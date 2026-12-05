@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 #
 # LUM-1012 — contract tests for sweep-stale-ci-stacks.sh against a fake `docker` on PATH.
 # The fake keeps its state in tab-separated fixture files under $FAKE_DOCKER_DIR, applies every

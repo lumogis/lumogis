@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-1009 — the start-up AI model download, in three places: a card on the setup page, a
 // banner in the shell, and one line (tour Done step, empty chat). All three read one query,

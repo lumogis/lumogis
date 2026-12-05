@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """``/api/v1/admin/integrity``: the Data check report (LUM-970 Pass 2). Admin only.
 
 The report describes where files on disk, rows in Postgres and points in Qdrant

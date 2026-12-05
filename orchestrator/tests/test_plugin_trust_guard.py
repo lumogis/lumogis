@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-613 / ADR-170 §0 — the in-process plugin loader refuses non-first-party
 modules BEFORE the broad import try/except, so a refusal is a distinct event and
 not indistinguishable from an ordinary broken import.

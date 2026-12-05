@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Opt-in full-stack cursor integration (LUM-299 / LUM-540) — real Postgres+Qdrant."""
 
 from __future__ import annotations

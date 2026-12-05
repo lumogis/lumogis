@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Ask/Do permission enforcement (per-user since migration 016).
 
 Every tool call passes through ``check_permission`` before execution.

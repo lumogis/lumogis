@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 // LUM-65 — Admin → System mail: enablement diagnosis, keep-password semantics,
 // and the Send test that is the only thing which turns email reset on.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

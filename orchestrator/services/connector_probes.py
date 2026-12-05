@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Dispatch-by-connector-id registry answering one question: does this stored
 credential actually work? (LUM-834 chunk A.)
 

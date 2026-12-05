@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """HTTP invoke helper for the capability invoke contract v1 (LUM-41).
 
 Exercises ``post_capability_tool_invocation``: it POSTs the v1 request envelope

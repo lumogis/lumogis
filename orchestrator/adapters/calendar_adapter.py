@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """CalDAV calendar adapter (optional).
 
 Active when a per-user CalDAV credential row exists (or, under

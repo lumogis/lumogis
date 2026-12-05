@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """MCP tool annotations for the KG ``graph.*`` surface (LUM-290 / LUM-297).
 
 The five query/read tools advertise ``readOnlyHint=True``; ``graph.backfill``

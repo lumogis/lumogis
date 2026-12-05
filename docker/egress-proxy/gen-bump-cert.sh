@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 #
 # LUM-618 — generate the self-signed cert/key the Squid `http_port ... ssl-bump`
 # listener requires to initialise its SslBump machinery.

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Tests for the three Area-4 thin Postgres helpers.
 
 These helpers back the MCP tools `memory.get_recent`, `entity.lookup`,

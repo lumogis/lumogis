@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-1010 — every link from Lumogis Web into the docs is built here with docUrl().
 // tests/docs/userDocs.test.ts checks each one resolves to a file and heading in this repo.

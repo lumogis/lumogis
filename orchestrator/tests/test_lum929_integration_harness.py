@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Offline tests for the LUM-929 live-lane harness (no Docker, no network).
 
 Covers ``tests/integration/_smoke_auth.py``, ``scripts/junit_skip_guard.py``,

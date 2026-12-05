@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-520 — Household admin users panel smoke (desktop).
 // Smoke-credential-gated against a live stack (same pattern as admin_shell.spec.ts);

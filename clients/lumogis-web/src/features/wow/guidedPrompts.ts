@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // The suggestion chips that need documents (LUM-216). Kept apart from the card component so
 // WowGate and its tests can import them (LUM-1009).

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Positive rejection harness for ``scripts/check-public-export.sh`` (LUM-242)."""
 
 from __future__ import annotations
@@ -81,10 +81,14 @@ LUM303_CANONICAL_OPENAPI_PATHS: tuple[str, ...] = (
 
 
 def _minimal_license() -> str:
-    return """SPDX-License-Identifier: AGPL-3.0-only
-Copyright (C) Example
+    return """                    GNU AFFERO GENERAL PUBLIC LICENSE
+                       Version 3, 19 November 2007
+"""
 
-This program is free software licensed under AGPL-3.0-only.
+
+def _minimal_notice() -> str:
+    return """Copyright (C) Example
+SPDX-License-Identifier: AGPL-3.0-only
 """
 
 
@@ -174,8 +178,9 @@ def _minimal_passing_export_openapi_contract(
     *,
     include_search_overlay: bool = True,
 ) -> None:
-    """Materialise LICENSE + all LUM-303 paths with secret-scan-safe stub content."""
+    """Materialise LICENSE + NOTICE + all LUM-303 paths with secret-scan-safe stub content."""
     (tmp_path / "LICENSE").write_text(_minimal_license(), encoding="utf-8")
+    (tmp_path / "NOTICE").write_text(_minimal_notice(), encoding="utf-8")
     _write_minimal_public_agent_docs(tmp_path)
     for rel in LUM303_CANONICAL_OPENAPI_PATHS:
         full = tmp_path / rel
@@ -230,6 +235,7 @@ def test_check_public_export_rejects_forbidden_strip_list(tmp_path):
     # (LUM-855, ADR 229). Not under apps/, which has its own guard, so this proves the
     # strip-list check itself fails closed.
     (tmp_path / "LICENSE").write_text(_minimal_license(), encoding="utf-8")
+    (tmp_path / "NOTICE").write_text(_minimal_notice(), encoding="utf-8")
     bad = tmp_path / "docs" / "_librarian"
     bad.mkdir(parents=True)
 

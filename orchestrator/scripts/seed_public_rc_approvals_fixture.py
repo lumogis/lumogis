@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 #
 # Idempotent denied-action seed for RC approvals workflow tests.
 # Intended for `docker compose exec` against lumogis-test — see

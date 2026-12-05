@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """State-machine tests for the LUM-644 import-scope seeding + backfill driver.
 
 Guards the two review P0s:

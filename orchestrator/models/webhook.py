@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Webhook + /context wire contracts shared by Core and the KG service.
 
 This module is the canonical home of the contract. The KG service vendors

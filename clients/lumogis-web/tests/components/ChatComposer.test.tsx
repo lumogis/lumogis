@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // ChatComposer (LUM-1015): the textarea stays typeable while an answer streams;
 // Enter and Send do not send until it ends.

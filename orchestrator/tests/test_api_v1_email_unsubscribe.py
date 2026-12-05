@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Route-level tests for the unsubscribe surface (LUM-697).
 
 The security-relevant ones: a non-owned mailbox is a 404 (never a 403, which

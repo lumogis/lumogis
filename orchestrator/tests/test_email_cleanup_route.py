@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-646 — route tests for the inbox-cleanup endpoints.
 
 Owner-scoping (404), rate limiting (429), CSRF-guarded 202s, and CleanupError → HTTP

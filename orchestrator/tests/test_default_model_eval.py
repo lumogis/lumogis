@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-1008 — the pure helpers of the opt-in model evaluation scripts.
 
 ``scripts/eval/default_model_eval.py`` measures a local Ollama model (memory, entity

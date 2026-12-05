@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-966 — "Delete this entry" confirmation. Says what goes and what Lumogis
 // will no longer learn, sends the card's version, and turns the server's

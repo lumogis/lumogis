@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 
 export interface FormatDateTimeOptions {
   /** Include the time of day (default true): "17 Nov 2026, 11:08" vs "17 Nov 2026". */

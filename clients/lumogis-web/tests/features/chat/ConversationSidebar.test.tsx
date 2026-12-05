@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Vitest unit — the chat list on saved chats (LUM-994): list, "Show more", the open
 // row, inline rename (optimistic, rolled back on failure), Delete, and who may do
@@ -13,7 +13,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ApiClient } from "../../../src/api/client";
 import { AccessTokenStore } from "../../../src/api/tokens";
-import { ConversationSidebar } from "../../../src/features/chat/ConversationSidebar";
+import { Sheet, SheetContent, SheetTitle } from "../../../src/components/ui/sheet";
+import { ChatListPanel, ConversationSidebar, subtitleFor } from "../../../src/features/chat/ConversationSidebar";
 import { groupConversationByEndedAt } from "../../../src/features/chat/conversationGroups";
 
 describe("groupConversationByEndedAt", () => {
@@ -60,11 +61,16 @@ function json(status: number, body: unknown): Response {
 }
 
 /**
- * An ApiClient on a scripted network; `handler` answers the non-list routes, `pages` the list.
+ * An ApiClient on a scripted network; `handler` answers the non-list routes, `pages` the
+ * "mine" list and `household` the "Shared with the household" list (LUM-1048).
  * Like Core, the list stops showing a chat once a DELETE for it succeeded and shows the
  * title a PUT gave it, so a refetch after an action does not undo it.
  */
-function setup(pages: unknown[], handler: Handler = () => undefined) {
+function setup(
+  pages: unknown[],
+  handler: Handler = () => undefined,
+  household: unknown[] = [{ conversations: [], next_cursor: null }],
+) {
   const requests: Req[] = [];
   const deleted = new Set<string>();
   const titles = new Map<string, string>();
@@ -87,7 +93,8 @@ function setup(pages: unknown[], handler: Handler = () => undefined) {
     }
     if (req.method === "GET" && req.path === "/api/v1/conversations") {
       // Which page: the first request has no cursor; a later page follows the cursor.
-      const page = pages[Math.min(url.searchParams.has("cursor") ? 1 : 0, pages.length - 1)] as {
+      const source = url.searchParams.get("section") === "household" ? household : pages;
+      const page = source[Math.min(url.searchParams.has("cursor") ? 1 : 0, source.length - 1)] as {
         conversations: Array<{ conversation_id: string; title: string }>;
       };
       return json(200, {
@@ -168,14 +175,15 @@ describe("ConversationSidebar", () => {
     await user.click(await screen.findByRole("button", { name: "Show more" }));
     expect(await screen.findByRole("button", { name: /^Chat 2/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /^Chat 1/ })).toBeInTheDocument();
-    expect(ctx.requests.filter((r) => r.path === "/api/v1/conversations")[1]!.search).toContain("cursor=cur-1");
+    const mineGets = ctx.requests.filter((r) => r.path === "/api/v1/conversations" && r.search.includes("section=mine"));
+    expect(mineGets[1]!.search).toContain("cursor=cur-1");
     expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
   });
 
   it("offers Rename, Share and Delete only on chats you own (a household-shared row is read-only)", async () => {
     const mine = row(A, { title: "My roof chat" });
     const shared = row(B, { title: "Anna's roof chat", is_owner: false, share_status: "shared" });
-    renderSidebar(setup([{ conversations: [mine, shared] }]));
+    renderSidebar(setup([{ conversations: [mine] }], undefined, [{ conversations: [shared] }]));
     expect(await screen.findByRole("button", { name: "Delete My roof chat" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Share My roof chat" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Rename My roof chat" })).toBeInTheDocument();
@@ -223,6 +231,27 @@ describe("ConversationSidebar rename", () => {
     expect(screen.queryByRole("textbox", { name: "Chat title" })).toBeNull();
     expect(screen.getByRole("button", { name: /^Keep me/ })).toHaveTextContent(/^Keep me$/);
     expect(ctx.requests.some((r) => r.method === "PUT")).toBe(false);
+  });
+
+  it("Esc in the phone drawer cancels the rename only; the drawer stays open", async () => {
+    const user = userEvent.setup();
+    const ctx = setup([{ conversations: [row(A, { title: "Keep me" })] }]);
+    const onOpenChange = vi.fn();
+    render(
+      <QueryClientProvider client={ctx.qc}>
+        <Sheet open onOpenChange={onOpenChange}>
+          <SheetContent side="left">
+            <SheetTitle>Chats</SheetTitle>
+            <ConversationSidebar client={ctx.client} onOpen={vi.fn()} onDeleted={vi.fn()} />
+          </SheetContent>
+        </Sheet>
+      </QueryClientProvider>,
+    );
+    await user.click(await screen.findByRole("button", { name: "Rename Keep me" }));
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("textbox", { name: "Chat title" })).toBeNull();
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog", { name: "Chats" })).toBeInTheDocument();
   });
 
   it("an empty or unchanged title is not sent", async () => {
@@ -349,14 +378,11 @@ describe("ConversationSidebar pins (LUM-1014)", () => {
 
   it("offers no Pin on a household row or a summary-only row", async () => {
     renderSidebar(
-      setup([
-        {
-          conversations: [
-            row(A, { title: "Shared one", is_owner: false, scope: "shared" }),
-            row(B, { title: "Summary only", message_count: 0 }),
-          ],
-        },
-      ]),
+      setup(
+        [{ conversations: [row(B, { title: "Summary only", message_count: 0 })] }],
+        undefined,
+        [{ conversations: [row(A, { title: "Shared one", is_owner: false, scope: "shared" })] }],
+      ),
     );
     await screen.findByText("Shared one");
     expect(screen.queryByRole("button", { name: /^Pin / })).toBeNull();
@@ -370,5 +396,265 @@ describe("ConversationSidebar pins (LUM-1014)", () => {
     renderSidebar(ctx);
     await user.click(await screen.findByRole("button", { name: "Pin Plain chat" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("You can pin up to 50 chats. Unpin one first.");
+  });
+});
+
+// LUM-1048 follow-up: on a touch screen a row has one "⋯" instead of four buttons. Which of
+// the two shows is CSS (`pointer-coarse:`), which jsdom does not apply, so both are in the
+// DOM here; that a phone sees only the "⋯" (and the title's width) is chat_drawer.spec's.
+describe("ConversationSidebar Chat options sheet (touch screens)", () => {
+  async function openOptions(user: ReturnType<typeof userEvent.setup>, title: string): Promise<HTMLElement> {
+    await user.click(await screen.findByRole("button", { name: `Chat options for ${title}` }));
+    return screen.findByRole("dialog", { name: title });
+  }
+
+  it("only your own chats have the button", async () => {
+    renderSidebar(
+      setup([{ conversations: [row(A, { title: "My roof chat" })] }], undefined, [
+        { conversations: [row(B, { title: "Anna's roof chat", is_owner: false, scope: "shared" })] },
+      ]),
+    );
+    expect(await screen.findByRole("button", { name: "Chat options for My roof chat" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Chat options for Anna's roof chat" })).toBeNull();
+  });
+
+  it("the sheet is titled with the chat and lists Share, Rename, Pin and Delete; no Pin on a summary-only chat", async () => {
+    const user = userEvent.setup();
+    renderSidebar(
+      setup([{ conversations: [row(A, { title: "Roof quote" }), row(B, { title: "Summary only", message_count: 0 })] }]),
+    );
+    const sheet = await openOptions(user, "Roof quote");
+    expect(within(sheet).getAllByRole("button").map((b) => b.textContent)).toEqual([
+      "Share with household",
+      "Rename",
+      "Pin",
+      "Delete chat",
+      "", // the sheet's Close
+    ]);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const other = await openOptions(user, "Summary only");
+    expect(within(other).queryByRole("button", { name: "Pin" })).toBeNull();
+  });
+
+  it("Rename closes the sheet and opens the title box with focus; Enter saves", async () => {
+    const user = userEvent.setup();
+    const ctx = setup([{ conversations: [row(A, { title: "Old name" })] }], (req) =>
+      req.method === "PUT" ? json(200, row(A, { title: "New name" })) : undefined,
+    );
+    renderSidebar(ctx);
+    const sheet = await openOptions(user, "Old name");
+    await user.click(within(sheet).getByRole("button", { name: "Rename" }));
+    const field = await screen.findByRole("textbox", { name: "Chat title" });
+    await waitFor(() => expect(field).toHaveFocus());
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await user.clear(field);
+    await user.type(field, "New name{Enter}");
+    expect(ctx.requests.find((r) => r.method === "PUT")!.body).toEqual({ title: "New name" });
+  });
+
+  it("Pin and Unpin send the same PUT as the row buttons", async () => {
+    const user = userEvent.setup();
+    const ctx = setup(
+      [{ conversations: [row(B, { title: "Plain chat" })], pinned: [row(A, { title: "Kept chat", pinned: true })] }],
+      (req) => (req.method === "PUT" ? json(200, row(req.path.split("/").pop()!)) : undefined),
+    );
+    renderSidebar(ctx);
+    await user.click(within(await openOptions(user, "Plain chat")).getByRole("button", { name: "Pin" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await user.click(within(await openOptions(user, "Kept chat")).getByRole("button", { name: "Unpin" }));
+    await waitFor(() => expect(ctx.requests.filter((r) => r.method === "PUT")).toHaveLength(2));
+    expect(ctx.requests.filter((r) => r.method === "PUT").map((r) => r.body)).toEqual([{ pinned: true }, { pinned: false }]);
+  });
+
+  it("Delete chat asks first, then deletes and tells the page", async () => {
+    const user = userEvent.setup();
+    const ctx = setup([{ conversations: [row(A, { title: "Doomed" })] }], (req) =>
+      req.method === "DELETE" ? json(200, { deleted: true, conversation_id: A, partial: false }) : undefined,
+    );
+    const { onDeleted } = renderSidebar(ctx, { activeId: A });
+    await user.click(within(await openOptions(user, "Doomed")).getByRole("button", { name: "Delete chat" }));
+    await answerDelete(user, "Delete chat");
+    await waitFor(() => expect(onDeleted).toHaveBeenCalledWith(A));
+    expect(ctx.requests.find((r) => r.method === "DELETE")!.path).toBe(`/api/v1/conversations/${A}`);
+  });
+
+  it("Share with household opens the Share layer for that chat", async () => {
+    const user = userEvent.setup();
+    const ctx = setup([{ conversations: [row(A, { title: "Roof quote" })] }], (req) =>
+      req.method === "GET" && req.path === `/api/v1/conversations/${A}`
+        ? json(200, { ...row(A, { title: "Roof quote" }), is_owner: true, can_share: true, share_status: "personal", messages: [] })
+        : undefined,
+    );
+    renderSidebar(ctx);
+    await user.click(within(await openOptions(user, "Roof quote")).getByRole("button", { name: "Share with household" }));
+    expect(await screen.findByRole("dialog", { name: "Share with household" })).toBeInTheDocument();
+    await waitFor(() => expect(ctx.requests.some((r) => r.method === "GET" && r.path === `/api/v1/conversations/${A}`)).toBe(true));
+  });
+});
+
+describe("subtitleFor (LUM-1048: no repeated titles)", () => {
+  const base = { conversation_id: A, ended_at: "2026-12-04T10:00:00Z", scope: "personal", message_count: 2 };
+  it("hides a summary equal to the title, or starting with it plus punctuation, or empty", () => {
+    expect(subtitleFor({ ...base, title: "Roof quote", summary: "Roof quote" })).toBeNull();
+    expect(subtitleFor({ ...base, title: "Roof quote", summary: "roof  quote." })).toBeNull();
+    expect(subtitleFor({ ...base, title: "Roof quote", summary: "Roof quote… and the gutters" })).toBeNull();
+    expect(subtitleFor({ ...base, title: "Roof quote", summary: "   " })).toBeNull();
+  });
+  it("a summary that only shares the title's first letters is shown (word boundary)", () => {
+    expect(subtitleFor({ ...base, title: "Plan", summary: "Planning the garden" })).toBe("Planning the garden");
+    expect(subtitleFor({ ...base, title: "Chat", summary: "Chatted about the holiday" })).toBe("Chatted about the holiday");
+    expect(subtitleFor({ ...base, title: "Plan", summary: "Plan: tomatoes first" })).toBeNull();
+  });
+
+  it("shows a different summary", () => {
+    expect(subtitleFor({ ...base, title: "Roof quote", summary: "2400 euros for the garage." })).toBe(
+      "2400 euros for the garage.",
+    );
+  });
+  it("another member's row says who shared it, then the summary; null shared_by is generic", () => {
+    const shared = { ...base, scope: "shared", is_owner: false, title: "Holiday", summary: "Flights to Rome" };
+    expect(subtitleFor({ ...shared, shared_by: "Anna" })).toBe("Shared by Anna · Flights to Rome");
+    expect(subtitleFor({ ...shared, shared_by: null, summary: "Holiday." })).toBe("Shared with your household");
+    expect(subtitleFor({ ...shared, scope: "system", shared_by: null })).toBe(
+      "Shared with your household · Flights to Rome",
+    );
+  });
+});
+
+describe("ConversationSidebar sections (LUM-1048)", () => {
+  it("own chats under the date groups, then 'Shared with the household' with Shared by Anna", async () => {
+    renderSidebar(
+      setup(
+        [{ conversations: [row(A, { title: "My roof chat", summary: "My roof chat" })] }],
+        undefined,
+        [
+          {
+            conversations: [
+              row(B, { title: "Holiday", is_owner: false, scope: "shared", share_status: "shared", shared_by: "Anna" }),
+              row(C, { title: "Recipes", is_owner: false, scope: "system", share_status: "shared", shared_by: null }),
+            ],
+          },
+        ],
+      ),
+    );
+    const section = await screen.findByTestId("household-chats");
+    expect(within(section).getByRole("heading", { name: "Shared with the household" })).toBeInTheDocument();
+    expect(within(section).getByText("Shared by Anna")).toBeInTheDocument();
+    expect(within(section).getByText("Shared with your household")).toBeInTheDocument();
+    // The own row whose summary repeats its title has one line.
+    expect(screen.getByRole("button", { name: /^My roof chat/ })).toHaveTextContent(/^My roof chat$/);
+    // Kind icons.
+    const own = screen.getByRole("button", { name: /^My roof chat/ });
+    expect(own.querySelector("[data-kind=own]")).not.toBeNull();
+    expect(within(section).getByRole("button", { name: /^Holiday/ }).querySelector("[data-kind=household]")).not.toBeNull();
+    // The section follows the date groups.
+    const today = screen.getByText("Today");
+    expect(today.compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("the household section is absent when it is loaded and empty", async () => {
+    renderSidebar(setup([{ conversations: [row(A)] }]));
+    await screen.findByRole("button", { name: /^Chat 1/ });
+    expect(screen.queryByTestId("household-chats")).toBeNull();
+    expect(screen.queryByText("Shared with the household")).toBeNull();
+  });
+
+  it("each section's Show more reads only its own section", async () => {
+    const user = userEvent.setup();
+    const ctx = setup(
+      [{ conversations: [row(A)], next_cursor: null }],
+      undefined,
+      [
+        { conversations: [row(B, { is_owner: false, scope: "shared" })], next_cursor: "h-1" },
+        { conversations: [row(C, { is_owner: false, scope: "shared" })], next_cursor: null },
+      ],
+    );
+    renderSidebar(ctx);
+    const section = await screen.findByTestId("household-chats");
+    await user.click(within(section).getByRole("button", { name: "Show more" }));
+    expect(await within(section).findByRole("button", { name: /^Chat 3/ })).toBeInTheDocument();
+    const lists = ctx.requests.filter((r) => r.path === "/api/v1/conversations");
+    expect(lists.filter((r) => r.search.includes("cursor=h-1"))).toHaveLength(1);
+    expect(lists.find((r) => r.search.includes("cursor=h-1"))!.search).toContain("section=household");
+    expect(lists.filter((r) => r.search.includes("section=mine"))).toHaveLength(1);
+  });
+
+  it("an own shared chat keeps its Shared badge; a household row never shows it", async () => {
+    renderSidebar(
+      setup(
+        [{ conversations: [row(A, { title: "Mine", share_status: "shared" })] }],
+        undefined,
+        [{ conversations: [row(B, { title: "Theirs", is_owner: false, scope: "shared", share_status: "shared" })] }],
+      ),
+    );
+    expect(await screen.findByTestId(`conversation-list-shared-badge-${A}`)).toBeInTheDocument();
+    await screen.findByTestId("household-chats");
+    expect(screen.queryByTestId(`conversation-list-shared-badge-${B}`)).toBeNull();
+  });
+
+  it("an error in the household list shows in that section only; own chats still render", async () => {
+    const ctx = setup([{ conversations: [row(A, { title: "Still here" })] }], (req) =>
+      req.path === "/api/v1/conversations" && req.search.includes("section=household")
+        ? json(500, { detail: "boom" })
+        : undefined,
+    );
+    renderSidebar(ctx);
+    expect(await screen.findByRole("button", { name: /^Still here/ })).toBeInTheDocument();
+    const section = await screen.findByTestId("household-chats");
+    expect(within(section).getByRole("alert")).toBeInTheDocument();
+  });
+});
+
+describe("ChatListPanel (LUM-1048)", () => {
+  function renderPanel(variant: "sidebar" | "drawer") {
+    const ctx = setup([{ conversations: [row(A)] }]);
+    const handlers = { onNewChat: vi.fn(), onTemporaryChat: vi.fn(), onSearch: vi.fn(), onAccount: vi.fn(), onOpen: vi.fn() };
+    const panel = (
+      <ChatListPanel variant={variant} client={ctx.client} accountLabel="Anna" {...handlers} />
+    );
+    render(
+      <QueryClientProvider client={ctx.qc}>
+        {variant === "drawer" ? (
+          <Sheet open>
+            <SheetContent side="left">
+              <SheetTitle>Chats</SheetTitle>
+              {panel}
+            </SheetContent>
+          </Sheet>
+        ) : (
+          panel
+        )}
+      </QueryClientProvider>,
+    );
+    return handlers;
+  }
+
+  it("drawer: Temporary chat above the list, a footer with Your account and the New chat pill, Search on the right", async () => {
+    const user = userEvent.setup();
+    const h = renderPanel("drawer");
+    const temp = await screen.findByRole("button", { name: "Temporary chat" });
+    const list = await screen.findByTestId("conversation-sidebar");
+    expect(temp.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const account = screen.getByRole("link", { name: "Your account" });
+    expect(account).toHaveAttribute("href", "/settings/profile");
+    const pill = screen.getByRole("button", { name: "New chat" });
+    expect(pill.className).toMatch(/rounded-full/);
+    expect(list.compareDocumentPosition(pill) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Search" }));
+    expect(h.onSearch).toHaveBeenCalled();
+    await user.click(account);
+    expect(h.onAccount).toHaveBeenCalled();
+    await user.click(pill);
+    expect(h.onNewChat).toHaveBeenCalled();
+  });
+
+  it("sidebar: the New chat pill comes first, then Temporary chat, then the list; no Search, no avatar", async () => {
+    renderPanel("sidebar");
+    const pill = await screen.findByRole("button", { name: "New chat" });
+    const temp = screen.getByRole("button", { name: "Temporary chat" });
+    expect(pill.compareDocumentPosition(temp) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Search" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Your account" })).toBeNull();
   });
 });

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Fixture-level :class:`CapabilityManifest` validation (audit: manifest hardening in CI).
 
 Broader contract tests live in :mod:`test_capability`. This module adds a

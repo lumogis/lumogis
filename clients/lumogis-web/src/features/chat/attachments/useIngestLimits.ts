@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // What both file pickers (the chat's paperclip and the Library's Choose files) may
 // offer, from Core (LUM-1017): one source, so the browser and the server agree. It goes
@@ -24,10 +24,16 @@ export function useIngestLimits(client: ApiClient): IngestLimits | null {
   return q.data ?? null;
 }
 
-/** The `accept` value for a file input: every type Core reads, or `undefined` to let Core decide. */
-export function acceptFromLimits(limits: IngestLimits | null, opts: { photos: boolean }): string | undefined {
+/**
+ * The `accept` value for a file input: every type Core reads, or `undefined` to let Core decide.
+ * `only: "images"` (LUM-1048, the Add sheet's Camera and Photos) gives the photo types only.
+ */
+export function acceptFromLimits(
+  limits: IngestLimits | null,
+  opts: { photos: boolean; only?: "images" },
+): string | undefined {
   if (limits === null) return undefined;
-  const parts = [...limits.document_extensions];
-  if (opts.photos) parts.push(...limits.image_extensions, ...limits.image_mime_types);
+  const parts = opts.only === "images" ? [] : [...limits.document_extensions];
+  if (opts.photos || opts.only === "images") parts.push(...limits.image_extensions, ...limits.image_mime_types);
   return parts.length > 0 ? parts.join(",") : undefined;
 }

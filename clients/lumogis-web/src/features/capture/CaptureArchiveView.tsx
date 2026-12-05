@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Capture archive (LUM-607): read-only list of committed (indexed) captures.
 // Reuses the LUM-606 seam — `useCaptureList(["indexed"])` + the status-agnostic

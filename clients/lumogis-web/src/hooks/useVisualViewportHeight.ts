@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Keep the fixed app shell on the VISIBLE part of the screen (LUM-1047, P11 and P14).
 //

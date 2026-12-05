@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Detect RSS vs page source from a URL for the signals /sources flow.
 
 Routed from :func:`routes.signals` so ``orchestrator/routes/*`` does not import

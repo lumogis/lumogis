@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Settings → Profile → "Sign out everywhere" (LUM-917). One confirmation, then the existing
 // POST /api/v1/me/logout-all, then the normal logout() (LUM-886 / ADR 242 wipe).

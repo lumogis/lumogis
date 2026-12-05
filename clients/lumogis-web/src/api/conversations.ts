@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Conversation history API client (LUM-162). Chats are saved on the server (LUM-994):
 // the list, the detail and the rename read and write those saved chats.
@@ -14,6 +14,11 @@ export interface ConversationShareFields {
   is_owner?: boolean;
   can_share?: boolean;
   shared_summary?: string | null;
+  /**
+   * LUM-1048: "Shared by {member}" on another member's shared row — the LUM-585 label
+   * (display name, else email local part; never an email). Null on own and system rows.
+   */
+  shared_by?: string | null;
 }
 
 export interface ConversationSummary extends ConversationShareFields {
@@ -115,9 +120,13 @@ export interface ConversationContinueResponse {
   conversation_id: string | null;
 }
 
+/** LUM-1048: `mine` = the caller's own chats; `household` = other members' shared chats. */
+export type ConversationSection = "mine" | "household";
+
 export interface ListConversationsParams {
   cursor?: string | null;
   limit?: number;
+  section?: ConversationSection;
 }
 
 export async function listConversations(
@@ -128,6 +137,7 @@ export async function listConversations(
   const query = new URLSearchParams();
   if (params.limit !== undefined) query.set("limit", String(params.limit));
   if (params.cursor) query.set("cursor", params.cursor);
+  if (params.section) query.set("section", params.section);
   const qs = query.toString();
   return client.getJson<ConversationListResponse>(
     `/api/v1/conversations${qs ? `?${qs}` : ""}`,

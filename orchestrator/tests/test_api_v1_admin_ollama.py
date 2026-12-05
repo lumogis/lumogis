@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """``/api/v1/admin/ollama/*`` — typed Ollama admin routes (LUM-451)."""
 
 from __future__ import annotations
@@ -68,6 +68,7 @@ def test_v1_discovery_json_matches_legacy(client, monkeypatch) -> None:
         "alias_map": {"llama3.2:3b": "llama"},
         "embedding_model": "nomic-embed-text",
         "default_model": "llama",
+        "suggestions": [],
     }
     with patch("services.admin_ollama.build_ollama_discovery", return_value=payload):
         legacy = client.get("/settings/ollama-discovery", headers=hdr)
@@ -197,8 +198,8 @@ class TestAdminOllamaService(unittest.TestCase):
             patch("ollama_client.fetch_catalog", return_value=catalog),
             patch("config.get_all_models_config", return_value=all_models),
             patch("config.get_metadata_store", return_value=store),
-            patch("services.admin_ollama._safe_get_setting", return_value="llama"),
-            patch("services.admin_ollama._safe_is_enabled", return_value=True),
+            patch("services.default_model._stored_default", return_value="llama"),
+            patch("services.default_model._safe_is_enabled", return_value=True),
             patch.dict(os.environ, {"EMBEDDING_MODEL": "nomic-embed-text"}),
         ):
             response = build_ollama_discovery()

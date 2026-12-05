@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Small pieces the credential forms share (LUM-993 plan B Pass 5): a label above
 // its control, with an optional note under it, and the inline error. Nothing

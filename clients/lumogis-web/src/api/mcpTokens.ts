@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // MCP token row types, shared by the member and admin token views and by the
 // password-change consequence copy (LUM-885). Mirrors the API models

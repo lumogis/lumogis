@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Off-thread execution of an approved unsubscribe batch (LUM-710).
 
 LUM-697 sent the whole batch on the execute request thread, so the request cost

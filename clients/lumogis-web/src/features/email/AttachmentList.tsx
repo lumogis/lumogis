@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-695 read side: the attachments on a surfaced message. The parent owns
 // fetching the metadata and passes rows + state; this component owns the

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Thomas Kohlborn, trading as Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 
 import { type ChildProcess, execSync, spawn } from "node:child_process";
 import { createConnection } from "node:net";

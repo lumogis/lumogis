@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Middleware guard for live MCP / LLM tool results (LUM-362).
 
 Applied from :func:`services.tools.run_tool` so every connector result is

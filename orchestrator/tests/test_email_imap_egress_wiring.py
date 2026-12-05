@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-625 — the offline wiring guard passes on the committed tree, and fails
 loudly if the email-IMAP Squid ACL lines are removed."""
 

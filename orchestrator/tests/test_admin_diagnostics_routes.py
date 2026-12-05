@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Route-layer tests for ``routes/admin_diagnostics.py``.
 
 Pins the HTTP contract for the read-only credential-key fingerprint

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-1017 W9 — attaching files and photos on the chat page: the send flow around a file
 // that is still being read, the refusals, the notes under an answer, and the saved
@@ -10,6 +10,7 @@
 // file. This page only decides what to send and what to show. The upload itself is mocked
 // at the api module (an XMLHttpRequest upload, covered in clientUploadWithProgress.test.ts).
 
+import { SidebarSlotHarness } from "../../helpers/sidebarSlotHarness";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { clear } from "idb-keyval";
@@ -124,12 +125,14 @@ function buildClient(cfg: Cfg = {}): ApiClient {
   return new ApiClient({ tokens, fetchImpl: fetchImpl as unknown as typeof fetch });
 }
 
-function renderChat(client: ApiClient, path = "/chat") {
+function renderChat(client: ApiClient, path = "/chat", inSidebar = true) {
   return renderWithRouter(
     <AuthProvider client={client} tokens={new AccessTokenStore()}>
-      <Routes>
-        <Route path="/chat/:conversationId?" element={<ChatPage />} />
-      </Routes>
+      <SidebarSlotHarness inSidebar={inSidebar}>
+        <Routes>
+          <Route path="/chat/:conversationId?" element={<ChatPage />} />
+        </Routes>
+      </SidebarSlotHarness>
     </AuthProvider>,
     { initialEntries: [path] },
   );
@@ -379,6 +382,53 @@ describe("ChatPage attachments — drop, paste, hint and notes (LUM-1017 W9)", (
     await screen.findByTestId("chat-attach-input");
     fireEvent.paste(messageBox(), { clipboardData: { getData: () => "", files: [png()], types: ["Files"] } });
     expect(await screen.findByText("photo.png")).toBeInTheDocument();
+  });
+
+  it("LUM-1048: on a touch screen + opens the Add sheet; choosing Files adds a chip", async () => {
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn((q: string) => ({ matches: q.includes("coarse"), media: q, addEventListener() {}, removeEventListener() {} })),
+    );
+    try {
+      const user = userEvent.setup();
+      api.uploadChatAttachment.mockResolvedValue(attachment({ filename: "quote.pdf" }));
+      renderChat(buildClient({ core: new FakeChatCore() }));
+      await user.click(await screen.findByRole("button", { name: "Attach a file or photo" }));
+      const sheet = await screen.findByRole("dialog", { name: "Add" });
+      for (const name of ["Camera", "Photos", "Files"]) {
+        expect(within(sheet).getByRole("button", { name })).toBeInTheDocument();
+      }
+      const input = screen.getByTestId("chat-attach-input") as HTMLInputElement;
+      const clicked = vi.spyOn(input, "click").mockImplementation(() => {});
+      await user.click(within(sheet).getByRole("button", { name: "Files" }));
+      expect(clicked).toHaveBeenCalled();
+      await user.upload(input, new File(["%PDF"], "quote.pdf", { type: "application/pdf" }));
+      expect(await screen.findByText("quote.pdf")).toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("LUM-1048: with the sidebar laid out the list is in its slot, one sidebar, and no Chats button", async () => {
+    renderChat(buildClient({ core: new FakeChatCore() }));
+    const slot = await screen.findByTestId("sidebar-chats");
+    await waitFor(() => expect(within(slot).getByTestId("conversation-sidebar")).toBeInTheDocument());
+    expect(within(slot).getByRole("button", { name: "New chat" })).toBeInTheDocument();
+    expect(screen.queryByRole("complementary", { name: "Conversations" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Chats" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Start a new chat" })).toBeNull();
+  });
+
+  it("LUM-1048: with the sidebar collapsed or hidden the Chats button opens the drawer", async () => {
+    const user = userEvent.setup();
+    renderChat(buildClient({ core: new FakeChatCore() }), "/chat", false);
+    await user.click(await screen.findByRole("button", { name: "Chats" }));
+    const drawer = await screen.findByRole("dialog", { name: "Chats" });
+    expect(within(drawer).getByRole("button", { name: "Close" })).toBeInTheDocument();
+    expect(within(drawer).getByRole("button", { name: "Search" })).toBeInTheDocument();
+    expect(within(drawer).getByRole("link", { name: "Your account" })).toBeInTheDocument();
+    expect(within(drawer).getByRole("button", { name: "New chat" })).toBeInTheDocument();
+    expect(within(screen.getByTestId("sidebar-chats")).queryByTestId("conversation-sidebar")).toBeNull();
   });
 
   it("the picker takes what Core reads, and no capture attribute", async () => {

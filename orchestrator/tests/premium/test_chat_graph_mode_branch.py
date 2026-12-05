@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Unit tests for the GRAPH_MODE=service branch in `routes/chat.py:_inject_context`.
 
 The chat hot path normally fires `Event.CONTEXT_BUILDING` and lets the

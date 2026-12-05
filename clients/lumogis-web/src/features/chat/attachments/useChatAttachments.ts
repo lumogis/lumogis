@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // The composer's attachment chips (LUM-1017). A file goes `uploading` (with a percent)
 // -> `reading` (Core reads it straight away) -> `ready`, or `failed`. One timer polls

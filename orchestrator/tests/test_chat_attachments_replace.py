@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-1017 — regenerate and edit (``replaces_message_id``) with attachments.
 
 A replace keeps the target as an earlier version (LUM-1014): the attachments on it stay

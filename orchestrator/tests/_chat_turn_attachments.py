@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """A chat turn with attachments, end to end, for LUM-1017 tests.
 
 Real Postgres (the scratch database of ``_chat_attachments_db``), the real routes through

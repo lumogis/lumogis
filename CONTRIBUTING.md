@@ -92,17 +92,20 @@ This job does **not** replace **`make verify-public-rc`** or **`make verify-publ
 
 **All contributors must sign the CLA before a PR can be merged.**
 
-Contributions are submitted under the project licence, **AGPL-3.0-only** (GNU Affero General Public License v3.0 only). The CLA grants Lumogis maintainers a perpetual, worldwide, non-exclusive, royalty-free, irrevocable right to use, reproduce, modify, distribute, sublicense and relicense your contributions, including under commercial or alternative licence terms, while you retain full copyright.
+Lumogis is owned and maintained by **Proptagon Pty Ltd**, an Australian company. Contributions are published under the project licence, **AGPL-3.0-only** (GNU Affero General Public License, version 3 only).
+
+Without a CLA, Proptagon could use your contribution only under the AGPL, like everyone else. The CLA gives Proptagon a perpetual, worldwide, non-exclusive, royalty-free, irrevocable licence to use, reproduce, modify, distribute, sublicense and relicense your contribution, including under commercial or other licence terms. You keep the copyright.
 
 **Sign the CLA here:** [cla-assistant.io/lumogis/lumogis](https://cla-assistant.io/lumogis/lumogis)
 
 The CLA Assistant bot will comment on your PR if your CLA is not yet signed. You only sign once — all future PRs are covered.
 
 What the CLA says:
-- You retain full copyright over your contribution
-- You grant Lumogis a perpetual, irrevocable licence to use, modify, and relicence your contribution
-- You grant a patent licence covering your contribution
-- You confirm you have the right to submit the work
+- You keep the copyright in your contribution, and can still license it to anyone else
+- You grant Proptagon a perpetual, irrevocable licence to use, modify and relicense your contribution
+- You grant a patent licence covering your contribution, which ends for anyone who sues claiming the contribution infringes a patent
+- The AGPL stays in place: every version already published under the AGPL stays available under it, and the CLA cannot withdraw that
+- You confirm you have the right to submit the work, and that any third-party code in it is marked and compatible with AGPL-3.0-only
 - Contributions are provided as-is, with no warranty
 
 Read the full CLA: [gist.github.com/Thoko14/433708c1599f7e1068b7de6af7c7cf6f](https://gist.github.com/Thoko14/433708c1599f7e1068b7de6af7c7cf6f)

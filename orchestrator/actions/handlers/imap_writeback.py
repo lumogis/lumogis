@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """IMAP mailbox write-back — the first mutating connector action (LUM-623).
 
 Reversible, per-message act-tier actions that apply a classification-driven

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """The one write path for correcting an entry: rename + other names (LUM-161), kind (LUM-967).
 
 ``rename_entity`` is Postgres-first. Inside one transaction (serialised per

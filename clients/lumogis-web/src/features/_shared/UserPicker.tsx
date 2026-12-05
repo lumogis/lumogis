@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Pick one household member (admin-only). Rebuilt on the ui Select in LUM-993 plan B
 // Pass 6; props and behaviour are unchanged: `value` is a user id ("" = nobody) and

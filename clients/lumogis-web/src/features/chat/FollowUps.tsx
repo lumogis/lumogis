@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-1041 — up to three suggested follow-up questions under the latest answer. A tap
 // sends the text as the next question. The whole text is always visible (no line clamp,

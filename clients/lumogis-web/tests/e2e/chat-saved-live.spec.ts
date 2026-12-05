@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-994 — live-model proof that chats are saved on the server as you go: a chat sent
 // with a real model is listed and shown on a fresh page, a Stop keeps the partial answer

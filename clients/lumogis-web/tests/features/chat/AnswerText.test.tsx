@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // AnswerText (LUM-993 follow-up): Lumogis's Markdown answers shown formatted,
 // never as HTML, links only for http(s).

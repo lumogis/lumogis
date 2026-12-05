@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Unit tests for `orchestrator/main.py:_wire_graph_mode_handlers`.
 
 The full `lifespan()` context manager pulls Postgres, Qdrant, Ollama, the

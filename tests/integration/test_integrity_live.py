@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Live Data check against a running stack (LUM-970 Pass 2).
 
 The producers' rules are proved against a real Postgres in

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 // Admin diagnostics — GET /api/v1/admin/diagnostics (read-only).
 //
 // Playwright is deliberately not used for the Background model tasks table (LUM-877):

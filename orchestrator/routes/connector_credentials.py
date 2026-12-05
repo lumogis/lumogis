@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """HTTP routes for the per-user connector credentials surface.
 
 Two routers (mirror :mod:`routes.mcp_tokens`):

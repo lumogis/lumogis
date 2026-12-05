@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Bulk triage — ``POST /signals/triage/bulk`` (LUM-696).
 
 Three regressions are pinned here, all of which would ship green without a test

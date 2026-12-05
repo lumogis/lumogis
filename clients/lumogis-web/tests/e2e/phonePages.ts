@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // The pages the 390 px sweep visits (LUM-1016). Pure data: no imports, so both
 // Playwright and Vitest read it. `tests/design/phonePages.test.ts` keeps it equal to
@@ -13,26 +13,23 @@ export const PHONE_SETTINGS_SLUGS: readonly string[] = [
   "appearance",
   "notifications",
   "phone",
-  "email",
-  "email-labels",
-  "what-matters",
-  "sources",
-  "connections",
-  "ai-services",
-  "connected-apps",
+  "models",
   "permissions",
-  "privacy",
   "shared",
   "wont-learn",
   "activity",
   "export",
+  "apps",
+  "email",
+  "feeds",
+  "paperless",
+  "connections",
+  "connected-apps",
+  "knowledge-graph",
   "members",
   "health",
-  "data-check",
   "home-address",
   "system-mail",
-  "search-ranking",
-  "knowledge-graph",
   "diagnostics",
   "tools",
   "feature-flags",
@@ -46,26 +43,23 @@ export const PHONE_SETTINGS_TITLES: Readonly<Record<string, string>> = {
   "appearance": "Look and feel",
   "notifications": "Notifications",
   "phone": "Phone app",
-  "email": "Email accounts",
-  "email-labels": "Email labels and rules",
-  "what-matters": "What matters to you",
-  "sources": "Documents, feeds and pages",
-  "connections": "Connected services",
-  "ai-services": "AI services",
-  "connected-apps": "Connected AI apps",
+  "models": "AI models",
   "permissions": "What Lumogis may do",
-  "privacy": "Online or local AI",
   "shared": "Shared with the household",
   "wont-learn": "Names Lumogis won't learn",
   "activity": "Activity",
   "export": "Download my data",
+  "apps": "Apps",
+  "email": "Email",
+  "feeds": "Feeds and web pages",
+  "paperless": "Paperless",
+  "connections": "Connected services",
+  "connected-apps": "Connected AI apps",
+  "knowledge-graph": "Knowledge graph",
   "members": "Members and invites",
   "health": "Health and backups",
-  "data-check": "Data check",
   "home-address": "Home address",
   "system-mail": "Email Lumogis sends from",
-  "search-ranking": "Better search ranking",
-  "knowledge-graph": "Knowledge graph",
   "diagnostics": "Diagnostics",
   "tools": "Tools and capabilities",
   "feature-flags": "Feature flags",
@@ -74,12 +68,11 @@ export const PHONE_SETTINGS_TITLES: Readonly<Record<string, string>> = {
 
 /** Slugs with a Mine / Household switch: also visited at `?view=household`. */
 export const PHONE_SCOPED_SLUGS: readonly string[] = [
-  "connections",
-  "connected-apps",
   "permissions",
-  "privacy",
   "shared",
   "activity",
+  "connections",
+  "connected-apps",
 ];
 
 /** Slugs whose page is for developers: the banned-word check skips them. */
@@ -92,14 +85,21 @@ export const PHONE_DEVELOPER_SLUGS: readonly string[] = [
 
 /** Slugs whose page only an admin sees: the "members" glossary words are allowed there. */
 export const PHONE_ADMIN_SLUGS: readonly string[] = [
+  "apps",
   "members",
   "health",
-  "data-check",
   "home-address",
   "system-mail",
-  "search-ranking",
-  "knowledge-graph",
 ];
+
+/**
+ * LUM-1048: the Settings pages a member with nothing set up sees: every slug minus the admin
+ * and developer pages, minus the optional parts without an Add row (Paperless, Knowledge
+ * graph). `tests/design/phonePages.test.ts` keeps it equal to `listedGroups()` for that member.
+ */
+export const PHONE_MEMBER_SLUGS: readonly string[] = PHONE_SETTINGS_SLUGS.filter(
+  (s) => !PHONE_ADMIN_SLUGS.includes(s) && !PHONE_DEVELOPER_SLUGS.includes(s) && s !== "paperless" && s !== "knowledge-graph",
+);
 
 /** The main routes (data routes are served from phoneFixtures.ts). */
 export const PHONE_ROUTES: readonly string[] = [

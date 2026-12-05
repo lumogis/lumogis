@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Read-only GET /api/v1/health — non-admin per-service health (LUM-512).
 // Drives graceful-degradation banners. The poll is a proactive signal only;

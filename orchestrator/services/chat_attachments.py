@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Files and photos attached in a chat: the record, its reading and its life cycle (LUM-1017).
 
 A member attaches a file; Core stores it the way a Library upload is stored

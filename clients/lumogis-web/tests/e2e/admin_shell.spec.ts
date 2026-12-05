@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Settings shell — FP-046, rewritten for the single Settings (LUM-993 Pass 3).
 // Same creds as first_slice; skips without smoke env.

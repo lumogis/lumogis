@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Regression tests for the default-user remap target resolution (LUM-473 Chunk A).
 
 The native single→multi (auth-on) flip relies on ``db_default_user_remap`` to

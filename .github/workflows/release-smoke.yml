@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 #
 # LUM-997 — release smoke: install a release from its two Release files on clean
 # amd64 and arm64 GitHub-hosted runners and run the release checks.

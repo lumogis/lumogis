@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // "Delete this entry" confirmation (LUM-966). Owner-only; the caller
 // (EntityCardPanel) decides when to offer it.

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """The Lumogis-owned data folders, and the start-up mount check (LUM-970).
 
 One list of the folders Core keeps data in (workspace, uploads, captures, a

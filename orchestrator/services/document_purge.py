@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Multi-store purge orchestration for ingested documents (LUM-160 / LUM-500 / LUM-501)."""
 
 from __future__ import annotations

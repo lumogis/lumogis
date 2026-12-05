@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // The phone tab bar (LUM-993 Pass 2a): Chat, Search, Library, Capture and More.
 // More opens a sheet from the bottom with everything else (Email and Approvals
@@ -81,7 +81,7 @@ export function MobileNav({
             <span>More</span>
             {waiting ? <span className="absolute top-2 right-[calc(50%-14px)] size-2 rounded-full bg-primary" aria-hidden="true" /> : null}
           </SheetTrigger>
-          <SheetContent side="bottom" className="gap-0 rounded-t-xl pb-[max(1rem,env(safe-area-inset-bottom))]">
+          <SheetContent side="bottom" className="gap-0">
             <SheetHeader className="pb-2">
               <SheetTitle>More</SheetTitle>
               <SheetDescription className="sr-only">Everything else in Lumogis.</SheetDescription>

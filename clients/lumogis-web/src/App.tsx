@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Entry shell. Wires AuthProvider → RequireAuth → AppShell → react-router-dom.
 // Pass 1.1 shipped auth + shell + design-token foundation.
@@ -127,7 +127,7 @@ function ShellRoutes(): JSX.Element {
       <OnboardingGate />
       <RouteFlash />
       <Toaster position="top-center" />
-      <AppShell activeKey={activeKey} onNavigate={handleNavigate} nav={nav}>
+      <AppShell activeKey={activeKey} onNavigate={handleNavigate} nav={nav} accountLabel={shell?.account_label}>
         <AppErrorBoundary>
         <Routes>
           <Route path="/" element={<Navigate to="/chat" replace />} />

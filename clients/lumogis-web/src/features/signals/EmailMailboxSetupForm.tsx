@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 // LUM-644 Email Setup v2 — guided mailbox on-ramp: provider pick + app-password
 // guidance, a live connection test before save, import scopes, and opt-in
 // folder-derived (Lumogis-internal) labels.

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-1008 — measure one local Ollama model as Lumogis's default chat model.
 
 An opt-in evaluation, not a test: pytest never collects it and CI does not run it. One run

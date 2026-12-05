@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 #
 # Test-runner image (LUM-894 layer 1). One image that can run the whole
 # offline test surface of this tree: `make test`, `make test-kg`,

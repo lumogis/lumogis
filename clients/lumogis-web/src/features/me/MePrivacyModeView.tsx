@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
-// Your own "Online or local AI" choice, on the shared components (LUM-993 plan B
+// Your own online-or-local AI choice (a block of Settings → AI models since LUM-1061), on the shared components (LUM-993 plan B
 // Pass 6): the household rule and your effective rule as facts, and one switch
 // to keep your own AI local when the household would allow online.
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 import { apiErrorFrom, type ApiClient } from "./client";
 
 /** Minimum password length — matches orchestrator login / bootstrap policy (12). */

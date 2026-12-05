@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 #
 # Convert the Playwright demo recordings (LUM-181) into one launch GIF.
 # The demo spec writes two .webm files (admin scenes, then member scenes) into

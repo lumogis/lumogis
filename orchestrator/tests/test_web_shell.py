@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Tests for the first Lumogis Web slice (`routes/web.py`).
 
 Success criteria for this slice (per family-LAN plan §24):

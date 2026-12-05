@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Port: secrets scanner for user-authored config files (LUM-361).
 
 Sibling of :mod:`ports.injection_scanner`. Where the injection scanner guards

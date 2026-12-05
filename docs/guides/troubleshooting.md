@@ -72,9 +72,9 @@ docker compose exec ollama ollama pull llama3.2:3b
 
 **Check:**
 
-- **A model is still downloading.** `docker compose logs orchestrator | grep ollama_model_install`, and **Settings → Health and backups** → **Local AI models** (admins) shows which models are present.
+- **A model is still downloading.** `docker compose logs orchestrator | grep ollama_model_install`, and **Settings → AI models** → **Models on this computer** shows which models are present.
 - **Not enough memory.** Lumogis needs 8 GB, and the chat model takes about 2.7 GB of it while loaded. In Docker Desktop, give it at least 8 GB in **Settings → Resources**. A bigger chat model needs more: see [A bigger chat model](../deployment/quickstart.md#a-bigger-chat-model-optional).
-- **A cloud model is switched off by your privacy choice.** **Settings → Online or local AI** shows whether online models are allowed.
+- **A cloud model is switched off by your privacy choice.** **Settings → AI models** (the Online AI section) shows whether online models are allowed.
 - **"Embedding model not ready".** Search and adding documents answer with an error until `nomic-embed-text` is on the computer.
 
 **Fix:** for the embedding model, pull it, then restart Lumogis's core service:
@@ -84,7 +84,7 @@ docker compose exec ollama ollama pull nomic-embed-text
 docker compose restart orchestrator
 ```
 
-An admin can also pull it from **Settings → Health and backups** → **Local AI models**.
+An admin can also add it on **Settings → AI models** (Models on this computer).
 
 **Still stuck?** `docker compose logs orchestrator | tail -50`.
 
@@ -127,9 +127,9 @@ An admin can also pull it from **Settings → Health and backups** → **Local A
 
 **What you see:** a mailbox shows an error, or no new mail arrives.
 
-**Check:** the mailbox's health line in **Settings → Email accounts** says what failed. Most often it is a wrong password (use an app password where your provider needs one) or a sign-in that has expired. For Outlook and Gmail sign-in, see [OAuth email setup](../operators/oauth-email-setup.md).
+**Check:** the mailbox's health line in **Settings → Email** (Mailboxes) says what failed. Most often it is a wrong password (use an app password where your provider needs one) or a sign-in that has expired. For Outlook and Gmail sign-in, see [OAuth email setup](../operators/oauth-email-setup.md).
 
-**Fix:** correct the password or sign in again in **Settings → Email accounts**.
+**Fix:** correct the password or sign in again in **Settings → Email** (Mailboxes).
 
 ### The form said it won't sync until an admin restarts Lumogis
 

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """`memories` table writer/reader — the atomic observation store (LUM-291).
 
 Postgres is the system-of-record for the raw memory text; Qdrant holds an

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """stack-control: minimal FastAPI sidecar that can trigger a Compose stack restart.
 
 Security:

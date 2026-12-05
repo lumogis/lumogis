@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Out-of-process capability tools appear as ``catalog_only`` (not executable
 through Core's ``run_tool`` in Phase 2).
 """

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // The (i) help popover (LUM-993). Help text style: say what it does, then why
 // or what follows, in at most two short sentences. LUM-1009: an optional `docs` link

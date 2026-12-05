@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-1017 W12 — the plain sentence for each way an attach can fail, and the thin
 // request helpers. Core's refusals are proved in pytest; this pins the copy.

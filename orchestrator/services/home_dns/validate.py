@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Pure validators for Lumogis Home DNS (LUM-331). No I/O, no project imports.
 
 Every value Lumogis writes into Caddy config, sends to the Home DNS Worker or uses

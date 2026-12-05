@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Every Settings page, mounted for real (LUM-993 Pass 3): while its data never
 // arrives, and when every request fails with 500, the page still shows exactly

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Settings → Names Lumogis won't learn (LUM-966): the names a delete put on the
 // member's list, her kind corrections ("it's not a person, it's an organisation"),

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Thomas Kohlborn, trading as Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 
 /** Line icon set (ported from docs/private/design/shared/primitives.jsx). */
 const ICON_PATHS: Record<string, string> = {

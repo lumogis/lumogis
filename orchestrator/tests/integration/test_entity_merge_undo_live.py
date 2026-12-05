@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Live Postgres proof of merge records and undo (LUM-965).
 
 Real SQL. The unit tests fake the store and only pin statement shape; the

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-915 — graph ``/mcp`` is gated and every tool runs as the verified caller.
 
 End to end over the real ``main.app`` mount (lifespan started): JSON-RPC

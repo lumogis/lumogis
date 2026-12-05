@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // WCAG AA for the colour pairs the new components use (LUM-993). Unlike
 // contrast.test.ts, which keeps hand-made copies of the palette, this test reads

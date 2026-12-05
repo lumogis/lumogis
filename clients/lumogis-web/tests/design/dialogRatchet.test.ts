@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Ratchet (LUM-993): from Pass 1 on, new code opens dialogs only through
 // src/components/ui/dialog and ui/alert-dialog. The files below still use a

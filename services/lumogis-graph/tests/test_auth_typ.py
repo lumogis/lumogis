@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """The KG verifier accepts Core *access* JWTs only (LUM-885).
 
 Security audit #2 AUTH-002: the graph service verifies Core access tokens under

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-967 — "It's not a person, it's a…" dialog. Sends exactly
 // `{ entity_type, version }`, hides the entry's current kind, discloses the

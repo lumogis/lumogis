@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Every user-facing string of "attach a file or photo in a chat" (LUM-1017), in one place.
 // Lumogis Web is English-only today; keeping the strings together means a later
@@ -8,6 +8,11 @@
 import type { ChatAttachment, ChatAttachmentTurnInfo, MessageAttachment } from "../../../api/chatAttachments";
 
 export const ATTACH_BUTTON_LABEL = "Attach a file or photo";
+// LUM-1048: the Add sheet ("+") and its rows.
+export const ADD_SHEET_TITLE = "Add";
+export const ADD_CAMERA = "Camera";
+export const ADD_PHOTOS = "Photos";
+export const ADD_FILES = "Files";
 export const ATTACHED_FILES_LABEL = "Attached files";
 export const DROP_TO_ATTACH = "Drop to attach";
 

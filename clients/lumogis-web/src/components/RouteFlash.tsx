@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Route-state messages (`navigate(to, { state: { toast } })`, e.g. Settings'
 // "Only household admins can open that page") shown through the app's one toast

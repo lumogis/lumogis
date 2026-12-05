@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Forgot-password reset tokens — mint, redeem, invalidate (LUM-65).
 
 Deliberately shaped like :mod:`services.user_invites`, the household's other

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-652: the send composer. A ui Dialog (focus trap / Escape; full-height on a
 // phone) with an embedded "In reply to:" context header so the modal never hides what
@@ -683,11 +683,13 @@ export function EmailComposer(props: EmailComposerProps): JSX.Element | null {
         requestClose();
       }}
     >
-      <DialogContent
-        showCloseButton={false}
-        className="max-h-dvh gap-3 overflow-y-auto max-sm:h-dvh max-sm:max-w-none max-sm:rounded-none sm:max-w-2xl"
-      >
-        <DialogTitle className="sr-only">{dialogLabel}</DialogTitle>
+      {/* LUM-1048: full visible-screen height on a phone (the layer viewport is the visible
+          screen); the X goes through onOpenChange → requestClose(), like Escape. */}
+      <DialogContent className="gap-3 overflow-y-auto max-sm:h-full sm:max-h-[calc(var(--lumogis-app-h,100dvh)-2rem)] sm:max-w-2xl">
+        {/* Visible on every width (LUM-1048): it gives the X its own row at sm+ too. */}
+        <DialogTitle className="pr-10 max-sm:px-12 max-sm:pt-2 max-sm:text-center">
+          {dialogLabel}
+        </DialogTitle>
         {mode === "reply" && replyRecipient ? (
           <DialogDescription>
             In reply to: <strong>{replyRecipient}</strong>

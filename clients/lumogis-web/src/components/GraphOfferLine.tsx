@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-989 — one dismissible line in Admin → System status offering the knowledge
 // graph. Admins only (the System status page is admin-only, so members never

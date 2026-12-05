@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Per-sender persistence, suppression, and the ingest-path wiring (LUM-697).
 
 The two load-bearing behaviours here are (a) the upsert can only ever *add* or

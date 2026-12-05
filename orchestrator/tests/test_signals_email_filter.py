@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-642 — GET /signals ``?source_type=imap`` email-only scoping.
 
 The /email surface must show ONLY email signals, but still over the household

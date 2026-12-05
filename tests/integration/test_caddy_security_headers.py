@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Assert Caddy emits the Phase 1 security headers for the Lumogis front door.
 
 Run with the same-origin stack up. From the **host** (Caddy on port 80)::

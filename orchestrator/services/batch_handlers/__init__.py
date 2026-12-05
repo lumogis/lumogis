@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Side-effect imports register all batch queue handlers."""
 
 from . import chat_summary as _chat_summary  # noqa: F401

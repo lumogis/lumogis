@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Wait for the tier-2 throwaway databases, then apply every migration (LUM-894).
 
 Run by ``scripts/test-env.sh`` inside the test-runner image, on the run's

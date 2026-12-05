@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Unit tests for scripts/update/write_rollback_override.py (LUM-187 rollback pinning)."""
 
 from __future__ import annotations

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-837 chunk B — adding a source, and the two consent gates on that route.
 //
@@ -43,7 +43,9 @@ const CREDENTIALS_KEY = ["me", "connector-credentials"] as const;
 // `_detect_source`, which would run feed detection against an `imap://` URL and
 // store a nonsense `page` source. Mailboxes go through `POST /me/email-sources`.
 // The Literal is misleading and this UI does not trust it.
-type SourceKind = "detect" | "paperless";
+export type SourceKind = "detect" | "paperless";
+
+const ALL_KINDS: ReadonlyArray<SourceKind> = ["detect", "paperless"];
 
 const KIND_LABEL: Record<SourceKind, string> = {
   detect: "Detect automatically",
@@ -62,9 +64,17 @@ const KIND_LABEL: Record<SourceKind, string> = {
  *  nothing and falls through to the catch-all, which redirects to `/chat`. */
 const CREDENTIALS_PATH = "/settings/connections";
 
-export function AddSourcePanel({ onAdded }: { onAdded: () => void }): JSX.Element {
+/** `kinds`: which kinds this page offers (LUM-1061: Feeds and web pages offers `detect`,
+ *  Paperless offers `paperless`). With one kind, no kind picker is shown. */
+export function AddSourcePanel({
+  onAdded,
+  kinds = ALL_KINDS,
+}: {
+  onAdded: () => void;
+  kinds?: ReadonlyArray<SourceKind>;
+}): JSX.Element {
   const { client } = useAuth();
-  const [kind, setKind] = useState<SourceKind>("detect");
+  const [kind, setKind] = useState<SourceKind>(kinds[0] ?? "detect");
   const [url, setUrl] = useState("");
   const [name, setName] = useState("");
   const [category, setCategory] = useState("");
@@ -186,10 +196,17 @@ export function AddSourcePanel({ onAdded }: { onAdded: () => void }): JSX.Elemen
 
   return (
     <PageSection
-      title="Add a source"
-      description="Give Lumogis the address of a document archive, a feed or a web page."
+      title={kinds.length > 1 ? "Add a source" : kind === "paperless" ? "Add Paperless" : "Add a feed or web page"}
+      description={
+        kinds.length > 1
+          ? "Give Lumogis the address of a document archive, a feed or a web page."
+          : kind === "paperless"
+            ? "Give Lumogis the address of your Paperless-ngx archive."
+            : "Give Lumogis the address of a feed or a web page."
+      }
     >
       <div className="flex flex-col gap-4">
+        {kinds.length > 1 ? (
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="source-kind">What are you adding?</Label>
           <Select
@@ -204,11 +221,15 @@ export function AddSourcePanel({ onAdded }: { onAdded: () => void }): JSX.Elemen
             </SelectTrigger>
             <SelectContent>
               {/* Two options, never three. See the note on `SourceKind`. */}
-              <SelectItem value="detect">{KIND_LABEL.detect}</SelectItem>
-              <SelectItem value="paperless">{KIND_LABEL.paperless}</SelectItem>
+              {kinds.map((k) => (
+                <SelectItem key={k} value={k}>
+                  {KIND_LABEL[k]}
+                </SelectItem>
+              ))}
             </SelectContent>
           </Select>
         </div>
+        ) : null}
 
         {kind === "paperless" ? <PaperlessCredentialStep credentialAt={credentialAt} /> : null}
 

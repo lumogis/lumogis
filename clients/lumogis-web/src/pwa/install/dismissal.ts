@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-988 — the iPhone "add to Home Screen" sheet: when it may appear. Device-local, kept on
 // sign-out (a fact about this phone, no account data; ADR 242's per-member list is unchanged).

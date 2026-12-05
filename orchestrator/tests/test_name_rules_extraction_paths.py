@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Where a deleted name must not come back, and what happens when the rules can't be read (LUM-966).
 
 Three extraction paths read the member's name rules: document ingest, the MCP

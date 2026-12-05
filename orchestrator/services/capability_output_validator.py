@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Validate a capability invoke's ``output`` against its declared schema (LUM-41).
 
 Output-schema validation is **mandatory when a non-trivial schema is declared**

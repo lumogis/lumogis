@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-315 — first-run onboarding dismiss persists after reload (LUM-165).
 // Same smoke creds contract as first_slice / admin_shell.

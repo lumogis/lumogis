@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Port: reranker protocol.
 
 Implemented by adapters/bge_reranker.py (default, uses Ollama).

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """FastMCP server exposing the six `graph.*` tools at /mcp.
 
 Mounted by `main.py` at `/mcp` exactly like Core's `mcp_server.py`. The

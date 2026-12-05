@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """scripts/release/smoke/release_smoke.py against fakes (LUM-997).
 
 The script is a client of Core's household API and of ``docker compose``. Core is a

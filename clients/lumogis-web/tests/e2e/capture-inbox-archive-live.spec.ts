@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-608 — live-stack Playwright: capture inbox → commit → archive (LUM-606/607).
 // Happy path + failed→Retry: postgres seeds `status=failed` + `last_error` (same shape as

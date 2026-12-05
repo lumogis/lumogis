@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Atomic text-file replacement (LUM-331).
 
 Moved from ``services/email_egress_acl.write_allow_file`` so new writers do not

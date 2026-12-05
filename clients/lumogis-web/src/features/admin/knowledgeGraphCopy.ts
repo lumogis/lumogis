@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-937 / LUM-989 — pure copy for the admin Knowledge graph page: no React, no
 // fetching. The server computes `state` and which buttons exist; this module only

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-1017 — the image OCR extractor reads a phone photo upright, and reads ``.webp``.
 
 Nothing before LUM-1017 applied the EXIF orientation, so a phone photo stored sideways was

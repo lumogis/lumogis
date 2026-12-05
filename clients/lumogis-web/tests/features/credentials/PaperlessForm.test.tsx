@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 /**
  * LUM-834 chunk A (G2) — the two P0 pins for the typed paperless form.
  *

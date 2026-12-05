@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Live FalkorDB proof for ``garbage_collect_orphan_nodes`` (LUM-54).
 
 The GC pass is the one destructive step of the daily reconcile: it

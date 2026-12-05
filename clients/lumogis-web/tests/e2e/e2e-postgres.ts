@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Host-side Postgres helpers for e2e specs (onboarding reset). CI publishes
 // postgres via docker-compose.web-e2e-ci.yml; local runs may use compose exec.

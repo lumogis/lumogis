@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Scratch-Postgres-database fixtures shared by tests (LUM-980, LUM-981).
 
 ``superuser`` connects as a superuser (skips, or fails under

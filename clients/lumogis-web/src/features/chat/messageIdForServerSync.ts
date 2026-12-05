@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Map client-side chat message ids (e.g. ``u_<uuid>``) to UUIDs accepted by
 // ``POST /api/v1/conversations/{id}/messages``.

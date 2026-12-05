@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-545 — Household admin users table on mobile (viewport ~390×844).
 // Companion to the desktop smoke (admin_users.spec.ts) and the mobile shell

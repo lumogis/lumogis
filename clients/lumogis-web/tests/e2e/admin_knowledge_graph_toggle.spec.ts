@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-989 — Admin → Knowledge graph on a Release install: Turn on, the low-memory
 // confirmation, Turn off, and the offer line in System status, on desktop and on a

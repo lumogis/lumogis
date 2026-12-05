@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Plugin loader: scans plugins/ subdirectories for __init__.py, imports each.
 
 After import, checks if the module exposes a ``router`` attribute

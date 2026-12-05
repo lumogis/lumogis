@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 #
 # Regenerates PWA launcher icons under public/icons/: icon-192, icon-512 and the 180x180
 # apple-touch-icon (LUM-988; iOS wants an opaque PNG at that size).

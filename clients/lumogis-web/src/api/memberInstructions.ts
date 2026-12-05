@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // A member's personal instructions (LUM-1018): "About you" and "How Lumogis should
 // answer", added by Core to every Lumogis Web chat for that member only.

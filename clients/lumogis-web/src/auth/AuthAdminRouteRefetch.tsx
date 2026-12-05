@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 // `lumogis_web_admin_shell` plan — refetch /auth/me on Settings navigation when
 // data is older than 5s (stale-role hazard mitigation). Household pages live
 // under /settings since LUM-993; /admin is kept for old links before they redirect.

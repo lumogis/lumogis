@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-881 — the privacy-mode explanation, end to end on a live stack:
 // credential row -> `disabled_reason` -> hint -> link.
 //
 // Nothing here is mocked (no `page.route` for /api/v1/models or
-// /settings/privacy): mocking them would only re-assert the fixture.
+// /settings/models): mocking them would only re-assert the fixture.
 //
 // Run (see `make web-e2e-prove`):
 //   export LUMOGIS_WEB_SMOKE_EMAIL=...  LUMOGIS_WEB_SMOKE_PASSWORD='...'  # >= 12 chars
@@ -125,7 +125,7 @@ test.describe("LUM-881 privacy-mode hint (live)", () => {
     test.skip(skipReason !== "", skipReason);
   });
 
-  test("desktop: save a key -> key-save hint -> picker explains -> link goes to Online or local AI", async ({ page }) => {
+  test("desktop: save a key -> key-save hint -> picker explains -> link goes to AI models", async ({ page }) => {
     await loginWithSmokeCredentials(page);
 
     await saveKeyOnConnectorsPage(page);
@@ -137,8 +137,8 @@ test.describe("LUM-881 privacy-mode hint (live)", () => {
     const hint = page.getByTestId("privacy-blocked-hint");
     await expect(hint).toBeVisible();
     await hint.getByRole("link").click();
-    await expect(page).toHaveURL(/\/settings\/privacy\?view=household$/);
-    await expect(page.getByRole("heading", { level: 1, name: "Online or local AI" })).toBeVisible();
+    await expect(page).toHaveURL(/\/settings\/models$/);
+    await expect(page.getByRole("heading", { level: 1, name: "AI models" })).toBeVisible();
   });
 
   test.describe("mobile (390x844)", () => {

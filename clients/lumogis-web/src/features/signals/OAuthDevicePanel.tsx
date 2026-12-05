@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 // LUM-687 (674b) — OAuth Device Authorization Grant connect panel. Starts a
 // device flow, shows the user a code + verification URL to enter on the
 // provider's site, then polls Core until the mailbox is authorized-and-persisted.

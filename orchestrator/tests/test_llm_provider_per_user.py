@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Per-user LLM provider cache + invalidation tests.
 
 Plan ``llm_provider_keys_per_user_migration`` Pass 2.5 / 2.7.

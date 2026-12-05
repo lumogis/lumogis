@@ -40,13 +40,17 @@ The source code is **[AGPL-3.0-only](LICENSE)**. There is no Lumogis-operated Sa
 
 | Area | Capability |
 |---|---|
-| Documents | PDF, DOCX, text, images (OCR when enabled)—see ingestion in [`orchestrator/services/ingest.py`](orchestrator/services/ingest.py) |
+| Documents | PDF, DOCX, text, images (OCR when enabled)—see ingestion in [`orchestrator/services/ingest.py`](orchestrator/services/ingest.py). One library at `/documents` lists uploads, watched folders, paperless-ngx and filed email attachments |
+| Paperless-ngx | **Reads your paperless-ngx archive**: each member connects their own paperless under **Settings → Paperless**, and its documents become searchable and answerable with citations, kept in that member's scope—[`orchestrator/adapters/paperless_source.py`](orchestrator/adapters/paperless_source.py), [ADR 054](docs/decisions/054-paperless-ngx-lumogis-ingest-v01.md), two-user isolation test [ADR 056](docs/decisions/056-lum-281-fp060-paperless-two-user-isolation-test.md) |
+| Email | IMAP and Outlook mailboxes: triage lanes, local search, replies that wait for your approval, attachments filed into the library; mail traffic is held to the declared mailbox host ([ADR 178](docs/decisions/178-lum-625-email-imap-egress-containment.md))—see [capabilities](docs/capabilities.md) |
+| Knowledge graph | **Optional and included (AGPL-3.0-only)**: how the people, places and projects in your files connect. Entities stay personal until shared, like documents ([ADR 158](docs/decisions/158-graph-aware-entity-sharing-lum586.md)). An admin turns it on under **Settings → Knowledge graph** (about 2 GB more memory)—[ADR 229](docs/decisions/229-lum-855-kg-agpl-relicence.md), [`services/lumogis-graph/`](services/lumogis-graph/) |
+| Phone | Lumogis Web installs as an app on a phone; **Settings → Phone app** shows a QR code to open it. Chats are saved on your server and continue on every device |
 | Search | **Hybrid by default**—dense vectors + keyword (sparse) together, so exact-term and fuzzy queries both land; optional BGE reranking—[`orchestrator/services/search.py`](orchestrator/services/search.py), [`ARCHITECTURE.md`](ARCHITECTURE.md) |
 | Household sharing | **Share a document with the household in one click**—per-user `personal`/`shared` scopes ([`ADR-015`](docs/decisions/015-personal-shared-system-memory-scopes.md)); your documents stay yours, shared ones are findable by everyone (kids stay scoped) |
 | Document-chat | **Ask questions about a document**—grounded answers **with citations**, from your own files |
 | Memory | Sessions and summaries embedded locally |
 | Signals | RSS, pages, calendars, digest—[`signals/`](orchestrator/signals/) |
-| Actions | **[Ask / Do](#security-model-ask-and-do)** with audit logging—[`actions/`](orchestrator/actions/) |
+| Actions | **[Ask / Do](#security-model-ask-and-do)** with audit logging; routines move an action you always approve from Ask to Do—[`actions/`](orchestrator/actions/) |
 | Models | Local via Ollama; cloud via adapters and `config/models.yaml` |
 | Plugins | **[Optional packages](docs/extending/examples/example_plugin/)** under [`orchestrator/plugins/`](orchestrator/plugins/)—loaded at startup |
 
@@ -184,7 +188,7 @@ Lumogis is reachable on your home network by default (**http://localhost/** on t
 
 | Add-on | How | Notes |
 |---|---|---|
-| Knowledge graph (FalkorDB + `lumogis-graph` service) | **`docker-compose.falkordb.yml`** + **`docker-compose.premium.yml`** + `GRAPH_MODE=service` | **`GRAPH_MODE` defaults to `disabled`**. `service` is the only mode that works on the standard Core image; `inprocess` needs a Core build that includes `services/lumogis-graph/`. Setup: the overlay header and [`services/lumogis-graph/README.md`](services/lumogis-graph/README.md); steps: [quickstart § Turn on the knowledge graph](docs/deployment/quickstart.md#turn-on-the-knowledge-graph), and the state in **Settings → Knowledge graph**; see **ADR-002** (`docs/decisions/002-graph-store-falkordb.md`) and **`docs/extending/extending-the-stack.md`** |
+| Knowledge graph (FalkorDB + `lumogis-graph` service) | **`docker-compose.falkordb.yml`** + **`docker-compose.premium.yml`** (historical name: the graph is AGPL and free) + `GRAPH_MODE=service` | **`GRAPH_MODE` defaults to `disabled`**. `service` is the only mode that works on the standard Core image; `inprocess` needs a Core build that includes `services/lumogis-graph/`. Setup: the overlay header and [`services/lumogis-graph/README.md`](services/lumogis-graph/README.md); steps: [quickstart § Turn on the knowledge graph](docs/deployment/quickstart.md#turn-on-the-knowledge-graph), and the state in **Settings → Knowledge graph**; see **ADR-002** (`docs/decisions/002-graph-store-falkordb.md`) and **`docs/extending/extending-the-stack.md`** |
 | LiteLLM | **`docker-compose.litellm.yml`** | Unified proxy overlay |
 | Activepieces | **`docker-compose.activepieces.yml`** | Automation UI |
 | GPU | **`docker-compose.gpu.yml`** | NVIDIA Container Toolkit (**[`docs/guides/gpu-setup.md`](docs/guides/gpu-setup.md)**). **Optional** — Ollama runs on CPU without it. `make dev` includes this overlay only when Docker reports an `nvidia` runtime; force with **`LUMOGIS_GPU=1`** (hard-fails if absent) or **`LUMOGIS_GPU=0`** (never use it). |
@@ -237,7 +241,7 @@ More depth: **`docs/guides/troubleshooting.md`**, **`docs/LUMOGIS_REFERENCE_MANU
 - **Backups / portability:** households use **`POST /api/v1/me/export`** and related admin import flows — manifest and refusal semantics in **`docs/guides/per-user-export-format.md`** (**`GET /api/v1/admin/export`** is **`410 Gone`** by design; see **`CHANGELOG.md`** and per-user export ADRs).
 - **Publishable tree hygiene** (`scripts/create-upstream-export-tree.sh`, `scripts/check-public-export.sh`): see **`CONTRIBUTING.md`**.
 
-Lumogis is **`AGPL-3.0-only`** — **`LICENSE`** and SPDX headers (`AGPL-3.0-only`).
+Lumogis is **`AGPL-3.0-only`** — **`LICENSE`** (the unmodified GNU AGPLv3 text), **`NOTICE`** (copyright holder and licence identifier) and SPDX headers (`AGPL-3.0-only`).
 
 ---
 

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Auth browser sessions (`auth_sessions` table) — refresh rotation, reuse detection.
 
 See LUM-29 plan. Mirrors ``mcp_tokens`` patterns (SHA-256 of full bearer,

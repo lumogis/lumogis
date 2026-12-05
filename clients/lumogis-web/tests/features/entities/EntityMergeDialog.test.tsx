@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-965 — "It's the same as…" dialog. Ownership, sharing rules and the undo record
 // are decided and proven on the server (pytest, live Postgres); this file proves the

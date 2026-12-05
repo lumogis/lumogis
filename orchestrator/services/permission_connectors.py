@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Which connectors are Ask/Do-settable (LUM-962, ADR 220).
 
 One rule for every surface that writes ``connector_permissions.mode``. Do not

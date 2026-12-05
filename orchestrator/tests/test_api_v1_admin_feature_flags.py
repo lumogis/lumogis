@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """``GET /api/v1/admin/feature-flags`` — admin feature-flag visibility (LUM-126)."""
 
 from __future__ import annotations

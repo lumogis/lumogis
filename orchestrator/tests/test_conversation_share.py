@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-582 Rung 1 — conversation sharing: editable summary + household read path.
 
 Exercises the real ``project_session`` override (+ preserve-on-omit) and the

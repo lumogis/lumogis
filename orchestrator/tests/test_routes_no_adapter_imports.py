@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Architecture guard: ``orchestrator/routes/`` must not import ``adapters`` directly.
 
 Routes depend on :mod:`services` (and ports via services); :mod:`adapters` are

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Vitest unit — saved-chat query hooks (LUM-994): keys, cursor paging, the wait for
 // a saved answer to settle, the in-memory open-chat id, and the rule that no
@@ -24,6 +24,8 @@ import {
   conversationDetailQueryKey,
   conversationListQueryKey,
   conversationsQueryKey,
+  householdConversationListQueryKey,
+  invalidateConversation,
   flattenConversations,
   getLastOpenConversationId,
   lastAnswerStreaming,
@@ -114,20 +116,51 @@ describe("useConversationList", () => {
       .mockResolvedValueOnce({ conversations: [summary("a"), summary("b")], next_cursor: "cur-1" })
       .mockResolvedValueOnce({ conversations: [summary("c")], next_cursor: null });
     const client = { getJson } as unknown as ApiClient;
-    const { result } = renderHook(() => useConversationList(client), { wrapper: wrapperFor(newQc()) });
+    const { result } = renderHook(() => useConversationList(client, "mine"), { wrapper: wrapperFor(newQc()) });
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
-    expect(getJson.mock.calls[0]![0]).toBe("/api/v1/conversations?limit=50");
+    expect(getJson.mock.calls[0]![0]).toBe("/api/v1/conversations?limit=50&section=mine");
     expect(result.current.hasNextPage).toBe(true);
 
     await act(async () => {
       await result.current.fetchNextPage();
     });
-    expect(getJson.mock.calls[1]![0]).toBe("/api/v1/conversations?limit=50&cursor=cur-1");
+    expect(getJson.mock.calls[1]![0]).toBe("/api/v1/conversations?limit=50&cursor=cur-1&section=mine");
     await waitFor(() =>
       expect(flattenConversations(result.current.data).map((c) => c.conversation_id)).toEqual(["a", "b", "c"]),
     );
     expect(result.current.hasNextPage).toBe(false);
+  });
+
+  // LUM-1048: two sections, two keys; "mine" keeps the exact old key (useChatRowActions'
+  // exact-key setQueryData), "household" appends to it so prefix invalidation hits both.
+  it("the mine key is ['conversations','list']; household appends 'household' and sends section=household", async () => {
+    expect([...conversationListQueryKey]).toEqual(["conversations", "list"]);
+    expect([...householdConversationListQueryKey]).toEqual(["conversations", "list", "household"]);
+    const getJson = vi.fn().mockResolvedValue({ conversations: [], next_cursor: null });
+    const client = { getJson } as unknown as ApiClient;
+    const qc = newQc();
+    const { result } = renderHook(() => useConversationList(client, "household"), { wrapper: wrapperFor(qc) });
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(getJson.mock.calls[0]![0]).toBe("/api/v1/conversations?limit=50&section=household");
+    expect(qc.getQueryData(householdConversationListQueryKey)).toBeDefined();
+  });
+
+  it("invalidateConversation refetches both sections", async () => {
+    const getJson = vi.fn().mockResolvedValue({ conversations: [], next_cursor: null });
+    const client = { getJson } as unknown as ApiClient;
+    const qc = newQc();
+    const wrapper = wrapperFor(qc);
+    const mine = renderHook(() => useConversationList(client, "mine"), { wrapper });
+    const household = renderHook(() => useConversationList(client, "household"), { wrapper });
+    await waitFor(() => expect(mine.result.current.isSuccess && household.result.current.isSuccess).toBe(true));
+    getJson.mockClear();
+    await act(async () => {
+      await invalidateConversation(qc, null);
+    });
+    const urls = getJson.mock.calls.map((c) => c[0] as string);
+    expect(urls).toContain("/api/v1/conversations?limit=50&section=mine");
+    expect(urls).toContain("/api/v1/conversations?limit=50&section=household");
   });
 });
 

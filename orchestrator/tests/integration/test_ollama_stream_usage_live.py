@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-974: the Ollama /v1 usage-chunk contract, against a real Ollama.
 
 Opt-in. Set ``LUMOGIS_INTEGRATION_OLLAMA_URL`` (e.g. ``http://127.0.0.1:11434``) and,

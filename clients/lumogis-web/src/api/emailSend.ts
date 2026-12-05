@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Client for the LUM-652 send surface's draft-suggestion endpoint.
 // Mirrors orchestrator/routes/api_v1/email_send.py.

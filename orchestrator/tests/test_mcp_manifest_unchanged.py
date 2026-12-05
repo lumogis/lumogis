@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Phase 3B: core MCP manifest stays independent of LLM tool-catalog flag (regression)."""
 
 from __future__ import annotations

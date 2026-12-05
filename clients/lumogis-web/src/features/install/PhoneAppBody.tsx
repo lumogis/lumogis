@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-988 — the shared body of the tour's phone step and Settings → Phone app. Behaviour is a
 // matrix on the device (see the plan): a desktop shows a QR code of the address a phone should

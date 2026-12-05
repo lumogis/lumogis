@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-1017: ``loop.ask`` / ``ask_stream`` take ``question_images``.
 
 The provider is a fake at the ``LLMProvider`` port and records what it is sent. The model

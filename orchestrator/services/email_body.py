@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Turn a raw RFC822 message into readable plain text (LUM-810).
 
 **Lumogis does not render email HTML.** Reading a message means extracting its

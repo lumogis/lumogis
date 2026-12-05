@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """KG service `POST /tools/query_graph` endpoint (capability invoke contract v1).
 
 This is the HTTP transport for the KG service's `graph.query` capability tool

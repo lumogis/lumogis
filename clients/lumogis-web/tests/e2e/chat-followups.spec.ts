@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-1041 — suggested follow-up questions in a real browser, at desktop and phone width:
 // they show under the latest answer only, a tap sends one as the next question, the switch in

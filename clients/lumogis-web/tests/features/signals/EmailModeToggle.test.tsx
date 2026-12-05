@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 // LUM-639 — EmailSignalsView mailbox mode toggle: renders the current mode + the
 // pending-operator-enable hint, and toggling calls updateSource (LUM-628 route).
 import { type ReactNode } from "react";

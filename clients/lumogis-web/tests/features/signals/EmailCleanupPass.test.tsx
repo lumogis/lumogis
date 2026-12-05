@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 // LUM-646 — EmailCleanupPass: start a date-range pass, poll progress, approve moving
 // categories into folders, undo, and the separate spam-folder empty (trash-gated,
 // disabled while a job is active).

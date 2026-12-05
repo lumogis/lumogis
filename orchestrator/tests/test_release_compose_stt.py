@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Speech-to-text in the Release file (LUM-995).
 
 The Release ``docker-compose.yml`` carries the Speaches sidecar ``lumogis-stt`` under an

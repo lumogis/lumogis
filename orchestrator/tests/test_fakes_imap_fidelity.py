@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """The IMAP fake's own fidelity to RFC 3501.
 
 Every named-part test in this repo — the LUM-814 text-only path, the LUM-713

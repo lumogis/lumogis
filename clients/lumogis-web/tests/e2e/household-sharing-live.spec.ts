@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Live-stack two-user household sharing proofs (P1 closure):
 //   LUM-582 — conversation share + cross-member visibility

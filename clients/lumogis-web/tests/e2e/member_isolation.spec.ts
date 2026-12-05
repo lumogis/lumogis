@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-1011 — member isolation in the browser, live with no mocks, at desktop and phone width:
 // the admin has a personal chat and a personal document, the member has their own, and the

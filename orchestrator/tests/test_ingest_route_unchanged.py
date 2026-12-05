@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-1017 — ``POST /api/v1/ingest/upload`` answers exactly as before the helper lift.
 
 The storage helpers and the streaming loop moved to ``services/upload_storage.py``; the

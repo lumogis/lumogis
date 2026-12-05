@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-282. A route assertion needs something inside the Router to read
 // `useLocation()` from — there is no way to assert "we navigated" from outside

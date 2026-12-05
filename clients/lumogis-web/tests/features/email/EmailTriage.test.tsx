@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 // LUM-643 — triage mutations on the /email surface: Done moves a card to the Done
 // lane and PATCHes; Snooze moves it into the Snoozed disclosure; Reopen clears;
 // a failed mutation reverts the optimistic update and shows a retry banner.

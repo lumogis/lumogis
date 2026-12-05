@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Read-only **tool catalog** — a deterministic snapshot of tool surfaces in Core.
 
 Phase 3B: :func:`prepare_llm_tools_for_request` / :func:`try_run_oop_capability_tool`

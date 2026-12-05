@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Typed `/api/v1/admin/ollama/*` admin routes (LUM-451)."""
 
 from __future__ import annotations
 
+from auth import UserContext
 from authz import require_admin
 from fastapi import APIRouter
 from fastapi import BackgroundTasks
@@ -89,7 +90,9 @@ def ollama_pull_job_get_v1(job_id: str) -> OllamaPullJob:
 
 
 @router.post("/delete", response_model=OllamaDeleteResponse)
-def ollama_delete_v1(body: OllamaModelNameRequest) -> OllamaDeleteResponse:
+def ollama_delete_v1(
+    body: OllamaModelNameRequest, user: UserContext = Depends(require_admin)
+) -> OllamaDeleteResponse:
     """Remove a locally pulled Ollama model."""
-    payload = admin_ollama_svc.delete_model(body.name)
+    payload = admin_ollama_svc.delete_model(body.name, actor_user_id=user.user_id)
     return OllamaDeleteResponse.model_validate(payload)

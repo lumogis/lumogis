@@ -2,7 +2,7 @@
 name = "lumogis-search"
 version = "0.1.0"
 description = "Lumogis memory search desktop overlay (AGPL household client)"
-authors = ["Lumogis"]
+authors = ["Proptagon Pty Ltd"]
 edition = "2021"
 rust-version = "1.74"
 license = "AGPL-3.0-only"

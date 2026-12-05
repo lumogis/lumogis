@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 /**
  * LUM-834 chunk B — the unified connector card.
  *
@@ -546,7 +546,7 @@ describe("ConnectorCard — imap and smtp (LUM-848)", () => {
     // Hiding alone recreates the same defect pointing the other way: the user
     // looking for "where do I configure my email?" finds NOTHING.
     mount({ registry: REG_WITH_EMAIL });
-    expect(await screen.findByRole("link", { name: /email accounts/i })).toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: "Email" })).toBeInTheDocument();
   });
 
   it("the signpost does not render on an admin basePath", async () => {
@@ -554,7 +554,7 @@ describe("ConnectorCard — imap and smtp (LUM-848)", () => {
     // mailboxes from a tier tab is the wrong-question bug in miniature.
     mount({ registry: REG_WITH_EMAIL, basePath: "/api/v1/admin/connector-credentials/household" });
     await screen.findByRole("heading", { name: /^Paperless documents/ });
-    expect(screen.queryByRole("link", { name: /email accounts/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Email" })).not.toBeInTheDocument();
   });
 
   it("the signpost does not render on the LLM-providers surface", async () => {
@@ -564,7 +564,7 @@ describe("ConnectorCard — imap and smtp (LUM-848)", () => {
       basePath: ME_CONNECTORS_BASE,
     });
     await screen.findByRole("heading", { name: /^Anthropic/ });
-    expect(screen.queryByRole("link", { name: /email accounts/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Email" })).not.toBeInTheDocument();
   });
 });
 
@@ -825,7 +825,7 @@ describe("ConnectorCard — privacy-mode hint after an LLM key save (LUM-881)", 
     await saveKey();
     const hint = await screen.findByTestId(HINT);
     expect(hint).toHaveTextContent("Cloud models stay off while household privacy mode is local-only.");
-    expect(within(hint).getByRole("link")).toHaveAttribute("href", "/settings/privacy?view=household");
+    expect(within(hint).getByRole("link")).toHaveAttribute("href", "/settings/models");
   });
 
   it("a successful delete clears the hint; a failed delete keeps it", async () => {

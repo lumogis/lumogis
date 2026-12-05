@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-758 — does setup tell the member the truth about whether this will work?
 
 LUM-758 makes the proxy apply its own allow file, but two gates can still hold a

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Admin endpoints: health, dashboard, permissions, review-queue, backup, restore, export."""
 
 import datetime
@@ -940,21 +940,16 @@ def _get_settings_response(
 ):
     store = config.get_metadata_store()
     all_models = config.get_all_models_config()
-    model_names = list(all_models.keys())
     effective_ingest_paths = config.get_effective_ingest_paths_host()
     pending_ingest_paths = config.get_pending_ingest_paths(store)
     restart_required = sorted(pending_ingest_paths or []) != sorted(effective_ingest_paths)
 
-    # Resolve default_model, falling back to first enabled model if the stored
-    # default is a disabled optional provider.
-    stored_default = _safe_get_setting("default_model", store)
-    if stored_default and _safe_is_enabled(stored_default):
-        default_model = stored_default
-    else:
-        enabled_names = [n for n in model_names if _safe_is_enabled(n)]
-        default_model = (
-            enabled_names[0] if enabled_names else (model_names[0] if model_names else None)
-        )
+    # The household default (LUM-1061: one rule in services/default_model.py). A
+    # stored model that is configured is returned even when it is not enabled for
+    # "no user" (under sign-in AI keys are per person).
+    from services.default_model import household_default_model
+
+    default_model = household_default_model(all_models)
 
     # Plan llm_provider_keys_per_user_migration Pass 3.11: under
     # ``AUTH_ENABLED=true`` the household-wide "is this key set" view is
@@ -1612,9 +1607,9 @@ def browse_mkdir(body: MkdirRequest):
 
 
 @router.post("/settings/ollama-delete", dependencies=[Depends(require_admin)])
-def ollama_delete(body: OllamaPullRequest):
+def ollama_delete(body: OllamaPullRequest, user: UserContext = Depends(require_admin)):
     """Remove a locally pulled Ollama model."""
-    return admin_ollama_svc.delete_model(body.name)
+    return admin_ollama_svc.delete_model(body.name, actor_user_id=user.user_id)
 
 
 # ---------------------------------------------------------------------------

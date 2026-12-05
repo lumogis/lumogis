@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Live two-user Qdrant semantic-search isolation integration test (LUM-307).
 
 Proves ``visible_qdrant_filter`` + real Qdrant ``Filter(should=...)`` ANN behaviour:

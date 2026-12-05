@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 
 import { PageSection, Row } from "../../components/page/PageSection";
 import { InfoTip } from "../../components/page/InfoTip";
-import { ThemeToggle } from "../../components/ThemeToggle";
 import { Switch } from "../../components/ui/switch";
 import { help } from "../../copy/help";
 import { useFollowUpsShown } from "../../design/followUpsShown";
 import { useThinkingShown } from "../../design/thinkingShown";
+import { ThemePreviewCards } from "./ThemePreviewCards";
 
 const THINKING_LABEL = "Show the model's thinking";
 const FOLLOW_UPS_LABEL = "Suggest follow-up questions";
@@ -21,12 +21,8 @@ export function MeAppearanceView(): JSX.Element {
         title="Colour theme"
         description="Choose how Lumogis looks on this device. System follows your operating system preference."
       >
-        <dl className="m-0">
-          <Row label="Theme">
-            {/* The pill toggle (ToggleGroup via SegmentedControl) stays as it was. */}
-            <ThemeToggle variant="segment" />
-          </Row>
-        </dl>
+        {/* LUM-1048: three preview cards (one radio group named "Theme"). */}
+        <ThemePreviewCards />
       </PageSection>
       <PageSection title="Chat" description="Choices for chats on this device.">
         <dl className="m-0">

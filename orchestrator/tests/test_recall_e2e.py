@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Contract + e2e tests for the `recall` MCP tool (LUM-295).
 
 - Manifest: `recall` is advertised with its input/output schema + read-only

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // The app's one button (LUM-993). A thin wrapper over the shadcn `ui/button`, kept
 // so the 17 files that already use `<Button variant=…>` get the new look without

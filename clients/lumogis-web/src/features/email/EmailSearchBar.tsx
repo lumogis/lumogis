@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 // Search the mail Lumogis holds (LUM-819).
 import { useCallback, useMemo, useState } from "react";
 

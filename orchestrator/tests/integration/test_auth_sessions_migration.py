@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """PostgreSQL regression: migration ``023-auth-sessions-and-token-version.sql``.
 
 Ensures ``auth_sessions`` lands without mutating migration ``003``'s ``sessions``

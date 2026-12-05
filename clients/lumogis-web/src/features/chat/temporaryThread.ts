@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Pure helpers for a temporary chat's thread (LUM-1014). The thread is a list of
 // `InFlightTurn`s that Core never saves (`assistantMessageId` stays null, a turn's key is

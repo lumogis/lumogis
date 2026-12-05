@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // ModelChip (LUM-993 Decision 9): the composer's model choice. Disabled models
 // stay listed with the reason; loading and error states are compact.

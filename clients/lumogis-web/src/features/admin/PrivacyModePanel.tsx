@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
-// Household "Online or local AI" setting, rebuilt on the shared components in
+// Household online-or-local AI setting (Settings → AI models since LUM-1061), rebuilt on the shared components in
 // LUM-993 plan B Pass 6: a PageSection with a radio group for the policy, a
 // checkbox for the lock, and the save as a toast.
 

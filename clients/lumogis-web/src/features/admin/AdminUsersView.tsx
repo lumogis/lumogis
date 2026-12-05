@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Members and invites. Rebuilt on the shared components in LUM-993 plan B Pass 6: the
 // five hand-made modals are ui Dialog (forms) and AlertDialog (confirmations), members
@@ -1044,7 +1044,7 @@ export function AdminUsersView(): JSX.Element {
 
       {/* Import from backup */}
       <Dialog open={importOpen} onOpenChange={setImportOpen}>
-        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-xl">
+        <DialogContent className="max-h-[calc(var(--lumogis-app-h,100dvh)-2rem)] overflow-y-auto sm:max-w-xl">
           <div className="grid gap-4">
             <DialogHeader>
               <DialogTitle>Import from backup</DialogTitle>

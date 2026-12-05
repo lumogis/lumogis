@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Heuristic entity quality scoring — Pass 1 of the KG Quality Pipeline.
 
 Scores each extracted entity on five signals and routes it into one of three

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Local search over ingested mail (LUM-819).
 
 ``GET /api/v1/email/search`` — one surface, over subject, sender and message

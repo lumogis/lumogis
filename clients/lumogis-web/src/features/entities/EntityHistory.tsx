@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // "History" section on the entry page (LUM-965): the merges into this entry (made by
 // the member, the review queue, an admin or automatic dedup) with **Undo merge**, and,

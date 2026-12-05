@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // The files and photos on a sent question (LUM-1017). A file kept in the reader's Library
 // links to its page there; Core resolves that link per reader, so a stored id is never a

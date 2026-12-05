@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-981 — the first visitor creates the admin account, in a real browser.
 // LUM-1011 — this is also the CI lane's `setup-claim` Playwright project: it claims the fresh

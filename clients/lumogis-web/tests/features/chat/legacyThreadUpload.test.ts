@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Vitest unit — one-time upload of an open tab's old threads (LUM-994). The HTTP
 // layer is faked at `fetch`, the way Core answers it: 404 for a chat that is gone,

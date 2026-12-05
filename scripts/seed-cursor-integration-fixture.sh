@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 #
 # Seed coding_bank.json into Postgres + Qdrant for the cursor integration full gate
 # (LUM-540). Runs inside the orchestrator container on lumogis-test only.

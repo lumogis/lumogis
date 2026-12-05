@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Files and photos attached in a chat — ``/api/v1/chat/attachments`` (LUM-1017).
 
 Every route is scoped to the caller. A row that is not the caller's answers 404

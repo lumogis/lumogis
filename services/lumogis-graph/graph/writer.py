@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Graph writer: hook callbacks that project Lumogis events into FalkorDB.
 
 Each public on_* function is registered as a hook handler in plugins/graph/__init__.py.

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Shared subprocess stdio harness for lumogis-mcp tests (LUM-292 / LUM-299)."""
 
 from __future__ import annotations

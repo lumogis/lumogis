@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Batch handlers: household document share / unshare projection (LUM-157).
 
 ``share_document`` mirrors a personal document's Qdrant content chunks (and the

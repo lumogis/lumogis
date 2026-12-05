@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Route tests for the OAuth device-flow connect routes (LUM-687 / 674b).
 
 POST /me/email-sources/oauth/{provider}/device/{start,poll}. Mocks the

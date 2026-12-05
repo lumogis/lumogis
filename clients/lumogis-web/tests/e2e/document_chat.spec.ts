@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-502 — Playwright smoke for document-scoped chat (/documents/:documentId/chat, LUM-175).
 // Real smoke login + page.route mocks (same hybrid pattern as chat-conversation-history.spec.ts):

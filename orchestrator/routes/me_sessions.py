@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Per-user browser session endpoints (LUM-29).
 
 Mounted at ``/api/v1/me/*`` alongside ``routes/me.py``:

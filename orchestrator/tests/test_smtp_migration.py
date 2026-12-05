@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Migration 062 shape (LUM-650) — a cheap, DB-free content check.
 
 The real round-trip (INSERT/SELECT against the applied schema, including the

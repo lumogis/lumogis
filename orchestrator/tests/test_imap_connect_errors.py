@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """What ``EmailImapSource._connect`` produces, per failure type (LUM-633).
 
 **This file exists because of a defect a review round caught twice.**

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 // LUM-649: durable, browsable "what I've tuned" view of feedback-learned
 // relevance weights. Trust requires the effect of 👍/👎 to stay inspectable, not
 // just glimpsed once in a toast — this is the read-only companion to that toast.

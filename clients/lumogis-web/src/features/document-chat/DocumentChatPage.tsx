@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Document-scoped chat — conversation pinned to one library document (LUM-175).
 
@@ -37,6 +37,7 @@ import { PersonalInstructionsHint } from "../_shared/PersonalInstructionsHint";
 import { PrivacyBlockedHint } from "../_shared/PrivacyBlockedHint";
 import { catalogHasPrivacyBlock } from "../_shared/privacyBlockCopy";
 import { useModelCatalog } from "../chat/ChatPage";
+import { pickStartModel } from "../chat/startModel";
 import { AnswerText } from "../chat/AnswerText";
 import { ModelChip } from "../chat/ModelChip";
 import { ContextUsedStrip } from "./ContextUsedStrip";
@@ -65,7 +66,7 @@ export function DocumentChatPage(): JSX.Element {
   const [titleError, setTitleError] = useState<string | null>(null);
   const [model, setModel] = useState(DEFAULT_MODEL);
   // `modelError` is ignored on purpose: the catalog stays optional for v1.
-  const { models: catalog } = useModelCatalog(client);
+  const { models: catalog, defaultModelId } = useModelCatalog(client);
   const models = useMemo(() => catalog.filter((m) => m.enabled), [catalog]);
   const [messages, setMessages] = useState<TurnMessage[]>([]);
   const [input, setInput] = useState("");
@@ -86,10 +87,12 @@ export function DocumentChatPage(): JSX.Element {
     [storedName, filePath],
   );
 
-  // Same rule as before: the first enabled model replaces DEFAULT_MODEL.
+  // LUM-1061: the household default when this person can use it, else the first
+  // enabled model, replaces DEFAULT_MODEL (one rule with ChatPage: pickStartModel).
   useEffect(() => {
-    if (models.length > 0) setModel(models[0].id);
-  }, [models]);
+    const start = pickStartModel(models, defaultModelId);
+    if (start) setModel(start);
+  }, [models, defaultModelId]);
 
   useEffect(() => {
     if (numericId === null) {

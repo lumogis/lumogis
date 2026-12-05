@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """``attachment_ids`` through the four send paths (LUM-695).
 
 The load-bearing property: **attachment bytes never enter the action payload.**

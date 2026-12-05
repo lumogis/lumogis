@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Phase 2A — Me/Admin compact sub-shell (viewport ~390×844). Same creds contract as admin_shell.spec.
 //

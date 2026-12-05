@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 // LUM-989 — Admin → Knowledge graph: Turn on / Turn off on a Release install.
 // The server computes `turn_on` / `turn_off`; these tests only check that the page
 // follows them, asks for the confirmations, and polls while Core restarts.

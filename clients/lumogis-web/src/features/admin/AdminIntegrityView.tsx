@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
-// Settings → Data check (LUM-970): where the files on disk, the document index and
+// Settings → Health and backups → Data check (LUM-970; a section of Health since LUM-1061): where the files on disk, the document index and
 // the search index disagree. The page only describes. Every fix is one item at a time,
 // behind a confirmation, and no fix deletes a file. The findings are computed on the
 // server (the pytest suites prove that); this page shows them.
@@ -9,7 +9,6 @@
 import { notifyDone } from "@/copy/feedback";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { Link } from "react-router-dom";
 
 import {
   applyIntegrityAction,
@@ -311,11 +310,7 @@ export function AdminIntegrityView(): JSX.Element {
           </Button>
         ) : null}
         <p className="m-0 mt-3 text-sm text-muted-foreground">
-          Folder problems, such as a disk that is not mounted, are listed under{" "}
-          <Link to="/settings/health" className="underline">
-            Health and backups
-          </Link>
-          .
+          Folder problems, such as a disk that is not mounted, are listed under Backups, above.
         </p>
       </PageSection>
 

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Bounded, deadline-guarded on-box LLM completion, shared across on-demand
 composer LLM features (LUM-684).
 

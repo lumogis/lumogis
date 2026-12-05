@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Deterministic Qdrant point-id helpers (per-user namespaced).
 
 Audit B11: every deterministic Qdrant ``point_id`` that derives from a

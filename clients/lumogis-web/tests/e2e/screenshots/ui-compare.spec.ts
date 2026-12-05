@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Before/after captures for a redesign pass (LUM-993). Run it twice with the
 // same account and data: once against the current build ("before") and once
@@ -12,7 +12,11 @@
 //                        first document in the library; `path@more` opens the
 //                        phone More sheet, `path@collapsed` collapses the sidebar,
 //                        `path@chats` opens the phone chat list and `path@history`
-//                        opens the newest closed chat
+//                        opens the newest closed chat; `path@add` opens the composer's
+//                        Add sheet/menu and `path@share` the Share dialog (LUM-1048)
+//   UI_COMPARE_MODES     optional comma list of modes (default: desktop-light,
+//                        desktop-dark,phone-light); `desktop-1440` is 1440 × 900 light,
+//                        `iphone` is phone-light (LUM-1048)
 //   UI_COMPARE_SHELL_MOCK optional JSON answer for GET /api/v1/me/shell
 //   UI_COMPARE_MOCKS     optional path to a JSON file of GET answers, so both
 //                        sides show the same data the account lacks (a mailbox,
@@ -42,11 +46,19 @@ const ROUTES = (process.env.UI_COMPARE_ROUTES ?? "/chat")
 const { viewport, userAgent, deviceScaleFactor, isMobile, hasTouch } = devices["iPhone 13"];
 const iphone = { viewport, userAgent, deviceScaleFactor, isMobile, hasTouch };
 
-const MODES = [
+const ALL_MODES = [
   { name: "desktop-light", theme: "light", context: { viewport: { width: 1280, height: 800 } } },
   { name: "desktop-dark", theme: "dark", context: { viewport: { width: 1280, height: 800 } } },
   { name: "phone-light", theme: "light", context: iphone },
+  // LUM-1048: the 1440 px sweep width.
+  { name: "desktop-1440", theme: "light", context: { viewport: { width: 1440, height: 900 } } },
 ] as const;
+const MODE_ALIASES: Record<string, string> = { iphone: "phone-light" };
+const WANTED = (process.env.UI_COMPARE_MODES ?? "desktop-light,desktop-dark,phone-light")
+  .split(",")
+  .map((m) => MODE_ALIASES[m.trim()] ?? m.trim())
+  .filter(Boolean);
+const MODES = ALL_MODES.filter((m) => WANTED.includes(m.name));
 
 /** "/admin/system-status" → "admin.system-status"; "/documents/:first" → "documents.first"; "/" → "home". */
 function slug(route: string): string {
@@ -71,7 +83,7 @@ async function settle(page: Page): Promise<void> {
   await page.waitForTimeout(400);
 }
 
-async function captureMode(browser: Browser, mode: (typeof MODES)[number]): Promise<void> {
+async function captureMode(browser: Browser, mode: (typeof ALL_MODES)[number]): Promise<void> {
   const context = await browser.newContext({ ...mode.context, baseURL: BASE_URL, reducedMotion: "reduce" });
   await context.addInitScript((theme) => {
     try {
@@ -95,7 +107,7 @@ async function captureMode(browser: Browser, mode: (typeof MODES)[number]): Prom
     const mocks = JSON.parse(fs.readFileSync(mocksFile, "utf8")) as Array<{ url: string; body: unknown }>;
     for (const m of mocks) {
       await page.route(m.url, (route) =>
-        // Data requests only: a page load of /settings/sources must still get the app.
+        // Data requests only: a page load of /settings/feeds must still get the app.
         route.request().method() === "GET" && route.request().resourceType() !== "document"
           ? route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(m.body) })
           : route.fallback(),
@@ -127,10 +139,15 @@ async function captureMode(browser: Browser, mode: (typeof MODES)[number]): Prom
             ? page.getByRole("button", { name: "Collapse sidebar" })
             : action === "chats"
               ? page.getByRole("button", { name: "Chats" })
-              : null;
+              : action === "add"
+                ? page.getByRole("button", { name: "Attach a file or photo" })
+                : action === "share"
+                  ? page.getByRole("button", { name: "Chat options", exact: true })
+                  : null;
       const acted = control !== null && (await control.isVisible().catch(() => false));
       if (acted) {
         await control.click();
+        if (action === "share") await page.getByRole("menuitem", { name: "Share with household" }).click();
         await page.waitForTimeout(400);
       }
       if (action === "history") {
@@ -145,7 +162,9 @@ async function captureMode(browser: Browser, mode: (typeof MODES)[number]): Prom
       }
       await page.screenshot({ path: file, fullPage: false, animations: "disabled" });
       if (acted && action === "collapsed") await page.getByRole("button", { name: "Expand sidebar" }).click();
-      if (acted && (action === "more" || action === "chats")) await page.keyboard.press("Escape");
+      if (acted && (action === "more" || action === "chats" || action === "add" || action === "share")) {
+        await page.keyboard.press("Escape");
+      }
       console.log(`wrote ${file}`);
     } catch (err) {
       console.warn(`skip ${route} (${mode.name}): ${(err as Error).message.split("\n")[0]}`);

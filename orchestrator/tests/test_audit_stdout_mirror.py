@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Tests for the write_audit / log_action stdout-mirror story (D7 / D7a).
 
 Plan ``structured_audit_logging`` D7: every successful ``write_audit``

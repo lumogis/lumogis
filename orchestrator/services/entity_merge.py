@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Entity merge engine: merge, record, undo (ADR 234, LUM-965).
 
 One engine for every merge (member, review queue, admin route, automatic

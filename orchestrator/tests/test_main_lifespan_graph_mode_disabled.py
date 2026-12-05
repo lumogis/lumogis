@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Public regressions for fail-soft GRAPH_MODE wiring (no premium KG imports).
 
 Covers degraded ``service`` / ``inprocess`` paths and synchronization with

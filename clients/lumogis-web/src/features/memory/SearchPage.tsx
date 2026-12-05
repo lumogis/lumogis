@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Memory search surface — parent plan §"Phase 1 Pass 1.3 item 9".
 //
@@ -226,9 +226,9 @@ export function SearchPage(): JSX.Element {
                 key={hit.id}
                 className="space-y-1 rounded-lg border border-border bg-card p-3 text-card-foreground"
               >
-                <div className="text-sm font-medium">{hit.title ?? hit.id}</div>
+                <div className="text-sm font-medium break-words">{hit.title ?? hit.id}</div>
                 {hit.snippet && (
-                  <p className="m-0 text-sm text-muted-foreground">{hit.snippet}</p>
+                  <p className="m-0 text-sm text-muted-foreground break-words">{hit.snippet}</p>
                 )}
                 <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                   <ScopeBadge scope={hit.scope} />
@@ -274,7 +274,7 @@ export function SearchPage(): JSX.Element {
                   onClick={() => handleEntitySelect(entity.entity_id)}
                   aria-expanded={selectedEntityId === entity.entity_id}
                 >
-                  <span className="font-medium">{entity.name}</span>
+                  <span className="min-w-0 font-medium break-words">{entity.name}</span>
                   {entity.type && (
                     <span className="text-xs font-normal text-muted-foreground">{entity.type}</span>
                   )}

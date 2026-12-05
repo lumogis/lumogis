@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-625 — guard: the email-IMAP Layer-2 Squid wiring must not be silently dropped.
 
 The cooperative-audit layer only fires if ``docker/egress-proxy/squid.conf`` keeps

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Code-structure ingest for the coding KG (LUM-301).
 
 Native tree-sitter parsing of source repos into ``Component`` / ``Library``

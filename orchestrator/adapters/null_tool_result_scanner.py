@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Null tool-result scanner (LUM-362) — passthrough for tests / disabled scans.
 
 Returned when ``TOOL_RESULT_SCANNER_ENABLED=false`` or in test environments.

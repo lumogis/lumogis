@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // "Mine / Household" switch for pages that exist for one person and for the whole
 // household (LUM-993). Controlled: the page that renders it owns the `?view` key.

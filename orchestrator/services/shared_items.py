@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """The member's own household shared items (LUM-583).
 
 Powers the "Settings → My shared items" page: everything the caller has shared

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-937 — Admin → Knowledge graph, end to end on a live stack: the admin nav
 // reaches the page and the page renders against the real route.
@@ -37,12 +37,13 @@ test.describe("LUM-937 admin knowledge graph page (live)", () => {
   test.skip(!hasSmokeCreds, smokeCredsSkipMessage);
   test.skip(!!expectAdmin, expectAdmin);
 
-  test("desktop: the Settings menu opens the page (Advanced group)", async ({ page }) => {
+  test("desktop: Settings → Apps opens the page (the menu lists it only once the graph is on)", async ({ page }) => {
     await loginWithSmokeCredentials(page);
     await page.goto("/settings/members");
     const menu = page.getByRole("navigation", { name: "Settings" });
-    await menu.getByRole("button", { name: "Advanced" }).click();
-    await menu.getByRole("link", { name: "Knowledge graph" }).click();
+    // exact: "Connected AI apps" also contains "Apps".
+    await menu.getByRole("link", { name: "Apps", exact: true }).click();
+    await page.getByRole("link", { name: /^(Turn on|Manage): Knowledge graph$/ }).click();
     await expect(page).toHaveURL(/\/settings\/knowledge-graph$/);
     await expect(page.getByRole("heading", { level: 1, name: "Knowledge graph" })).toBeVisible();
     await expect(page.getByRole("status").filter({ hasText: /knowledge graph|GRAPH_MODE/i })).toBeVisible({
@@ -60,8 +61,12 @@ test.describe("LUM-937 admin knowledge graph page (live)", () => {
 
     test("the page is reachable and does not overflow", async ({ page }) => {
       await loginWithSmokeCredentials(page);
+      // LUM-1061: the Settings list shows Knowledge graph only once the graph is on; Apps always
+      // offers it (CI's slim stack runs with the graph off).
       await page.goto("/settings");
-      await page.getByRole("link", { name: /^Knowledge graph/ }).click();
+      // A phone row's name includes its description ("Apps Every optional part…").
+      await page.getByRole("link", { name: /^Apps(\s|$)/ }).click();
+      await page.getByRole("link", { name: /^(Turn on|Manage): Knowledge graph$/ }).click();
       await expect(page).toHaveURL(/\/settings\/knowledge-graph$/);
       await expect(page.getByRole("heading", { name: "What the graph adds" })).toBeVisible({
         timeout: 60_000,

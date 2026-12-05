@@ -1,0 +1,50 @@
+[
+  {
+    "url": "**/api/v1/conversations*section=household*",
+    "body": {
+      "conversations": [
+        {
+          "conversation_id": "22222222-0000-4000-8000-000000000001",
+          "title": "Holiday plans for the summer",
+          "summary": "Flights to Rome and the hotel near the station",
+          "ended_at": "2026-12-03T18:00:00Z",
+          "scope": "shared",
+          "message_count": 6,
+          "is_owner": false,
+          "share_status": "shared",
+          "can_share": false,
+          "shared_by": "Anna"
+        },
+        {
+          "conversation_id": "22222222-0000-4000-8000-000000000002",
+          "title": "A very long chat title about the household insurance renewal and the boiler service paperwork",
+          "summary": "",
+          "ended_at": "2026-12-01T09:00:00Z",
+          "scope": "shared",
+          "message_count": 4,
+          "is_owner": false,
+          "share_status": "shared",
+          "can_share": false,
+          "shared_by": "Anna"
+        }
+      ],
+      "next_cursor": null,
+      "pinned": []
+    }
+  },
+  {
+    "url": "**/api/v1/me/shell",
+    "body": {
+      "email_connected": true,
+      "can_act": true,
+      "pending_approvals": 0,
+      "voice_available": false,
+      "online_ai_allowed": false,
+      "knowledge_graph_on": false,
+      "feeds_on": false,
+      "paperless_on": false,
+      "mailbox_count": 1,
+      "account_label": "Anna"
+    }
+  }
+]

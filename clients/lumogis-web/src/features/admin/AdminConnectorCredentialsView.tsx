@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Connected services, Household view: the admin edits the sign-in details for one
 // person, for the whole household, or for the whole system. Each tab renders the same

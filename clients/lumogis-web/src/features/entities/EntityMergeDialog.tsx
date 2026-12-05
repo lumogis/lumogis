@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // "It's the same as…" dialog (LUM-965) — merge another of the member's own entries
 // into the one whose page they are on. The entry whose page it is survives.

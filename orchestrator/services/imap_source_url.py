@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Plaintext IMAP source-url read + parse (LUM-634, LUM-773).
 
 Neutral module shared by egress enumeration, paperless overlap, credential

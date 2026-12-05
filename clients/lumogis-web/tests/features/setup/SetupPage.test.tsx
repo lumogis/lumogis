@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-981 — the "Create the admin account" page. The page talks to the public claim route
 // through the global fetch (stubbed here) and to the auth context (replaced by a small store,

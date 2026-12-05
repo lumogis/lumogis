@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """KG service operator-admin routes.
 
 Ported verbatim (with imports rewritten and Core-only auth removed) from

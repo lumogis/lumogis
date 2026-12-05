@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Standalone test doubles, importable without the heavy ``conftest`` chain.
 
 ``conftest.py`` imports the full app (``config`` → adapters → credentials …),

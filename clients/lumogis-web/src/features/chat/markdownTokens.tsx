@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Maps `marked` lexer tokens to React elements (LUM-1015). Safety rules, the same
 // as AnswerText has always had: answer text is model output, so it only ever

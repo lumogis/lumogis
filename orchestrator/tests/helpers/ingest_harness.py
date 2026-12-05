@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Shared wiring for ingest write-path tests (LUM-972).
 
 An in-memory vector store (``tests._fakes.MockVectorStore``) wrapped to record every

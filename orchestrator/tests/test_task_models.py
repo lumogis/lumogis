@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Resolver tests for ``services/task_models.py`` (LUM-877): T-R*, T-E*, T-O*."""
 
 from __future__ import annotations

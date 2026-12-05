@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """The reconcile prune that follows an entity merge or undo (LUM-965).
 
 Hermetic: a fake metadata store and a fake graph store that records Cypher.

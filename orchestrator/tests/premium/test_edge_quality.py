@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Tests for orchestrator/services/edge_quality.py — Pass 3 KG Quality Pipeline.
 
 Test groups:

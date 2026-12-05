@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-1009 — the first run a household can finish, walked in a real browser at 1280 and 390:
 // the tour (five plain steps, nothing to type; LUM-988 added "Use Lumogis on your phone"), the starter questions in an empty first chat,

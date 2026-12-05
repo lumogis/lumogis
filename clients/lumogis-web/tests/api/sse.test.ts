@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Vitest unit — reconnecting SSE with Last-Event-ID.
 // Parent plan §"Phase 1 Pass 1.1" + §Test cases line 1121

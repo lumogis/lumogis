@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-160 — Playwright smoke for /documents library UI.
 // LUM-157 — single-user household share lifecycle (publish → badge → filter → unpublish).

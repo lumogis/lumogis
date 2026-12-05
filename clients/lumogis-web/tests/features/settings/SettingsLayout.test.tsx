@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // One Settings (LUM-993 Pass 3) through real routes: the menu groups and their
 // order, members kept out of household pages, the Household view only for
-// admins, old addresses landing on their new page, developer pages, and one h1
-// per page. The page views are stubbed: this tests the frame, not each view.
+// admins, old addresses landing on their new page (and section, LUM-1061),
+// developer pages, optional rows following me/shell (LUM-1061), and one h1 per
+// page. The page views are stubbed: this tests the frame, not each view.
 
-import { render, screen, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, render, screen, within } from "@testing-library/react";
+import type { ReactNode } from "react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -23,6 +26,23 @@ vi.mock("../../../src/copy/feedback", () => ({
   notifyInfo: (m: string) => toast(m),
   notifyError: vi.fn(),
 }));
+
+// `me/shell` as the menu sees it (LUM-1061); every flag on unless a test says otherwise.
+const shell = vi.hoisted(() => ({
+  value: {
+    state: "ready",
+    flags: {
+      email_connected: true, can_act: false, pending_approvals: 0, voice_available: false,
+      online_ai_allowed: false, knowledge_graph_on: true, feeds_on: true, paperless_on: true,
+      mailbox_count: 1, account_label: "Anna",
+    },
+  } as unknown,
+}));
+vi.mock("../../../src/api/meShell", async (orig) => ({
+  ...(await orig<typeof import("../../../src/api/meShell")>()),
+  useShellQuery: () => shell.value,
+}));
+const ALL_ON = shell.value;
 
 // Each view renders its name, so the test can see which one is on screen.
 vi.mock("../../../src/features/settings/settingsNav", async (orig) => {
@@ -55,7 +75,7 @@ import { legacyRedirectMap } from "../../../src/features/settings/settingsNav";
 
 function Where(): JSX.Element {
   const loc = useLocation();
-  return <output data-testid="where">{loc.pathname + loc.search}</output>;
+  return <output data-testid="where">{loc.pathname + loc.search + loc.hash}</output>;
 }
 
 function open(path: string) {
@@ -74,7 +94,16 @@ function open(path: string) {
       </Routes>
       <Where />
     </MemoryRouter>,
+    // LUM-1048: the index reads its row values through two queries (models, connected services).
+    { wrapper: queryWrapper() },
   );
+}
+
+function queryWrapper() {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return function Wrapper({ children }: { children: ReactNode }) {
+    return <QueryClientProvider client={qc}>{children}</QueryClientProvider>;
+  };
 }
 
 const view = () => screen.getByTestId("view").textContent;
@@ -85,14 +114,16 @@ describe("Settings frame", () => {
     auth.user = { id: "u1", email: "anna@home.lan", role: "admin" };
     toast.mockReset();
     localStorage.clear();
+    shell.value = ALL_ON;
   });
 
-  it("lists the groups in order; Advanced starts closed; For developers needs the switch", async () => {
+  it("lists the five groups in order, no Advanced; For developers needs the switch", async () => {
     open("/settings/profile");
     const menu = screen.getByRole("navigation", { name: "Settings" });
     const headings = within(menu).getAllByRole("heading").map((h) => h.textContent);
-    expect(headings).toEqual(["You", "Email and documents", "Connections", "Privacy and control", "Household"]);
-    expect(within(menu).getByRole("button", { name: "Advanced" })).toHaveAttribute("aria-expanded", "false");
+    expect(headings).toEqual(["You", "AI models", "Privacy and data", "Apps", "Household"]);
+    expect(within(menu).queryByRole("button", { name: "Advanced" })).toBeNull();
+    expect(within(menu).queryByText("Advanced")).toBeNull();
     expect(within(menu).queryByRole("link", { name: "Diagnostics" })).toBeNull();
     await userEvent.click(within(menu).getByRole("switch"));
     expect(await within(menu).findByRole("link", { name: "Diagnostics" })).toBeInTheDocument();
@@ -152,20 +183,73 @@ describe("Settings frame", () => {
     expect(authValue.logout).toHaveBeenCalledTimes(1);
   });
 
-  it("opens Advanced when you reach one of its pages from the index", async () => {
+  it("hides the optional rows while me/shell loads, and shows them once it answers", () => {
+    shell.value = { state: "loading" };
+    const { rerender } = open("/settings/profile");
+    const menu = () => screen.getByRole("navigation", { name: "Settings" });
+    for (const name of ["Email", "Feeds and web pages", "Paperless", "Knowledge graph"]) {
+      expect(within(menu()).queryByRole("link", { name })).toBeNull();
+    }
+    expect(within(menu()).getByRole("link", { name: "Connected services" })).toBeInTheDocument();
+    shell.value = ALL_ON;
+    rerender(
+      <MemoryRouter initialEntries={["/settings/profile"]}>
+        <Routes>
+          <Route path="/settings" element={<SettingsLayout />}>
+            <Route path=":slug" element={<SettingsPage />} />
+          </Route>
+        </Routes>
+      </MemoryRouter>,
+    );
+    for (const name of ["Email", "Feeds and web pages", "Paperless", "Knowledge graph"]) {
+      expect(within(menu()).getByRole("link", { name })).toBeInTheDocument();
+    }
+  });
+
+  it("titles a part that is not set up as its Add row, in the menu and the index", () => {
+    shell.value = {
+      state: "ready",
+      flags: {
+        email_connected: false, can_act: false, pending_approvals: 0, voice_available: false,
+        online_ai_allowed: false, knowledge_graph_on: false, feeds_on: false, paperless_on: false,
+        mailbox_count: 0, account_label: null,
+      },
+    };
     open("/settings");
     const menu = screen.getByRole("navigation", { name: "Settings" });
-    expect(within(menu).getByRole("button", { name: "Advanced" })).toHaveAttribute("aria-expanded", "false");
-    await userEvent.click(within(screen.getByTestId("settings-home")).getByRole("link", { name: /Knowledge graph/ }));
-    expect(within(menu).getByRole("button", { name: "Advanced" })).toHaveAttribute("aria-expanded", "true");
-    expect(within(menu).getByRole("link", { name: "Knowledge graph" })).toHaveAttribute("aria-current", "page");
+    expect(within(menu).getByRole("link", { name: "Email · Add your mailbox" })).toHaveAttribute("href", "/settings/email");
+    expect(within(menu).getByRole("link", { name: "Feeds and web pages · Add" })).toHaveAttribute("href", "/settings/feeds");
+    expect(within(menu).queryByRole("link", { name: /Paperless|Knowledge graph/ })).toBeNull();
+    const home = screen.getByTestId("settings-home");
+    expect(within(home).getByRole("link", { name: /Email · Add your mailbox/ })).toBeInTheDocument();
   });
 
   describe("old addresses", () => {
     it("an old personal address never opens the household view", () => {
-      open("/me/privacy-mode?view=household&x=1");
-      expect(where()).toBe("/settings/privacy?x=1");
-      expect(view()).toBe("privacy:mine");
+      open("/me/mcp-tokens?view=household&x=1");
+      expect(where()).toBe("/settings/connected-apps?x=1");
+      expect(view()).toBe("connected-apps:mine");
+    });
+
+    it("an old address with a section lands on it, keeping the query", () => {
+      open("/me/email-labels?x=1");
+      expect(where()).toBe("/settings/email?x=1#labels");
+      expect(view()).toBe("email");
+    });
+
+    it("a target's own section wins over the old hash; otherwise the old hash survives", () => {
+      // verify-plan LUM-1061: never `#labels#old`, and an unsectioned target keeps the hash.
+      open("/me/email-labels#old");
+      expect(where()).toBe("/settings/email#labels");
+      cleanup();
+      open("/me/profile#old");
+      expect(where()).toBe("/settings/profile#old");
+    });
+
+    it("a retired Settings slug opens its new page", () => {
+      open("/settings/data-check");
+      expect(where()).toBe("/settings/health#data-check");
+      expect(view()).toBe("health");
     });
 
     it("an unknown old address keeps its query, like the known ones", () => {
@@ -181,6 +265,10 @@ describe("Settings frame", () => {
       ["/audit", "/settings/activity", "activity:mine"],
       ["/me", "/settings/profile", "profile"],
       ["/admin", "/settings/members", "members"],
+      ["/admin/privacy-mode", "/settings/models", "models"],
+      ["/settings/ai-services", "/settings/models", "models"],
+      ["/settings/sources", "/settings/feeds", "feeds"],
+      ["/settings/what-matters", "/settings/email#what-matters", "email"],
     ])("%s opens %s", (from, to, shown) => {
       open(from);
       expect(where()).toBe(to);
@@ -193,19 +281,20 @@ describe("Settings frame", () => {
       auth.user = { id: "u2", email: "ben@home.lan", role: "user" };
     });
 
-    it("see no household or developer groups and no developer switch", () => {
+    it("see no household or developer groups, no Apps row and no developer switch", () => {
       open("/settings/profile");
       const menu = screen.getByRole("navigation", { name: "Settings" });
       expect(within(menu).getAllByRole("heading").map((h) => h.textContent)).toEqual([
         "You",
-        "Email and documents",
-        "Connections",
-        "Privacy and control",
+        "AI models",
+        "Privacy and data",
+        "Apps",
       ]);
+      expect(within(menu).queryByRole("link", { name: "Apps" })).toBeNull();
       expect(within(menu).queryByRole("switch")).toBeNull();
     });
 
-    it.each(["/settings/members", "/settings/diagnostics", "/settings/knowledge-graph"])(
+    it.each(["/settings/members", "/settings/diagnostics", "/settings/apps"])(
       "are sent from %s to Profile with the admin-only message",
       (path) => {
         open(path);
@@ -230,5 +319,23 @@ describe("Settings frame", () => {
 
   it("names the admin-only message as the plan says", () => {
     expect(ADMIN_ONLY_TOAST).toBe("Only household admins can open that page.");
+  });
+});
+
+describe("Settings P7 (LUM-1048): the phone back control", () => {
+  it("is a round link named Settings on a subpage, and the subpage wrapper is marked", () => {
+    open("/settings/profile");
+    const back = screen.getByRole("link", { name: "Settings" });
+    expect(back).toHaveAttribute("href", "/settings");
+    expect(back.className).toMatch(/\brounded-full\b/);
+    expect(back.className).toMatch(/\bsize-\[44px\]/);
+    expect(back.closest("[data-settings-subpage]")).not.toBeNull();
+  });
+
+  it("the index has no back control and no subpage marker", () => {
+    open("/settings");
+    const home = screen.getByTestId("settings-home");
+    expect(home.closest("[data-settings-subpage]")).toBeNull();
+    expect(screen.queryByRole("link", { name: "Settings" })).toBeNull();
   });
 });

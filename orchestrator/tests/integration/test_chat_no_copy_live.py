@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-1044 / LUM-1054 — a small local model must not copy an earlier answer (opt-in oracle).
 
 Replays the chat from LUM-1044: Claude answered "tell me about jesus", the person switched

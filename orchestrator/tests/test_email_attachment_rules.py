@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """ "Always file this" rules (LUM-727) — ``services/email_attachment_rules.py``.
 
 The rules service is what keeps the review list from asking the same question

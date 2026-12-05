@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-1016 — one vocabulary, no raw server text, one toast path. Source-scanning:
 // the strings a person can read are collected from the TypeScript AST
@@ -128,11 +128,11 @@ import { MeProfileView } from "../me/MeProfileView";
 const C = (c) => c;
 export const SETTINGS = [
   { slug: "diagnostics", title: "Tools and capabilities", audience: "developer", Component: C(AdminDiagnosticsView) },
-  { slug: "knowledge-graph", title: "Knowledge graph", audience: "admin", Component: C(AdminKnowledgeGraphView) },
+  { slug: "knowledge-graph", title: "FalkorDB", audience: "admin", Component: C(AdminKnowledgeGraphView) },
   { slug: "connections", title: "Connected services", audience: "everyone", scope: { mine: C(MeConnectorsView), household: C(AdminConnectorCredentialsView) } },
   { slug: "profile", title: "Profile", audience: "everyone", Component: C(MeProfileView) },
 ];
-export const NOTE_COPY = "Knowledge graph";
+export const NOTE_COPY = "FalkorDB";
 `;
 
 describe("visibleStrings collector", () => {
@@ -246,11 +246,12 @@ describe("audience of files", () => {
       "features/admin/AdminSafetyPlaygroundView.tsx",
       "features/me/MeToolsCapabilitiesView.tsx",
     ]);
+    // AdminIntegrityView is a section of Health (admin) since LUM-1061: admin by import, not a seed.
     expect(r.admin).toEqual([
+      "features/admin/AdminAppsView.tsx",
       "features/admin/AdminAuditView.tsx",
       "features/admin/AdminConnectorCredentialsView.tsx",
       "features/admin/AdminConnectorPermissionsView.tsx",
-      "features/admin/AdminIntegrityView.tsx",
       "features/admin/AdminKnowledgeGraphView.tsx",
       "features/admin/AdminMcpTokensView.tsx",
       "features/admin/AdminPrivacyModeView.tsx",
@@ -260,7 +261,13 @@ describe("audience of files", () => {
       "features/admin/AdminSystemMailView.tsx",
       "features/admin/AdminSystemStatusView.tsx",
       "features/admin/AdminUsersView.tsx",
+      "features/admin/AnswerRatingsCard.tsx",
     ]);
+  });
+
+  it("on the real tree the Data check section is admin (it sits inside Health)", () => {
+    const tree = readTree();
+    expect(fileAudiences(tree, tree.get(NAV_FILE)!).get("features/admin/AdminIntegrityView.tsx")).toBe("admin");
   });
 
   it("a helper takes its audience from who imports it", () => {
@@ -321,7 +328,7 @@ describe("vocabulary rule", () => {
     ]);
   });
   it("a members-only word passes in an admin file and fails in a member file", () => {
-    const files = { "features/x/A.tsx": "export const A = () => <p>Knowledge graph</p>;" };
+    const files = { "features/x/A.tsx": "export const A = () => <p>FalkorDB</p>;" };
     expect(run(files, { "features/x/A.tsx": "admin" })).toEqual([]);
     expect(run(files, { "features/x/A.tsx": "member" })).toHaveLength(1);
   });
@@ -331,9 +338,9 @@ describe("vocabulary rule", () => {
   });
   it("judges settingsNav.ts per entry", () => {
     const hits = vocabularyHits(new Map([[NAV_FILE, FIXTURE_NAV]]), FIXTURE_NAV, audiences({ [NAV_FILE]: "member" }));
-    // "Tools and capabilities" (developer entry) and "Knowledge graph" (admin entry) pass;
+    // "Tools and capabilities" (developer entry) and "FalkorDB" (admin entry) pass;
     // the stray paragraph outside the entries is judged as member-visible.
-    expect(hits.map((h) => `${h.word}`)).toEqual(["knowledge graph"]);
+    expect(hits.map((h) => `${h.word}`)).toEqual(["falkordb"]);
     expect(hits[0]!.line).toBeGreaterThan(10);
   });
   it("matches the lower-case and sentence-case forms, but not 'core features'", () => {

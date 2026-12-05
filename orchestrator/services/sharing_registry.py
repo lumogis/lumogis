@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Canonical registry of household-shareable resource types (LUM-583 / LUM-584).
 
 One source of truth for the six scope-bearing types that can be shared with

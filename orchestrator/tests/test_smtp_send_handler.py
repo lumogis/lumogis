@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Handler + first-contact-gate tests for SMTP send (LUM-650).
 
 Uses an in-memory fake metadata store (no Postgres) + monkeypatched credential /

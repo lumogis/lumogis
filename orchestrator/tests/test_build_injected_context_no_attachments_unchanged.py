@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-1017 — ``build_injected_context`` is unchanged when nothing is attached.
 
 The golden under ``tests/fixtures/build_injected_context_golden.json`` tracks the current

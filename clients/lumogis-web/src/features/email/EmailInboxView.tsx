@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-642 — Email surface v1. A discoverable top-level destination that renders
 // classified email signals richly, in three lanes (Needs you / Good to know /

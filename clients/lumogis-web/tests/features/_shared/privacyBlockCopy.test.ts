@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 /**
  * LUM-881 — the copy table. Cases are keyed on named `/me/privacy-mode`
  * payloads and carry the expected table ROW NUMBER, so a wrong selection rule
@@ -42,7 +42,7 @@ const PAYLOADS: Record<string, MePrivacyModeResponse | null> = {
   ownRestrictionUnderLock: me("allow_cloud", { locked: true, restriction: "local_only" }),
 };
 
-const ADMIN = "/settings/privacy?view=household";
+const ADMIN = "/settings/models";
 const ASK = "Ask your household admin if you need them.";
 const link = (to: string | null, label: string | null) => ({ linkTo: to, linkLabel: label });
 const copy = (text: string, to: string | null = null, label: string | null = null): PrivacyHintCopy => ({
@@ -117,7 +117,7 @@ const CASES: Case[] = [
     payload: "ownRestriction", isAdmin: false, surface: "picker", row: 5,
     expected: copy(
       "Cloud models are off because you limited your account to local models.",
-      "/settings/privacy",
+      "/settings/models",
       "Change it in your privacy settings",
     ),
   },
@@ -125,7 +125,7 @@ const CASES: Case[] = [
     payload: "ownRestriction", isAdmin: true, surface: "key-save", row: 5,
     expected: copy(
       "Cloud models stay off for you because you limited your account to local models.",
-      "/settings/privacy",
+      "/settings/models",
       "Change it in your privacy settings",
     ),
   },
@@ -134,7 +134,7 @@ const CASES: Case[] = [
     payload: "ownRestriction", isAdmin: true, surface: "picker", adminTier: true, row: 5,
     expected: copy(
       "Cloud models are off because you limited your account to local models.",
-      "/settings/privacy",
+      "/settings/models",
       "Change it in your privacy settings",
     ),
   },
@@ -159,11 +159,16 @@ describe("privacyBlockCopy", () => {
     },
   );
 
-  it("never hands a member the admin link, on any payload or surface", () => {
+  it("never hands anyone a household-view address: one AI models page picks its blocks by role (LUM-1061)", () => {
     for (const payload of Object.values(PAYLOADS)) {
       for (const surface of ["picker", "key-save"] as const) {
-        const out = privacyBlockCopy({ me: payload, isAdmin: false, surface });
-        expect(out?.linkTo ?? null).not.toBe(ADMIN);
+        for (const isAdmin of [false, true]) {
+          const out = privacyBlockCopy({ me: payload, isAdmin, surface });
+          if (out?.linkTo) {
+            expect(out.linkTo).toBe("/settings/models");
+            expect(out.linkTo).not.toContain("view=household");
+          }
+        }
       }
     }
   });

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-621 — tail Squid access.log and emit structured egress.denied events.
 
 Enabled only when ``LUMOGIS_EGRESS_ACCESS_LOG`` is set (community-egress overlay).

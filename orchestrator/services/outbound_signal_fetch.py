@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Validated outbound fetch for the RSS / web-page source class (LUM-838).
 
 Every other source class in this product has an explicit SSRF guard: connectors

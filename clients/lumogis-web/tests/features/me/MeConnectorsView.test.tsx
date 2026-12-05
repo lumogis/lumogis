@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 // FP-046 — MeConnectorsView: registry failure shows hint banner; list still drives rows.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
@@ -162,7 +162,7 @@ describe("MeConnectorsView — test connection", () => {
       // a link — so render the link. `smtp` was the case a frontend
       // special-case for `imap` alone silently got wrong.
       mount([{ id: connector, description: "" }], () => jsonResponse(500, {}));
-      expect(await screen.findByRole("link", { name: /email accounts/i })).toHaveAttribute(
+      expect(await screen.findByRole("link", { name: "Email" })).toHaveAttribute(
         "href",
         "/settings/email",
       );
@@ -195,6 +195,6 @@ describe("MeConnectorsView — test connection", () => {
     );
     await screen.findByRole("heading", { name: /^Paperless documents/ });
     expect(screen.queryByRole("button", { name: /test connection/i })).not.toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: /email accounts/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Email" })).not.toBeInTheDocument();
   });
 });

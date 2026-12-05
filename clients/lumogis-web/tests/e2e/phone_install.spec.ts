@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-988 — making "put Lumogis on your phone" obvious: Settings → Phone app with a QR code
 // drawn in the browser, the account menu, the tour's phone step, the iPhone Add-to-Home-Screen
@@ -9,7 +9,7 @@
 // `beforeinstallprompt` UI on a real phone, whether the household's secure address is reachable,
 // and Core's idea of the computer's LAN address. They are network- or server-computed and are
 // unit-tested (tests/pwa/install/phoneAddress.test.ts); real installs are DoD Part B of LUM-988
-// (Thomas, on an iPhone and an Android phone). This file seeds `lumogis:phone-address` so the
+// (the maintainer, on an iPhone and an Android phone). This file seeds `lumogis:phone-address` so the
 // QR code is deterministic, and asserts what the browser draws.
 //
 // Runs in `chromium-smoke-shared-user` (it resets the smoke user's onboarding).

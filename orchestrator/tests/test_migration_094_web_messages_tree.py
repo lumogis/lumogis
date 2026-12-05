@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Migration 094: chat messages form a tree; pinned chats (LUM-1014).
 
 Static checks read the SQL and always run. The database half builds the schema up to 093 in

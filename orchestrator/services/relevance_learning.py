@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Feedback → relevance learning (LUM-649).
 
 Wires the existing weighted-sum relevance engine (``signal_processor.match_relevance``)

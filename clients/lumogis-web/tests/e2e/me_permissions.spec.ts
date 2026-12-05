@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-849 — browser leg for the autonomy page, folded into the LUM-842 run
 // because this machine has the stack the container did not.

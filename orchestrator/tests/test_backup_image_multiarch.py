@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-310 — the DR backup image must build and run on arm64 as well as amd64.
 
 The default ``docker compose up -d`` builds the backup image, so an x86-64-only

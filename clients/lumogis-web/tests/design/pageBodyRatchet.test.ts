@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Ratchet (LUM-993 plan B): page bodies are built from the shared components.
 // The files below still use an inline style={{…}}, a raw <button> or

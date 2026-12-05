@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Boot warning when saved credentials do not match the loaded key (LUM-981, K1-K6).
 
 A re-copied ``.env`` brings a freshly generated ``LUMOGIS_CREDENTIAL_KEY``. The

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Backup/restore repo-root ``.env`` and guard ``config/test.env.example`` for restart E2E."""
 
 from __future__ import annotations

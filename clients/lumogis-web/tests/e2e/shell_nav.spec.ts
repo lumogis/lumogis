@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // The navigation shell (LUM-993 Pass 2a), against a running stack with smoke
 // credentials: no header bar; the sidebar on a wide screen (places, collapse,
@@ -24,6 +24,8 @@ async function mockShell(page: Page, state: { can_act: boolean; pending_approval
       contentType: "application/json",
       body: JSON.stringify({
         email_connected: false,
+        feeds_on: false,
+        paperless_on: false,
         voice_available: false,
         online_ai_allowed: false,
         knowledge_graph_on: false,

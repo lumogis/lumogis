@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // The Chat home (LUM-993 Pass 2b), against a running stack with smoke
 // credentials: an empty chat shows the heading and the composer, centred; the
@@ -68,7 +68,9 @@ test.describe("Chat home, phone", () => {
 
   test("the chat list opens from Chats; no sideways scroll", async ({ page }) => {
     await openEmptyChat(page);
-    await expect(page.getByRole("complementary", { name: "Conversations" })).toBeHidden();
+    // LUM-1048: there is no "Conversations" column at any width (one sidebar); on a phone
+    // the shell's sidebar is hidden too, so the list is only behind Chats.
+    await expect(page.getByRole("complementary", { name: "Conversations" })).toHaveCount(0);
     await page.getByRole("button", { name: "Chats" }).click();
     const sheet = page.getByRole("dialog", { name: "Chats" });
     await expect(sheet.getByRole("button", { name: "New chat", exact: true })).toBeVisible();

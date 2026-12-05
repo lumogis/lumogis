@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Unit tests for individual recall legs + their service helpers (LUM-295).
 
 Asserts the exact parameterised SQL shapes and the Qdrant filter shape (the

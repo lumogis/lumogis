@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """``/api/v1/chat/{completions,models}`` — DTO contract + invariants.
 
 Focus: the *façade* contract (validation, error mapping, model listing).
@@ -201,6 +201,84 @@ def test_models_other_value_error_is_not_swallowed(fake_models, monkeypatch):
     monkeypatch.setattr(_config, "model_disabled_reason", reason)
     with TestClient(main.app, raise_server_exceptions=False) as c:
         assert c.get("/api/v1/models").status_code == 500
+
+
+# ── LUM-1061: household default + one name per Ollama model ─────────
+
+
+def test_models_carry_household_default_id(client, fake_models, monkeypatch):
+    import services.default_model as dm
+
+    monkeypatch.setattr(dm, "_stored_default", lambda: "ollama-mistral")
+    body = client.get("/api/v1/models").json()
+    assert body["default_model_id"] == "ollama-mistral"
+
+
+def test_models_default_id_none_when_stored_value_is_not_configured(
+    client, fake_models, monkeypatch
+):
+    import services.default_model as dm
+
+    monkeypatch.setattr(dm, "_stored_default", lambda: "gone")
+    body = client.get("/api/v1/models").json()
+    # No fallback walk on the server: the client picks the first enabled model.
+    assert body["default_model_id"] is None
+
+
+def test_models_default_id_none_when_store_raises(client, fake_models, monkeypatch, caplog):
+    """The real failure path: the settings read raises inside household_default_model,
+    which falls back to None and says so (type name only)."""
+    import logging
+
+    import services.default_model as dm
+
+    def boom(*a, **k):
+        raise RuntimeError("password=secret relation app_settings")
+
+    monkeypatch.setattr(dm, "get_setting", boom)
+    with caplog.at_level(logging.WARNING):
+        resp = client.get("/api/v1/models")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["default_model_id"] is None
+    assert len(body["models"]) == 2
+    msgs = [r.getMessage() for r in caplog.records]
+    assert any("household default unreadable — RuntimeError" in m for m in msgs)
+    assert not any("secret" in m for m in msgs)
+
+
+def test_member_and_admin_get_the_same_default(client, fake_models, monkeypatch):
+    import services.default_model as dm
+
+    monkeypatch.setattr(dm, "_stored_default", lambda: "claude")
+    monkeypatch.setenv("AUTH_SECRET", "test-models-default-secret-do-not-use")
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    from auth import mint_access_token
+
+    ids = []
+    for uid, role in (("admin-1", "admin"), ("bob", "user")):
+        hdr = {"Authorization": f"Bearer {mint_access_token(uid, role)}"}
+        ids.append(client.get("/api/v1/models", headers=hdr).json()["default_model_id"])
+    assert ids == ["claude", "claude"]
+
+
+def test_unlabelled_ollama_model_uses_the_friendly_name(client, monkeypatch, fake_models):
+    import config as _config
+
+    monkeypatch.setattr(
+        _config,
+        "get_all_models_config",
+        lambda: {
+            "qwen3": {
+                "model": "qwen3:4b",
+                "base_url": "http://ollama:11434",
+                "dynamic_ollama": True,
+            },
+            "claude": {"provider": "anthropic", "model": "claude-x"},
+        },
+    )
+    labels = {m["id"]: m["label"] for m in client.get("/api/v1/models").json()["models"]}
+    assert labels == {"qwen3": "Qwen 3 · 4B", "claude": "claude"}
 
 
 def test_chat_rejects_assistant_last_message(client, fake_models):

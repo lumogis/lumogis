@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Email send-surface support routes (LUM-652).
 
 ``POST /api/v1/email/reply-draft`` returns an on-demand, on-box LLM-suggested reply

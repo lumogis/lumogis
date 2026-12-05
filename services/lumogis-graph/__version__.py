@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Single source of truth for the lumogis-graph service version.
 
 Read by `routes/health.py`, `routes/capabilities.py` (manifest

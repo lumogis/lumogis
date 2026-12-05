@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """A scratch Postgres database with the chat-attachment schema, for LUM-1017 tests.
 
 The chat attachment service is SQL all the way down (guards on ``read_attempt``, ``RETURNING``,

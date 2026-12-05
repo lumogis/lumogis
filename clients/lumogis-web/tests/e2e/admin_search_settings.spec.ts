@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-159 — admin Search & retrieval settings (BGE reranker toggle).
 // Read-only smoke: load panel, nav link, RAM warning on BGE select, save disabled when clean.
@@ -29,40 +29,39 @@ test.describe("LUM-159 admin search & retrieval settings", () => {
   test("search-settings panel loads for admin", async ({ page }) => {
     await loginWithSmokeCredentials(page);
 
+    // LUM-1061: the old address lands on Settings → AI models, which holds better search ranking.
     await page.goto("/settings/search-ranking");
-    await expect(page).toHaveURL(/\/settings\/search-ranking$/);
+    await expect(page).toHaveURL(/\/settings\/models$/);
 
     const section = page.getByTestId("retrieval-settings-page");
     await expect(section).toBeVisible();
 
     await expect(section.getByText(/^loading/i)).toHaveCount(0, { timeout: 60_000 });
 
-    await expect(page.getByRole("heading", { name: "Better search ranking", level: 1 })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "AI models", level: 1 })).toBeVisible();
     await expect(section.getByRole("switch", { name: /better search ranking/i })).toBeVisible();
 
     await expect(section.getByRole("button", { name: /^save retrieval settings$/i })).toBeVisible();
   });
 
-  test("the Settings menu links to better search ranking (Advanced group)", async ({ page }) => {
+  test("the Settings menu links to AI models, which holds better search ranking", async ({ page }) => {
     await loginWithSmokeCredentials(page);
 
     await page.goto("/settings/members");
     await expect(page).toHaveURL(/\/settings\/members$/);
 
     const menu = page.getByRole("navigation", { name: "Settings" });
-    // Advanced is collapsed unless the current page is inside it.
-    await menu.getByRole("button", { name: "Advanced" }).click();
-    await menu.getByRole("link", { name: "Better search ranking" }).click();
+    await menu.getByRole("link", { name: "AI models" }).click();
 
-    await expect(page).toHaveURL(/\/settings\/search-ranking$/);
+    await expect(page).toHaveURL(/\/settings\/models$/);
     await expect(page.getByTestId("retrieval-settings-page")).toBeVisible();
-    await expect(page.getByRole("heading", { name: "Better search ranking", level: 1 })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "AI models", level: 1 })).toBeVisible();
   });
 
   test("selecting BGE shows RAM warning without saving", async ({ page }) => {
     await loginWithSmokeCredentials(page);
 
-    await page.goto("/settings/search-ranking");
+    await page.goto("/settings/models");
     const section = page.getByTestId("retrieval-settings-page");
     await expect(section.getByText(/^loading/i)).toHaveCount(0, { timeout: 60_000 });
 
@@ -83,7 +82,7 @@ test.describe("LUM-159 admin search & retrieval settings", () => {
   test("save is disabled until settings are dirty", async ({ page }) => {
     await loginWithSmokeCredentials(page);
 
-    await page.goto("/settings/search-ranking");
+    await page.goto("/settings/models");
     const section = page.getByTestId("retrieval-settings-page");
     await expect(section.getByText(/^loading/i)).toHaveCount(0, { timeout: 60_000 });
 

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Live two-user conversation share + Qdrant retrieval (LUM-582 P1).
 
 Proves ``project_session`` with an edited ``shared_summary`` against real
@@ -260,3 +260,87 @@ def test_live_conversation_share_member_retrieves_edited_summary(live_stores):
     finally:
         if session_id:
             _cleanup(ms, vs, alice_id, bob_id, session_id)
+
+
+# --- LUM-1048: the household section on real Postgres ------------------------------
+
+
+def _seed_shared(ms, owner_id: str, source_id: str) -> str:
+    sid = str(uuid.uuid4())
+    ms.execute(
+        """
+        INSERT INTO sessions (
+            session_id, summary, topics, entities, entity_ids, user_id, scope, published_from
+        ) VALUES (%s::uuid, %s, %s, %s, %s, %s, 'shared', %s)
+        """,
+        (sid, f"household {sid[:8]}", [], [], [], owner_id, source_id),
+    )
+    return sid
+
+
+def _drop(ms, sids, uids) -> None:
+    for sid in sids:
+        try:
+            ms.execute("DELETE FROM sessions WHERE session_id = %s::uuid", (sid,))
+        except Exception:
+            pass
+    for uid in uids:
+        try:
+            ms.execute("DELETE FROM users WHERE id = %s", (uid,))
+        except Exception:
+            pass
+
+
+def test_section_household_keyset_two_pages(live_stores):
+    ms, _vs = live_stores
+    suffix = uuid.uuid4().hex[:8]
+    alice_id = _create_user(f"itest-alice-page-{suffix}@home.lan", "user")
+    bob_id = _create_user(f"itest-bob-page-{suffix}@home.lan", "user")
+    sids: list[str] = []
+    try:
+        src1 = _seed_personal_session(ms, alice_id, "one")
+        src2 = _seed_personal_session(ms, alice_id, "two")
+        sh1 = _seed_shared(ms, alice_id, src1)
+        sh2 = _seed_shared(ms, alice_id, src2)
+        sids += [src1, src2, sh1, sh2]
+        bob = UserContext(user_id=bob_id, is_authenticated=True, role="user", allows_shared=True)
+
+        # Other tests' shared rows may exist on a shared database: walk the whole
+        # section one row at a time and check ours each appear exactly once.
+        seen: list[str] = []
+        cursor = None
+        for _ in range(500):
+            page, cursor = conv.list_conversations(
+                bob, scope_filter="household", limit=1, cursor=cursor
+            )
+            assert len(page) <= 1
+            seen += [r.conversation_id for r in page]
+            if cursor is None:
+                break
+        assert cursor is None
+        assert seen.count(sh1) == 1 and seen.count(sh2) == 1
+        assert src1 not in seen and src2 not in seen
+    finally:
+        _drop(ms, sids, (alice_id, bob_id))
+
+
+def test_own_shared_chat_in_mine_not_household(live_stores):
+    ms, _vs = live_stores
+    suffix = uuid.uuid4().hex[:8]
+    alice_id = _create_user(f"itest-alice-own-{suffix}@home.lan", "user")
+    sids: list[str] = []
+    try:
+        src = _seed_personal_session(ms, alice_id, "mine")
+        sh = _seed_shared(ms, alice_id, src)
+        sids += [src, sh]
+        alice = UserContext(
+            user_id=alice_id, is_authenticated=True, role="user", allows_shared=True
+        )
+        mine, _ = conv.list_conversations(alice, scope_filter="personal", limit=100)
+        household, _ = conv.list_conversations(alice, scope_filter="household", limit=100)
+        row = next(r for r in mine if r.conversation_id == src)
+        assert row.share_status == "shared" and row.shared_by is None
+        assert src not in [r.conversation_id for r in household]
+        assert sh not in [r.conversation_id for r in household]
+    finally:
+        _drop(ms, sids, (alice_id,))

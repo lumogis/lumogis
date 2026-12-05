@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Taxonomy-aware email LLM prompt (LUM-631).
 
 The on-box email prompt enumerates the user's enabled category slugs (comma-

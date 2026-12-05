@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Auto-file email attachments into the document library (LUM-702).
 
 An **opt-in, per-mailbox** standing sweep. It takes the attachment metadata

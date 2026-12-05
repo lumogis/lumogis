@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Unit tests for adapters/email_imap_source.py (LUM-170).
 
 Uses a fake IMAPClient (injected via ``client_factory``) so the tests run

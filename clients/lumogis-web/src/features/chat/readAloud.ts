@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Pure helpers for "Read aloud" (LUM-1047): which voice, how to cut the text, which text.
 // Only voices the browser reports as on-device (`localService === true`) are ever used, so

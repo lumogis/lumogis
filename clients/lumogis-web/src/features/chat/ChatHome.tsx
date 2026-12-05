@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // The empty chat (LUM-993 Pass 2b): a heading and the composer, centred, then
 // the empty-region content. LUM-993 Decision 8 as amended by LUM-1009 D15: chips

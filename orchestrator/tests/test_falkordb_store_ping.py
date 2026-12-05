@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """FalkorDBStore.ping() checks the connection, not a graph key (LUM-720, LUM-894).
 
 On a fresh FalkorDB the bank's graph key does not exist, and any graph query

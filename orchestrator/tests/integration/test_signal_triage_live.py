@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-643 — the triage LATERAL executes against REAL Postgres (42702-free).
 
 The house fake store string-matches SQL and cannot execute it, so a binding or

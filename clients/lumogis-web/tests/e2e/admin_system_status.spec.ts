@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-178 / LUM-413 — admin System status panel (read-only stack health).
 // LUM-487 — DR backup card on system status (Playwright).
@@ -44,7 +44,8 @@ test.describe("LUM-178 admin system status", () => {
       timeout: 5_000,
     });
     await expect(section.getByRole("heading", { name: /^disk space$/i, level: 2 })).toBeVisible();
-    await expect(section.getByRole("heading", { name: /^local ai models$/i, level: 2 })).toBeVisible();
+    // LUM-1061: the local AI models moved to Settings → AI models; Data check is a section here.
+    await expect(section.getByRole("region", { name: "Data check" })).toBeVisible();
     // One of the services Core always knows about, so an empty Services card cannot pass.
     await expect(section.getByRole("term").filter({ hasText: /^Orchestrator$/ })).toBeVisible();
   });
@@ -92,6 +93,7 @@ test.describe("LUM-178 admin system status", () => {
 
   // LUM-1047: the "How answers were rated" card shows friendly model names and counts. The counts
   // route and the model catalog are MOCKED: what Core counts is proved in pytest.
+  // LUM-1061 (ADR 309): the card moved from Health and backups to Settings → AI models.
   test("shows how answers were rated, per model", async ({ page }) => {
     await page.route("**/api/v1/admin/answer-ratings", (route) =>
       route.fulfill({
@@ -108,7 +110,7 @@ test.describe("LUM-178 admin system status", () => {
       }),
     );
     await loginWithSmokeCredentials(page);
-    await page.goto("/settings/health");
+    await page.goto("/settings/models");
     const card = page.getByRole("region", { name: "How answers were rated" });
     await expect(card).toBeVisible({ timeout: 30_000 });
     await expect(card.getByRole("row", { name: /Local · Mock A/ })).toContainText("31");

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Live writer → reader round trip for graph node ``scope`` (LUM-961, ADR 015).
 
 Before LUM-961 the personal graph writers never set ``scope`` on a node, so

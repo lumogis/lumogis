@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Users service — owns the ``users`` table.
 
 Single responsibility: read/write the row that represents one human account
@@ -34,6 +34,7 @@ from __future__ import annotations
 import logging
 import os
 import uuid
+from collections.abc import Iterable
 from dataclasses import dataclass
 from dataclasses import field
 from datetime import datetime
@@ -267,6 +268,19 @@ def set_display_name(user_id: str, display_name: str | None) -> InternalUser | N
     return get_user_by_id(user_id)
 
 
+def _label(user: InternalUser | None) -> str | None:
+    """The one attribution-label precedence (LUM-585): display name → email local part → None."""
+    if user is None:
+        return None
+    if user.display_name and user.display_name.strip():
+        return user.display_name.strip()
+    email = (user.email or "").strip()
+    if "@" in email:
+        local = email.split("@", 1)[0]
+        return local or None
+    return None
+
+
 def display_label_for(user_id: str) -> str | None:
     """Resolve a user id to their attribution label, or ``None`` (LUM-585).
 
@@ -280,16 +294,21 @@ def display_label_for(user_id: str) -> str | None:
     # attribute to; kept as a literal to avoid the auth<->users import cycle.
     if not user_id or user_id == "default":
         return None
-    user = get_user_by_id(user_id)
-    if user is None:
-        return None
-    if user.display_name and user.display_name.strip():
-        return user.display_name.strip()
-    email = (user.email or "").strip()
-    if "@" in email:
-        local = email.split("@", 1)[0]
-        return local or None
-    return None
+    return _label(get_user_by_id(user_id))
+
+
+def display_labels_for(user_ids: Iterable[str]) -> dict[str, str | None]:
+    """Labels for many user ids from one ``list_users()`` read (LUM-1048).
+
+    Same precedence as :func:`display_label_for` (both go through ``_label``).
+    Empty input returns ``{}`` without a query; ``"default"`` and unknown ids map to
+    ``None``. A DB failure propagates; the caller decides how to degrade.
+    """
+    wanted = {u for u in user_ids if u}
+    if not wanted:
+        return {}
+    by_id = {u.id: u for u in list_users()}
+    return {uid: (None if uid == "default" else _label(by_id.get(uid))) for uid in wanted}
 
 
 @dataclass(frozen=True)

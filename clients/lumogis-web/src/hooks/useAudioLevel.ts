@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-995 — turns a live microphone stream into a 0–1 level for the dictation meter.
 // Reads the stream in-page through an AnalyserNode; it never records, stores or

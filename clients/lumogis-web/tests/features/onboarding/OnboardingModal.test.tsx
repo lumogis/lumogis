@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 
 import { describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
@@ -162,7 +162,7 @@ describe("OnboardingModal", () => {
     expect(onComplete).toHaveBeenCalledTimes(1);
   });
 
-  it("the AI step hands off to AI services and finishes the tour, after the write", async () => {
+  it("the AI step hands off to AI models and finishes the tour, after the write", async () => {
     const user = userEvent.setup();
     const onComplete = vi.fn().mockResolvedValue(undefined);
     render(
@@ -179,9 +179,9 @@ describe("OnboardingModal", () => {
     await user.click(screen.getByRole("button", { name: /^Next$/ }));
     await user.click(screen.getByRole("button", { name: /^Next$/ }));
     expect(screen.getByRole("heading", { name: "Local or online AI" })).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: /Set up an online AI — this finishes the tour/ }));
+    await user.click(screen.getByRole("button", { name: /Choose local or online AI — this finishes the tour/ }));
     await waitFor(() =>
-      expect(screen.getByTestId("location-probe").textContent).toBe("/settings/ai-services"),
+      expect(screen.getByTestId("location-probe").textContent).toBe("/settings/models"),
     );
     expect(onComplete).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId("location-probe").dataset.fromOnboarding).toBe("true");
@@ -203,7 +203,7 @@ describe("OnboardingModal", () => {
     );
     await user.click(screen.getByRole("button", { name: /^Next$/ }));
     await user.click(screen.getByRole("button", { name: /^Next$/ }));
-    await user.click(screen.getByRole("button", { name: /Set up an online AI/ }));
+    await user.click(screen.getByRole("button", { name: /Choose local or online AI/ }));
     await waitFor(() => expect(onComplete).toHaveBeenCalledTimes(1));
     expect(screen.getByTestId("location-probe").textContent).toBe("/chat");
   });

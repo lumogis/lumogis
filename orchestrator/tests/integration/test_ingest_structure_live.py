@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-972 — structure on a real Postgres + Qdrant (CI service containers).
 
 Real extractors on generated fixtures, a deterministic hash embedder (so dense

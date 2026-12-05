@@ -51,4 +51,4 @@ Lumogis Search installs an OS tray icon at startup. **Left-click** toggles the o
 
 ## License
 
-Copyright (C) 2026 Thomas Kohlborn, trading as Lumogis. Licensed under [AGPL-3.0-only](https://www.gnu.org/licenses/agpl-3.0.html).
+Copyright (C) 2026 Proptagon Pty Ltd. Licensed under [AGPL-3.0-only](https://www.gnu.org/licenses/agpl-3.0.html).

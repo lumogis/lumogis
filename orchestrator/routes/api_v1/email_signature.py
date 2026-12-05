@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Per-mailbox outgoing signature (LUM-817).
 
 ``GET`` / ``PUT /api/v1/email/sources/{source_id}/signature``.

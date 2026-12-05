@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-759 — copy for a failed "let Lumogis send as me" opt-in.
 // LUM-769 — shared with the mailbox card, which needs a second vocabulary for

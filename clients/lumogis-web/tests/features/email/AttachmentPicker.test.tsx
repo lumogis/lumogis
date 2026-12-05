@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-695 send side. The invariant under test is that the composer only ever
 // holds REFERENCES: `stageAttachment` returns an id, and that id is what the

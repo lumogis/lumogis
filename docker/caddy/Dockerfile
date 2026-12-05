@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 #
 # Lumogis Caddy (LUM-980): Caddy with Lumogis's Caddyfile and start-up preflight
 # baked in, so an install from the two release files needs no source checkout. A

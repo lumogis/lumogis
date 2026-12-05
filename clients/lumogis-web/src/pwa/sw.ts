@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // @ts-nocheck — Service worker context: standard lib `ServiceWorkerGlobalScope` / `PushEvent`
 // typings are incomplete in the web client `tsconfig`; runtime behaviour matches the platform.

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // "Read aloud" with the browser's own on-device voices (LUM-1047). One player per page
 // (P10): starting one answer stops the other, and the page stops it on a chat change and on

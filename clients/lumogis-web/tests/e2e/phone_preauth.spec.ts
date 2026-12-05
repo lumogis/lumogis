@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-1047 (P2) — pages that render OUTSIDE the app shell (sign-in, setup, invite, forgot
 // password) must keep scrolling the document on a short phone screen. The shell is
 // `position: fixed`, so nothing may put `overflow: hidden` on html or body.
 //
-// No sign-in needed. Asserts layout facts in Chromium emulation; real-phone feel is Thomas's
-// manual proof on his iPhone.
+// No sign-in needed. Asserts layout facts in Chromium emulation; real-phone feel is the
+// maintainer's manual proof on an iPhone.
 
 import { test, expect } from "@playwright/test";
 

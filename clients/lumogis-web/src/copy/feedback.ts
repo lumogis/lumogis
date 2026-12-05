@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // One success wording after a save (LUM-1016). The only module that imports
 // `toast` from sonner, apart from components/ui/sonner.tsx and RouteFlash.tsx;

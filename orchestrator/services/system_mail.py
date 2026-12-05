@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Transactional system mail — configuration, durable outbox, drain (LUM-65).
 
 **Sole writer** of the ``system_smtp`` credential row. The generic credential

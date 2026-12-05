@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-729 follow-up (FP-077) — a Do-mode `imap_move` must be Asked.
 
 LUM-729 gated the two standing policies that take mail out of `INBOX`

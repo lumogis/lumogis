@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """``GET /api/v1/admin/answer-ratings``: thumbs per model, counts only (LUM-1047).
 
 Returns model ids and counts. No member ids, message text or conversation ids leave Core:

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Contracts for ``kg_mcp.server.graph_get_context`` (MCP tool surface)."""
 
 from __future__ import annotations

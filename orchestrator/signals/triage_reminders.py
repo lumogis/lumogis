@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Proactive email surfacing scheduler — snooze re-surface + morning brief (LUM-648).
 
 Two in-process APScheduler jobs on the existing ``config.get_scheduler()`` singleton

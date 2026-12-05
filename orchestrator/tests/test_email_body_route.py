@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """`POST /api/v1/email/body` — the read route (LUM-810).
 
 The ownership gate is kept **real** in these tests and only IMAP is faked.

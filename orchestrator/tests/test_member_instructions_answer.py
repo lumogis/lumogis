@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-1018 — an instruction changes the answer, end to end through Core (C11, C12).
 
 The real app, the real auth, the real ``/api/v1/me/instructions`` route, the real

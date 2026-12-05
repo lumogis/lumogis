@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Live FalkorDB round-trip tests for entity_edges projection/purge (LUM-566).
 
 Opt-in integration: proves against a real FalkorDB that, after the node-key

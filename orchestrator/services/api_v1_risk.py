@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Action-type → risk-tier mapping for the v1 web façade.
 
 A flat, additive lookup. Hard-limited action_types (from

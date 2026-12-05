@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Capture inbox list hook (LUM-606). Plain `useQuery` (the house idiom — see
 // features/documents/useDocuments.ts); "Load more" grows `limit` so there is a

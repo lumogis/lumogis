@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """``build_quote`` — owner-scoped, best-effort, never-raises (LUM-698).
 
 The quoted-original block a composer shows (visible + editable) and sends

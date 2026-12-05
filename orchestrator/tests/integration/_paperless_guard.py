@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """The live-paperless lane's skip-or-fail guard (LUM-309, sibling of :mod:`_pgguard`).
 
 A plain module rather than a ``conftest.py`` helper, for the same reason

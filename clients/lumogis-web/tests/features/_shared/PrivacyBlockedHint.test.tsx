@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -69,7 +69,7 @@ describe("PrivacyBlockedHint", () => {
     expect(hint).toHaveTextContent("Cloud models are off because household privacy mode is local-only.");
     expect(screen.getByRole("link", { name: "Allow cloud models in Privacy mode" })).toHaveAttribute(
       "href",
-      "/settings/privacy?view=household",
+      "/settings/models",
     );
   });
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // "Show the model's thinking" (LUM-1013): a per-browser display choice, on by
 // default, that shows or hides the folded thinking block above an answer. Same

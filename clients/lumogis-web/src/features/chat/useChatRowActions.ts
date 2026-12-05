@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Rename, pin and delete one chat (LUM-1047). Lifted out of ConversationSidebar so the chat
 // page's top bar ("Chat options") and the sidebar do the same thing with the same wording

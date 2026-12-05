@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Route + framework-composition tests for the proposal producer (LUM-623).
 
 The composition tests deliberately use the **real** ``permissions.check_permission``

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-853 — chat's empty-library state, rendered in a real browser.
 //
@@ -79,9 +79,9 @@ test.describe("LUM-853 chat empty-library state", () => {
 
     const heading = page.getByRole("heading", { name: EMPTY_TITLE });
     await expect(heading).toBeVisible({ timeout: 30_000 });
-    await page.getByRole("link", { name: "Connect a source" }).click();
-    await expect(page).toHaveURL(/\/settings\/sources$/);
-    await expect(page.getByRole("heading", { level: 1, name: "Documents, feeds and pages" })).toBeVisible();
+    await page.getByRole("link", { name: "Add a feed or web page" }).click();
+    await expect(page).toHaveURL(/\/settings\/feeds$/);
+    await expect(page.getByRole("heading", { level: 1, name: "Feeds and web pages" })).toBeVisible();
   });
 
   test("mobile 390x844: the empty-library state is usable", async ({ page }) => {
@@ -94,7 +94,7 @@ test.describe("LUM-853 chat empty-library state", () => {
     const heading = page.getByRole("heading", { name: EMPTY_TITLE });
     await expect(heading).toBeVisible({ timeout: 30_000 });
 
-    for (const name of ["Connect a source", "Upload a file"]) {
+    for (const name of ["Upload a file", "Add a feed or web page"]) {
       const box = await page.getByRole("link", { name }).boundingBox();
       expect(box, `${name} has a box`).not.toBeNull();
       expect(box!.x).toBeGreaterThanOrEqual(0);
@@ -108,8 +108,8 @@ test.describe("LUM-853 chat empty-library state", () => {
     const h = await heading.boundingBox();
     expect(log && h && h.y >= log.y + log.height - 1).toBeTruthy();
 
-    await page.getByRole("link", { name: "Connect a source" }).click();
-    await expect(page).toHaveURL(/\/settings\/sources$/);
+    await page.getByRole("link", { name: "Add a feed or web page" }).click();
+    await expect(page).toHaveURL(/\/settings\/feeds$/);
   });
 
   test("with a document, chat is unchanged", async ({ page }) => {

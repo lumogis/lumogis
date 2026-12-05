@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Chat completions + model listing for the v1 web façade.
 
 Wraps :func:`loop.ask_stream` with a client-shaped DTO contract. SSE
@@ -1247,6 +1247,8 @@ def _utcnow():
 def list_models(request: Request) -> ModelsResponse:
     # Function-local imports on purpose: they read the module attribute at call
     # time, so tests patch the source modules (as ``routes/chat.py`` does).
+    from services.admin_ollama import friendly_model_name
+    from services.default_model import household_default_model
     from services.llm_connector_map import get_user_credentials_snapshot
     from services.privacy_mode import blocks_remote_models
 
@@ -1279,10 +1281,15 @@ def list_models(request: Request) -> ModelsResponse:
                 _log.debug("dynamic model %r vanished mid-request; not listed", name)
             continue
         provider = (cfg.get("provider") or _provider_from_base_url(cfg)).lower()
+        label = cfg.get("label")
+        if not label:
+            # LUM-1061: one name for an Ollama model everywhere (chat picker,
+            # Settings → AI models, the default sentence).
+            label = friendly_model_name(cfg["model"]) if _ollama_tag(cfg) else name
         descriptors.append(
             ModelDescriptor(
                 id=name,
-                label=cfg.get("label") or name,
+                label=label,
                 is_local=config.is_local_model(name),
                 enabled=reason is None,
                 provider=provider,
@@ -1291,7 +1298,20 @@ def list_models(request: Request) -> ModelsResponse:
             )
         )
     descriptors.sort(key=lambda m: (not m.enabled, m.label.lower()))
-    return ModelsResponse(models=descriptors)
+    # The stored household default if it is configured, else None: no enablement
+    # walk on every chat page load; Lumogis Web's pickStartModel applies the same
+    # fallback per member (LUM-1061).
+    try:
+        default_model_id = household_default_model(raw, fallback=False)
+    except Exception as exc:  # noqa: BLE001 - the model list must still load
+        _log.warning("list_models: household default unavailable — %s", type(exc).__name__)
+        default_model_id = None
+    return ModelsResponse(models=descriptors, default_model_id=default_model_id)
+
+
+def _ollama_tag(cfg: dict) -> bool:
+    model = cfg.get("model")
+    return isinstance(model, str) and bool(model) and config.is_ollama_config(cfg)
 
 
 def _provider_from_base_url(cfg: dict) -> str:

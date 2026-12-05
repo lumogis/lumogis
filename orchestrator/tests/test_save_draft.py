@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Save-to-Drafts: adapter APPEND + ``email_save_draft`` handler (LUM-652).
 
 In-memory fakes (no Postgres / no real IMAP). Covers:

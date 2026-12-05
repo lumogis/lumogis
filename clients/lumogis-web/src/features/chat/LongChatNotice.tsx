@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // A quiet notice above the composer when a chat has outgrown the model (LUM-1013):
 // older parts are (or soon will be) left out when Lumogis answers. Offers a new

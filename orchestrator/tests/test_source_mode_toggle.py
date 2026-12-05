@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Route tests for PATCH /sources/{id} — IMAP mode toggle (LUM-628).
 
 TestClient + fake metadata store + monkeypatched ``schedule_source`` spy — no

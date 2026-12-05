@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """The paperless poll -> ingest path into real Postgres and real Qdrant (LUM-309, Pass 2).
 
 Pass 1 (``test_paperless_live_adapter.py``) proves the HTTP contract. This

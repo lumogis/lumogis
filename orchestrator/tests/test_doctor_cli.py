@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Subprocess tests for LUM-199 `scripts/doctor/run.sh` (isolated fixtures)."""
 
 from __future__ import annotations

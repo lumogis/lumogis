@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-916: the remap WARNs only for real leftovers, never on the documented switch.
 
 On the switch to sign-in (``AUTH_ENABLED=true`` plus the bootstrap admin env),

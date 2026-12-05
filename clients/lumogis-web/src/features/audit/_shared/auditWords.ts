@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Plain sentences for audit rows (LUM-993 plan B Pass 6). The server records
 // stable codes (`__session__.minted`, `privacy.external_call.denied`); a person
@@ -13,6 +13,7 @@ const ACTION_SENTENCES: Record<string, string> = {
   "__session__.minted": "Signed in",
   "__session__.revoked": "Signed out",
   "__session__.admin_revoked": "A sign-in was ended by an admin",
+  "household_default_model.changed": "Changed the household's default model",
   "__session__.cascade_revoked": "Sign-ins ended after a password or account change",
   "__session__.reuse_detected": "A sign-in was ended because it looked stolen",
   "__user_invite__.minted": "An invitation was created",

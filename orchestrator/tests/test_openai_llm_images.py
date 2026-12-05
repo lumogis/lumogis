@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-1017: the OpenAI/Ollama adapter translates a canonical ``images`` key on a user message.
 
 The request shape is read from ``_build_kwargs`` (the one place the translation and the

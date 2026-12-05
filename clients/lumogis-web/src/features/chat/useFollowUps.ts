@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-1041 — the one in-flight follow-up request and the suggestions for the latest
 // answer, in page state only (never stored). Every failure, abort included, shows

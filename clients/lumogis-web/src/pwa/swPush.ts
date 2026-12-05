@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Phase 4D — pure helpers for Web Push payload + notification click targets.
 // Used from `sw.ts` (no network, no Cache Storage, no secrets in logs).

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 /**
  * Test double for Core's saved-chat routes (LUM-994), for the Chat page tests.
  *
@@ -111,7 +111,12 @@ export class FakeChatCore {
   /** LUM-1013: answer `…/continue` with this status and body instead of the seed. */
   continueRefusal: { status: number; body: unknown } | null = null;
   detailGets: string[] = [];
+  /** Requests for the "mine" list (or the old unsectioned list). */
   listGets = 0;
+  /** LUM-1048: requests for the "Shared with the household" list. */
+  householdGets = 0;
+  /** LUM-1048: what `section=household` answers. */
+  householdRows: Array<Record<string, unknown>> = [];
   /** Requests of the legacy upload (PUT /conversations/{id}, POST …/messages), in order. */
   legacy: Array<{ method: string; path: string; body: Record<string, unknown> }> = [];
   answer: Answer = { chunks: ["ok"] };
@@ -190,8 +195,13 @@ export class FakeChatCore {
 
     if (id === undefined) {
       if (method !== "GET") return undefined;
+      const section = url.searchParams.get("section");
+      if (section === "household") {
+        this.householdGets += 1;
+        return json(200, { conversations: this.householdRows, next_cursor: null });
+      }
       this.listGets += 1;
-      const rows =
+      const own =
         this.listRows ??
         [...this.chats.entries()]
           .filter(([cid, c]) => !this.deleted.has(cid) && c.messages.length > 0)
@@ -204,6 +214,7 @@ export class FakeChatCore {
             message_count: c.messages.length,
             is_owner: c.isOwner,
           }));
+      const rows = section === "mine" ? own : [...own, ...this.householdRows];
       return json(200, { conversations: rows, next_cursor: null });
     }
 

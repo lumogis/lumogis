@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-676 — email signals persist to a REAL Postgres `signals` table.
 
 The house fake store string-matches SQL and never exercises the UUID-PRIMARY-KEY

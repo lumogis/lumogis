@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Secrets scanning for user-authored config files (LUM-361).
 
 Static regex pass over the *content* of Lumogis config files (pipe.md routines,

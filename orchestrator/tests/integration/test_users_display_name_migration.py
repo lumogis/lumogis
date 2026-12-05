@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """PostgreSQL regression: migration ``048-users-display-name.sql`` (LUM-585).
 
 Ensures the admin-managed ``users.display_name`` column lands nullable, is

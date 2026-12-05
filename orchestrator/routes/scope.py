@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Publish / unpublish endpoints for the personal/shared/system scope model.
 
 Implements the 12 v1 routes defined by plan §2.5 / §2.14:

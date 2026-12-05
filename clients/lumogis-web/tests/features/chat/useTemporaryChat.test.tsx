@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Vitest unit — the temporary chat's turn machine (LUM-1014). A mocked `client.fetch` streams
 // what Core would (chat-completion chunks, no saved ids). What this proves: the second request

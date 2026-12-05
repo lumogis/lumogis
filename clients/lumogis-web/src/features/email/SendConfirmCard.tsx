@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-652: the confirm step of the send flow. Presentational — the parent
 // (EmailComposer) owns the proposal lifecycle and passes status + callbacks.

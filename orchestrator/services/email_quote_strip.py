@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Quoted-reply-history removal for the email search index (LUM-826).
 
 `extract_text` returns the whole message, quoted history included, and LUM-819

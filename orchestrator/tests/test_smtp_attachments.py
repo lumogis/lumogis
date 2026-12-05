@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """``build_message`` grows a ``multipart/mixed`` path (LUM-695).
 
 ``build_message`` is the single MIME builder for reply / compose / forward /

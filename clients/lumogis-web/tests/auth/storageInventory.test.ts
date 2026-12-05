@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-886 — two source-scanning guards that make the "per-member browser state registers
 // with the sign-out boundary" contract mechanical (the plan's tests 56 and 57):

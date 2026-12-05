@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Self-hosted ALTCHA proof-of-work for the public reset request (LUM-65).
 
 Two things about the upstream library are load-bearing enough to state here,

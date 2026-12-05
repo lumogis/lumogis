@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Unit tests for the MCP supersede/archive tools (LUM-526).
 
 The conftest `MockMetadataStore.execute` is a no-op and `fetch_one` returns

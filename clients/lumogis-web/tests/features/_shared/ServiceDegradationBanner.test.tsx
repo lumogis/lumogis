@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-512 — graceful service-degradation banners.
 
@@ -42,9 +42,9 @@ describe("ServiceDegradationBanner (LUM-512)", () => {
     expect(screen.getByRole("status")).toHaveTextContent(/document search unavailable/i);
   });
 
-  it("shows a degraded status when the map is down", () => {
+  it("shows a degraded status when the knowledge graph is down", () => {
     render(<ServiceDegradationBanner health={makeHealth({ isGraphDown: true })} />);
-    expect(screen.getByRole("status")).toHaveTextContent(/the map is temporarily unavailable/i);
+    expect(screen.getByRole("status")).toHaveTextContent(/the knowledge graph is temporarily unavailable/i);
   });
 
   it("stacks multiple banners when several services are down", () => {

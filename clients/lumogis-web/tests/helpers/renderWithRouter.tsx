@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 /** Wrap Vitest RTL renders with react-router MemoryRouter (LUM-162). */
 
 import { render, type RenderOptions, type RenderResult } from "@testing-library/react";

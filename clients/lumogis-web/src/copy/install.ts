@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-988 — every word the "put Lumogis on your phone" surfaces show (the tour step, Settings →
 // Phone app, the iPhone sheet, the invite QR). Plain words, no paths or ids (help.ts style).

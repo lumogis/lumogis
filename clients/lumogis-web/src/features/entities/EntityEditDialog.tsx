@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // "Edit names" dialog (LUM-161) — rename an entry and edit its other names.
 // Owner-only; the caller (EntityCardPanel) decides when to offer it.
@@ -221,7 +221,7 @@ export function EntityEditDialog({
             </p>
           )}
           <p className="m-0 text-xs text-muted-foreground">
-            The map may show the old name for up to a day.
+            The knowledge graph may show the old name for up to a day.
           </p>
 
           {error !== null && <EditErrorMessage error={error} onReload={onReload} />}

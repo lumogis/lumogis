@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-141 — CI gate: the injection suite must stay green against live defences.
 
 Non-``known_gap`` cases are HARD requirements (a regression reds the build).

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
-// Admin → Data check (LUM-970): /api/v1/admin/integrity. The routes answer
+// Admin → Health and backups → Data check (LUM-970): /api/v1/admin/integrity. The routes answer
 // `{"error": "<code>"}`, which ApiError keeps as its JSON `detail`; `integrityErrorCode`
 // reads it back.
 

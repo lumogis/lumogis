@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // App-level React error boundary (LUM-211). Catches render-time crashes so the
 // user gets a friendly, actionable fallback instead of a white screen. Network

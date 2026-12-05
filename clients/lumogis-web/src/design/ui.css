@@ -126,3 +126,20 @@
     font-size: max(16px, 1em);
   }
 }
+
+/*
+ * LUM-1048 (P7): on a phone a Settings subpage has a sheet-style header — the round
+ * "Settings" back button (SettingsLayout, absolute top-left) and the page's h1 centred in
+ * the same row. Scoped to subpages (`data-settings-subpage`); the index keeps its header.
+ */
+@container settings (max-width: 719px) {
+  [data-settings-subpage] [data-slot="page-header"] > :first-child {
+    flex: 1 1 100%;
+  }
+  [data-settings-subpage] [data-slot="page-header-title"] {
+    justify-content: center;
+    text-align: center;
+    min-height: 2.75rem;
+    padding-inline: 3rem;
+  }
+}

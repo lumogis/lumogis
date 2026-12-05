@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Recipient suggestions for the composer (LUM-818).
 
 ``GET /api/v1/email/recipients`` — addresses the calling user already

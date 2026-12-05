@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // "Chats are saved" note (LUM-1047): shown on the chat screen until the first message is
 // sent on this device, then never again (the same sentence stays in the chat page's (i)).

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """PoC timings for large-document entity cascade batching (LUM-605).
 
 Measures per-entity ``project_entity`` (embed + Postgres + Qdrant) and

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Deterministic synthetic memory bank for the recall scale benchmark (LUM-542).
 
 ``generate_bank(n, seed=...)`` returns ``n`` memories for one ``(user_id, bank)``

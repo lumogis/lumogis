@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Pin the public surface of ``services.connector_credentials``.
 
 After the helper extraction into ``services/_credential_internals.py``

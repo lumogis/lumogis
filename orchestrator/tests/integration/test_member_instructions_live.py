@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Personal instructions on a real Postgres (LUM-1018).
 
 I1 migration 092 and its CHECK, I2 the upsert, I3 ``delete_user``, I4 export then import

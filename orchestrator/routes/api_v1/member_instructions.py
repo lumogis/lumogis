@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """``/api/v1/me/instructions`` — a member's own personal instructions (LUM-1018).
 
 The row is addressed only by the session's ``user_id``; there is no admin, household or

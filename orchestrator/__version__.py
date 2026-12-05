@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Lumogis Core version constant.
 
 Single source of truth for the running Core version, importable as:
@@ -20,4 +20,4 @@ packaging.version.Version.
 # release whose tree reports another version (LUM-980). It stayed "0.3.0rc1"
 # through 0.12.0 and 0.13.0, so those installs always saw "update available".
 # Raising it never breaks a capability: manifests ask for min_core_version 0.3.0rc1.
-__version__ = "0.15.0"
+__version__ = "0.16.0"

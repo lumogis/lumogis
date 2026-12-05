@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Web Push outbound delivery (browser subscriptions + VAPID + pywebpush).
 
 Phase 4A wires the sender plus a narrow hook (``ROUTINE_ELEVATION_READY``).

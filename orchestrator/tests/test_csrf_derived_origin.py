@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Derived origin, refresh-cookie flag and claim host guard (LUM-981, Pass 6).
 
 With ``LUMOGIS_PUBLIC_ORIGIN`` unset, ``require_same_origin`` judges a present

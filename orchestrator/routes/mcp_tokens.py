@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """HTTP routes for the per-user MCP token surface.
 
 Per plan ``mcp_token_user_map`` D12, two routers live here:

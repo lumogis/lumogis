@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Source detection reports reachability separately from emptiness (LUM-841).
 
 Before this, `detect_signal_source` collapsed two very different outcomes into

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Caddy site block for the household's secure address (LUM-331). Pure; no I/O.
 
 The block is written to ``{CADDY_HOME_DIR}/home.caddy`` and imported by the main

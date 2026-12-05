@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """paperless-ngx REST poller (read-only, LUM-281 v0.1).
 
 Uses ``Authorization: Token <token>`` per paperless-ngx API conventions.

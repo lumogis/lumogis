@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Operator entrypoints — runnable as ``python -m scripts.<name>``.
 
 This package is intentionally tiny: it exists only so individual

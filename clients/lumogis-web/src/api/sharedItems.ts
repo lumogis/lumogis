@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // The member's own household shared items (LUM-583):
 //   GET    /api/v1/me/shared-items                       — list what I've shared

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-656 — e2e for the LUM-642 /email surface: the nav gate, the three lanes,
 // rich cards, and the search hand-off. Desktop + mobile viewports.

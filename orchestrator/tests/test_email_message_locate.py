@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """One Message-ID lookup, shared by every call site (LUM-813).
 
 Two implementations used to ship. `email_attachment_ingest`'s read

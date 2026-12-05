@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-1014 — chat tools in a real browser, at desktop and phone width: the ‹ 2/2 › arrows
 // after an edit, "Fork from here", Markdown export, pinning, and the temporary chat.
@@ -20,8 +20,9 @@ import { test, expect, type Page } from "@playwright/test";
 import { hasSmokeCreds, loginWithSmokeCredentials, smokeCredsSkipMessage } from "./smoke-auth";
 
 const VIEWPORTS = [
-  { label: "1280", size: { width: 1280, height: 800 } },
-  { label: "390", size: { width: 390, height: 844 } },
+  { label: "1280", size: { width: 1280, height: 800 }, hasTouch: false },
+  // A phone: touch, so the chat list's rows have one "⋯" (LUM-1048 follow-up).
+  { label: "390", size: { width: 390, height: 844 }, hasTouch: true },
 ] as const;
 
 const MODELS = [{ id: "mock-a", label: "Mock A", enabled: true, is_local: true }];
@@ -115,6 +116,10 @@ async function setup(page: Page): Promise<Stub> {
     });
   });
   await page.route(/\/api\/v1\/conversations(\?.*)?$/, (r) => {
+    // LUM-1048: the list reads two sections; the household one is empty here.
+    if (new URL(r.request().url()).searchParams.get("section") === "household") {
+      return r.fulfill(ok({ conversations: [], next_cursor: null, pinned: [] }));
+    }
     const rows = stub.pinned ? [] : [summary(stub, CHAT)];
     return r.fulfill(ok({ conversations: rows, next_cursor: null, pinned: stub.pinned ? [summary(stub, CHAT)] : [] }));
   });
@@ -153,7 +158,7 @@ test.beforeEach(async ({ page }) => {
 
 for (const vp of VIEWPORTS) {
   test.describe(`LUM-1014 chat tools (${vp.label})`, () => {
-    test.use({ viewport: vp.size, acceptDownloads: true });
+    test.use({ viewport: vp.size, hasTouch: vp.hasTouch, acceptDownloads: true });
     test.skip(!hasSmokeCreds, smokeCredsSkipMessage);
 
     test("edit keeps both versions: the arrows switch back through POST /branch", async ({ page }) => {
@@ -185,7 +190,7 @@ for (const vp of VIEWPORTS) {
       await page.goto(`/chat/${CHAT}`);
       await expect(page.getByText("Answer to the edit")).toBeVisible({ timeout: 30_000 });
       // LUM-1047: Export moved into the top bar's "Chat options" menu.
-      await page.getByRole("button", { name: "Chat options" }).click();
+      await page.getByRole("button", { name: "Chat options", exact: true }).click();
       const [download] = await Promise.all([
         page.waitForEvent("download"),
         page.getByRole("menuitem", { name: "Markdown (.md)" }).click(),
@@ -202,7 +207,13 @@ for (const vp of VIEWPORTS) {
       await page.goto(`/chat/${CHAT}`);
       await expect(page.getByText("Answer to the edit")).toBeVisible({ timeout: 30_000 });
       if (vp.size.width < 900) await page.getByRole("button", { name: "Chats" }).click();
-      await page.getByRole("button", { name: "Pin Roof quote" }).first().click();
+      if (vp.hasTouch) {
+        // On a phone the row's actions are in its "Chat options" sheet.
+        await page.getByRole("button", { name: "Chat options for Roof quote" }).first().click();
+        await page.getByRole("dialog", { name: "Roof quote" }).getByRole("button", { name: "Pin", exact: true }).click();
+      } else {
+        await page.getByRole("button", { name: "Pin Roof quote" }).first().click();
+      }
       await expect.poll(() => stub.putBodies).toEqual([{ pinned: true }]);
       await expect(page.getByTestId("pinned-chats").first()).toContainText("Pinned");
     });

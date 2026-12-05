@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-645 — systematic opt-in mailbox organization service (email_organize).
 
 Unit-level coverage of the security/correctness-relevant logic with an in-memory

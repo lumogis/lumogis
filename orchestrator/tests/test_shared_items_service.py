@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-583 — list_my_shared_items: owner-scoped, projection-row read, resilient.
 
 The fake here is **column-aware**: each table's rows are stored under their

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """A member's personal instructions and the system-text block built from them (LUM-1018).
 
 One row per member in ``member_instructions``: "About you" and "How Lumogis should

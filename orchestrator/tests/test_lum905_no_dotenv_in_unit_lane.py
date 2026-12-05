@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """No ``.env`` file reaches the unit lane, wherever pytest is launched (LUM-905).
 
 ``orchestrator/main.py`` calls a bare ``load_dotenv()``. python-dotenv then walks

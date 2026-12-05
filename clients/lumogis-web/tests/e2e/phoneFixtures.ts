@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Route mocks with LONG names for the 390 px sweep (LUM-1016). An empty list cannot
 // overflow, so the data routes are served from here: every name is at least 80

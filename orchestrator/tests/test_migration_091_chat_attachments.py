@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Migration 091: ``chat_attachments`` (LUM-1017).
 
 The static half reads the SQL and always runs. The live half builds a pre-091 database

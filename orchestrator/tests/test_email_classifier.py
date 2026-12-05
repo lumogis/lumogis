@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Unit tests for services/email_classifier.py (LUM-170).
 
 Covers the fixed taxonomy, deterministic rules, and — the headline privacy

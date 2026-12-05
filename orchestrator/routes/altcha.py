@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Public ALTCHA challenge endpoint (LUM-65).
 
 Unauthenticated by necessity — the widget fetches a challenge before the user

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 // LUM-583 — MeSharedItemsView: lists the member's shares, per-row unshare calls
 // the correct per-type unpublish route and removes the row, empty + error states.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

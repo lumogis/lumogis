@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """The address each of the caller's mailboxes sends FROM (LUM-831).
 
 ``GET /api/v1/email/sending-addresses`` — one entry per mailbox the caller can

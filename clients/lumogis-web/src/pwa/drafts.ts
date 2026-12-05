@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // IndexedDB draft text only (Phase 3C). Keys are thread/capture identifiers — never
 // user email, JWT, or structured messages. Fail-soft when IDB unavailable.

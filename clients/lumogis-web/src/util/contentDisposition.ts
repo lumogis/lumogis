@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 /** Parse RFC 5987 / simple `filename="..."` from Content-Disposition. */
 export function parseFilenameFromContentDisposition(header: string | null): string | null {
   if (header == null || header.length === 0) return null;

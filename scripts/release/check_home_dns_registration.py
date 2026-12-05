@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Does the name service accept this release's registration value? (LUM-996)
 
 Reads DEFAULT_REGISTRATION_SECRET from Core's source and sends it to the name

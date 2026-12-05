@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Vitest unit — what is left of the per-tab thread store (LUM-994): the one-time
 // legacy reader and the sign-out wipe of its key. The reducer, the hook and the

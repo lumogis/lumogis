@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Tests for signals/digest.py per-user fanout.
 
 Pins the ADR 018 ntfy-migration behavior change: the digest enumerates

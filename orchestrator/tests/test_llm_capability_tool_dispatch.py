@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Phase 3B: ``try_run_oop_capability_tool`` + ``run_tool`` bridge for OOP names."""
 
 from __future__ import annotations

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Locked-hook isolation tests for the LUM-571 egress ceiling.
 
 The real ``tethered.activate(locked=True)`` installs a permanent process-wide

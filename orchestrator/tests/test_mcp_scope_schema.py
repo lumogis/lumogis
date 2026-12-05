@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """CI gate: MCP session/entity summary schemas MUST advertise ``scope``.
 
 The plan §6 (`personal_shared_system_memory_scopes`) requires that the

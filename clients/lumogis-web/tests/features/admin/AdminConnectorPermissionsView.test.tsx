@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 // Pass 6 — the household "What Lumogis may do" view: one row per changed setting,
 // a plain Select, Save, and "Back to the default" in the row menu.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

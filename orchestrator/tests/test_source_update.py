@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Route tests for the widened PATCH /sources/{id} — general source edit (LUM-837).
 
 ``test_source_mode_toggle.py`` keeps everything about ``full_ingest``; this file

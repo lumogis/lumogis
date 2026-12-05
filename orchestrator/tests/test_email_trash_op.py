@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-646 — adapter-level coverage of the cleanup write primitives on EmailImapSource:
 
 * ``apply_organize(op="trash")`` — resolves the provider's ``\\Trash`` SPECIAL-USE folder,

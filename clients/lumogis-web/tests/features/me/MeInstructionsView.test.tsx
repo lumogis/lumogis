@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-1018 — "How Lumogis answers you". What Core does with the text (adds it to the system
 // prompt of this member's chats only) is proved in pytest (test_chat_member_instructions,
@@ -202,7 +202,7 @@ describe("MeInstructionsView", () => {
     expect(await screen.findByLabelText("About you")).toHaveValue("back");
   });
 
-  it("W9 the privacy paragraph names the admin download and the online service, and links to Online or local AI", async () => {
+  it("W9 the privacy paragraph names the admin download and the online service, and links to AI models", async () => {
     mount();
     await screen.findByLabelText("About you");
     const text = document.body.textContent ?? "";
@@ -210,7 +210,7 @@ describe("MeInstructionsView", () => {
     expect(text).not.toContain("Only you");
     expect(text).toContain("a household admin can include them when downloading your data for you");
     expect(text).toContain("they are sent to that service with your message");
-    expect(screen.getByRole("link", { name: "Online or local AI" })).toHaveAttribute("href", "/settings/privacy");
+    expect(screen.getByRole("link", { name: "AI models" })).toHaveAttribute("href", "/settings/models");
   });
 
   it("W13 the boxes carry no maxLength (a browser counts UTF-16 units) and show an example line", async () => {

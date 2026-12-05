@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Contract tests for `models/webhook.py`.
 
 These tests pin the wire format every Core/KG webhook crosses. They run

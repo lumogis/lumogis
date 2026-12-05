@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Per-(user, signal) triage state — the spine of the LUM-641 email arc (LUM-643).
 
 Durable, Lumogis-owned status on each signal (``needs_you`` / ``good_to_know`` /

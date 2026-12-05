@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-744/835/836 — the batch route and the connect-time arm.
 
 Two things here are deliberately awkward to write, and both exist because review

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """``GET /api/v1/me/shell`` — what the navigation shell shows (LUM-993).
 
 One read-only answer to "which destinations does this user get?". Every flag is
@@ -56,12 +56,27 @@ def is_write_scope(scope: str) -> bool:
     return verb in _WRITE_VERBS
 
 
-def _email_connected(user: UserContext) -> bool:
-    # Same rule as the web client's `isEmailActivated` over `GET /api/v1/sources`.
+def _list_sources(user: UserContext) -> list:
+    # NOTE (LUM-1061, critique D7.2): the full ``list_sources`` (scheduler and
+    # credential reads) for three booleans; a ``COUNT`` by ``source_type`` would be
+    # cheaper. Read once per request and shared by the three flags below.
     from routes.signals import list_sources
 
-    sources = list_sources(user).get("sources") or []
-    return any(s.get("source_type") == "imap" for s in sources)
+    return list(list_sources(user).get("sources") or [])
+
+
+def _count_type(sources: list, types: frozenset[str]) -> int:
+    return sum(1 for s in sources if isinstance(s, dict) and s.get("source_type") in types)
+
+
+def _has_type(sources: list, types: frozenset[str]) -> bool:
+    # Same rule as the web client's `isEmailActivated` over `GET /api/v1/sources`.
+    return _count_type(sources, types) > 0
+
+
+_EMAIL_TYPES = frozenset({"imap"})
+_FEED_TYPES = frozenset({"rss", "page"})
+_PAPERLESS_TYPES = frozenset({"paperless"})
 
 
 def _has_sending_mailbox(user_id: str) -> bool:
@@ -104,6 +119,12 @@ def _online_ai_allowed(user_id: str) -> bool:
     )
 
 
+def _account_label(user_id: str) -> str | None:
+    from services import users
+
+    return users.display_label_for(user_id)
+
+
 def _knowledge_graph_on() -> bool:
     return config.get_graph_mode() != "disabled"
 
@@ -124,11 +145,16 @@ def get_my_shell_state(
         or _safe("capability_registry", _has_healthy_write_capability, False)
         or pending > 0
     )
+    sources = _safe("sources", lambda: _list_sources(user), [])
     return MeShellState(
-        email_connected=_safe("sources", lambda: _email_connected(user), False),
+        email_connected=_has_type(sources, _EMAIL_TYPES),
         can_act=can_act,
         pending_approvals=pending,
         voice_available=_safe("stt_backend", _voice_available, False),
         online_ai_allowed=_safe("privacy_mode", lambda: _online_ai_allowed(uid), False),
         knowledge_graph_on=_safe("graph_mode", _knowledge_graph_on, False),
+        feeds_on=_has_type(sources, _FEED_TYPES),
+        paperless_on=_has_type(sources, _PAPERLESS_TYPES),
+        mailbox_count=_count_type(sources, _EMAIL_TYPES),
+        account_label=_safe("account_label", lambda: _account_label(uid), None),
     )

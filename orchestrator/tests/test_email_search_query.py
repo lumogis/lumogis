@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Query normalisation and SQL shape for email search (LUM-819).
 
 Prefix matching (``:*``) cannot be expressed through ``websearch_to_tsquery``,

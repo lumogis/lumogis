@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """The egress ceiling allows Lumogis Home DNS and the in-network Caddy probe (LUM-331)."""
 
 from __future__ import annotations

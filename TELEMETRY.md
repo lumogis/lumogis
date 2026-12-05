@@ -28,7 +28,7 @@ When you configure a cloud LLM provider (Anthropic, OpenAI, etc.)
 and use cloud routing:
 - Document excerpts are sent to that provider's API for processing
 - This is disclosed in the UI before each cloud-routed query
-- You can disable cloud routing entirely in **Settings → Online or local AI** (the Household view, for admins)
+- You can disable cloud routing entirely in **Settings → AI models** (the Online AI section, for admins)
 - A member's personal instructions (Settings → How Lumogis answers you) are part of the system prompt of every chat of that member, so they go to an online model along with the message when you pick one and privacy mode allows it. They are not sent anywhere else, and nothing new is contacted.
 - Files and photos attached in a chat, including those attached earlier in the same chat, go to an online model when you pick one for that chat and privacy mode allows it; photos are sent as resized copies without location or camera data.
 

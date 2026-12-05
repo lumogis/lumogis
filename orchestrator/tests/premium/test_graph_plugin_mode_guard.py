@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Unit tests for the import-time GRAPH_MODE guard in `plugins/graph/__init__.py`.
 
 The plugin must NOT register hooks, schedule jobs, or expose a router when

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """``PaperlessPoller`` against a real paperless-ngx server (LUM-309, Pass 1).
 
 Every other paperless test in this repository monkeypatches

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Client-state boundary (LUM-886): which browser state belongs to the signed-in
 // household member, and what is removed when a member's session ends or a different

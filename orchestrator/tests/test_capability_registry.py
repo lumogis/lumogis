@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Tests for services/capability_registry.py and config helpers (Area 2).
 
 Uses httpx.MockTransport (built into httpx — no new test dependency) to

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Pydantic DTOs for the v1 web-client façade.
 
 Stable wire contract consumed by ``clients/lumogis-web`` (and any other
@@ -174,6 +174,23 @@ class ModelDescriptor(BaseModel):
 class ModelsResponse(BaseModel):
     model_config = _RES
     models: List[ModelDescriptor]
+    # LUM-1061. The one answer to "which model does a new chat start with". A
+    # configured model, not necessarily usable by this caller (keys are per person):
+    # the client starts on it only when its descriptor is ``enabled``.
+    default_model_id: Optional[str] = Field(
+        default=None,
+        description="The household default model for new chats; null when no model is configured.",
+    )
+
+
+class HouseholdDefaultModelRequest(BaseModel):
+    model_config = _REQ
+    model_id: str = Field(min_length=1, max_length=200)
+
+
+class HouseholdDefaultModelResponse(BaseModel):
+    model_config = _RES
+    default_model_id: str
 
 
 # ── Memory / search ──────────────────────────────────────────────────
@@ -1722,6 +1739,11 @@ class OllamaModelNameRequest(BaseModel):
     name: str
 
 
+# LUM-1061: whether a local model fits this computer's memory
+# (``services.admin_ollama.model_fit``).
+ModelFit = Literal["fits", "tight", "too_big"]
+
+
 class OllamaLocalModel(BaseModel):
     model_config = _RES
     name: str
@@ -1729,6 +1751,21 @@ class OllamaLocalModel(BaseModel):
     display_name: Optional[str] = None
     modified_at: Optional[str] = None
     details: Optional[dict[str, Any]] = None
+    memory_needed_bytes: Optional[int] = None
+    fit: Optional[ModelFit] = None
+
+
+class OllamaSuggestedModel(BaseModel):
+    """One row of the "Add a model" list (LUM-1061)."""
+
+    model_config = _RES
+    name: str
+    display_name: str
+    description: str
+    size_bytes: int
+    memory_needed_bytes: int
+    fit: Optional[ModelFit] = None
+    installed: bool
 
 
 class OllamaCatalogEntry(BaseModel):
@@ -1747,6 +1784,8 @@ class OllamaDiscoveryResponse(BaseModel):
     alias_map: dict[str, str]
     embedding_model: str
     default_model: Optional[str] = None
+    machine_memory_bytes: Optional[int] = None
+    suggestions: list[OllamaSuggestedModel] = Field(default_factory=list)
 
 
 class OllamaDeleteResponse(BaseModel):
@@ -1934,6 +1973,10 @@ class ConversationSummary(_ConversationShareMixin):
     scope: str = "personal"
     message_count: int | None = None
     pinned: bool = False  # LUM-1014: the owner pinned this saved chat
+    # LUM-1048 — "Shared by {member}" on another member's shared row (LUM-585 label:
+    # display name, else email local part; never the full email). None for the caller's
+    # own rows, a system row, or an owner who cannot be resolved.
+    shared_by: str | None = None
 
 
 # LUM-1013: the one home of both limits. The recorder imports them, and the migration test
@@ -2640,3 +2683,40 @@ class MeShellState(BaseModel):
         description="The effective privacy mode allows remote (online) AI models.",
     )
     knowledge_graph_on: bool = Field(description="The knowledge graph is enabled.")
+    feeds_on: bool = Field(
+        description="The user has at least one feed or web-page (rss/page) source.",
+    )
+    paperless_on: bool = Field(description="The user has at least one Paperless source.")
+    mailbox_count: int = Field(ge=0, description="How many email (IMAP) sources the user has.")
+    account_label: Optional[str] = Field(
+        description=(
+            "The signed-in user's display label (display name, else email local part); "
+            "null when unknown."
+        ),
+    )
+
+
+# ── Admin Apps (LUM-1061) ────────────────────────────────────────────
+
+AppPartId = Literal["email", "feeds", "paperless", "knowledge_graph", "voice"]
+AppPartStatus = Literal[
+    "on", "set_up", "not_set_up", "not_installed", "changing", "needs_attention"
+]
+
+
+class AdminAppPart(BaseModel):
+    model_config = _RES
+    id: AppPartId
+    status: AppPartStatus
+    members_set_up: Optional[int] = Field(
+        default=None,
+        ge=0,
+        description="Members with this part set up (email, feeds, paperless); null otherwise.",
+    )
+
+
+class AdminAppsResponse(BaseModel):
+    """Every optional part of Lumogis and its status. Counts only, never who."""
+
+    model_config = _RES
+    parts: list[AdminAppPart]

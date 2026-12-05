@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Lumogis Core MCP server surface (Area 4 ecosystem plumbing).
 
 Exposes a stable, community-tier subset of Lumogis as MCP tools so external

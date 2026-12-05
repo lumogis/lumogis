@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Message-text persistence through the ingest pipeline (LUM-819).
 
 `extract_text` already runs at ingest and its output is discarded. This is the

@@ -37,6 +37,11 @@ function DialogOverlay({
   )
 }
 
+/**
+ * LUM-1048 — a centred dialog at `sm+`; on a phone the same dialog is a bottom sheet
+ * (grabber, round X on the left, centred header). The popup sits in a `Viewport` sized
+ * to the visible screen (`.lumogis-layer-viewport`), so it never hides under the keyboard.
+ */
 function DialogContent({
   className,
   children,
@@ -48,32 +53,41 @@ function DialogContent({
   return (
     <DialogPortal>
       <DialogOverlay />
-      <DialogPrimitive.Popup
-        data-slot="dialog-content"
-        className={cn(
-          "fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl bg-popover p-4 text-sm text-popover-foreground ring-1 ring-foreground/10 duration-100 outline-none sm:max-w-sm data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
-          className
-        )}
-        {...props}
+      <DialogPrimitive.Viewport
+        data-slot="dialog-viewport"
+        className="lumogis-layer-viewport items-end justify-center sm:items-center"
       >
-        {children}
-        {showCloseButton && (
-          <DialogPrimitive.Close
-            data-slot="dialog-close"
-            render={
-              <Button
-                variant="ghost"
-                className="absolute top-2 right-2"
-                size="icon-sm"
-              />
-            }
-          >
-            <XIcon
-            />
-            <span className="sr-only">Close</span>
-          </DialogPrimitive.Close>
-        )}
-      </DialogPrimitive.Popup>
+        <DialogPrimitive.Popup
+          data-slot="dialog-content"
+          className={cn(
+            "relative z-50 grid w-full max-w-[calc(100%-2rem)] gap-4 rounded-xl bg-popover p-4 text-sm text-popover-foreground ring-1 ring-foreground/10 duration-100 outline-none sm:max-w-sm data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 max-sm:max-h-[calc(100%-1.5rem)] max-sm:max-w-none max-sm:overflow-y-auto max-sm:rounded-b-none max-sm:rounded-t-2xl max-sm:pb-[max(1rem,env(safe-area-inset-bottom))]",
+            className
+          )}
+          {...props}
+        >
+          <div
+            aria-hidden="true"
+            data-slot="sheet-grabber"
+            className="mx-auto -mt-2 h-1 w-9 shrink-0 rounded-full bg-muted-foreground/30 sm:hidden"
+          />
+          {children}
+          {showCloseButton && (
+            <DialogPrimitive.Close
+              data-slot="dialog-close"
+              aria-label="Close"
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  className="absolute top-2 right-2 max-sm:top-3 max-sm:right-auto max-sm:left-3 max-sm:size-[44px] max-sm:rounded-full max-sm:border max-sm:border-border max-sm:bg-card max-sm:shadow-sm"
+                />
+              }
+            >
+              <XIcon aria-hidden="true" />
+            </DialogPrimitive.Close>
+          )}
+        </DialogPrimitive.Popup>
+      </DialogPrimitive.Viewport>
     </DialogPortal>
   )
 }
@@ -82,7 +96,18 @@ function DialogHeader({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       data-slot="dialog-header"
-      className={cn("flex flex-col gap-2", className)}
+      className={cn("flex flex-col gap-2 max-sm:px-10 max-sm:text-center", className)}
+      {...props}
+    />
+  )
+}
+
+/** The optional action on the right of a dialog's header row (LUM-1048). */
+function DialogAction({ className, ...props }: React.ComponentProps<"div">) {
+  return (
+    <div
+      data-slot="dialog-action"
+      className={cn("absolute top-3 right-3 flex items-center", className)}
       {...props}
     />
   )
@@ -146,6 +171,7 @@ function DialogDescription({
 
 export {
   Dialog,
+  DialogAction,
   DialogClose,
   DialogContent,
   DialogDescription,

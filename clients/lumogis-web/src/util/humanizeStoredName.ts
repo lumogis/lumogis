@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Derive a human filename from stored document names / paths (never show raw
 // hash prefixes or workspace upload paths as primary titles).

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-881 — the exact sentence and link that explain why cloud models are off
 // because of privacy mode (ADR 147). Pure: no React, no fetching. The
@@ -16,8 +16,10 @@ export interface PrivacyHintCopy {
   linkLabel: string | null;
 }
 
-export const ADMIN_PRIVACY_PATH = "/settings/privacy?view=household";
-export const ME_PRIVACY_PATH = "/settings/privacy";
+// LUM-1061: online or local AI is a block of Settings → AI models; the page shows
+// the household switch to admins and the member's own choice to members.
+export const ADMIN_PRIVACY_PATH = "/settings/models";
+export const ME_PRIVACY_PATH = "/settings/models";
 
 /** True when the caller's model list contains a model blocked by privacy mode. */
 export function catalogHasPrivacyBlock(models: readonly ModelDescriptor[]): boolean {

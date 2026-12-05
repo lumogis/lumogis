@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // The activity table, on the shared components (LUM-993 plan B Pass 6). One
 // table for both views; on a phone each row stacks (the header hides, the

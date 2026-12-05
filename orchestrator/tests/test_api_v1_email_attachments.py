@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Route-level tests for the LUM-695 attachment surface, through TestClient.
 
 Asserted at the route layer because these are route-layer contracts: the header

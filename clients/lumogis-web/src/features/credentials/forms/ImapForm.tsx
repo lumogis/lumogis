@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-846 — the password is required on EVERY save, including edits. Same fix
 // and same reasoning as `CalDavForm`; see `./secrets.ts`.

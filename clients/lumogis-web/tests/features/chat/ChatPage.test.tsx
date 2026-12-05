@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Vitest unit — ChatPage end-to-end (component-level) smoke.
 //
@@ -28,6 +28,7 @@
 // orchestrator/tests/test_me_onboarding_routes.py. The first-admin boot states are pinned in
 // tests/auth/setupBoot.test.tsx (LUM-981).
 
+import { SidebarSlotHarness } from "../../helpers/sidebarSlotHarness";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -259,10 +260,13 @@ function renderChat(
 ) {
   return renderWithRouter(
     <AuthProvider client={client} tokens={tokens}>
-      <Routes>
-        <Route path="/chat/temporary" element={<ChatPage key="temporary" temporary />} />
-        <Route path="/chat/:conversationId?" element={<ChatPage key="saved" />} />
-      </Routes>
+      {/* LUM-1048: the chat list lives in the shell's sidebar slot. */}
+      <SidebarSlotHarness>
+        <Routes>
+          <Route path="/chat/temporary" element={<ChatPage key="temporary" temporary />} />
+          <Route path="/chat/:conversationId?" element={<ChatPage key="saved" />} />
+        </Routes>
+      </SidebarSlotHarness>
       <LocationProbe />
     </AuthProvider>,
     { initialEntries: [{ pathname: "/chat", ...(entry.path ? parseEntry(entry.path) : {}), state: entry.state }] },
@@ -1163,6 +1167,24 @@ describe("ChatPage — saved chats (LUM-994): which chat is open", () => {
     expect(screen.queryByText("Roof A")).not.toBeInTheDocument();
     expect(core.deleted.has(CHAT_ID)).toBe(true);
   });
+
+  it("on a touch screen the row's Chat options sheet deletes the open chat the same way", async () => {
+    const user = userEvent.setup();
+    const core = withChat();
+    renderChat(buildClient({ core }), undefined, { path: `/chat/${CHAT_ID}` });
+    await screen.findByText("Roof A");
+
+    // The top bar's menu keeps its own name; the row's button names its chat.
+    expect(screen.getByRole("button", { name: "Chat options" })).toBeInTheDocument();
+    await user.click(await screen.findByRole("button", { name: "Chat options for Roof" }));
+    const sheet = await screen.findByRole("dialog", { name: "Roof" });
+    await user.click(within(sheet).getByRole("button", { name: "Delete chat" }));
+    await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Delete chat" }));
+
+    await waitFor(() => expect(here()).toBe("/chat"));
+    expect(getLastOpenConversationId()).toBeNull();
+    expect(core.deleted.has(CHAT_ID)).toBe(true);
+  });
 });
 
 describe("ChatPage — saved chats (LUM-994): old tabs, summary-only and shared chats", () => {
@@ -1432,7 +1454,7 @@ describe("ChatPage — empty library (LUM-853)", () => {
     });
     renderChat(client);
     const heading = await screen.findByRole("heading", { name: EMPTY_TITLE });
-    expect(screen.getByRole("link", { name: "Connect a source" })).toHaveAttribute("href", "/settings/sources");
+    expect(screen.getByRole("link", { name: "Add a feed or web page" })).toHaveAttribute("href", "/settings/feeds");
     expect(screen.getByRole("link", { name: "Upload a file" })).toHaveAttribute("href", "/documents");
 
     const log = screen.getByRole("region", { name: /conversation transcript/i });
@@ -1458,7 +1480,7 @@ describe("ChatPage — empty library (LUM-853)", () => {
     await screen.findByRole("combobox", { name: "Model" });
     await screen.findByTestId("wow-gate");
     expect(screen.queryByRole("heading", { name: EMPTY_TITLE })).toBeNull();
-    expect(screen.queryByRole("link", { name: "Connect a source" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Add a feed or web page" })).toBeNull();
     expect(screen.getByText(help.chat.history)).toBeInTheDocument();
   });
 
@@ -1475,7 +1497,7 @@ describe("ChatPage — empty library (LUM-853)", () => {
     await screen.findByRole("combobox", { name: "Model" });
     await waitFor(() => expect(documentsCalls(fetchImpl)).toBeGreaterThan(0));
     expect(screen.queryByRole("heading", { name: EMPTY_TITLE })).toBeNull();
-    expect(screen.queryByRole("link", { name: "Connect a source" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Add a feed or web page" })).toBeNull();
   });
 
   it("5 flips to normal chat when a document lands (SSE path)", async () => {
@@ -1557,7 +1579,7 @@ describe("ChatPage — empty library (LUM-853)", () => {
     });
     renderChat(client);
     await screen.findByRole("heading", { name: EMPTY_TITLE });
-    expect(screen.getByRole("link", { name: "Connect a source" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Add a feed or web page" })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Sign in" })).toBeNull();
   });
 });
@@ -2882,7 +2904,9 @@ describe("ChatPage — polish part A (LUM-1047)", () => {
     savedChat(core, { readOnly: true, isOwner: false, summary: "A summary" });
     renderChat(buildClient({ core }), undefined, { path: `/chat/${CHAT_ID}` });
     await screen.findByLabelText("Chat");
-    await waitFor(() => expect(screen.getByRole("button", { name: "Start a new chat" })).toBeInTheDocument());
+    // LUM-1048: with the chat list in the sidebar the top bar has no "Start a new chat";
+    // the list's "New chat" pill is the rendered-page signal instead.
+    await waitFor(() => expect(screen.getByRole("button", { name: "New chat" })).toBeInTheDocument());
     expect(screen.queryByRole("button", { name: "Chat options" })).toBeNull();
   });
 

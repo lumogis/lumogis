@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-962 — ``services.permission_connectors``: which connectors are Ask/Do-settable.
 
 Includes the ADR 220 parity test: ``PUT /me/permissions`` and Approvals'

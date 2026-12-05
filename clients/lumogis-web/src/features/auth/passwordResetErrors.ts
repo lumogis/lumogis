@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Plain sentences for the forgot / reset password pages (LUM-1016). The api
 // module throws PasswordResetError (an Error carrying the server's machine

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Phase 3B closeout: OOP route ContextVar isolation, run_tool gating, stream cleanup."""
 
 from __future__ import annotations

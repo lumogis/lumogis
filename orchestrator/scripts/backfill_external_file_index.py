@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Backfill `file_index` rows for documents ingested before LUM-724.
 
 Both external ingest paths now write a `file_index` row, so `/documents` lists

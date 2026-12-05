@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-988 — type (or correct) this computer's home network address. Phone page only; the tour
 // never renders an input. It never calls Core itself: the one-time look-up for an admin lives in

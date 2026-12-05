@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Probabilistic entity deduplication — Pass 4b of the KG Quality Pipeline.
 
 Uses Splink with DuckDB as the in-process compute backend.  No separate

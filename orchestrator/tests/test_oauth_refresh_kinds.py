@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """An OAuth refresh failure says which kind it is (LUM-757).
 
 ADR 195 gave mailbox health four codes — ``credential`` / ``egress_blocked`` /

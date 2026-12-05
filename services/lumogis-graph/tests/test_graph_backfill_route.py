@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """``POST /graph/backfill`` and its background runner (LUM-54, was BL-033).
 
 Ported from Core's ``orchestrator/tests/premium/test_graph_reconcile.py::

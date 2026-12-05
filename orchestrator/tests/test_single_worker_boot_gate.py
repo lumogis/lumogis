@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Boot-time gate tests for the single-worker refusal (LUM-832).
 
 ``WEB_CONCURRENCY`` / ``--workers`` above 1 must **refuse** the boot rather

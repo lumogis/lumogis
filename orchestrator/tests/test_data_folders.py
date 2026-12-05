@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Mount check and shared folder helpers (LUM-970 Pass 1).
 
 The metadata store is an in-memory fake that models ``data_folder_marks``,

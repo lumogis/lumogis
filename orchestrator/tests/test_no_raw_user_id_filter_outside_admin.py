@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Acceptance #4 grep gate for personal/shared/system memory scopes.
 
 Plan: ``.cursor/plans/personal_shared_system_memory_scopes.plan.md`` §10 #4.

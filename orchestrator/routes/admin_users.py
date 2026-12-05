@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Admin-only user management endpoints.
 
 Mounted at ``/api/v1/admin/users`` per the family-LAN multi-user plan §11.

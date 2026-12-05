@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Clean a model's text before parsing it as JSON.
 
 Small local models often wrap a JSON answer in a markdown code fence

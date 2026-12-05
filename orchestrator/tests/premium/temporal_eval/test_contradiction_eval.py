@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Opt-in contradiction-judgment eval runner (LUM-104 Stage-2 gate artefact).
 
 Runs the REAL judge model against every hand-graded pair in ``pairs.jsonl``

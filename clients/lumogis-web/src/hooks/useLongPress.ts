@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // A long press on touch or pen (LUM-1047): fires once after `ms` (default 500) of a still
 // press, and is cancelled by a move beyond `moveTolerancePx` (default 10), release, cancel or

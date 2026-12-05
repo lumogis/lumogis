@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Claim-and-run bridge for Postgres ``action_proposals`` (LUM-123, LUM-762).
 
 ``actions.executor.execute`` stays the sole execution entry point; this module

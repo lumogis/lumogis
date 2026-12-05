@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-648 (Fable R3 D6.1) — the notify_on_signals toggle must hit the REAL route
 // `PATCH /api/v1/notifications/subscriptions/{id}` (there is NO `/preferences`

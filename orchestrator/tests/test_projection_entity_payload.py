@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """``project_entity`` writes the existing row's id into the point payload (LUM-965).
 
 A projection row a merge moved keeps the id minted for the entry that was merged

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Tests for adapters/ntfy_notifier.py.
 
 Pins per-user resolution behavior introduced in the ADR 018 ntfy

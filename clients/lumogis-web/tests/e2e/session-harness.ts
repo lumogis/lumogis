@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Playwright session/end harness for the conversation-history e2e (LUM-414).
 // Drives the REAL backend: enqueues a session end via POST /session/end and

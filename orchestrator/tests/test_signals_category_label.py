@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Route tests for cross-user slug->label resolution on GET /signals (LUM-632).
 
 `signals.category` is a slug resolved to a human label via a *user's* taxonomy

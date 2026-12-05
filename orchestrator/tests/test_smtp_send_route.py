@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Route-logic tests for PUT /me/email-sources/{id}/smtp (LUM-650).
 
 Calls the route function directly with a fake user + monkeypatched credential /

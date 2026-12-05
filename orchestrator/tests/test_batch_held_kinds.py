@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Held batch kinds (LUM-1009): a kind whose ``ready`` check says "not now" is not claimed.
 
 The SQL itself is proven against live Postgres in

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Dates use the local-time constructor, so the tests do not depend on the runner's time zone.
 import { describe, expect, it } from "vitest";

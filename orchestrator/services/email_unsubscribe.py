@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """``List-Unsubscribe`` parsing and per-sender persistence (LUM-697).
 
 **This module must never gain an HTTP client.** A ``https:`` unsubscribe URI is

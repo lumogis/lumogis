@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Layer 2 of LUM-625 — the email-IMAP Squid egress **allow-file** generator.
 
 Layer 1 (``egress_guard.imap_egress_scope``) is the real, per-connection,

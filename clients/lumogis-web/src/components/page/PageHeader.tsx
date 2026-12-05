@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Every page starts the same way (LUM-993): one title, one line saying what the
 // page is for, an optional (i), and at most one main action.
@@ -34,9 +34,9 @@ export function PageHeader({
 }: PageHeaderProps): JSX.Element | null {
   if (hidden) return null;
   return (
-    <header className="mb-6 flex flex-wrap items-start justify-between gap-3">
+    <header data-slot="page-header" className="mb-6 flex flex-wrap items-start justify-between gap-3">
       <div className="min-w-0 space-y-1.5">
-        <div className="flex items-center gap-1">
+        <div data-slot="page-header-title" className="flex items-center gap-1">
           <h1 ref={headingRef} tabIndex={headingTabIndex} className="m-0 min-w-0 break-words text-2xl font-semibold tracking-tight">
             {title}
           </h1>

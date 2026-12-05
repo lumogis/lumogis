@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 // LUM-885 — AdminUsersView says what a password reset, demotion or deletion revokes.
 // Kept apart from AdminUsersView.test.tsx, which another branch edits.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

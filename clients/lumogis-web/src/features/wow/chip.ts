@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // The suggestion chip under the chat composer (LUM-993 Pass 2b). Applied to a ui Button
 // (variant="outline"): only the pill shape, wrapping and height differ from the default.

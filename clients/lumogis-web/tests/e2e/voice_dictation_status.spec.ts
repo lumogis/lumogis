@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-995 — Playwright: dictation says what is happening, in visible text.
 //
@@ -42,6 +42,8 @@ async function openChat(page: Page): Promise<void> {
       contentType: "application/json",
       body: JSON.stringify({
         email_connected: false,
+        feeds_on: false,
+        paperless_on: false,
         can_act: false,
         pending_approvals: 0,
         online_ai_allowed: false,

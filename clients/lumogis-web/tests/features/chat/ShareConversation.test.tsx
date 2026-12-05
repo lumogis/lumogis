@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 // LUM-582 Rung 1 — ShareConversation: editable summary share, snapshot notice,
 // non-owner read-only, can_share disable, edit-preservation prefill.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

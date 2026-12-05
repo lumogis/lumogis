@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Generate librechat.yaml dynamically from current model state.
 
 Reads models.yaml + live Ollama state to produce modelSpecs entries with

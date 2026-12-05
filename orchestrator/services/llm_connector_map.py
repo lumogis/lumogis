@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LLM provider key resolution via the per-user connector credentials substrate.
 
 Translates ``config/models.yaml``'s ``api_key_env`` strings into the

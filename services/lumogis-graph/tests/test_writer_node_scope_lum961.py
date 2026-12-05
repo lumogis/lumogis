@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Every graph node a writer creates carries ``scope`` (LUM-961, ADR 015).
 
 ``visible_cypher_fragment`` admits ``scope = 'personal' AND user_id = me`` and

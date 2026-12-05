@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """The start-up Ollama model download (LUM-1009).
 
 ``ollama_client`` is faked at its two functions and the clock is a hand-advanced fake;

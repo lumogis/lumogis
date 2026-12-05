@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-758 — the egress-proxy watcher's pure shell functions.
 
 These run the real `docker/egress-proxy/entrypoint.sh` under bash with a fake

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Every Settings page has exactly one header, rendered by the frame (LUM-993
 // Pass 3): SettingsPage renders <PageHeader> for every entry in settingsNav, so
@@ -17,10 +17,22 @@ const read = (rel: string) => readFileSync(path.join(src, rel), "utf8");
 /** Source without comments, so a comment that mentions <h1> is not a heading. */
 const code = (text: string) => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
 
-/** Views settingsNav renders: every `../area/File` import in settingsNav.ts. */
+const VIEW_IMPORT = /from "\.\.\/(admin|me|signals|audit|models|email)\/(\w+)";/g;
+
+/**
+ * Views settingsNav renders: every `../area/File` import in settingsNav.ts, and
+ * (LUM-1061) the views the composed pages (AI models, Email, Knowledge graph) embed.
+ */
 function settingsViewFiles(): string[] {
   const nav = read("features/settings/settingsNav.ts");
-  return [...nav.matchAll(/from "\.\.\/(admin|me|signals|audit)\/(\w+)";/g)].map((m) => `features/${m[1]}/${m[2]}.tsx`);
+  const direct = [...nav.matchAll(VIEW_IMPORT)].map((m) => `features/${m[1]}/${m[2]}.tsx`);
+  const nested = direct
+    .filter((f) => /features\/(models|email)\/|KnowledgeGraphPage/.test(f))
+    .flatMap((f) => [...read(f).matchAll(VIEW_IMPORT)].map((m) => `features/${m[1]}/${m[2]}.tsx`));
+  const local = direct
+    .filter((f) => f.startsWith("features/models/"))
+    .flatMap((f) => [...read(f).matchAll(/from "\.\/(\w+)";/g)].map((m) => `features/models/${m[1]}.tsx`));
+  return [...new Set([...direct, ...nested, ...local])];
 }
 
 /** Problems in one view's source: its own page title. */
@@ -49,7 +61,7 @@ describe("Settings page headers", () => {
 
   it("no file under the old Settings folders renders a bare <h1>", () => {
     const offenders: string[] = [];
-    for (const dir of ["features/me", "features/admin", "features/signals", "features/audit", "features/settings"]) {
+    for (const dir of ["features/me", "features/admin", "features/signals", "features/audit", "features/settings", "features/models", "features/email"]) {
       for (const f of readdirSync(path.join(src, dir))) {
         if (f.endsWith(".tsx") && /<h1[\s>]/.test(code(read(`${dir}/${f}`)))) offenders.push(`${dir}/${f}`);
       }

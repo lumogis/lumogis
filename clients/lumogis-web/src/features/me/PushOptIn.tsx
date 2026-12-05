@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Phase 4C — enrol this browser for Web Push via user gesture only.
 // Phase 4D — SW push + notificationclick in `src/pwa/sw.ts` + `src/pwa/swPush.ts` — see README.

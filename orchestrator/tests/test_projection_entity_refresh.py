@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """``refresh_entity_projection`` is update-only and re-checks the row (LUM-1023).
 
 An edit refreshes the entry's shared/system projections after commit. The refresh

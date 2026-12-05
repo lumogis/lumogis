@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Runs the Data check one at a time under a Postgres advisory lock (LUM-970 Pass 2).
 
 ``start_run`` takes the lock on the calling thread (a request thread, or the

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Lightweight, cached per-service health for the web client (LUM-512).
 
 The admin stack-status snapshot is rich but admin-only. The web client needs a

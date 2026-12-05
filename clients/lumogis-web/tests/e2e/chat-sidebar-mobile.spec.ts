@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-420 — Playwright mobile smoke for the collapsible conversation sidebar.
 // Parent: LUM-162 (conversation history UI). The /chat layout is a CSS grid
@@ -11,6 +11,9 @@
 //
 // LUM-994: the list is one "Chats" list of saved chats; the old "Open in this tab"
 // section (per-tab threads) is gone, so no heading of that name may appear.
+//
+// LUM-1048: the desktop case is rewritten on purpose — one sidebar holds the navigation
+// and the chat list; the three-column layout (with a "Conversations" column) is gone.
 //
 // Harness contract (same as chat-conversation-history / phase_2b specs):
 //   * The Lumogis stack must be running (Caddy + lumogis-web + orchestrator +
@@ -50,31 +53,35 @@ test.describe("Chat conversation sidebar — responsive collapse", () => {
     const sheet = page.getByRole("dialog", { name: "Chats" });
     await expect(sheet.getByTestId("conversation-sidebar")).toBeVisible();
     await expect(sheet.getByRole("heading", { name: "Open in this tab" })).toHaveCount(0);
+    // LUM-1048: every sheet has a named Close.
+    await expect(sheet.getByRole("button", { name: "Close" })).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(sheet).toHaveCount(0);
 
     await expectNoPageHorizontalOverflow(page);
   });
 
-  test("desktop (1280x900): sidebar sits beside the transcript", async ({ page }) => {
+  // LUM-1048: one desktop sidebar. The chat list is INSIDE the app's sidebar (the primary
+  // navigation), left of the chat; there is no separate "Conversations" column any more.
+  test("desktop (1280x900): the chat list is in the app's sidebar, left of the chat", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 900 });
     await loginWithSmokeCredentials(page);
     await page.goto("/chat");
     await dismissOnboardingIfPresent(page);
 
-    const sidebar = page.getByRole("complementary", { name: /conversations/i });
+    const nav = page.getByRole("navigation", { name: "Primary navigation" });
+    const slot = nav.getByTestId("sidebar-chats");
     const main = page.getByRole("region", { name: /^chat$/i });
-    await expect(sidebar).toBeVisible();
+    await expect(slot.getByTestId("conversation-sidebar")).toBeVisible();
     await expect(main).toBeVisible();
-    await expect(sidebar.getByRole("heading", { name: "Chats" })).toBeVisible();
+    await expect(slot.getByRole("heading", { name: "Chats" })).toBeVisible();
     await expect(page.getByRole("heading", { name: "Open in this tab" })).toHaveCount(0);
+    await expect(page.getByRole("complementary", { name: /conversations/i })).toHaveCount(0);
 
-    const sb = await sidebar.boundingBox();
+    const sb = await slot.boundingBox();
     const mb = await main.boundingBox();
     expect(sb).not.toBeNull();
     expect(mb).not.toBeNull();
-    // Two-column: sidebar is left of the transcript and they share a row.
     expect(sb!.x + sb!.width).toBeLessThanOrEqual(mb!.x + 2);
-    expect(Math.abs(sb!.y - mb!.y)).toBeLessThanOrEqual(8);
   });
 });

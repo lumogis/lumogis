@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Search & retrieval admin settings (LUM-159). Reads/writes the reranker
 // toggle via the shared legacy `/settings` endpoint.

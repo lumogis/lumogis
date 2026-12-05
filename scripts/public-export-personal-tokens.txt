@@ -22,9 +22,8 @@
 # ----------------------------
 # 1. DISTINCTIVE TOKENS ONLY. Common given names are used legitimately as generic test
 #    fixtures across the tree (e.g. "Alex" as a display_name in
-#    orchestrator/tests/test_admin_users_display_name.py), and `thomas` appears in the
-#    MAINTAINER'S OWN COPYRIGHT NOTICE ("Copyright (C) 2026 Thomas Kohlborn, trading as
-#    Lumogis") and in ADR decision attributions. Blocking those would suppress authorship
-#    evidence and break the build on legitimate content.
+#    orchestrator/tests/test_admin_users_display_name.py), and `thomas` appears in ADR
+#    decision attributions. Blocking those would suppress authorship evidence and break
+#    the build on legitimate content.
 # 2. A gate that fails on legitimate content gets disabled, which is worse than no gate.
 # 3. Never remove a token to make the gate pass — scrub the content instead.

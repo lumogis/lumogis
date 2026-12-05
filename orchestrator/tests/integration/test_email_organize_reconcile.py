@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-645 — email_organize reconcile/undo against REAL Postgres (LUM-678).
 
 The house fake store string-matches SQL and cannot execute the per-op category-scoped

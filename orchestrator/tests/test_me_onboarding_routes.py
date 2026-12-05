@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Route tests for ``GET``/``PATCH /api/v1/me/onboarding`` (LUM-165)."""
 
 from __future__ import annotations

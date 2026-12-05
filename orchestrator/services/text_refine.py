@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """On-demand, on-box text refine for the email composer (LUM-684).
 
 ``refine_text`` rewrites the user's *own* composer body per a preset or a

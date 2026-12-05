@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // One Settings (LUM-993 Pass 3), against a running stack with smoke credentials:
 // /settings/... loads and reloads as Lumogis Web while the legacy /settings API
@@ -26,15 +26,15 @@ const OLD: Array<[string, string, string]> = [
   ["/me/profile", "/settings/profile", "Profile"],
   ["/me/appearance", "/settings/appearance", "Look and feel"],
   ["/me/notifications", "/settings/notifications", "Notifications"],
-  ["/me/email-signals", "/settings/email", "Email accounts"],
-  ["/me/email-labels", "/settings/email-labels", "Email labels and rules"],
-  ["/me/relevance", "/settings/what-matters", "What matters to you"],
-  ["/me/sources", "/settings/sources", "Documents, feeds and pages"],
+  ["/me/email-signals", "/settings/email", "Email"],
+  ["/me/email-labels", "/settings/email#labels", "Email"],
+  ["/me/relevance", "/settings/email#what-matters", "Email"],
+  ["/me/sources", "/settings/feeds", "Feeds and web pages"],
   ["/me/connectors", "/settings/connections", "Connected services"],
-  ["/me/llm-providers", "/settings/ai-services", "AI services"],
+  ["/me/llm-providers", "/settings/models", "AI models"],
   ["/me/mcp-tokens", "/settings/connected-apps", "Connected AI apps"],
   ["/me/permissions", "/settings/permissions", "What Lumogis may do"],
-  ["/me/privacy-mode", "/settings/privacy", "Online or local AI"],
+  ["/me/privacy-mode", "/settings/models", "AI models"],
   ["/me/shared-items", "/settings/shared", "Shared with the household"],
   ["/me/wont-learn", "/settings/wont-learn", "Names Lumogis won't learn"],
   ["/me/export", "/settings/export", "Download my data"],
@@ -50,8 +50,17 @@ const OLD: Array<[string, string, string]> = [
   ["/admin/audit", "/settings/activity?view=household", "Activity"],
   ["/admin/diagnostics", "/settings/diagnostics", "Diagnostics"],
   ["/admin/system-status", "/settings/health", "Health and backups"],
-  ["/admin/privacy-mode", "/settings/privacy?view=household", "Online or local AI"],
-  ["/admin/search-settings", "/settings/search-ranking", "Better search ranking"],
+  ["/admin/privacy-mode", "/settings/models", "AI models"],
+  ["/admin/search-settings", "/settings/models", "AI models"],
+  ["/admin/integrity", "/settings/health#data-check", "Health and backups"],
+  // LUM-1061: the Settings slugs that were retired.
+  ["/settings/ai-services", "/settings/models", "AI models"],
+  ["/settings/privacy", "/settings/models", "AI models"],
+  ["/settings/search-ranking", "/settings/models", "AI models"],
+  ["/settings/data-check", "/settings/health#data-check", "Health and backups"],
+  ["/settings/email-labels", "/settings/email#labels", "Email"],
+  ["/settings/what-matters", "/settings/email#what-matters", "Email"],
+  ["/settings/sources", "/settings/feeds", "Feeds and web pages"],
   ["/admin/knowledge-graph", "/settings/knowledge-graph", "Knowledge graph"],
   ["/admin/secure-address", "/settings/home-address", "Home address"],
   ["/admin/feature-flags", "/settings/feature-flags", "Feature flags"],
@@ -114,10 +123,10 @@ test.describe("Settings, wide screen", () => {
     await loginWithSmokeCredentials(page);
     await page.goto("/settings/profile");
     const menu = page.getByRole("navigation", { name: "Settings" });
-    for (const g of ["You", "Email and documents", "Connections", "Privacy and control", "Household"]) {
+    for (const g of ["You", "AI models", "Privacy and data", "Apps", "Household"]) {
       await expect(menu.getByRole("heading", { name: g })).toBeVisible();
     }
-    await expect(menu.getByRole("button", { name: "Advanced" })).toBeVisible();
+    await expect(menu.getByText("Advanced")).toHaveCount(0);
 
     for (const [from, to, title] of OLD) {
       await page.goto(from);

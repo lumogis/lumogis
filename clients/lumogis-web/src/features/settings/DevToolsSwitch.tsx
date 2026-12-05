@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // "Show developer tools" (LUM-993 Pass 3), admins only. At the foot of the wide
 // Settings menu and of the Settings index, so it is reachable on a phone too.

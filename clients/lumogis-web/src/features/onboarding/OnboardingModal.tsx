@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 
 import { useCallback, useMemo, useRef, useState, type JSX } from "react";
 import { useNavigate } from "react-router-dom";
@@ -175,6 +175,7 @@ export function OnboardingModal({
         if (!next) onSkip();
       }}
     >
+      {/* LUM-1048 (P5): no X on purpose — its own Skip and Continue are the exits. */}
       <DialogContent showCloseButton={false} className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{stepLabel}</DialogTitle>

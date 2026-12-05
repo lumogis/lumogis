@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Harness for ``scripts/check-exec-bits.sh`` (LUM-784).
 
 Builds a throwaway git repo so the check's contract is exercised on the INDEX

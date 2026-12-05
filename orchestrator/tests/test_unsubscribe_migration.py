@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Migration 065 shape (LUM-697) — static SQL assertions, no DB required.
 
 Mirrors the existing migration-shape tests in this suite. The real round-trip is

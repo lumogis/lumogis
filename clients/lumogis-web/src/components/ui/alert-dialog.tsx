@@ -38,9 +38,15 @@ function AlertDialogOverlay({
   )
 }
 
+/**
+ * LUM-1048 — a confirmation is centred at `sm+` and a bottom sheet on a phone (grabber,
+ * centred header, full-width buttons). It has **no X**: an alert dialog must be answered,
+ * and its Cancel is the close (WAI-ARIA alertdialog).
+ */
 function AlertDialogContent({
   className,
   size = "default",
+  children,
   ...props
 }: AlertDialogPrimitive.Popup.Props & {
   size?: "default" | "sm"
@@ -48,15 +54,27 @@ function AlertDialogContent({
   return (
     <AlertDialogPortal>
       <AlertDialogOverlay />
-      <AlertDialogPrimitive.Popup
-        data-slot="alert-dialog-content"
-        data-size={size}
-        className={cn(
-          "group/alert-dialog-content fixed top-1/2 left-1/2 z-50 grid w-full -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl bg-popover p-4 text-popover-foreground ring-1 ring-foreground/10 duration-100 outline-none data-[size=default]:max-w-xs data-[size=sm]:max-w-xs data-[size=default]:sm:max-w-sm data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
-          className
-        )}
-        {...props}
-      />
+      <AlertDialogPrimitive.Viewport
+        data-slot="alert-dialog-viewport"
+        className="lumogis-layer-viewport items-end justify-center sm:items-center"
+      >
+        <AlertDialogPrimitive.Popup
+          data-slot="alert-dialog-content"
+          data-size={size}
+          className={cn(
+            "group/alert-dialog-content relative z-50 grid w-full gap-4 rounded-xl bg-popover p-4 text-popover-foreground ring-1 ring-foreground/10 duration-100 outline-none data-[size=default]:max-w-xs data-[size=sm]:max-w-xs data-[size=default]:sm:max-w-sm data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 max-sm:max-h-[calc(100%-1.5rem)] max-sm:overflow-y-auto max-sm:rounded-b-none max-sm:rounded-t-2xl max-sm:pb-[max(1rem,env(safe-area-inset-bottom))] max-sm:data-[size=default]:max-w-none max-sm:data-[size=sm]:max-w-none",
+            className
+          )}
+          {...props}
+        >
+          <div
+            aria-hidden="true"
+            data-slot="sheet-grabber"
+            className="mx-auto -mt-2 h-1 w-9 shrink-0 rounded-full bg-muted-foreground/30 sm:hidden"
+          />
+          {children}
+        </AlertDialogPrimitive.Popup>
+      </AlertDialogPrimitive.Viewport>
     </AlertDialogPortal>
   )
 }
@@ -85,7 +103,7 @@ function AlertDialogFooter({
     <div
       data-slot="alert-dialog-footer"
       className={cn(
-        "-mx-4 -mb-4 flex flex-col-reverse gap-2 rounded-b-xl border-t bg-muted/50 p-4 group-data-[size=sm]/alert-dialog-content:grid group-data-[size=sm]/alert-dialog-content:grid-cols-2 sm:flex-row sm:justify-end",
+        "-mx-4 -mb-4 flex flex-col-reverse gap-2 rounded-b-xl border-t bg-muted/50 p-4 group-data-[size=sm]/alert-dialog-content:grid group-data-[size=sm]/alert-dialog-content:grid-cols-2 sm:flex-row sm:justify-end max-sm:rounded-b-none max-sm:*:w-full max-sm:group-data-[size=sm]/alert-dialog-content:flex",
         className
       )}
       {...props}

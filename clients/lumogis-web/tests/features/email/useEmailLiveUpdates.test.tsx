@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-648 — the /email live-refresh hook invalidates both email caches on
 // needs_you / morning_brief SSE events and ignores unrelated events.

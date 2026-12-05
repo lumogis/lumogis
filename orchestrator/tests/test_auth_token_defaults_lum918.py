@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 
 """LUM-918 (security audit #2 ID-009): ``tv`` required by default, access TTL clamped."""
 

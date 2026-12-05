@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Trusted-proxy resolution for the per-IP rate-limiter (D5 fix).
 
 Plan ``cross_device_lumogis_web`` Pass 0.2 step 16. Without

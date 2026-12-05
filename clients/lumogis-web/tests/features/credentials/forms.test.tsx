@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 // FP-046 — credential forms: CalDAV payload, Ntfy URL/topic rules, Llm API key.
 import { describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";

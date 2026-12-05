@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Live owner/admin document unshare → entity teardown (LUM-602).
 
 Unit tests in ``tests/premium/test_document_entity_cascade.py`` pin the refcount

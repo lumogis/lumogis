@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // "What Lumogis may do" for the household (admin). Rebuilt in LUM-993 plan B
 // Pass 6 to share the layout of the per-person page (me/MePermissionsView): one

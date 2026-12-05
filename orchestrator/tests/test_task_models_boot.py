@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Boot-check tests for ``config._check_background_model_defaults`` (LUM-877).
 
 Replaces ``test_main_startup.py`` (ADR 026, ``SIGNAL_LLM_MODEL`` only). The check

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Access and refresh JWTs carry ``typ`` and are never interchangeable (LUM-885).
 
 Security audit #2 AUTH-002: with a refresh secret equal to ``AUTH_SECRET`` (the

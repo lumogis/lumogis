@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 #
 # Idempotent document-chat fixture seed (LUM-503). Lands a known document for the
 # smoke user — file_index row + Qdrant `documents` chunks — by driving the real

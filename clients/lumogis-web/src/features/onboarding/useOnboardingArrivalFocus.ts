@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-282 / LUM-1009 — where focus lands after the onboarding tour hands off to a page.
-// Moved verbatim out of SourcesView so every handoff target (Sources, Library, AI services)
+// Moved verbatim out of SourcesView so every handoff target (Sources, Library, AI models)
 // uses ONE implementation; a third copy would be the LUM-813 trap.
 
 import { useEffect, useRef, type RefObject } from "react";

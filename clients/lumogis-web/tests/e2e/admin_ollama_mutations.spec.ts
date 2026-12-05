@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
-// LUM-450 — admin Ollama pull/delete via async pull (LUM-449) on /settings/health.
+// LUM-450 — admin Ollama pull/delete via async pull (LUM-449) on /settings/models (Settings → AI models since LUM-1061).
 // Hermetic: pull ephemeral model, wait for async job UI, delete same model.
 //
 //   export LUMOGIS_WEB_SMOKE_EMAIL=...
@@ -43,26 +43,30 @@ test.describe("LUM-450 admin Ollama mutations", () => {
 
     await loginWithSmokeCredentials(page);
 
-    await page.goto("/settings/health");
-    await expect(page).toHaveURL(/\/settings\/health$/);
+    await page.goto("/settings/models");
+    await expect(page).toHaveURL(/\/settings\/models$/);
 
-    const section = page.getByTestId("system-status");
+    const section = page.getByRole("region", { name: /^local ai models$/i });
     await expect(section).toBeVisible();
 
     await expect(section.getByText(/^loading/i)).toHaveCount(0, { timeout: 60_000 });
 
-    const pullInput = section.getByLabel("Local AI model name to download");
+    const pullInput = section.getByLabel("Other model");
     await expect(pullInput).toBeVisible({ timeout: 30_000 });
 
-    const modelRow = () => section.getByRole("row").filter({ hasText: pullModel });
+    // Rows show the friendly name; a typed model's row is found by its Remove button.
+    const modelRow = () =>
+      section.getByRole("list", { name: "Models on this computer" }).getByRole("listitem").filter({
+        has: page.getByRole("button", { name: /^Remove / }),
+      }).filter({ hasText: new RegExp(escapeRegex(pullModel.split(":")[0]!.replace(/[-_]/g, " ")), "i") });
     const pullingCopy = section.getByText(
-      new RegExp(`Pulling ${escapeRegex(pullModel)}`, "i"),
+      new RegExp(`Downloading ${escapeRegex(pullModel)}`, "i"),
     );
     const progressBar = section.getByLabel("Local AI download progress");
     const inFlightUi = progressBar.or(pullingCopy);
 
     await pullInput.fill(pullModel);
-    await section.getByRole("button", { name: /^pull$/i }).click();
+    await pullInput.locator("xpath=../..").getByRole("button", { name: /^download$/i }).click();
 
     let sawInFlight = false;
     try {
@@ -83,15 +87,15 @@ test.describe("LUM-450 admin Ollama mutations", () => {
       // mean the pull is over (LUM-1034: first live run on 2026-12-03 stopped there).
       await expect(pullingCopy).toHaveCount(0, { timeout: 540_000 });
       await expect(progressBar).toHaveCount(0, { timeout: 10_000 });
-      await expect(section.getByRole("button", { name: /^pull$/i })).toBeEnabled();
+      await expect(pullInput).toBeEnabled();
     }
 
     await expect(modelRow()).toBeVisible({ timeout: 60_000 });
 
-    await modelRow().getByRole("button", { name: /^delete /i }).click();
+    await modelRow().getByRole("button", { name: /^remove /i }).click();
     const confirm = page.getByRole("alertdialog");
-    await expect(confirm).toContainText(`Remove "${pullModel}"`);
-    await confirm.getByRole("button", { name: "Delete model" }).click();
+    await expect(confirm).toContainText("from this computer");
+    await confirm.getByRole("button", { name: "Remove model" }).click();
 
     await expect(modelRow()).toHaveCount(0, { timeout: 60_000 });
     // LUM-792 — scoped to the Ollama panel, NOT the whole System status section. The

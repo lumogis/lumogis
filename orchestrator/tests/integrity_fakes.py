@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Shared fakes for the Data check tests (LUM-970).
 
 ``FakeVectorStore`` fails the way ``QdrantStore`` fails: ``iter_points`` is a

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-728 — does paperless watch **this** mailbox?
 
 LUM-729's `external_consumer_guard` answers the coarse question — *does this user

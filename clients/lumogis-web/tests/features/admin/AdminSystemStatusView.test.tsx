@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
-// Admin system status — stack-status + Ollama pull/delete (LUM-423).
+// Copyright (C) 2026 Proptagon Pty Ltd
+// Admin system status — stack-status, backups, updates and the Data check section
+// (LUM-423; the Ollama pull/delete and answer-ratings cases moved to
+// tests/features/models/LocalModelsBlock.test.tsx and ModelsView.test.tsx with LUM-1061).
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { ApiClient } from "../../../src/api/client";
 import { AccessTokenStore } from "../../../src/api/tokens";
 import { AuthProvider } from "../../../src/auth/AuthProvider";
-import { STATUS_COPY } from "../../../src/copy/errors";
 import { AdminSystemStatusView } from "../../../src/features/admin/AdminSystemStatusView";
 import { jsonResponse } from "../../helpers/jsonResponse";
 import { kgStatus } from "../../helpers/knowledgeGraphStatus";
@@ -124,6 +125,20 @@ function makeFetchImpl(
       return jsonResponse(200, backupStatusPayload());
     }
     const response = await handler(input, init);
+    // LUM-1061: Data check is a section of this page; a test that does not care gets a clean check.
+    if (response.status === 404 && u.endsWith("/api/v1/admin/integrity")) {
+      return jsonResponse(200, {
+        enabled: true,
+        schedule: "30 4 * * *",
+        running: false,
+        last_run: null,
+        open_counts: {},
+        checksum_last_full_pass_at: null,
+      });
+    }
+    if (response.status === 404 && u.includes("/api/v1/admin/integrity/findings")) {
+      return jsonResponse(200, { findings: [], next_cursor: null });
+    }
     // LUM-1047: the ratings card mounts on this page; a test that does not care gets empty answers.
     if (response.status === 404 && u.includes("/api/v1/admin/answer-ratings")) return jsonResponse(200, { models: [] });
     if (response.status === 404 && u.includes("/api/v1/models")) return jsonResponse(200, { models: [] });
@@ -137,55 +152,6 @@ function makeFetchImpl(
     return response;
   };
   return vi.fn(wrapped) as unknown as typeof fetch;
-}
-
-const JOB_ID = "550e8400-e29b-41d4-a716-446655440000";
-
-function jobFixture(
-  status: "pending" | "running" | "succeeded" | "failed",
-  overrides: Record<string, unknown> = {},
-) {
-  return {
-    job_id: JOB_ID,
-    model_name: "tinyllama",
-    status,
-    progress_pct: status === "running" ? 50 : status === "succeeded" ? 100 : null,
-    status_message: status === "running" ? "downloading" : null,
-    error_message: status === "failed" ? "pull failed" : null,
-    qdrant_init_warning: null as string | null,
-    created_at: "2026-06-08T12:00:00Z",
-    started_at: "2026-06-08T12:00:01Z",
-    finished_at: status === "succeeded" || status === "failed" ? "2026-06-08T12:05:00Z" : null,
-    ...overrides,
-  };
-}
-
-function withAsyncPullMocks(
-  handler: FetchHandler,
-  opts: {
-    pollSequence?: ReturnType<typeof jobFixture>[];
-    activeJob?: ReturnType<typeof jobFixture> | null;
-    onAsyncStart?: (body: unknown) => void;
-  } = {},
-) {
-  const pollSequence = opts.pollSequence ?? [jobFixture("running"), jobFixture("succeeded")];
-  let pollIndex = 0;
-  return makeFetchImpl(async (input, init) => {
-    const u = String(input);
-    if (u.includes("/api/v1/admin/ollama/pull/jobs/active")) {
-      return jsonResponse(200, { job: opts.activeJob ?? null });
-    }
-    if (u.includes("/api/v1/admin/ollama/pull/async")) {
-      opts.onAsyncStart?.(JSON.parse(String(init?.body)));
-      return jsonResponse(202, { status: "started", job_id: JOB_ID });
-    }
-    if (u.includes("/api/v1/admin/ollama/pull/jobs/")) {
-      const job = pollSequence[Math.min(pollIndex, pollSequence.length - 1)];
-      pollIndex += 1;
-      return jsonResponse(200, job);
-    }
-    return handler(input, init);
-  }, { defaultActiveJob: false });
 }
 
 function renderView(fetchImpl: typeof fetch, withRouter = false) {
@@ -245,452 +211,6 @@ describe("AdminSystemStatusView", () => {
   afterEach(() => {
     globalThis.fetch = originalFetch;
     vi.restoreAllMocks();
-  });
-
-  it("calls stack-status and renders services, storage, and ollama", async () => {
-    let stackUrl: string | null = null;
-    const fetchImpl = makeFetchImpl(async (input) => {
-      const u = String(input);
-      if (u.includes("/api/v1/auth/me")) return jsonResponse(200, adminUser);
-      if (u.includes("/api/v1/admin/diagnostics/stack-status")) {
-        stackUrl = u;
-        return jsonResponse(200, stackPayload());
-      }
-      if (u.includes("/api/v1/admin/ollama/discovery")) {
-        return jsonResponse(200, discoveryFixture());
-      }
-      return jsonResponse(404, { detail: "not found" });
-    });
-    globalThis.fetch = fetchImpl;
-
-    renderView(fetchImpl);
-
-    await waitFor(() => expect(stackUrl).toContain("/api/v1/admin/diagnostics/stack-status"));
-    expect(await screen.findByText(/Everything is running/)).toBeTruthy();
-    expect(screen.getByText("Postgres")).toBeTruthy();
-    expect(screen.getByText("Host root partition")).toBeTruthy();
-    expect(screen.getByText("llama3")).toBeTruthy();
-  });
-
-  it("renders registry alias badge", async () => {
-    const fetchImpl = makeFetchImpl(async (input) => {
-      const u = String(input);
-      if (u.includes("/api/v1/auth/me")) return jsonResponse(200, adminUser);
-      if (u.includes("/api/v1/admin/diagnostics/stack-status")) {
-        return jsonResponse(
-          200,
-          stackPayload({
-            ollama: [{ name: "llama3.2:3b", size_bytes: 1000, modified_at: null, loaded: true }],
-          }),
-        );
-      }
-      if (u.includes("/api/v1/admin/ollama/discovery")) return jsonResponse(200, discoveryFixture());
-      return jsonResponse(404, { detail: "not found" });
-    });
-    globalThis.fetch = fetchImpl;
-    renderView(fetchImpl);
-
-    expect(await screen.findByText("llama")).toBeTruthy();
-  });
-
-  it("renders embedding badge", async () => {
-    const fetchImpl = makeFetchImpl(async (input) => {
-      const u = String(input);
-      if (u.includes("/api/v1/auth/me")) return jsonResponse(200, adminUser);
-      if (u.includes("/api/v1/admin/diagnostics/stack-status")) {
-        return jsonResponse(
-          200,
-          stackPayload({
-            ollama: [{ name: "nomic-embed-text", size_bytes: 500, modified_at: null, loaded: false }],
-          }),
-        );
-      }
-      if (u.includes("/api/v1/admin/ollama/discovery")) return jsonResponse(200, discoveryFixture());
-      return jsonResponse(404, { detail: "not found" });
-    });
-    globalThis.fetch = fetchImpl;
-    renderView(fetchImpl);
-
-    expect(await screen.findByText("embedding")).toBeTruthy();
-  });
-
-  it("pull calls POST /api/v1/admin/ollama/pull/async", async () => {
-    const pullBodies: unknown[] = [];
-    const fetchImpl = withAsyncPullMocks(
-      async (input) => {
-        const u = String(input);
-        if (u.includes("/api/v1/auth/me")) return jsonResponse(200, adminUser);
-        if (u.includes("/api/v1/admin/diagnostics/stack-status")) return jsonResponse(200, stackPayload());
-        if (u.includes("/api/v1/admin/ollama/discovery")) return jsonResponse(200, discoveryFixture());
-        return jsonResponse(404, { detail: "not found" });
-      },
-      { onAsyncStart: (body) => pullBodies.push(body) },
-    );
-    globalThis.fetch = fetchImpl;
-    renderView(fetchImpl);
-
-    const user = userEvent.setup();
-    await screen.findByLabelText("Local AI model name to download");
-    await user.type(screen.getByLabelText("Local AI model name to download"), "tinyllama");
-    await user.click(screen.getByRole("button", { name: "Pull" }));
-
-    await waitFor(() => expect(pullBodies.length).toBe(1));
-    expect(pullBodies[0]).toEqual({ name: "tinyllama" });
-  });
-
-  it("pull uses catalog when input empty", async () => {
-    const pullBodies: unknown[] = [];
-    const fetchImpl = withAsyncPullMocks(
-      async (input) => {
-        const u = String(input);
-        if (u.includes("/api/v1/auth/me")) return jsonResponse(200, adminUser);
-        if (u.includes("/api/v1/admin/diagnostics/stack-status")) return jsonResponse(200, stackPayload());
-        if (u.includes("/api/v1/admin/ollama/discovery")) {
-          return jsonResponse(
-            200,
-            discoveryFixture({
-              catalog: [
-                {
-                  name: "phi3",
-                  installed: false,
-                  display_name: "Phi 3",
-                },
-              ],
-            }),
-          );
-        }
-        return jsonResponse(404, { detail: "not found" });
-      },
-      {
-        onAsyncStart: (body) => pullBodies.push(body),
-        pollSequence: [jobFixture("running", { model_name: "phi3" }), jobFixture("succeeded", { model_name: "phi3" })],
-      },
-    );
-    globalThis.fetch = fetchImpl;
-    renderView(fetchImpl);
-
-    const user = userEvent.setup();
-    await screen.findByLabelText("Local AI catalog model");
-    await user.click(screen.getByRole("combobox", { name: "Local AI catalog model" }));
-    await user.click(await screen.findByRole("option", { name: "Phi 3" }));
-    await user.click(screen.getByRole("button", { name: "Pull" }));
-
-    await waitFor(() => expect(pullBodies.length).toBe(1));
-    expect(pullBodies[0]).toEqual({ name: "phi3" });
-  });
-
-  it("shows progress bar while pull is running", async () => {
-    const fetchImpl = withAsyncPullMocks(
-      async (input) => {
-        const u = String(input);
-        if (u.includes("/api/v1/auth/me")) return jsonResponse(200, adminUser);
-        if (u.includes("/api/v1/admin/diagnostics/stack-status")) return jsonResponse(200, stackPayload());
-        if (u.includes("/api/v1/admin/ollama/discovery")) return jsonResponse(200, discoveryFixture());
-        return jsonResponse(404, { detail: "not found" });
-      },
-      { pollSequence: [jobFixture("running"), jobFixture("running"), jobFixture("succeeded")] },
-    );
-    globalThis.fetch = fetchImpl;
-    renderView(fetchImpl);
-
-    const user = userEvent.setup();
-    await screen.findByLabelText("Local AI model name to download");
-    await user.type(screen.getByLabelText("Local AI model name to download"), "tinyllama");
-    await user.click(screen.getByRole("button", { name: "Pull" }));
-
-    expect(await screen.findByLabelText("Local AI download progress")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Pull" })).toBeDisabled();
-  });
-
-  it("embedding pull warning visible", async () => {
-    const fetchImpl = makeFetchImpl(async (input) => {
-      const u = String(input);
-      if (u.includes("/api/v1/auth/me")) return jsonResponse(200, adminUser);
-      if (u.includes("/api/v1/admin/diagnostics/stack-status")) return jsonResponse(200, stackPayload());
-      if (u.includes("/api/v1/admin/ollama/discovery")) return jsonResponse(200, discoveryFixture());
-      return jsonResponse(404, { detail: "not found" });
-    });
-    globalThis.fetch = fetchImpl;
-    renderView(fetchImpl);
-
-    const user = userEvent.setup();
-    await screen.findByLabelText("Local AI model name to download");
-    await user.type(screen.getByLabelText("Local AI model name to download"), "nomic-embed-text");
-
-    expect(await screen.findByText(/Qdrant collections/i)).toBeTruthy();
-  });
-
-  it("delete confirms then POST", async () => {
-    const deleteBodies: unknown[] = [];
-    const fetchImpl = makeFetchImpl(async (input, init) => {
-      const u = String(input);
-      if (u.includes("/api/v1/auth/me")) return jsonResponse(200, adminUser);
-      if (u.includes("/api/v1/admin/diagnostics/stack-status")) {
-        return jsonResponse(
-          200,
-          stackPayload({
-            ollama: [{ name: "llama3.2:3b", size_bytes: 1000, modified_at: null, loaded: true }],
-          }),
-        );
-      }
-      if (u.includes("/api/v1/admin/ollama/discovery")) return jsonResponse(200, discoveryFixture());
-      if (u.includes("/api/v1/admin/ollama/delete")) {
-        deleteBodies.push(JSON.parse(String(init?.body)));
-        return jsonResponse(200, { status: "deleted", name: "llama3.2:3b" });
-      }
-      return jsonResponse(404, { detail: "not found" });
-    });
-    globalThis.fetch = fetchImpl;
-    renderView(fetchImpl);
-
-    const user = userEvent.setup();
-    await screen.findByText("llama3.2:3b");
-    await user.click(screen.getByRole("button", { name: "Delete llama3.2:3b" }));
-    const dialog = await screen.findByRole("alertdialog");
-    expect(deleteBodies.length).toBe(0);
-    await user.click(within(dialog).getByRole("button", { name: "Delete model" }));
-
-    await waitFor(() => expect(deleteBodies.length).toBe(1));
-    expect(deleteBodies[0]).toEqual({ name: "llama3.2:3b" });
-  });
-
-  it("delete cancelled skips POST", async () => {
-    let deleteCalled = false;
-    const fetchImpl = makeFetchImpl(async (input, _init) => {
-      const u = String(input);
-      if (u.includes("/api/v1/auth/me")) return jsonResponse(200, adminUser);
-      if (u.includes("/api/v1/admin/diagnostics/stack-status")) {
-        return jsonResponse(
-          200,
-          stackPayload({
-            ollama: [{ name: "llama3.2:3b", size_bytes: 1000, modified_at: null, loaded: true }],
-          }),
-        );
-      }
-      if (u.includes("/api/v1/admin/ollama/discovery")) return jsonResponse(200, discoveryFixture());
-      if (u.includes("/api/v1/admin/ollama/delete")) {
-        deleteCalled = true;
-        return jsonResponse(200, { status: "deleted", name: "llama3.2:3b" });
-      }
-      return jsonResponse(404, { detail: "not found" });
-    });
-    globalThis.fetch = fetchImpl;
-    renderView(fetchImpl);
-
-    const user = userEvent.setup();
-    await screen.findByText("llama3.2:3b");
-    await user.click(screen.getByRole("button", { name: "Delete llama3.2:3b" }));
-    const dialog = await screen.findByRole("alertdialog");
-    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
-
-    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
-    await new Promise((r) => setTimeout(r, 50));
-    expect(deleteCalled).toBe(false);
-  });
-
-  it("delete embedding adds warning", async () => {
-    const fetchImpl = makeFetchImpl(async (input) => {
-      const u = String(input);
-      if (u.includes("/api/v1/auth/me")) return jsonResponse(200, adminUser);
-      if (u.includes("/api/v1/admin/diagnostics/stack-status")) {
-        return jsonResponse(
-          200,
-          stackPayload({
-            ollama: [{ name: "nomic-embed-text", size_bytes: 500, modified_at: null, loaded: false }],
-          }),
-        );
-      }
-      if (u.includes("/api/v1/admin/ollama/discovery")) return jsonResponse(200, discoveryFixture());
-      return jsonResponse(404, { detail: "not found" });
-    });
-    globalThis.fetch = fetchImpl;
-    renderView(fetchImpl);
-
-    const user = userEvent.setup();
-    await screen.findByText("nomic-embed-text");
-    await user.click(screen.getByRole("button", { name: "Delete nomic-embed-text" }));
-
-    expect((await screen.findByRole("alertdialog")).textContent).toMatch(/embedding model/i);
-  });
-
-  it("delete default chat adds warning", async () => {
-    const fetchImpl = makeFetchImpl(async (input) => {
-      const u = String(input);
-      if (u.includes("/api/v1/auth/me")) return jsonResponse(200, adminUser);
-      if (u.includes("/api/v1/admin/diagnostics/stack-status")) {
-        return jsonResponse(
-          200,
-          stackPayload({
-            ollama: [{ name: "llama3.2:3b", size_bytes: 1000, modified_at: null, loaded: true }],
-          }),
-        );
-      }
-      if (u.includes("/api/v1/admin/ollama/discovery")) return jsonResponse(200, discoveryFixture());
-      return jsonResponse(404, { detail: "not found" });
-    });
-    globalThis.fetch = fetchImpl;
-    renderView(fetchImpl);
-
-    const user = userEvent.setup();
-    await screen.findByText("llama3.2:3b");
-    await user.click(screen.getByRole("button", { name: "Delete llama3.2:3b" }));
-
-    expect((await screen.findByRole("alertdialog")).textContent).toMatch(/default chat/i);
-  });
-
-  it("pull error surfaces detail", async () => {
-    const fetchImpl = makeFetchImpl(async (input, _init) => {
-      const u = String(input);
-      if (u.includes("/api/v1/auth/me")) return jsonResponse(200, adminUser);
-      if (u.includes("/api/v1/admin/diagnostics/stack-status")) return jsonResponse(200, stackPayload());
-      if (u.includes("/api/v1/admin/ollama/discovery")) return jsonResponse(200, discoveryFixture());
-      if (u.includes("/api/v1/admin/ollama/pull/async")) {
-        return jsonResponse(502, { detail: "Ollama pull failed: timeout" });
-      }
-      return jsonResponse(404, { detail: "not found" });
-    });
-    globalThis.fetch = fetchImpl;
-    renderView(fetchImpl);
-
-    const user = userEvent.setup();
-    await screen.findByLabelText("Local AI model name to download");
-    await user.type(screen.getByLabelText("Local AI model name to download"), "tinyllama");
-    await user.click(screen.getByRole("button", { name: "Pull" }));
-
-    const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain(`Lumogis couldn't pull that model. ${STATUS_COPY.server}`);
-    expect(alert.textContent).not.toMatch(/timeout/i);
-    await userEvent.click(within(await screen.findByTestId("error-details")).getByText("Details for whoever looks after Lumogis"));
-    expect(await screen.findByText(/Ollama pull failed: timeout/)).toBeInTheDocument();
-  });
-
-  it("invalidates stack-status after pull", async () => {
-    let stackStatusCalls = 0;
-    const fetchImpl = withAsyncPullMocks(
-      async (input) => {
-        const u = String(input);
-        if (u.includes("/api/v1/auth/me")) return jsonResponse(200, adminUser);
-        if (u.includes("/api/v1/admin/diagnostics/stack-status")) {
-          stackStatusCalls += 1;
-          return jsonResponse(200, stackPayload());
-        }
-        if (u.includes("/api/v1/admin/ollama/discovery")) return jsonResponse(200, discoveryFixture());
-        return jsonResponse(404, { detail: "not found" });
-      },
-      { pollSequence: [jobFixture("succeeded")] },
-    );
-    globalThis.fetch = fetchImpl;
-    renderView(fetchImpl);
-
-    await waitFor(() => expect(stackStatusCalls).toBeGreaterThanOrEqual(1));
-    const before = stackStatusCalls;
-
-    const user = userEvent.setup();
-    await screen.findByLabelText("Local AI model name to download");
-    await user.type(screen.getByLabelText("Local AI model name to download"), "tinyllama");
-    await user.click(screen.getByRole("button", { name: "Pull" }));
-
-    await waitFor(() => expect(stackStatusCalls).toBeGreaterThan(before), { timeout: 3000 });
-  });
-
-  it("shows qdrant init warning when pull returns qdrant_init_warning", async () => {
-    const warning =
-      "Qdrant collections could not be initialized after pull. Restart the orchestrator to retry.";
-    const fetchImpl = withAsyncPullMocks(
-      async (input) => {
-        const u = String(input);
-        if (u.includes("/api/v1/auth/me")) return jsonResponse(200, adminUser);
-        if (u.includes("/api/v1/admin/diagnostics/stack-status")) return jsonResponse(200, stackPayload());
-        if (u.includes("/api/v1/admin/ollama/discovery")) return jsonResponse(200, discoveryFixture());
-        return jsonResponse(404, { detail: "not found" });
-      },
-      {
-        pollSequence: [
-          jobFixture("succeeded", {
-            model_name: "nomic-embed-text",
-            qdrant_init_warning: warning,
-          }),
-        ],
-      },
-    );
-    globalThis.fetch = fetchImpl;
-    renderView(fetchImpl);
-
-    const user = userEvent.setup();
-    await screen.findByLabelText("Local AI model name to download");
-    await user.type(screen.getByLabelText("Local AI model name to download"), "nomic-embed-text");
-    await user.click(screen.getByRole("button", { name: "Pull" }));
-
-    const status = await screen.findByRole("status", {}, { timeout: 3000 });
-    expect(status.textContent).toBe(warning);
-    expect(screen.queryByRole("alert")).toBeNull();
-  });
-
-  it("surfaces 409 when pull already in progress", async () => {
-    const fetchImpl = makeFetchImpl(async (input, _init) => {
-      const u = String(input);
-      if (u.includes("/api/v1/auth/me")) return jsonResponse(200, adminUser);
-      if (u.includes("/api/v1/admin/diagnostics/stack-status")) return jsonResponse(200, stackPayload());
-      if (u.includes("/api/v1/admin/ollama/discovery")) return jsonResponse(200, discoveryFixture());
-      if (u.includes("/api/v1/admin/ollama/pull/async")) {
-        return jsonResponse(409, { detail: "ollama pull already in progress" });
-      }
-      return jsonResponse(404, { detail: "not found" });
-    });
-    globalThis.fetch = fetchImpl;
-    renderView(fetchImpl);
-
-    const user = userEvent.setup();
-    await screen.findByLabelText("Local AI model name to download");
-    await user.type(screen.getByLabelText("Local AI model name to download"), "tinyllama");
-    await user.click(screen.getByRole("button", { name: "Pull" }));
-
-    const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toMatch(/already being pulled/i);
-  });
-
-  it("resumes polling when active job on mount", async () => {
-    const fetchImpl = withAsyncPullMocks(
-      async (input) => {
-        const u = String(input);
-        if (u.includes("/api/v1/auth/me")) return jsonResponse(200, adminUser);
-        if (u.includes("/api/v1/admin/diagnostics/stack-status")) return jsonResponse(200, stackPayload());
-        if (u.includes("/api/v1/admin/ollama/discovery")) return jsonResponse(200, discoveryFixture());
-        return jsonResponse(404, { detail: "not found" });
-      },
-      {
-        activeJob: jobFixture("running"),
-        pollSequence: [jobFixture("running"), jobFixture("succeeded")],
-      },
-    );
-    globalThis.fetch = fetchImpl;
-    renderView(fetchImpl);
-
-    expect(await screen.findByLabelText("Local AI download progress")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Pull" })).toBeDisabled();
-  });
-
-  it("discovery failure keeps services visible", async () => {
-    const fetchImpl = makeFetchImpl(async (input) => {
-      const u = String(input);
-      if (u.includes("/api/v1/auth/me")) return jsonResponse(200, adminUser);
-      if (u.includes("/api/v1/admin/diagnostics/stack-status")) return jsonResponse(200, stackPayload());
-      if (u.includes("/api/v1/admin/ollama/discovery")) {
-        return jsonResponse(502, { detail: "discovery down" });
-      }
-      return jsonResponse(404, { detail: "not found" });
-    });
-    globalThis.fetch = fetchImpl;
-    renderView(fetchImpl);
-
-    expect(await screen.findByText("Postgres")).toBeTruthy();
-    const alerts = screen.getAllByRole("alert");
-    expect(
-      alerts.some((a) =>
-        a.textContent?.includes(`Lumogis couldn't list the local AI models. ${STATUS_COPY.server}`),
-      ),
-    ).toBe(true);
-    expect(alerts.every((a) => !a.textContent?.includes("discovery down"))).toBe(true);
   });
 
   it("shows stale DR backup warning when backup-status reports stale", async () => {
@@ -847,8 +367,8 @@ describe("AdminSystemStatusView", () => {
   it("points to Data check when things are out of step, and says nothing when they agree", async () => {
     backupFetch({}, [], 3);
     const pointer = await screen.findByTestId("integrity-pointer");
-    expect(pointer.textContent).toBe("3 things are out of step. Open Data check");
-    expect(pointer.querySelector("a")?.getAttribute("href")).toBe("/settings/data-check");
+    expect(pointer.textContent).toBe("3 things are out of step. Go to Data check");
+    expect(pointer.querySelector("a")?.getAttribute("href")).toBe("#data-check");
   });
 
   it("shows no Data check pointer when nothing is out of step", async () => {
@@ -1178,58 +698,4 @@ describe("AdminSystemStatusView", () => {
     expect(await screen.findByRole("button", { name: /try again/i })).toBeTruthy();
   });
 
-  describe("answer ratings card (LUM-1047)", () => {
-    const base = (u: string) => {
-      if (u.includes("/api/v1/auth/me")) return jsonResponse(200, adminUser);
-      if (u.includes("/api/v1/admin/diagnostics/stack-status")) return jsonResponse(200, stackPayload());
-      if (u.includes("/api/v1/admin/ollama/discovery")) return jsonResponse(200, discoveryFixture());
-      return null;
-    };
-
-    it("shows rating counts with friendly names", async () => {
-      const fetchImpl = makeFetchImpl(async (input) => {
-        const u = String(input);
-        if (u.includes("/api/v1/admin/answer-ratings")) {
-          return jsonResponse(200, {
-            models: [
-              { model: "llama", up: 3, down: 1 },
-              { model: null, up: 0, down: 2 },
-            ],
-          });
-        }
-        if (u.includes("/api/v1/models")) {
-          return jsonResponse(200, {
-            models: [{ id: "llama", label: "Llama 3.2", is_local: true, enabled: true }],
-          });
-        }
-        return base(u) ?? jsonResponse(404, { detail: "not found" });
-      });
-      globalThis.fetch = fetchImpl;
-      renderView(fetchImpl);
-      const card = await screen.findByRole("region", { name: "How answers were rated" });
-      const row = await within(card).findByRole("row", { name: /Local · Llama 3\.2/ });
-      expect(row).toHaveTextContent("31");
-      expect(within(card).getByRole("row", { name: /Unknown model/ })).toHaveTextContent("02");
-      expect(card).toHaveTextContent("a model only one person uses shows that person's ratings");
-    });
-
-    it("says so when nothing is rated yet", async () => {
-      const fetchImpl = makeFetchImpl(async (input) => base(String(input)) ?? jsonResponse(404, { detail: "not found" }));
-      globalThis.fetch = fetchImpl;
-      renderView(fetchImpl);
-      expect(await screen.findByText("No answers have been rated yet.")).toBeInTheDocument();
-    });
-
-    it("shows an error alert when the counts cannot load", async () => {
-      const fetchImpl = makeFetchImpl(async (input) => {
-        const u = String(input);
-        if (u.includes("/api/v1/admin/answer-ratings")) return jsonResponse(503, { detail: { error: "ratings_unavailable" } });
-        return base(u) ?? jsonResponse(404, { detail: "not found" });
-      });
-      globalThis.fetch = fetchImpl;
-      renderView(fetchImpl);
-      const card = await screen.findByRole("region", { name: "How answers were rated" });
-      expect(await within(card).findByRole("alert")).toHaveTextContent(/load the ratings/i);
-    });
-  });
 });

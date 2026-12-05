@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Loading placeholders (LUM-212 behaviour, LUM-993 look). Same exports and props
 // as before. The shimmer blocks stay hidden from assistive tech; one polite status announces the load.

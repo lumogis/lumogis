@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-65 Pass 1 + Pass 2. Mounted OUTSIDE <RequireAuth> (a sibling of
 // /invite): everything under the authenticated shell renders the login form

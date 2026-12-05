@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 # LUM-894 — scripts/test-env.sh: `auto` tier resolution, image-tag determinism,
 # and refusal of unimplemented tiers. Needs neither Docker nor a network:
 # LUMOGIS_TEST_ENV_CHANGED_FILES stands in for the git diff.

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 // Read-only LLM providers view — GET /api/v1/me/llm-providers only.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

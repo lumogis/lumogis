@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Thumbs up and down under an answer (LUM-1047). Two toggles: tapping the active one clears
 // the rating. The page owns the request; this is presentational.

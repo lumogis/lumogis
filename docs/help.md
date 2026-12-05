@@ -10,7 +10,7 @@ Download two files and run one command: see the [Quick start](deployment/quickst
 
 - Open Lumogis in your browser and create the first admin account: [Sign-in and the first admin](deployment/quickstart.md#sign-in).
 - Invite the household in **Settings → Members and invites**.
-- Add documents, feeds and pages in **Settings → Documents, feeds and pages**.
+- Add feeds and web pages in **Settings → Feeds and web pages**. **Settings → Apps** (admins) lists every optional part, Paperless included, and opens its page.
 - Read [What Lumogis knows about you](guides/what-lumogis-knows.md) to see what it keeps and how to change it.
 
 ## Phones and other devices

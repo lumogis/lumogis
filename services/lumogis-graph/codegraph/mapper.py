@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Map a ``ParsedModule`` → ``Component``/``Library`` nodes + structural edges.
 
 Pure and deterministic; no I/O, no time, no user. Run-level properties

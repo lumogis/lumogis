@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Admin-only read-only diagnostics endpoints.
 
 This module is the natural home for small admin/operator GETs that

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-161 — "What Lumogis knows" list page. Which rows a member may see is
 // decided by the server (proven in pytest); this suite covers rendering,

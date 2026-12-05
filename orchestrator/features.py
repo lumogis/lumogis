@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Feature-flag registry — env-var gates for experimental, disabled-by-default work.
 
 LUM-126. Experimental subsystems (consolidation agent, proactive pipes,

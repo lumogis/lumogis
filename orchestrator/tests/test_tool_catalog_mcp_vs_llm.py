@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """MCP-visible tool names vs LLM-loop tool names — intentional divergence (C10).
 
 Core's chat loop uses ``services.tools.TOOL_SPECS`` (underscore names such as

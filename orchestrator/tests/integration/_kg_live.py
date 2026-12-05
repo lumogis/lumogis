@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Shared fixtures for the live ``/api/v1/kg/*`` suites (LUM-964, LUM-161).
 
 ``live_pg`` (real Postgres, or a hard failure under

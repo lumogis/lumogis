@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Is the configured speech model installed in the sidecar? If not, install it once (LUM-995).
 
 Speaches 0.8 answers ``/health`` before any model exists and does not install one by

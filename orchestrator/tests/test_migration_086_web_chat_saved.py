@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Migration 086: chats saved on the server (LUM-994).
 
 Static half reads the SQL (always runs). Live half builds a pre-086 database

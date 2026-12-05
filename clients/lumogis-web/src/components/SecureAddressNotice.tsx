@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-331 — a quiet notice at the top of the page (ShellBanners, LUM-993): "this Lumogis has a secure
 // address". Shown to any signed-in member, but only when

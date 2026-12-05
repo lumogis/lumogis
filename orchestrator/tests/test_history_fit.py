@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """How a chat's history sits against the model's budget (LUM-1013, B21-B23b).
 
 Unit lane, no database. What is NOT claimed here: whether ``history_share`` is a good

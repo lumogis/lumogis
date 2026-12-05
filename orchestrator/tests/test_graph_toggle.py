@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """``services/graph_toggle.py`` — Turn on / Turn off decisions and records (LUM-989)."""
 
 from __future__ import annotations

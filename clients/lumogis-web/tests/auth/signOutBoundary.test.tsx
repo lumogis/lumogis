@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-886 — AuthProvider-level proof that one member's browser state does not reach the
 // next member on a shared device. Real AuthProvider + RequireAuth, real fake-indexeddb

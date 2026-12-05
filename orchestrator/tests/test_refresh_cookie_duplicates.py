@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Duplicate ``lumogis_refresh`` cookies (LUM-331, decision F2).
 
 Lumogis sets the refresh cookie host-only, so a browser never sends two of its

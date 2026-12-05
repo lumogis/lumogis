@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Biography conflict detection and resolution models (LUM-514).
 
 Machine-readable contracts for LUM-515 (biography_pins), LUM-516 (synthesis),

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Postgres-backed atomic claim over a **synchronous** proposal execution (LUM-123, LUM-762).
 
 **This is a claim, not a queue.** Nothing drains ``action_proposals`` in the

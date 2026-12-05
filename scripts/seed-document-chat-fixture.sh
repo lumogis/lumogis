@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 #
 # Seed a known document (file_index + Qdrant chunks) for the smoke user so
 # document-scoped chat can be verified end to end (LUM-503). Drives the real

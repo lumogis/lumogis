@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // The chat page's top bar (LUM-1047): round buttons on solid backgrounds, a title pill
 // and one "Chat options" menu (Share, Export, Rename, Pin, Delete). It sits above the
@@ -18,13 +18,6 @@ import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuGroup,
@@ -39,7 +32,7 @@ import { cn } from "@/lib/utils";
 import type { ApiClient } from "../../api/client";
 import type { ModelDescriptor } from "../../api/models";
 import { EXPORT_FAILED_COPY, exportChatFile, type ExportMessage } from "./exportChat";
-import { ShareConversation } from "./ShareConversation";
+import { ShareChatDialog } from "./ShareConversation";
 import { plainError, useChatRowActions } from "./useChatRowActions";
 import { invalidateConversation } from "./useConversations";
 
@@ -57,8 +50,13 @@ export interface ChatTopBarProps {
   pinned: boolean;
   /** What "Export" writes; absent or empty hides the Export items. */
   exportInput?: { messages: ExportMessage[]; catalog: readonly ModelDescriptor[] };
-  /** The "Chats" sheet (trigger and content), built by the page; hidden on a wide layout. */
+  /** The "Chats" sheet (trigger and content), built by the page. */
   chatsSheet: ReactNode;
+  /**
+   * LUM-1048: the chat list is in the shell's sidebar, so the Chats button and "Start a
+   * new chat" are hidden (the list's own "New chat" pill is visible).
+   */
+  hideChatsButton: boolean;
   onNewChat(): void;
   onDeleted(conversationId: string): void;
 }
@@ -75,6 +73,7 @@ export function ChatTopBar({
   pinned,
   exportInput,
   chatsSheet,
+  hideChatsButton,
   onNewChat,
   onDeleted,
 }: ChatTopBarProps): JSX.Element {
@@ -128,7 +127,7 @@ export function ChatTopBar({
 
   return (
     <div className="flex shrink-0 items-center gap-2 pb-2">
-      {chatsSheet}
+      {hideChatsButton ? null : chatsSheet}
       <div className="flex min-w-0 flex-1 justify-center">
         {editing ? (
           <input
@@ -168,15 +167,17 @@ export function ChatTopBar({
           </span>
         )}
       </div>
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        className={cn(ROUND, "@min-[900px]/layout:hidden")}
-        aria-label="Start a new chat"
-        onClick={onNewChat}
-      >
-        <SquarePen aria-hidden="true" />
-      </Button>
+      {hideChatsButton ? null : (
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          className={ROUND}
+          aria-label="Start a new chat"
+          onClick={onNewChat}
+        >
+          <SquarePen aria-hidden="true" />
+        </Button>
+      )}
       {showMenu ? (
         <DropdownMenu>
           <DropdownMenuTrigger
@@ -212,19 +213,13 @@ export function ChatTopBar({
       ) : null}
       {actions.dialog}
       {savedOwn && canShare ? (
-        <Dialog open={shareOpen} onOpenChange={setShareOpen}>
-          <DialogContent>
-            <DialogHeader>
-              <DialogTitle>Share with household</DialogTitle>
-              <DialogDescription>Choose what other members of your household can read.</DialogDescription>
-            </DialogHeader>
-            <ShareConversation
-              client={client}
-              conversationId={conversationId}
-              onChanged={() => void invalidateConversation(qc, conversationId)}
-            />
-          </DialogContent>
-        </Dialog>
+        <ShareChatDialog
+          open={shareOpen}
+          onOpenChange={setShareOpen}
+          client={client}
+          conversationId={conversationId}
+          onChanged={() => void invalidateConversation(qc, conversationId)}
+        />
       ) : null}
     </div>
   );

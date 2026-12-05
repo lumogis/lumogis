@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Resolve where a signal's message actually is, so a moved one is still found.
 
 **One implementation, because there were two and they disagreed** (LUM-813).

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-1018 — a member's personal instructions in the system string of a Lumogis Web chat.
 
 The route is real (``POST /api/v1/chat/completions`` through ``TestClient``), as is the

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-1018 — one quiet line under the composer while the member's personal instructions
 // are on and not empty, with a link to change them. A loading or failed read shows nothing:

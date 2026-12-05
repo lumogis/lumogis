@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Quoted-original builder for reply and forward composition (LUM-698).
 
 ``build_quote`` returns the plain-text block a composer shows — **visible and

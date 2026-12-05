@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-331 — Admin → Secure address: the nav reaches the page, and the page's
 // own flows (confirm the address, turn on, see the address, open the router

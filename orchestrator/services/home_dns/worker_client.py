@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """HTTP client for the Lumogis Home DNS Worker (LUM-331).
 
 Contract (ADR 115; LUM-521 plan "Data contracts", plus the LUM-331 additions):

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Safety test bench (developer page). Rebuilt on the shared components in LUM-993 plan B
 // Pass 6: all detail stays visible, now in a Table, Badges, Select/Input/Textarea and Alerts.

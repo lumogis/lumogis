@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Static assertions over release-smoke.yml and release-assets.yml (LUM-997).
 
 The structure is the gate: ``publish`` needs ``[stage, smoke]`` with default success

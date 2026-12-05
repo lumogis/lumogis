@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-414 / LUM-994 — Playwright chat e2e for the /chat saved-chat list: a chat is
 // listed straight away, opens at /chat/<id>, survives a reload, shows in a second tab

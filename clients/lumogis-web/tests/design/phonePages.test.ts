@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-1016 — the 390 px sweep's page list (tests/e2e/phonePages.ts) must equal the
 // SETTINGS list, so a new Settings page cannot skip the sweep.
@@ -11,12 +11,14 @@ import { describe, expect, it } from "vitest";
 import {
   PHONE_ADMIN_SLUGS,
   PHONE_DEVELOPER_SLUGS,
+  PHONE_MEMBER_SLUGS,
   PHONE_ROUTES,
   PHONE_SCOPED_SLUGS,
   PHONE_SETTINGS_SLUGS,
   PHONE_SETTINGS_TITLES,
 } from "../e2e/phonePages";
 import { SRC_DIR, stripComments } from "../helpers/sourceFiles";
+import { listedGroups } from "../../src/features/settings/settingsNav";
 
 interface NavEntry {
   slug: string;
@@ -58,5 +60,21 @@ describe("the phone sweep covers every Settings page", () => {
     for (const r of ["/approvals", "/entities", "/documents", "/search", "/email", "/capture", "/settings"]) {
       expect(PHONE_ROUTES).toContain(r);
     }
+  });
+
+  it("LUM-1048: PHONE_MEMBER_SLUGS equals what a member with nothing set up is listed", () => {
+    const listed = listedGroups({
+      isAdmin: false,
+      devTools: false,
+      shell: {
+        state: "ready",
+        flags: {
+          email_connected: false, can_act: false, pending_approvals: 0, voice_available: false,
+          online_ai_allowed: false, knowledge_graph_on: false, feeds_on: false, paperless_on: false,
+          mailbox_count: 0, account_label: null,
+        },
+      },
+    }).flatMap((g) => g.entries.map((e) => e.slug));
+    expect([...PHONE_MEMBER_SLUGS].sort()).toEqual(listed.sort());
   });
 });

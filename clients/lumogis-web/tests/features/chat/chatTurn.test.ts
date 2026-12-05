@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Vitest unit — the pure rules for sending a turn in a saved chat (LUM-994):
 // which message id the next send is "after", and which messages go on the wire.

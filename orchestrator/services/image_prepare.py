@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Turn a photo into a safe, upright image (LUM-1017).
 
 * ``sniff_image`` identifies a photo **by content** (never by its name) and refuses a

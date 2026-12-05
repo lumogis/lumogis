@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Suggested follow-up questions under a chat answer (LUM-1041).
 
 One short call on the model that wrote the answer turns the question and the answer

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Server-side "needs you" email selection + human copy (LUM-648).
 
 The single source of truth the proactive-surfacing jobs (``signals/triage_reminders``)

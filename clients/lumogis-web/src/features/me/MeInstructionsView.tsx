@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // "How Lumogis answers you" (LUM-1018): two short boxes and a switch. Core adds the text to
 // every one of your chats; nobody else's chats see it. The switch is part of the form, so
@@ -172,8 +172,8 @@ export function MeInstructionsView(): JSX.Element {
           Other members can&apos;t see these. Lumogis adds them to your chats so the AI can take
           them into account. They are part of your data download, and a household admin can
           include them when downloading your data for you. If an online AI service answers (see{" "}
-          <Link to="/settings/privacy" className="text-accent-text underline underline-offset-2">
-            Online or local AI
+          <Link to="/settings/models" className="text-accent-text underline underline-offset-2">
+            AI models
           </Link>
           ), they are sent to that service with your message.
         </p>

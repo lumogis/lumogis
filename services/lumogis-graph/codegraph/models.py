@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Data contracts + identity helpers for code-structure ingest (LUM-301).
 
 Pure, deterministic, no I/O. The identity helpers (``lumogis_id``,

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 import { useMemo, useState, type ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
 import { notifyDone } from "@/copy/feedback";
+import { refreshShellState } from "../../api/meShell";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "../../auth/AuthProvider";
@@ -146,6 +147,8 @@ export function EmailSignalsView(): JSX.Element {
       // credentials query is stale. Only the two flows that create or destroy an
       // SMTP row need this — `modeM` and the attachment toggle do not touch one.
       void qc.invalidateQueries({ queryKey: ["me", "connector-credentials"] });
+      // LUM-1061: the Settings menu (and Labels / What matters) follow at once.
+      refreshShellState();
     },
     onError: () => {
       setDeleteMsg("Couldn't remove the mailbox. Try again.");
@@ -180,6 +183,7 @@ export function EmailSignalsView(): JSX.Element {
           // this the new state line reads "off" for a mailbox whose sending was
           // just switched on, until something else happens to refetch.
           void qc.invalidateQueries({ queryKey: ["me", "connector-credentials"] });
+          refreshShellState();
         }}
       />
 

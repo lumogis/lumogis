@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """``GET /api/v1/me/shell`` — the navigation shell's state (LUM-993).
 
 Every source is stubbed at the service seam the route reads, keyed by user id
@@ -45,6 +45,8 @@ class World:
 
     def __init__(self) -> None:
         self.imap: dict[str, bool] = {}
+        self.other_sources: dict[str, list[str]] = {}
+        self.list_sources_calls = 0
         self.mailboxes: dict[str, dict[str, str]] = {}
         self.services: list = []
         self.approvals: dict[str, int] = {}
@@ -52,6 +54,7 @@ class World:
         self.recoverable: dict[str, int] = {}
         self.remote_allowed: dict[str, bool] = {}
         self.graph = "disabled"
+        self.labels: dict[str, str] = {}
 
 
 @pytest.fixture
@@ -67,15 +70,15 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     from services import action_proposals
     from services import email_credentials
     from services import privacy_mode
+    from services import users
 
-    monkeypatch.setattr(
-        signals,
-        "list_sources",
-        lambda user: {
-            "sources": [{"source_type": "imap"}] if w.imap.get(user.user_id) else [],
-            "total": 0,
-        },
-    )
+    def _list_sources(user):
+        w.list_sources_calls += 1
+        rows = [{"source_type": "imap"}] if w.imap.get(user.user_id) else []
+        rows += [{"source_type": t} for t in w.other_sources.get(user.user_id, [])]
+        return {"sources": rows, "total": len(rows)}
+
+    monkeypatch.setattr(signals, "list_sources", _list_sources)
     monkeypatch.setattr(
         email_credentials, "sending_addresses", lambda uid: w.mailboxes.get(uid, {})
     )
@@ -107,6 +110,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         ),
     )
     monkeypatch.setattr(config, "get_graph_mode", lambda: w.graph)
+    monkeypatch.setattr(users, "display_label_for", lambda uid: w.labels.get(uid))
     return w
 
 
@@ -124,6 +128,10 @@ def test_all_off(client, monkeypatch, world) -> None:
         "voice_available": False,
         "online_ai_allowed": False,
         "knowledge_graph_on": False,
+        "feeds_on": False,
+        "paperless_on": False,
+        "mailbox_count": 0,
+        "account_label": None,
     }
 
 
@@ -274,3 +282,109 @@ def test_failing_pending_source_counts_zero(client, monkeypatch, world, caplog) 
         body = _get(client, monkeypatch)
     assert body["pending_approvals"] == 2
     assert any("pending_proposals" in rec.getMessage() for rec in caplog.records)
+
+
+# ── LUM-1061: feeds_on / paperless_on ────────────────────────────────
+
+
+@pytest.mark.parametrize("kind", ["rss", "page"])
+def test_feeds_on_from_rss_or_page(client, monkeypatch, world, kind) -> None:
+    world.other_sources["alice"] = [kind]
+    body = _get(client, monkeypatch)
+    assert body["feeds_on"] is True
+    assert body["paperless_on"] is False
+    assert body["email_connected"] is False
+
+
+def test_paperless_on(client, monkeypatch, world) -> None:
+    world.other_sources["alice"] = ["paperless"]
+    body = _get(client, monkeypatch)
+    assert body["paperless_on"] is True
+    assert body["feeds_on"] is False
+
+
+def test_flags_false_with_no_sources(client, monkeypatch, world) -> None:
+    body = _get(client, monkeypatch)
+    assert (body["email_connected"], body["feeds_on"], body["paperless_on"]) == (
+        False,
+        False,
+        False,
+    )
+
+
+def test_source_flags_are_the_callers_own(client, monkeypatch, world) -> None:
+    world.other_sources["bob"] = ["rss", "paperless"]
+    world.imap["bob"] = True
+    body = _get(client, monkeypatch, "alice")
+    assert (body["email_connected"], body["feeds_on"], body["paperless_on"]) == (
+        False,
+        False,
+        False,
+    )
+
+
+def test_list_sources_called_once(client, monkeypatch, world) -> None:
+    world.imap["alice"] = True
+    world.other_sources["alice"] = ["rss", "paperless"]
+    body = _get(client, monkeypatch)
+    assert world.list_sources_calls == 1
+    assert (body["email_connected"], body["feeds_on"], body["paperless_on"]) == (True, True, True)
+
+
+def test_sources_failure_sets_all_three_false_with_one_warning(
+    client, monkeypatch, world, caplog
+) -> None:
+    # The real list_sources returns [] on a database error (and logs it itself); what
+    # reaches _safe is a failure inside it outside the query (scheduler, credentials).
+    from routes import signals
+
+    def boom(user):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(signals, "list_sources", boom)
+    with caplog.at_level(logging.WARNING, logger="routes.api_v1.me_shell"):
+        body = _get(client, monkeypatch)
+    assert (body["email_connected"], body["feeds_on"], body["paperless_on"]) == (
+        False,
+        False,
+        False,
+    )
+    assert sum("sources unavailable" in r.getMessage() for r in caplog.records) == 1
+
+
+# --- LUM-1048: mailbox_count and account_label ------------------------------
+
+
+def test_me_shell_mailbox_count_and_account_label(client, monkeypatch, world) -> None:
+    world.other_sources["alice"] = ["imap", "imap", "rss"]
+    world.labels["alice"] = "Alice"
+    body = _get(client, monkeypatch)
+    assert body["mailbox_count"] == 2
+    assert body["email_connected"] is True
+    assert body["account_label"] == "Alice"
+
+
+def test_me_shell_no_mailbox_counts_zero(client, monkeypatch, world) -> None:
+    body = _get(client, monkeypatch)
+    assert body["mailbox_count"] == 0
+    assert body["email_connected"] is False
+
+
+def test_me_shell_account_label_is_the_callers_own(client, monkeypatch, world) -> None:
+    world.labels.update({"alice": "Alice", "bob": "Bob"})
+    assert _get(client, monkeypatch, "bob")["account_label"] == "Bob"
+
+
+def test_me_shell_account_label_failure_is_null_not_500(client, monkeypatch, world, caplog) -> None:
+    from services import users
+
+    def boom(uid):
+        raise RuntimeError("users table down")
+
+    monkeypatch.setattr(users, "display_label_for", boom)
+    world.imap["alice"] = True
+    with caplog.at_level(logging.WARNING, logger="routes.api_v1.me_shell"):
+        body = _get(client, monkeypatch)
+    assert body["account_label"] is None
+    assert body["mailbox_count"] == 1
+    assert any("account_label" in rec.getMessage() for rec in caplog.records)

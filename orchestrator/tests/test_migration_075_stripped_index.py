@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Migration 075 indexes the message, not the thread (LUM-826).
 
 `test_email_quote_strip.py` proves the stripper's behaviour in Python. This

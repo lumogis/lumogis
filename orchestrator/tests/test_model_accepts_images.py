@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-1017: ``config.model_accepts_images`` and the cached Ollama ``/api/show`` probe.
 
 The fakes copy the real client: ``httpx.post`` returns a real ``httpx.Response`` (so

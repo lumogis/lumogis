@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-884 — per-user ownership for ingest paths, chat file tools and /browse.
 
 Two-member regression tests: member B must not reach member A's files, names

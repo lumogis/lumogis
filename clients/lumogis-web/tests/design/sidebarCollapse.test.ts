@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // The sidebar preference must never break the page when the browser refuses
 // storage (Safari private mode, blocked site data): LUM-993.

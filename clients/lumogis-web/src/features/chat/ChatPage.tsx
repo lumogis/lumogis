@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Streaming chat surface — parent plan §"Phase 1 Pass 1.2 item 7" + item 8,
 // rebuilt around saved chats in LUM-994.
@@ -52,25 +52,29 @@ import {
   useState,
   type FormEvent,
 } from "react";
+import { createPortal } from "react-dom";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 
 import { patchMeWowDismissed } from "../../api/meWow";
-import { useAuth } from "../../auth/AuthProvider";
+import { useAuth, useUser } from "../../auth/AuthProvider";
 import { ChatComposer } from "../../components/ChatComposer";
 import { transcribeVoice } from "../../api/voice";
 import { Button } from "../../components/ui/button";
 import { Alert, AlertDescription } from "../../components/ui/alert";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from "../../components/ui/sheet";
+import { useChatsInSidebar, useSidebarSlot } from "../../components/shell/SidebarSlot";
+import { AddMenu } from "../../components/AddMenu";
 import { InfoTip } from "../../components/page/InfoTip";
 import { LoadingPlaceholder, SkeletonText } from "../../components/page/LoadingState";
 import { useConfirm } from "../../components/page/ConfirmDialog";
 import { describeError } from "../../copy/errors";
 import { help } from "../../copy/help";
 import { useShellState } from "../../api/meShell";
-import { ArrowDown, EyeOff, PanelLeft, Paperclip, Plus, TriangleAlert } from "lucide-react";
+import { ArrowDown, PanelLeft, TriangleAlert } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { AnswerText } from "./AnswerText";
 import { stripMarkdown } from "./markdownTokens";
+import { pickStartModel } from "./startModel";
 import { MessageActions } from "./MessageActions";
 import { EDIT_KEEPS_BOTH_COPY, EDIT_WARNING_COPY, EditQuestion } from "./EditQuestion";
 import { BranchSwitcher } from "./BranchSwitcher";
@@ -127,7 +131,6 @@ import {
 } from "./chatErrors";
 import { AttachmentChips } from "./attachments/AttachmentChips";
 import {
-  ATTACH_BUTTON_LABEL,
   BLIND_MODEL_HINT,
   CANCEL_LABEL,
   DROP_TO_ATTACH,
@@ -140,7 +143,7 @@ import {
 import { MessageAttachments } from "./attachments/MessageAttachments";
 import { useChatAttachments, type AttachmentChip } from "./attachments/useChatAttachments";
 import { useChatDropZone } from "./attachments/useChatDropZone";
-import { acceptFromLimits, useIngestLimits } from "./attachments/useIngestLimits";
+import { useIngestLimits } from "./attachments/useIngestLimits";
 import { ChatHome } from "./ChatHome";
 import { ModelChip } from "./ModelChip";
 import { EmptyState } from "../../components/page/EmptyState";
@@ -179,7 +182,7 @@ import {
 import { useOnlineStatus } from "../../pwa/useOnlineStatus";
 import { consumeChatStream } from "./ChatStream";
 import { sourceItems, type SourceItem } from "./sourceNames";
-import { ConversationSidebar } from "./ConversationSidebar";
+import { ChatListPanel } from "./ConversationSidebar";
 import {
   afterMessageIdFor,
   buildChatTurnBody,
@@ -221,10 +224,10 @@ function ChatLibraryEmptyState(): JSX.Element {
     <EmptyState
       className="rounded-xl border border-border py-6"
       title="No documents in your library yet"
-      helperText="Chat answers from the documents in your library. Connect a document archive, feed or watched page, or upload a file, and Lumogis can answer from it."
+      helperText="Chat answers from the documents in your library. Upload a file, or add a feed or web page, and Lumogis can answer from it."
       actions={[
-        { label: "Connect a source", href: "/settings/sources", primary: true },
-        { label: "Upload a file", href: "/documents" },
+        { label: "Upload a file", href: "/documents", primary: true },
+        { label: "Add a feed or web page", href: "/settings/feeds" },
       ]}
     />
   );
@@ -374,6 +377,7 @@ export interface ChatPageProps {
 
 export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element {
   const { client, tokens } = useAuth();
+  const signedIn = useUser();
   const queryClient = useQueryClient();
   const location = useLocation();
   const navigate = useNavigate();
@@ -382,10 +386,11 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
   const online = useOnlineStatus();
   const serviceHealth = useServiceHealth(client);
   const refreshHealth = serviceHealth.refresh;
-  const { models, modelError, refreshModels } = useModelCatalog(client);
-  // LUM-310: start on a model that can answer. The server lists enabled models
-  // first, but do not rely on the order.
-  const initialModel = (models.find((m) => m.enabled) ?? models[0])?.id ?? DEFAULT_MODEL;
+  const { models, defaultModelId, modelError, refreshModels } = useModelCatalog(client);
+  // LUM-310 / LUM-1061: start on the household default when this person can use it,
+  // else on a model that can answer. The server lists enabled models first, but do
+  // not rely on the order.
+  const initialModel = pickStartModel(models, defaultModelId) ?? DEFAULT_MODEL;
 
   // LUM-853: first run on a default install. The onboarding modal is dark when
   // auth is off (ADR 059 as amended), so an empty library is announced here,
@@ -467,6 +472,14 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
   const sendTurnRef = useRef<((opts: SendOptions) => Promise<void>) | null>(null);
   // Phone: the chat list opens in a sheet (LUM-993).
   const [chatsOpen, setChatsOpen] = useState(false);
+  // LUM-1048: one desktop sidebar. With the shell's sidebar expanded and laid out, the chat
+  // list is portalled into it; otherwise it lives in the Chats drawer.
+  const sidebarSlot = useSidebarSlot();
+  const chatsInSidebar = useChatsInSidebar();
+  useEffect(() => {
+    // Widening the window with the drawer open must not leave it open to come back later.
+    if (chatsInSidebar) setChatsOpen(false);
+  }, [chatsInSidebar]);
   // LUM-1047: "Chats are saved" shows until the first message is sent on this device (read once
   // per mount), then never again; the same sentence stays in the chat page's (i).
   const [showSavedNote, setShowSavedNote] = useState(() => !getChatSavedNoteSeen());
@@ -496,7 +509,6 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
   // What to tell the reader under an answer about its files, by the answer's id. Core does not
   // save it, so it is kept here for the life of the page, across the move to the saved copy.
   const [answerNotesById, setAnswerNotesById] = useState<Record<string, string[]>>({});
-  const attachInputRef = useRef<HTMLInputElement | null>(null);
   const pendingNames = attachmentChips.filter((c) => c.phase === "uploading" || c.phase === "reading").map((c) => c.name);
   const failedNames = attachmentChips.filter((c) => c.phase === "failed").map((c) => c.name);
 
@@ -593,9 +605,10 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
     if (models.length === 0) return;
     const current = models.find((m) => m.id === model);
     if (current?.enabled) return;
-    const next = models.find((m) => m.enabled) ?? (current ? undefined : models[0]);
-    if (next && next.id !== model) setModel(chatKey, next.id);
-  }, [chatKey, model, models, setModel]);
+    // Nothing usable and the current model is listed: stay (the picker says why).
+    const next = current && !models.some((m) => m.enabled) ? undefined : pickStartModel(models, defaultModelId);
+    if (next && next !== model) setModel(chatKey, next);
+  }, [chatKey, defaultModelId, model, models, setModel]);
 
   // --- temporary chat (LUM-1014) ---------------------------------------------------
   // Always called (hooks cannot be conditional); it does nothing until `send`.
@@ -1814,35 +1827,9 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
       </div>
     ) : undefined;
 
-  const attachButton = (
-    <>
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon-sm"
-        className="shrink-0"
-        aria-label={ATTACH_BUTTON_LABEL}
-        onClick={() => attachInputRef.current?.click()}
-      >
-        <Paperclip aria-hidden="true" />
-      </Button>
-      {/* Hidden, like the Library's picker. No `capture`: a phone offers camera and gallery itself. */}
-      <input
-        ref={attachInputRef}
-        type="file"
-        multiple
-        accept={acceptFromLimits(limits, { photos: true })}
-        className="sr-only"
-        tabIndex={-1}
-        aria-hidden="true"
-        data-testid="chat-attach-input"
-        onChange={(e) => {
-          addFiles(Array.from(e.target.files ?? []));
-          e.target.value = "";
-        }}
-      />
-    </>
-  );
+  // LUM-1048 (item 10): "+" opens the Add sheet (Camera, Photos, Files) on a touch screen
+  // and a small menu (Photos, Files) with a mouse. Every path still calls `addFiles`.
+  const attachButton = <AddMenu limits={limits} onFiles={addFiles} />;
 
   const composer = (
     <ChatComposer
@@ -1901,39 +1888,38 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
     </>
   );
 
-  // Rendered in the wide-screen panel and, on phones, in the Chats sheet; while
-  // the sheet is open both copies are mounted (each reads the list once from the
-  // shared cache), so the New chat button closes the sheet.
-  const renderChatList = () => (
-    <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-3">
-      <Button variant="outline" className="w-full justify-start" onClick={() => {
+  // LUM-1048: one list component, in the shell's sidebar (desktop, expanded) or in the
+  // Chats drawer (phone, or a collapsed sidebar). The page keeps owning the handlers.
+  const renderChatList = (variant: "sidebar" | "drawer") => (
+    <ChatListPanel
+      variant={variant}
+      client={client}
+      activeId={conversationId ?? null}
+      temporaryActive={temporary}
+      onOpen={(id) => {
+        setChatsOpen(false);
+        void handleOpenChat(id);
+      }}
+      onDeleted={handleDeleted}
+      onNewChat={() => {
         void handleNewChat();
         setChatsOpen(false);
-      }}>
-        <Plus aria-hidden="true" />
-        New chat
-      </Button>
-      <Button
-        variant="ghost"
-        className="w-full justify-start"
-        onClick={() => {
-          void handleTemporaryChat();
-          setChatsOpen(false);
-        }}
-      >
-        <EyeOff aria-hidden="true" />
-        Temporary chat
-      </Button>
-      <ConversationSidebar
-        client={client}
-        activeId={conversationId ?? null}
-        onOpen={(id) => {
-          setChatsOpen(false);
-          void handleOpenChat(id);
-        }}
-        onDeleted={handleDeleted}
-      />
-    </div>
+      }}
+      onTemporaryChat={() => {
+        void handleTemporaryChat();
+        setChatsOpen(false);
+      }}
+      onSearch={() => {
+        setChatsOpen(false);
+        // LUM-1049 points this at chat search; until then it opens the Search page.
+        void navigate("/search");
+      }}
+      accountLabel={shell?.account_label ?? signedIn?.email ?? undefined}
+      onAccount={() => {
+        setChatsOpen(false);
+        void navigate("/settings/profile");
+      }}
+    />
   );
 
   // LUM-993 Decision 8 as amended by LUM-1009 D15: below an empty chat's composer, the
@@ -1992,12 +1978,7 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
           {DROP_TO_ATTACH}
         </div>
       ) : null}
-      <aside
-        aria-label="Conversations"
-        className="hidden w-64 shrink-0 flex-col border-r border-border @min-[900px]/layout:flex"
-      >
-        {renderChatList()}
-      </aside>
+      {sidebarSlot !== null && chatsInSidebar ? createPortal(renderChatList("sidebar"), sidebarSlot) : null}
 
       <section aria-label="Chat" className="flex min-w-0 flex-1 flex-col">
         <ChatTopBar
@@ -2018,6 +1999,7 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
           }
           onNewChat={() => void handleNewChat()}
           onDeleted={handleDeleted}
+          hideChatsButton={chatsInSidebar}
           chatsSheet={
             <Sheet open={chatsOpen} onOpenChange={setChatsOpen}>
               <SheetTrigger
@@ -2025,7 +2007,7 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
                   <Button
                     variant="ghost"
                     size="icon-sm"
-                    className="rounded-full border border-border bg-card shadow-sm @min-[900px]/layout:hidden"
+                    className="rounded-full border border-border bg-card shadow-sm"
                     aria-label="Chats"
                   />
                 }
@@ -2036,7 +2018,7 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
                 <SheetHeader>
                   <SheetTitle>Chats</SheetTitle>
                 </SheetHeader>
-                {renderChatList()}
+                {renderChatList("drawer")}
               </SheetContent>
             </Sheet>
           }
@@ -2054,7 +2036,8 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
         <div role="status" aria-live="polite" className="sr-only" data-testid="chat-announcer">
           {announcement}
         </div>
-        <div className="relative flex min-h-0 flex-1 flex-col">
+        {/* Empty, it takes no height, so ChatHome is centred in the whole chat region (LUM-1048). */}
+        <div className={threadEmpty ? "relative flex min-h-0 flex-col" : "relative flex min-h-0 flex-1 flex-col"}>
         <div
           ref={scrollRef}
           role="region"
@@ -2560,21 +2543,26 @@ function MessageBubble({
 
 interface ModelCatalogResult {
   models: ModelDescriptor[];
+  /** LUM-1061: the household default (`default_model_id`); apply with `pickStartModel`. */
+  defaultModelId: string | null;
   modelError: string | null;
   refreshModels(): Promise<void>;
 }
 
 export function useModelCatalog(client: ApiClient): ModelCatalogResult {
   const [models, setModels] = useState<ModelDescriptor[]>([]);
+  const [defaultModelId, setDefaultModelId] = useState<string | null>(null);
   const [modelError, setModelError] = useState<string | null>(null);
   const refreshModels = useCallback(async (): Promise<void> => {
     setModelError(null);
     try {
       const res = await client.getJson<ModelsResponse>("/api/v1/models");
       setModels(res.models);
+      setDefaultModelId(res.default_model_id ?? null);
     } catch (err) {
       setModelError(describeError(err, { action: "load the models" }).message);
       setModels([]);
+      setDefaultModelId(null);
     }
   }, [client]);
 
@@ -2583,8 +2571,8 @@ export function useModelCatalog(client: ApiClient): ModelCatalogResult {
   }, [refreshModels]);
 
   return useMemo(
-    () => ({ models, modelError, refreshModels }),
-    [models, modelError, refreshModels],
+    () => ({ models, defaultModelId, modelError, refreshModels }),
+    [models, defaultModelId, modelError, refreshModels],
   );
 }
 

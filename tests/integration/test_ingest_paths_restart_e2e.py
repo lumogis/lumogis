@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-400 — live-stack proof that POST /settings/restart reloads ingest_paths (opt-in)."""
 
 from __future__ import annotations

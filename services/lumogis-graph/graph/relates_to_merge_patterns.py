@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Shared regex patterns for RELATES_TO MERGE policy checks (LUM-208).
 
 Imported by ``scripts/check_graph_relates_to_merge_policy.py`` and projection

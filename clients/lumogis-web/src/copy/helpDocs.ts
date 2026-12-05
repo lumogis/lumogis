@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-1009 — where each page's (i) sends you for more. Kept out of help.ts: every value
 // there is prose and tests/design/helpCopy.test.ts checks its style; a URL there would
@@ -20,7 +20,8 @@ export const PAGE_DOCS: Readonly<Record<string, string>> = {
   approvals: FIRST_STEPS,
   emailInbox: FIRST_STEPS,
   emailAttachments: FIRST_STEPS,
-  sources: FIRST_STEPS,
+  feeds: FIRST_STEPS,
+  paperless: FIRST_STEPS,
   entities: docUrl("docs/guides/what-lumogis-knows.md"),
   homeAddress: SECURE_ADDRESS_DOCS_URL,
   phone: docUrl("docs/help.md", "phones-and-other-devices"),
@@ -29,8 +30,7 @@ export const PAGE_DOCS: Readonly<Record<string, string>> = {
   connections: docUrl("docs/guides/connector-credentials.md"),
   knowledgeGraph: KG_DOCS_URL,
   diagnostics: docUrl("docs/guides/troubleshooting.md"),
-  privacy: docUrl("TELEMETRY.md"),
-  aiServices: docUrl("TELEMETRY.md"),
+  models: docUrl("TELEMETRY.md"),
 };
 
 /** The docs link for a page; the help start page when the page has no closer one. */

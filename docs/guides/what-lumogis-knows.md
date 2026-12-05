@@ -128,7 +128,7 @@ An entry another household member shared is not yours to delete, so the entry pa
 **Settings → How Lumogis answers you** has two boxes of up to 1,000 characters each: **About you** (your work, who lives with you, what you use Lumogis for) and **How Lumogis should answer** (how long, how formal, which units, which language). While **Use these in my chats** is on and a box has text, Lumogis adds it to every chat you have in Lumogis Web, document chats included, so the AI can take it into account. It is guidance for the AI, not a rule that is enforced: a small local model may follow it only some of the time.
 
 - **Who sees them.** Other members cannot see your instructions, and they are never added to anyone else's chats. They are part of your data download, and a household admin can include them when downloading your data for you.
-- **Where they go.** They travel with your message to whichever AI answers. If an online AI service answers (see **Settings → Online or local AI**), they are sent to that service too. Keep them to what you are happy for it to read.
+- **Where they go.** They travel with your message to whichever AI answers. If an online AI service answers (see **Settings → AI models**), they are sent to that service too. Keep them to what you are happy for it to read.
 - **Switching off and deleting.** The switch keeps what you wrote but stops using it. Emptying both boxes and saving removes the text, and deleting your account deletes it. A line by the chat box tells you while they are on, with a link to change them.
 - **What they cannot do.** They do not change what Lumogis may do for you (Ask and Do), your privacy setting, or which documents you can reach.
 

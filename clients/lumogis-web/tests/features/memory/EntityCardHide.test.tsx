@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-966 — what the entry card offers by who owns the entry: the owner gets
 // "Delete…" in the "This is wrong…" menu; a member looking at another member's

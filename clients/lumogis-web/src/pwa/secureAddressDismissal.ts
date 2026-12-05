@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-331 / LUM-988 — whether the person dismissed the "this Lumogis has a secure address"
 // notice for one address. Device-local and kept on sign-out: it names the household's address,

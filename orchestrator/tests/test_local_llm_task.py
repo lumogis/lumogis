@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-1041: ``submit_bounded`` — the shared on-demand LLM cap and its follow-up sub-cap.
 
 Each test swaps in fresh semaphores so a permit held by another module's lingering

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """RC session-end stub for slim web-e2e stacks without Ollama (LUM-414, ADR-064)."""
 
 from __future__ import annotations

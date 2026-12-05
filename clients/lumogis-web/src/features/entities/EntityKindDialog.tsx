@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // "It's not a person, it's a…" dialog (LUM-967) — change what kind an entry is.
 // Owner-only; the caller (EntityCardPanel) decides when to offer it.

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Phase 3D — bounded TanStack Query persistence (Pass 3.4).
 // Persist only explicitly allowlisted non-sensitive **read** query keys.

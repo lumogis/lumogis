@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Adapter-level attachment read path (LUM-695).
 
 Three properties this file exists to pin, each one a defect a review round

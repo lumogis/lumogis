@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Provider-agnostic OAuth2 token core for the email connector (LUM-686 / 674a).
 
 The first, provider-agnostic half of OAuth2 email connect (parent LUM-674):

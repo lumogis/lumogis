@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-65. Mounted outside <RequireAuth>, alongside /invite — the visitor
 // arriving here is by definition not signed in.

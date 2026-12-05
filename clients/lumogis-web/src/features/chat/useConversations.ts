@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Server state for saved chats (LUM-994): the list and one chat's detail as
 // TanStack Query hooks, plus the id of the chat that is open, kept in memory only.
@@ -23,6 +23,7 @@ import {
   listConversations,
   type ConversationDetail,
   type ConversationListResponse,
+  type ConversationSection,
   type ConversationSummary,
 } from "../../api/conversations";
 
@@ -30,7 +31,17 @@ import {
 export const CONVERSATION_PAGE_SIZE = 50;
 
 export const conversationsQueryKey = ["conversations"] as const;
+/**
+ * The "mine" list keeps this exact key, so the optimistic rename and delete in
+ * `useChatRowActions.ts` (exact-key `setQueryData`) need no change (LUM-1048).
+ */
 export const conversationListQueryKey = [...conversationsQueryKey, "list"] as const;
+/** LUM-1048: other members' shared chats; prefix invalidation refreshes both lists. */
+export const householdConversationListQueryKey = [...conversationListQueryKey, "household"] as const;
+
+export function conversationSectionQueryKey(section: ConversationSection) {
+  return section === "household" ? householdConversationListQueryKey : conversationListQueryKey;
+}
 export function conversationDetailQueryKey(conversationId: string) {
   return [...conversationsQueryKey, "detail", conversationId] as const;
 }
@@ -50,7 +61,7 @@ export function setLastOpenConversationId(conversationId: string | null): void {
 
 // --- list -----------------------------------------------------------------------
 
-export function useConversationList(client: ApiClient) {
+export function useConversationList(client: ApiClient, section: ConversationSection) {
   return useInfiniteQuery<
     ConversationListResponse,
     Error,
@@ -58,10 +69,14 @@ export function useConversationList(client: ApiClient) {
     readonly unknown[],
     string | undefined
   >({
-    queryKey: conversationListQueryKey,
+    queryKey: conversationSectionQueryKey(section),
     initialPageParam: undefined,
     queryFn: ({ pageParam, signal }) =>
-      listConversations(client, { cursor: pageParam, limit: CONVERSATION_PAGE_SIZE }, signal),
+      listConversations(
+        client,
+        { cursor: pageParam, limit: CONVERSATION_PAGE_SIZE, section },
+        signal,
+      ),
     getNextPageParam: (last) => last.next_cursor ?? undefined,
     // A chat started or renamed on another device shows up when this tab regains focus.
     refetchOnWindowFocus: true,

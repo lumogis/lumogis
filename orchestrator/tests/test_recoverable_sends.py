@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Failed-send recovery — listing, save-to-Drafts, dismiss (LUM-793).
 
 **What this lane can and cannot prove.** The fake below pattern-matches SQL and

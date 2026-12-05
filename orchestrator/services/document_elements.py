@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Turn any extractor result into document elements, and elements back into text (LUM-972).
 
 This module is **the** way to read a file's text: ``extract_elements`` calls the

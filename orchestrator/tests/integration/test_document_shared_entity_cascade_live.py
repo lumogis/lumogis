@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Live refcounted document→entity cascade + retraction (LUM-586).
 
 The port-level unit tests (``tests/premium/test_document_entity_cascade.py``)

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Call-site tests for task-based model routing (LUM-877).
 
 The default-config tests (T-C1) pin the hard promise: with no ``tasks:`` entries,

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // "How answers were rated" (LUM-1047): thumbs per model, added up across every member and
 // every version of an answer. Counts only: Core sends model ids, and this card resolves the

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Task-based model routing for background LLM jobs (LUM-877).
 
 Every background LLM feature declares a ``TaskSpec`` here, with an explicit code

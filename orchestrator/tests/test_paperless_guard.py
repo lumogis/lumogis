@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """The paperless live-fixture guard's own branch logic (LUM-309, relocated by LUM-753).
 
 Lives in `orchestrator/tests/` rather than `orchestrator/tests/integration/`

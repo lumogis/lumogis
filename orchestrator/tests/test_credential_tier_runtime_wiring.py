@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Runtime paths honour the household / system credential tiers (LUM-24).
 
 `resolve_runtime_credential` shipped complete, tested and **uncalled**: every

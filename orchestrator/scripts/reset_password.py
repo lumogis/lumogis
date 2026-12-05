@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Local operator entrypoint — reset a user's password with shell access.
 
 Use when the household admin is locked out and no other admin can sign in.

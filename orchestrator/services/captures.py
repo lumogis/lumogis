@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Phase-5 capture persistence — CRUD (**5B**), attachments (**5C**),
 transcripts (**5D**), index (**5G**).
 

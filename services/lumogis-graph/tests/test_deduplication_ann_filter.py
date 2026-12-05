@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """The graph service's dedup ANN search keeps both filter clauses (LUM-938).
 
 ``quality.deduplication._build_ann_blocks`` is a forked copy of Core's

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Persisting the Message-ID so an attachment refetch survives ANY move.
 
 Lumogis stores no attachment bytes (LUM-695) — opening one refetches the part by

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
-// Email accounts and Email labels on the shared components (LUM-993 plan B
+// Settings → Email (Mailboxes, Labels and rules sections since LUM-1061) on the shared components (LUM-993 plan B
 // Pass 4), against a running stack with smoke credentials. Labels, rules and
 // mailboxes are answered from an in-memory fake, so the smoke account is not
 // changed and the test does not depend on what it has connected. What the
@@ -27,6 +27,12 @@ function fakeEmailApi(page: Page) {
   };
   const json = (body: unknown) => ({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
 
+  // LUM-1061: Labels and What matters show only once me/shell says a mailbox is connected; the
+  // smoke account has none, so say it has the one faked below. Every other flag stays real.
+  void page.route("**/api/v1/me/shell", async (route) => {
+    const res = await route.fetch();
+    await route.fulfill({ response: res, json: { ...(await res.json()), email_connected: true } });
+  });
   void page.route("**/api/v1/me/email-taxonomy", async (route) => {
     if (route.request().method() === "PUT") {
       const patch = route.request().postDataJSON() as { categories?: Partial<Cat>[]; deletes?: string[] };
@@ -44,7 +50,7 @@ function fakeEmailApi(page: Page) {
     if (route.request().method() === "PUT") state.rules = (route.request().postDataJSON() as { rules: [] }).rules;
     await route.fulfill(json({ rules: state.rules }));
   });
-  // Mailboxes: data requests only (a page load of /settings/sources must still get the app).
+  // Mailboxes: data requests only (a page load of /settings/feeds must still get the app).
   void page.route("**/sources", async (route) => {
     if (route.request().resourceType() === "document") return route.fallback();
     await route.fulfill(
@@ -104,9 +110,14 @@ for (const [name, viewport] of [
       const api = fakeEmailApi(page);
       await loginWithSmokeCredentials(page);
       await page.goto("/settings/email-labels");
-      await expect(page.getByRole("heading", { level: 1, name: "Email labels and rules" })).toBeVisible({ timeout: 30_000 });
+      // LUM-1061: the old address lands on the Labels section of Settings → Email.
+      await expect(page).toHaveURL(/\/settings\/email#labels$/);
+      await expect(page.getByRole("heading", { level: 1, name: "Email" })).toBeVisible({ timeout: 30_000 });
 
       await page.getByLabel("Label name").fill("Receipts");
+      // On a phone Add label sits at the bottom of the screen with the field focused, so the tab
+      // bar is hidden; this press is the regression test for the tap the bar's return used to eat
+      // (tokens.css, LUM-1048; failures note "Phone tab bar hide-on-focus eats a tap…").
       await page.getByRole("button", { name: "Add label" }).click();
       await expect(page.getByRole("button", { name: "Actions for Receipts" })).toBeVisible();
       expect(api.taxPuts).toContainEqual({ categories: [{ slug: "receipts", label: "Receipts" }] });

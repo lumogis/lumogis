@@ -20,7 +20,7 @@ Each service is one card with:
 - An on/off switch. Turning a service off keeps the saved details.
 - For each secret field, whether it is **saved** or **not set**. Lumogis never shows a saved secret again, so to change one you type the new value.
 
-Only services Lumogis knows how to use appear. Email accounts are set up in **Settings → Email accounts**, and what Lumogis may do with each service (Ask or Do) is set in **Settings → What Lumogis may do**. See [ADR 218](../decisions/218-lum-834-connector-test-connection.md), [ADR 219](../decisions/219-lum-834-connector-enabled-and-field-presence.md) and [ADR 220](../decisions/220-lum-849-autonomy-surface.md).
+Only services Lumogis knows how to use appear. Mailboxes are set up in **Settings → Email** (Mailboxes), and what Lumogis may do with each service (Ask or Do) is set in **Settings → What Lumogis may do**. See [ADR 218](../decisions/218-lum-834-connector-test-connection.md), [ADR 219](../decisions/219-lum-834-connector-enabled-and-field-presence.md) and [ADR 220](../decisions/220-lum-849-autonomy-surface.md).
 
 ## Security
 

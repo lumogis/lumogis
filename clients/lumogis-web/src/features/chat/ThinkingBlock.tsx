@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // The model's thinking, folded away above an answer (LUM-1013). Collapsed by
 // default; one button opens and closes it. Not a live region: the thinking

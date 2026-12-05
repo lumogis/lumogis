@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Migration 067's unique indexes, against a real Postgres (LUM-702).
 
 The plan classified this "blocker-adjacent" and deferred it only because the lane

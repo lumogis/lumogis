@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """After a member deletes an entry: make the delete true in Qdrant and the graph (LUM-966).
 
 ``entity_edit.delete_entry`` removes the entry from Postgres in one transaction

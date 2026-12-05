@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 #
 # Set INBOX_OWNER_USER_ID in repo-root .env for RC ingest-path watcher tests.
 # Safety: requires COMPOSE_PROJECT_NAME=lumogis-test.

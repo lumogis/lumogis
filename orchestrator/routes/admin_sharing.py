@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Admin household-sharing governance routes (LUM-584).
 
 An **admin-only** surface to review and retract household shares on behalf

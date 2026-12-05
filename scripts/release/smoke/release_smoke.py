@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Release smoke: install a release from its two Release files and check it (LUM-997).
 
 One suite = one install in an empty folder, driven through ``docker compose`` and

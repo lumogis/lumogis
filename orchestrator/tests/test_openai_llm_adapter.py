@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-974: OpenAI/Ollama adapter request shape, tool arguments, truncation, usage.
 
 The fakes copy what the real client does: ``chat.completions.create`` returns a response

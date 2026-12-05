@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """External documents are browsable, deletable, and never bare integers.
 
 Two contracts, and both were found by review rather than written first.

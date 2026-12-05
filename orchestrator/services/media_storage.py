@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Capture media storage helpers — path safety + MIME/size validation.
 
 Binary blobs are never stored in Postgres. Each attachment lands on disk

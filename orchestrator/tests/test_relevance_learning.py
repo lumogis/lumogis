@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-649 — feedback → relevance learning: unit tests.
 
 Covers the pure helpers (``_avg_matching_weight``, ``_signal_learning_terms``,

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Migration filename hygiene guard (LUM-590).
 
 The migration runner (:mod:`db_migrations`) tracks applied migrations **by

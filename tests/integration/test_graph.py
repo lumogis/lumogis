@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Integration tests for the graph pipeline (Phase 3 M9).
 
 These tests exercise the full graph pipeline end-to-end on the RC stack:

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Vitest unit — chat-completion SSE parser.
 // Parent plan §"Pass 1.2 item 7" + §Test cases line 1121

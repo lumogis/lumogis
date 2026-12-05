@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Bundle budget (LUM-993 Decision 14), run after the web build:
 //   node scripts/check-bundle-budget.mjs [--dist dist]

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """HTTP dispatch for the capability invoke contract v1 (LUM-41).
 
 Core POSTs a **versioned request envelope** to a tool's declared invoke path

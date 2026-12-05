@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Drop files anywhere on the chat page to attach them (LUM-1017). The same four handlers
 // as the Library's drop area, at page level. Only drags that carry files are taken, so

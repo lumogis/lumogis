@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 
 // LUM-1009 — the tour, as ONE step list. `tourSteps(invite)` is the only place that knows the
 // steps and their order; the modal derives its title, count and body from it (it used to hold
@@ -23,7 +23,7 @@ import {
   WelcomeStep,
 } from "./TourStepBodies";
 
-export type HandoffTarget = "/documents" | "/settings/ai-services" | "/settings/phone";
+export type HandoffTarget = "/documents" | "/settings/models" | "/settings/phone";
 
 export interface TourStepProps {
   /** True while the completion PATCH is in flight — handoff buttons join the disabled set. */

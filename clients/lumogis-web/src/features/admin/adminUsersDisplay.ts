@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Display helpers for the admin users panel. Extracted from AdminUsersView so the
 // component module exports only its component (react-refresh/only-export-components).

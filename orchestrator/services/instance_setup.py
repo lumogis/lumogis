@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """First-admin setup (LUM-981): who may create the first account, and how.
 
 With sign-in on and no user, Core boots into a setup state instead of refusing,

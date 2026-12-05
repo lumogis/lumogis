@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Fakes for scripts/release/smoke/release_smoke.py (LUM-997).
 
 * ``FakeCore`` — a threaded stdlib ``HTTPServer`` answering the household API shapes.

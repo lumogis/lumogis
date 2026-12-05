@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """``POST /api/v1/chat/followups`` — suggested follow-up questions (LUM-1041).
 
 Lumogis Web calls this after an answer has streamed to completion, with that answer's

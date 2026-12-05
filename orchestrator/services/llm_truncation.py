@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Record and classify silent LLM data loss (LUM-974).
 
 Three events used to pass without a trace: Ollama dropping the front of a prompt that

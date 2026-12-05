@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-1014 — chat messages form a tree: shown path, versions, branch switch, fork, pin.
 
 Pure helpers first (no database); the rest runs on a real Postgres scratch database

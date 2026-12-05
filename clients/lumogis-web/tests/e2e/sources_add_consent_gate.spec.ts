@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-842 — e2e for the LUM-837 chunk B source-add consent gates, at the three
 // paths the Linear issue names. Hybrid: smoke login + context.route mocks,
@@ -240,15 +240,15 @@ async function installMocks(
   };
 }
 
-// The kind picker is a Base UI Select, not a native <select>: open it, pick the option.
+// LUM-1061: Settings → Paperless offers only the Paperless form (no kind picker), so there is
+// nothing to choose; kept as a named step so each flow still reads in order.
 async function choosePaperless(page: Page) {
-  await page.getByRole("combobox", { name: "What are you adding?" }).click();
-  await page.getByRole("option", { name: "Paperless" }).click();
+  await expect(page.getByRole("combobox", { name: "What are you adding?" })).toHaveCount(0);
 }
 
 async function reachAdd(page: Page) {
-  await page.goto("/settings/sources");
-  await expect(page.getByRole("heading", { name: "Add a source" })).toBeVisible({
+  await page.goto("/settings/paperless");
+  await expect(page.getByRole("heading", { name: "Add Paperless" })).toBeVisible({
     timeout: 15_000,
   });
   await choosePaperless(page);
@@ -317,17 +317,16 @@ test.describe("source add consent gates (LUM-842)", () => {
   // moment `/me/sources` loads.
   test("the empty sources page offers document setup above the add form", async ({ page }) => {
     await installMocks(page, { sequence: ["created"] });
-    await page.goto("/settings/sources");
+    await page.goto("/settings/paperless");
 
-    const offer = page.getByRole("heading", {
-      name: "No document archives, feeds or watched pages yet",
-    });
+    // LUM-1061: Settings → Paperless names only Paperless in its empty state.
+    const offer = page.getByRole("heading", { name: "No Paperless archive yet" });
     await expect(offer).toBeVisible({ timeout: 15_000 });
     await expect(page.getByText(/save its address and API token first/)).toBeVisible();
 
     // Above the add form, not below it — the placement is the point.
     const offerBox = await offer.boundingBox();
-    const addBox = await page.getByRole("heading", { name: "Add a source" }).boundingBox();
+    const addBox = await page.getByRole("heading", { name: "Add Paperless" }).boundingBox();
     expect(offerBox && addBox && offerBox.y < addBox.y).toBe(true);
   });
 
@@ -393,8 +392,8 @@ test.describe("source add consent gates (LUM-842)", () => {
     page,
   }) => {
     const rec = await installMocks(page, { sequence: ["created"] });
-    await page.goto("/settings/sources");
-    await expect(page.getByRole("heading", { name: "Add a source" })).toBeVisible({
+    await page.goto("/settings/paperless");
+    await expect(page.getByRole("heading", { name: "Add Paperless" })).toBeVisible({
       timeout: 15_000,
     });
     await choosePaperless(page);

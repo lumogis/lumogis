@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // One code block in an answer (LUM-1015): plain `<pre><code>` first, syntax
 // colours when the highlighter chunk has loaded, and a Copy button. The fence's

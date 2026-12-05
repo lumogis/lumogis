@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Subprocess tests for scripts/npm_audit_allowlist.py (the fail-closed npm audit allowlist).
 
 Fixtures are built inline in ``tmp_path``: a minimal package-lock.json, an ``npm audit --json``

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 # Shared helpers for scripts/update/{update,rollback}.sh (LUM-187).
 
 log() { printf '==> %s\n' "$*"; }

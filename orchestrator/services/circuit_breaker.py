@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Consecutive-failure circuit breaker (LUM-125).
 
 Most retry loops in the codebase are already bounded by an attempt cap

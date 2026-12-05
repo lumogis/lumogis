@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 /**
  * LUM-331 — the hand-written state, error and warning lists must equal the
  * enums the server publishes (`orchestrator/models/api_v1.py`), so the copy

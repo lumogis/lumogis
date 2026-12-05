@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-1013: both adapters emit reasoning as ``thinking`` events, never as answer text.
 
 OpenAI/Ollama is replayed from recorded chunks through the SDK's own chunk type, so the

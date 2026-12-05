@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-634 + LUM-773 — plaintext IMAP source-url parser and metadata-store read."""
 
 from __future__ import annotations

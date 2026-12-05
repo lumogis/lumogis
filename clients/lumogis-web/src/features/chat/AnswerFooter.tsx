@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Under a finished answer (LUM-1013): a folded list of the searches and tools it used.
 // Core writes the step labels; the page never shows a tool's arguments or results. Not a

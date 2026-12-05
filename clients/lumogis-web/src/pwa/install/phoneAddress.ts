@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-988 — the ONE place that picks the address a phone should open (the Phone page, the tour
 // step, the iPhone sheet and the invite QR all ask here). No React.

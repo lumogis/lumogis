@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-1006 — the shape of what chat gives the model when Lumogis looked things up.
 
 One job: make sure the wording and the order cannot drift back to a fake user turn plus a

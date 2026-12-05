@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """`RSSSource`'s feed-detection ladder — fetch count and bounding (LUM-843).
 
 This code had **no tests at all** before now, and the reason is instructive:

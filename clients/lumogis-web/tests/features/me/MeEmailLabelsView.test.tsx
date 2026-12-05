@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 // LUM-629 — MeEmailLabelsView: lists labels, adds one from its name, re-sorts,
 // asks before turning off or deleting (LUM-993 plan B Pass 4).
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

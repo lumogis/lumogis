@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """PDF extractor: per-page text via pdfminer.six, per-page OCR for scanned pages (LUM-972).
 
 One ``extract_pages`` pass, consumed as a generator: each page's layout is read,

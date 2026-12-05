@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Two layout regressions found in the LUM-993 walkthrough, guarded at the source
 // because jsdom neither follows a redirect loop the way a browser does nor applies CSS.

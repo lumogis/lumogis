@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-1047 — phone and desktop polish, part A: the app-feel shell, the one-row composer, the
 // quiet transcript, the icon row, the top bar and thumbs, at 390x844 (touch) and 1440x900.
 //
 // This spec asserts LAYOUT FACTS and ACCESSIBLE NAMES in Chromium. Real-phone feel (bounce, the
-// keyboard, iOS voices, a paste into a mail client) cannot be shown by emulation and is Thomas's
-// manual proof on his iPhone (LUM-1047 closure). `/api/v1/models`, `/api/v1/me/shell`,
+// keyboard, iOS voices, a paste into a mail client) cannot be shown by emulation and is the
+// maintainer's manual proof on an iPhone (LUM-1047 closure). `/api/v1/models`, `/api/v1/me/shell`,
 // `/api/v1/conversations*` and the chat route are MOCKED: what Core computes (ratings, order,
 // saving) is proved in pytest; this spec asserts what the BROWSER draws and sends.
 //
@@ -63,6 +63,8 @@ async function setup(
     await route.fulfill(
       ok({
         email_connected: false,
+        feeds_on: false,
+        paperless_on: false,
         can_act: false,
         pending_approvals: 0,
         online_ai_allowed: false,
@@ -85,8 +87,12 @@ async function setup(
       body: [...events.map((e) => `data: ${JSON.stringify(e)}\n\n`), "data: [DONE]\n\n"].join(""),
     });
   });
-  await page.route(/\/api\/v1\/conversations(\?.*)?$/, (r) =>
-    r.fulfill(
+  await page.route(/\/api\/v1\/conversations(\?.*)?$/, (r) => {
+    // LUM-1048: the list reads two sections; the household one is empty here.
+    if (new URL(r.request().url()).searchParams.get("section") === "household") {
+      return r.fulfill(ok({ conversations: [], next_cursor: null, pinned: [] }));
+    }
+    return r.fulfill(
       ok({
         conversations: [
           { conversation_id: CHAT, title: "Roof quote", summary: "", ended_at: "2026-11-25T10:00:00Z", scope: "personal", message_count: 2, is_owner: true },
@@ -94,8 +100,8 @@ async function setup(
         next_cursor: null,
         pinned: [],
       }),
-    ),
-  );
+    );
+  });
   await page.route(/\/api\/v1\/conversations\/[^/?]+\/messages\/[^/?]+\/rating$/, (r) => {
     const method = r.request().method();
     stub.ratingCalls.push({ method, body: method === "PUT" ? r.request().postDataJSON() : null });
@@ -392,7 +398,7 @@ test.describe("LUM-1047 chat on a desktop (1440)", () => {
     // trigger, the box would blur, commit nothing and close before anyone could type.
     await setup(page);
     await openSaved(page);
-    await page.getByRole("button", { name: "Chat options" }).click();
+    await page.getByRole("button", { name: "Chat options", exact: true }).click();
     await page.getByRole("menuitem", { name: "Rename", exact: true }).click();
     const box = page.getByRole("textbox", { name: "Chat title" });
     await expect(box).toBeFocused();

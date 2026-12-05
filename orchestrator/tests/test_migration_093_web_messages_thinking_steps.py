@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Migration 093: ``web_messages.thinking`` and ``steps`` (LUM-1013, B26).
 
 Static: reads the SQL, always runs. The live half (the CHECKs biting on a real table) is

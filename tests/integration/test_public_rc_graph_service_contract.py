@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """lumogis-graph health + capability invoke contract v1 (GRAPH_MODE=service)."""
 
 from __future__ import annotations

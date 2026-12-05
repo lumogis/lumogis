@@ -1,16 +1,33 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Typed admin Ollama routes: /api/v1/admin/ollama/* (LUM-451).
 
 import type { ApiClient } from "./client";
 
+/** Whether a model fits this computer's memory (LUM-1061, `model_fit` on the server). */
+export type ModelFit = "fits" | "tight" | "too_big";
+
+// Optional (`?`), not `| null`: the discovery route drops `None` (`response_model_exclude_none`).
 export interface OllamaLocalModel {
   name: string;
   size?: number;
   display_name?: string;
   modified_at?: string;
   details?: { parameter_size?: string };
+  memory_needed_bytes?: number;
+  fit?: ModelFit;
+}
+
+/** One row of the "Add a model" list (LUM-1061). */
+export interface OllamaSuggestedModel {
+  name: string;
+  display_name: string;
+  description: string;
+  size_bytes: number;
+  memory_needed_bytes: number;
+  fit?: ModelFit;
+  installed: boolean;
 }
 
 export interface OllamaCatalogEntry {
@@ -26,7 +43,9 @@ export interface OllamaDiscoveryResponse {
   catalog: OllamaCatalogEntry[];
   alias_map: Record<string, string>;
   embedding_model: string;
-  default_model: string | null;
+  default_model?: string | null;
+  machine_memory_bytes?: number;
+  suggestions?: OllamaSuggestedModel[];
 }
 
 export interface OllamaDeleteResponse {

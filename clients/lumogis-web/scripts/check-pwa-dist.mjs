@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 /** Run after `npm run build` to assert Phase 3A+3B(+4D) static artefacts exist. */
 
 import {existsSync, readFileSync} from "node:fs";

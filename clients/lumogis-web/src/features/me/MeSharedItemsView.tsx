@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Settings → My shared items (LUM-583): everything the member has shared with
 // the household, in one place, with per-row unshare. Read-only aggregate +

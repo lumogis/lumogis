@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """A closed browser tab saves the answer — through the real HTTP stack (LUM-994).
 
 The finaliser of ``_SavingStreamingResponse`` has to run when the client goes away,

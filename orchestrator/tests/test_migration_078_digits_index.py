@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """Migration 078 makes `2400` find "EUR 2,400.00" (LUM-827).
 
 The normalisation IS the generated column, so this is where it is tested. A

@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 #
 # LUM-331 — check the household's pending secure-address site before it is put
 # in place. stack-control runs this (`docker compose exec caddy`) after Core has

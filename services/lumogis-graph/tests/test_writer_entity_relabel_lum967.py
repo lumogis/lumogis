@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Lumogis
+# Copyright (C) 2026 Proptagon Pty Ltd
 """In-place entity relabel on a kind correction (LUM-967).
 
 Hermetic: a recording graph fake and a metadata-store fake that answers the

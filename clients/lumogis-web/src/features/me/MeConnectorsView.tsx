@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Lumogis
+// Copyright (C) 2026 Proptagon Pty Ltd
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown } from "lucide-react";
 import { useId, useMemo, useState } from "react";
@@ -100,6 +100,16 @@ const HIDDEN_FROM_CARDS = new Set(["imap", "smtp"]);
  * kept out of the main list and shown under Advanced (LUM-993 plan B Pass 5).
  */
 const ADVANCED_IDS = new Set(["testconnector"]);
+
+/**
+ * LUM-1048: whether a stored credential row counts as a connected service on this page's
+ * main list (the Settings index row value counts with the same rule). Mailboxes (set up
+ * from Email) and the Advanced test connector are not counted.
+ */
+// eslint-disable-next-line react-refresh/only-export-components -- the rule lives with the sets it reads
+export function countsAsConnectedService(connector: string): boolean {
+  return !HIDDEN_FROM_CARDS.has(connector) && !ADVANCED_IDS.has(connector);
+}
 
 /** What a household member calls each service, and what it is for. */
 const FRIENDLY: Record<string, { name: string; purpose: string }> = {
@@ -314,9 +324,9 @@ export function MeConnectorsView({ llmOnly = false, basePath = ME_CONNECTORS_BAS
         <p className="m-0 max-w-2xl text-sm">
           Email mailboxes and sending are set up on the{" "}
           <Link to={MAILBOX_SURFACE} className="text-accent-text underline underline-offset-2">
-            Email accounts
+            Email
           </Link>{" "}
-          page.
+          settings page.
         </p>
       )}
       {mainItems.length === 0 && advancedItems.length === 0 ? (
@@ -599,7 +609,7 @@ function ConnectorCard({
               // only possible answer is "test this somewhere else" is a button
               // that wastes a click to deliver a link — so render the link.
               <Link to={MAILBOX_SURFACE} className="text-accent-text text-sm underline underline-offset-2">
-                Test this on the Email accounts page
+                Test this on the Email settings page
               </Link>
             ) : (
               <Button
