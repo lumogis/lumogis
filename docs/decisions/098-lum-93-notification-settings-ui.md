@@ -3,9 +3,8 @@
 **Status:** Finalised
 **Created:** 2026-06-14
 **Last updated:** 2026-06-14
-**Decided by:** `/explore --headless LUM-93`; implementation verified `/verify-plan --headless LUM-93`
+**Decided by:** exploration (LUM-93); implementation verified verification (LUM-93)
 **Linear issue:** LUM-93
-**Exploration:** `.cursor/explorations/LUM-93-notification-settings-ui.md`
 **Parent architecture:** [ADR 077](077-lum-189-notification-architecture.md) (LUM-189) — backend dispatcher, prefs store, channel adapters
 
 ## Context
@@ -29,8 +28,6 @@ The open UI decision for LUM-93 was how to render the read-only Me Notifications
 - **UI/component library:** disproportionate for one settings table — rejected.
 - **Re-opening ADR 077 backend:** rejected — implemented per ADR 077.
 
-Full exploration detail: `.cursor/explorations/LUM-93-notification-settings-ui.md`.
-
 ## Consequences
 
 **Easier:** Household operators can edit per-type × per-channel routing in Lumogis Web; signals/digest/routine elevation flow through one dispatcher; Web Push OR-collapse seeder preserves prior opt-in posture; `ApprovalsPage.tsx` SSE `routine_elevation_ready` invariant preserved.
@@ -41,5 +38,6 @@ Full exploration detail: `.cursor/explorations/LUM-93-notification-settings-ui.m
 
 ## Status history
 
-- 2026-06-14: Draft created by `/explore --headless LUM-93`.
-- 2026-06-14: Finalised by `/verify-plan --headless LUM-93` — implementation confirmed; UI pattern + ADR 077 chunk 1 backend shipped.
+- 2026-06-14: Draft created in exploration (LUM-93).
+- 2026-06-14: Finalised by verification (LUM-93) — implementation confirmed; UI pattern + ADR 077 chunk 1 backend shipped.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

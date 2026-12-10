@@ -3,7 +3,7 @@
 **Status:** Finalised
 **Created:** 2026-07-23
 **Last updated:** 2026-07-23
-**Decided by:** /explore (claude-opus-4-8); finalised by /verify-plan (LUM-646)
+**Decided by:** exploration (claude-opus-4-8); finalised by verification (LUM-646)
 **Finalised copy:** docs/decisions/184-spam-handling.md
 
 ## Context
@@ -25,14 +25,12 @@ This is core-scope (AGPL), adds no Docker service and no new dependency, and liv
 
 ## Alternatives Considered
 
-- **Provider `\Junk` signal alone** — correct core but leaves bulk mail unhandled; the hybrid adds the non-destructive bulk lane. See exploration.
+- **Provider `\Junk` signal alone** — correct core but leaves bulk mail unhandled; the hybrid adds the non-destructive bulk lane.
 - **Bulk-header heuristic alone** — bulk ≠ spam; destructive use would produce the false positives the ticket warns against. Retained only as the non-destructive secondary hint.
 - **Rspamd + IMAP bridge** — heavyweight second filter behind the provider; new Docker service + volume; wrong for local-first self-hosters.
 - **SpamAssassin** — dominated by Rspamd (~10× slower, Perl); same redundancy objection.
 - **In-process ML (Naive Bayes / TF-IDF)** — cold-start false positives on a fresh install; re-derives the provider's verdict with less data.
 - **Silent auto-delete / EXPUNGE** — rejected outright; violates the reversibility constraint.
-
-Full detail: `.cursor/explorations/LUM-647-spam-handling.md`.
 
 ## Consequences
 
@@ -70,5 +68,6 @@ The decision shipped exactly as recorded, via `services/email_cleanup.py` + migr
   the provider clears Trash (disclosed in the UI).
 
 ## Status history
-- 2026-07-23: Draft created by /explore (LUM-647).
-- 2026-07-23: Finalised by /verify-plan (LUM-646) — implementation confirmed the decision (provider-verdict-first, trash-only-destructive, reversible via an attributed ledger). Finalised copy at docs/decisions/184-spam-handling.md.
+- 2026-07-23: Draft created in exploration (LUM-647).
+- 2026-07-23: Finalised by verification (LUM-646) — implementation confirmed the decision (provider-verdict-first, trash-only-destructive, reversible via an attributed ledger). Finalised copy at docs/decisions/184-spam-handling.md.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

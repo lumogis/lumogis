@@ -3,10 +3,7 @@
 **Status:** Finalised
 **Created:** 2026-06-06
 **Last updated:** 2026-06-06
-**Decided by:** /verify-plan LUM-378 (Composer)
-**Plan:** `.cursor/plans/LUM-378-contributing-beginners.plan.md`
-**Exploration:** `.cursor/explorations/LUM-378-contributing-beginners.md`
-**Draft mirror:** `.cursor/adrs/LUM-378-contributing-beginners.md`
+**Decided by:** verification (LUM-378) (Composer)
 
 ## Context
 
@@ -16,15 +13,15 @@ The private `CONTRIBUTING.md` § *How to write a new extractor* had drifted from
 
 ## Decision
 
-1. **Ship `CONTRIBUTING-BEGINNERS.md`** as a maintainer template at `docs/public-export/CONTRIBUTING-BEGINNERS.md`, copied to the **repository root** in the AGPL export tree by `scripts/create-upstream-export-tree.sh`, with **presence and forbidden-pattern checks** in `scripts/check-public-export.sh` (LUM-378 contract block).
-2. **No** tracked root `CONTRIBUTING-BEGINNERS.md` or symlink in the private product tree — root copy exists only in export output; mechanics documented in `docs/public-export/README.md` (stripped on export).
+1. **Ship `CONTRIBUTING-BEGINNERS.md`** as a maintainer template, copied to the **repository root** in the AGPL export tree by `scripts/create-upstream-export-tree.sh`, with **presence and forbidden-pattern checks** in `scripts/check-public-export.sh` (LUM-378 contract block).
+2. **No** tracked root `CONTRIBUTING-BEGINNERS.md` or symlink in the private product tree — root copy exists only in export output.
 3. **Cross-link** from `CONTRIBUTING.md` (public-safe beginners line + Public CI parity entry) and `README.md` (one-line pointer). **LUM-180** must preserve the README link during HN polish.
 4. **Rewrite** `CONTRIBUTING.md` § *How to write a new extractor* to document `@extractor(".ext")` from `config`, minimal epub example, and `pdf_extractor.py` as reference — docs-only; no runtime changes.
 5. **Paste-prompt fresh-session PoC** remains a **human acceptance gate** before Linear **Done** (recorded PENDING-MANUAL at verify).
 
 ### Forbidden content (export contract)
 
-Shared with LUM-376 plus `githubusercontent` / `raw.githubusercontent.com`: `lumogis-app`, `lumogis-devtools`, `LUMOGIS_CONTEXT_PACK`, `linear.app`, `/linear-update`, `/update-context-pack`, `/navigator`, `.cursor/skills`, `Product OS`.
+Shared with LUM-376 (the development repository name, `Product OS`, the context summary file, tracker links, skill names and the skills folder), plus `githubusercontent` / `raw.githubusercontent.com`.
 
 ### Paste prompt contract
 
@@ -39,8 +36,6 @@ Shared with LUM-376 plus `githubusercontent` / `raw.githubusercontent.com`: `lum
 - `contributing-ai-agents.md` patch only — fails separate-file acceptance.
 - External wiki — off-repo drift.
 
-Full comparison: `.cursor/explorations/LUM-378-contributing-beginners.md`
-
 ## Consequences
 
 **Easier:**
@@ -52,12 +47,12 @@ Full comparison: `.cursor/explorations/LUM-378-contributing-beginners.md`
 **Harder:**
 
 - Export script, check script, and pytest export tests gain another required path.
-- `/update-public-export` skill substitution table must add beginners row (fold into LUM-378 closure — no new issue).
+- Agent-doc refresh skill substitution table must add beginners row (fold into LUM-378 closure — no new issue).
 
 **Future chunks must know:**
 
 - Beginners content is **export-templated**, not edited only on public `main`.
-- `create-upstream-export-tree.sh` builds file bodies from **git HEAD** (`read-tree` + `checkout-index`); `docs/public-export/` templates are overlaid from the working tree. Commit product changes before export verification reflects staged `CONTRIBUTING.md` edits.
+- `create-upstream-export-tree.sh` builds file bodies from **git HEAD** (`read-tree` + `checkout-index`); the public export templates are overlaid from the working tree. Commit product changes before export verification reflects staged `CONTRIBUTING.md` edits.
 
 ## Revisit conditions
 
@@ -67,5 +62,8 @@ Full comparison: `.cursor/explorations/LUM-378-contributing-beginners.md`
 
 ## Status history
 
-- 2026-06-06: Draft created by /explore LUM-378
-- 2026-06-06: Finalised by /verify-plan LUM-378 (export tests green; paste-prompt PoC PENDING-MANUAL)
+- 2026-06-06: Draft created in exploration (LUM-378)
+- 2026-06-06: Finalised by verification (LUM-378) (export tests green; paste-prompt PoC PENDING-MANUAL)
+- 2026-12-07: public-boundary wording (LUM-1065)
+- 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-08: References reworded for the public tree (no change to the decision).

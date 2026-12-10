@@ -2,11 +2,8 @@
 **Status:** Finalised
 **Created:** 2026-11-23
 **Last updated:** 2026-11-23
-**Decided by:** claude-opus-5-5 (/explore --headless LUM-974); revised at /review-plan --arbitrate R1; finalised by /verify-plan --headless
-**Linear:** [LUM-974](https://linear.app/lumogis/issue/LUM-974/local-model-calls-lose-data-silently-ollama-stays-at-a-4096-token)
-**Plan:** `.cursor/plans/LUM-974-ollama-context-and-tool-args.plan.md`
-**Exploration:** `.cursor/explorations/LUM-974-ollama_context_and_tool_args.md`
-**Draft mirror:** `.cursor/adrs/LUM-974-ollama_context_and_tool_args.md`
+**Decided by:** claude-opus-5-5 (exploration (LUM-974)); revised at plan review (round 1); finalised by verification
+**Linear:** LUM-974
 
 ## Context
 Lumogis talks to Ollama on its OpenAI-compatible `/v1` endpoint (`orchestrator/adapters/openai_llm.py`). It planned prompts against `context_budget: 8192` for the default `llama3.2:3b` and sent `extra_body.options.num_ctx`. A live check on the pinned `ollama/ollama:0.20.3` showed `/v1` ignores that option. Ollama therefore ran at its VRAM default (4096 below 24 GiB VRAM, i.e. every CPU-only household box) and silently dropped whole oldest messages (HTTP 200, `prompt_tokens` 26 for a 7,458-token prompt). Models pulled from the dashboard got a 2048 budget and no context setting. A tool call whose arguments did not parse ran with `{}`, unlogged. `finish_reason == "length"` was reported as `"stop"`, so background tasks parsed half answers. LUM-974 asked for one mechanism that makes Core's budget and Ollama's real context agree, and for these silent losses to become visible.
@@ -30,7 +27,6 @@ Ollama calls get a 300 s client timeout (connect 10 s) and no SDK retries; cloud
 - **Detect truncation only.** It leaves the default chat at half its planned context.
 - **In-process counters now.** Dropped at arbitration: nothing would read them before LUM-1013.
 - **Raise from the adapter on truncation.** Rejected: the circuit breaker counts adapter exceptions, so a healthy model would trip it, and chat would lose its text.
-Full detail: `.cursor/explorations/LUM-974-ollama_context_and_tool_args.md`.
 
 ## Consequences
 - Easier: one number in `.env` governs both containers. Release and checkout installs get it through the generated compose. Every Ollama client shares one runner size (no reloads). Pulled models get a real budget.
@@ -48,6 +44,7 @@ Full detail: `.cursor/explorations/LUM-974-ollama_context_and_tool_args.md`.
 - Core gains a real tokenizer for local models: tighten or remove the 0.5 shortfall ratio and the 0.75 planning factor.
 
 ## Status history
-- 2026-11-23: Draft created by /explore
-- 2026-11-23: Revised during /review-plan --arbitrate R1 — in-process counters dropped (no reader before LUM-1013; log lines only); the not-executed rule widened to missing required keys and cut-off responses; background `length` policy split by caller kind; planning factor and Ollama timeout added. The Option A decision (context size on the server, same variable as Core's ceiling) is unchanged.
-- 2026-11-23: Finalised by /verify-plan — implementation confirmed decision. Pass 0 picked factor 0.75 and kept the shortfall check (Ollama 0.20.3 counts cached prompt tokens and sends the stream usage chunk). One addition from the /implement review: Ollama clients run with `max_retries=0`, so a timed-out request is not resent twice.
+- 2026-11-23: Draft created in exploration
+- 2026-11-23: Revised during plan review (round 1) — in-process counters dropped (no reader before LUM-1013; log lines only); the not-executed rule widened to missing required keys and cut-off responses; background `length` policy split by caller kind; planning factor and Ollama timeout added. The Option A decision (context size on the server, same variable as Core's ceiling) is unchanged.
+- 2026-11-23: Finalised by verification — implementation confirmed decision. Pass 0 picked factor 0.75 and kept the shortfall check (Ollama 0.20.3 counts cached prompt tokens and sends the stream usage chunk). One addition from the implementation review: Ollama clients run with `max_retries=0`, so a timed-out request is not resent twice.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

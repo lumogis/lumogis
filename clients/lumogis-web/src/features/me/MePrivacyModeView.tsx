@@ -51,7 +51,7 @@ export function MePrivacyModeView(): JSX.Element {
 
   if (q.isLoading) {
     return (
-      <LoadingPlaceholder label="Loading your privacy setting…" className="max-w-2xl">
+      <LoadingPlaceholder label="Loading your privacy setting…">
         <SkeletonText lines={3} />
       </LoadingPlaceholder>
     );

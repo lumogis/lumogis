@@ -4,11 +4,9 @@
 **Created:** 2026-07-16
 **Last updated:** 2026-07-16
 **Decided by:** as-shipped implementation (retrospective)
-**Finalised by:** /record-retro 2026-07-16 (Composer)
+**Finalised by:** retrospective 2026-07-16 (Composer)
 **Plan:** none — shipped on `claude/lum-612-capability-permission-grant` before formal plan archive
-**Exploration:** `.cursor/explorations/lum_612_capability_permission_scopes_retro.md`
-**Draft mirror:** `.cursor/adrs/lum_612_capability_permission_scopes.md`
-**Linear:** [LUM-612](https://linear.app/lumogis/issue/LUM-612) (LUM-507 pillar a; parent LUM-507)
+**Linear:** LUM-612 (LUM-507 pillar a; parent LUM-507)
 
 ## Context
 
@@ -60,4 +58,5 @@ Ship least-privilege **scope enforcement** at the capability invoke chokepoint:
 
 ## Status history
 
-- **2026-07-16:** Finalised by /record-retro (as-shipped on `claude/lum-612` → `dev`).
+- **2026-07-16:** Finalised by retrospective (as-shipped on `claude/lum-612` → `dev`).
+- 2026-12-07: References reworded for the public tree (no change to the decision).

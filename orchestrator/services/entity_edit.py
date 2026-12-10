@@ -740,15 +740,6 @@ def delete_entry(user: UserContext, entity_id: str, *, version: int) -> DeleteOu
                 (pk, user_id),
             )
             document_evidence = [r["evidence_id"] for r in evidence_rows]
-            projection_ids = [
-                str(r["entity_id"])
-                for r in ms.fetch_all(
-                    "SELECT entity_id::text AS entity_id FROM entities "
-                    # SCOPE-EXEMPT: the caller's own household copies of this entry.
-                    "WHERE published_from = %s AND user_id = %s",
-                    (pk, user_id),
-                )
-            ]
             merges = int(
                 (
                     ms.fetch_one(
@@ -799,44 +790,13 @@ def delete_entry(user: UserContext, entity_id: str, *, version: int) -> DeleteOu
                     document_evidence=document_evidence,
                 )
 
-            # No FK from these: entity_edges (TEXT ids), sessions.entity_ids,
-            # entity_merges.loser_id. Everything else cascades from the entities row.
-            ms.execute(
-                "DELETE FROM entity_edges "
-                # SCOPE-EXEMPT: entity_edges is per-member; user_id-bound.
-                "WHERE user_id = %s AND (src_entity_id = %s OR dst_entity_id = %s)",
-                (user_id, pk, pk),
+            tombstones = entity_deletions.delete_entries_in_transaction(
+                ms, user_id=user_id, entity_ids=[pk], graph_enabled=graph_enabled
             )
-            ms.execute(
-                "UPDATE sessions SET entity_ids = array_remove(entity_ids, %s) "
-                # SCOPE-EXEMPT: sessions are per-member; user_id-bound.
-                "WHERE user_id = %s AND %s = ANY(entity_ids)",
-                (pk, user_id, pk),
-            )
-            ms.execute(
-                "DELETE FROM entity_merges "
-                # SCOPE-EXEMPT: entity_merges is per-member (no scope column).
-                "WHERE user_id = %s AND loser_id = %s",
-                (user_id, pk),
-            )
-            ms.execute(
-                "DELETE FROM entities "
-                # SCOPE-EXEMPT: caller's own personal source row, already locked.
-                "WHERE entity_id = %s AND user_id = %s",
-                (pk, user_id),
-            )
-            left = ms.fetch_one(
-                "SELECT 1 AS x FROM entities "
-                # SCOPE-EXEMPT: postcondition: neither the row nor a copy may remain.
-                "WHERE entity_id = %s OR published_from = %s LIMIT 1",
-                (pk, pk),
-            )
-            if left:
-                raise RuntimeError("entity delete postcondition failed: a row remains")
-            tombstone = entity_deletions.Tombstone(
-                entity_id=pk, user_id=user_id, projection_ids=projection_ids
-            )
-            entity_deletions.insert_tombstone(ms, tombstone, graph_enabled=graph_enabled)
+            if not tombstones:
+                raise EntityNotFound(entity_id)
+            tombstone = tombstones[0]
+            projection_ids = tombstone.projection_ids
             if _before_commit is not None:
                 _before_commit()
     except (psycopg2.Error, PoolExhaustedError) as exc:

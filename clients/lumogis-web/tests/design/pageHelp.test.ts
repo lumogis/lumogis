@@ -24,10 +24,12 @@ const SIGNED_OUT_PAGES = new Set([
 /** Pages exempt from the strict PageHeader rule below, each with the reason. */
 const NO_PAGE_HEADER: Record<string, string> = {
   ChatPage: "centred home hero; an open chat's title is a toolbar h2 (LUM-1015)",
+  NoteEditorPage: "a full-screen note with its own top bar (Back, status, menu); /capture, its grid, has the page header (LUM-977)",
 };
 /** Components whose (i) lives in a neighbouring file. */
 const ALSO_READ: Record<string, string[]> = {
   ChatPage: ["features/chat/ChatHome.tsx"],
+  NoteEditorPage: ["features/capture/NoteEditor.tsx"],
 };
 
 /** The page components App.tsx routes to, with the file each is imported from. */

@@ -4,10 +4,8 @@
 **Created:** 2026-06-18  
 **Last updated:** 2026-06-18  
 **Decided by:** as-shipped implementation (retrospective)  
-**Finalised by:** /record-retro 2026-06-18 (Composer)  
+**Finalised by:** retrospective 2026-06-18 (Composer)  
 **Plan:** none — shipped via Claude Code web batch  
-**Exploration:** `.cursor/explorations/lum_416_purge_reconciliation_sweeper_retro.md`  
-**Draft mirror:** `.cursor/adrs/lum-416-purge-reconciliation-sweeper.md`  
 **Informed by:** ADR-074 (LUM-162 conversation purge), LUM-419
 
 ## Context
@@ -38,7 +36,7 @@ ADR-074 shipped bounded sync retry for conversation purge Qdrant/graph arms. LUM
 
 ## Linear linkage (Product OS)
 
-- **LUM-416** — Backlog in Linear at retro time; code on `integration/claude-2026-06-batch` @ `91d75ac76`. Close via `/linear-update apply-closure` after `dev` merge.
+- **LUM-416** — Backlog in Linear at retro time; code on `integration/claude-2026-06-batch` @ `91d75ac76`. Close via tracker update after `dev` merge.
 
 ## Testing retrospective
 
@@ -46,4 +44,5 @@ ADR-074 shipped bounded sync retry for conversation purge Qdrant/graph arms. LUM
 
 ## Status history
 
-- 2026-06-18: Finalised by `/record-retro` (renumbered from mistaken `102-lum-416` on branch).
+- 2026-06-18: Finalised by retrospective (renumbered from mistaken `102-lum-416` on branch).
+- 2026-12-07: References reworded for the public tree (no change to the decision).

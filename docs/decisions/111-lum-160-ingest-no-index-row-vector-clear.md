@@ -4,13 +4,11 @@
 **Created:** 2026-06-22
 **Last updated:** 2026-06-22
 **Decided by:** as-shipped implementation (retrospective)
-**Finalised by:** /record-retro 2026-06-22 (Composer)
+**Finalised by:** retrospective 2026-06-22 (Composer)
 **Plan:** none — shipped via Cursor agent branch before formal plan / verify for this slice
-**Exploration:** `.cursor/explorations/ingest_no_index_row_vector_clear_retro.md`
-**Draft mirror:** `.cursor/adrs/ingest_no_index_row_vector_clear.md`
 **Amends:** `docs/decisions/109-lum-160-sparse-qdrant-reingest-clear.md` (call-site gate: cleanup without pre-existing index row)
 
-**Linear:** [LUM-160](https://linear.app/lumogis/issue/LUM-160/document-library-ui-list-status-delete-and-re-ingest-ingested)
+**Linear:** LUM-160
 
 ## Context
 
@@ -47,7 +45,7 @@ ADR **109** remains the canonical record for sparse re-ingest **`delete_where`**
 
 ## Linear linkage (Product OS)
 
-- **LUM-160:** parent document-library / ingest programme — post-ship correctness (comment via **`/linear-update`**, not a new issue required).
+- **LUM-160:** parent document-library / ingest programme — post-ship correctness (comment via tracker update, not a new issue required).
 - **New issue needed:** no
 
 ## Testing retrospective
@@ -60,4 +58,5 @@ Full **`make test`** not re-run for this retro slice.
 
 ## Status history
 
-- **2026-06-22:** Finalised by **`/record-retro`** — cherry-pick **`f5e8be0b3`** on **`dev`**.
+- **2026-06-22:** Finalised by retrospective — cherry-pick **`f5e8be0b3`** on **`dev`**.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

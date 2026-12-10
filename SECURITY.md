@@ -1,11 +1,8 @@
 # Security Policy
 
-## Supported Versions
+## Supported versions
 
-| Version | Supported |
-|---|---|
-| Latest release (0.11.x today) | Yes |
-| Older releases | No |
+Security fixes go to the latest published release. Please upgrade before reporting.
 
 ## Reporting a Vulnerability
 
@@ -84,14 +81,21 @@ We currently use **`lumogis@pm.me`** for **both** vulnerability reports and **Co
 
 In scope:
 
-- `orchestrator/` — all Python services, routes, and adapters
-- `mcp-servers/` — MCP server implementations
-- `postgres/` — SQL schema and init scripts
-- Docker Compose stack configuration
+- `orchestrator/`: all Python services, routes and adapters
+- `services/lumogis-graph/`: the knowledge graph service
+- `stack-control/`: the service that restarts and updates containers
+- `docker/`: the Caddy edge, the backup image and the egress proxy configuration we ship
+- `clients/lumogis-web/`: Lumogis Web
+- `clients/lumogis-search/`: the Lumogis Search desktop app
+- `mcp-servers/`: MCP server implementations
+- `postgres/`: SQL schema, migrations and init scripts
+- The release install files (`docker-compose.yml` and `example.env`) and their generator, `scripts/release/`
 - Authentication and permission boundaries
-- `clients/lumogis-web/` — Lumogis Web SPA surface
-- `docker/caddy/Caddyfile` — edge / reverse-proxy configuration we ship
-- **GitHub Actions workflows, release automation, or registry-integrity concerns** affecting this repository are **accepted** through the **same private channels** above. **Published** **`ghcr.io/lumogis/lumogis-orchestrator`** and **`ghcr.io/lumogis/lumogis-web`** images built from the public **`lumogis/lumogis`** default branch or release tags carry **GitHub-hosted SLSA Level 2 build-provenance attestations** verifiable with **`gh attestation verify`** — see **`docs/capabilities.md`** (**Verifying image provenance**). **Automated regression guards** (actionlint + structural checks and post-publish **`gh attestation verify`**) live in the public repo: **[`attestation-guard.yml`](https://github.com/lumogis/lumogis/blob/main/.github/workflows/attestation-guard.yml)** and **[`attestation-verify.yml`](https://github.com/lumogis/lumogis/blob/main/.github/workflows/attestation-verify.yml)** on **`lumogis/lumogis`** (LUM-276). **Maintainer review:** every change to this repository, workflows included, is made and reviewed in the maintainer's development line and reaches this repository through the release export; pull requests here are reviewed and carried over, not merged as they are. `main` rejects force-pushes and deletion, workflows from outside contributors need maintainer approval before they run, and release tags cannot be moved or deleted, and fork pull requests receive no secrets. Attestations improve **detectability** of supply-chain tampering but do not replace review.
+- GitHub Actions workflows, release automation and registry integrity for this repository, reported through the same private channels above
+
+The published images `ghcr.io/lumogis/lumogis-orchestrator`, `ghcr.io/lumogis/lumogis-web`, `ghcr.io/lumogis/lumogis-stack-control`, `ghcr.io/lumogis/lumogis-backup`, `ghcr.io/lumogis/lumogis-caddy` and `ghcr.io/lumogis/lumogis-graph`, built from the public `lumogis/lumogis` default branch or release tags, carry GitHub-hosted SLSA Level 2 build-provenance attestations that you can check with `gh attestation verify` (see **Verifying image provenance** in [`docs/capabilities.md`](docs/capabilities.md)). Automated regression guards (actionlint, structural checks and a post-publish `gh attestation verify`) live in the public repository: [`attestation-guard.yml`](https://github.com/lumogis/lumogis/blob/main/.github/workflows/attestation-guard.yml) and [`attestation-verify.yml`](https://github.com/lumogis/lumogis/blob/main/.github/workflows/attestation-verify.yml).
+
+**Maintainer review:** every change to this repository, workflows included, is made and reviewed in the maintainer's development line and reaches this repository through the release export; pull requests here are reviewed and carried over, not merged as they are. `main` rejects force-pushes and deletion, workflows from outside contributors need maintainer approval before they run, release tags cannot be moved or deleted, and fork pull requests receive no secrets. Attestations improve **detectability** of supply-chain tampering but do not replace review.
 
 Out of scope:
 
@@ -99,11 +103,9 @@ Out of scope:
 - Denial of service via resource exhaustion on self-hosted instances
 - Issues requiring physical access to the host machine
 
-## Lumogis Web chat transcripts (LUM-162, LUM-994)
+## Lumogis Web chat transcripts
 
-Lumogis Web saves every chat on your instance, as you go: the messages are stored in the Postgres tables **`web_conversations`** and **`web_messages`** (there is no sync switch). Data stays on your hardware. A chat started with no `conversation_id` (another client calling the chat API, or Lumogis Web's temporary chat) is not saved. A saved answer also keeps the list of document paths it cited (file path, chunk number and score). A later document delete or un-share does not edit it, just as it does not edit the answer text that quoted the document; deleting the chat removes both.
-
-Chats are kept until deleted, **with every version**: when a message is edited or regenerated, the earlier version stays in `web_messages` (and in your data download) behind the version switcher until the whole chat is deleted. A member can **hard-delete** a chat with **`DELETE /api/v1/conversations/{id}`**: it removes the messages, the summary and their search and graph entries, everywhere, and also works for a chat that has no summary yet. Deleting a member account does **not** yet remove their chats (nor the rest of their data); erasing a removed member's data is tracked as LUM-188. See reference manual §6.
+What Lumogis keeps about chats, and how to delete them: [What Lumogis knows about you](docs/guides/what-lumogis-knows.md#your-chats).
 
 ## Security Design Notes
 

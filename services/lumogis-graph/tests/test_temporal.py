@@ -7,7 +7,7 @@ invalidation writes (MATCH-never-MERGE, the #1001 pattern), SUPERSEDES
 recording, NULL-as-absence semantics, and the naive-datetime grep gate.
 
 All graph interaction goes through a recording fake store (same pattern as
-orchestrator/tests/premium/test_graph_writer.py) — no FalkorDB needed.
+orchestrator/tests/graph/test_graph_writer.py) — no FalkorDB needed.
 """
 
 from __future__ import annotations
@@ -137,7 +137,7 @@ def test_parse_graph_ts_naive_string_assumes_utc():
 # ---------------------------------------------------------------------------
 
 # Shared truthy fixture (mirrored by the Core-side test in
-# orchestrator/tests/premium/test_temporal_pipeline.py so the two parsers
+# orchestrator/tests/graph/test_temporal_pipeline.py so the two parsers
 # cannot drift: same inputs, same expected outputs).
 FLAG_PARSE_CASES = [
     ("on", True),

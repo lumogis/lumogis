@@ -316,7 +316,7 @@ export function SourcesView({
     <p
       role="status"
       aria-label="Source list status"
-      className="m-0 mb-4 flex max-w-2xl flex-wrap items-center gap-2 text-sm"
+      className="m-0 mb-4 flex flex-wrap items-center gap-2 text-sm"
     >
       {msg}
       {retryVars ? (
@@ -349,7 +349,7 @@ export function SourcesView({
   let body: JSX.Element;
   if (q.isPending) {
     body = (
-      <LoadingPlaceholder label={words.loading} className="max-w-2xl">
+      <LoadingPlaceholder label={words.loading}>
         <SkeletonText lines={4} />
       </LoadingPlaceholder>
     );

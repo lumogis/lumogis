@@ -68,6 +68,77 @@ def insert_tombstone(ms: Any, t: Tombstone, *, graph_enabled: bool) -> None:
     )
 
 
+def delete_entries_in_transaction(
+    ms: Any, *, user_id: str, entity_ids: list, graph_enabled: bool
+) -> list[Tombstone]:
+    """Delete the member's own entries, everything that points at them, and record it.
+
+    The **caller** holds the transaction and the member's entry lock, and calls
+    :func:`after_delete_commit` for each returned tombstone once it committed. An id
+    that is already gone is skipped: no tombstone, no postcondition. Writes no
+    won't-learn block (that is ``entity_edit.delete_entry``'s own step).
+    """
+    tombstones: list[Tombstone] = []
+    for entity_id in entity_ids:
+        pk = str(entity_id)
+        locked = ms.fetch_one(
+            "SELECT entity_id FROM entities "
+            # SCOPE-EXEMPT: the member's own personal source row.
+            "WHERE entity_id = %s AND user_id = %s AND scope = 'personal' "
+            "  AND published_from IS NULL FOR UPDATE",
+            (pk, user_id),
+        )
+        if locked is None:
+            continue
+        projection_ids = [
+            str(r["entity_id"])
+            for r in ms.fetch_all(
+                "SELECT entity_id::text AS entity_id FROM entities "
+                # SCOPE-EXEMPT: the member's own household copies of this entry.
+                "WHERE published_from = %s AND user_id = %s",
+                (pk, user_id),
+            )
+        ]
+        # No FK from these: entity_edges (TEXT ids), sessions.entity_ids,
+        # entity_merges.loser_id. Everything else cascades from the entities row.
+        ms.execute(
+            "DELETE FROM entity_edges "
+            # SCOPE-EXEMPT: entity_edges is per-member; user_id-bound.
+            "WHERE user_id = %s AND (src_entity_id = %s OR dst_entity_id = %s)",
+            (user_id, pk, pk),
+        )
+        ms.execute(
+            "UPDATE sessions SET entity_ids = array_remove(entity_ids, %s) "
+            # SCOPE-EXEMPT: sessions are per-member; user_id-bound.
+            "WHERE user_id = %s AND %s = ANY(entity_ids)",
+            (pk, user_id, pk),
+        )
+        ms.execute(
+            "DELETE FROM entity_merges "
+            # SCOPE-EXEMPT: entity_merges is per-member (no scope column).
+            "WHERE user_id = %s AND loser_id = %s",
+            (user_id, pk),
+        )
+        ms.execute(
+            "DELETE FROM entities "
+            # SCOPE-EXEMPT: the member's own personal source row, already locked.
+            "WHERE entity_id = %s AND user_id = %s",
+            (pk, user_id),
+        )
+        left = ms.fetch_one(
+            "SELECT 1 AS x FROM entities "
+            # SCOPE-EXEMPT: postcondition: neither the row nor a copy may remain.
+            "WHERE entity_id = %s OR published_from = %s LIMIT 1",
+            (pk, pk),
+        )
+        if left:
+            raise RuntimeError("entity delete postcondition failed: a row remains")
+        tombstone = Tombstone(entity_id=pk, user_id=user_id, projection_ids=projection_ids)
+        insert_tombstone(ms, tombstone, graph_enabled=graph_enabled)
+        tombstones.append(tombstone)
+    return tombstones
+
+
 def _qdrant_filters(t: Tombstone) -> list[dict]:
     ids = [t.entity_id]
     return [

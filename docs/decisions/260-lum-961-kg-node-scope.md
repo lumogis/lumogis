@@ -3,11 +3,8 @@
 **Status:** Finalised
 **Created:** 2026-11-11
 **Last updated:** 2026-11-12
-**Decided by:** /explore (claude-opus-5-5, headless run-workflow); scope narrowed by Thomas in the LUM-961 issue (2026-11-11); refined in /review-plan arbitration R1
-**Finalised by:** /verify-plan 2026-11-12 (claude-opus-5-5)
-**Plan:** `.cursor/plans/LUM-961-kg-node-scope.plan.md`
-**Exploration:** `.cursor/explorations/LUM-961-kg_node_scope.md`
-**Draft mirror:** `.cursor/adrs/LUM-961-kg_node_scope.md`
+**Decided by:** exploration (claude-opus-5-5, headless automated workflow); scope narrowed by Thomas in the LUM-961 issue (2026-11-11); refined in plan review arbitration R1
+**Finalised by:** verification 2026-11-12 (claude-opus-5-5)
 **Relates:** [ADR 015](015-personal-shared-system-memory-scopes.md) (scope model and fail-closed reads; this ADR makes the graph writers meet it), ADR 158 (LUM-586 shared-edge sweep)
 
 ## Context
@@ -74,6 +71,7 @@ On 2026-11-11 Thomas ruled out any repair of existing graphs in the issue body: 
 
 ## Status history
 
-- 2026-11-11: Draft created by /explore (backfill + tolerant sweep).
+- 2026-11-11: Draft created in exploration (backfill + tolerant sweep).
 - 2026-11-11: Scope narrowed by Thomas in the issue: no backfill and no read-side fallback.
-- 2026-11-12: Revised and finalised by /verify-plan. Implementation revealed: no backfill, a strict sweep, `published_from` on Note/AudioMemo projections, `node_scope` in `graph/schema.py`, and `swept_edges` logging.
+- 2026-11-12: Revised and finalised by verification. Implementation revealed: no backfill, a strict sweep, `published_from` on Note/AudioMemo projections, `node_scope` in `graph/schema.py`, and `swept_edges` logging.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

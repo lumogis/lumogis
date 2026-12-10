@@ -20,17 +20,26 @@ fail() {
 # Env knobs consumed by the stubs:
 #   NPM_RED=1  — stub `npm audit --json` reports a non-allowlisted advisory (real allowlist gates it)
 #   PIP_RED    — space-separated requirements basenames the stub pip-audit fails on
-# Remaining args are passed to audit_local.sh's environment as NAME=VALUE.
+# Remaining args are passed to audit_local.sh's environment as NAME=VALUE, except:
+#   HERMETIC=1 — read here, not passed on. No stub pip-audit is written and the run's PATH holds
+#                only the stub npm, the few tools the scripts use and a py310 stub (which reports
+#                Python 3.10), so audit_local.sh takes its bootstrap branch with PYTHON=py310.
+#                Sets $BOOTSTRAP_LEFT_VENV to 1 when the run left a .venv-audit behind.
 # Leaves the combined output in $OUT.
 run_case() {
   local expect="$1" label="$2"
   shift 2
-  local tmp got
+  local tmp got hermetic=0 arg path_value
+  local envargs=()
+  for arg in "$@"; do
+    if [[ "$arg" == "HERMETIC=1" ]]; then hermetic=1; else envargs+=("$arg"); fi
+  done
   tmp="$(mktemp -d)"
   trap 'rm -rf "$tmp"' RETURN
 
   mkdir -p "$tmp/repo/scripts" "$tmp/repo/clients/lumogis-web" "$tmp/repo/svc" "$tmp/bin"
-  cp "$SRC/audit_local.sh" "$SRC/npm_audit_allowlist.py" "$tmp/repo/scripts/"
+  cp "$SRC/audit_local.sh" "$SRC/npm_audit_allowlist.py" "$SRC/ensure_audit_venv.sh" "$tmp/repo/scripts/"
+  echo 'example==1.0' >"$tmp/repo/scripts/requirements-security-audit.txt"
   echo '{"name":"stub","version":"0.0.0"}' >"$tmp/repo/clients/lumogis-web/package.json"
   echo '{"lockfileVersion":3,"packages":{}}' >"$tmp/repo/clients/lumogis-web/package-lock.json"
   echo 'example==1.0' >"$tmp/repo/requirements-a.txt"
@@ -52,6 +61,7 @@ echo "stub npm audit report"
 exit 0
 EOF
 
+  if [[ "$hermetic" -eq 0 ]]; then
   cat >"$tmp/bin/pip-audit" <<'EOF'
 #!/usr/bin/env bash
 if [[ "${1:-}" == "--version" ]]; then echo "pip-audit 0.0.0-stub"; exit 0; fi
@@ -70,13 +80,72 @@ for red in ${PIP_RED:-}; do
 done
 echo "No known vulnerabilities found"
 EOF
-  chmod +x "$tmp/bin/npm" "$tmp/bin/pip-audit"
+  chmod +x "$tmp/bin/pip-audit"
+  fi
+  chmod +x "$tmp/bin/npm"
+
+  path_value="$tmp/bin:$PATH"
+  if [[ "$hermetic" -eq 1 ]]; then
+    local tool
+    mkdir -p "$tmp/hbin"
+    cp "$tmp/bin/npm" "$tmp/hbin/npm"
+    for tool in bash env cat cut dirname find mkdir mktemp rm sha256sum sed grep tr; do
+      ln -s "$(command -v "$tool")" "$tmp/hbin/$tool"
+    done
+    printf '#!/usr/bin/env bash\necho 3.10\n' >"$tmp/hbin/py310"
+    chmod +x "$tmp/hbin/py310"
+    path_value="$tmp/hbin"
+    # A host pip-audit on the hermetic PATH would make the bootstrap case vacuous.
+    ! PATH="$path_value" command -v pip-audit >/dev/null 2>&1 || fail "$label: pip-audit is visible on the hermetic PATH"
+    envargs+=("PYTHON=$tmp/hbin/py310")
+  fi
 
   set +e
-  OUT="$(env PATH="$tmp/bin:$PATH" "$@" bash "$tmp/repo/scripts/audit_local.sh" 2>&1)"
+  OUT="$(env PATH="$path_value" "${envargs[@]}" bash "$tmp/repo/scripts/audit_local.sh" 2>&1)"
   got=$?
   set -e
+  BOOTSTRAP_LEFT_VENV=0
+  [[ -e "$tmp/repo/.venv-audit" ]] && BOOTSTRAP_LEFT_VENV=1
 
+  [[ "$got" -eq "$expect" ]] || fail "$label: expected exit $expect, got $got. Output:
+$OUT"
+  PASSED=$((PASSED + 1))
+  printf 'test-audit-local: ok — %s (exit %s)\n' "$label" "$got"
+}
+
+# Runs ensure_audit_venv.sh directly, in its own temp scripts/ dir with a dummy lock.
+#   $1 expected exit code  $2 label  $3 PYTHON value (a path under the temp dir, or "nope")
+#   $4 setup mode: none | good-stamp | bad-stamp (a pre-built venv with stub tools)
+# Leaves stdout+stderr in $OUT and the venv path's existence in $ENSURE_VENV_EXISTS.
+run_ensure() {
+  local expect="$1" label="$2" pyname="$3" mode="$4"
+  local tmp got venv="" py
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' RETURN
+  mkdir -p "$tmp/scripts" "$tmp/bin"
+  cp "$SRC/ensure_audit_venv.sh" "$tmp/scripts/"
+  echo 'example==1.0' >"$tmp/scripts/requirements-security-audit.txt"
+  printf '#!/usr/bin/env bash\necho 3.10\n' >"$tmp/bin/py310"
+  chmod +x "$tmp/bin/py310"
+  py="$tmp/bin/$pyname"
+  venv="$tmp/venv"
+  if [[ "$mode" != none ]]; then
+    mkdir -p "$venv/bin"
+    printf '#!/usr/bin/env bash\nexit 0\n' >"$venv/bin/pip-audit"
+    cp "$venv/bin/pip-audit" "$venv/bin/bandit"
+    chmod +x "$venv/bin/pip-audit" "$venv/bin/bandit"
+    if [[ "$mode" == good-stamp ]]; then
+      sha256sum "$tmp/scripts/requirements-security-audit.txt" | cut -d' ' -f1 >"$venv/.lock-sha256"
+    else
+      echo 'stale' >"$venv/.lock-sha256"
+    fi
+  fi
+  set +e
+  OUT="$(env PYTHON="$py" bash "$tmp/scripts/ensure_audit_venv.sh" "$venv" 2>&1)"
+  got=$?
+  set -e
+  ENSURE_VENV_EXISTS=0
+  [[ -e "$venv" ]] && ENSURE_VENV_EXISTS=1
   [[ "$got" -eq "$expect" ]] || fail "$label: expected exit $expect, got $got. Output:
 $OUT"
   PASSED=$((PASSED + 1))
@@ -130,5 +199,32 @@ expect_line "skip-npm/red-pip" '^pip-audit: FAIL'
 run_case 1 "red npm + skipped pip" NPM_RED=1 AUDIT_SKIP_PIP=1
 expect_line "red-npm/skip-pip" '^npm audit: FAIL'
 expect_line "red-npm/skip-pip" '^pip-audit: SKIPPED$'
+
+# --- ensure_audit_venv.sh (LUM-1076): the Python 3.11 floor and the stamp rule -----------------
+
+# E1: an interpreter older than 3.11 is refused before any venv is created.
+run_ensure 3 "E1 guard refuses Python 3.10" py310 none
+expect_line "E1" 'need Python 3\.11 or later'
+expect_line "E1" ' is 3\.10'
+[[ "$ENSURE_VENV_EXISTS" -eq 0 ]] || fail "E1: the venv was created"
+
+# E2: a missing interpreter gets the same refusal.
+run_ensure 3 "E2 guard refuses a missing interpreter" nope none
+expect_line "E2" 'not found'
+[[ "$ENSURE_VENV_EXISTS" -eq 0 ]] || fail "E2: the venv was created"
+
+# E3: a good, current venv is left alone whatever the interpreter says.
+run_ensure 0 "E3 a current venv skips the guard" py310 good-stamp
+[[ -z "$OUT" ]] || fail "E3: expected no output. Output:
+$OUT"
+
+# E4: a stale stamp means a rebuild, and the rebuild is guarded.
+run_ensure 3 "E4 a stale stamp reaches the guard" py310 bad-stamp
+
+# E5: audit_local.sh with no pip-audit on PATH and an old Python refuses cleanly.
+run_case 1 "E5 bootstrap refuses an old Python" HERMETIC=1 AUDIT_SKIP_NPM=1
+expect_line "E5" '^pip-audit: FAIL'
+expect_line "E5" 'need Python 3\.11 or later'
+[[ "$BOOTSTRAP_LEFT_VENV" -eq 0 ]] || fail "E5: .venv-audit was created"
 
 printf 'test-audit-local: OK (%s cases)\n' "$PASSED"

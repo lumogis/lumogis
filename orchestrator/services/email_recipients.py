@@ -28,7 +28,7 @@ is the guard; do not "unify" the two queries in a way that reaches it.
 
 Commercial scope: **core / AGPL**. The corpus is `signals` + `email_sent_log`;
 neither is the knowledge graph, so ADR-206 places this in core. Resolving a
-*relationship* ("Mum") to a person is the premium layer above — LUM-654.
+*relationship* ("Mum") to a person is the knowledge-graph layer above — LUM-654.
 """
 
 from __future__ import annotations

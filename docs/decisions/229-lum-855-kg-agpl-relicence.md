@@ -3,9 +3,7 @@
 **Created:** 2026-11-07
 **Last updated:** 2026-11-07
 **Decided by:** operator decision (2026-09-15); plan hardened through six review rounds (self-review, two blind critiques fable-5/sonnet-5, arbitration, then rounds 3–5)
-**Plan:** `.cursor/plans/LUM-855-kg-agpl-relicence.plan.md`
-**Reviews:** `.cursor/reviews/kg-agpl-relicence/`
-**Linear:** [LUM-855](https://linear.app/lumogis/issue/LUM-855/relicence-the-knowledge-graph-to-agpl-30-only-and-publish-it)
+**Linear:** LUM-855
 **Supersedes:** [ADR 042](042-kg-public-private-export-boundary.md) (KG public/private export boundary) — in full
 **Amends:** [ADR 101](101-lum-442-commercialisation-ecosystem-model.md) §3/§4/§9 and its code posture · [ADR 206](206-lum-809-email-intelligence-commercial-line.md) (the gate's meaning) · [ADR 136](136-lum-263-entitlement-issuer-jwt-schema.md) (claim enum) · [ADR 134](134-lum-301-codegraph-code-structure-ingest.md) (scope header) · [ADR 150](150-lum-558-graphiti-build-vs-wrap.md) (a retired rationale) · [ADR 002](002-graph-store-falkordb.md) (premium framing) · ADR 011 (four contradicted passages)
 **Relates:** ADR 011 (graph service extraction — the posture this restores), ADR 015 (scope union), ADR 035 (bearer fail-closed), LUM-856 (self-hosted runner export, found during this work)
@@ -207,3 +205,4 @@ and cannot do, and the record must be accurate about it:
 - 2026-11-05: the export gates merged to `dev` (`b492394`).
 - 2026-11-07: this ADR written. Accepted; supersedes ADR-042.
 - 2026-11-10: public-boundary wording (LUM-898).
+- 2026-12-07: References reworded for the public tree (no change to the decision).

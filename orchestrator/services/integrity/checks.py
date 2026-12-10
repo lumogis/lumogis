@@ -11,6 +11,10 @@ turning into false findings (all from the plan's writer and deleter sweep):
   (``routes/api_v1/ingest.py``), so in-flight job paths count as tracked, and a file
   younger than ``UNTRACKED_GRACE_SECONDS`` is never reported. Capture attachments are
   written before their row (``services/captures.py``): the same grace covers them.
+  Chat attachments (``services/chat_attachments.py::create``) are written under
+  ``uploads/<user>/`` before their ``chat_attachments`` row, and many never get a
+  ``file_index`` row (unsent drafts, files with no extractor, photos with no text).
+  Their ``stored_path`` counts as tracked (LUM-1051), and the same grace covers the gap.
   Ingest upserts Qdrant points before it inserts the ``file_index`` row, and a
   session summary is upserted before its ``sessions`` row, so the orphan producer
   scrolls Qdrant first, loads the Postgres id sets afterwards and confirms what is
@@ -18,14 +22,25 @@ turning into false findings (all from the plan's writer and deleter sweep):
 * **Deleters.** ``purge_document`` removes the rows and points but never the
   uploaded file; ``purged_documents.file_path`` keeps a tombstone, and those files
   are counted (``deleted_document_files``), not listed. ``delete_capture_attachment``
-  removes the file and the row together. Nothing else removes a file from the
-  uploads or captures roots (``backups/``, ``/var/lib/lumogis`` and the inbox
-  quarantine are outside them).
+  removes the file and the row together. Chat attachments are removed by
+  ``delete_unsent``, ``sweep_chat_attachments`` and the chat delete in
+  ``services/memory_purge.py`` (rows through ``unfiled_paths_for_conversation``, files
+  through ``unlink_member_files`` after the commit). Each deletes the row before it
+  unlinks the file; the sweep and the chat delete keep a file another row still names
+  (a draft has no copies, so ``delete_unsent`` need not).
+  ``on_document_purged`` sets ``stored_path`` to NULL and leaves the file as a
+  ``purged_documents`` tombstone. Nothing else removes a file from the uploads or
+  captures roots (``backups/``, ``/var/lib/lumogis`` and the inbox quarantine are
+  outside them). A new writer under these roots must add its path column to both
+  ``iter_file_untracked`` and ``_tracked``.
 
 Known, recorded here (LUM-970 review): an upload with no extractable text (for
 example an image-only PDF without OCR) is skipped by ingest, so its job ends ``done``
 with no ``file_index`` row and the file shows as ``file_untracked`` after the grace
-period, without a reason. Acting on it only moves the file aside. A library root that
+period, without a reason. Acting on it only moves the file aside. (A chat photo filed
+with no readable text stays tracked by its ``chat_attachments`` row while its chat
+exists. Once the chat is deleted, the row goes and the file is reported like the PDF
+above.) A library root that
 is empty or unmounted is skipped by ``iter_file_missing`` (the page warns instead), so
 its open library findings are resolved until it is back.
 """
@@ -215,6 +230,12 @@ def iter_file_untracked(stats: RunStats, *, now: float | None = None) -> Iterato
             continue
     for row in ms.fetch_all("SELECT file_path FROM audio_memos"):
         tracked.add(str(row["file_path"]))
+    # LUM-1051: chat attachment files (ADR 291) live under uploads/<user>/ and many never
+    # get a file_index row (unsent drafts, no extractor, photos with no text).
+    for row in ms.fetch_all(
+        "SELECT stored_path FROM chat_attachments WHERE stored_path IS NOT NULL"
+    ):
+        tracked.add(str(row["stored_path"]))
     jobs = _inflight_jobs()
     tracked |= _live_job_paths(jobs)
     tombstones = {
@@ -639,7 +660,7 @@ def checksum_pass(
 
 
 def _tracked(paths: list[str]) -> set[str]:
-    """The subset of ``paths`` that a row, memo or live job now points at."""
+    """The subset of ``paths`` that a row, memo, chat attachment or live job now points at."""
     ms = _ms()
     out: set[str] = set()
     out |= _live_job_paths(_inflight_jobs()) & set(paths)
@@ -652,6 +673,10 @@ def _tracked(paths: list[str]) -> set[str]:
             "SELECT file_path FROM audio_memos WHERE file_path = ANY(%s)", (chunk,)
         ):
             out.add(str(r["file_path"]))
+        for r in ms.fetch_all(
+            "SELECT stored_path FROM chat_attachments WHERE stored_path = ANY(%s)", (chunk,)
+        ):
+            out.add(str(r["stored_path"]))
     root = captures_root()
     keys: dict[str, str] = {}
     for p in paths:

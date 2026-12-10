@@ -31,14 +31,8 @@ export const ALLOWED_SKIPS = [
       "Real-model specs run in the label-gated web-e2e-ollama lane (ADR 064 / ADR 087); this stack has no Ollama.",
   },
   {
-    spec: "capture-inbox-archive-live.spec.ts",
-    pattern: /LUMOGIS_E2E_EXPECT_OLLAMA/,
-    reason:
-      "Real-model specs run in the label-gated web-e2e-ollama lane (ADR 064 / ADR 087); this stack has no Ollama.",
-  },
-  {
-    // LUM-994's real-model saved-chat spec. Unlike the two above it is not in the
-    // web-e2e-ollama lane (`make web-e2e-ollama-prove` names only those two); it runs by hand.
+    // LUM-994's real-model saved-chat spec. Unlike the one above it is not in the
+    // web-e2e-ollama lane (`make web-e2e-ollama-prove`); it runs by hand.
     spec: "chat-saved-live.spec.ts",
     pattern: /LUMOGIS_E2E_EXPECT_OLLAMA/,
     reason:

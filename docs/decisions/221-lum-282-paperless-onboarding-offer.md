@@ -2,7 +2,7 @@
 **Status:** Finalised (canonical copy: `docs/decisions/221-lum-282-paperless-onboarding-offer.md`)
 **Created:** 2026-09-03
 **Last updated:** 2026-09-03
-**Decided by:** `/explore LUM-282`
+**Decided by:** exploration (LUM-282)
 
 ## Context
 
@@ -26,11 +26,9 @@ were read off the code rather than assumed:
 
 2. **The modal is dark on a default install.** `auth_enabled()` defaults to false
    (`orchestrator/auth.py:61`); `me.py:275` then returns a synthetic `completed_at`,
-   so `OnboardingGate` renders nothing. This is the default for Persona A (Docker)
-   *and* Persona C (Lumogis Server ships `AUTH_ENABLED=false` until household
-   sharing is enabled — `sharing.rs:22`, `env.bundled.template:13`). A first-run
-   offer built only into the modal would be invisible to both personas the ticket
-   names.
+   so `OnboardingGate` renders nothing. This is the default for a Docker install.
+   A first-run offer built only into the modal would be invisible on a default
+   install.
 
 ## Decision
 
@@ -61,7 +59,7 @@ or submit behaviour is touched.
 - **A distinct paperless page in `OnboardingModal`** — the literal reading of the
   ticket, and the weakest option: invisible on a default install, inherits the
   broken handoff, and grows the exact structure LUM-204's identity wizard must
-  later own. See `.cursor/explorations/LUM-282-paperless-onboarding-step.md` Option 1.
+  later own.
 - **Resumable onboarding** (step pointer or pending-task set, so the handoff is a
   detour) — correct medicine for a wizard that collects input; Lumogis's steps
   collect nothing but a button press, so it buys a migration and no visible gain.
@@ -164,15 +162,15 @@ or submit behaviour is touched.
   time.
 
 ## Status history
-- 2026-09-03: **Finalised by `/verify-plan`** — implementation confirmed the
+- 2026-09-03: **Finalised by verification** — implementation confirmed the
   decision. The offer shipped on `/me/sources` as specified, the modal step was
   re-aimed and completes onboarding on handoff, and `PaperlessForm` carries the
   token hint. Three implementation-time discoveries were folded into
   Consequences (inert blocking focus, history-state persistence, and the second
   write guard); none of them changed the Decision. Canonical copy at
   `docs/decisions/221-lum-282-paperless-onboarding-offer.md`.
-- 2026-09-03: Draft created by `/explore LUM-282`.
-- 2026-09-03: **Revised during `/review-plan --arbitrate` R1.** Added the
+- 2026-09-03: Draft created in exploration (LUM-282).
+- 2026-09-03: **Revised during plan review R1.** Added the
   `PaperlessForm` token hint to the Decision — both critics correctly found it in
   the plan and in neither this ADR nor the ticket's scope. Recorded rather than
   dropped, on the owner decision taken during planning. Also added a consequence
@@ -186,4 +184,6 @@ or submit behaviour is touched.
   onboarding on handoff** rather than build resumable onboarding. Recorded here and
   in the exploration's `## Consequences of those two answers`, with the failure-path
   hazard those answers create proven by a second throwaway Vitest. Ready for
-  `/create-plan`.
+  planning.
+- 2026-12-07: public-boundary wording (LUM-1065)
+- 2026-12-07: References reworded for the public tree (no change to the decision).

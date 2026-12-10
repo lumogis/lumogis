@@ -4,17 +4,15 @@
 **Created:** 2026-06-19  
 **Last updated:** 2026-06-19  
 **Decided by:** as-shipped implementation (retrospective)  
-**Finalised by:** /record-retro 2026-06-19 (Composer)  
+**Finalised by:** retrospective 2026-06-19 (Composer)  
 **Plan:** none for this bundle — shipped on `claude/youthful-carson-84uh2i`  
-**Exploration:** `.cursor/explorations/doctor_v2_slice_hardening_retro.md`  
-**Draft mirror:** `.cursor/adrs/doctor-v2-slice-hardening.md`  
 **Builds on:** ADR-065 (LUM-320 doctor v2), ADR-061 (LUM-199 doctor v1), ADR-063 (LUM-319 CI)
 
 ## Context
 
 Follow-on doctor work bundled on the same branch as the web UX cluster: versioned core-service allowlist, image `jq` for JSON contract tests, Makefile shortcuts, LUM-320 test-case backfill, and restart-loop guard for `compose_restart_service`.
 
-**LUM-341** (`.env` safelist / `set_env_key`) is recorded separately via `/verify-plan` and ADR-065 amendment — not duplicated here.
+**LUM-341** (`.env` safelist / `set_env_key`) is recorded separately via verification and ADR-065 amendment — not duplicated here.
 
 ## Decision
 
@@ -42,7 +40,7 @@ Follow-on doctor work bundled on the same branch as the web UX cluster: versione
 
 ## Linear linkage (Product OS)
 
-- **LUM-340**, **LUM-337**, **LUM-343**, **LUM-344**, **LUM-494** — close after merge via `/linear-update`.
+- **LUM-340**, **LUM-337**, **LUM-343**, **LUM-344**, **LUM-494** — close after merge via tracker update.
 
 ## Testing retrospective
 
@@ -52,4 +50,5 @@ Follow-on doctor work bundled on the same branch as the web UX cluster: versione
 
 ## Status history
 
-- 2026-06-19: Finalised by `/record-retro`.
+- 2026-06-19: Finalised by retrospective.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

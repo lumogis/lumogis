@@ -7,7 +7,7 @@ M5 (quick capture service with /notes endpoints) is not yet implemented.
 These tests verify:
   1. The NOTE_CAPTURED graph projection pathway works when triggered
      (via backfill/reconciliation — which replays any notes rows)
-  2. The graph viz page is served independently of FalkorDB availability
+  2. Graph stats are available independently of FalkorDB availability
 
 Run:
   make compose-test-integration
@@ -50,26 +50,10 @@ class TestNotesGraphProjection:
 
 
 # ---------------------------------------------------------------------------
-# Test 2 — Graph viz page served independently of FalkorDB
+# Test 2 — Graph stats available without FalkorDB
 # ---------------------------------------------------------------------------
 
-class TestVizPageIndependence:
-    def test_viz_page_served_without_falkordb(self, api):
-        """GET /graph/viz serves the HTML visualization page regardless of
-        whether FalkorDB is configured. The page itself handles the
-        'graph unavailable' case client-side.
-
-        If graph_viz.html does not exist (pre-M4 state), the endpoint
-        returns 404 — that is expected and not a test failure.
-        """
-        r = api.get("/graph/viz")
-        assert r.status_code in (200, 404), (
-            f"Expected 200 or 404 from /graph/viz, got {r.status_code}"
-        )
-
-        if r.status_code == 200:
-            assert "text/html" in r.headers.get("content-type", "")
-
+class TestGraphStatsIndependence:
     def test_stats_endpoint_available_without_falkordb(self, api):
         """GET /graph/stats returns structured JSON even when FalkorDB is down.
         No 5xx errors should occur."""

@@ -64,15 +64,15 @@ describe("PWA manifest (Phase 3A)", () => {
     expect(icons.every((i) => !String(i.src).includes("://"))).toBe(true);
   });
 
-  it("includes Quick capture shortcut and GET share_target to /capture", async () => {
+  it("includes a New note shortcut and GET share_target to /capture", async () => {
     const raw = await readFile(manifestPath, "utf8");
     const parsed = JSON.parse(raw) as {
       shortcuts?: Array<{ name?: string; url?: string }>;
       share_target?: { action?: string; method?: string; params?: Record<string, string> };
     };
 
-    const captureShortcut = parsed.shortcuts?.find((s) => s.url === "/capture");
-    expect(captureShortcut?.name).toMatch(/quick capture/i);
+    const noteShortcut = parsed.shortcuts?.find((s) => s.url === "/capture/new");
+    expect(noteShortcut?.name).toBe("New note");
 
     expect(parsed.share_target?.action).toBe("/capture");
     expect(parsed.share_target?.method).toBe("GET");

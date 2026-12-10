@@ -6,8 +6,9 @@ Owns the entire per-user export / import / dry-run / pruning lifecycle.
 Route handlers in :mod:`routes.me` and :mod:`routes.admin_users` stay
 thin — they delegate immediately to functions in this module.
 
-See ``.cursor/plans/per_user_backup_export.plan.md`` for the binding
-decisions table (D1–D16). Single source of truth for:
+See ``docs/guides/per-user-export-format.md`` for the archive format. The
+decision numbers (D1–D16) cited below come from the design of this feature.
+Single source of truth for:
 
 * the per-user Postgres table allowlist (``_USER_EXPORT_TABLES``),
 * the credential redaction deny-list (``_REDACTED_FIELD_SUFFIXES``),

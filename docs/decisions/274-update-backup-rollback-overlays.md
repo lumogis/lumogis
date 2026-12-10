@@ -4,10 +4,8 @@
 **Created:** 2026-11-18
 **Last updated:** 2026-11-18
 **Decided by:** as-shipped implementation (retrospective)
-**Finalised by:** /record-retro 2026-11-18 (claude-opus-5-5)
+**Finalised by:** retrospective 2026-11-18 (claude-opus-5-5)
 **Plan:** none — shipped before formal plan / verify cycle for this chunk
-**Exploration:** `.cursor/explorations/update_backup_rollback_overlays_retro.md`
-**Draft mirror:** `.cursor/adrs/update_backup_rollback_overlays.md`
 **Linear:** LUM-990
 **Amends:** [ADR 268](268-lum-984-rollback-image-tags.md) (how the rollback override is added to `COMPOSE_FILE`; the backup step before `make update`)
 
@@ -65,4 +63,5 @@ Not chosen at ship time:
 
 ## Status history
 
-- 2026-11-18: Finalised by /record-retro (retrospective).
+- 2026-11-18: Finalised by retrospective.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

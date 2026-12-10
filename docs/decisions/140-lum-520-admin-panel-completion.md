@@ -4,17 +4,15 @@
 **Created:** 2026-06-26
 **Last updated:** 2026-06-26
 **Decided by:** as-shipped implementation (retrospective)
-**Finalised by:** /record-retro 2026-06-26 (Composer)
-**Plan:** none — LUM-520 completion shipped on `claude/persona-c-household-launch-ly74ed` with verify-plan pass; LUM-545 test child
-**Exploration:** `.cursor/explorations/lum_520_admin_panel_completion_retro.md`
-**Draft mirror:** `.cursor/adrs/lum_520_admin_panel_completion.md`
+**Finalised by:** retrospective 2026-06-26 (Composer)
+**Plan:** none — LUM-520 completion shipped on a household-launch branch with verification pass; LUM-545 test child
 **Builds on:** ADR-112 (LUM-334 Chunk A RBAC API), ADR-113 (LUM-520 Chunk B last-active / Member labels)
 
-**Linear:** [LUM-520](https://linear.app/lumogis/issue/LUM-520) (parent chunk B), [LUM-545](https://linear.app/lumogis/issue/LUM-545) (mobile Playwright child)
+**Linear:** LUM-520 (parent chunk B), LUM-545 (mobile Playwright child)
 
 ## Context
 
-ADR-113 recorded the first LUM-520 slice (Last active column, Member labels, 13 Vitest cases). Remaining household admin panel UX — promote/demote confirmation, signed-in admin self-guard on Disable/Delete, member-count summary, desktop + mobile Playwright smoke — landed on `claude/persona-c-household-launch-ly74ed` (3 commits) without a separate plan file. LUM-545 closed the P2 mobile E2E follow-up from ADR-113's revisit conditions.
+ADR-113 recorded the first LUM-520 slice (Last active column, Member labels, 13 Vitest cases). Remaining household admin panel UX — promote/demote confirmation, signed-in admin self-guard on Disable/Delete, member-count summary, desktop + mobile Playwright smoke — landed on a household-launch branch (3 commits) without a separate plan file. LUM-545 closed the P2 mobile E2E follow-up from ADR-113's revisit conditions.
 
 Web-only: no backend, route, schema, or auth-gate changes.
 
@@ -64,5 +62,7 @@ Accept/cancel role-change branches: Vitest. Live-stack Playwright: dismiss-only 
 
 ## Status history
 
-- 2026-06-26: Shipped on `claude/persona-c-household-launch-ly74ed`; merged to `dev`.
-- 2026-06-26: Finalised by `/record-retro`.
+- 2026-06-26: Shipped on a household-launch branch; merged to `dev`.
+- 2026-06-26: Finalised by retrospective.
+- 2026-12-07: public-boundary wording (LUM-1065)
+- 2026-12-07: References reworded for the public tree (no change to the decision).

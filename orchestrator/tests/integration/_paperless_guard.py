@@ -53,7 +53,8 @@ def require_paperless(exc: Exception, *, what: str = "paperless fixture") -> Non
             f"{PAPERLESS_REQUIRE_ENV}=1 but {what} is unreachable: {exc}. "
             "This lane is required here — a skip would report green while "
             "validating nothing (LUM-718). Check that "
-            "`docker compose -f docker-compose.paperless-test.yml` came up "
+            "`docker compose --project-directory . "
+            "-f tests/compose/docker-compose.paperless-test.yml` came up "
             "healthy and that port 8010 is published.",
             pytrace=False,
         )

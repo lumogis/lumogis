@@ -3,10 +3,8 @@
 **Status:** Finalised
 **Created:** 2026-04-21
 **Last updated:** 2026-04-21
-**Decided by:** /explore + /create-plan + /review-plan (composer-2 / Claude Opus 4.7)
-**Finalised by:** /verify-plan 2026-04-21 (composer-2 / Claude Opus 4.7)
-**Plan:** *(maintainer-local only; not part of the tracked repository)*
-**Draft mirror:** *(maintainer-local only; not part of the tracked repository)*
+**Decided by:** exploration + planning + plan review (composer-2 / Claude Opus 4.7)
+**Finalised by:** verification 2026-04-21 (composer-2 / Claude Opus 4.7)
 
 ## Context
 
@@ -157,8 +155,6 @@ Open question #6.
   the adapter reads `payload.base_url` exclusively. Long-term
   cleanup tracked as plan Open question #5.
 
-Full analysis: *(maintainer-local only; not part of the tracked repository)*
-
 ## Consequences
 
 **Easier:**
@@ -228,9 +224,10 @@ Full analysis: *(maintainer-local only; not part of the tracked repository)*
 
 ## Status history
 
-- 2026-04-21: Draft created by /explore (`caldav_connector_credentials`).
-- 2026-04-21: /create-plan locked 14 binding decisions D1–D14 from user-supplied answers to 8 structured open questions + 6 free-text follow-ups.
-- 2026-04-21: /review-plan --self → 5 in-place SR fixes (registry description, `payload.base_url` vs `sources.url` precedence, `ntfy_runtime.py` precedent, call-time env reads, `_IsolationStore` fixture preflight). ADR unchanged.
-- 2026-04-21: /review-plan --critique (composer-2-fast) → ⚠️ Ready with fixes (headline: `Signal.url=""` LLM-cost amplifier; `ValueError` code mapping gap; URL validation precision; idempotent INFO log; raw exception logging ban). ADR unchanged.
-- 2026-04-21: /review-plan --arbitrate → 9 accepted, 1 partial (Signal.url=""` accepted as v1 non-goal + Open question #6), 2 rejected. ADR unchanged.
-- 2026-04-21: Implemented + verified by /verify-plan. Tests 1102 passing / 0 failing / 9 skipped (full orchestrator suite). Architectural decision matches implementation 1:1; finalised at this path.
+- 2026-04-21: Draft created in exploration (`caldav_connector_credentials`).
+- 2026-04-21: planning locked 14 binding decisions D1–D14 from user-supplied answers to 8 structured open questions + 6 free-text follow-ups.
+- 2026-04-21: plan review → 5 in-place SR fixes (registry description, `payload.base_url` vs `sources.url` precedence, `ntfy_runtime.py` precedent, call-time env reads, `_IsolationStore` fixture preflight). ADR unchanged.
+- 2026-04-21: plan review (composer-2-fast) → ⚠️ Ready with fixes (headline: `Signal.url=""` LLM-cost amplifier; `ValueError` code mapping gap; URL validation precision; idempotent INFO log; raw exception logging ban). ADR unchanged.
+- 2026-04-21: plan review → 9 accepted, 1 partial (Signal.url=""` accepted as v1 non-goal + Open question #6), 2 rejected. ADR unchanged.
+- 2026-04-21: Implemented + verified by verification. Tests 1102 passing / 0 failing / 9 skipped (full orchestrator suite). Architectural decision matches implementation 1:1; finalised at this path.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

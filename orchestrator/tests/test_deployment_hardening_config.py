@@ -39,11 +39,14 @@ def _non_comment(text: str) -> str:
 
 
 def test_orchestrator_publish_is_loopback_only():
-    files = sorted(_ROOT.glob("docker-compose*.yml"))
-    assert files, "no docker-compose*.yml found"
+    # A floor per folder, so files cannot drop out of this check by being moved.
+    root = sorted(_ROOT.glob("docker-compose*.yml"))
+    moved = sorted((_ROOT / "tests/compose").glob("docker-compose*.yml"))
+    assert len(root) >= 11, "compose files left the loopback check"
+    assert len(moved) >= 20, "compose files left the loopback check"
     base_ports = (_services().get("orchestrator") or {}).get("ports") or []
     assert base_ports, "docker-compose.yml must publish the orchestrator (no vacuous pass)"
-    for f in files:
+    for f in [*root, *moved]:
         svc = (load_compose(f).get("services") or {}).get("orchestrator") or {}
         for entry in svc.get("ports") or []:
             assert host_ip(entry) == "127.0.0.1", (

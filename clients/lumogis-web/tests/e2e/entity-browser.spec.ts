@@ -458,6 +458,22 @@ for (const vp of VIEWPORTS) {
     test.use({ viewport: vp.size });
     test.skip(!hasSmokeCreds, smokeCredsSkipMessage);
 
+    test("a learned note is listed under Mentioned in and links to the note", async ({ page }) => {
+      await mockKg(page, { ownName: "Dr. Meier", ownAliases: [], ownVersion: 1, empty: false });
+      // Registered after mockKg, so it answers first.
+      await page.route(`**/api/v1/kg/entities/${OWN_ID}/mentions*`, (route) =>
+        json(route, 200, {
+          mentions: [{ kind: "note", ref_id: "cap-1", title: "Falcon kickoff", mentioned_at: "2026-11-03T10:00:00Z" }],
+          counts: { document: 0, chat: 0, ai_tool: 0, note: 1 },
+          total: 1,
+        }),
+      );
+      await loginWithSmokeCredentials(page);
+      await page.goto(`/entities/${OWN_ID}`);
+      await expect(page.getByText("Mentioned in 1 note")).toBeVisible({ timeout: 15_000 });
+      await expect(page.getByRole("link", { name: "Falcon kickoff" })).toHaveAttribute("href", "/capture/cap-1");
+    });
+
     test("zero state when Lumogis has learned nothing", async ({ page }) => {
       await mockKg(page, { ownName: "Dr. Meier", ownAliases: [], ownVersion: 1, empty: true });
       await loginWithSmokeCredentials(page);

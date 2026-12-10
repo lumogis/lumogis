@@ -3,10 +3,7 @@
 **Status:** Finalised
 **Created:** 2026-06-05
 **Last updated:** 2026-06-05
-**Decided by:** LUM-433 implementation + `/verify-plan`
-**Plan:** `.cursor/plans/LUM-433-search-overlay-build-ci.plan.md` (archived after verify)
-**Exploration:** `.cursor/explorations/LUM-433-search-overlay-ci.md`
-**Draft mirror:** `.cursor/adrs/search_overlay_ci.md`
+**Decided by:** LUM-433 implementation + verification
 
 ## Context
 
@@ -24,7 +21,7 @@ Add **`.github/workflows/search-overlay-build.yml`** to the product repo so it *
 
 ## Alternatives considered
 
-See `.cursor/explorations/LUM-433-search-overlay-ci.md` — manual `softprops/action-gh-release`, build-only CI, and reusable workflows rejected for v1.
+Manual `softprops/action-gh-release`, build-only CI, and reusable workflows rejected for v1.
 
 ## Consequences
 
@@ -41,9 +38,10 @@ See `.cursor/explorations/LUM-433-search-overlay-ci.md` — manual `softprops/ac
 
 ## Status history
 
-- 2026-06-05: Draft created by `/explore --headless` LUM-433.
-- 2026-06-05: Finalised by `/verify-plan` — implementation confirmed.
+- 2026-06-05: Draft created in exploration LUM-433.
+- 2026-06-05: Finalised by verification — implementation confirmed.
 - 2026-11-10: public-boundary wording (LUM-898).
+- 2026-12-07: References reworded for the public tree (no change to the decision).
 
 ## Relation to other decisions
 

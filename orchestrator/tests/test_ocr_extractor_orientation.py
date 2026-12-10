@@ -94,6 +94,32 @@ def test_extract_ocr_when_photo_is_huge_then_library_ocr_keeps_full_resolution(
     assert image_prepare.ocr_copy(str(p)).size[0] == image_prepare.OCR_LONG_EDGE
 
 
+def test_extract_ocr_when_png_over_pixel_cap_then_refused_without_decoding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    require_module("pytesseract")
+    from adapters import ocr_extractor
+
+    from services import image_prepare
+
+    p = tmp_path / "huge.png"
+    Image.new("L", (10000, 5000)).save(p, format="PNG")  # before ``load`` is patched
+
+    def decoded(self, *a, **k):
+        raise AssertionError("decoded")
+
+    monkeypatch.setattr(Image.Image, "load", decoded)
+    ocr_calls: list[int] = []
+    monkeypatch.setattr(
+        ocr_extractor.pytesseract,
+        "image_to_data",
+        lambda img, **kw: (ocr_calls.append(1), {"text": [], "conf": []})[1],
+    )
+    with pytest.raises(image_prepare.ImageTooLarge):
+        ocr_extractor.extract_ocr(str(p))
+    assert ocr_calls == []
+
+
 def test_extract_ocr_when_real_tesseract_and_rotated_jpeg_with_exif_then_text_found(
     tmp_path: Path,
 ) -> None:

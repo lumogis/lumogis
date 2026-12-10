@@ -2,12 +2,9 @@
 **Status:** Finalised
 **Created:** 2026-12-03
 **Last updated:** 2026-12-03
-**Decided by:** claude-opus-5-5 (/explore --headless LUM-1019); revised in /review-plan self-review and arbitration R1
-**Finalised by:** /verify-plan --headless 2026-12-03 (claude-opus-5-5)
-**Linear:** [LUM-1019](https://linear.app/lumogis/issue/LUM-1019/an-admin-can-write-extra-lines-into-the-host-env-through-an-indexed)
-**Plan:** `.cursor/plans/LUM-1019-env-value-injection.plan.md`
-**Exploration:** `.cursor/explorations/LUM-1019-env_value_injection.md`
-**Draft mirror:** `.cursor/adrs/LUM-1019-env_value_injection.md`
+**Decided by:** claude-opus-5-5 (exploration (LUM-1019)); revised in plan review self-review and arbitration R1
+**Finalised by:** verification 2026-12-03 (claude-opus-5-5)
+**Linear:** LUM-1019
 **Builds on:** [ADR 271](271-lum-989-graph-release-one-click.md) (one `.env` writer in Core, LUM-989); [ADR 071](071-lum-397-tauri-overlay-auth-ingest.md) (indexed paths, LUM-397)
 
 ## Context
@@ -45,8 +42,6 @@ Values are refused, never quoted, escaped or stripped. The other `.env` readers 
 - **python-dotenv:** a new dependency that quotes values and does no validation.
 - **A character allowlist for paths:** rejects ordinary non-ASCII household folder names.
 
-Full detail: `.cursor/explorations/LUM-1019-env_value_injection.md`.
-
 ## Consequences
 
 - **Easier:** any future `.env` writer is safe from line and quote injection by default; interpolation (`$`) stays the caller's job. The reader differential becomes harmless because no written value can create a line for any reader.
@@ -54,7 +49,7 @@ Full detail: `.cursor/explorations/LUM-1019-env_value_injection.md`.
 - **Not remediation:** a pre-fix `.env` that already holds an injected line or a `$` path keeps it until a valid save (for the paths) or a hand edit (for extra lines). The restart route's check guards only a row that was stored but never written.
 - **Future work must know:** a writer that needs a multi-line or interpolated value has to change `host_env` on purpose. `.env` must never be shell-sourced in a household flow: shell syntax is not refused. The guard in `_write_ingest_paths_env` is defence in depth only, because that function swallows writer errors; the validator is the user-facing gate.
 
-## Implementation notes (verify-plan 2026-12-03)
+## Implementation notes (verification 2026-12-03)
 
 - The writer rule is `host_env.value_problem` (`orchestrator/services/host_env.py`); `rewrite_key` and `set_key` both call it first through `_refuse_unsafe_value`, so accepted values are written byte for byte as before.
 - The user-facing rule is `config.ingest_path_env_problem` (pure, no filesystem access), called by `config.validate_ingest_path_entry` before the "no spaces" check. Its quote rule is `host_env.value_problem` applied to the path and to `compose_ingest_binds.env_root_value(path, host_os=…)` for both `windows` and `linux`. `env_root_value` replaced `routes/admin.py` `_host_path_for_env` and shares `_windows_drive_path` with `browse_path_to_bind_source`.
@@ -70,7 +65,8 @@ Full detail: `.cursor/explorations/LUM-1019-env_value_injection.md`.
 - A household reports a real folder name the rule refuses that cannot reasonably be renamed.
 
 ## Status history
-- 2026-12-03: Draft created by /explore
-- 2026-12-03: Revised during /review-plan --self — added the leading-quote rule to writer and validator (Compose quoted values span lines; reproduced injection)
-- 2026-12-03: Revised during /review-plan --arbitrate R1 — one predicate (`host_env.value_problem`) applied by the validator to the translated value (the hand-written `/host/` quote case let NBSP through to a silent 200); `Cs` refused; index-0 named volumes refused; Consequences no longer overclaim (`$` is the caller's job; restart check is not remediation); reader list and revisit conditions widened; Compose v5.7.2 evidence added
-- 2026-12-03: Finalised by /verify-plan — implementation confirmed decision (restart-path check recorded under Implementation notes)
+- 2026-12-03: Draft created in exploration
+- 2026-12-03: Revised during plan review — added the leading-quote rule to writer and validator (Compose quoted values span lines; reproduced injection)
+- 2026-12-03: Revised during plan review (round 1) — one predicate (`host_env.value_problem`) applied by the validator to the translated value (the hand-written `/host/` quote case let NBSP through to a silent 200); `Cs` refused; index-0 named volumes refused; Consequences no longer overclaim (`$` is the caller's job; restart check is not remediation); reader list and revisit conditions widened; Compose v5.7.2 evidence added
+- 2026-12-03: Finalised by verification — implementation confirmed decision (restart-path check recorded under Implementation notes)
+- 2026-12-07: References reworded for the public tree (no change to the decision).

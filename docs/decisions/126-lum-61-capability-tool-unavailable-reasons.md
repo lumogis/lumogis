@@ -6,13 +6,11 @@
 
 **Decided by:** as-shipped implementation (retrospective)
 
-**Finalised by:** /record-retro 2026-06-24
+**Finalised by:** retrospective 2026-06-24
 
 **Plan:** none — shipped on `claude/lum-61-tool-unavailable-reasons` before formal plan / verify
 
-**Exploration:** `.cursor/explorations/lum-61-tool-unavailable-reasons-retro.md`
-
-**Issue:** [LUM-61](https://linear.app/lumogis/issue/LUM-61)
+**Issue:** LUM-61
 
 ## Context
 
@@ -31,4 +29,5 @@
 
 ## Status history
 
-- 2026-06-24: Merged to `dev` from `claude/lum-61-tool-unavailable-reasons`; record-retro finalised ADR 126.
+- 2026-06-24: Merged to `dev` from `claude/lum-61-tool-unavailable-reasons`; retrospective finalised ADR 126.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

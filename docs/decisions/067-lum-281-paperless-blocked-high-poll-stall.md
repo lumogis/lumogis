@@ -4,11 +4,9 @@
 **Created:** 2026-05-27
 **Last updated:** 2026-05-27
 **Decided by:** as-shipped implementation (retrospective)
-**Finalised by:** /record-retro 2026-05-27 (Composer)
+**Finalised by:** retrospective 2026-05-27 (Composer)
 **Plan:** none — shipped via Cursor agent branch before formal plan / verify for this slice
-**Exploration:** `.cursor/explorations/lum_281_paperless_blocked_high_poll_stall_retro.md`
-**Draft mirror:** `.cursor/adrs/lum_281_paperless_blocked_high_poll_stall.md`
-**Linear:** [LUM-281](https://linear.app/lumogis/issue/LUM-281/feature-paperless-ngx-lumogis-ingest-v01-docker-hn-persona-a)
+**Linear:** LUM-281
 
 ## Context
 
@@ -42,7 +40,7 @@ Fix landed on **`dev`** via **`cursor/critical-correctness-bugs-8ce7`** (commit 
 
 ## Linear linkage (Product OS)
 
-- **LUM-281:** parent ingest programme — post-ship correctness (comment via **`/linear-update`**, not a new issue required).
+- **LUM-281:** parent ingest programme — post-ship correctness (comment via tracker update, not a new issue required).
 - **New issue needed:** no
 
 ## Testing retrospective
@@ -51,4 +49,5 @@ Fix landed on **`dev`** via **`cursor/critical-correctness-bugs-8ce7`** (commit 
 
 ## Status history
 
-- **2026-05-27:** Finalised by **`/record-retro`** — cherry-pick **`b8d006d70`** on **`dev`**.
+- **2026-05-27:** Finalised by retrospective — cherry-pick **`b8d006d70`** on **`dev`**.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

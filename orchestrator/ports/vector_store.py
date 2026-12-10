@@ -22,7 +22,7 @@ where payload contains the metadata stored at upsert time.
 
 Implementing a new backend
 --------------------------
-See CONTRIBUTING.md for a worked Chroma example. The sparse_query parameter
+See docs/extending/code-extensions.md (storage backends). The sparse_query parameter
 must be accepted even if the backend does not support sparse/hybrid retrieval —
 implement it as a no-op. The filter parameter uses the payload filter structure
 defined by the adapter (e.g. Qdrant filter dicts).
@@ -103,7 +103,11 @@ class VectorStore(Protocol):
         ...
 
     def delete(self, collection: str, id: str) -> None:
-        """Delete a single vector by ID. No-op if the ID does not exist."""
+        """Delete a single vector by ID. No-op if the ID does not exist,
+        or if the collection does not exist (yet): collections are created when
+        the embedder first answers, and a missing collection holds no point.
+        An unreachable or failing store still raises.
+        """
         ...
 
     def delete_where(self, collection: str, filter: dict) -> None:
@@ -114,7 +118,9 @@ class VectorStore(Protocol):
         excludes points (LUM-972: "everything of this path except what was just
         written"). ``must_not`` requires a non-empty ``must`` — an adapter refuses
         a ``must_not``-only filter with ``ValueError`` rather than match everything.
-        No-op if no points match.
+        No-op if no points match, or if the collection does not exist (yet):
+        collections are created when the embedder first answers, and a missing
+        collection holds no point. An unreachable or failing store still raises.
         """
         ...
 

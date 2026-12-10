@@ -58,7 +58,7 @@ matches_path() {
   if [[ "$file" == caddy/* ]]; then
     return 0
   fi
-  if [[ "$file" == docker-compose*.yml ]]; then
+  if [[ "$file" == docker-compose*.yml ]] || [[ "$file" == tests/compose/docker-compose*.yml ]]; then
     return 0
   fi
   if [[ "$file" == ".github/workflows/web-e2e.yml" ]] \

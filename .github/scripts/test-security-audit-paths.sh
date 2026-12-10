@@ -65,6 +65,12 @@ run_pr_case true scripts/npm_audit_allowlist.py
 echo "test-security-audit-paths: scripts/requirements-security-audit.in -> true"
 run_pr_case true scripts/requirements-security-audit.in
 
+echo "test-security-audit-paths: scripts/ensure_audit_venv.sh -> true"
+run_pr_case true scripts/ensure_audit_venv.sh
+
+echo "test-security-audit-paths: scripts/doctor/checks/security.sh -> true"
+run_pr_case true scripts/doctor/checks/security.sh
+
 echo "test-security-audit-paths: unsupported event -> non-zero"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' RETURN

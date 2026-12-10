@@ -4,10 +4,8 @@
 - **Created:** 2026-11-18
 - **Last updated:** 2026-11-18
 - **Decided by:** as-shipped implementation (retrospective)
-- **Finalised by:** /record-retro 2026-11-18 (claude-opus-5-5)
+- **Finalised by:** retrospective 2026-11-18 (claude-opus-5-5)
 - **Plan:** none — shipped before formal plan / verify cycle for this chunk
-- **Exploration:** `.cursor/explorations/LUM-1004-secure_address_ca_switch_restart_retro.md`
-- **Draft mirror:** `.cursor/adrs/LUM-1004-secure_address_ca_switch_restart.md`
 - **Amends:** ADR 275 (in-place re-apply on a CA change)
 
 ## Context
@@ -56,4 +54,5 @@ Five Core tests and three stack-control tests added, one Web assertion; the thre
 
 ## Status history
 
-- 2026-11-18: Finalised by /record-retro (retrospective).
+- 2026-11-18: Finalised by retrospective.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

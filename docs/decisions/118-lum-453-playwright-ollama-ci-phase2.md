@@ -8,9 +8,9 @@
 
 **Decided by:** as-shipped implementation (retrospective)
 
-**Finalised by:** /record-retro 2026-06-22
+**Finalised by:** retrospective 2026-06-22
 
-**Issue:** [LUM-453](https://linear.app/lumogis/issue/LUM-453)
+**Issue:** LUM-453
 
 **Related:** [ADR-087](087-lum-450-playwright-ollama-mutations-e2e.md) (Phase 1 manual gate, LUM-450)
 
@@ -33,4 +33,5 @@ LUM-450 Phase 1 shipped manual `web-e2e-ollama-prove`. LUM-453 adds optional CI 
 
 ## Status history
 
-- 2026-06-22: Finalised by `/record-retro` — on `dev` @ `c1d30c1d4`.
+- 2026-06-22: Finalised by retrospective — on `dev` @ `c1d30c1d4`.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

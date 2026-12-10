@@ -4,8 +4,6 @@
 
 **Audit date:** 2026-11-06. **Summary published:** 2026-11-10.
 
-**Tracking issue:** LUM-883 (umbrella), remediation in LUM-884, LUM-885, LUM-886 and LUM-887.
-
 **Previous audit:** [Pre-launch security audit (2026-05)](pre-launch-audit-2026.md). Its overdue `revisit-by` rows (SAST-001, CSRF-001, MCP-001) were revisited in this audit; the outcomes are recorded in that file's master table.
 
 This page is a summary. It gives the scope, the method, the severity counts and the findings that are fixed. Findings that are still open are not described here: each one is added to the fixed table when its fix ships. Reports of new issues follow [`SECURITY.md`](../../SECURITY.md).

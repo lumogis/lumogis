@@ -1,4 +1,4 @@
-# Injection regression fixtures (LUM-127)
+# Injection regression fixtures
 
 | File | Role |
 | --- | --- |

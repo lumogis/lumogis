@@ -69,8 +69,8 @@ def _run_out(row: dict) -> IntegrityRunOut:
     )
 
 
-def _finding_out(row: dict, indexed: set[str]) -> IntegrityFindingOut:
-    offered, note = actions.available_actions(row, indexed)
+def _finding_out(row: dict) -> IntegrityFindingOut:
+    offered, note = actions.available_actions(row)
     return IntegrityFindingOut(
         id=int(row["id"]),
         kind=row["kind"],
@@ -116,8 +116,7 @@ def list_findings(
 ):
     try:
         rows = store.list_findings(kind=kind, area=area, status=status, limit=limit, cursor=cursor)
-        indexed = actions.indexed_capture_ids(rows)
-        out = [_finding_out(r, indexed) for r in rows]
+        out = [_finding_out(r) for r in rows]
     except Exception:  # noqa: BLE001
         _log.exception("integrity: listing findings failed")
         return _unavailable()
@@ -185,7 +184,7 @@ def act(
     except Exception:  # noqa: BLE001 - the action is done; report it with the row we had
         _log.warning("integrity: could not re-read finding %s after the action", finding_id)
         refreshed = finding
-    return IntegrityActionResponse(finding=_finding_out(refreshed, set()), result=outcome.result)
+    return IntegrityActionResponse(finding=_finding_out(refreshed), result=outcome.result)
 
 
 @router.get("/findings/{finding_id}/download")

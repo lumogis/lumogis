@@ -3,10 +3,8 @@
 **Status:** Finalised
 **Created:** 2026-06-02
 **Last updated:** 2026-06-02
-**Decided by:** `/explore` + `/create-plan` + `/review-plan --arbitrate` (LUM-189)
+**Decided by:** exploration + planning + plan review (LUM-189)
 **Linear issue:** LUM-189
-**Exploration:** `.cursor/explorations/LUM-189-notification-architecture.md`
-**Plan:** `.cursor/plans/LUM-189-notification-architecture.plan.md`
 
 ## Context
 
@@ -21,8 +19,6 @@ Lumogis ships three uncoordinated notification substrates today:
 Additional pieces: **signal digest** (`signals/digest.py`) and **signal processor** (`services/signal_processor.py`) call `get_notifier()` per user; **read-only status façade** (`GET /api/v1/me/notifications` via `services/me_notifications.py`) reports channel configuration but sends nothing. There is **no shared decision layer** for which **notification type** reaches which **user** on which **channel** under **quiet hours**. Preferences are split across ntfy credential rows and Web Push per-device columns (`notify_on_signals`, `notify_on_shared_scope`). Four backlog tickets (LUM-93, LUM-28, LUM-174, LUM-144) depend on these decisions.
 
 **Constraints:** local-first (no mandatory cloud channel), in-process (no new Docker service without justification), reconcile two shipped substrates, **using Lumogis must not require the third-party ntfy app** (ntfy **server** remains an optional max-privacy channel).
-
-Full exploration and evaluation: `.cursor/explorations/LUM-189-notification-architecture.md`, `cursor/evaluations/LUM-189-notification-architecture.assessment.md`.
 
 ## Decision
 
@@ -47,8 +43,6 @@ ADR 022's rule *"do NOT introduce a parallel `user_notifier_prefs` table — ext
 | **Option 2 — Self-hosted router (Apprise / Alphorn) as new Docker service** | Rejected | Solves fan-out only; prefs/quiet hours/tiers/inbox stay in Lumogis; adds ops weight. Apprise may become an *optional outbound adapter* later (LUM-198) |
 | **Option 3 — Incremental per-ticket, no unified layer** | Rejected | Formalises fragmentation; guarantees rework across LUM-93/28/144/174 |
 | **Option 4 — Web Push only, drop ntfy** | Rejected | Sacrifices max-privacy self-hosted channel; make ntfy **app-optional**, not deleted |
-
-Detail: `.cursor/explorations/LUM-189-notification-architecture.md` § Options Considered.
 
 ## Taxonomy
 
@@ -275,7 +269,7 @@ Each adapter is a **singleton** bound to one `channel_id`; dispatcher calls `del
 | — | **LUM-424** | Storage alerts → `security_alert` / `urgent` | producer wiring |
 | — | LUM-336 / LUM-329 | Tauri native ntfy/SSE client | `clients/lumogis-search/` |
 
-**Next plan:** `/create-plan LUM-93`.
+**Next plan:** planning (LUM-93).
 
 ### Future API surfaces (LUM-93 — specified here, not implemented in LUM-189)
 
@@ -332,7 +326,8 @@ Per-user channel enablement supersedes hard single-backend routing over time (AD
 
 ## Status history
 
-- 2026-06-02: Draft from `/explore` (LUM-189); R1–R5 locked in exploration.
-- 2026-06-02: Plan + `/review-plan --arbitrate` R1 — audit on `lumogis.audit` structlog (not `audit_log`); `notification_user_settings`; `emit_id` / `DispatchResult`; urgent in_app floor; Web Push OR-collapse rule.
-- 2026-06-02: **Finalised by `/implement LUM-189`** — ADR 077 + docs sync (no runtime code).
-- 2026-06-02: Finalised by `/verify-plan` — implementation confirmed decision; docs-only chunk complete.
+- 2026-06-02: Draft from exploration (LUM-189); R1–R5 locked in exploration.
+- 2026-06-02: Plan + plan review R1 — audit on `lumogis.audit` structlog (not `audit_log`); `notification_user_settings`; `emit_id` / `DispatchResult`; urgent in_app floor; Web Push OR-collapse rule.
+- 2026-06-02: **Finalised by implementation (LUM-189)** — ADR 077 + docs sync (no runtime code).
+- 2026-06-02: Finalised by verification — implementation confirmed decision; docs-only chunk complete.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

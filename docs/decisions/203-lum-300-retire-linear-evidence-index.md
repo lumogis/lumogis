@@ -3,7 +3,7 @@
 **Status:** Accepted
 **Created:** 2026-08-04
 **Decided by:** LUM-300 (retirement audit 2026-05-19, executed 2026-08-04)
-**Linear:** [LUM-300](https://linear.app/lumogis/issue/LUM-300/retire-linear-evidence-index-remove-register-scripts-skill-gates)
+**Linear:** LUM-300
 **Supersedes:** [ADR 034](034-linear-evidence-index.md) — Linear ↔ repo evidence index
 **Relates:** LUM-86 (introduced it), LUM-87 (the reconciler that ran it), LUM-9 / LUM-10 (the linkage checkers that replace it), LUM-799 (the failure that prompted execution)
 
@@ -13,7 +13,7 @@
 join register mapping Linear issues to repo evidence paths. It was **manually
 maintained by design**: `seed_evidence_index_from_csv.mjs` and
 `suggest_evidence_index_rows.mjs` print suggestions to stdout and never write, and
-`/verify-plan` is explicitly forbidden from touching the file it validates.
+verification is explicitly forbidden from touching the file it validates.
 
 That design depended on a human merging suggested rows on every plan and
 exploration. It did not happen. The register carried a deprecation banner from
@@ -25,14 +25,14 @@ Everything it recorded is now held somewhere that maintains itself:
 
 | What the index held | Where it lives now |
 | --- | --- |
-| Issue status | `cursor/reports/linear-issues-export.json` |
+| Issue status | the tracker export |
 | Plan ↔ issue linkage | `check_plan_linear_linkage.mjs` — reads frontmatter directly |
 | Exploration ↔ issue linkage | `check_exploration_linear_linkage.mjs` |
 | Repo evidence | `docs/decisions/` ADR files, cited from the issue |
 | Drift | `drift_check.mjs` |
 
 **What finally forced the decision** was not the drift. It was LUM-799: row 21
-pointed at `cursor/reports/linear-roadmap-priority-dashboard-2026-05-03.md`, a
+pointed at a roadmap dashboard report, a
 **regenerated artefact** deliberately untracked in `e129074` and matched by a
 `.gitignore` rule. The file is present on the machine that generates it and absent
 from every fresh checkout — so the gate was **green for its author and red for
@@ -50,15 +50,14 @@ sole Product OS linkage enforcement layer.**
 
 Concretely:
 
-* `cursor/evidence/` is removed — the index, its README, and the draft ADR mirror
-  at `cursor/adrs/linear_evidence_index.md`.
+* The evidence folder is removed — the index, its README, and the draft ADR mirror.
 * Four scripts go: `check_linear_evidence_index.mjs`,
   `seed_evidence_index_from_csv.mjs`, `suggest_evidence_index_rows.mjs`,
   `linear_evidence_index.test.mjs`, plus their fixture directory.
 * `product_os_reconcile.mjs` becomes a **drift-only** harness. Its `--json`
   envelope, cwd guard and `--` passthrough are unchanged; `steps[]` now has one
   entry rather than two.
-* `/create-plan`, `/verify-plan` and `/navigator` lose their index steps.
+* Planning, verification and backlog triage lose their index steps.
 
 **`--strict-docs` is consumed with a deprecation warning rather than deleted.** It
 existed only to forward to the index checker, so it is now meaningless — but
@@ -88,7 +87,7 @@ stale habit into a confusing failure. One line on stderr is cheaper than that.
 
 * `product_os_reconcile.mjs` and `check_linear_evidence_index.mjs` stop failing for
   reasons unrelated to the work being verified. Both now exit 0.
-* One fewer manual step in `/create-plan` and `/verify-plan`, and one fewer
+* One fewer manual step in planning and verification, and one fewer
   "suggested rows" block that plans carried and nobody actioned.
 * The remaining Product OS gates read source of truth directly — frontmatter and
   the filesystem — rather than a hand-copied projection of it.
@@ -107,12 +106,12 @@ stale habit into a confusing failure. One line on stderr is cheaper than that.
 
   624 of 719 plans/explorations/ADRs resolve to a `LUM-###` mechanically (86%).
   The index covered **19%** of that. The 95 that do not resolve are pre-Linear
-  artefacts (`caldav_connector_credentials.plan.md`) — the same set the linkage
+  artefacts — the same set the linkage
   checkers already grandfather, and absent from the index too.
 
   It works because the naming conventions are **enforced** where the register was
-  not: `cursor/plans/LUM-###-<slug>.plan.md` is a `/create-plan` hard rule,
-  explorations and `cursor/reviews/LUM-###-<slug>/` follow it, `docs/decisions/`
+  not: plan files named `LUM-###-<slug>` are a planning hard rule,
+  explorations and review folders follow it, `docs/decisions/`
   carries `NNN-lum-###-<slug>.md`, and `linear_issue_id` frontmatter is parsed by
   `check_plan_linear_linkage.mjs` on every run. Slug drift is harmless — LUM-762's
   exploration and plan have different slugs and a `LUM-762-*` glob finds both.
@@ -149,3 +148,4 @@ stale habit into a confusing failure. One line on stderr is cheaper than that.
   removed; `product_os_reconcile` reduced to drift-only; three skills rewritten;
   ADR 034 superseded. Triggered by LUM-799 — one repaired row was enough to show
   that repairing rows was the wrong loop.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

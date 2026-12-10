@@ -96,7 +96,7 @@ def test_pdf_page_fields_with_mocked_ocr(monkeypatch, tmp_path):
     assert page2 and page2[0]["page_start"] == 2 == page2[0]["page_end"]
     # ocr_used and ingest_version are written
     ((sql, params),) = [w for w in h.file_index_writes() if w[0].startswith("insert")]
-    assert params[-2:] == (2, True)  # ingest_version, ocr_used
+    assert params[-2:] == (ing.INGEST_VERSION, True)  # ingest_version, ocr_used
 
 
 def test_ocr_used_false_for_docx(monkeypatch, docx_path):
@@ -104,7 +104,7 @@ def test_ocr_used_false_for_docx(monkeypatch, docx_path):
     res = ing.ingest_file(docx_path, user_id=USER)
     assert res.ocr_used is False
     ((sql, params),) = [w for w in h.file_index_writes() if w[0].startswith("insert")]
-    assert params[-2:] == (2, False)
+    assert params[-2:] == (ing.INGEST_VERSION, False)
 
 
 def test_embedding_input_has_heading_prefix_payload_text_does_not(monkeypatch, docx_path):

@@ -6,19 +6,13 @@
 
 **Last updated:** 2026-06-30
 
-**Decided by:** `/explore --headless LUM-514`; implemented per `.cursor/plans/LUM-514-household-biography-conflict-resolution.plan.md`
+**Decided by:** exploration (LUM-514)
 
-**Finalised by:** /verify-plan 2026-06-30 (Composer)
+**Finalised by:** verification 2026-06-30 (Composer)
 
-**Plan:** `.cursor/plans/LUM-514-household-biography-conflict-resolution.plan.md`
+**Linear:** LUM-514
 
-**Exploration:** `.cursor/explorations/LUM-514-household-biography-conflict-resolution.md`
-
-**Draft mirror:** `.cursor/adrs/LUM-514-household-biography-conflict-resolution.md`
-
-**Linear:** [LUM-514](https://linear.app/lumogis/issue/LUM-514/household-biography-multi-member-conflict-resolution-for-shared-scope)
-
-**Parent:** [LUM-201](https://linear.app/lumogis/issue/LUM-201) (household biography two-layer model)
+**Parent:** LUM-201 (household biography two-layer model)
 
 ## Context
 
@@ -45,7 +39,6 @@ Adopt **surface-conflict-for-review with provenance/attribution** (Option C):
 - Postgres audit table `biography_conflict_resolutions` (migration **043**).
 - Admin API `GET/POST /api/v1/biography/conflicts` (`require_user` list/detail; `require_admin` resolve).
 - Internal integration point `detect_and_persist_open_conflicts` for LUM-516.
-- Private acceptance handoff `docs/private/specs/biography-conflict-acceptance.md`.
 
 **Grouping key:** `(category, domain, subject_key)` where `subject_key` is normalised `subject_entity_id` or `subject_text`. `category=identity` exempt; subjectless pins not eligible; personal scope excluded.
 
@@ -53,7 +46,7 @@ Adopt **surface-conflict-for-review with provenance/attribution** (Option C):
 
 ## Alternatives considered
 
-See exploration `.cursor/explorations/LUM-514-household-biography-conflict-resolution.md` — LWW (primary), silent admin precedence, CRDT/OT, destructive personal-source mutation, and cloud LLM arbitration were rejected.
+LWW (primary), silent admin precedence, CRDT/OT, destructive personal-source mutation, and cloud LLM arbitration were rejected.
 
 ## Consequences
 
@@ -80,5 +73,6 @@ See exploration `.cursor/explorations/LUM-514-household-biography-conflict-resol
 
 ## Status history
 
-- 2026-06-30: Finalised by /verify-plan — implementation confirmed; migration **043** owned by LUM-514 (revised from draft ADR's LUM-515/`035` placement).
-- 2026-06-30: Draft created by `/explore --headless LUM-514`; revised at `/review-plan --arbitrate` R1.
+- 2026-06-30: Finalised by verification — implementation confirmed; migration **043** owned by LUM-514 (revised from draft ADR's LUM-515/`035` placement).
+- 2026-06-30: Draft created in exploration (LUM-514); revised at plan review R1.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

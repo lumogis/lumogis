@@ -3,7 +3,7 @@
 **Status:** Finalised
 **Created:** 2026-06-03
 **Last updated:** 2026-06-03
-**Decided by:** /explore; implementation confirmed by /verify-plan (2026-06-03)
+**Decided by:** exploration; implementation confirmed by verification (2026-06-03)
 
 ## Context
 
@@ -32,5 +32,6 @@ gating without replacing `make verify-public-rc(-full)`.
 
 ## Status history
 
-- 2026-06-03: Draft created by /explore (LUM-377)
-- 2026-06-03: Finalised by /verify-plan — implementation confirmed decision
+- 2026-06-03: Draft created in exploration (LUM-377)
+- 2026-06-03: Finalised by verification — implementation confirmed decision
+- 2026-12-07: References reworded for the public tree (no change to the decision).

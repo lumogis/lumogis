@@ -2,11 +2,8 @@
 **Status:** Finalised (revised: implementation deviations recorded in "As built")
 **Created:** 2026-11-18
 **Last updated:** 2026-11-18
-**Decided by:** /explore (claude-opus-5-5, headless run-workflow); owner decision Thomas 2026-11-18 (on by default; accept about 3.3 GB of disk)
-**Finalised by:** /verify-plan 2026-11-18 (claude-opus-5-5)
-**Plan:** `.cursor/plans/LUM-995-stt-default-on.plan.md`
-**Draft mirror:** `.cursor/adrs/LUM-995-stt_default_on.md`
-**Exploration:** `.cursor/explorations/LUM-995-stt_default_on.md`
+**Decided by:** exploration (claude-opus-5-5, headless automated workflow); owner decision Thomas 2026-11-18 (on by default; accept about 3.3 GB of disk)
+**Finalised by:** verification 2026-11-18 (claude-opus-5-5)
 **Linear:** LUM-995
 **Amends:** [ADR 031](031-local-speech-to-text-voice-input.md) (local speech-to-text): the shipped default topology changes; ADR 188 (voice dictation) is unchanged.
 
@@ -36,7 +33,6 @@ Checkouts keep STT opt-in through the overlay. The sidecar, not in-process `fast
 
 ## Alternatives Considered
 
-Full detail: `.cursor/explorations/LUM-995-stt_default_on.md`.
 - **Unprofiled Release service:** there is no household-level off switch, and upgraders would get an 850 MB pull.
 - **STT in the base `docker-compose.yml`:** every checkout and CI stack would pay for it.
 - **One-shot `lumogis-stt-init` compose service:** it does not heal a volume reset until the next `up`, and it cannot tell the button why transcription failed.
@@ -75,7 +71,7 @@ Full detail: `.cursor/explorations/LUM-995-stt_default_on.md`.
 - **Offline or air-gapped installs become a requirement:** revisit the baked-model image.
 - **Non-English households report bad transcripts with `base.en`:** switch the default to multilingual `Systran/faster-whisper-base`.
 
-## As built (2026-11-18, /verify-plan)
+## As built (2026-11-18, verification)
 
 The decision shipped as written. Deviations from the plan, each with intent kept:
 
@@ -88,6 +84,7 @@ The decision shipped as written. Deviations from the plan, each with intent kept
 Proven: backend unit and route tests, release-generator tests, Vitest, and a live amd64 run against the real Speaches digest. Core installed the model with no manual step, and it reinstalled the model after a volume reset without a restart. **Not yet proven:** arm64 numbers, a clean install from release-candidate files, dictation on a phone at the secure address, the turn-off and graph toggle by hand, and the Playwright spec `voice_dictation_status.spec.ts` against a stack running this build. These are owner proofs, tracked as a `gate:pre-main` child of LUM-995.
 
 ## Status history
-- 2026-11-18: Draft created by /explore (LUM-995, headless)
-- 2026-11-18: Revised during /review-plan --arbitrate R1 — turn-off names the container (an inactive-profile service is not an orphan); voice off the install computer needs the secure address; the Hugging Face download is disclosed and its telemetry switched off; dropped the stale `release-assets.yml` bullet (the workflow names its services, so it never pulls Speaches)
-- 2026-11-18: Finalised by /verify-plan — implementation confirmed the decision; deviations recorded in As built (narrow 404 rule, restated disk line, `POST` answers 200, miss bookkeeping, timeouts as unreachable)
+- 2026-11-18: Draft created in exploration (LUM-995, headless)
+- 2026-11-18: Revised during plan review (round 1) — turn-off names the container (an inactive-profile service is not an orphan); voice off the install computer needs the secure address; the Hugging Face download is disclosed and its telemetry switched off; dropped the stale `release-assets.yml` bullet (the workflow names its services, so it never pulls Speaches)
+- 2026-11-18: Finalised by verification — implementation confirmed the decision; deviations recorded in As built (narrow 404 rule, restated disk line, `POST` answers 200, miss bookkeeping, timeouts as unreachable)
+- 2026-12-07: References reworded for the public tree (no change to the decision).

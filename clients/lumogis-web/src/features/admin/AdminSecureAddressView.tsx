@@ -199,7 +199,7 @@ export function AdminSecureAddressView(): JSX.Element {
 
   if (q.isPending) {
     return (
-      <LoadingPlaceholder label="Loading…" className="max-w-2xl">
+      <LoadingPlaceholder label="Loading…">
         <SkeletonText lines={5} />
       </LoadingPlaceholder>
     );
@@ -254,30 +254,30 @@ export function AdminSecureAddressView(): JSX.Element {
       <p
         role="status"
         data-tone={copy.tone}
-        className={`m-0 max-w-2xl rounded-lg border px-3 py-2 text-sm font-medium ${toneClass}`}
+        className={`m-0 rounded-lg border px-3 py-2 text-sm font-medium ${toneClass}`}
       >
         {copy.headline}
       </p>
       {copy.details.map((line) => (
-        <p key={line} className="m-0 max-w-2xl text-sm">
+        <p key={line} className="m-0 text-sm">
           {line}
         </p>
       ))}
       {s.name_changed ? (
-        <p className="m-0 max-w-2xl text-sm">
+        <p className="m-0 text-sm">
           This Lumogis has a new secure address, because its key was lost (for example after the
           workspace was wiped). The old address no longer works.
         </p>
       ) : null}
       {s.warnings.length > 0 ? (
-        <ul aria-label="Warnings" className="m-0 max-w-2xl list-disc pl-5 text-sm">
+        <ul aria-label="Warnings" className="m-0 list-disc pl-5 text-sm">
           {s.warnings.map((w) => (
             <li key={w}>{WARNING_TEXT[w]}</li>
           ))}
         </ul>
       ) : null}
 
-      <ErrorAlert error={error} className="max-w-2xl" />
+      <ErrorAlert error={error} />
 
       {copy.showAddress && s.url ? (
         <PageSection title="Your address">
@@ -339,7 +339,7 @@ export function AdminSecureAddressView(): JSX.Element {
       ) : null}
 
       {s.state !== "off" && s.lan_address ? (
-        <p className="m-0 flex max-w-2xl flex-wrap items-center gap-x-2 text-sm">
+        <p className="m-0 flex flex-wrap items-center gap-x-2 text-sm">
           <span>
             Home network address: <strong>{s.lan_address}</strong>
             {s.lan_address_source ? ` (${SOURCE_TEXT[s.lan_address_source]})` : null}
@@ -467,7 +467,6 @@ export function AdminSecureAddressView(): JSX.Element {
 
       {copy.showAddress ? (
         <Collapsible
-          className="max-w-2xl"
           open={routerOpen ?? copy.showRouterGuide}
           onOpenChange={setRouterOpen}
         >
@@ -499,7 +498,7 @@ export function AdminSecureAddressView(): JSX.Element {
       ) : null}
 
       {copy.showLogsHint ? (
-        <Collapsible className="max-w-2xl">
+        <Collapsible>
           <CollapsibleTrigger
             render={<Button type="button" variant="ghost" size="sm" className="-ml-2 group/trigger" />}
           >

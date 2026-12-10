@@ -16,7 +16,7 @@
 // them, so they are not asserted here.
 //
 // Needs a model, so it cannot run on the slim CI stack (ADR-064: no Ollama). Same gate as
-// capture-inbox-archive-live.spec.ts and admin_ollama_mutations.spec.ts: the Ollama lane
+// admin_ollama_mutations.spec.ts: the Ollama lane
 // sets LUMOGIS_E2E_EXPECT_OLLAMA=1. It is not in CI today (the lane is label-gated, LUM-791);
 // it is a required by-hand step at /verify-plan against a stack with Ollama, output recorded.
 //

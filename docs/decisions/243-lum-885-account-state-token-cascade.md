@@ -2,11 +2,8 @@
 **Status:** Finalised
 **Created:** 2026-11-08
 **Last updated:** 2026-11-08
-**Decided by:** claude-opus-5-5 (/explore --headless LUM-885), revised at /review-plan arbitration R1
-**Finalised by:** /verify-plan 2026-11-08 (claude-opus-5-5)
-**Plan:** `.cursor/plans/LUM-885-account-state-token-cascade.plan.md`
-**Exploration:** `.cursor/explorations/LUM-885-account-state-token-cascade.md`
-**Draft mirror:** `.cursor/adrs/LUM-885-account-state-token-cascade.md`
+**Decided by:** claude-opus-5-5 (exploration (LUM-885)), revised at plan review arbitration R1
+**Finalised by:** verification 2026-11-08 (claude-opus-5-5)
 **Linear:** LUM-885 (child of LUM-883, security audit #2)
 
 ## Context
@@ -43,8 +40,6 @@ Constraints: no new services or migrations; reuse the ADR 017 and ADR 041 cascad
 
 ## Alternatives Considered
 
-Full detail: `.cursor/explorations/LUM-885-account-state-token-cascade.md`.
-
 - **Revoke-MCP checkbox on self password change and logout-all:** not chosen as the default, because the recovery paths revoke regardless and the checkbox adds route and OpenAPI surface for routine-rotation convenience. The helper's `revoke_mcp` flag keeps it available later.
 - **Per-site patches copying `set_disabled`:** rejected, because a missed copy is exactly how the original gap happened.
 - **DB role re-read in `require_admin`:** rejected as the primary fix. It covers only `require_admin` routes, and the `tv` bump already ends the stale JWT everywhere `tv` is checked.
@@ -75,6 +70,7 @@ Full detail: `.cursor/explorations/LUM-885-account-state-token-cascade.md`.
 - `LUMOGIS_REQUIRE_TV_CLAIM` becomes on by default, or the access TTL is clamped. → Re-check whether the KG service needs its own `tv` check, or whether the TTL bound is enough.
 
 ## Status history
-- 2026-11-08: Draft created by /explore (headless, claude-opus-5-5)
-- 2026-11-08: Revised during /review-plan --arbitrate R1 — added unredeemed invites to the cascade and a creator check at redeem; single-user `default` exception for the MCP owner check; helper bumps `tv` first; entrypoint mirrors Python's refresh-secret precedence; doctor check. No earlier decision overturned.
-- 2026-11-08: Finalised by /verify-plan — implementation confirmed decision. Numbered 243 because 241 and 242 are claimed by the unmerged `agent/lum-877` and `agent/lum-886`; `/merge-workflow` re-checks numbering at merge.
+- 2026-11-08: Draft created in exploration (headless, claude-opus-5-5)
+- 2026-11-08: Revised during plan review (round 1) — added unredeemed invites to the cascade and a creator check at redeem; single-user `default` exception for the MCP owner check; helper bumps `tv` first; entrypoint mirrors Python's refresh-secret precedence; doctor check. No earlier decision overturned.
+- 2026-11-08: Finalised by verification — implementation confirmed decision. Numbered 243 because 241 and 242 are claimed by the unmerged `agent/lum-877` and `agent/lum-886`; merge review re-checks numbering at merge.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

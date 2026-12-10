@@ -20,7 +20,7 @@ if [[ "${COMPOSE_PROJECT_NAME:-}" != "lumogis-test" ]]; then
 fi
 
 export COMPOSE_PROFILES=
-export COMPOSE_FILE=docker-compose.yml:docker-compose.test.yml:docker-compose.public-rc-stack.yml
+export COMPOSE_FILE=docker-compose.yml:tests/compose/docker-compose.test.yml:tests/compose/docker-compose.public-rc-stack.yml
 
 docker compose --env-file "$ROOT/$ENV_FILE" exec -T --workdir /project/orchestrator orchestrator \
   python -m scripts.seed_public_rc_approvals_fixture

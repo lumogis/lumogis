@@ -4,10 +4,8 @@
 **Created:** 2026-07-07
 **Last updated:** 2026-07-07
 **Decided by:** as-shipped implementation (retrospective)
-**Finalised by:** /record-retro 2026-07-07 (Composer)
+**Finalised by:** retrospective 2026-07-07 (Composer)
 **Plan:** none — shipped before formal plan / verify cycle for this slice
-**Exploration:** `.cursor/explorations/lum_157_577_post_ship_fixes_retro.md`
-**Draft mirror:** `.cursor/adrs/lum_157_577_post_ship_fixes.md`
 
 ## Context
 
@@ -57,4 +55,5 @@ Targeted pytest: 1 share coalescing test + 4 KG visibility tests passed (2026-07
 
 ## Status history
 
-- 2026-07-07: Finalised by /record-retro (retrospective) after merge to `dev` @ `5dd4a0599`.
+- 2026-07-07: Finalised by retrospective after merge to `dev` @ `5dd4a0599`.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

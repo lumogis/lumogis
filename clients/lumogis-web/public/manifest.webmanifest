@@ -50,10 +50,10 @@
       "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
     },
     {
-      "name": "Quick capture",
-      "short_name": "Capture",
-      "description": "Open QuickCapture — note, link, or voice staging",
-      "url": "/capture",
+      "name": "New note",
+      "short_name": "Note",
+      "description": "Write a new note",
+      "url": "/capture/new",
       "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
     }
   ],

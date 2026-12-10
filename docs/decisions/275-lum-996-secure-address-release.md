@@ -2,12 +2,9 @@
 **Status:** Finalised (revised: implementation deviations recorded in "As built")
 **Created:** 2026-11-18
 **Last updated:** 2026-11-18
-**Decided by:** /explore LUM-996 (Claude Code); owner decision Thomas 2026-11-18 (a public release value, a private test value, a list of values in the name service)
-**Finalised by:** /verify-plan 2026-11-18 (Claude Code)
-**Plan:** `.cursor/plans/LUM-996-secure-address-release.plan.md`
-**Draft mirror:** `.cursor/adrs/LUM-996-secure_address_release.md`
+**Decided by:** exploration (LUM-996) (Claude Code); owner decision Thomas 2026-11-18 (a public release value, a private test value, a list of values in the name service)
+**Finalised by:** verification 2026-11-18 (Claude Code)
 **Amends:** ADR 115 (registration value), the LUM-331 secure-address design; builds on ADR 145
-**Exploration:** `.cursor/explorations/LUM-996-secure_address_release.md`
 **Linear:** LUM-996
 
 ## Context
@@ -60,8 +57,6 @@ A clean install from the Release files also had no registration value, so it cou
 
 ## Alternatives Considered
 
-Full detail: `.cursor/explorations/LUM-996-secure_address_release.md`.
-
 - **Value in `docker/release/example.env` or as a compose default:** a rotation would never reach installed boxes, because updates do not rewrite `.env` and rarely replace the compose file.
 - **Value as a build argument from a GitHub secret:** gains no secrecy (`docker inspect` shows it), and checkouts would not register.
 - **Two named Worker secrets:** a rotation needs three values at once.
@@ -107,7 +102,8 @@ Full detail: `.cursor/explorations/LUM-996-secure_address_release.md`.
 - **Not yet proven live:** the CA switch on a real Caddy, the name-service deploy with the value list, a live `make check-home-dns-registration` and the release-install proof. These are owner-only steps tracked as a `gate:pre-main` child of LUM-996.
 
 ## Status history
-- 2026-11-18: Draft created by /explore (headless, LUM-996)
-- 2026-11-18: Revised during /review-plan --arbitrate R1 — `Host` now beats detection as the suggestion (critique D2-1: detection can pick an address phones cannot reach); `router_blocked` after the window needs a post-window verdict; failed re-apply reload restores the old block; issuer-aware probe for CA switches; `docker compose up -d`, not restart; availability consequence of the public value and the release-ordering check recorded.
-- 2026-11-18: Revised during /review-plan --arbitrate R2 — the "name is new" window anchors on the first A-record write after a registration, not on the snippet (a CA switch restarted it); a detected address follows only within its /24 (a VPN could repoint the A record); an `other_ca` certificate is dropped only once the new block is applied (a failed re-apply showed `certificate_pending` on a working site); the registration check also runs in `release-assets.yml`; the CA switch is proven on `dev` before the rc.
-- 2026-11-18: Finalised by /verify-plan — implementation confirmed the decision, with two deviations recorded in As built (reload timeout removes the block; start-up check as a one-off job).
+- 2026-11-18: Draft created in exploration (headless, LUM-996)
+- 2026-11-18: Revised during plan review (round 1) — `Host` now beats detection as the suggestion (critique D2-1: detection can pick an address phones cannot reach); `router_blocked` after the window needs a post-window verdict; failed re-apply reload restores the old block; issuer-aware probe for CA switches; `docker compose up -d`, not restart; availability consequence of the public value and the release-ordering check recorded.
+- 2026-11-18: Revised during plan review (round 2) — the "name is new" window anchors on the first A-record write after a registration, not on the snippet (a CA switch restarted it); a detected address follows only within its /24 (a VPN could repoint the A record); an `other_ca` certificate is dropped only once the new block is applied (a failed re-apply showed `certificate_pending` on a working site); the registration check also runs in `release-assets.yml`; the CA switch is proven on `dev` before the rc.
+- 2026-11-18: Finalised by verification — implementation confirmed the decision, with two deviations recorded in As built (reload timeout removes the block; start-up check as a one-off job).
+- 2026-12-07: References reworded for the public tree (no change to the decision).

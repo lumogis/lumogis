@@ -103,7 +103,7 @@ export function AuditFilters({
 
   return (
     <div
-      className="mb-4 flex max-w-3xl flex-col gap-3"
+      className="mb-4 flex flex-col gap-3"
       data-testid={isMember ? "audit-member-filters" : "audit-household-filters"}
     >
       <div className="flex flex-wrap items-center gap-2">

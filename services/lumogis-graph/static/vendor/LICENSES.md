@@ -1,5 +1,5 @@
 Third-party files vendored unchanged for the Knowledge Graph management pages
-(LUM-941). They are not under the project licence (AGPL-3.0-only); each keeps its
+. They are not under the project licence (AGPL-3.0-only); each keeps its
 own licence below.
 
 ## cytoscape 3.28.1
@@ -71,7 +71,7 @@ SOFTWARE.
 Pinned versions. To bump: replace both copies (orchestrator/static/vendor and
 services/lumogis-graph/static/vendor), update the SHA-256 pins in
 orchestrator/tests/test_graph_page_assets.py, the `integrity` attributes in both
-graph_mgm.html copies and graph_viz.html, the allowlist in both route modules, and
+graph_mgm.html copies, the allowlist in both route modules, and
 this file, in one commit. A new version always gets a new file name: never
 re-vendor different bytes under an existing name, because the route serves these
 files with a one-year immutable cache. The vendor folders are marked `-text` in

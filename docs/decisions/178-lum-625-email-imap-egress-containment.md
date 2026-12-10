@@ -3,7 +3,7 @@
 **Status:** Finalised
 **Created:** 2026-07-20
 **Last updated:** 2026-07-20
-**Decided by:** `/create-plan` + 2 review rounds (Fable, Sonnet 5) + 2 adversarial code/security reviews (Sonnet, Fable) across Pass 1/2 and Pass 3/4; finalised by `/verify-plan`
+**Decided by:** planning + 2 review rounds (Fable, Sonnet 5) + 2 adversarial code/security reviews (Sonnet, Fable) across Pass 1/2 and Pass 3/4; finalised by verification
 **Extends:** **ADR-173** (LUM-618 container-network egress) and **ADR-153** (LUM-553 in-process `tethered` allowlist)
 **Closes:** **ADR-174** deviation #3 (email IMAP shipped with the in-process SSRF guard only)
 
@@ -30,8 +30,8 @@ socket. So an "external no-route wall" is not automatically available for Core's
 
 ## Decision
 
-Contain email-IMAP egress in **two honest layers**, ordered so Persona A (Docker) and Persona C
-(native) get equal *baseline* protection.
+Contain email-IMAP egress in **two honest layers**, ordered so Docker and non-Docker
+deployments get equal *baseline* protection.
 
 **Layer 1 — in-process allowlist (primary; every deployment).** Extend the ADR-153 `tethered`
 mechanism beyond LLM calls: wrap the **single** `imapclient.IMAPClient` construction site
@@ -82,7 +82,7 @@ never-matching RFC-2606 sentinel) so a mid-write or empty ACL can't take down th
   ADR-173 (not hostname-aware; CDN churn; `NET_ADMIN`); remains the only route to a *native* hard
   wall and stays a deferred follow-up.
 - **Refusing email on native** (the untrusted-plugin resolution). Rejected: email is first-party and
-  must work on Persona C.
+  must work for households without Docker.
 
 ## Consequences
 
@@ -119,7 +119,7 @@ primary, persona-parity layer and Layer 2 strictly additive.
   allow-file generator + a `dst`/port ACL branch (today skipped-and-logged).
 
 ## Status history
-- 2026-07-20: Plan authored (`/create-plan LUM-625`); 2 review rounds (Fable R1 found the Layer-2
+- 2026-07-20: Plan authored (planning (LUM-625)); 2 review rounds (Fable R1 found the Layer-2
   "survives compromise" overclaim → reframed as cooperative audit; Sonnet R2 verified and closed the
   spike/UX-claim gaps). Plan `ready`.
 - 2026-07-20: Implemented in 3 passes on `claude/devtools-memory-skills-review-85zmn1` — Layer 1
@@ -131,8 +131,10 @@ primary, persona-parity layer and Layer 2 strictly additive.
 - 2026-07-20: Pass 3/4 adversarial review (Sonnet + Fable) caught a re-introduced "wall against a
   compromised Core" overclaim (reworded to the honest posture) + fail-open-on-bad-config,
   proxy-ineligible hard-fail, unbounded timeout, and a status-parse bug — all fixed (`3d29aea`).
-- 2026-07-20: **Finalised by /verify-plan** — implementation confirmed the decision across all four
+- 2026-07-20: **Finalised by verification** — implementation confirmed the decision across all four
   passes; unit/functional suites green (98 tests), ruff + wiring guard clean. ADR-174 deviation #3
   closed. The Docker network proofs (`make egress-imap-test`, `egress-containment-test`) run in CI
   (image pulls unavailable in the dev sandbox) — recorded as a before-public-release gate, not a
   `dev`-landing blocker.
+- 2026-12-07: public-boundary wording (LUM-1065)
+- 2026-12-07: References reworded for the public tree (no change to the decision).

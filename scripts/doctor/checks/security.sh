@@ -54,12 +54,23 @@ else
   emit "audit-local" "ok" "make audit-local completed" ""
 fi
 
-# --- bandit direct (same venv bootstrap as Makefile bandit-check) ---
+# --- bandit direct (venv from scripts/ensure_audit_venv.sh, the same one make bandit-check uses) ---
 BENV="$ROOT/.venv-bandit-check"
 BEXE="$BENV/bin/bandit"
-if [ ! -x "$BEXE" ]; then
-  "$PYTHON" -m venv "$BENV"
-  "$BENV/bin/pip" install -q --require-hashes -r "$ROOT/scripts/requirements-security-audit.txt"
+# Resolved from BASH_SOURCE: ROOT may be a fixture, the script and its lock live in the real checkout.
+set +e
+PYTHON="$PYTHON" bash "$(dirname "${BASH_SOURCE[0]}")/../../ensure_audit_venv.sh" "$BENV" >/dev/null 2>&1
+eec=$?
+set -e
+
+if [ "$eec" -eq 3 ]; then
+  if [ "$_bandit_timeout_is_error" = "1" ]; then _bandit_setup_status="error"; else _bandit_setup_status="warn"; fi
+  emit "bandit" "$_bandit_setup_status" "bandit needs Python 3.11 or later ($PYTHON is too old or missing)" "Run with PYTHON=python3.11 or later (make doctor ARGS=\"--security\" PYTHON=python3.12)."
+  exit 0
+elif [ "$eec" -ne 0 ]; then
+  if [ "$_bandit_timeout_is_error" = "1" ]; then _bandit_setup_status="error"; else _bandit_setup_status="warn"; fi
+  emit "bandit" "$_bandit_setup_status" "could not install the audit tools from scripts/requirements-security-audit.txt" "Run make bandit-check locally to see the error (network, or the python venv module, may be missing)."
+  exit 0
 fi
 
 set +e

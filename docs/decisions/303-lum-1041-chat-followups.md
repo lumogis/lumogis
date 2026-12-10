@@ -1,11 +1,10 @@
 # ADR-303: Suggested follow-up questions under the latest answer
 **Status:** Finalised
 **Created:** 2026-12-02
-**Last updated:** 2026-12-02 (finalised by /verify-plan --headless)
-**Decided by:** claude-opus-5-5 (/explore --headless LUM-1041); revised in /review-plan --arbitrate R1 and R2; finalised by /verify-plan --headless
-**Linear:** [LUM-1041](https://linear.app/lumogis/issue/LUM-1041/suggested-follow-up-questions-under-an-answer)
+**Last updated:** 2026-12-02 (finalised by verification)
+**Decided by:** claude-opus-5-5 (exploration (LUM-1041)); revised in plan review (round 1) and R2; finalised by verification
+**Linear:** LUM-1041
 **Builds on:** ADR 281 (chat save and Stop), ADR 297 (how Lumogis answered, thinking switch, LUM-1013), ADR 301 (MessageActions icon row, LUM-1047)
-**Plan:** `.cursor/plans/LUM-1041-chat-followups.plan.md`
 
 ## Context
 
@@ -17,7 +16,6 @@ After an answer streams to completion, and only when the per-browser switch "Sug
 
 ## Alternatives Considered
 
-See `.cursor/explorations/LUM-1041-chat_followups.md`.
 - **Same stream, after the answer:** most cache-friendly, but it adds an "answer done, suggestions pending" phase to Stop, the watchdog and the ADR 281 save.
 - **Appended to the answer by the answering model:** changes the answer (a non-goal) and is unreliable on small models.
 - **A separate task model (ADR 241):** a second local model evicts the chat model on a home computer. Kept as a Later override.
@@ -58,7 +56,8 @@ See `.cursor/explorations/LUM-1041-chat_followups.md`.
 - `routes/api_v1/chat.py`, `routes/chat.py` and `loop.py` are unchanged.
 
 ## Status history
-- 2026-12-02: Draft created by /explore (headless, LUM-1041)
-- 2026-12-02: Revised during /review-plan --arbitrate R1 — the disconnect is detected with a `receive()` watcher (a probe showed `is_disconnected()` never fires behind Core's middleware), so the Decision no longer claims Core closes the stream on every abort; the call shares `local_llm_task`'s cap; tap-to-send and the online-model exception are recorded as accepted consequences; search-grounded models are skipped.
-- 2026-12-02: Revised during /review-plan --arbitrate R2 — the shared-cap wording now says requested work keeps a permit, not Ollama time (critique R2 D7-1), and the slow-model rule's triggers gained requested-work delay and a usefulness bound; one running worker per member is stated; the breaker sharing and the Continue-turn exclusion are recorded as consequences.
-- 2026-12-02: Finalised by /verify-plan --headless — implementation confirmed the decision; Pass 0 turned the slow-model rule on. Finalised copy at `docs/decisions/303-lum-1041-chat-followups.md` (with implementation notes).
+- 2026-12-02: Draft created in exploration (headless, LUM-1041)
+- 2026-12-02: Revised during plan review (round 1) — the disconnect is detected with a `receive()` watcher (a probe showed `is_disconnected()` never fires behind Core's middleware), so the Decision no longer claims Core closes the stream on every abort; the call shares `local_llm_task`'s cap; tap-to-send and the online-model exception are recorded as accepted consequences; search-grounded models are skipped.
+- 2026-12-02: Revised during plan review (round 2) — the shared-cap wording now says requested work keeps a permit, not Ollama time (critique R2 D7-1), and the slow-model rule's triggers gained requested-work delay and a usefulness bound; one running worker per member is stated; the breaker sharing and the Continue-turn exclusion are recorded as consequences.
+- 2026-12-02: Finalised by verification — implementation confirmed the decision; Pass 0 turned the slow-model rule on. Finalised copy at `docs/decisions/303-lum-1041-chat-followups.md` (with implementation notes).
+- 2026-12-07: References reworded for the public tree (no change to the decision).

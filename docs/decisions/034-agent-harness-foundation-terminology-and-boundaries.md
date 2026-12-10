@@ -29,7 +29,7 @@ Lumogis adopts the following as the **canonical Agent Harness Foundation** — *
 | **Hooks / events** | Synchronous extension points (`hooks` + `Event` constants) for Core and plugins. |
 | **Diagnostics** | Operator-facing read-only diagnostics (admin diagnostics, store checks, tool summaries). |
 | **SessionTimeline** | **Deferred** until product and privacy requirements for replay/logging are agreed; no commitment to server-side full chat replay in this ADR. |
-| **Skills** | **Devtools only** by default: Cursor instruction packs under `.cursor/skills/` and routing in `AGENTS.md`. A **future in-product** skill/runtime model requires a **separate ADR** — not implied here. |
+| **Skills** | **Devtools only** by default: instruction packs for coding agents and routing in `AGENTS.md`. A **future in-product** skill/runtime model requires a **separate ADR** — not implied here. |
 
 **Agentic Core** (household-coordinated agents — backlog-gated product direction) **must build on** these primitives and policies — **not** introduce a parallel permission, tool, or audit subsystem.
 
@@ -50,7 +50,7 @@ Lumogis adopts the following as the **canonical Agent Harness Foundation** — *
 | **CapabilityRegistry** | Discovered out-of-process services, manifests, health. | `orchestrator/services/capability_registry.py` | Capabilities **suggest** tools; Core **owns** policy and execution gates. |
 | **MCP** | Streamable HTTP MCP surface for **external** clients — curated tool list, user resolution policy. | `orchestrator/mcp_server.py`; `docs/decisions/017-mcp-token-user-map.md` | **Not** a mirror of the full internal LLM tool list; not the internal message bus. |
 | **Hook** | Synchronous callback registration for `Event` constants. | `orchestrator/hooks.py`; `orchestrator/events.py` | Not arbitrary end-user shell scripts in Core; evolve toward documented payloads. |
-| **Skill** | **Maintainer/devtools:** instruction packs and workflows under `.cursor/skills/`; routing guidance in `AGENTS.md`. | Symlinked devtools cursor tree; `AGENTS.md` | **Not** Lumogis product runtime “skills” unless a future ADR defines them. |
+| **Skill** | **Maintainer/devtools:** instruction packs and workflows for coding agents; routing guidance in `AGENTS.md`. | `AGENTS.md` | **Not** Lumogis product runtime “skills” unless a future ADR defines them. |
 | **Agentic Core** | Planned product direction for household-coordinated agents — **backlog-gated**; see **Linear** and release notes. | Linear / Product OS | Must not bypass Ask/Do, audit, or catalog authority; implementation order follows agreed chunks. |
 | **Diagnostics / Doctor** | Read-only operator diagnostics (core flags, stores, capabilities, tool summary). | `orchestrator/services/admin_diagnostics.py`; `orchestrator/routes/admin_diagnostics.py` | Not auto-remediation; extend with checks in follow-up work. |
 
@@ -64,7 +64,7 @@ Lumogis adopts the following as the **canonical Agent Harness Foundation** — *
 6. **`audit_log`**, **`action_log`**, and **`ToolAuditEnvelope`** remain the **audit backbone**; extend coverage rather than introducing a parallel audit product.
 7. **ContextBuilder** is a **contract to formalise** in a later design — **not** necessarily one new module in the next change.
 8. **SessionTimeline** is **deferred** and requires **explicit privacy and product review** before any server-side storage of conversational or tool payloads.
-9. **Cursor skills** are **maintainer/devtools instruction packs** (`.cursor/skills/`), not Lumogis end-user runtime features unless a **separate ADR** says otherwise.
+9. **Cursor skills** are **maintainer/devtools instruction packs**, not Lumogis end-user runtime features unless a **separate ADR** says otherwise.
 10. **Agentic Core** **builds on** these primitives — **no** parallel runtime that bypasses them.
 
 ## Existing implementation references
@@ -91,7 +91,6 @@ Representative files (audit-derived):
 - `orchestrator/routes/chat.py` — chat routes, `_inject_context`.
 - `orchestrator/services/context_budget.py` — context budget helpers.
 - `AGENTS.md` — agent workflow router for repo work.
-- `.cursor/skills/` — Cursor skills (see **`AGENTS.md`** for repo layout notes).
 
 ## Consequences
 
@@ -138,3 +137,4 @@ Representative files (audit-derived):
 ## Status history
 
 - **2026-05-06:** Accepted — Phase A documentation consolidation (Agent Harness Foundation terminology and boundaries).
+- 2026-12-07: References reworded for the public tree (no change to the decision).

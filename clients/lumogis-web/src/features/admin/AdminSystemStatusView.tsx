@@ -256,7 +256,7 @@ export function AdminSystemStatusView(): JSX.Element {
   );
   if (status.isPending) {
     return (
-      <LoadingPlaceholder label="Loading…" className="max-w-2xl">
+      <LoadingPlaceholder label="Loading…">
         <SkeletonText lines={6} />
       </LoadingPlaceholder>
     );
@@ -296,14 +296,14 @@ export function AdminSystemStatusView(): JSX.Element {
     <section data-testid="system-status" className="flex flex-col gap-2">
       <p
         data-testid="system-status-summary"
-        className="m-0 flex max-w-2xl items-center gap-2 text-sm font-medium"
+        className="m-0 flex items-center gap-2 text-sm font-medium"
       >
         <Badge variant={summaryOk ? "default" : "destructive"}>{summaryOk ? "All good" : "Needs attention"}</Badge>
         <span>{summary}</span>
       </p>
 
       {showStackControlBanner ? (
-        <p role="status" className="m-0 max-w-2xl text-sm text-muted-foreground">
+        <p role="status" className="m-0 text-sm text-muted-foreground">
           Lumogis cannot see every part of the system right now, so the list below may be incomplete.
         </p>
       ) : null}
@@ -401,7 +401,7 @@ export function AdminSystemStatusView(): JSX.Element {
           ) : null}
         </PageSection>
       ) : backupStatus.isError ? (
-        <p className="m-0 max-w-2xl text-sm text-muted-foreground">Backup status unavailable.</p>
+        <p className="m-0 text-sm text-muted-foreground">Backup status unavailable.</p>
       ) : null}
 
       <PageSection title="Services" description="The parts Lumogis is made of.">
@@ -451,11 +451,11 @@ export function AdminSystemStatusView(): JSX.Element {
           />
         </PageSection>
       ) : updateStatus.isError ? (
-        <p className="m-0 max-w-2xl text-sm text-muted-foreground">Software update status unavailable.</p>
+        <p className="m-0 text-sm text-muted-foreground">Software update status unavailable.</p>
       ) : null}
 
       {d.secure_address ? (
-        <p data-testid="system-status-secure-address" className="m-0 max-w-2xl text-sm">
+        <p data-testid="system-status-secure-address" className="m-0 text-sm">
           Secure address: {SECURE_ADDRESS_SUMMARY[d.secure_address.state]}
           {d.secure_address.url ? (
             <>
@@ -481,7 +481,7 @@ export function AdminSystemStatusView(): JSX.Element {
         <AdminIntegrityView />
       </section>
 
-      <Collapsible className="max-w-2xl">
+      <Collapsible>
         <CollapsibleTrigger
           render={<Button type="button" variant="ghost" size="sm" className="-ml-2 group/trigger" />}
         >

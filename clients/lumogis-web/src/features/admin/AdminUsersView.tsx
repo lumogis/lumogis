@@ -490,7 +490,7 @@ export function AdminUsersView(): JSX.Element {
 
   if (listQ.isPending) {
     return (
-      <LoadingPlaceholder label="Loading members…" className="max-w-2xl">
+      <LoadingPlaceholder label="Loading members…">
         <SkeletonText lines={4} />
       </LoadingPlaceholder>
     );
@@ -648,7 +648,7 @@ export function AdminUsersView(): JSX.Element {
 
   return (
     <div className="flex flex-col gap-2">
-      <ErrorAlert error={pageErr} className="max-w-2xl" />
+      <ErrorAlert error={pageErr} />
 
       <PageSection
         title="Members"

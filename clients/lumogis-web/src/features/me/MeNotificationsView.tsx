@@ -101,7 +101,7 @@ export function MeNotificationsView(): JSX.Element {
 
   if (q.isPending) {
     return (
-      <LoadingPlaceholder label="Loading your notification settings…" className="max-w-2xl">
+      <LoadingPlaceholder label="Loading your notification settings…">
         <SkeletonText lines={6} />
       </LoadingPlaceholder>
     );
@@ -147,7 +147,7 @@ export function MeNotificationsView(): JSX.Element {
       </PageSection>
 
       {prefsQ.isPending ? (
-        <LoadingPlaceholder label="Loading your choices…" className="max-w-2xl">
+        <LoadingPlaceholder label="Loading your choices…">
           <SkeletonText lines={4} />
         </LoadingPlaceholder>
       ) : prefsQ.isError ? (
@@ -156,7 +156,7 @@ export function MeNotificationsView(): JSX.Element {
         <NotificationPrefsEditor client={client} prefs={prefsQ.data} />
       ) : null}
 
-      <Collapsible className="max-w-2xl">
+      <Collapsible>
         <CollapsibleTrigger
           render={<Button type="button" variant="ghost" size="sm" className="-ml-2 group/trigger" />}
         >

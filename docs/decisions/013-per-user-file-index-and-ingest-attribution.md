@@ -2,13 +2,13 @@
 
 **Status:** Finalised
 **Created:** 2026-04-18
-**Last updated:** 2026-04-19 (finalised by /verify-plan)
-**Decided by:** composer-2 (Opus 4.7), via `/explore per_user_file_index_and_ingest_attribution`
+**Last updated:** 2026-04-19 (finalised by verification)
+**Decided by:** composer-2 (Opus 4.7), via exploration
 **Finalised copy:** `docs/decisions/013-per-user-file-index-and-ingest-attribution.md`
 
 ## Context
 
-The Family-LAN multi-user plan (*(maintainer-local only; not part of the tracked repository)*, ✅ implemented + hardened 2026-04-18) closed the *isolation* gap on chat / tool / search hot paths — the family-LAN floor proves Alice cannot read Bob's data. Two related defects survived that floor and were recorded as audit items **B11** and **B12** in the multi-user audit thread:
+The Family-LAN multi-user plan (✅ implemented + hardened 2026-04-18) closed the *isolation* gap on chat / tool / search hot paths — the family-LAN floor proves Alice cannot read Bob's data. Two related defects survived that floor and were recorded as audit items **B11** and **B12** in the multi-user audit thread:
 
 - **B11** — `services/memory.py:94` and `services/ingest.py:180` derive Qdrant `point_id` deterministically from a user-shared key (`session::{session_id}` and `{file_path}::chunk-{i}`) with no `user_id` component.
 - **B12** — `postgres/init.sql:10` declares `file_index.file_path` `UNIQUE NOT NULL`, so two users cannot both ingest the same absolute path; the second user's `INSERT` fails.
@@ -17,7 +17,7 @@ The two defects are **coupled**: fixing B12 alone (allowing two `(user_id, file_
 
 The codebase already proves the right pattern in one collection: `services/entities.py:340` and `services/entity_merge.py:165` use `uuid5(NAMESPACE_URL, f"entity::{user_id}::{name.lower()}")` for the `entities` collection. This decision generalises that good local pattern across the two remaining surfaces (`documents`, `conversations`) plus the one CalDAV signal-id site (`adapters/calendar_adapter.py:132`) that is also at risk for cross-user collision.
 
-The decision is also constrained by a sequencing requirement from the in-flight `personal_shared_system_memory_scopes` exploration (*(maintainer-local only; not part of the tracked repository)*, ranked #1 follow-up). That exploration's Open Question #2 specifies: *"Recommend ordering: ship `per_user_file_index` first, then this exploration's plan."* If this chunk ships first, scopes is a clean `ALTER TABLE … ADD COLUMN scope` migration; if scopes ships first, `file_index` has to do double duty in one larger plan. This decision honours the recommended ordering.
+The decision is also constrained by a sequencing requirement from the in-flight `personal_shared_system_memory_scopes` exploration (ranked #1 follow-up). That exploration's Open Question #2 specifies: *"Recommend ordering: ship `per_user_file_index` first, then this exploration's plan."* If this chunk ships first, scopes is a clean `ALTER TABLE … ADD COLUMN scope` migration; if scopes ships first, `file_index` has to do double duty in one larger plan. This decision honours the recommended ordering.
 
 **Greenfield reality (2026-04-19):** there are no real users yet, no live `file_index` content of consequence, no production `documents`/`conversations` points to migrate. This decision is therefore scoped to ship the intended end-state directly, with no backfill or upgrade-tooling burden. A short future-upgrade note is preserved in the exploration for whichever later plan first ships against a deployment carrying pre-namespace data; that tooling is **not built by this decision**.
 
@@ -49,11 +49,9 @@ These are documented in the exploration's §"Future-upgrade note" and §"Follow-
 
 ## Alternatives Considered
 
-- **Option 2 — Content-addressable file dedupe (`file_owners` join table, single canonical chunk row per file body across owners).** Rejected: 5–10× the effort to close a bug graded "low complexity" by the audit; conflates shared-body with shared-scope (a decision that belongs in the scopes exploration, not here); rewrites the read path from single-step Qdrant filter to two-step Qdrant + Postgres join. See exploration §Option 2.
-- **Option 3 — Per-user Qdrant collections (`documents_<user_id>`).** Rejected: this is the audit's C8 pattern, explicitly ruled out for family-LAN by the audit response §5.5 ("hosted-multi-tenant patterns that would actively hurt household sharing"); Qdrant 2026 multitenancy docs recommend payload-based partitioning over multiple collections for this scenario; doesn't even close B12 (Postgres `UNIQUE` is unchanged). See exploration §Option 3.
-- **Option 4 — No-op + documentation.** Rejected: the failure is silent data corruption (Qdrant overwrite + Postgres `INSERT` failure); documentation does not fix corruption. Deferring also forces the scopes plan to do double duty. See exploration §Option 4.
-
-Full evaluation lives in *(maintainer-local only; not part of the tracked repository)*.
+- **Option 2 — Content-addressable file dedupe (`file_owners` join table, single canonical chunk row per file body across owners).** Rejected: 5–10× the effort to close a bug graded "low complexity" by the audit; conflates shared-body with shared-scope (a decision that belongs in the scopes exploration, not here); rewrites the read path from single-step Qdrant filter to two-step Qdrant + Postgres join.
+- **Option 3 — Per-user Qdrant collections (`documents_<user_id>`).** Rejected: this is the audit's C8 pattern, explicitly ruled out for family-LAN by the audit response §5.5 ("hosted-multi-tenant patterns that would actively hurt household sharing"); Qdrant 2026 multitenancy docs recommend payload-based partitioning over multiple collections for this scenario; doesn't even close B12 (Postgres `UNIQUE` is unchanged).
+- **Option 4 — No-op + documentation.** Rejected: the failure is silent data corruption (Qdrant overwrite + Postgres `INSERT` failure); documentation does not fix corruption. Deferring also forces the scopes plan to do double duty.
 
 ## Consequences
 
@@ -86,6 +84,7 @@ Full evaluation lives in *(maintainer-local only; not part of the tracked reposi
 
 ## Status history
 
-- 2026-04-18: Draft created by `/explore per_user_file_index_and_ingest_attribution` (composer-2, Opus 4.7). Will be finalised by `/verify-plan` once the implementation lands.
+- 2026-04-18: Draft created in exploration (composer-2, Opus 4.7). Will be finalised by verification once the implementation lands.
 - 2026-04-19: Greenfield simplification — removed Decision items 4 (offline backfill script) and 5 (restore-path warning) from the implementation scope, given that no current Lumogis installation carries live pre-namespace content. The architectural decision (Option 1) is unchanged; only the rollout scope has tightened. Future-upgrade tooling preserved as non-blocking guidance in the exploration. Updated by composer-2 (Opus 4.7).
-- 2026-04-19: Finalised by `/verify-plan` — implementation confirmed all three Decision items (composite `UNIQUE(user_id, file_path)`; Qdrant `user_id`-namespaced point ids for `documents`, `conversations`, CalDAV `signals`; `INSERT … ON CONFLICT (user_id, file_path) DO UPDATE`). `sessions` PK kept as `session_id`-only per the explicit out-of-scope note. `entity_relations.evidence_id` cleanup deferred per the soft-guard exit (now a named follow-up `entity_relations_evidence_dedup`); migration `011-per-user-file-index.sql` claims the slot as planned. Finalised copy at `docs/decisions/013-per-user-file-index-and-ingest-attribution.md`. composer-2 (Opus 4.7).
+- 2026-04-19: Finalised by verification — implementation confirmed all three Decision items (composite `UNIQUE(user_id, file_path)`; Qdrant `user_id`-namespaced point ids for `documents`, `conversations`, CalDAV `signals`; `INSERT … ON CONFLICT (user_id, file_path) DO UPDATE`). `sessions` PK kept as `session_id`-only per the explicit out-of-scope note. `entity_relations.evidence_id` cleanup deferred per the soft-guard exit (now a named follow-up `entity_relations_evidence_dedup`); migration `011-per-user-file-index.sql` claims the slot as planned. Finalised copy at `docs/decisions/013-per-user-file-index-and-ingest-attribution.md`. composer-2 (Opus 4.7).
+- 2026-12-07: References reworded for the public tree (no change to the decision).

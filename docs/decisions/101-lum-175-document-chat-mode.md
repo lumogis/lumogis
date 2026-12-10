@@ -3,9 +3,8 @@
 **Status:** Finalised
 **Created:** 2026-06-15
 **Last updated:** 2026-06-19
-**Decided by:** `/explore --headless LUM-175`; implementation verified `/verify-plan --headless` 2026-06-15
-**Exploration:** `.cursor/explorations/LUM-175-document-chat-mode.md`
-**Linear:** [LUM-175](https://linear.app/lumogis/issue/LUM-175)
+**Decided by:** exploration (LUM-175); implementation verified verification 2026-06-15
+**Linear:** LUM-175
 
 ## Context
 
@@ -47,7 +46,8 @@ Implement document chat by extending the existing auto-RAG primitive and chat pi
 
 ## Status history
 
-- 2026-06-15: Draft created by `/explore --headless LUM-175`.
-- 2026-06-15: Revised during `/review-plan --arbitrate` R2 — scoped injection only; elevated top_k; infra→503; no hook kwarg change.
-- 2026-06-15: Finalised by `/verify-plan --headless` — implementation confirmed.
+- 2026-06-15: Draft created in exploration (LUM-175).
+- 2026-06-15: Revised during plan review R2 — scoped injection only; elevated top_k; infra→503; no hook kwarg change.
+- 2026-06-15: Finalised by verification — implementation confirmed.
 - 2026-06-19: Descoped-item note updated — unscoped api/v1 auto-RAG shipped as **ADR 106** (**LUM-504**).
+- 2026-12-07: References reworded for the public tree (no change to the decision).

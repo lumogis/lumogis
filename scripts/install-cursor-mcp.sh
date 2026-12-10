@@ -11,8 +11,8 @@ MCP_JSON="${CURSOR_DIR}/mcp.json"
 
 if [[ -z "${LUMOGIS_MCP_TOKEN:-}" ]]; then
   echo "Warning: LUMOGIS_MCP_TOKEN is unset." >&2
-  echo "  Mint lmcp_… via Lumogis Web → MCP tokens or POST /api/v1/me/mcp-tokens" >&2
-  echo "  (see docs/private/ops/connect-and-verify.md Step 9d), export the token," >&2
+  echo "  Mint lmcp_… via Lumogis Web → Settings → Connected AI apps or POST /api/v1/me/mcp-tokens" >&2
+  echo "  (see clients/lumogis-mcp/README.md), export the token," >&2
   echo "  then restart Cursor when Core requires auth." >&2
 fi
 

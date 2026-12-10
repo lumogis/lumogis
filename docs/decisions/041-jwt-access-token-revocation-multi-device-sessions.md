@@ -3,8 +3,8 @@
 **Status:** Finalised
 **Created:** 2026-05-15
 **Last updated:** 2026-06-23
-**Decided by:** `/explore --headless` (claude-opus-4-7-thinking-medium); implementation verified `/verify-plan --headless` (Composer)
-**Linear:** [LUM-29](https://linear.app/lumogis/issue/LUM-29/jwt-access-token-revocation-multi-device-session-management-and-token) (`priority:1`, `risk:security`, `milestone:household-ready`, parent **LUM-51**, blocks **LUM-65** + **LUM-51**)
+**Decided by:** exploration (claude-opus-4-7-thinking-medium); implementation verified verification (Composer)
+**Linear:** LUM-29 (`priority:1`, `risk:security`, `milestone:household-ready`, parent **LUM-51**, blocks **LUM-65** + **LUM-51**)
 
 ## Context
 
@@ -56,8 +56,6 @@ The `_check_mcp_bearer` JWT-detection branch (ADR `mcp_token_user_map` D6 orderi
 - **Aggressive short access TTL only (60-120 s):** rejected as the *only* solution — narrows the window but doesn't actually revoke; reasonable as defence-in-depth combined with this decision but kept at 900 s in v1 to avoid changing two things at once.
 - **Add Redis service:** rejected — violates "no new Docker services unless justified"; Postgres handles the load comfortably at household scale.
 
-See `.cursor/explorations/LUM-29-jwt-revocation-multi-device-sessions.md` for full detail.
-
 ## Consequences
 
 **Easier:**
@@ -95,8 +93,9 @@ See `.cursor/explorations/LUM-29-jwt-revocation-multi-device-sessions.md` for fu
 
 ## Status history
 
-- 2026-05-15: Draft created by `/explore --headless` (claude-opus-4-7-thinking-medium) for LUM-29.
-- 2026-05-15: Revised during `/review-plan --arbitrate` R1 — table renamed **`auth_sessions`** (avoid collision with **`003` `sessions`**); **`token_version` → BIGINT**; explicit **`tv`** enforcement on **`_check_mcp_bearer`** after decode and before opaque MCP token compare; rotation semantics = **insert-new + revoke-prior** (OAuth 2.1 reuse path).
-- 2026-05-15: Finalised by `/verify-plan --headless` — implementation confirmed against plan; canonical copy at this path.
+- 2026-05-15: Draft created in exploration (claude-opus-4-7-thinking-medium) for LUM-29.
+- 2026-05-15: Revised during plan review R1 — table renamed **`auth_sessions`** (avoid collision with **`003` `sessions`**); **`token_version` → BIGINT**; explicit **`tv`** enforcement on **`_check_mcp_bearer`** after decode and before opaque MCP token compare; rotation semantics = **insert-new + revoke-prior** (OAuth 2.1 reuse path).
+- 2026-05-15: Finalised by verification — implementation confirmed against plan; canonical copy at this path.
 - 2026-08-15: Multi-worker extension point retired (LUM-832) — LUM-30 was cancelled 2026-08-11 and the orchestrator now refuses to boot above one worker, so the `token_version` cache is coherent by construction. The three references that routed cross-worker coherence to LUM-30 were pointing at a guarantee that never landed.
 - 2026-06-23: Dual-write downgrade window closed (LUM-244) — `users.refresh_token_jti` dropped in migration 037 after six releases with zero production references; CI grep gate retained.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

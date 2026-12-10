@@ -8,15 +8,11 @@
 
 **Decided by:** as-shipped implementation (retrospective)
 
-**Finalised by:** /record-retro 2026-06-29 (Composer)
+**Finalised by:** retrospective 2026-06-29 (Composer)
 
-**Plan:** none — post-shipment hardening after ADR-134 verify-plan; discovered via Cursor critical-bug investigation
+**Plan:** none — post-shipment hardening after ADR-134 verification; discovered via Cursor critical-bug investigation
 
-**Exploration:** `.cursor/explorations/lum_301_codegraph_reindex_serialization_retro.md`
-
-**Draft mirror:** `.cursor/adrs/lum_301_codegraph_reindex_serialization.md`
-
-**Linear:** [LUM-301](https://linear.app/lumogis/issue/LUM-301) (programme **Done**; this record documents a post-ADR-134 concurrency fix)
+**Linear:** LUM-301 (programme **Done**; this record documents a post-ADR-134 concurrency fix)
 
 **Extends:** [ADR-134](134-lum-301-codegraph-code-structure-ingest.md) (code-structure ingest)
 
@@ -67,7 +63,7 @@ Add **`test_concurrent_ingest_is_serialized`** to prove a second ingest blocks u
 
 ## Linear linkage (Product OS)
 
-- **LUM-301** — original ingest **Done** (ADR-134). Recommend **`/linear-update comment LUM-301`** linking ADR-141; no status reopen required unless Product OS splits hardening children.
+- **LUM-301** — original ingest **Done** (ADR-134). Recommend a tracker comment on LUM-301 linking ADR-141; no status reopen required unless Product OS splits hardening children.
 
 ## Testing retrospective
 
@@ -81,4 +77,5 @@ Add **`test_concurrent_ingest_is_serialized`** to prove a second ingest blocks u
 
 ## Status history
 
-- 2026-06-29: Finalised by /record-retro (retrospective); evidence merge `d85f7e428`, fix `f3dcc2832`.
+- 2026-06-29: Finalised by retrospective; evidence merge `d85f7e428`, fix `f3dcc2832`.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

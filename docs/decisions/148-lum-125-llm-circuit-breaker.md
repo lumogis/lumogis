@@ -8,15 +8,11 @@
 
 **Decided by:** as-shipped implementation (retrospective)
 
-**Finalised by:** /record-retro 2026-06-30 (Composer)
+**Finalised by:** retrospective 2026-06-30 (Composer)
 
 **Plan:** none — cherry-picked from `origin/lumogis/lum-125-audit-and-add-circuit-breakers-to-all-retry-loops-prevent` (`6de6bc863`)
 
-**Exploration:** `.cursor/explorations/lum_125_llm_circuit_breaker_retro.md`
-
-**Draft mirror:** `.cursor/adrs/lum_125_llm_circuit_breaker.md`
-
-**Linear:** [LUM-125](https://linear.app/lumogis/issue/LUM-125/audit-and-add-circuit-breakers-to-all-retry-loops-prevent-runaway-api)
+**Linear:** LUM-125
 
 **Related:** ADR-039 (injection sanitisation — LUM-125 follow-up from LUM-127); `config.get_tool_chain_cap`; LUM-122 (autocompact) and LUM-109 (consolidation) as future `get_breaker` consumers.
 
@@ -116,7 +112,7 @@ to them; they are recorded above for traceability.
 
 ## Linear linkage (Product OS)
 
-- **Existing issue:** [LUM-125](https://linear.app/lumogis/issue/LUM-125) — move to **Done** via `/linear-update apply-closure LUM-125 --done` after operator review.
+- **Existing issue:** LUM-125 — move to **Done** via tracker update (LUM-125) after operator review.
 - **New issue needed:** no — scope covered by LUM-125.
 - **Historical evidence only:** no — active tech-debt issue closed by this shipment.
 - **Follow-ups created/mapped:** LUM-122 / LUM-109 (future breaker consumers); LUM-127 refusal UX (`circuit_open` category) — existing Linear items, not new portfolio rows.
@@ -138,5 +134,6 @@ to them; they are recorded above for traceability.
 
 - 2026-06-30: Shipped on agent branch `6de6bc863` (Claude Opus 4.8).
 - 2026-06-30: Cherry-picked to `dev` (`740bfc460`); ADR renumbered **148**.
-- 2026-06-30: Finalised by `/record-retro` (retrospective).
+- 2026-06-30: Finalised by retrospective.
 - 2026-07-02: Follow-up fix on `dev` (`ac920ee30`) — `CircuitBreakingLLMProvider.chat_stream` records success in `finally` when `loop.py` breaks on `end` without exhausting the generator (GeneratorExit path); merged from `cursor/critical-bug-investigation-1f68`.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

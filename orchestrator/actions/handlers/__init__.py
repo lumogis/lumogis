@@ -9,7 +9,5 @@
 # so their module-level register_action() calls run), mirroring the
 # `from services import batch_handlers` precedent.
 #
-# For distributable handlers, prefer packaging them as a plugin under
-# orchestrator/plugins/<name>/ so they can be mounted independently.
-# See docs/extending/examples/example_plugin/ for a starting template and
-# CONTRIBUTING.md for the full guide.
+# Handlers are part of Core. An extension from outside this repository is a
+# capability service. See docs/extending/code-extensions.md for the full guide.

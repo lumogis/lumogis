@@ -41,7 +41,7 @@ const ACTION_SENTENCES: Record<string, string> = {
   "__password_reset__.redeemed": "A password was changed with a reset link",
   "__system_mail__.dead_lettered": "A system email could not be delivered",
   privacy_mode_block: "An online AI call was blocked by the privacy setting",
-  capture_index: "A capture was added to your memory",
+  capture_index: "A note was added to your memory",
   "tool.execute.capability": "A tool was used",
   email_reply: "Replied to an email",
   email_compose: "Wrote an email",
@@ -55,7 +55,7 @@ const ACTION_SENTENCES: Record<string, string> = {
 
 const EVENT_SENTENCES: Record<string, string> = {
   "privacy.external_call.denied": "An online AI call was blocked by the privacy setting",
-  "data.capture.indexed": "A capture was added to your memory",
+  "data.capture.indexed": "A note was added to your memory",
   "auth.permissions.changed": "What Lumogis may do was changed",
   "action.routine.executed": "A routine ran",
   "action.executed": "An action ran",

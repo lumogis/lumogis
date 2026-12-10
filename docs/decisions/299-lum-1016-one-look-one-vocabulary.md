@@ -1,13 +1,10 @@
 # ADR-299: One look and one vocabulary across Lumogis Web — glossary, error formatter, vocabulary test
 **Status:** Finalised
 **Created:** 2026-11-25
-**Last updated:** 2026-11-25 (finalised by /verify-plan --headless)
-**Decided by:** claude-opus-5-5 (/explore --headless LUM-1016); revised in /review-plan --arbitrate R1; finalised by /verify-plan --headless
-**Linear:** [LUM-1016](https://linear.app/lumogis/issue/LUM-1016/one-look-and-one-vocabulary-across-lumogis-web-one-kit-for-empty)
+**Last updated:** 2026-11-25 (finalised by verification)
+**Decided by:** claude-opus-5-5 (exploration (LUM-1016)); revised in plan review (round 1); finalised by verification
+**Linear:** LUM-1016
 **Builds on:** ADR 279 (Lumogis Web design system, LUM-993), ADR 220 (Ask/Do)
-**Plan:** `.cursor/plans/LUM-1016-one-look-one-vocabulary.plan.md`
-**Exploration:** `.cursor/explorations/LUM-1016-one_look_one_vocabulary.md`
-**Draft mirror:** `.cursor/adrs/LUM-1016-one_look_one_vocabulary.md`
 
 ## Context
 
@@ -31,8 +28,6 @@ Lumogis Web grew page by page. Pages show raw backend `detail` text and JSON as 
   5. headings and a 390 px Playwright and axe sweep as admin, with route-mocked data so lists are not empty.
 
 ## Alternatives Considered
-
-The full comparison is in `.cursor/explorations/LUM-1016-one_look_one_vocabulary.md`.
 
 - **Merge Sources and Connected services into one page.** Rejected: they are different things, in different Settings groups, and merging reopens LUM-993's structure.
 - **One name for the entry list and the graph.** Rejected: the list works with the graph off, so calling it a graph mislabels it.
@@ -76,6 +71,7 @@ The decision shipped as written, in six commits on `agent/lum-1016` (Pass 1 `d7d
 - `PasswordResetError` carries the HTTP status, so the reset page says "Reset link is invalid or expired" only for 400/404/410; a rate limit, an outage or a refused password gets the shared status sentence (verification fix).
 
 ## Status history
-- 2026-11-25: Draft created by /explore (headless, LUM-1016)
-- 2026-11-25: Revised during /review-plan --arbitrate R1. The Decision now records what the plan specifies and the critique found missing here: the full `describeError` option surface (`statuses`, `trustServerMessage` as a per-call opt-in, four code shapes, never throws), the admin flag as a context under `components/page/` (a new `AuthProvider` export would break 23 test files that mock it), one shared 401 sentence, and delivery in five passes (Pass 2 split by audience, Pass 4 in two commits). The allowlist revisit trigger moves from "after Pass 3" to "after Pass 4a", where the allowlist now shrinks. Nothing in the original decision was reversed.
-- 2026-11-25: Finalised by /verify-plan --headless — implementation confirmed the decision (implementation notes above). Delivery was five passes in six commits as revised in arbitration R1.
+- 2026-11-25: Draft created in exploration (headless, LUM-1016)
+- 2026-11-25: Revised during plan review (round 1). The Decision now records what the plan specifies and the critique found missing here: the full `describeError` option surface (`statuses`, `trustServerMessage` as a per-call opt-in, four code shapes, never throws), the admin flag as a context under `components/page/` (a new `AuthProvider` export would break 23 test files that mock it), one shared 401 sentence, and delivery in five passes (Pass 2 split by audience, Pass 4 in two commits). The allowlist revisit trigger moves from "after Pass 3" to "after Pass 4a", where the allowlist now shrinks. Nothing in the original decision was reversed.
+- 2026-11-25: Finalised by verification — implementation confirmed the decision (implementation notes above). Delivery was five passes in six commits as revised in arbitration R1.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

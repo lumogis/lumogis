@@ -1,0 +1,56 @@
+# LUM-1012 — isolation overlay for the backup round trip (scripts/integration-backup-roundtrip.sh).
+# Merge after docker-compose.yml (and docker-compose.falkordb.yml):
+#
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.falkordb.yml:tests/compose/docker-compose.backup-roundtrip.yml:tests/compose/docker-compose.backup-roundtrip.falkordb.yml
+#
+# Why: two CI runners share one Docker daemon. Before this overlay the round trip used a fixed
+# project name and fixed host ports, so a `dev` and a `main` run at the same time wiped each
+# other's volumes and collided on ports (20 Nov 2026). Now:
+#   - the script runs in a project of its own (`lumogis-ci-backup-<run>-<attempt>` in CI,
+#     `lumogis-test-backup` locally); this file does not name it;
+#   - no service publishes a host port: every read in the script goes over the compose network;
+#   - each container has a memory cap and is the kernel's first pick when memory runs out, so a
+#     runaway test stack cannot starve a household stack on the same machine (same shape as
+#     tests/compose/docker-compose.web-e2e-fresh.yml);
+#   - an ownership label that the stale sweep (.github/scripts/sweep-stale-ci-stacks.sh) uses.
+#     CI sets LUMOGIS_BACKUP_ROUNDTRIP_OWNER=ci; local runs get "local" and are never swept.
+#
+# Memory caps: sampled peaks over five full round trips (docker stats every 3-15 s, 2026-11-24, dev
+# host, FalkorDB included) were falkordb 182, qdrant 118, postgres 69 and backup 12 MiB. The
+# orchestrator only runs short one-off containers here (migrations, seed, assert); the sampler never
+# caught one, so its cap stays at LUM-1011's value (1g against a 320 MiB peak of a full Core).
+# Each cap is at least 3x the sampled peak, because sampling can miss a spike; a container that hits
+# its cap is OOM-killed inside its own cgroup and turns the lane red instead of taking memory from
+# another stack. Time from `up --wait` start to healthy: about 11 s for postgres, qdrant and
+# falkordb (one measured start, warm images), so the 300 s bound in the script is far from the norm.
+x-backup-roundtrip: &backup-roundtrip
+  labels:
+    org.lumogis.backup-roundtrip: ${LUMOGIS_BACKUP_ROUNDTRIP_OWNER:-local}
+  # The kernel picks these containers before a household's own stack when memory runs out.
+  oom_score_adj: 500
+
+services:
+  postgres:
+    <<: *backup-roundtrip
+    mem_limit: 512m
+    memswap_limit: 512m
+    # Kept so a port added to docker-compose.yml later cannot re-open a collision.
+    ports: !reset []
+
+  qdrant:
+    <<: *backup-roundtrip
+    mem_limit: 512m
+    memswap_limit: 512m
+    ports: !reset []
+
+  orchestrator:
+    <<: *backup-roundtrip
+    mem_limit: 1g
+    memswap_limit: 1g
+    ports: !reset []
+
+  backup:
+    <<: *backup-roundtrip
+    mem_limit: 512m
+    memswap_limit: 512m
+    ports: !reset []

@@ -24,7 +24,7 @@ _log = logging.getLogger(__name__)
 ModelFit = Literal["fits", "tight", "too_big"]
 
 # LUM-1061 (P5): the fit rule, calibrated to LUM-1008's measured load figures
-# (docs/private/benchmarks/lum-1008-default-model.md, quickstart "Pull the default
+# (default-model benchmark, quickstart "Pull the default
 # Ollama model"): at context 8192 Ollama needs 2.7 GiB to load llama3.2:3b (2.0 GB
 # file) and 5.3 GiB for llama3.1:8b (4.9 GB file), and refuses the 8B outright on an
 # 8 GB machine. Memory needed ~= file size + 1 GiB (context and runtime); the model's

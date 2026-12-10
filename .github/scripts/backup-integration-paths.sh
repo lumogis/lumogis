@@ -15,7 +15,7 @@
 #   - docker/backup/**
 #   - docker-compose.yml
 #   - docker-compose.falkordb.yml
-#   - docker-compose.backup-roundtrip.yml, docker-compose.backup-roundtrip.falkordb.yml (LUM-1012)
+#   - tests/compose/docker-compose.backup-roundtrip.yml, tests/compose/docker-compose.backup-roundtrip.falkordb.yml (LUM-1012)
 #   - .github/scripts/sweep-stale-ci-stacks.sh and its test (LUM-1012; the lane's sweep and teardown)
 #   - config/test.env.example
 #   - Makefile
@@ -71,8 +71,8 @@ while IFS= read -r file || [[ -n "${file:-}" ]]; do
     || [[ "$file" == docker/backup/* ]] \
     || [[ "$file" == "docker-compose.yml" ]] \
     || [[ "$file" == "docker-compose.falkordb.yml" ]] \
-    || [[ "$file" == "docker-compose.backup-roundtrip.yml" ]] \
-    || [[ "$file" == "docker-compose.backup-roundtrip.falkordb.yml" ]] \
+    || [[ "$file" == "tests/compose/docker-compose.backup-roundtrip.yml" ]] \
+    || [[ "$file" == "tests/compose/docker-compose.backup-roundtrip.falkordb.yml" ]] \
     || [[ "$file" == ".github/scripts/sweep-stale-ci-stacks.sh" ]] \
     || [[ "$file" == ".github/scripts/test-sweep-stale-ci-stacks.sh" ]] \
     || [[ "$file" == "config/test.env.example" ]] \

@@ -116,7 +116,7 @@ def test_live_docx_table_cell_searchable(live_stores, tmp_path, alice):  # noqa:
         "SELECT ingest_version, ocr_used FROM file_index WHERE file_path = %s AND user_id = %s",
         (str(docx), alice),
     )
-    assert (row["ingest_version"], row["ocr_used"]) == (2, False)
+    assert (row["ingest_version"], row["ocr_used"]) == (ing.INGEST_VERSION, False)
 
 
 def test_live_heading_word_bm25(live_stores, tmp_path, alice):  # noqa: F811
@@ -148,7 +148,7 @@ def test_live_scanned_page_indexed_with_page(live_stores, tmp_path, alice):  # n
         "SELECT ingest_version, ocr_used FROM file_index WHERE file_path = %s AND user_id = %s",
         (str(pdf), alice),
     )
-    assert (row["ingest_version"], row["ocr_used"]) == (2, True)
+    assert (row["ingest_version"], row["ocr_used"]) == (ing.INGEST_VERSION, True)
 
 
 def test_live_rescan_rereads_v1_once(live_stores, tmp_path, alice, monkeypatch):  # noqa: F811
@@ -163,13 +163,13 @@ def test_live_rescan_rereads_v1_once(live_stores, tmp_path, alice, monkeypatch):
     )
     # without the flag a v1 row is skipped (the start-up scan never re-reads)
     assert ing.ingest_file(path, user_id=alice).skipped is True
-    # with it, re-read: version 2 again, points rewritten
+    # with it, re-read: the current version again, points rewritten
     res = ing.ingest_file(path, user_id=alice, reread_older=True)
     assert not res.skipped
     row = ms.fetch_one(
         "SELECT ingest_version FROM file_index WHERE file_path = %s AND user_id = %s", (path, alice)
     )
-    assert row["ingest_version"] == 2
+    assert row["ingest_version"] == ing.INGEST_VERSION
     assert len(_points(vs, alice, path)) == res.chunk_count
     # once: the second re-read finds a current row
     assert ing.ingest_file(path, user_id=alice, reread_older=True).skipped is True

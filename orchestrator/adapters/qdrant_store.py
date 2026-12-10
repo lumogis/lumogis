@@ -17,6 +17,7 @@ import logging
 import re
 
 from qdrant_client import QdrantClient
+from qdrant_client.http.exceptions import UnexpectedResponse
 from qdrant_client.models import Distance
 from qdrant_client.models import FieldCondition
 from qdrant_client.models import Filter
@@ -305,15 +306,45 @@ class QdrantStore:
             for r in results.points
         ]
 
+    def _collection_is_missing(self, collection: str, exc: UnexpectedResponse) -> bool:
+        """True only when ``exc`` is a 404 and Qdrant confirms ``collection`` does not exist.
+
+        Collections are created when the embedder first answers, so on a stack
+        where none has run there is no ``conversations`` collection, and a missing
+        collection holds no point: a delete there has nothing to delete (ADR 325
+        decision 9 still refuses a delete only when a point cannot be deleted).
+        Any other 404 (a misrouted proxy, a wrong path) or a failing existence
+        check returns False, and the caller re-raises the original error.
+
+        REST only: with ``prefer_grpc`` the error is a gRPC ``NOT_FOUND`` and this
+        check must be extended.
+        """
+        if exc.status_code != 404:
+            return False
+        try:
+            return not self._client.collection_exists(collection_name=collection)
+        except Exception:  # noqa: BLE001 - the original 404 is what the caller raises
+            return False
+
     def delete(self, collection: str, id: str) -> None:
-        self._client.delete(
-            collection_name=collection,
-            points_selector=[id],
-        )
+        try:
+            self._client.delete(
+                collection_name=collection,
+                points_selector=[id],
+            )
+        except UnexpectedResponse as exc:
+            if not self._collection_is_missing(collection, exc):
+                raise
+            _log.debug("Qdrant collection '%s' does not exist; nothing to delete", collection)
 
     def delete_where(self, collection: str, filter: dict) -> None:
         q_filter = self._build_filter(filter)
-        self._client.delete(collection_name=collection, points_selector=q_filter)
+        try:
+            self._client.delete(collection_name=collection, points_selector=q_filter)
+        except UnexpectedResponse as exc:
+            if not self._collection_is_missing(collection, exc):
+                raise
+            _log.debug("Qdrant collection '%s' does not exist; nothing to delete", collection)
 
     def count(self, collection: str) -> int:
         info = self._client.get_collection(collection_name=collection)

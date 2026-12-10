@@ -3,8 +3,8 @@
 **Status:** Finalised
 **Created:** 2026-05-27
 **Last updated:** 2026-05-28
-**Decided by:** `/explore` LUM-330 + `/review-plan` R1 + `/verify-plan` LUM-330
-**Finalised by:** `/verify-plan` LUM-330 — implementation confirmed
+**Decided by:** exploration LUM-330 + plan review R1 + verification LUM-330
+**Finalised by:** verification LUM-330 — implementation confirmed
 
 ## Context
 
@@ -16,7 +16,7 @@ v0.1 Docker-track frictionless ingest: files dropped into `/workspace/inbox` mus
 
 ## Alternatives considered
 
-See `.cursor/explorations/archived/LUM-330-folder-watch-inbox.md` — `watchfiles`, pure polling-only, Docker sidecar, `pyinotify` rejected or deferred.
+`watchfiles`, pure polling-only, Docker sidecar, `pyinotify` rejected or deferred.
 
 ## Consequences
 
@@ -31,10 +31,11 @@ See `.cursor/explorations/archived/LUM-330-folder-watch-inbox.md` — `watchfile
 
 ## Status history
 
-- 2026-05-27: Draft created by `/explore` LUM-330.
-- 2026-05-28: Revised during `/review-plan --arbitrate` R1 — poll fast-path, `/healthz` path removal, `ingest_folder` seam deferred.
-- 2026-05-28: Finalised by `/verify-plan` LUM-330 — implementation confirmed; canonical copy this file.
+- 2026-05-27: Draft created in exploration LUM-330.
+- 2026-05-28: Revised during plan review R1 — poll fast-path, `/healthz` path removal, `ingest_folder` seam deferred.
+- 2026-05-28: Finalised by verification LUM-330 — implementation confirmed; canonical copy this file.
 - 2026-05-31: **LUM-409** — `ingest_folder` per-file walk uses shared **`_ingest_file_safe`** guards; **`enqueue_inbox_file`** seam for bulk folder ingest still open.
+- 2026-12-07: References reworded for the public tree (no change to the decision).
 
 ## Relation to other decisions
 

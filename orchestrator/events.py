@@ -31,6 +31,9 @@ class Event:
     # do not add parallel structured kwargs to ``hooks.fire`` in v1.
     CONTEXT_BUILDING = "on_context_building"
 
+    # Fired by "Learn from this note", never by a save. ``note_id`` carries a **capture**
+    # id then (the Learn evidence id). A producer for a ``notes`` row needs a new event
+    # or a new field.
     NOTE_CAPTURED = "on_note_captured"
     AUDIO_TRANSCRIBED = "on_audio_transcribed"
     ENTITY_MERGED = "on_entity_merged"

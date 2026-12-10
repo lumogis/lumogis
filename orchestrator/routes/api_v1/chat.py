@@ -915,6 +915,10 @@ def chat_completions(body: ChatCompletionRequest, request: Request) -> Any:
     )
     attachment_infos = _attachment_turn_info(current_attachments, images, attachment_report)
 
+    # Built before the turn begins: nothing that can raise may sit between ``begin_turn``
+    # and the guards that call ``finish_turn``, or the answer stays live (LUM-1050).
+    source_refs = _source_refs_for_save(citation_dtos or []) if turn_ids is not None else None
+
     if body.stream:
         try:
             config.get_llm_provider(effective_model, user_id=user_id)
@@ -968,7 +972,7 @@ def chat_completions(body: ChatCompletionRequest, request: Request) -> Any:
                 user_id=user_id,
                 conversation_id=turn_ids.conversation_id,
                 assistant_message_id=turn.assistant_message_id,
-                source_refs=_source_refs_for_save(citation_dtos or []),
+                source_refs=source_refs,
             )
         try:
             return _stream_response(
@@ -991,7 +995,7 @@ def chat_completions(body: ChatCompletionRequest, request: Request) -> Any:
                 attached_read=sum(1 for v in attachment_report.values() if v != "none"),
             )
         except Exception:
-            # The reserved row would otherwise read ``streaming`` for 15 minutes.
+            # The reserved answer would otherwise stay live until Core restarts (LUM-1050).
             if finish is not None:
                 finish(content="", status="error")
             raise
@@ -1010,7 +1014,7 @@ def chat_completions(body: ChatCompletionRequest, request: Request) -> Any:
             user_id=user_id,
             conversation_id=turn_ids.conversation_id,
             assistant_message_id=turn.assistant_message_id,
-            source_refs=_source_refs_for_save(citation_dtos or []),
+            source_refs=source_refs,
         )
     else:
         turn, finish = None, None
@@ -1059,6 +1063,15 @@ def chat_completions(body: ChatCompletionRequest, request: Request) -> Any:
             detail={"error": "llm_provider_unavailable", "model": effective_model},
         ) from exc
 
+    # Save before building the response: an exception below must not leave the answer
+    # live (LUM-1050).
+    if finish is not None:
+        # NOTE (LUM-1015): this path saves no cut-off flag even when the model hit its
+        # length limit (``ask()`` has no such signal). Only Lumogis Web's streamed turns
+        # show "Cut off" and Continue.
+        status_, content = _final_status(answer, False, True)
+        finish(content=content, status=status_)
+
     lumogis = None
     if citation_dtos or privacy_meta or turn is not None:
         lumogis = LumogisChatExtensions(
@@ -1075,13 +1088,6 @@ def chat_completions(body: ChatCompletionRequest, request: Request) -> Any:
                 else None
             ),
         )
-
-    if finish is not None:
-        # NOTE (LUM-1015): this path saves no cut-off flag even when the model hit its
-        # length limit (``ask()`` has no such signal). Only Lumogis Web's streamed turns
-        # show "Cut off" and Continue.
-        status_, content = _final_status(answer, False, True)
-        finish(content=content, status=status_)
 
     return ChatCompletionResponse(
         id=f"chatcmpl-{uuid4().hex[:12]}",

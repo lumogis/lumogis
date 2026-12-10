@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Proptagon Pty Ltd
-"""Public regressions for fail-soft GRAPH_MODE wiring (no premium KG imports).
+"""Public regressions for fail-soft GRAPH_MODE wiring (no KG module imports).
 
 Covers degraded ``service`` / ``inprocess`` paths and synchronization with
 :func:`config.set_effective_graph_mode_for_process` per LUM-242.

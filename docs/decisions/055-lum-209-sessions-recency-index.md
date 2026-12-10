@@ -3,8 +3,8 @@
 **Status:** Accepted
 **Created:** 2026-05-21
 **Last updated:** 2026-05-21
-**Decided by:** `/explore --headless` LUM-209 (draft); **`/verify-plan --headless`** finalisation
-**Linear:** [LUM-209](https://linear.app/lumogis/issue/LUM-209/sessions-table-missing-updated-at-add-column-trigger-alembic-migration)
+**Decided by:** exploration LUM-209 (draft); verification finalisation
+**Linear:** LUM-209
 
 ## Context
 
@@ -16,9 +16,9 @@ The remaining gap was query performance: **`orchestrator/services/memory.py::rec
 
 1. Ship **`postgres/migrations/024-sessions-user-updated-at-index.sql`** with **`CREATE INDEX IF NOT EXISTS idx_sessions_user_updated_at ON sessions (user_id, updated_at DESC);`** (idempotent; one migration file per runner transaction).
 
-2. Treat LUM-209’s column/trigger/backfill/migration-file expectations as **already satisfied by 003**. Close the Linear bug with a **`/linear-update`** comment that corrects the “Alembic” wording — canonical migrations are SQL files + **`db_migrations.py`**, not Alembic.
+2. Treat LUM-209’s column/trigger/backfill/migration-file expectations as **already satisfied by 003**. Close the Linear bug with a tracker update comment that corrects the “Alembic” wording — canonical migrations are SQL files + **`db_migrations.py`**, not Alembic.
 
-3. **Index shape:** **`(user_id, updated_at DESC)`** optimises the high-cardinality **`scope='personal' AND user_id = %s`** arm of the default visibility union. Narrow **`scope_filter='shared'`** / **`'system'`** reads omit **`user_id`** equality and may not use this btree alone; that is acceptable at current household scale (see plan exploration).
+3. **Index shape:** **`(user_id, updated_at DESC)`** optimises the high-cardinality **`scope='personal' AND user_id = %s`** arm of the default visibility union. Narrow **`scope_filter='shared'`** / **`'system'`** reads omit **`user_id`** equality and may not use this btree alone; that is acceptable at current household scale.
 
 ## Alternatives Considered
 
@@ -41,5 +41,6 @@ The remaining gap was query performance: **`orchestrator/services/memory.py::rec
 
 ## Status history
 
-- 2026-05-21: Draft created from exploration **`.cursor/explorations/LUM-209-sessions-updated-at-index.md`**.
-- 2026-05-21: Finalised by **`/verify-plan --headless`** — migration **024** applied in compose boot; **`schema_migrations`** + **`pg_indexes`** verified; **`make compose-test`** + **`make compose-test-stack-control`** green.
+- 2026-05-21: Draft created from exploration.
+- 2026-05-21: Finalised by verification — migration **024** applied in compose boot; **`schema_migrations`** + **`pg_indexes`** verified; **`make compose-test`** + **`make compose-test-stack-control`** green.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

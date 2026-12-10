@@ -2,7 +2,7 @@
 **Status:** Accepted
 **Created:** 2026-07-30
 **Last updated:** 2026-07-30
-**Decided by:** claude-opus-5 (`/explore` LUM-753)
+**Decided by:** claude-opus-5 (exploration LUM-753)
 
 ## Context
 
@@ -45,8 +45,6 @@ Resolved 2026-07-30, after the exploration; these replace the open questions it 
 - **Document the directory as deliberately mixed** — would close LUM-750 by fiat while leaving the privacy-contract tests ungated, and legitimise the very property that made LUM-748 possible.
 - **`pytest-error-for-skips`, `pytest-integration`, `pytest-external-blockers`** — new dependencies for a rule expressible in a few lines of `conftest.py`; a blanket skips-are-failures policy would also break the laptop workflow the guards exist to protect.
 
-Full comparison: `.cursor/explorations/LUM-753-integration-test-taxonomy.md`.
-
 ## Consequences
 
 **Easier.** A test's location becomes evidence again: if it is in that directory, it met a real backend, and if it skipped, the reporter says so. LUM-720 gets a marker to select on instead of a path. LUM-748 and LUM-750 collapse from independent judgement calls into mechanical consequences of one rule. LUM-309's `paperless_live` stops being a private convention the next connector copies or ignores at random.
@@ -61,7 +59,7 @@ Full comparison: `.cursor/explorations/LUM-753-integration-test-taxonomy.md`.
 
 The same mistake shipped in `paperless-integration.yml`, which was written with `paths:` but no branch filter and therefore fired on `dev` pushes twice (~11 minutes) before it was caught. Fixed; branch filters restored, weekly cron removed.
 
-**LUM-720 is deliberately not blocked on this.** It gates a privacy contract — cross-user isolation with no watched gate, the LUM-305 defect class — and its service-container work is valid whichever way the taxonomy lands; only the selector changes, which is a one-line edit. The block edge registered during `/explore` was removed on 2026-07-30 for that reason. Blocks remain on LUM-748 and LUM-750, where the dependency is genuine.
+**LUM-720 is deliberately not blocked on this.** It gates a privacy contract — cross-user isolation with no watched gate, the LUM-305 defect class — and its service-container work is valid whichever way the taxonomy lands; only the selector changes, which is a one-line edit. The block edge registered during exploration was removed on 2026-07-30 for that reason. Blocks remain on LUM-748 and LUM-750, where the dependency is genuine.
 
 ## Revisit conditions
 
@@ -71,6 +69,7 @@ The same mistake shipped in `paperless-integration.yml`, which was written with 
 - **If `config._instances` autouse injection in `orchestrator/tests/conftest.py` is removed or reordered**, the mechanism that let fakes masquerade as integration coverage changes shape, and the enforcement hook should be re-checked against the new arrangement.
 
 ## Status history
-- 2026-07-30: Draft created by `/explore` (LUM-753)
+- 2026-07-30: Draft created in exploration (LUM-753)
 - 2026-07-30: Two adversarial critiques (fable-5, sonnet-5) disproved Decision 4's factual premise — the three "backend-dependent" tests were `pass`-body stubs. Decision 4 amended: no split, stubs deleted, gap tracked as LUM-754. A second check (no unconditional skips) was added, because the first check was structurally blind to exactly that class.
 - 2026-07-30: **Accepted** — implemented and verified on `dev` (`d95a00d7b`, `0e7d3f30a`).
+- 2026-12-07: References reworded for the public tree (no change to the decision).

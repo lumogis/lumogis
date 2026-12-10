@@ -6,19 +6,13 @@
 
 **Last updated:** 2026-11-10 (amended for LUM-903)
 
-**Decided by:** /explore --headless (claude-opus-4-8-thinking-medium, LUM-553)
+**Decided by:** exploration (claude-opus-4-8-thinking-medium, LUM-553)
 
-**Finalised by:** /verify-plan 2026-07-05 (Composer)
+**Finalised by:** verification 2026-07-05 (Composer)
 
-**Plan:** `.cursor/plans/LUM-553-tethered-egress-allowlist.plan.md`
+**Linear:** LUM-553
 
-**Exploration:** `.cursor/explorations/LUM-553-tethered-egress-allowlist.md`
-
-**Draft mirror:** `.cursor/adrs/LUM-553-tethered-egress-allowlist.md`
-
-**Linear:** [LUM-553](https://linear.app/lumogis/issue/LUM-553/p2-tethered-in-process-egress-allowlist-defense-in-depth)
-
-**Parent:** [LUM-194](https://linear.app/lumogis/issue/LUM-194/cloud-llm-privacy-mode-local-only-toggle-hard-enforcement-per-user-and) — Cloud LLM privacy mode (**ADR 147**)
+**Parent:** LUM-194 — Cloud LLM privacy mode (**ADR 147**)
 
 **Related:** ADR 147 (routing policy — primary guarantee); ADR 148 (circuit breaker — egress wrapper sits inside breaker; `EgressBlockedError` excluded from failure accounting); LUM-507 (future plugin sandbox egress composition).
 
@@ -26,9 +20,9 @@
 
 ADR 147 (LUM-194) enforces cloud-LLM privacy mode as a **deterministic routing-policy** guarantee at `orchestrator/config.py::get_llm_provider` and explicitly deferred **network-level** egress isolation as an optional later layer. LUM-553 revisits that deferral: ship an opt-in, default-off in-process egress allowlist as strictly-additive defense-in-depth behind the routing gate.
 
-Constraints: native Core (Persona C) must have parity with Docker (ruling out OS/Docker-network isolation as the only story); routing policy must remain the sole hard guarantee; UI and operator docs must never claim "impossible egress" (the guard is bypassable via C extensions, `ctypes`, or raw syscalls).
+Constraints: native Core must have parity with Docker (ruling out OS/Docker-network isolation as the only story); routing policy must remain the sole hard guarantee; UI and operator docs must never claim "impossible egress" (the guard is bypassable via C extensions, `ctypes`, or raw syscalls).
 
-During `/review-plan --arbitrate` R1, **process-wide ceiling** (`LUMOGIS_FF_EGRESS_GUARD_CEILING`, `activate(locked=True)`) was deferred from v1 — bootstrap ordering is infeasible before store health checks and locked hooks poison pytest isolation. v1 ships **scoped LLM wrap only**.
+During plan review R1, **process-wide ceiling** (`LUMOGIS_FF_EGRESS_GUARD_CEILING`, `activate(locked=True)`) was deferred from v1 — bootstrap ordering is infeasible before store health checks and locked hooks poison pytest isolation. v1 ships **scoped LLM wrap only**.
 
 ## Decision
 
@@ -42,7 +36,7 @@ Adopt an **opt-in, default-off in-process egress allowlist** using **`tethered==
 
 **Process-wide ceiling** is deferred to a follow-up child issue under LUM-553.
 
-**Option 2** (in-repo PEP 578 hook) remains the documented fallback if `tethered` supply-chain review fails; v1 proceeded with `tethered` (MIT, hash-pinned in the appliance's Core lock).
+**Option 2** (in-repo PEP 578 hook) remains the documented fallback if `tethered` supply-chain review fails; v1 proceeded with `tethered` (MIT, hash-pinned in the Core lock).
 
 ## Alternatives Considered
 
@@ -50,8 +44,6 @@ Adopt an **opt-in, default-off in-process egress allowlist** using **`tethered==
 - **Process-wide `activate(locked=True)` in v1:** rejected for bootstrap ordering + pytest isolation — deferred.
 - **Docker `internal` network + proxy allowlist:** no native Core parity — ruled out (re-confirms ADR 147).
 - **Keep deferred / status quo:** valid; tethered's 2026 wheels + tamper-resistant C guardian weakened the original deferral rationale.
-
-Full comparison: `.cursor/explorations/LUM-553-tethered-egress-allowlist.md`.
 
 ## Consequences
 
@@ -76,6 +68,8 @@ Full comparison: `.cursor/explorations/LUM-553-tethered-egress-allowlist.md`.
 - 2026-11-10: public-boundary wording (LUM-898).
 - 2026-07-05: **LUM-570 follow-up (residuals closed on `agent/lum-570`)** — Production `EgressGuardingLLMProvider` unwraps OpenAI/Anthropic SDK-wrapped `tethered.EgressBlocked` via `__cause__`; `tethered.scope(..., allow_localhost=False)` so only explicit allowlist loopback hosts pass (not all `127.0.0.0/8`); `invalidate_llm_cache()` evicts `llm:` keys and closes httpx clients on eviction. PoC tests no longer use a harness shim.
 - 2026-07-05: **LUM-570 PoC (partial closure)** — `orchestrator/tests/test_egress_guard_poc.py` proves real `OpenAILLM` socket I/O through sync `/v1/chat/completions` (non-stream blocked/allowed, upstream-error discrimination, streaming tool-loop second connect blocked, cache invalidation, warm-pool diagnostic). Blocked cases target **`93.184.216.34`** (non-loopback; tethered blocks at `connect` with no outbound packets). Happy path uses loopback fake server on **`127.0.0.1`**.
-- 2026-07-05: Finalised by /verify-plan — v1 scoped-only implementation confirmed; ceiling deferred; ADR 153 (152 taken by LUM-473).
-- 2026-07-05: Revised during /review-plan --arbitrate R1 — v1 scoped-only; ceiling deferred to follow-up child.
-- 2026-07-05: Draft created by /explore --headless (LUM-553).
+- 2026-07-05: Finalised by verification — v1 scoped-only implementation confirmed; ceiling deferred; ADR 153 (152 taken by LUM-473).
+- 2026-07-05: Revised during plan review (round 1) — v1 scoped-only; ceiling deferred to follow-up child.
+- 2026-07-05: Draft created in exploration (LUM-553).
+- 2026-12-07: public-boundary wording (LUM-1065)
+- 2026-12-07: References reworded for the public tree (no change to the decision).

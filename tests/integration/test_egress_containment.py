@@ -2,7 +2,7 @@
 # Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-618 — live container-network egress containment proof.
 
-Brings up docker-compose.egress-containment-test.yml (isolated `internal: true`
+Brings up tests/compose/docker-compose.egress-containment-test.yml (isolated `internal: true`
 network + Squid egress proxy + a community-probe) and asserts the load-bearing
 guarantees:
 
@@ -37,7 +37,7 @@ import pytest
 pytestmark = [pytest.mark.integration, pytest.mark.slow]
 
 _ROOT = Path(__file__).resolve().parents[2]
-_COMPOSE = "docker-compose.egress-containment-test.yml"
+_COMPOSE = "tests/compose/docker-compose.egress-containment-test.yml"
 _PROJECT = "lum618-egress-containment"
 _ALLOWED_HOST = "example.com"
 _DENIED_HOST = "example.org"  # a real host NOT in the allow file
@@ -58,7 +58,17 @@ pytestmark.append(pytest.mark.skipif(not _docker_available(), reason="Docker not
 
 def _compose(*args: str, check: bool = True) -> subprocess.CompletedProcess:
     return subprocess.run(
-        ["docker", "compose", "-p", _PROJECT, "-f", _COMPOSE, *args],
+        [
+            "docker",
+            "compose",
+            "--project-directory",
+            str(_ROOT),
+            "-p",
+            _PROJECT,
+            "-f",
+            _COMPOSE,
+            *args,
+        ],
         cwd=str(_ROOT),
         capture_output=True,
         text=True,

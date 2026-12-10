@@ -64,7 +64,7 @@ table with every credential-shaped column blanked to `null`:
 * anything ending in `_secret`, `_token`, `_credential`, or `_jti`
 
 The legacy `refresh_token_jti` column was dropped in migration 037
-(LUM-244); the `_jti` suffix rule above still blanks any future
+; the `_jti` suffix rule above still blanks any future
 jti-shaped column by construction.
 
 The destination instance mints a fresh password during import via
@@ -210,7 +210,7 @@ instruction. The 410 detail body always points at the successor:
   "detail": {
     "error": "deprecated",
     "successor": "POST /api/v1/me/export",
-    "see": "*(maintainer-local only; not part of the tracked repository)*"
+    "see": "…"
   }
 }
 ```

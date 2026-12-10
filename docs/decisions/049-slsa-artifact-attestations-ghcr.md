@@ -2,7 +2,7 @@
 
 **Status:** Finalised  
 **Date:** 2026-05-17  
-**Issue:** [LUM-228](https://linear.app/lumogis/issue/LUM-228/slsa-artifact-attestations-for-ghcr-published-images)  
+**Issue:** LUM-228  
 **Related:** ADR 036 (GHCR multi-arch + compose overlay, LUM-192); ADR 037 (GHCR publish from public repo only, LUM-225); LUM-227 (CODEOWNERS on workflows — adjacent governance control)
 
 ## Context
@@ -21,8 +21,6 @@ The relevant constraint is project-shape, not technology: Lumogis is a single-ma
 6. **Document the verifier recipe in `docs/capabilities.md`** (one short "Verifying image provenance" subsection showing `gh attestation verify oci://ghcr.io/lumogis/lumogis-orchestrator:<tag> -R lumogis/lumogis`) and **update `SECURITY.md` + `.github/SECURITY.md`** to retire the "LUM-228 deferral" wording once the workflow ships.
 
 ## Alternatives Considered
-
-See `.cursor/explorations/LUM-228-slsa_attestations_ghcr.md` for the full comparison table.
 
 - **`docker/build-push-action` provenance alone (Option 2)** — does not match LUM-228's explicit `gh attestation verify` acceptance criterion; kept on as a complement, not a replacement.
 - **`slsa-framework/slsa-github-generator` container workflow (Option 3)** — SLSA L3 but materially heavier (isolated builder job, second reusable workflow to pin per ADR 037, reverification of ADR 037's RC gate matrix). Marginal trust gain over Option 1 is modest for a single-maintainer public AGPL release pipeline; recorded as a Revisit condition.
@@ -46,7 +44,7 @@ See `.cursor/explorations/LUM-228-slsa_attestations_ghcr.md` for the full compar
 
 - No runtime application code, no Docker Compose surface, no Python dependency, no `.env` variable.
 - ADR 037's trust boundary, fork-guard, SHA-pin discipline, and Makefile `verify-public-rc*` gates remain authoritative.
-- Public-repo / private-repo split: the workflow lives in `lumogis/lumogis`; the docs that reference it live in `lumogis-app` and `lumogis-devtools`.
+- Public-repo / private-repo split: the workflow lives in `lumogis/lumogis`; the docs that reference it live in the development repository and the maintainer tooling repo.
 
 ## Revisit conditions
 
@@ -63,6 +61,9 @@ Do **not** revisit purely because a newer major version of `actions/attest-build
 
 ## Status history
 
-- 2026-05-16: Draft created by `/explore --headless LUM-228` (Claude Opus 4.7).
-- 2026-05-16: Revised during `/review-plan --arbitrate` R1 — Composer: job-scoped permissions language; **composite pin stance** (wrapper SHA as atomic unit unless GHSA); **public Rekor / Sigstore** consequence for releases; **LUM-261** disclosure note.
+- 2026-05-16: Draft created in exploration (LUM-228) (Claude Opus 4.7).
+- 2026-05-16: Revised during plan review R1 — Composer: job-scoped permissions language; **composite pin stance** (wrapper SHA as atomic unit unless GHSA); **public Rekor / Sigstore** consequence for releases; **LUM-261** disclosure note.
 - 2026-05-17: **Finalised** in `docs/decisions/` as ADR 049 — public `publish-image.yml` attestation wiring merged on `lumogis/lumogis`; product documentation and verification evidence aligned with plan LUM-228.
+- 2026-12-07: public-boundary wording (LUM-1065)
+- 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-08: References reworded for the public tree (no change to the decision).

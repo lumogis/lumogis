@@ -8,9 +8,8 @@
 **Status:** Finalised
 **Created:** 2026-07-05
 **Last updated:** 2026-07-05
-**Decided by:** `/explore --headless` LUM-186; implemented `agent/lum-186`; finalised by `/verify-plan --headless` 2026-07-05
-**Plan:** `.cursor/plans/LUM-186-household-invite-flow.plan.md`
-**Linear:** [LUM-186](https://linear.app/lumogis/issue/LUM-186/multi-user-onboarding-household-member-invitation-flow-scope)
+**Decided by:** exploration LUM-186; implemented `agent/lum-186`; finalised by verification 2026-07-05
+**Linear:** LUM-186
 
 ## Context
 
@@ -42,7 +41,8 @@ Constraints: local-first (copy-link v1, no SMTP), AGPL core, bi-state JWT RBAC u
 
 ## Status history
 
-- 2026-07-05: Draft created by `/explore --headless` (LUM-186).
-- 2026-07-05: Revised during `/review-plan --arbitrate` R1 — v1 metadata-only `allows_shared`; inline insert + route-owned session mint; public peek omits `role`.
-- 2026-07-05: Finalised by `/verify-plan --headless` — implementation confirmed.
+- 2026-07-05: Draft created in exploration (LUM-186).
+- 2026-07-05: Revised during plan review R1 — v1 metadata-only `allows_shared`; inline insert + route-owned session mint; public peek omits `role`.
+- 2026-07-05: Finalised by verification — implementation confirmed.
 - 2026-07-07: **LUM-577** shipped — admin invite modal exposes **`allows_shared`** toggle (forced on for admin role); redeemed users inherit the stamped value; **`users.allows_shared`** gates shared-scope reads — see **`orchestrator/services/users.py`** and **`clients/lumogis-web/tests/e2e/admin_users.spec.ts`**.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

@@ -3,11 +3,8 @@
 **Status:** Finalised
 **Created:** 2026-11-11
 **Last updated:** 2026-11-11
-**Decided by:** claude-opus-5-5 (/explore --headless LUM-954)
-**Finalised by:** /verify-plan 2026-11-11 (claude-opus-5-5)
-**Plan:** `.cursor/plans/LUM-954-shared-note-recall-payload.plan.md`
-**Exploration:** `.cursor/explorations/LUM-954-shared-note-recall-payload.md`
-**Draft mirror:** `.cursor/adrs/LUM-954-shared-note-recall-payload.md`
+**Decided by:** claude-opus-5-5 (exploration (LUM-954))
+**Finalised by:** verification 2026-11-11 (claude-opus-5-5)
 **Relates:** [ADR 015](015-personal-shared-system-memory-scopes.md) (memory scopes; unchanged)
 
 ## Context
@@ -29,8 +26,6 @@ Every writer to `conversations` builds its payload through one helper, `services
 - **Writer helper plus a re-projection backfill job:** a module, an operator step and a graph re-queue for a population that is likely empty (Web has no note publish control).
 - **Separate `notes` collection:** reverses the Phase 5G choice to keep notes beside sessions, and touches about ten files.
 - **`set_payload` batch backfill:** the `VectorStore` port has no `set_payload` or filtered scroll; not worth new port methods for a one-off.
-
-Full detail: `.cursor/explorations/LUM-954-shared-note-recall-payload.md`.
 
 ## Consequences
 
@@ -58,6 +53,7 @@ Full detail: `.cursor/explorations/LUM-954-shared-note-recall-payload.md`.
 
 ## Status history
 
-- 2026-11-11: Draft created by /explore
-- 2026-11-11: Revised by /verify-plan — implementation revealed that restore/import re-upsert old payload keys verbatim, so the fallback's removal condition is tied to backups, not to republishing
-- 2026-11-11: Finalised by /verify-plan — implementation confirmed the decision (ADR-255)
+- 2026-11-11: Draft created in exploration
+- 2026-11-11: Revised by verification — implementation revealed that restore/import re-upsert old payload keys verbatim, so the fallback's removal condition is tied to backups, not to republishing
+- 2026-11-11: Finalised by verification — implementation confirmed the decision (ADR-255)
+- 2026-12-07: References reworded for the public tree (no change to the decision).

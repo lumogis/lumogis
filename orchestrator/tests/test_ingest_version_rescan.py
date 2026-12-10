@@ -44,16 +44,26 @@ def test_unchanged_v1_row_reread_only_with_flag(monkeypatch, tmp_path):
     res = ing.ingest_file(path, user_id=USER, reread_older=True)
     assert not res.skipped and res.chunk_count >= 1
     ((sql, params),) = [w for w in h.file_index_writes() if w[0].startswith("insert")]
-    assert 2 in params  # ingest_version
+    assert ing.INGEST_VERSION in params
 
 
-def test_unchanged_v2_row_skipped_even_with_flag(monkeypatch, tmp_path):
-    Harness(monkeypatch, existing=_row(2), extractors={".txt": lambda p: "hello world"})
+def test_unchanged_current_row_skipped_even_with_flag(monkeypatch, tmp_path):
+    current = _row(ing.INGEST_VERSION)
+    Harness(monkeypatch, existing=current, extractors={".txt": lambda p: "hello world"})
     path = _file(tmp_path)
     assert ing.ingest_file(path, user_id=USER, reread_older=True).skipped is True
     # an old-shaped row without the column is version 1: re-read, no KeyError
     Harness(monkeypatch, existing=_row(None), extractors={".txt": lambda p: "hello world"})
     assert not ing.ingest_file(path, user_id=USER, reread_older=True).skipped
+
+
+def test_unchanged_v2_row_reread_with_flag_after_lum1052(monkeypatch, tmp_path):
+    assert ing.INGEST_VERSION > 2  # reads by 0.15.0-0.16.1 are recovered by a Rescan
+    h = Harness(monkeypatch, existing=_row(2), extractors={".txt": lambda p: "hello world"})
+    res = ing.ingest_file(_file(tmp_path), user_id=USER, reread_older=True)
+    assert not res.skipped
+    ((sql, params),) = [w for w in h.file_index_writes() if w[0].startswith("insert")]
+    assert ing.INGEST_VERSION in params
 
 
 def test_partial_ocr_written_below_current_version(monkeypatch, tmp_path, caplog):
@@ -83,7 +93,7 @@ def test_partial_ocr_written_below_current_version(monkeypatch, tmp_path, caplog
     h.ms.execute.reset_mock()
     ing.ingest_file(path, user_id=USER, reread_older=True)
     ((sql, params),) = [w for w in h.file_index_writes() if w[0].startswith("insert")]
-    assert params[-2:] == (2, True)
+    assert params[-2:] == (ing.INGEST_VERSION, True)
 
 
 def test_rescan_route_sets_reread_older(monkeypatch, tmp_path):

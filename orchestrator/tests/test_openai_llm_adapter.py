@@ -86,6 +86,26 @@ def test_ollama_request_has_no_options() -> None:
     assert "extra_body" not in kwargs
 
 
+@pytest.mark.parametrize("base_url", [OLLAMA, CLOUD])
+def test_chat_sends_temperature_when_given(base_url) -> None:
+    # LUM-1063: entity extraction asks for 0.2; it must reach the request on both adapters.
+    llm = _adapter(base_url)
+    create = _install(llm, _response("[]"))
+    llm.chat([{"role": "user", "content": "hi"}], temperature=0.2)
+    assert create.kwargs[0]["temperature"] == 0.2
+
+
+@pytest.mark.parametrize("base_url", [OLLAMA, CLOUD])
+def test_chat_and_stream_send_no_temperature_by_default(base_url) -> None:
+    # Absent means the server's default; chat answers (chat_stream) never gain one.
+    llm = _adapter(base_url)
+    create = _install(llm, _response("x"), iter([_chunk("a", finish="stop")]))
+    llm.chat([{"role": "user", "content": "hi"}])
+    list(llm.chat_stream([{"role": "user", "content": "hi"}]))
+    assert "temperature" not in create.kwargs[0]
+    assert "temperature" not in create.kwargs[1]
+
+
 def test_ollama_stream_requests_usage_cloud_does_not() -> None:
     ollama = _adapter()
     create = _install(ollama, iter([_chunk("a", finish="stop")]))

@@ -120,7 +120,7 @@ duplicate-filing arm), which remain reachable only by API. That is chunk B.
 
 ## Status history
 
-- 2026-08-18: Accepted, from LUM-837 chunk A's `/verify-plan`. Chunk B (the add
+- 2026-08-18: Accepted, from LUM-837 chunk A's verification. Chunk B (the add
   flow and both consent arms) is planned and unbuilt; this ADR covers the edit
   route, the health model and the delete fix only.
 - 2026-08-22: Chunk B shipped (`AddSourcePanel` at `/admin/sources`; web tests
@@ -129,3 +129,4 @@ duplicate-filing arm), which remain reachable only by API. That is chunk B.
 - 2026-09-02: The household add surface is `/me/sources` (**LUM-839** / **ADR 217**);
   LUM-842 Playwright locks both consent flags. The 2026-08-22 note's `/admin/sources`
   path is historical.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

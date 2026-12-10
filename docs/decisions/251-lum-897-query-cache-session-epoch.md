@@ -3,10 +3,8 @@
 **Created:** 2026-11-10
 **Last updated:** 2026-11-10
 **Decided by:** as-shipped implementation (retrospective)
-**Finalised by:** /record-retro 2026-11-10 (claude-opus-5-5)
+**Finalised by:** retrospective 2026-11-10 (claude-opus-5-5)
 **Plan:** none — shipped as a targeted `exec:claude` session without a plan / verify cycle
-**Exploration:** `.cursor/explorations/query_cache_session_epoch_retro.md`
-**Draft mirror:** `.cursor/adrs/query_cache_session_epoch.md`
 **Linear:** LUM-897
 **Amends:** [ADR 242](242-lum-886-web-signout-client-state.md) (per-member client state at sign-out and member switch)
 
@@ -63,4 +61,5 @@ ADR 242 (LUM-886) wipes the query cache when a member signs out or a different m
 
 ## Status history
 
-- 2026-11-10: Finalised by /record-retro (retrospective).
+- 2026-11-10: Finalised by retrospective.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

@@ -77,9 +77,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS entities_published_from_scope_uniq
 CREATE INDEX IF NOT EXISTS entities_user_scope_idx ON entities (user_id, scope);
 
 -- Provenance edges: where was each entity seen?
--- relation_type: MENTIONED_IN_SESSION | MENTIONED_IN_DOCUMENT | RELATED_TO
--- evidence_type: SESSION | DOCUMENT
--- evidence_id:   session UUID or file_path
+-- relation_type: MENTIONED_IN_SESSION | MENTIONED_IN_DOCUMENT | MENTIONED_IN_NOTE | RELATED_TO
+-- evidence_type: SESSION | DOCUMENT | NOTE
+-- evidence_id:   session UUID, file_path, or captures.id (NOTE; never notes.note_id)
 -- evidence_granularity: 'sentence' | 'paragraph' | 'document' (default)
 CREATE TABLE IF NOT EXISTS entity_relations (
     id                   SERIAL PRIMARY KEY,

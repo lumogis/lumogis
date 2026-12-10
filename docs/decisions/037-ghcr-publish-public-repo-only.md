@@ -2,22 +2,22 @@
 
 **Status:** Finalised  
 **Date:** 2026-05-13  
-**Issue:** [LUM-225](https://linear.app/lumogis/issue/LUM-225/migrate-publish-imageyml-to-public-repo-images-must-only-build-from)  
+**Issue:** LUM-225  
 **Related:** ADR 036 (GHCR multi-arch + compose overlay — LUM-192); LUM-192 (publish pipeline origin)
 
 ## Context
 
-Private **`lumogis-app`** workflows could advance **`ghcr.io/lumogis/*:latest`** independently of **`/publish-private-main-to-public`**, **`CHANGELOG.md`**, **`docs/capabilities.md`**, and **`verify-public-rc*`** gates. Maintainer docs and skills assumed Makefile RC targets on private `main`, yet **`lumogis-app/Makefile`** lacked **`verify-public-rc`** / **`verify-public-rc-full`** (doc/skill drift).
+Workflows in the development repository could advance **`ghcr.io/lumogis/*:latest`** independently of publishing, **`CHANGELOG.md`**, **`docs/capabilities.md`**, and **`verify-public-rc*`** gates. Maintainer docs and skills assumed Makefile RC targets on private `main`, yet the development repository's **`Makefile`** lacked **`verify-public-rc`** / **`verify-public-rc-full`** (doc/skill drift).
 
 **ADR 036** (LUM-192) established multi-arch GHCR publish and the `docker-compose.ghcr.yml` overlay. This ADR adds the **trusted source repo boundary** beside ADR 036: the same images must be produced only from the public AGPL tree, not from private development history.
 
 ## Decision
 
-1. **`publish-image.yml` lives only in `lumogis/lumogis`** (public repo) — deleted from `lumogis/lumogis-app`. Triggered on public `main` push, semver `v*` tags, and `workflow_dispatch`. Guard: `github.repository == 'lumogis/lumogis'` prevents fork publishes.
+1. **`publish-image.yml` lives only in `lumogis/lumogis`** (public repo) — deleted from the development repository. Triggered on public `main` push, semver `v*` tags, and `workflow_dispatch`. Guard: `github.repository == 'lumogis/lumogis'` prevents fork publishes.
 
 2. **All third-party Action refs pinned to immutable commit SHAs** (not mutable `@main` or floating `@vN`) — supply-chain posture for a public publish workflow. SHA + version comment for human readability.
 
-3. **`Makefile` targets `verify-public-rc` and `verify-public-rc-full`** added to `lumogis-app` as the local gate before `/publish-private-main-to-public`. Backed by existing `scripts/integration-public-rc.sh` (subcommand `full-cycle`) and `docker-compose.public-rc-stack.yml`. `check-public-export.sh` is called with explicit export path (`/tmp/lumogis-upstream-export`).
+3. **`Makefile` targets `verify-public-rc` and `verify-public-rc-full`** added to the development repository as the local gate before publishing. Backed by existing `scripts/integration-public-rc.sh` (subcommand `full-cycle`) and `docker-compose.public-rc-stack.yml`. `check-public-export.sh` is called with explicit export path (`/tmp/lumogis-upstream-export`).
 
 4. **Publish-private-main-to-public skill** updated: removes "or the Makefile's documented equivalent" caveat — targets are now real.
 
@@ -25,15 +25,15 @@ Private **`lumogis-app`** workflows could advance **`ghcr.io/lumogis/*:latest`**
 
 ## Alternatives Considered
 
-See `.cursor/explorations/LUM-225-publish-image-public-verified-main.md`:
+The exploration found:
 - **`repository_dispatch`-only bridging** (Option C) — dismissed: heavy IAM overhead vs benefit.
 - **Third-party CI** (Option B) — rejected as default OSS posture.
 
 ## Consequences
 
 - **Self-hosters:** `docker pull ghcr.io/lumogis/lumogis-orchestrator:latest` reflects a tree that passed the full public verification gate — not an intermediate private-main state.
-- **Maintainers:** Must run `make verify-public-rc` before `/publish-private-main-to-public`; `web-codegen-check` (same as `make openapi-check`) runs **offline** via `dump_openapi` vs the committed snapshot — **no** `LUMOGIS_OPENAPI_URL`. Use **`VERIFY_PUBLIC_RC_SKIP_WEB_CODEGEN_CHECK=1`** only when the Makefile documents skipping that step; optional **live** codegen remains **`npm run codegen -- --live`**.
-- **Dual-publisher window closed:** deletion of `publish-image.yml` from `lumogis-app` (disable → delete sequence) ensures no racing `latest` from two repos.
+- **Maintainers:** Must run `make verify-public-rc` before publishing; `web-codegen-check` (same as `make openapi-check`) runs **offline** via `dump_openapi` vs the committed snapshot — **no** `LUMOGIS_OPENAPI_URL`. Use **`VERIFY_PUBLIC_RC_SKIP_WEB_CODEGEN_CHECK=1`** only when the Makefile documents skipping that step; optional **live** codegen remains **`npm run codegen -- --live`**.
+- **Dual-publisher window closed:** deletion of `publish-image.yml` from the development repository (disable → delete sequence) ensures no racing `latest` from two repos.
 - **Supply chain:** Immutable SHA pins on all Actions in the public workflow.
 
 ## Implementation notes (verification)
@@ -62,6 +62,8 @@ Both are required for the full trusted-publish story.
 
 ## Status history
 
-- 2026-05-12: Draft created by `/explore` LUM-225 (`.cursor/adrs/lum_225_publish_image_public_verified_main.md`)
-- 2026-05-13: Finalised by `/verify-plan` — implementation confirmed decision; `check-public-export.sh` Makefile fix recorded as deviation (unambiguous correction, not a plan deviation).
-- 2026-05-23: Cross-reference added by `/verify-plan --headless` LUM-303 — **ADR 061** documents the OpenAPI CI export presence contract enforced in `check-public-export.sh` (see **Relationship to ADR 061**).
+- 2026-05-12: Draft created in exploration LUM-225
+- 2026-05-13: Finalised by verification — implementation confirmed decision; `check-public-export.sh` Makefile fix recorded as deviation (unambiguous correction, not a plan deviation).
+- 2026-05-23: Cross-reference added by verification LUM-303 — **ADR 061** documents the OpenAPI CI export presence contract enforced in `check-public-export.sh` (see **Relationship to ADR 061**).
+- 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-08: References reworded for the public tree (no change to the decision).

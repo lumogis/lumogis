@@ -54,6 +54,13 @@ MSG
   [[ "$reply" =~ ^[Yy]$ ]] || die "aborted by operator"
 fi
 
+# --- Renamed compose files ----------------------------------------------
+migrate_graph_overlay_name
+# Before the rollback state is touched: when Compose cannot load the project,
+# capture_rollback_state sees no services and would drop the last rollback point.
+docker compose config -q \
+  || die "Compose cannot load this install's compose files (see above). Nothing was stopped or changed, and the rollback state from the last update is kept. Fix COMPOSE_FILE in .env (a renamed file: docker-compose.premium.yml is now docker-compose.graph.yml) and run make update again."
+
 # --- Capture rollback state (per-service image refs) ------------------------
 capture_rollback_state "$STATE_FILE" "$OVERRIDE_FILE"
 
@@ -72,8 +79,12 @@ docker compose pull --ignore-buildable
 # the ghcr overlay there is nothing to build. A failed build stops here, before
 # anything is stopped: `up` would only try the same build again.
 log "building the Lumogis images from this checkout"
+env_note=""
+if [[ -n "${MIGRATED_ENV_BACKUP:-}" ]]; then
+  env_note=" .env was updated for the graph overlay rename (backup: $MIGRATED_ENV_BACKUP)."
+fi
 docker compose build --pull \
-  || die "building the Lumogis images failed (see above; network?). Nothing was stopped or changed. Fix the error and run the update again."
+  || die "building the Lumogis images failed (see above; network?). Nothing was stopped or changed. Fix the error and run the update again.${env_note}"
 
 # Capture media used to live in the orchestrator container's writable layer and
 # was deleted by the recreate below. Copy it to the workspace first. Runs last,

@@ -2,9 +2,7 @@
 **Status:** Finalised
 **Created:** 2026-04-21
 **Last updated:** 2026-04-22
-**Decided by:** composer-2 via /explore; finalised by /verify-plan after the `credential_scopes_shared_system` plan landed.
-**Plan:** *(maintainer-local only; not part of the tracked repository)*
-**Working draft:** *(maintainer-local only; not part of the tracked repository)*
+**Decided by:** composer-2 via exploration; finalised by verification after the `credential_scopes_shared_system` plan landed.
 
 ## Context
 
@@ -41,8 +39,6 @@ The existing `resolve(user_id, connector, ...)` function stays unchanged for cal
 **Permissions remain orthogonal.** `connector_permissions` (per migration 016) stays the sole source of ASK/DO truth, keyed `(user_id, connector)`. No `(user_id, connector, tier)` ACL matrix is introduced. Credential tier resolution answers *which secret material applies*; per-user connector permissions answer *whether this user may perform ASK/DO on that connector*. Per-user permission rows already let kids be more restricted than parents without a tier-aware permission table.
 
 ## Alternatives Considered
-
-See *(maintainer-local only; not part of the tracked repository)* (and *(maintainer-local only; not part of the tracked repository)* for v1 history).
 
 - **Option A — `scope` column on `user_connector_credentials`** — rejected: vocabulary collision with ADR 015 and breaks the `(user_id, connector)` PK semantics.
 - **Option C — sentinel `user_id` rows** (`'__household__'` / `'__system__'` in the existing table) — **explicitly out of scope in v2**: identity columns must not carry pseudo-user partition strings (this is the same principle the v2 audit decision applies to `audit_log.user_id`).
@@ -82,7 +78,8 @@ See *(maintainer-local only; not part of the tracked repository)* (and *(maintai
 
 ## Status history
 
-- **2026-04-21**: Draft created by /explore — recommendation Option B (additive tables + precedence). Four open questions deferred to user.
-- **2026-04-22**: Refreshed by /explore (v2). User locked all four open questions:
+- **2026-04-21**: Draft created in exploration — recommendation Option B (additive tables + precedence). Four open questions deferred to user.
+- **2026-04-22**: Refreshed by exploration (v2). User locked all four open questions:
   admin-only writes, admin-only metadata, omit from every export, real acting admin `user_id` in audit + `tier` in `input_summary`. Recommendation unchanged (Option B). Confidence raised Medium → High. Per-user connector permissions chunk (migration 016, ADR/plan `per_user_connector_permissions`) confirmed shipped and orthogonal — **not** reopened by this design. Option C demoted to out-of-scope. Resolver name recommended: `resolve_runtime_credential(caller_user_id, connector)`. PK shape recommended: `(connector)`-only in v2.
-- **2026-04-22**: Finalised by /verify-plan — implementation confirmed decision. Migration `018-household-and-instance-system-connector-credentials.sql` shipped with `(connector)`-only PKs; `services/credential_tiers.py` owns the new tier CRUD and `resolve_runtime_credential(caller_user_id, connector)` resolver (user → household → system → env, fail-fast on decrypt error); admin-only routes at `/api/v1/admin/connector-credentials/{household,system}`; audit `user_id` carries the real acting admin (or `"default"` for the `system` actor sentinel) with `tier` in `input_summary` for every `__connector_credential__.*` event; tier rows omitted from per-user export via `_OMITTED_NON_USER_TABLES`; rotation script generalised to walk all three tables with an aggregated `by_tier` summary; diagnostics endpoint returns the new per-tier nested shape (BREAKING — operator-only, called out in CHANGELOG). 1343 tests pass / 12 skipped (PG-required migration regressions skipped in dev). Permissions remain orthogonal — migration 016 untouched. Finalised copy at `docs/decisions/027-credential_scopes_shared_system.md`.
+- **2026-04-22**: Finalised by verification — implementation confirmed decision. Migration `018-household-and-instance-system-connector-credentials.sql` shipped with `(connector)`-only PKs; `services/credential_tiers.py` owns the new tier CRUD and `resolve_runtime_credential(caller_user_id, connector)` resolver (user → household → system → env, fail-fast on decrypt error); admin-only routes at `/api/v1/admin/connector-credentials/{household,system}`; audit `user_id` carries the real acting admin (or `"default"` for the `system` actor sentinel) with `tier` in `input_summary` for every `__connector_credential__.*` event; tier rows omitted from per-user export via `_OMITTED_NON_USER_TABLES`; rotation script generalised to walk all three tables with an aggregated `by_tier` summary; diagnostics endpoint returns the new per-tier nested shape (BREAKING — operator-only, called out in CHANGELOG). 1343 tests pass / 12 skipped (PG-required migration regressions skipped in dev). Permissions remain orthogonal — migration 016 untouched. Finalised copy at `docs/decisions/027-credential_scopes_shared_system.md`.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

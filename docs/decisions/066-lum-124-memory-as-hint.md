@@ -3,7 +3,7 @@
 **Status:** Finalised
 **Created:** 2026-05-27
 **Last updated:** 2026-05-27
-**Decided by:** `/explore --headless LUM-124` (Claude Opus 4.7); **revised 2026-05-27** during `/review-plan --arbitrate` R1 (GPT-5.2); **finalised 2026-05-27** by `/verify-plan --headless` — implementation matches Decision (see Lumogis product commit on **`agent/lum-124`**).
+**Decided by:** exploration (LUM-124) (Claude Opus 4.7); **revised 2026-05-27** during plan review R1 (GPT-5.2); **finalised 2026-05-27** by verification — implementation matches Decision (see Lumogis product commit on **`agent/lum-124`**).
 
 ## Context
 
@@ -17,13 +17,11 @@ Adopt a Lumogis-specific 3-type entity `memory_type` taxonomy — `user_preferen
 
 ## Alternatives Considered
 
-- **B — 1:1 Claude Code 4-type taxonomy** (`user` / `feedback` / `project` / `reference`): rejected because `memory_type='project'` collides with Lumogis's existing `Project` entity type and `reference` collides with the connector-credentials concept; see `.cursor/explorations/LUM-124-memory-as-hint.md` § Option B.
+- **B — 1:1 Claude Code 4-type taxonomy** (`user` / `feedback` / `project` / `reference`): rejected because `memory_type='project'` collides with Lumogis's existing `Project` entity type and `reference` collides with the connector-credentials concept.
 - **C — External memory layer (Zep / Mem0 / Letta / Cognee)**: rejected; doubles the persistence layer while FP-031 (LUM-40) is removing one, requires new Docker services (or cloud APIs), and provides no capability that cannot be reproduced with three derived properties on a FalkorDB node.
 - **D — Belief bank with multiple competing hypotheses per entity (BeliefMem-style)**: deferred; premature for current corpus volatility; `confidence` chosen in this ADR is forward-compatible as the first marginal of a future probability distribution.
 - **E — Prompt-only hint instruction, no schema change**: insufficient alone — does not unblock LUM-122 (`memory_type` for compaction), LUM-114 (`correction` for feedback), or LUM-369 (shared confidence framework). Adopted as **slice 1** of the chosen Option A.
 - **F — Merge with LUM-369 (edge confidence) into one exploration**: rejected because it would further block LUM-205. Instead, the **decay formula and per-type half-lives** chosen here are frozen project-wide so LUM-369 can adopt them without re-litigation.
-
-Full comparison and references in `.cursor/explorations/LUM-124-memory-as-hint.md`.
 
 ## Consequences
 
@@ -66,10 +64,11 @@ Revisit this decision when **any** of the following becomes true:
 
 ## Status history
 
-- 2026-05-27: Draft created by `/explore --headless LUM-124`.
-- 2026-05-27: Revised during `/review-plan --arbitrate` R1 — **Decision** confidence inputs updated: removed references to non-existent `entities.co_occurrence_count` / `entities.last_mention_at`; documented v1 `g(mention_count)` × exponential decay, **FILE** half-life bucket, and **0.6** unknown-age dampening; injection-sanitiser path uses **prepended** hedge before nonce ack per plan.
-- 2026-05-27: Finalised by `/verify-plan --headless` — code review: `orchestrator/routes/chat.py`, `services/lumogis-graph/graph/query.py`, migration **`026-entities-memory-type.sql`**, `memory_types.py`, writer placeholder path; tests green under **`cd orchestrator && .venv/bin/python -m pytest`** + graph package tests.
+- 2026-05-27: Draft created in exploration (LUM-124).
+- 2026-05-27: Revised during plan review R1 — **Decision** confidence inputs updated: removed references to non-existent `entities.co_occurrence_count` / `entities.last_mention_at`; documented v1 `g(mention_count)` × exponential decay, **FILE** half-life bucket, and **0.6** unknown-age dampening; injection-sanitiser path uses **prepended** hedge before nonce ack per plan.
+- 2026-05-27: Finalised by verification — code review: `orchestrator/routes/chat.py`, `services/lumogis-graph/graph/query.py`, migration **`026-entities-memory-type.sql`**, `memory_types.py`, writer placeholder path; tests green under **`cd orchestrator && .venv/bin/python -m pytest`** + graph package tests.
 - 2026-11-23: **Amended by [ADR 282](282-lum-1006-chat-context-injection-shape.md)** (LUM-1006). The memory-as-hint instruction moved from the `_inject_context` ack scaffolding into the per-request chat **system note**; there is no ack message any more. `LUMOGIS_MEMORY_HINT_ENABLED` keeps its meaning. The entity `memory_type` / confidence parts of this ADR are unchanged.
+- 2026-12-07: References reworded for the public tree (no change to the decision).
 
 ## Implementation notes (as-shipped)
 

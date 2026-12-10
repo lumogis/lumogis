@@ -49,7 +49,7 @@ export function AdminFeatureFlagsView(): JSX.Element {
 
   if (q.isPending) {
     return (
-      <LoadingPlaceholder label="Loading feature flags…" className="max-w-2xl">
+      <LoadingPlaceholder label="Loading feature flags…">
         <SkeletonText lines={5} />
       </LoadingPlaceholder>
     );

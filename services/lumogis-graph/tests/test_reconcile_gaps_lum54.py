@@ -5,7 +5,7 @@
 Hermetic: fakes for the metadata and graph stores. Each section names the
 ``graph/reconcile.py`` pass it covers. The happy paths of the per-table passes
 and the typed ``entity_edges`` replay are covered in Core's
-``orchestrator/tests/premium/test_graph_reconcile.py`` and the live
+``orchestrator/tests/graph/test_graph_reconcile.py`` and the live
 ``orchestrator/tests/integration/test_entity_edges_reconcile_*`` modules; this
 file covers error, retry and resume paths, per-user isolation and input sizes.
 """

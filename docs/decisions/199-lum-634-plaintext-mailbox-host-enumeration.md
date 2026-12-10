@@ -3,7 +3,7 @@
 **Status:** Finalised
 **Created:** 2026-08-02
 **Last updated:** 2026-08-02
-**Decided by:** /explore (LUM-634, headless); finalised by /verify-plan
+**Decided by:** exploration (LUM-634, headless); finalised by verification
 
 ## Context
 
@@ -23,8 +23,6 @@ Do **not** add a plaintext host column to `user_connector_credentials` (that wou
 * **Hybrid column-as-cache with `sources.url` canonical** — rejected: migration + cache-coherence cost with no household-scale benefit over a DNS-free string parse.
 * **Close as won't-fix / keep decrypting** — rejected: retains the flagged surface and a real user-facing failure mode (phantom `egress_blocked`).
 * **Mirror the SMTP submission host to plaintext to make the "Other" branch decrypt-free** — rejected for this chunk: same second-source-of-truth risk for marginal gain; swap only the imap_host input.
-
-Full detail: `.cursor/explorations/LUM-634-plaintext-mailbox-host-enumeration.md`
 
 ## Consequences
 
@@ -50,6 +48,7 @@ Full detail: `.cursor/explorations/LUM-634-plaintext-mailbox-host-enumeration.md
 
 ## Status history
 
-- 2026-08-02: Draft created by /explore LUM-634 (headless)
-- 2026-08-02: Revised during /review-plan --arbitrate R1 — `declared_imap_hosts` decrypt only on url-miss; unconditional divergence-reconcile decrypt removed (defers to LUM-773 invariant)
-- 2026-08-02: Finalised by /verify-plan — implementation confirmed decision
+- 2026-08-02: Draft created in exploration (LUM-634) (headless)
+- 2026-08-02: Revised during plan review (round 1) — `declared_imap_hosts` decrypt only on url-miss; unconditional divergence-reconcile decrypt removed (defers to LUM-773 invariant)
+- 2026-08-02: Finalised by verification — implementation confirmed decision
+- 2026-12-07: References reworded for the public tree (no change to the decision).

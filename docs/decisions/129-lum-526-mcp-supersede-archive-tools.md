@@ -3,10 +3,9 @@
 **Status:** Finalised
 **Created:** 2026-06-24
 **Last updated:** 2026-06-24
-**Decided by:** `/create-plan` → `/review-plan --self` → `/review-plan --critique sonnet` → `/review-plan --arbitrate` (R1) → `/implement` → `/verify-plan`
-**Finalised by:** /verify-plan 2026-06-24
-**Linear:** [LUM-526](https://linear.app/lumogis/issue/LUM-526) (epic [LUM-284](https://linear.app/lumogis/issue/LUM-284))
-**Plan:** `.cursor/plans/LUM-526-mcp-supersede-write-tools.plan.md`
+**Decided by:** planning → plan review (self-review, critique and arbitration, R1) → implementation → verification
+**Finalised by:** verification 2026-06-24
+**Linear:** LUM-526 (epic LUM-284)
 **Extends:** [ADR 128](128-lum-291-mcp-memory-write-surface.md) (the MCP memory write surface this completes)
 
 ## Context
@@ -96,10 +95,11 @@ Add three more tools on the existing FastMCP `/mcp/` mount, gated by the same
 
 ## Status history
 
-- **2026-06-24:** Finalised by /verify-plan — implementation confirmed the
+- **2026-06-24:** Finalised by verification — implementation confirmed the
   decision. 13 LUM-526 tool/helper tests + both cross-cutting guard tests green;
   full suite 2324 passed (7 pre-existing/environmental failures + 1 env-only
   collection error, none touching this surface). Self-review + Sonnet critique
   R1 caught the `checkpoint` missing-`bank` P0, the refuse-already-archived
   guard, and the missing `evidence_id` index (migration 040) — all fixed before
   implementation.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

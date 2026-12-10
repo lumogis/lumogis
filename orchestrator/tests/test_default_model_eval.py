@@ -4,8 +4,8 @@
 
 ``scripts/eval/default_model_eval.py`` measures a local Ollama model (memory, entity
 extraction, time to first token); ``chat_injection_eval.py`` gains ``strip_think``. Both are
-scripts, not a package, so they are loaded by path. Nothing here opens a socket or imports
-Core modules.
+scripts, not a package, so they are loaded by path. Nothing here opens a socket; the only
+Core module reached is ``services.llm_json`` (pure parsing, via ``reply_stats``, LUM-1063).
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ import importlib.util
 import json
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -180,3 +181,125 @@ def test_summary_counts_a_timed_out_prefill_as_over_300_s(dme, tmp_path):
     cells = [c.strip() for c in line.strip("|").split("|")]
     assert cells[1] == "0/1 (1 timed out)"
     assert cells[8] == "1" and cells[9] == "1"  # over 300 s: streamed, non-streamed
+
+
+# -- LUM-1063: --temperature, reply_stats and the extract summary -----------------------
+
+
+class _Inner:
+    """Records the kwargs ``_Capturing`` forwards; replies like an adapter would."""
+
+    def __init__(self) -> None:
+        self.kwargs: list[dict] = []
+
+    def chat(self, *a, **k):
+        self.kwargs.append(k)
+        return SimpleNamespace(text="[]", stop_reason="stop")
+
+
+def test_capturing_temperature_none_strips_it(dme):
+    inner = _Inner()
+    cap = dme._Capturing(inner, temperature="none")
+    cap.chat(messages=[], temperature=0.2)
+    assert "temperature" not in inner.kwargs[0]
+    assert cap.sent_temperatures == [None]
+
+
+def test_capturing_temperature_number_overrides_and_prod_passes_through(dme):
+    inner = _Inner()
+    over = dme._Capturing(inner, temperature=0.7)
+    over.chat(messages=[], temperature=0.2)
+    assert inner.kwargs[0]["temperature"] == 0.7
+    assert over.sent_temperatures == [0.7]
+
+    inner = _Inner()
+    prod = dme._Capturing(inner, temperature="prod")
+    prod.chat(messages=[], temperature=0.2)
+    prod.chat(messages=[], temperature=0.2)
+    assert [k["temperature"] for k in inner.kwargs] == [0.2, 0.2]
+    assert prod.sent_temperatures == [0.2, 0.2]
+
+
+def test_parse_temperature_arg(dme):
+    assert dme.parse_temperature_arg("prod") == "prod"
+    assert dme.parse_temperature_arg("none") == "none"
+    assert dme.parse_temperature_arg("0.2") == 0.2
+    assert dme.parse_temperature_arg("0") == 0.0
+    for bad in ("hot", "-1", "3"):
+        with pytest.raises(ValueError):
+            dme.parse_temperature_arg(bad)
+
+
+def test_reply_stats_counts_salvageable_as_malformed(dme):
+    assert dme.reply_stats(["sorry", "[]"]) == {
+        "first_reply_malformed": True,
+        "replies": 2,
+        "malformed_replies": 1,
+    }
+    # A fenced array is well-formed, as in production.
+    assert dme.reply_stats(["```json\n[]\n```"])["first_reply_malformed"] is False
+    assert dme.reply_stats([]) == {
+        "first_reply_malformed": False,
+        "replies": 0,
+        "malformed_replies": 0,
+    }
+    # The salvage would keep {"name": "A"}, but the model still got the reply wrong.
+    assert dme.reply_stats(['[{"name": "A"}, {"name"'])["first_reply_malformed"] is True
+
+
+def _extract_row(label: str, run: int, kept: int, **extra) -> dict:
+    return {
+        "label": label,
+        "model": "m",
+        "mode": "extract",
+        "run": run,
+        "seconds": 10.0,
+        "score": {"found": 5, "extra": 0, "not_in_doc": 0},
+        "truncated": False,
+        "parse_failed": False,
+        "discarded": 0,
+        "staged": 0,
+        "kept": kept,
+        "over_timeout": False,
+    } | extra
+
+
+def test_summary_extract_row_counts_malformed_first_replies_and_kept_median(dme, tmp_path):
+    rows = [
+        _extract_row(
+            "new", 0, 4, cold=True, first_reply_malformed=True, replies=2, malformed_replies=1
+        )
+        | {"sent_temperatures": [0.2, 0.2]},
+        _extract_row(
+            "new", 1, 6, cold=False, first_reply_malformed=True, replies=2, malformed_replies=2
+        ),
+        _extract_row(
+            "new", 2, 7, cold=False, first_reply_malformed=False, replies=1, malformed_replies=0
+        )
+        | {"truncated": True, "sent_temperatures": [0.2]},
+        _extract_row("old", 0, 3),  # a LUM-1008 record: none of the LUM-1063 fields
+    ]
+    (tmp_path / "results.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    dme.summarize(tmp_path, {})
+    text = (tmp_path / "summary.md").read_text().splitlines()
+    header = next(row for row in text if row.startswith("| label | runs | found/7"))
+    cols = [c.strip() for c in header.strip("|").split("|")]
+
+    def cells(label):
+        line = next(row for row in text if row.startswith(f"| {label} |"))
+        return dict(zip(cols, (c.strip() for c in line.strip("|").split("|"))))
+
+    new, old = cells("new"), cells("old")
+    assert new["first reply malformed (n/runs)"] == "2/3"
+    assert new["malformed replies (n/all)"] == "3/5"
+    assert new["kept median"] == "6.0"
+    assert new["cold (n/runs)"] == "1/3"
+    assert new["truncated (n/runs)"] == "1/3"
+    assert new["sent temperatures"] == "0.2"  # the per-record truth, not meta
+    assert old["sent temperatures"] == "-"
+    assert old["truncated (n/runs)"] == "0/1"
+    assert dme._sent_temperatures([{"sent_temperatures": [None, None]}]) == "none"
+    assert old["first reply malformed (n/runs)"] == "-"
+    assert old["malformed replies (n/all)"] == "-"
+    assert old["cold (n/runs)"] == "-"
+    assert old["kept median"] == "3.0"

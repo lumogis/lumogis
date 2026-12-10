@@ -23,7 +23,7 @@ def main() -> None:
     if config.token is None:
         print(
             "Warning: LUMOGIS_MCP_TOKEN is unset — bridge omits Authorization. "
-            "Mint lmcp_… when Core requires auth (connect-and-verify Step 9d).",
+            "Mint lmcp_… in Lumogis Web → Settings → Connected AI apps when Core requires auth.",
             file=sys.stderr,
         )
 

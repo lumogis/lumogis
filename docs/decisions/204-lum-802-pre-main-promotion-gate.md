@@ -3,17 +3,17 @@
 **Status:** Accepted
 **Created:** 2026-08-04
 **Decided by:** Product OS review, 2026-08-04
-**Linear:** [LUM-802](https://linear.app/lumogis/issue/LUM-802/pre-main-promotion-gate-gatepre-main-label-promoted-issues-trailer)
+**Linear:** LUM-802
 **Relates:** [ADR 203](203-lum-300-retire-linear-evidence-index.md) (derive, do not
 register), LUM-789 (RC fixes stranding on `main`), LUM-799 (a gate that could only
 pass on one machine)
 
 ## Context
 
-`/verify-plan` classifies leftover gaps P0–P3 and files the survivors as Linear
+Verification classifies leftover gaps P0–P3 and files the survivors as Linear
 children. Three things were wrong with that, and they compounded.
 
-**1. Only P0 was enforced.** P0 blocked `✅ Complete` because `/verify-plan` checks
+**1. Only P0 was enforced.** P0 blocked `✅ Complete` because verification checks
 it. P1 said "before public release", P2 said "next cycle", P3 said "optional /
 nightly only" — and **nothing read any of them.** A P1 was a P2 with a more urgent
 adjective. 22 open P0-titled children existed despite Step 10a saying *"Never
@@ -22,13 +22,13 @@ carried by prose rather than by a check.
 
 **2. The obvious fix does not work.** The natural carrier for "this blocks
 release" is the Linear `priority` field. It cannot hold that state:
-`/navigator sync` applies a **percentile priority across the whole backlog**, and
+Backlog triage applies a **percentile priority across the whole backlog**, and
 `linear_import.mjs --sync-priorities` rewrites it too. A `2 (High)` set by
-`/verify-plan` on Monday is a `3 (Medium)` on Tuesday with nobody having decided
+verification on Monday is a `3 (Medium)` on Tuesday with nobody having decided
 anything. Measured 2026-08-04, Linear priority and the `[P#]` title prefix
 disagreed on **35%** of gap children.
 
-**Labels are protected in the opposite direction.** `/navigator`'s own rules say
+**Labels are protected in the opposite direction.** Backlog triage's own rules say
 `issueUpdate` may set **priority only** — *"Never change status, labels, project,
 or description."* The one field our automation is forbidden to touch is the one
 field a gate can safely live in. The `gate:` namespace already existed
@@ -48,23 +48,23 @@ that enforces it.**
 
 | | Blocks | Enforced by |
 | --- | --- | --- |
-| **P0** | this chunk closing | `/verify-plan` cannot report ✅ Complete |
+| **P0** | this chunk closing | Verification cannot report ✅ Complete |
 | **P1** | its parent reaching private `main` | `pre_main_gate.mjs` refuses the promotion |
 | **P2** | nothing | — (cheapest outcome: `in-code:` / `fixed-now:`) |
 
 Concretely:
 
-* **New Linear label `gate:pre-main`.** `/verify-plan` Step 10a applies it to
+* **New Linear label `gate:pre-main`.** Verification Step 10a applies it to
   every P1 child and to nothing else. Priority is still set for triage ordering,
   and is explicitly documented as **advisory**.
-* **New `scripts/linear/pre_main_gate.mjs`** (devtools, read-only). `--check`
+* **New `pre_main_gate.mjs`** (read-only). `--check`
   derives the promoted issue set from a git range and refuses (exit 1) if an open
   `gate:pre-main` issue names one of those issues as its parent — or is one of
   them. `--trailer` emits the commit trailer.
 * **`Promoted-Issues:` git trailer** on the commit that lands on `main`, folded
   and readable by `git interpret-trailers --parse`. `git log origin/main --format=%B
   | git interpret-trailers --parse` then answers "which release carried LUM-###".
-* **`/prepare-private-release-from-dev`** runs both before merging the RC. Hard
+* Release preparation runs both before merging the RC. Hard
   rule 8, a hard-stop condition, and two lines in the final report template.
 * **P3 is retired** as a classification. It meant "optional / nightly only" —
   P2 with extra ceremony and no enforcement.
@@ -122,12 +122,12 @@ it, and stayed broken for eleven weeks because of it.
 ## Alternatives considered
 
 * **Use `priority` and stop the syncs from touching it.** Rejected: percentile
-  priority is what makes `/navigator` useful for ordering a 900-issue backlog.
+  priority is what makes backlog triage useful for ordering a 900-issue backlog.
   Carving out an exception for gap children means the sync needs to know about
   gap children, which is more coupling than a label costs.
 * **A `blocks` relation from the child to a release issue.** Closer to Linear's
   grain, but it needs a release issue to exist before the gap is found, and
-  relations are the one thing `/linear-update` is already careful never to touch.
+  relations are the one thing tracker update is already careful never to touch.
   A label is checkable with one query and one string.
 * **Enforce at publish (private `main` → public) instead of at promotion.**
   Rejected: `main` is the release line. Something that reaches `main` with a known
@@ -149,12 +149,12 @@ it, and stayed broken for eleven weeks because of it.
 * A P1 now costs something to file and is worth something once filed, which is
   the pressure that keeps the label set small enough for a red gate to be worth
   reading.
-* Three levels, three meanings, two mechanisms. `/verify-plan` no longer asks
+* Three levels, three meanings, two mechanisms. Verification no longer asks
   anyone to distinguish "next cycle" from "optional".
 
 **Harder**
 
-* **The gate needs Linear reachable at promotion time.** `/prepare-private-release-from-dev`
+* **The gate needs Linear reachable at promotion time.** Release preparation
   was previously repo-only ("skills do not call the Linear API"), and this is the
   documented exception — read-only, no mutation. A maintainer without
   `LINEAR_API_KEY` must pass `--gated-issues`, and with neither the promotion
@@ -163,8 +163,8 @@ it, and stayed broken for eleven weeks because of it.
 * **The trailer's floor is 70%, not 100%.** 243 of 801 commits in the measured
   range named no ticket and contributed nothing. Raising it means changing commit
   discipline, which is a separate decision this ADR deliberately does not make.
-* **P3 is retired in the skills but not in the plumbing.** `run-workflow.mts`
-  still types `priority` as `"P1" | "P2" | "P3"`, `/review-plan`'s contract still
+* **P3 is retired in the skills but not in the plumbing.** The workflow runner
+  still types `priority` as `"P1" | "P2" | "P3"`, plan review's contract still
   requires a `p3_gaps` integer, and `drift_check.mjs` still greps `\bP3\b` — all
   deliberately, because they read history. New work emits `p3_gaps: 0`. Anyone
   reading the type expecting it to reflect current practice will be briefly
@@ -228,12 +228,12 @@ issues:
 | **UNREACHABLE** | labelled, no parent, not itself in range — can never block *any* promotion |
 
 `--check` warns about the UNREACHABLE case inline too, on green runs as well as
-red ones. It is run from `/verify-plan` Step 10a.7 after any pass that files a P1,
-and from `/navigator drift`.
+red ones. It is run from verification Step 10a.7 after any pass that files a P1,
+and from backlog triage.
 
 **What the audit cannot see: unbracketed titles.** Plenty of genuine
 release-relevant work carries no `[P1]` prefix — LUM-761, "Retry transient OAuth
-token-refresh failures in place", is `source:verify-plan` and unprefixed. A clean
+token-refresh failures in place", was filed by verification and is unprefixed. A clean
 audit means *"nothing declared P1 is unlabelled"*, never *"nothing blocking is
 unlabelled"*. Stating that limit is the difference between this and the register
 ADR-203 retired for overclaiming.
@@ -265,6 +265,7 @@ ADR-203 retired for overclaiming.
   enforced only by prose is the failure mode this ADR was written about.
 - 2026-08-04: **Accepted and implemented.** `gate:pre-main` created;
   `pre_main_gate.mjs` + tests added (12 mutations run, 12 killed);
-  `/verify-plan`, `/prepare-private-release-from-dev`, `/create-plan`,
-  `/linear-update`, `/record-retro` and `/review-plan` updated. Gate baselined
+  verification, release preparation, planning,
+  tracker update, retrospective and plan review updated. Gate baselined
   empty.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

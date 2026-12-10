@@ -3,10 +3,8 @@
 **Created:** 2026-11-07
 **Last updated:** 2026-11-07
 **Decided by:** as-shipped implementation (retrospective)
-**Finalised by:** /record-retro 2026-11-07 (claude-opus-5-5)
+**Finalised by:** retrospective 2026-11-07 (claude-opus-5-5)
 **Plan:** none — shipped before formal plan / verify cycle for this chunk
-**Exploration:** `.cursor/explorations/connector_disabled_read_models_retro.md`
-**Draft mirror:** `.cursor/adrs/connector_disabled_read_models.md`
 **Linear:** LUM-850
 
 ## Context
@@ -52,4 +50,5 @@ Read models decide what is available with `credential_tiers.runtime_tier_from_re
 
 ## Status history
 
-- 2026-11-07: Finalised by /record-retro (retrospective).
+- 2026-11-07: Finalised by retrospective.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

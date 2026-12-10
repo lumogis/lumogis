@@ -1,7 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Proptagon Pty Ltd
 """Phase-5 capture persistence — CRUD (**5B**), attachments (**5C**),
-transcripts (**5D**), index (**5G**).
+transcripts (**5D**). Every capture is a note (LUM-977).
+
+Chat recall of a note lives in ``services.capture_recall``, which imports this
+module; this module never imports it. Writes here only mark the row
+``catching_up`` (:func:`mark_recall_due`); the route then runs the sync.
 
 All SQL uses parameterised placeholders only.
 """
@@ -14,7 +18,6 @@ import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime
-from datetime import timezone
 from pathlib import Path
 from typing import Any
 from typing import Literal
@@ -22,12 +25,8 @@ from typing import Optional
 from uuid import UUID
 from uuid import uuid4
 
-import hooks
-from actions.audit import write_audit
-from events import Event
 from fastapi import HTTPException
 from fastapi import status
-from models.actions import AuditEntry
 from models.api_v1 import CaptureAttachmentSummary
 from models.api_v1 import CaptureCreated
 from models.api_v1 import CaptureCreateRequest
@@ -35,12 +34,13 @@ from models.api_v1 import CaptureDetail
 from models.api_v1 import CaptureListItem
 from models.api_v1 import CapturePatchRequest
 from models.api_v1 import CaptureTranscriptSummary
+from models.api_v1 import LearnStatus
 from models.api_v1 import TranscriptionResult
 from ports.metadata_store import MetadataStore
-from services.memory import conversation_payload
-from services.point_ids import note_conversation_point_id
+from services.speech_to_text import SttProcessingError
+from services.speech_to_text import transcribe_blob
+from services.sql_like import escape_like
 
-import config
 from services import media_storage
 
 _log = logging.getLogger(__name__)
@@ -115,15 +115,19 @@ def create_capture(
     user_id: str,
     body: CaptureCreateRequest,
 ) -> tuple[CaptureCreated, int]:
-    """Insert capture or return idempotent match. Returns (body, http_status)."""
+    """Insert capture or return idempotent match. Returns (body, http_status).
+
+    An empty note is valid. A new row is in chat and ``catching_up``: the row
+    commits first, and the caller then syncs recall.
+
+    Replay rules for a repeated ``client_id``: a body with no title, text, url
+    or tags always replays (200, the existing ``capture_id``, whatever the note
+    holds now); a body with content keeps the identity check (409 on a
+    mismatch). A concurrent duplicate create is answered as a replay too.
+    """
     text = _normalize_text(body.text)
     url = _normalize_text(body.url)
     title = _normalize_text(body.title)
-    if text is None and url is None:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail={"error": "capture_requires_text_or_url"},
-        )
     if url:
         _validate_url(url)
 
@@ -140,14 +144,21 @@ def create_capture(
                 detail={"error": "invalid_client_id"},
             ) from exc
 
-    if client_id:
+    # A body with only ``client_id`` is a replay probe (LUM-977 step 2b): it
+    # answers 200 with the existing id whatever the note holds now. A body with
+    # content keeps the identity check below.
+    empty_body = not (title or text or url or tags)
+
+    def _replay() -> tuple[CaptureCreated, int] | None:
         row = ms.fetch_one(
             # SCOPE-EXEMPT: captures rows are per-user staging; table has no scope column (Phase-5).
             "SELECT id, text, title, url, tags, capture_type, status "
             "FROM captures WHERE user_id = %s AND local_client_id = %s",
             (user_id, client_id),
         )
-        if row is not None:
+        if row is None:
+            return None
+        if not empty_body:
             new_type = derive_capture_type(text=text, url=url)
             new_pid = _payload_identity(
                 text=text, title=title, url=url, tags=tags, capture_type=new_type
@@ -164,25 +175,44 @@ def create_capture(
                     status_code=status.HTTP_409_CONFLICT,
                     detail={"error": "idempotency_key_conflict"},
                 )
-            return (
-                CaptureCreated(capture_id=str(row["id"]), status="pending"),
-                status.HTTP_200_OK,
-            )
+        return (
+            # ``failed`` only exists if an older image wrote it.
+            CaptureCreated(
+                capture_id=str(row["id"]),
+                status="indexed" if row["status"] == "indexed" else "pending",
+            ),
+            status.HTTP_200_OK,
+        )
+
+    if client_id:
+        replayed = _replay()
+        if replayed is not None:
+            return replayed
 
     row = ms.fetch_one(
         "INSERT INTO captures (user_id, status, capture_type, title, text, url, "
-        "local_client_id, source_channel, tags, last_error) "
-        "VALUES (%s, 'pending', %s, %s, %s, %s, %s, 'lumogis_web', %s, NULL) "
+        "local_client_id, source_channel, tags, last_error, indexed_at, in_chat, "
+        "recall_state, recall_next_at) "
+        "VALUES (%s, 'indexed', %s, %s, %s, %s, %s, 'lumogis_web', %s, NULL, now(), TRUE, "
+        "'catching_up', now()) "
+        "ON CONFLICT (user_id, local_client_id) WHERE local_client_id IS NOT NULL "
+        "DO NOTHING "
         "RETURNING id, status",
         (user_id, capture_type, title, text, url, client_id, tags),
     )
+    if row is None and client_id:
+        # A concurrent create with the same client_id won the unique index:
+        # answer it as a replay (200), never 500.
+        replayed = _replay()
+        if replayed is not None:
+            return replayed
     if row is None:
         _log.error("capture insert returned no row user_id=%s", user_id)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail={"error": "insert_failed"}
         )
     return (
-        CaptureCreated(capture_id=str(row["id"]), status="pending"),
+        CaptureCreated(capture_id=str(row["id"]), status=row["status"]),
         status.HTTP_201_CREATED,
     )
 
@@ -201,7 +231,13 @@ def get_capture(
         ) from exc
 
     row = ms.fetch_one(
-        "SELECT * FROM captures WHERE id = %s::uuid AND user_id = %s",
+        # The job join is bounded by kind, member and note: a restored export carries
+        # ``learn_job_id`` but not the jobs, and must not pick up another job's status.
+        "SELECT c.*, j.status AS learn_job_status FROM captures c "
+        "LEFT JOIN user_batch_jobs j ON j.id = c.learn_job_id "
+        "AND j.kind = 'note_learn' AND j.user_id = c.user_id "
+        "AND j.payload->>'capture_id' = c.id::text "
+        "WHERE c.id = %s::uuid AND c.user_id = %s",
         (capture_id, user_id),
     )
     if row is None:
@@ -235,7 +271,7 @@ def get_capture(
         for r in att_rows
     ]
     transcripts = [_transcript_row_to_summary(r) for r in tr_rows]
-    return CaptureDetail(
+    detail = CaptureDetail(
         id=str(row["id"]),
         status=row["status"],
         capture_type=row["capture_type"],
@@ -250,9 +286,25 @@ def get_capture(
         updated_at=row["updated_at"],
         captured_at=row.get("captured_at"),
         indexed_at=row.get("indexed_at"),
+        in_chat=row["in_chat"],
+        recall_state=row["recall_state"],
+        pinned=row.get("pinned_at") is not None,
+        learned_at=row.get("learned_at"),
         attachments=attachments,
         transcripts=transcripts,
     )
+    detail.learn_status = learn_status(row, current_text=capture_recall_text(detail))
+    return detail
+
+
+#: The notes search arms. A constant: the search words only ever travel as parameters.
+_SEARCH_FILTER = (
+    " AND (c.title ILIKE %s ESCAPE '\\' OR c.text ILIKE %s ESCAPE '\\'"
+    " OR c.url ILIKE %s ESCAPE '\\'"
+    " OR EXISTS (SELECT 1 FROM capture_transcripts t"
+    " WHERE t.capture_id = c.id AND t.user_id = c.user_id"
+    " AND t.transcript_status = 'complete' AND t.transcript_text ILIKE %s ESCAPE '\\'))"
+)
 
 
 def list_captures(
@@ -263,17 +315,22 @@ def list_captures(
     limit: int,
     offset: int,
     status_filter: Optional[list[str]] = None,
+    q: Optional[str] = None,
 ) -> tuple[list[CaptureListItem], int]:
     """List captures for user. MVP: no ``scope`` column — only *personal* rows exist.
 
     ``status_filter`` (LUM-606) restricts to the given statuses; ``None`` returns all
     (the inbox passes ``["pending", "failed"]``). Values are parameterised via
     ``status = ANY(%s)`` — never interpolated.
+
+    ``q`` keeps notes whose title, text, url or a complete transcript contains it
+    (part of a word, any case). LIKE wildcards in ``q`` match literally. Order
+    with and without ``q``: pinned first, then newest edit.
     """
     if scope is None:
         scope = "personal"
     if scope == "personal":
-        where = "user_id = %s"
+        where = "c.user_id = %s"
         params: tuple[Any, ...] = (user_id,)
     elif scope in ("shared", "system"):
         # No shared/system capture rows in MVP (no scope column) — empty list.
@@ -285,11 +342,16 @@ def list_captures(
         )
 
     if status_filter:
-        where += " AND status = ANY(%s)"
+        where += " AND c.status = ANY(%s)"
         params = (*params, list(status_filter))
 
+    if q:
+        where += _SEARCH_FILTER
+        pattern = f"%{escape_like(q)}%"
+        params = (*params, pattern, pattern, pattern, pattern)
+
     total_row = ms.fetch_one(
-        f"SELECT COUNT(*) AS c FROM captures WHERE {where}",
+        f"SELECT COUNT(*) AS c FROM captures c WHERE {where}",
         params,
     )
     total = int(total_row["c"]) if total_row else 0
@@ -301,7 +363,7 @@ def list_captures(
         "(SELECT COUNT(*) FROM capture_transcripts t "
         " WHERE t.capture_id = c.id) AS transcript_count "
         f"FROM captures c WHERE {where} "
-        "ORDER BY c.updated_at DESC LIMIT %s OFFSET %s",
+        "ORDER BY (c.pinned_at IS NULL), c.updated_at DESC, c.id DESC LIMIT %s OFFSET %s",
         (*params, limit, offset),
     )
     items = [
@@ -313,6 +375,10 @@ def list_captures(
             text=r.get("text"),
             url=r.get("url"),
             last_error=r.get("last_error"),
+            in_chat=r["in_chat"],
+            recall_state=r["recall_state"],
+            pinned=r.get("pinned_at") is not None,
+            learned=r.get("learned_at") is not None,
             attachment_count=int(r["attachment_count"]),
             transcript_count=int(r["transcript_count"]),
             created_at=r["created_at"],
@@ -323,34 +389,15 @@ def list_captures(
     return items, total
 
 
-def patch_capture(
-    ms: MetadataStore,
-    *,
-    user_id: str,
-    capture_id: str,
+def _merge_patch_fields(
+    row: dict,
     body: CapturePatchRequest,
-) -> CaptureDetail:
-    try:
-        UUID(capture_id)
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail={"error": "capture_not_found"}
-        ) from exc
+) -> tuple[Optional[str], Optional[str], Optional[str], Optional[list[str]], str]:
+    """Apply a PATCH body to ``row`` and validate the result.
 
-    row = ms.fetch_one(
-        "SELECT * FROM captures WHERE id = %s::uuid AND user_id = %s",
-        (capture_id, user_id),
-    )
-    if row is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail={"error": "capture_not_found"}
-        )
-    if row["status"] == "indexed":
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail={"error": "capture_indexed_not_editable"},
-        )
-
+    Fields absent from the body keep ``row``'s value. Returns
+    ``(text, title, url, tags, capture_type)``.
+    """
     fields_set = body.model_fields_set
     if "text" in fields_set:
         text = _normalize_text(body.text)
@@ -376,32 +423,95 @@ def patch_capture(
 
     t_norm = _normalize_text(text) if isinstance(text, str) else text
     u_norm = _normalize_text(url) if isinstance(url, str) else url
-    if t_norm is None and u_norm is None:
-        att = ms.fetch_one(
-            "SELECT 1 AS x FROM capture_attachments "
-            "WHERE capture_id = %s::uuid AND user_id = %s LIMIT 1",
-            (capture_id, user_id),
-        )
-        if att is None:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail={"error": "capture_requires_text_or_url"},
-            )
 
-    capture_type = derive_capture_type(
-        text=t_norm,
-        url=u_norm,
-    )
+    # ``derive_capture_type`` only knows text/url/mixed; a photo or voice capture
+    # stays one when its words change. The type is re-derived only when words or a
+    # link appear or disappear: otherwise a pin, a tick or the chat switch on a
+    # ``mixed`` note with a photo would change the type, which moves its edit time.
+    same_shape = (bool(t_norm), bool(u_norm)) == (bool(row.get("text")), bool(row.get("url")))
+    if row.get("capture_type") in ("photo", "voice") or same_shape:
+        capture_type = row["capture_type"]
+    else:
+        capture_type = derive_capture_type(text=t_norm, url=u_norm)
+    return t_norm, title, u_norm, tags, capture_type
 
+
+def _update_capture_fields(
+    ms: MetadataStore,
+    *,
+    user_id: str,
+    capture_id: str,
+    row: dict,
+    body: CapturePatchRequest,
+) -> None:
+    t_norm, title, u_norm, tags, capture_type = _merge_patch_fields(row, body)
     ms.execute(
         "UPDATE captures SET text = %s, title = %s, url = %s, tags = %s, capture_type = %s "
         "WHERE id = %s::uuid AND user_id = %s",
         (t_norm, title, u_norm, tags, capture_type, capture_id, user_id),
     )
-    return get_capture(ms, user_id=user_id, capture_id=capture_id)
 
 
-def delete_capture(ms: MetadataStore, *, user_id: str, capture_id: str) -> None:
+def _set_pinned(
+    ms: MetadataStore, *, user_id: str, capture_id: str, row: dict, pinned: bool
+) -> None:
+    """Pin or unpin. Pinning a pinned note keeps its ``pinned_at``."""
+    if (row.get("pinned_at") is not None) == pinned:
+        return
+    ms.execute(
+        "UPDATE captures SET pinned_at = CASE WHEN %s THEN now() ELSE NULL END "
+        "WHERE id = %s::uuid AND user_id = %s",
+        (pinned, capture_id, user_id),
+    )
+
+
+def _touch_capture(ms: MetadataStore, *, user_id: str, capture_id: str) -> None:
+    """An added or removed attachment is an edit of the note."""
+    ms.execute(
+        "UPDATE captures SET updated_at = now() WHERE id = %s::uuid AND user_id = %s",
+        (capture_id, user_id),
+    )
+
+
+def mark_recall_due(ms: MetadataStore, *, user_id: str, capture_id: str) -> None:
+    """Chat no longer matches this note; the next sync (or sweep) fixes it."""
+    ms.execute(
+        "UPDATE captures SET recall_state = 'catching_up', recall_next_at = now() "
+        "WHERE id = %s::uuid AND user_id = %s",
+        (capture_id, user_id),
+    )
+
+
+def lock_capture_row(ms: MetadataStore, *, user_id: str, capture_id: str) -> Optional[dict]:
+    """``SELECT … FOR UPDATE`` the caller's capture, or ``None``. Needs a transaction."""
+    return ms.fetch_one(
+        "SELECT * FROM captures WHERE id = %s::uuid AND user_id = %s FOR UPDATE",
+        (capture_id, user_id),
+    )
+
+
+def _lock_capture(ms: MetadataStore, *, user_id: str, capture_id: str) -> dict:
+    """:func:`lock_capture_row`, or 404."""
+    row = lock_capture_row(ms, user_id=user_id, capture_id=capture_id)
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail={"error": "capture_not_found"}
+        )
+    return row
+
+
+def patch_capture(
+    ms: MetadataStore,
+    *,
+    user_id: str,
+    capture_id: str,
+    body: CapturePatchRequest,
+) -> bool:
+    """Save an edit of any note. Returns ``True`` when ``in_chat`` changed.
+
+    Merge and validation run against the locked row, never an earlier read. No
+    embedding here: the caller syncs recall after this commits.
+    """
     try:
         UUID(capture_id)
     except ValueError as exc:
@@ -409,36 +519,26 @@ def delete_capture(ms: MetadataStore, *, user_id: str, capture_id: str) -> None:
             status_code=status.HTTP_404_NOT_FOUND, detail={"error": "capture_not_found"}
         ) from exc
 
-    row = ms.fetch_one(
-        "SELECT status FROM captures WHERE id = %s::uuid AND user_id = %s",
-        (capture_id, user_id),
-    )
-    if row is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail={"error": "capture_not_found"}
-        )
-    if row["status"] == "indexed":
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail={"error": "indexed_capture_requires_memory_delete"},
-        )
-    key_rows = ms.fetch_all(
-        "SELECT storage_key FROM capture_attachments WHERE capture_id = %s::uuid AND user_id = %s",
-        (capture_id, user_id),
-    )
-    for kr in key_rows:
-        # No user input in storage_key — still guard against bad metadata.
-        sk = kr.get("storage_key")
-        if not sk:
-            continue
-        try:
-            media_storage.unlink_storage_file(str(sk))
-        except (OSError, ValueError) as exc:
-            _log.warning("capture delete: could not unlink %r: %s", sk, exc)
-    ms.execute(
-        "DELETE FROM captures WHERE id = %s::uuid AND user_id = %s",
-        (capture_id, user_id),
-    )
+    switched = False
+    with ms.transaction():
+        locked = _lock_capture(ms, user_id=user_id, capture_id=capture_id)
+        before = capture_recall_text(get_capture(ms, user_id=user_id, capture_id=capture_id))
+        _update_capture_fields(ms, user_id=user_id, capture_id=capture_id, row=locked, body=body)
+        if "in_chat" in body.model_fields_set:
+            switched = bool(locked["in_chat"]) != body.in_chat
+            ms.execute(
+                "UPDATE captures SET in_chat = %s, older_note_offer = FALSE "
+                "WHERE id = %s::uuid AND user_id = %s",
+                (body.in_chat, capture_id, user_id),
+            )
+        if "pinned" in body.model_fields_set:
+            _set_pinned(
+                ms, user_id=user_id, capture_id=capture_id, row=locked, pinned=bool(body.pinned)
+            )
+        after = capture_recall_text(get_capture(ms, user_id=user_id, capture_id=capture_id))
+        if switched or before != after:
+            mark_recall_due(ms, user_id=user_id, capture_id=capture_id)
+    return switched
 
 
 def _attachment_row_to_summary(row: dict) -> CaptureAttachmentSummary:
@@ -475,6 +575,8 @@ def _next_capture_type_for_new_attachment(
     attachment_kind: Literal["image", "audio"],
 ) -> str:
     has_ur = has_text or has_url
+    if current == "text" and not has_ur:
+        current = ""  # an empty note has no kind yet (ADR 324 §8)
     if attachment_kind == "image":
         if current in ("voice", "mixed"):
             return "mixed"
@@ -522,10 +624,6 @@ def add_capture_attachment(
     if cap is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail={"error": "capture_not_found"}
-        )
-    if cap["status"] == "indexed":
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT, detail={"error": "capture_indexed"}
         )
 
     lc = client_attachment_id.strip() if client_attachment_id else None
@@ -590,6 +688,8 @@ def add_capture_attachment(
             "storage_key, original_filename, mime_type, size_bytes, sha256, processing_status, "
             "client_attachment_id) "
             "VALUES (%s::uuid, %s::uuid, %s, %s, %s, %s, %s, %s, %s, 'stored', %s) "
+            "ON CONFLICT (user_id, capture_id, client_attachment_id) "
+            "WHERE client_attachment_id IS NOT NULL DO NOTHING "
             "RETURNING id, attachment_type, mime_type, size_bytes, original_filename, "
             "processing_status, created_at",
             (
@@ -612,6 +712,22 @@ def add_capture_attachment(
             pass
         raise
 
+    if ins is None and lc:
+        # A concurrent upload with the same client_attachment_id won the unique
+        # index: drop the file this request wrote and answer as a replay.
+        try:
+            disk_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        existing = ms.fetch_one(
+            # SCOPE-EXEMPT: capture_attachments rows are per-user; table has no scope column.
+            "SELECT id, attachment_type, mime_type, size_bytes, original_filename, "
+            "processing_status, created_at FROM capture_attachments "
+            "WHERE user_id = %s AND capture_id = %s::uuid AND client_attachment_id = %s",
+            (user_id, capture_id, lc),
+        )
+        if existing is not None:
+            return _attachment_row_to_summary(existing), status.HTTP_200_OK
     if ins is None:
         try:
             disk_path.unlink(missing_ok=True)
@@ -636,6 +752,13 @@ def add_capture_attachment(
             "UPDATE captures SET capture_type = %s WHERE id = %s::uuid AND user_id = %s",
             (next_type, capture_id, user_id),
         )
+
+    # No transaction around the upload: a failure here only leaves the note in
+    # its old place on the notes page, so the stored attachment is still a success.
+    try:
+        _touch_capture(ms, user_id=user_id, capture_id=capture_id)
+    except Exception:
+        _log.warning("attachment added; edit time not moved capture_id=%s", capture_id)
 
     return _attachment_row_to_summary(ins), status.HTTP_201_CREATED
 
@@ -704,13 +827,9 @@ def delete_capture_attachment(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail={"error": "capture_not_found"}
         )
-    if cap["status"] == "indexed":
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT, detail={"error": "capture_indexed"}
-        )
 
     row = ms.fetch_one(
-        "SELECT storage_key FROM capture_attachments "
+        "SELECT storage_key, attachment_type FROM capture_attachments "
         "WHERE id = %s::uuid AND capture_id = %s::uuid AND user_id = %s",
         (attachment_id, capture_id, user_id),
     )
@@ -724,11 +843,18 @@ def delete_capture_attachment(
     except (OSError, ValueError) as exc:
         _log.warning("attachment delete: unlink failed: %s", exc)
 
-    ms.execute(
-        "DELETE FROM capture_attachments "
-        "WHERE id = %s::uuid AND capture_id = %s::uuid AND user_id = %s",
-        (attachment_id, capture_id, user_id),
-    )
+    with ms.transaction():
+        _lock_capture(ms, user_id=user_id, capture_id=capture_id)
+        ms.execute(
+            "DELETE FROM capture_attachments "
+            "WHERE id = %s::uuid AND capture_id = %s::uuid AND user_id = %s",
+            (attachment_id, capture_id, user_id),
+        )
+        _touch_capture(ms, user_id=user_id, capture_id=capture_id)
+        if row["attachment_type"] == "audio":
+            # Its transcript leaves the recall text. The route syncs at once; the
+            # admin data check does not, so there the sweep follows.
+            mark_recall_due(ms, user_id=user_id, capture_id=capture_id)
 
 
 def _is_transcribable_audio_attachment(row: dict) -> bool:
@@ -795,10 +921,6 @@ def prepare_capture_transcribe(
     if cap is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail={"error": "capture_not_found"}
-        )
-    if cap["status"] == "indexed":
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT, detail={"error": "capture_indexed"}
         )
 
     if attachment_id:
@@ -954,6 +1076,8 @@ def finish_capture_transcribe(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail={"error": "transcript_persist_failed"},
         )
+    if status_t == "complete":
+        mark_recall_due(ms, user_id=user_id, capture_id=capture_id)
     return _transcript_row_to_summary(row)
 
 
@@ -975,8 +1099,90 @@ def read_transcribe_audio_bytes(attachment_row: dict) -> tuple[bytes, str]:
     return path.read_bytes(), str(attachment_row["mime_type"])
 
 
-def _combined_capture_memory_text(detail: CaptureDetail) -> str:
-    """Deterministic reviewed-only bundle for ``notes.text`` + Qdrant ``summary``."""
+def _persist_transcript_once(
+    ms: MetadataStore,
+    *,
+    user_id: str,
+    capture_id: str,
+    attachment_id: str,
+    result: TranscriptionResult | None,
+    error_message: str | None = None,
+) -> CaptureTranscriptSummary:
+    """Store one attachment's transcript under the capture lock.
+
+    The automatic run and a manual retry can both reach speech-to-text for one
+    recording; a completed transcript wins, so recall never holds it twice.
+    """
+    with ms.transaction():
+        _lock_capture(ms, user_id=user_id, capture_id=capture_id)
+        attachment = ms.fetch_one(
+            "SELECT 1 AS x FROM capture_attachments "
+            "WHERE id = %s::uuid AND capture_id = %s::uuid AND user_id = %s",
+            (attachment_id, capture_id, user_id),
+        )
+        if attachment is None:  # removed while speech-to-text ran
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail={"error": "attachment_not_found"}
+            )
+        latest = _latest_transcript_for_attachment(
+            ms, user_id=user_id, capture_id=capture_id, attachment_id=attachment_id
+        )
+        if _transcript_complete_nonempty(latest):
+            return _transcript_row_to_summary(latest)
+        return finish_capture_transcribe(
+            ms,
+            user_id=user_id,
+            capture_id=capture_id,
+            attachment_id=attachment_id,
+            transcript_row_id_to_update=str(latest["id"]) if latest is not None else None,
+            result=result,
+            failed=result is None,
+            error_message=error_message,
+        )
+
+
+def transcribe_attachment(
+    ms: MetadataStore,
+    *,
+    user_id: str,
+    capture_id: str,
+    attachment_id: str | None,
+) -> CaptureTranscriptSummary:
+    """Transcribe one audio attachment and store the result. Blocking.
+
+    Raises ``SttDisabled`` / ``SttValidationError`` / ``SttProcessingError``. A
+    processing error first leaves a ``failed`` row, which a retry updates.
+    """
+    target = prepare_capture_transcribe(
+        ms, user_id=user_id, capture_id=capture_id, attachment_id=attachment_id
+    )
+    if target.idempotent_summary is not None:
+        return target.idempotent_summary
+
+    att_id = str(target.attachment["id"])
+    audio_bytes, mime = read_transcribe_audio_bytes(target.attachment)
+    try:
+        result = transcribe_blob(audio_bytes, mime_type=mime, language=None, user_id=user_id)
+    except SttProcessingError as exc:
+        try:
+            _persist_transcript_once(
+                ms,
+                user_id=user_id,
+                capture_id=capture_id,
+                attachment_id=att_id,
+                result=None,
+                error_message=exc.code,
+            )
+        except Exception:  # noqa: BLE001 - the speech error is the one to report
+            _log.warning("transcribe: could not record failure attachment_id=%s", att_id)
+        raise
+    return _persist_transcript_once(
+        ms, user_id=user_id, capture_id=capture_id, attachment_id=att_id, result=result
+    )
+
+
+def capture_recall_text(detail: CaptureDetail) -> str:
+    """Deterministic bundle for ``notes.text`` + Qdrant ``summary``."""
     parts: list[str] = []
     if detail.title:
         t = _normalize_text(detail.title)
@@ -999,126 +1205,116 @@ def _combined_capture_memory_text(detail: CaptureDetail) -> str:
     return "\n\n".join(parts)
 
 
-def _audio_transcripts_ready_for_index(detail: CaptureDetail) -> bool:
-    """Each audio attachment must have at least one **complete** non-empty transcript."""
-    for att in detail.attachments:
-        if att.attachment_type != "audio":
-            continue
-        rows = [t for t in detail.transcripts if t.attachment_id == att.id]
-        if not any(
-            t.transcript_status == "complete" and _normalize_text(t.transcript_text) for t in rows
-        ):
-            return False
-    return True
+# ── "Learn from this note": what it reads and how its state is told ───
 
 
-def _short_index_error(exc: BaseException) -> str:
-    return str(exc).replace("\n", " ")[:2000]
+#: The same cases as ``noteChecklist.ts`` (``parseChecklist``), with JavaScript's
+#: meaning: lines end at ``\n`` only, ``.`` stops at ``\r``, U+2028 and U+2029, and
+#: "blank" is what JavaScript ``trim()`` empties.
+_CHECKLIST_ITEM_LINE = re.compile(r"- \[( |x|X)\] ?[^\r\u2028\u2029]*")
+_JS_BLANK_LINE = re.compile(
+    r"[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*"
+)
 
 
-def index_capture(ms: MetadataStore, *, user_id: str, capture_id: str) -> CaptureDetail:
-    """Promote capture to a personal note + ``conversations`` Qdrant point (Phase 5G).
-
-    Explicit user action only (route). No automatic indexing on save/STT.
-    """
-    detail = get_capture(ms, user_id=user_id, capture_id=capture_id)
-    if detail.status == "indexed":
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail={"error": "capture_indexed"},
-        )
-    if detail.status not in ("pending", "failed"):
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail={"error": "capture_invalid_state"},
-        )
-
-    has_audio = any(a.attachment_type == "audio" for a in detail.attachments)
-    if has_audio and not _audio_transcripts_ready_for_index(detail):
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail={"error": "capture_transcript_required"},
-        )
-
-    combined = _combined_capture_memory_text(detail)
-    if not combined.strip():
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail={"error": "capture_no_indexable_content"},
-        )
-
-    note_row = ms.fetch_one(
-        "INSERT INTO notes (text, user_id, source, scope) "
-        "VALUES (%s, %s, %s, %s) RETURNING note_id",
-        (combined, user_id, "lumogis_web_capture", "personal"),
+def is_checklist_text(text: Optional[str]) -> bool:
+    """At least one non-blank line, and every non-blank line is a checklist item."""
+    lines = [ln for ln in (text or "").split("\n") if not _JS_BLANK_LINE.fullmatch(ln)]
+    return bool(lines) and all(
+        _CHECKLIST_ITEM_LINE.fullmatch(ln.removesuffix("\r")) for ln in lines
     )
-    if note_row is None or note_row.get("note_id") is None:
-        _log.error("capture index: note insert returned no row capture_id=%s", capture_id)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail={"error": "note_insert_failed"},
-        )
-    note_id_str = str(note_row["note_id"])
 
-    try:
-        embedder = config.get_embedder()
-        vs = config.get_vector_store()
-        vector = embedder.embed(combined)
-        point_id = note_conversation_point_id(user_id, note_id_str)
-        vs.upsert(
-            collection="conversations",
-            id=point_id,
-            vector=vector,
-            payload=conversation_payload(
-                item_id=note_id_str,
-                summary=combined,
-                user_id=user_id,
-                scope="personal",
-                note_id=note_id_str,
-                source="lumogis_web_capture",
-            ),
+
+def has_learnable_words(detail: CaptureDetail) -> bool:
+    """A title, a text or a complete transcript with words. A URL alone is not enough."""
+    return any(
+        _normalize_text(value)
+        for value in (
+            detail.title,
+            detail.text,
+            *(t.transcript_text for t in detail.transcripts if t.transcript_status == "complete"),
         )
-    except Exception as exc:
-        _log.exception("capture index: Qdrant/embed failed capture_id=%s", capture_id)
-        try:
-            ms.execute(
-                "DELETE FROM notes WHERE note_id = %s::uuid",
-                (note_id_str,),
-            )
-        except Exception:
-            _log.warning(
-                "capture index: note cleanup failed note_id=%s", note_id_str, exc_info=True
+    )
+
+
+def learn_text_hash(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def learn_status(row: dict, *, current_text: str) -> LearnStatus:
+    """One value from the row (with ``learn_job_status`` joined in) and the text now.
+
+    A ``queued`` row whose job is not waiting or running (dead, missing, or done
+    without moving the state on) reads ``failed``, never "learning" for ever.
+    """
+    state = row.get("learn_state")
+    if state == "queued":
+        return "learning" if row.get("learn_job_status") in ("pending", "running") else "failed"
+    if state == "failed":
+        return "failed"
+    if row.get("learned_hash") is None:
+        return "never"
+    return "learned" if row["learned_hash"] == learn_text_hash(current_text) else "changed"
+
+
+def learn_text(ms: MetadataStore, *, user_id: str, capture_id: str) -> Optional[str]:
+    """The words Learn reads from the member's note, or ``None``.
+
+    The text chat recall uses. ``None`` for a bad id (no SQL), a missing or another
+    member's note, and a blank one.
+    """
+    try:
+        UUID(capture_id)
+    except (ValueError, TypeError, AttributeError):
+        return None
+    try:
+        detail = get_capture(ms, user_id=user_id, capture_id=capture_id)
+    except HTTPException:
+        return None
+    text = capture_recall_text(detail)
+    return text if text.strip() else None
+
+
+def learn_reference_time(ms: MetadataStore, *, user_id: str, capture_id: str) -> Optional[datetime]:
+    """When the note was written, for "last Tuesday" in the date check. ``None`` if unknown."""
+    try:
+        UUID(capture_id)
+    except (ValueError, TypeError, AttributeError):
+        return None
+    row = ms.fetch_one(
+        "SELECT coalesce(captured_at, created_at) AS reference_time FROM captures "
+        "WHERE id = %s::uuid AND user_id = %s",
+        (capture_id, user_id),
+    )
+    return row.get("reference_time") if row else None
+
+
+def index_capture(ms: MetadataStore, *, user_id: str, capture_id: str) -> None:
+    """Retired "Add to memory": every capture is in chat on save.
+
+    Answers 409 ``capture_indexed``. Only a ``pending``/``failed`` row that an
+    older Core image wrote after a rollback is switched into chat here; the
+    caller then syncs recall.
+
+    Lumogis Web stopped calling this in LUM-977 step 2b; remove the route with the
+    legacy ``status`` column (LUM-977 Later).
+    """
+    try:
+        UUID(capture_id)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail={"error": "capture_not_found"}
+        ) from exc
+    with ms.transaction():
+        locked = _lock_capture(ms, user_id=user_id, capture_id=capture_id)
+        if locked["status"] == "indexed":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={"error": "capture_indexed"},
             )
         ms.execute(
-            "UPDATE captures SET status = 'failed', last_error = %s "
-            "WHERE id = %s::uuid AND user_id = %s",
-            (_short_index_error(exc), capture_id, user_id),
+            "UPDATE captures SET status = 'indexed', in_chat = TRUE, older_note_offer = FALSE, "
+            "indexed_at = now(), last_error = NULL WHERE id = %s::uuid AND user_id = %s",
+            (capture_id, user_id),
         )
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail={
-                "error": "index_memory_unavailable",
-                "message": "Could not update the memory index. Try again later.",
-            },
-        ) from exc
-
-    now = datetime.now(timezone.utc)
-    ms.execute(
-        "UPDATE captures SET status = 'indexed', note_id = %s::uuid, indexed_at = %s, "
-        "last_error = NULL WHERE id = %s::uuid AND user_id = %s",
-        (note_id_str, now, capture_id, user_id),
-    )
-
-    hooks.fire(Event.NOTE_CAPTURED, note_id=note_id_str, user_id=user_id)
-    write_audit(
-        AuditEntry(
-            action_name="capture_index",
-            connector="memory",
-            mode="sync",
-            input_summary=json.dumps({"capture_id": capture_id}),
-            result_summary=json.dumps({"note_id": note_id_str, "status": "indexed"}),
-            user_id=user_id,
-        ),
-    )
-
-    return get_capture(ms, user_id=user_id, capture_id=capture_id)
+        mark_recall_due(ms, user_id=user_id, capture_id=capture_id)

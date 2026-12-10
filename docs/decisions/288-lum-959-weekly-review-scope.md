@@ -1,13 +1,10 @@
 # ADR-288: Weekly review reads sessions through the visibility rule and writes one file per member
 **Status:** Finalised
 **Created:** 2026-11-24
-**Last updated:** 2026-11-24 (finalised by /verify-plan --headless)
-**Decided by:** claude-opus-5-5 (/explore --headless LUM-959); finalised by /verify-plan --headless
-**Linear:** [LUM-959](https://linear.app/lumogis/issue/LUM-959/p2-weekly-review-reads-every-members-session-summaries-and-members)
+**Last updated:** 2026-11-24 (finalised by verification)
+**Decided by:** claude-opus-5-5 (exploration (LUM-959)); finalised by verification
+**Linear:** LUM-959
 **Builds on:** ADR 015 (personal, shared and system memory scopes), ADR 255 (one payload for every `conversations` point)
-**Plan:** `.cursor/plans/LUM-959-weekly-review-member-scope.plan.md`
-**Exploration:** `.cursor/explorations/LUM-959-weekly_review_scope.md`
-**Draft mirror:** `.cursor/adrs/LUM-959-weekly_review_scope.md`
 
 ## Context
 
@@ -23,8 +20,6 @@ The built-in `weekly_review` routine runs once per household member. Its signals
 - **Scroll with `user_id=me`:** rejected. It drops shared and system summaries and stays unordered.
 - **Postgres row-level security:** rejected. A household-wide architectural change, out of proportion to one call site.
 - **User id in the filename, or a timestamp suffix:** rejected in favour of a per-member folder. A folder gives readers and erasure (LUM-188) one place to look, and a timestamp leaves files with no owner.
-
-Full detail: `.cursor/explorations/LUM-959-weekly_review_scope.md`.
 
 ## Consequences
 
@@ -50,5 +45,6 @@ Full detail: `.cursor/explorations/LUM-959-weekly_review_scope.md`.
 - If `visibility.py` is ever backed by database-enforced row-level security, this call site inherits it with no change.
 
 ## Status history
-- 2026-11-24: Draft created by /explore
-- 2026-11-24: Finalised by /verify-plan --headless — implementation confirmed the decision; resolve-then-write residue moved from the plan into Consequences; implementation notes added.
+- 2026-11-24: Draft created in exploration
+- 2026-11-24: Finalised by verification — implementation confirmed the decision; resolve-then-write residue moved from the plan into Consequences; implementation notes added.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

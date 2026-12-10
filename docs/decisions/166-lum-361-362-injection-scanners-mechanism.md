@@ -4,11 +4,9 @@
 **Created:** 2026-07-14
 **Last updated:** 2026-07-14
 **Decided by:** as-shipped implementation (retrospective)
-**Finalised by:** /record-retro 2026-07-14 (Composer)
-**Plan:** none — shipped in [PR #100](https://github.com/lumogis/lumogis-app/pull/100) before formal plan / verify cycle
-**Exploration:** `.cursor/explorations/injection_scanners_mechanism_retro.md`
-**Draft mirror:** `.cursor/adrs/injection_scanners_mechanism.md`
-**Linear:** [LUM-361](https://linear.app/lumogis/issue/LUM-361), [LUM-362](https://linear.app/lumogis/issue/LUM-362)
+**Finalised by:** retrospective 2026-07-14 (Composer)
+**Plan:** none — shipped in pull request #100 in the development repository, before formal plan / verify cycle
+**Linear:** LUM-361, LUM-362
 
 ## Context
 
@@ -61,7 +59,7 @@ On detection (when wired): block file load; show actionable error naming pattern
 
 ## Consequences
 
-- Future `/create-plan` work for LUM-110/353/148/234 must call `scan_user_config_for_llm` before LLM injection.
+- Future planning work for LUM-110/353/148/234 must call `scan_user_config_for_llm` before LLM injection.
 - All LLM-loop tool results pass through `guard_tool_result` via `run_tool`.
 - Pattern YAML changes require unit test updates in `test_secrets_scanner.py` / `test_tool_result_scanner.py`.
 - ReDoS mitigation: catastrophe lint + bounded regex on `env_secret_assignment` (review hardening in PR #100).
@@ -89,6 +87,8 @@ On detection (when wired): block file load; show actionable error naming pattern
 
 ## Status history
 
-- 2026-07-14: Finalised by `/record-retro` — mechanism in PR #100.
+- 2026-07-14: Finalised by retrospective — mechanism in PR #100.
 - 2026-07-14: LUM-362 wired in `run_tool`; LUM-361 pre-load API shipped.
 - 2026-07-14: Coverage matrix rows **1.8.13** (LUM-361), **1.8.14** (LUM-362) added to `TEST-COVERAGE-MATRIX-core.md`.
+- 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-08: References reworded for the public tree (no change to the decision).

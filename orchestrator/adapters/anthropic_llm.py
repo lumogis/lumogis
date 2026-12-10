@@ -99,8 +99,11 @@ class AnthropicLLM:
         tools: list[dict] | None = None,
         system: str | None = None,
         max_tokens: int = 4096,
+        temperature: float | None = None,
     ) -> LLMResponse:
-        kwargs = self._build_kwargs(messages, tools, system, max_tokens, replay=False)
+        kwargs = self._build_kwargs(
+            messages, tools, system, max_tokens, replay=False, temperature=temperature
+        )
         response = self._client.messages.create(**kwargs)
         resp = self._parse_response(response)
         if resp.stop_reason == "length":
@@ -196,6 +199,7 @@ class AnthropicLLM:
         system: str | None,
         max_tokens: int,
         replay: bool = True,
+        temperature: float | None = None,
     ) -> dict:
         anthropic_messages = [self._translate_message(m, replay=replay) for m in messages]
         kwargs: dict = {
@@ -203,6 +207,9 @@ class AnthropicLLM:
             "max_tokens": max_tokens,
             "messages": anthropic_messages,
         }
+        if temperature is not None:
+            # chat only (LUM-1063); chat_stream never passes it (thinking needs the default).
+            kwargs["temperature"] = temperature
         if system:
             kwargs["system"] = system
         if tools:

@@ -6,9 +6,9 @@
 
 **Last updated:** 2026-06-30
 
-**Decided by:** `/explore --headless` LUM-524; implemented and verified 2026-06-30
+**Decided by:** exploration LUM-524; implemented and verified 2026-06-30
 
-**Issue:** [LUM-524](https://linear.app/lumogis/issue/LUM-524)
+**Issue:** LUM-524
 
 **Related:** [ADR-123](123-lum-187-update-mechanism.md) (LUM-187 update mechanism — parent programme); [ADR-098](098-lum-185-backup-restore.md) (DR backup card pattern reused)
 
@@ -40,6 +40,7 @@ Render an **"Software updates" card inside `AdminSystemStatusView`** (`/admin/sy
 
 ## Status history
 
-- 2026-06-30: Draft created by `/explore --headless` LUM-524.
-- 2026-06-30: Revised during `/review-plan --arbitrate` R1 — card shell when data loads; mount-once fetch; stack-status gating; backend cache deferred.
-- 2026-06-30: Finalised by `/verify-plan` — implementation confirmed on `agent/lum-524`.
+- 2026-06-30: Draft created in exploration LUM-524.
+- 2026-06-30: Revised during plan review R1 — card shell when data loads; mount-once fetch; stack-status gating; backend cache deferred.
+- 2026-06-30: Finalised by verification — implementation confirmed on `agent/lum-524`.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

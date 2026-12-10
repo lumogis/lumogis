@@ -2,7 +2,7 @@
 **Status:** Finalised
 **Created:** 2026-07-24
 **Last updated:** 2026-07-24
-**Decided by:** /explore (claude-opus-4-8)
+**Decided by:** exploration (claude-opus-4-8)
 **Finalised copy:** docs/decisions/187-send-ux.md
 
 ## Context
@@ -32,8 +32,6 @@ Plus one small **additive** DTO change so `GET /api/v1/approvals/proposals` (and
 - **A separate SMTP "drafts" concept / a Lumogis-local draft store** — ruled out: drafts must live in the mailbox (IMAP) so the user's real client shows them.
 - **Rich-text/HTML compose** — ruled out for this chunk (plain-text body only; HTML is a later enhancement with a bigger sanitization surface).
 
-Full detail: `cursor/explorations/LUM-652-send-ux.md`.
-
 ## Consequences (anticipated)
 **Easier:**
 - One **single** send/draft trust path — both Send and Save-to-Drafts are act-tier actions through Approvals, uniformly audited and egress-contained.
@@ -53,12 +51,13 @@ Full detail: `cursor/explorations/LUM-652-send-ux.md`.
 - **Draft-suggestion quality/latency becomes a real problem** → revisit Fork C (cache, model routing, or defer to C2).
 - **An autonomous/agentic sender (LUM-654) lands** → confirm it routes through the same composer/confirm/action path so the trust surface is not re-implemented.
 
-## Open questions (before /create-plan)
+## Open questions (before planning)
 1. **Draft-suggestion scope (Fork C):** C1 (minimal core local-LLM draft, graceful-blank) vs C2 (ship blank, defer). _Recommendation: C1._
 2. **Confirm-card location:** a dedicated `SendConfirmCard` at the point of action (composer submit) vs extending `ApprovalsPage`. _Recommendation: dedicated card; ApprovalsPage stays the audit/denials view._
 3. **[Save to Drafts] a distinct `email_save_draft` action (A1) vs a `mode` field on the send proposal.** _Recommendation: distinct action._
 4. **Expose `first_contact` on the pending-proposal DTO** (additive, read-only) so the card can badge it. _Recommendation: yes._
 
 ## Status history
-- 2026-07-24: Draft created by /explore (LUM-652).
-- 2026-07-24: Finalised by /verify-plan — implementation confirmed the decision (Fork A1 `email_save_draft` IMAP-APPEND to SPECIAL-USE `\Drafts`; dedicated `<dialog>` `EmailComposer` + `SendConfirmCard`; minimal-core on-box `suggest_reply_draft`; additive boolean `first_contact` + wire `code`, no server display-summary). **One deviation** (intent preserved): `create_proposal` keeps its `-> int` return and the create route reads the annotation back via `get_proposal` (owner-scoped), rather than the planned `-> tuple[int, dict]` — the tuple would have broken 7 existing `create_proposal` test call sites the plan hadn't scoped; the read-back is purely additive with identical behaviour (`first_contact` on the create response). **Review refinements landed:** the `EmailComposer` is keyed by signal so state never leaks between emails; Save-to-Drafts success reads "Saved to Drafts ✓" (not "Sent ✓"); draft-gen is bounded by a global concurrency semaphore protecting the shared on-box Ollama; the first-contact annotate recipient lookup is owner-scoped (`signals.user_id`) so the newly-wire-exposed `first_contact` can't become a cross-user oracle. Finalised copy at docs/decisions/187-send-ux.md.
+- 2026-07-24: Draft created in exploration (LUM-652).
+- 2026-07-24: Finalised by verification — implementation confirmed the decision (Fork A1 `email_save_draft` IMAP-APPEND to SPECIAL-USE `\Drafts`; dedicated `<dialog>` `EmailComposer` + `SendConfirmCard`; minimal-core on-box `suggest_reply_draft`; additive boolean `first_contact` + wire `code`, no server display-summary). **One deviation** (intent preserved): `create_proposal` keeps its `-> int` return and the create route reads the annotation back via `get_proposal` (owner-scoped), rather than the planned `-> tuple[int, dict]` — the tuple would have broken 7 existing `create_proposal` test call sites the plan hadn't scoped; the read-back is purely additive with identical behaviour (`first_contact` on the create response). **Review refinements landed:** the `EmailComposer` is keyed by signal so state never leaks between emails; Save-to-Drafts success reads "Saved to Drafts ✓" (not "Sent ✓"); draft-gen is bounded by a global concurrency semaphore protecting the shared on-box Ollama; the first-contact annotate recipient lookup is owner-scoped (`signals.user_id`) so the newly-wire-exposed `first_contact` can't become a cross-user oracle. Finalised copy at docs/decisions/187-send-ux.md.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

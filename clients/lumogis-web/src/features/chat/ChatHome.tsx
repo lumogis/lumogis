@@ -23,7 +23,7 @@ export interface ChatHomeProps {
 
 export function ChatHome({ composer, below }: ChatHomeProps): JSX.Element {
   return (
-    <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center gap-6 px-1 py-8" data-testid="chat-home">
+    <div className="mx-auto flex w-full max-w-(--lumogis-page-w) flex-1 flex-col justify-center gap-6 px-1 py-8" data-testid="chat-home">
       <div className="flex items-center justify-center gap-1">
         <h1 className="m-0 text-center text-2xl font-semibold tracking-tight md:text-3xl">{CHAT_HOME_HEADING}</h1>
         <InfoTip about="chat" docs={pageDocs("chat")}>

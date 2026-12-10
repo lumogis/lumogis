@@ -3,10 +3,8 @@
 **Created:** 2026-05-01
 **Last updated:** 2026-05-01
 **Decided by:** as-shipped implementation (retrospective)
-**Finalised by:** /record-retro 2026-05-01 (Composer)
+**Finalised by:** retrospective 2026-05-01 (Composer)
 **Plan:** none — shipped before formal plan / verify cycle for this chunk
-**Exploration:** *(maintainer-local only; not part of the tracked repository)*
-**Draft mirror:** *(maintainer-local only; not part of the tracked repository)*
 
 ## Context
 
@@ -26,7 +24,7 @@ Lumogis **repository licence metadata** is **AGPL-3.0-only** (GNU Affero General
 
 - **No functional/runtime code** changes were in scope — identifier and documentation strings only.
 - **No edits** to third-party licence blocks, vendored trees, or unrelated “or later” English (e.g. “Phase 1 or later”) outside licence metadata.
-- **Skill-owned** local plan content under ***(maintainer-local only; not part of the tracked repository)*** (gitignored in release-candidate trees) and existing **`docs/decisions/`** files were not bulk-rewritten in this pass; residual wording may be updated in later skill-driven doc passes (see Revisit conditions).
+- Local plan content and existing **`docs/decisions/`** files were not bulk-rewritten in this pass; residual wording may be updated in later doc passes (see Revisit conditions).
 
 ## Alternatives considered
 
@@ -37,7 +35,7 @@ Lumogis **repository licence metadata** is **AGPL-3.0-only** (GNU Affero General
 
 - SPDX-aware tooling and npm metadata align on **`AGPL-3.0-only`**.
 - Contributors reading `README.md` / `CONTRIBUTING.md` see consistent “v3.0 only” language.
-- **Residual drift risk:** local plan excerpts under ***(maintainer-local only; not part of the tracked repository)*** may still show old example SPDX values until updated by plan skills; some finalised ADRs may still use shorthand “AGPL-3.0” in narrative bullets — cite **ADR 032** for the canonical SPDX expression when updating those documents through the normal skill workflow.
+- **Residual drift risk:** older plan excerpts may still show old example SPDX values; some finalised ADRs may still use shorthand “AGPL-3.0” in narrative bullets — cite **ADR 032** for the canonical SPDX expression when updating those documents through the normal workflow.
 
 ## Revisit conditions
 
@@ -46,4 +44,5 @@ Lumogis **repository licence metadata** is **AGPL-3.0-only** (GNU Affero General
 
 ## Status history
 
-- 2026-05-01: Finalised by /record-retro (retrospective) — documents as-shipped licence metadata alignment after commit `78b3772`.
+- 2026-05-01: Finalised by retrospective — documents as-shipped licence metadata alignment after commit `78b3772`.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

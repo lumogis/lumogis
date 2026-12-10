@@ -10,7 +10,7 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, useMutation, useQueryClient } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
-import { clear as clearIdb, keys as idbKeys } from "idb-keyval";
+import { clear as clearIdb, get as idbGet, keys as idbKeys } from "idb-keyval";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiClient } from "../../src/api/client";
@@ -24,7 +24,14 @@ import {
 } from "../../src/auth/clientStateBoundary";
 import { ChatPage } from "../../src/features/chat/ChatPage";
 import { useOnboardingStatus } from "../../src/features/onboarding/useOnboardingStatus";
-import { addAudioOutboxItem, addTextUrlOutboxItem, listOutboxItems, syncOutbox } from "../../src/pwa/captureOutbox";
+import {
+  addDeviceAttachment,
+  listDeviceNotes,
+  putDeviceNote,
+  syncDeviceNotes,
+  type RowIdentity,
+} from "../../src/pwa/captureOutbox";
+import { randomUuid } from "../../src/util/uuid";
 import * as draftsModule from "../../src/pwa/drafts";
 import { getDraft, makeCaptureDraftKey, makeChatDraftKey, setDraft } from "../../src/pwa/drafts";
 import { jsonResponse } from "../helpers/jsonResponse";
@@ -155,19 +162,28 @@ function mount(opts: {
   return env;
 }
 
+function newRow(): RowIdentity {
+  return { origin: "new", base: null, sessionId: "s" };
+}
+
 async function seedMemberState(ownerId: string): Promise<{ outboxIds: string[] }> {
   sessionStorage.setItem(THREADS_KEY, JSON.stringify({ v: 1, threads: [{ id: "t-a" }] }));
   await setDraft(makeChatDraftKey("t-a"), "a's chat draft");
   await setDraft(makeCaptureDraftKey("__quickcapture__"), "a's capture draft");
   localStorage.setItem("lumogis:query-cache", "{}");
   localStorage.setItem("lumogis:email:activated", "1");
-  const t = await addTextUrlOutboxItem({ ownerUserId: ownerId, kind: "text", text: "a's unsynced note" });
-  const au = await addAudioOutboxItem({
-    ownerUserId: ownerId,
-    blob: new Blob([new Uint8Array([1, 2])], { type: "audio/webm" }),
-    mimeType: "audio/webm",
-  });
-  return { outboxIds: [t.local_capture_id, au.local_capture_id] };
+  const textId = randomUuid();
+  const voiceId = randomUuid();
+  await putDeviceNote(textId, ownerId, { text: "a's unsynced note" }, newRow());
+  await addDeviceAttachment(
+    voiceId,
+    ownerId,
+    new Blob([new Uint8Array([1, 2])], { type: "audio/webm" }),
+    "audio",
+    "audio/webm",
+    newRow(),
+  );
+  return { outboxIds: [textId, voiceId] };
 }
 
 async function draftKeys(): Promise<string[]> {
@@ -209,7 +225,7 @@ afterEach(() => {
 });
 
 describe("sign-out hands the next member a clean device", () => {
-  it("A → logout → B: nothing of A's remains (asserted on the login form, before B signs in)", async () => {
+  it("B2 A → logout → B: nothing of A's remains (asserted on the login form, before B signs in)", async () => {
     const env = mount({ startAs: A });
     await screen.findByTestId("child");
     const { outboxIds } = await seedMemberState(A.id);
@@ -228,19 +244,19 @@ describe("sign-out hands the next member a clean device", () => {
     expect(localStorage.getItem("lumogis:email:activated")).toBeNull();
     expect(localStorage.getItem(LAST_SIGNED_IN_USER_KEY)).toBe(A.id);
     // the only copy of unsynced captures is NOT wiped
-    expect(await listOutboxItems(A.id)).toHaveLength(2);
+    expect(await listDeviceNotes(A.id)).toHaveLength(2);
 
     // --- B signs in
     await signIn(env, "b@home.lan");
     await screen.findByTestId("child");
-    expect(await listOutboxItems(B.id)).toHaveLength(0);
+    expect(await listDeviceNotes(B.id)).toHaveLength(0);
     env.net.calls.length = 0;
-    const r = await syncOutbox(env.client, B.id);
-    expect(r).toMatchObject({ synced: 0, failed: 0 });
+    const r = await syncDeviceNotes(env.client, B.id);
+    expect(r).toMatchObject({ uploaded: 0, failed: 0 });
     expect(env.net.calls.filter((c) => c.path === "/api/v1/captures")).toHaveLength(0);
     expect(env.qc.current!.getQueryData(["signals", "mine"])).toBeUndefined();
-    expect(await listOutboxItems(A.id)).toHaveLength(2);
-    expect((await listOutboxItems(A.id)).map((m) => m.local_capture_id).sort()).toEqual([...outboxIds].sort());
+    expect(await listDeviceNotes(A.id)).toHaveLength(2);
+    expect((await listDeviceNotes(A.id)).map((m) => m.local_capture_id).sort()).toEqual([...outboxIds].sort());
   });
 
   it("logout order: push subscribe → DELETE → unsubscribe → /auth/logout", async () => {
@@ -304,7 +320,7 @@ describe("sign-out hands the next member a clean device", () => {
     expect(env.net.calls.some((c) => c.path === "/api/v1/auth/logout")).toBe(true);
   });
 
-  it("auth-expired wipes threads and drafts but does not touch push, the outbox or the ping", async () => {
+  it("B3 auth-expired wipes threads and drafts but does not touch push, the outbox or the ping", async () => {
     const push = installServiceWorker();
     const env = mount({ startAs: A });
     await screen.findByTestId("child");
@@ -321,7 +337,7 @@ describe("sign-out hands the next member a clean device", () => {
     expect(sessionStorage.getItem(THREADS_KEY)).toBeNull();
     expect(push.unsubscribe).not.toHaveBeenCalled();
     expect(env.net.calls.some((c) => c.path.startsWith("/api/v1/notifications"))).toBe(false);
-    expect(await listOutboxItems(A.id)).toHaveLength(2);
+    expect(await listDeviceNotes(A.id)).toHaveLength(2);
     expect(localStorage.getItem(SIGNED_OUT_PING_KEY)).toBeNull();
   });
 
@@ -463,10 +479,11 @@ describe("sign-out hands the next member a clean device", () => {
 });
 
 describe("sign-in reconcile", () => {
-  it("boot with an expired A session and a live B session: B never sees A's draft, A's outbox survives", async () => {
+  it("B4 boot with an expired A session and a live B session: B never sees A's draft, A's outbox survives", async () => {
     seedSignedInDevice(A.id);
     await setDraft(makeChatDraftKey("t-a"), "a's draft");
-    const out = await addTextUrlOutboxItem({ ownerUserId: A.id, kind: "text", text: "a's note" });
+    const out = { local_capture_id: randomUuid() };
+    await putDeviceNote(out.local_capture_id, A.id, { text: "a's note" }, newRow());
     const net = makeNet();
     net.refresh = () => jsonResponse(200, loginBody(B));
     const seen: Array<string | undefined> = [];
@@ -487,13 +504,13 @@ describe("sign-in reconcile", () => {
     await screen.findByTestId("child");
     await waitFor(() => expect(seen).toHaveLength(1));
     expect(seen[0]).toBeUndefined();
-    expect(await listOutboxItems(A.id)).toHaveLength(1);
-    expect(await listOutboxItems(B.id)).toHaveLength(0);
+    expect(await listDeviceNotes(A.id)).toHaveLength(1);
+    expect(await listDeviceNotes(B.id)).toHaveLength(0);
 
     await signOut(env);
     await signIn(env, "a@home.lan");
     await screen.findByTestId("child");
-    expect((await listOutboxItems(A.id)).map((m) => m.local_capture_id)).toEqual([out.local_capture_id]);
+    expect((await listDeviceNotes(A.id)).map((m) => m.local_capture_id)).toEqual([out.local_capture_id]);
   });
 
   it("holds the splash until the reconcile finishes, and renders after", async () => {
@@ -514,11 +531,11 @@ describe("sign-in reconcile", () => {
     expect(env.auth.current!.user?.id).toBe(B.id);
   });
 
-  it("the same member signing back in does not unsubscribe push again and finds their outbox row", async () => {
+  it("B4 the same member signing back in does not unsubscribe push again and finds their outbox row", async () => {
     const push = installServiceWorker();
     const env = mount({ startAs: A });
     await screen.findByTestId("child");
-    await addTextUrlOutboxItem({ ownerUserId: A.id, kind: "text", text: "mine" });
+    await putDeviceNote(randomUuid(), A.id, { text: "mine" }, newRow());
     await signOut(env);
     push.unsubscribe.mockClear();
 
@@ -526,7 +543,7 @@ describe("sign-in reconcile", () => {
     await screen.findByTestId("child");
 
     expect(push.unsubscribe).not.toHaveBeenCalled();
-    expect(await listOutboxItems(A.id)).toHaveLength(1);
+    expect(await listDeviceNotes(A.id)).toHaveLength(1);
   });
 
   it("adoptSession for another member (invite flow) wipes, remounts the child and keeps the invite hint", async () => {
@@ -629,7 +646,7 @@ describe("a refresh that comes back as another member (D11 / D15)", () => {
     expect(net.calls.some((c) => c.auth === "Bearer tok-b")).toBe(false);
     expect(sessionStorage.getItem(THREADS_KEY)).toBeNull();
     await waitFor(async () => expect(await draftKeys()).toHaveLength(0));
-    expect(await listOutboxItems(A.id)).toHaveLength(2);
+    expect(await listDeviceNotes(A.id)).toHaveLength(2);
   });
 });
 
@@ -687,13 +704,17 @@ describe("cross-tab sign-out over storage events (D13)", () => {
   });
 });
 
-describe("the outbox sync is tied to the live session (D14)", () => {
+describe("the device-note sync is tied to the live session (D14)", () => {
   it("a sync running across sign-out and the next sign-in uploads nothing as B", async () => {
     const net = makeNet();
     const env = mount({ net, startAs: A });
     await screen.findByTestId("child");
-    const first = await addTextUrlOutboxItem({ ownerUserId: A.id, kind: "text", text: "one" });
-    const second = await addTextUrlOutboxItem({ ownerUserId: A.id, kind: "text", text: "two" });
+    const first = randomUuid();
+    const second = randomUuid();
+    await putDeviceNote(first, A.id, { text: "one" }, newRow());
+    await putDeviceNote(second, A.id, { text: "two" }, newRow());
+    // oldest first: make `first` the oldest
+    await new Promise((r) => setTimeout(r, 5));
 
     let releasePost!: () => void;
     const held = new Promise<void>((resolve) => {
@@ -707,7 +728,7 @@ describe("the outbox sync is tied to the live session (D14)", () => {
       return jsonResponse(404, {});
     };
 
-    const syncing = syncOutbox(env.client, A.id);
+    const syncing = syncDeviceNotes(env.client, A.id);
     await waitFor(() => expect(net.calls.filter((c) => c.path === "/api/v1/captures")).toHaveLength(1));
     await signOut(env);
     await signIn(env, "b@home.lan");
@@ -719,11 +740,78 @@ describe("the outbox sync is tied to the live session (D14)", () => {
     expect(posts).toHaveLength(1);
     expect(posts[0]!.auth).toBe("Bearer tok-a");
     expect(result.stopped).toBe(true);
-    const rows = await listOutboxItems(A.id);
+    // no later request left under B's token, and no lease is left on A's row
+    expect(net.calls.some((c) => c.auth === "Bearer tok-b" && c.path.startsWith("/api/v1/captures"))).toBe(false);
+    const rows = await listDeviceNotes(A.id);
     const byId = new Map(rows.map((m) => [m.local_capture_id, m]));
-    expect(byId.get(second.local_capture_id)?.status).toBe("local_pending");
-    // the first row's upload had already left under A's token, so it completed and was removed
-    expect(byId.has(first.local_capture_id)).toBe(false);
+    // the first row's create had already left under A's token: its id is kept, its words are still waiting
+    expect(byId.get(first)?.server_capture_id).toBe("srv-1");
+    expect(byId.get(first)?.sync_lease).toBeUndefined();
+    expect(byId.get(second)?.server_capture_id).toBeUndefined();
+    expect(byId.get(second)?.status).toBe("idle");
+  });
+
+  it("B5 a clean row is removed by logout, and no stored value holds its text", async () => {
+    const net = makeNet();
+    const env = mount({ net, startAs: A });
+    await screen.findByTestId("child");
+    const id = randomUuid();
+    await putDeviceNote(id, A.id, { text: "already on the server, secret" }, newRow());
+    net.other = async (c, init) => {
+      if (c.path === "/api/v1/captures" && c.method === "POST") return jsonResponse(201, { capture_id: "srv-9", status: "pending" });
+      if (c.method === "PATCH") return jsonResponse(200, { id: "srv-9" });
+      void init;
+      return jsonResponse(404, {});
+    };
+    const r = await syncDeviceNotes(env.client, A.id);
+    expect(r.rows[id]).toMatchObject({ kind: "uploaded" });
+    expect(await idbGet(`lumogis:capture-notes:meta:${id}`)).toBeDefined();
+
+    await signOut(env);
+    await waitFor(() => expect(loginFormVisible()).toBe(true));
+
+    expect(await idbGet(`lumogis:capture-notes:meta:${id}`)).toBeUndefined();
+    const metaKeys = (await idbKeys()).filter((k) => typeof k === "string" && k.startsWith("lumogis:capture-notes:meta:"));
+    for (const k of metaKeys) expect(JSON.stringify(await idbGet(k))).not.toContain("secret");
+  });
+
+  // VERIFY-PLAN: added — the wipe keeps a row that is still pending; an upload that then
+  // finishes makes it clean, and its words must not stay on the device (P12).
+  it("B6 an upload that finishes after sign-out leaves no synced text on the device", async () => {
+    const net = makeNet();
+    const env = mount({ net, startAs: A });
+    await screen.findByTestId("child");
+    const id = randomUuid();
+    await putDeviceNote(id, A.id, { text: "sent while signing out, secret" }, newRow());
+    let releasePatch!: () => void;
+    const held = new Promise<void>((resolve) => {
+      releasePatch = resolve;
+    });
+    net.other = async (c) => {
+      if (c.path === "/api/v1/captures" && c.method === "POST") return jsonResponse(201, { capture_id: "srv-6", status: "pending" });
+      if (c.method === "PATCH") {
+        await held;
+        return jsonResponse(200, { id: "srv-6" });
+      }
+      return jsonResponse(404, {});
+    };
+
+    const syncing = syncDeviceNotes(env.client, A.id);
+    await waitFor(() => expect(net.calls.some((c) => c.method === "PATCH")).toBe(true));
+    await signOut(env);
+    await waitFor(() => expect(loginFormVisible()).toBe(true));
+    // still pending when the wipe ran, so it was kept
+    expect(await idbGet(`lumogis:capture-notes:meta:${id}`)).toBeDefined();
+
+    releasePatch();
+    const r = await syncing;
+    expect(r.rows[id]).toMatchObject({ kind: "uploaded" });
+    expect(await idbGet(`lumogis:capture-notes:meta:${id}`)).toBeUndefined();
+    for (const k of await idbKeys()) {
+      if (typeof k === "string" && k.startsWith("lumogis:capture-notes:")) {
+        expect(JSON.stringify(await idbGet(k))).not.toContain("secret");
+      }
+    }
   });
 });
 

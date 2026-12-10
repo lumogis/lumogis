@@ -83,6 +83,10 @@
   --lumogis-shell-bottomnav-h: 60px;
   /* LUM-993: the shell has no header bar any more; kept at 0 for pages that subtract it. */
   --lumogis-shell-header-h: 0px;
+  /* LUM-1072: every page sits centred in one column (src/components/shell/pageWidth.ts).
+     48rem is the chat's width; the wide column adds Settings' 240px menu and its gap. */
+  --lumogis-page-w: 48rem;
+  --lumogis-page-w-wide: calc(var(--lumogis-page-w) + 240px + 2rem);
 
   /* Brand amber palette — WCAG-AA (see tests/design/contrast.test.ts). */
   --lumogis-bg: #faf7f1;
@@ -342,6 +346,18 @@ input:focus-visible,
   min-width: 0;
   max-width: 100%;
   box-sizing: border-box;
+}
+
+/* LUM-1072: the page column. Centred; pages fill it and never set their own width. */
+.lumogis-shell__page {
+  width: 100%;
+  max-width: var(--lumogis-page-w);
+  min-width: 0;
+  margin-inline: auto;
+}
+
+.lumogis-shell__page[data-page-width="wide"] {
+  max-width: var(--lumogis-page-w-wide);
 }
 
 .lumogis-shell__sidebar {

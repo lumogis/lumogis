@@ -353,7 +353,7 @@ export function EmailMailboxSetupForm({ onCreated }: { onCreated?: () => void })
   // Step 1 — provider pick.
   if (!provider) {
     return (
-      <div className="mb-4 grid max-w-2xl gap-3">
+      <div className="mb-4 grid gap-3">
         <div>
           <h3 className="m-0 text-base font-semibold">Connect a mailbox</h3>
           <p className="m-0 mt-1 text-sm text-muted-foreground">
@@ -422,7 +422,7 @@ export function EmailMailboxSetupForm({ onCreated }: { onCreated?: () => void })
       setOauthConnecting(true);
     };
     return (
-      <div className="mb-4 grid max-w-2xl gap-3">
+      <div className="mb-4 grid gap-3">
         <h3 className="m-0 text-base font-semibold">Connect {provider.display_name}</h3>
         <div>
           <Button
@@ -500,7 +500,7 @@ export function EmailMailboxSetupForm({ onCreated }: { onCreated?: () => void })
 
   // Step 2 — credentials, test, options.
   return (
-    <form className="mb-4 grid max-w-2xl gap-3" onSubmit={(e) => void submit(e)}>
+    <form className="mb-4 grid gap-3" onSubmit={(e) => void submit(e)}>
       <h3 className="m-0 text-base font-semibold">Connect {provider.display_name}</h3>
       <div>
         <Button type="button" variant="ghost" onClick={() => setProvider(null)}>

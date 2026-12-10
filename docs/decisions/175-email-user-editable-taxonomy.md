@@ -3,8 +3,7 @@
 **Status:** Finalised (with deviations recorded)
 **Created:** 2026-07-17
 **Last updated:** 2026-07-17
-**Decided by:** /explore (Opus 4.8) → /review-plan (Fable + Sonnet 5 critique) → finalised by /verify-plan
-**Draft/source:** `.cursor/adrs/LUM-629-email-user-editable-taxonomy.md`
+**Decided by:** exploration (Opus 4.8) → plan review (Fable + Sonnet 5 critique) → finalised by verification
 
 ## Context
 
@@ -39,8 +38,6 @@ rows, no UI — kept only as a possible seed source), and an aliases-only half-m
   business logic disproportionate to keyword+header matching; `durable_rules` stale; adds a dependency for ~20 lines.
 - **File/env config** (extend `secrets_scanner._PATTERN_FILE`) — no per-household rows, no UI.
 - **Fixed taxonomy + aliases/tags only** — cheapest, but users still can't create their own categories or rules.
-
-Full detail: `.cursor/explorations/LUM-629-email-user-editable-taxonomy.md`.
 
 ## Consequences
 
@@ -85,9 +82,9 @@ refinements emerged during review/implementation and are part of the record:
   signals (v1 reclassify is subject-only because headers are transient).
 
 ## Status history
-- 2026-07-17: Draft created by /explore (LUM-629). Recommendation: in-house DB store + matcher (Option 1); High confidence.
-- 2026-07-17: Revised during /review-plan --arbitrate R1 (Fable) — sparse overlay (no seed rows/`is_default`).
-- 2026-07-17: **Finalised by /verify-plan** — implementation confirmed the decision; three deviations recorded
+- 2026-07-17: Draft created in exploration (LUM-629). Recommendation: in-house DB store + matcher (Option 1); High confidence.
+- 2026-07-17: Revised during plan review (round 1) (Fable) — sparse overlay (no seed rows/`is_default`).
+- 2026-07-17: **Finalised by verification** — implementation confirmed the decision; three deviations recorded
   above (/api/v1 façade, reclassify cast + transactional sweep, rule-category validation against all known slugs).
   Tests green (100 across LUM-629 + regression).
 - 2026-07-17: **Follow-ups shipped** (LUM-630 + LUM-631, plan `LUM-630-631-email-classification-depth`) — the two
@@ -106,3 +103,4 @@ refinements emerged during review/implementation and are part of the record:
   `visibility.visible_filter` already returns) and personal signals never resolve cross-user. Verified via two
   adversarial plan rounds (Fable + Sonnet, 0 functional/security P0s). Web rendering of `category_label` remains
   deferred to LUM-627.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

@@ -3,10 +3,8 @@
 **Created:** 2026-11-07
 **Last updated:** 2026-11-07
 **Decided by:** as-shipped implementation (retrospective)
-**Finalised by:** /record-retro 2026-11-07 (claude-opus-5-5)
+**Finalised by:** retrospective 2026-11-07 (claude-opus-5-5)
 **Plan:** none — shipped before formal plan / verify cycle for this chunk
-**Exploration:** `.cursor/explorations/web_checks_ci_lane_retro.md`
-**Draft mirror:** `.cursor/adrs/web_checks_ci_lane.md`
 **Linear:** LUM-869
 
 ## Context
@@ -50,4 +48,5 @@ All six steps ran locally in the job's order and exited 0 (lint clean, 1,406 tes
 
 ## Status history
 
-- 2026-11-07: Finalised by /record-retro (retrospective).
+- 2026-11-07: Finalised by retrospective.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

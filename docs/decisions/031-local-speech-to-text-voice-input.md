@@ -3,16 +3,14 @@
 **Status:** Finalised (STT‑1 verified **2026‑04‑29**)
 **Created:** 2026-04-10
 **Last updated:** 2026-04-30
-**Decided by:** /explore (Composer)
-**Finalised by:** `/verify-plan` — *(maintainer-local only; not part of the tracked repository)* (port + `fake_stt` + `POST /api/v1/voice/transcribe`)
-
-**Draft mirror:** *(maintainer-local only; not part of the tracked repository)* (kept in sync with status history)
+**Decided by:** exploration (Composer)
+**Finalised by:** verification (port + `fake_stt` + `POST /api/v1/voice/transcribe`)
 
 ### Implementation staging note (verified with STT‑1 — 2026‑04‑29)
 
 The **committed default when STT is “on” remains `faster-whisper`** once STT‑2 ships. **`STT_BACKEND=fake_stt`** exists for **foundation scaffolding, CI, and operators who enable a non-heavyweight path** — it **does not** satisfy the eventual “local heavyweight STT” intent on its own. Plans, **`VoiceTranscribeResponse.provider`**, and **admin diagnostics** must label **`fake_stt`** as **development/test scaffolding**, not a substitute for **`faster-whisper`** production behaviour.
 
-**Topology vs adapter (clarified 2026-04-29, /review-plan --arbitrate R2):** **`faster-whisper`** names the **default in-process Python adapter** on the **`SpeechToText` port** when heavyweight local STT runs inside the orchestrator process. **`whisper_sidecar`** (HTTP companion) in ***(maintainer-local only; not part of the tracked repository)*** is an **alternate deployment path** for the **same port** — local Whisper-class transcription without embedding weights in the core image. **Either** satisfies **“local Whisper-class when genuinely enabled”**; choose per deployment. Sidecar-first STT-2 does **not** contradict this Decision.
+**Topology vs adapter (clarified 2026-04-29, plan review (round 2)):** **`faster-whisper`** names the **default in-process Python adapter** on the **`SpeechToText` port** when heavyweight local STT runs inside the orchestrator process. **`whisper_sidecar`** (HTTP companion) is an **alternate deployment path** for the **same port** — local Whisper-class transcription without embedding weights in the core image. **Either** satisfies **“local Whisper-class when genuinely enabled”**; choose per deployment. Sidecar-first STT-2 does **not** contradict this Decision.
 
 ---
 
@@ -26,7 +24,7 @@ Adopt a **`SpeechToText` port** with a **local `faster-whisper` adapter** as the
 
 ## Alternatives Considered
 
-- **Web Speech API as default** — often cloud-backed; poor fit for private-by-default positioning (see *(maintainer-local only; not part of the tracked repository)*).  
+- **Web Speech API as default** — often cloud-backed; poor fit for private-by-default positioning.  
 - **whisper.cpp sidecar** — viable when isolating CPU/memory from the main image.  
 - **Vosk** — lighter CPU; lower dictation quality for general prose.  
 - **Browser Wasm Whisper** — maximum client-side privacy; high cost/complexity.  
@@ -46,8 +44,9 @@ Adopt a **`SpeechToText` port** with a **local `faster-whisper` adapter** as the
 
 ## Status history
 
-- 2026-04-10: Draft created by /explore
-- 2026-04-29: Draft (**revised**, text-only) — /review-plan --arbitrate R1 **`voice_input.plan`** — added **implementation staging note** distinguishing **`fake_stt`** scaffolding from **`faster-whisper`** end state (**Decision unchanged** — local default when genuinely enabled remains **`faster-whisper`** in STT‑2+)
-- 2026-04-29: Draft (**revised**, text-only) — /review-plan --arbitrate R2 **`voice_input.plan`** — clarified **`faster-whisper`** (in-process adapter) vs **`whisper_sidecar`** HTTP deployment as alternate topology on same **`SpeechToText` port** (**Decision unchanged**)
-- 2026-04-29: Finalised by `/verify-plan` — STT‑1 implementation (`SpeechToText` port, `fake_stt`, `POST /api/v1/voice/transcribe`, diagnostics) matches staging note and recorded decision; canonical copy in this file.
-- 2026-04-30: /verify-plan — *(maintainer-local only; not part of the tracked repository)* — STT‑2A/B/C (**`whisper_sidecar`** HTTP adapter, optional **`docker-compose.stt.yml`** overlay with digest-pinned Speaches, operator runbook, tests) confirms **`whisper_sidecar`** as the recorded alternate deployment topology on the **`SpeechToText` port`; **Decision unchanged** (in-process **`faster-whisper`** remains the documented default **label** when heavyweight STT runs in orchestrator — still deferred as STT‑2D).
+- 2026-04-10: Draft created in exploration
+- 2026-04-29: Draft (**revised**, text-only) — plan review (round 1) **`voice_input.plan`** — added **implementation staging note** distinguishing **`fake_stt`** scaffolding from **`faster-whisper`** end state (**Decision unchanged** — local default when genuinely enabled remains **`faster-whisper`** in STT‑2+)
+- 2026-04-29: Draft (**revised**, text-only) — plan review (round 2) **`voice_input.plan`** — clarified **`faster-whisper`** (in-process adapter) vs **`whisper_sidecar`** HTTP deployment as alternate topology on same **`SpeechToText` port** (**Decision unchanged**)
+- 2026-04-29: Finalised by verification — STT‑1 implementation (`SpeechToText` port, `fake_stt`, `POST /api/v1/voice/transcribe`, diagnostics) matches staging note and recorded decision; canonical copy in this file.
+- 2026-04-30: verification — STT‑2A/B/C (**`whisper_sidecar`** HTTP adapter, optional **`docker-compose.stt.yml`** overlay with digest-pinned Speaches, operator runbook, tests) confirms **`whisper_sidecar`** as the recorded alternate deployment topology on the **`SpeechToText` port`; **Decision unchanged** (in-process **`faster-whisper`** remains the documented default **label** when heavyweight STT runs in orchestrator — still deferred as STT‑2D).
+- 2026-12-07: References reworded for the public tree (no change to the decision).

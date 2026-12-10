@@ -139,7 +139,7 @@ export function MeLlmProvidersView(): JSX.Element {
 
   if (q.isPending) {
     return (
-      <LoadingPlaceholder label="Loading your AI services…" className="max-w-2xl">
+      <LoadingPlaceholder label="Loading your AI services…">
         <SkeletonText lines={5} />
       </LoadingPlaceholder>
     );

@@ -3,11 +3,11 @@
 **Status:** Accepted (awaiting human checkpoint — exec:guided, risk:public-private-boundary)
 **Created:** 2026-07-02
 **Last updated:** 2026-07-02
-**Decided by:** /explore LUM-558 (Fable 5); evidence pinned to getzep/graphiti main `f4330dc0bb39a3dd7356cdb67d0cc8ae16e5de53` (2026-07-02)
+**Decided by:** exploration (LUM-558) (Fable 5); evidence pinned to getzep/graphiti main `f4330dc0bb39a3dd7356cdb67d0cc8ae16e5de53` (2026-07-02)
 
 ## Context
 
-LUM-104 (bi-temporal edges, contradiction detection, provenance on the FalkorDB KG) is blocked on a go/no-go: wrap **Graphiti** (getzep/graphiti, Apache-2.0, v0.29.2, first-party FalkorDB driver) as the temporal-KG core, or build proprietary on the shipped single-axis `valid_until` leg (ADR-133, TEMPR recall fusion). Constraints shaping the decision: ADR-015 (one household graph with scope-column union, because FalkorDB cannot cross-graph union — the load-bearing constraint), ADR-138 (coarse per-bank FalkorDB graphs, `group_id=bank` precedent from LUM-293), ADR-042 (KG export boundary; single strip-list source; `GRAPH_MODE` default `disabled`), ADR-066 (external-memory-service foreclosure), and the local-model + latency posture (Ollama/LiteLLM). Full evidence: `.cursor/explorations/LUM-558-graphiti-build-vs-wrap.md`.
+LUM-104 (bi-temporal edges, contradiction detection, provenance on the FalkorDB KG) is blocked on a go/no-go: wrap **Graphiti** (getzep/graphiti, Apache-2.0, v0.29.2, first-party FalkorDB driver) as the temporal-KG core, or build proprietary on the shipped single-axis `valid_until` leg (ADR-133, TEMPR recall fusion). Constraints shaping the decision: ADR-015 (one household graph with scope-column union, because FalkorDB cannot cross-graph union — the load-bearing constraint), ADR-138 (coarse per-bank FalkorDB graphs, `group_id=bank` precedent from LUM-293), ADR-042 (KG export boundary; single strip-list source; `GRAPH_MODE` default `disabled`), ADR-066 (external-memory-service foreclosure), and the local-model + latency posture (Ollama/LiteLLM).
 
 ## Decision
 
@@ -27,8 +27,6 @@ LUM-104 (bi-temporal edges, contradiction detection, provenance on the FalkorDB 
 - **Wrap-with-fork** — rejected: permanent fork of Graphiti's two most actively-churning subsystems to gain a capability reducible to ~3 edge properties plus one resolution procedure; couples the paid KG SKU (LUM-260 household-graph depth) to upstream driver churn.
 - **Graphiti MCP server as a sidecar service** — not evaluated in depth: a new Docker service, squarely inside ADR-066's foreclosure.
 
-Full comparison: `.cursor/explorations/LUM-558-graphiti-build-vs-wrap.md`.
-
 ## Consequences
 
 **Easier:** ADR-015 scope union and ADR-138 bank graphs stay untouched; ~~the ADR-042 export boundary stays untouched; the premium SKU remains self-contained (no third-party runtime in the paid differentiator);~~ *(both retired 2026-11-07 by [ADR 229](229-lum-855-kg-agpl-relicence.md) — ADR-042 is superseded and there is no paid differentiator. **The build-clean-room verdict stands** on its decisive reason, the ADR-015 conformance failure in §2; the self-contained-SKU argument must not be cited again.)* LUM-104 has a concrete borrowed spec (schema, contradiction semantics, prompt discipline) instead of an open design space; no new pip dependency, no bundled-lock (LUM-470) regeneration.
@@ -45,4 +43,5 @@ Full comparison: `.cursor/explorations/LUM-558-graphiti-build-vs-wrap.md`.
 
 ## Status history
 
-- 2026-07-02: Draft created by /explore LUM-558 (build verdict). Awaiting human checkpoint; LUM-104 remains blocked until Thomas accepts.
+- 2026-07-02: Draft created in exploration (LUM-558) (build verdict). Awaiting human checkpoint; LUM-104 remains blocked until Thomas accepts.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

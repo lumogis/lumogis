@@ -2,12 +2,11 @@
 
 **Status:** Accepted
 **Created:** 2026-08-03
-**Last updated:** 2026-08-04 (finalised by `/verify-plan` — implementation confirmed the decision)
+**Last updated:** 2026-08-04 (finalised by verification — implementation confirmed the decision)
 **Finalised copy:** `docs/decisions/202-lum-793-failed-send-recovery.md`
-**Decided by:** `/explore LUM-793` (claude-opus-5)
-**Linear:** [LUM-793](https://linear.app/lumogis/issue/LUM-793/a-failed-send-is-recoverable-only-while-the-composer-is-open-the)
+**Decided by:** exploration (LUM-793) (claude-opus-5)
+**Linear:** LUM-793
 **Relates:** ADR-201 (LUM-762 — made this safe, and created its attachment window), LUM-652 (the "surface, don't re-drive" posture), LUM-742 (import-graph reachability guard), LUM-147 (retention)
-**Exploration:** `.cursor/explorations/LUM-793-failed-send-recovery.md`
 
 ## Context
 
@@ -75,8 +74,9 @@ Full detail in the exploration.
 
 ## Status history
 
-- 2026-08-04: **Finalised by `/verify-plan` — implementation confirmed the decision, with three corrections the ADR did not foresee.** All four parts shipped as decided: read-only body, Save-to-Drafts as the single action, outcome resolved from `email_sent_log`, and a 7-day attachment grace. The `partially_sent` state added at arbitration proved necessary in a way the arbitration had not fully seen — **it cannot be derived by differencing the sent-log row against the payload**, because `email_reply` resolves its recipient from the signal at execute time and carries no `to` at all, so a partly-refused reply would still have read as fully sent. The resolver reads the dead row's `error`, which names the refused set exactly. Two further corrections: `not_sent` was being asserted where **no lookup was possible** (only `email_compose` carries the `source_id` the heuristic keys on), now `unknown`; and the adapter's TOTAL-refusal message contains the partial one as a substring, guarded explicitly. A security review found that `str(ValidationError)` embeds `input_value=`, so a shape rejection was writing message bodies to the orchestrator log — fixed.
+- 2026-08-04: **Finalised by verification — implementation confirmed the decision, with three corrections the ADR did not foresee.** All four parts shipped as decided: read-only body, Save-to-Drafts as the single action, outcome resolved from `email_sent_log`, and a 7-day attachment grace. The `partially_sent` state added at arbitration proved necessary in a way the arbitration had not fully seen — **it cannot be derived by differencing the sent-log row against the payload**, because `email_reply` resolves its recipient from the signal at execute time and carries no `to` at all, so a partly-refused reply would still have read as fully sent. The resolver reads the dead row's `error`, which names the refused set exactly. Two further corrections: `not_sent` was being asserted where **no lookup was possible** (only `email_compose` carries the `source_id` the heuristic keys on), now `unknown`; and the adapter's TOTAL-refusal message contains the partial one as a substring, guarded explicitly. A security review found that `str(ValidationError)` embeds `input_value=`, so a shape rejection was writing message bodies to the orchestrator log — fixed.
 
 - 2026-08-04: **Revised at arbitration R1.** Two blind critics independently found that a partial recipient refusal writes a sent-log row, so the three-state resolver would have reported it as fully sent — `partially_sent` added. The "survives a broken SMTP path" claim is qualified: Save-to-Drafts is an IMAP APPEND, so for a shared-credential xoauth2 mailbox with a revoked grant it fails on the same token. And the all-or-nothing attachment rule is explicitly NOT carried over to drafts — a send that loses a file is unrecallable, a draft is recoverable, so recovery strips expired ids and says so.
 - 2026-08-03: **Revised before planning** — all four open questions answered by Thomas, and one **correction**: `stale_executing_claim` was described here (and in ADR-201, and in a comment on LUM-793) as an inherently ambiguous side effect. It is resolvable from `email_sent_log`, which is written at submission time inside the handler. The hardest UX question in the ticket became a lookup. Decision gained the sent-log resolution, the read-only body, 7-day attachment grace, and 30-day listing retention.
-- 2026-08-03: Draft created by `/explore` LUM-793. Registered as blocking LUM-147 (🟡 — shared retention policy).
+- 2026-08-03: Draft created in exploration LUM-793. Registered as blocking LUM-147 (🟡 — shared retention policy).
+- 2026-12-07: References reworded for the public tree (no change to the decision).

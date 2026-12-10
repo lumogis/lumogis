@@ -158,8 +158,6 @@ export function integrityErrorText(err: unknown): string {
       return "Removed from the document index, but not everywhere. Check again later.";
     case "move_failed":
       return "Lumogis could not move the file. Nothing was changed.";
-    case "capture_indexed":
-      return "This capture is already saved to memory, so its attachments can no longer be changed here.";
     default:
       return err instanceof ApiError && err.status === 403
         ? "Admin role required."

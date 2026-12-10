@@ -3,7 +3,9 @@
 """Batch handler: push-ingest file uploaded via ``POST /api/v1/ingest/upload``.
 
 The stored file is **not** deleted after ingest (dedup, re-open on server).
-Failed jobs are terminal for this kind — no automatic retry.
+A failed job is retried by the queue like every kind (up to ``BATCH_QUEUE_MAX_ATTEMPTS``,
+default 3, with backoff); after the last attempt its progress row is marked failed with the
+error as status text.
 While Core downloads its AI models at first start the queue does not claim this kind
 (LUM-1009): the job waits, it does not fail.
 """

@@ -4,11 +4,9 @@
 **Created:** 2026-05-27
 **Last updated:** 2026-05-27
 **Decided by:** as-shipped implementation (retrospective)
-**Finalised by:** /record-retro 2026-05-27 (Composer)
+**Finalised by:** retrospective 2026-05-27 (Composer)
 **Plan:** none — shipped via Cursor agent branch before formal plan / verify for this slice
-**Exploration:** `.cursor/explorations/lum_60_e2e_postgres_spawn_no_shell_retro.md`
-**Draft mirror:** `.cursor/adrs/lum_60_e2e_postgres_spawn_no_shell.md`
-**Linear:** [LUM-60](https://linear.app/lumogis/issue/LUM-60/fp-047-optional-ci-workflow-make-web-e2e-web-e2e-prove-stack)
+**Linear:** LUM-60
 
 ## Context
 
@@ -42,7 +40,7 @@ Fix landed on **`dev`** via **`cursor/critical-bug-investigation-9fd5`** (commit
 
 ## Linear linkage (Product OS)
 
-- **LUM-60:** parent web e2e CI programme — post-ship helper hardening (comment via **`/linear-update`**, not **LUM-323** scope).
+- **LUM-60:** parent web e2e CI programme — post-ship helper hardening (comment via tracker update, not **LUM-323** scope).
 - **New issue needed:** no
 
 ## Testing retrospective
@@ -51,4 +49,5 @@ Fix landed on **`dev`** via **`cursor/critical-bug-investigation-9fd5`** (commit
 
 ## Status history
 
-- **2026-05-27:** Finalised by **`/record-retro`** — cherry-pick **`93bd5c30a`** on **`dev`**.
+- **2026-05-27:** Finalised by retrospective — cherry-pick **`93bd5c30a`** on **`dev`**.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

@@ -2,11 +2,8 @@
 **Status:** Finalised
 **Created:** 2026-11-09
 **Last updated:** 2026-11-09
-**Decided by:** claude-opus-5-5 (/explore --headless LUM-892), revised at /review-plan arbitration R1
-**Finalised by:** /verify-plan 2026-11-09 (claude-opus-5-5)
-**Plan:** `.cursor/plans/LUM-892-backup-uploads-capture-media.plan.md`
-**Exploration:** `.cursor/explorations/LUM-892-backup-uploads-capture-media.md`
-**Draft mirror:** `.cursor/adrs/LUM-892-backup-uploads-capture-media.md`
+**Decided by:** claude-opus-5-5 (exploration (LUM-892)), revised at plan review arbitration R1
+**Finalised by:** verification 2026-11-09 (claude-opus-5-5)
 **Linear:** LUM-892
 **Amends:** ADR 098 (backup and restore, LUM-185): the DR snapshot now holds files as well as databases.
 
@@ -23,8 +20,6 @@ The LUM-185 DR backup (ADR 098) snapshots Postgres, Qdrant and FalkorDB, but not
 5. **Honest status.** `GET /api/v1/admin/diagnostics/backup-status` gains a `files` store item and a fixed ten-item `coverage` list of what is covered and not covered (library folder, `.env` with the credential key, models, stop-entities list). It also gains `files_missing` and `files_missing_by_area`: uploaded documents and capture attachments whose file is absent raise `backup_files_missing`, counted with `DISTINCT` so a published document's shared-projection row is not counted twice. Inbox originals are reported but raise no warning, because people clear the inbox by hand. A latest snapshot without a file tree, or with a failed one, raises `backup_files_not_in_snapshot`. The count is cached for 300 s.
 
 ## Alternatives Considered
-
-See `.cursor/explorations/LUM-892-backup-uploads-capture-media.md`.
 
 - **Named volume at `/opt/lumogis/data`:** two storage rules, and captures stay hidden from the host owner's own backups.
 - **Bind onto `/opt/lumogis/data`:** needs a special case in ADR 246's owned/shared repair.
@@ -56,11 +51,13 @@ See `.cursor/explorations/LUM-892-backup-uploads-capture-media.md`.
 
 - If a supported `BACKUP_HOST_DIR` filesystem cannot hard-link (e.g. a CIFS/NTFS mount becomes a documented setup), switch the files store to tar for that case or make it selectable.
 - If a household library routinely exceeds the backup disk even with hard links, revisit restic (LUM-489) for the local tier.
-- If Lumogis Server (Persona C, LUM-490) cannot express a single workspace root, revisit the "everything under `WORKSPACE_PATH`" rule.
+- If a non-Docker install cannot express a single workspace root, revisit the "everything under `WORKSPACE_PATH`" rule.
 - If ADR 246's shared-tree repair stops re-owning root-owned entries, a restore into a root-owned workspace must set the runtime owner itself.
 - If LUM-891 decides the family folder belongs in the DR snapshot, the files store gains a second root.
 
 ## Status history
-- 2026-11-09: Draft created by /explore (headless, `run-workflow` LUM-892)
-- 2026-11-09: Revised during /review-plan --arbitrate R1. Snapshots are root-owned and read-only, and restore sets the owner (the critique showed that ADR 246's repair re-owns only root-owned entries, and that `rsync -a` made snapshots writable by the orchestrator uid). The file copy degrades instead of failing the DB backup. The rescue is mount-aware and host-portable. `make rollback` keeps captures in the workspace. The LUM-891 coverage claim is corrected, and `files.list` is in `sha256sum` format.
-- 2026-11-09: Finalised by /verify-plan — implementation confirmed the decision, with deviations recorded: `--link-dest` and hash reuse only from a snapshot that passed verify; snapshot directories lose group/other write and files lose setuid/setgid; restore refuses a symlinked `restore-displaced`; `manifest.json` is `0644`; the cron line prunes after a failed run. Live proof: `make compose-test-backup` (foreign-uid restore, root-owned read-only snapshots, rescue of a stopped container), the I-3 rescue run, and 50 000 files measured at 13.4 s for an unchanged second backup and 0.6 s for the missing-file count.
+- 2026-11-09: Draft created in exploration (headless, automated workflow LUM-892)
+- 2026-11-09: Revised during plan review (round 1). Snapshots are root-owned and read-only, and restore sets the owner (the critique showed that ADR 246's repair re-owns only root-owned entries, and that `rsync -a` made snapshots writable by the orchestrator uid). The file copy degrades instead of failing the DB backup. The rescue is mount-aware and host-portable. `make rollback` keeps captures in the workspace. The LUM-891 coverage claim is corrected, and `files.list` is in `sha256sum` format.
+- 2026-11-09: Finalised by verification — implementation confirmed the decision, with deviations recorded: `--link-dest` and hash reuse only from a snapshot that passed verify; snapshot directories lose group/other write and files lose setuid/setgid; restore refuses a symlinked `restore-displaced`; `manifest.json` is `0644`; the cron line prunes after a failed run. Live proof: `make compose-test-backup` (foreign-uid restore, root-owned read-only snapshots, rescue of a stopped container), the I-3 rescue run, and 50 000 files measured at 13.4 s for an unchanged second backup and 0.6 s for the missing-file count.
+- 2026-12-07: public-boundary wording (LUM-1065)
+- 2026-12-07: References reworded for the public tree (no change to the decision).

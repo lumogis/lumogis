@@ -1,9 +1,9 @@
 # ADR-223: Lumogis Web dependency advisories — scoped overrides, one time-boxed allowlist entry, ESLint 10 (LUM-859)
 **Status:** Finalised (canonical copy: `docs/decisions/223-lum-859-web-deps-security-audit.md`)
 **Created:** 2026-11-06
-**Last updated:** 2026-11-06 (finalised by /verify-plan --headless)
-**Decided by:** claude-opus-5-5 (`/explore --headless`, run-workflow LUM-859); finalised by claude-fable-5-1 (`/verify-plan --headless LUM-859`)
-**Linear:** [LUM-859](https://linear.app/lumogis/issue/LUM-859/ci-security-audit-is-red-the-remaining-npm-advisories-need-major)
+**Last updated:** 2026-11-06 (finalised by verification)
+**Decided by:** claude-opus-5-5 (exploration, automated workflow (LUM-859)); finalised by claude-fable-5-1 (verification (LUM-859))
+**Linear:** LUM-859
 
 ## Context
 
@@ -23,8 +23,6 @@ ESLint 8 is end-of-life, and so is ESLint 9 (2026-08-06). The toolchain also run
 Clear every advisory that has a published fix with **narrowly scoped, caret-ranged npm `overrides`**: `js-yaml ^4.3.2`, `workbox-build › glob ^14.0.3`, `@typescript-eslint/typescript-estree › minimatch ^11.0.5`, `eslint › minimatch` and `@eslint/config-array › minimatch ^11.0.5`. Never use top-level `glob`/`minimatch` overrides and never use exact pins. Suppress **only** deepmerge GHSA-gcqx-w48m-w2h4, through a fail-closed, table-driven allowlist in `scripts/npm_audit_allowlist.py` (stdlib Python with unit tests, called from `scripts/audit_local.sh`, which replaces the inline heredoc). The entry passes only if all seven conditions hold: the advisory is the only one on the package; at least one instance is locked and every locked version is ≤ the gated version; every instance is dev-only; it has no dependents outside an explicit set (including the root package); no import from `src/` (the reachability check carried over from the old react-router entry); the **review-by date** has not passed; and only listed parents with no other advisory are popped with it. The dormant react-router entry is removed. Bump the private build-host tool pin that fails pip-audit, and keep any public-shipping text from naming it. Add a non-empty-precache assertion to `check-pwa-dist.mjs`, because an override mismatch in the workbox glob chain fails silently as an empty manifest. Migrate to **ESLint 10** flat config with rule parity: react-hooks 7 configured as the 5.x-equivalent rules, and the new `no-useless-assignment` hits fixed rather than disabled. Refresh the rest of the toolchain only within what Node 20 and current peer ranges allow (TypeScript ≤ 5.9, Vite 6.4.x, vitest 4.x, jsdom 25). Land each bump as its own reviewed commit, in two tranches: the gate fix (precache guardrail, allowlist, overrides, pin bump) is mergeable on its own, and the toolchain refresh (ESLint 10, in-range refresh, TypeScript 5.9, Playwright 1.65) follows it. ESLint rule parity is defined against the measured `recommended` diff: four rules were removed upstream, and `no-inner-declarations` is re-added for parity.
 
 ## Alternatives Considered
-
-Full detail: `.cursor/explorations/LUM-859-web-deps-security-audit.md`.
 
 - **Allowlist glob, minimatch and deepmerge; bump only js-yaml:** rejected. It suppresses two advisories whose fixes install and work today (spike-proven).
 - **Wait for upstream releases:** rejected as the primary path. The gate stays red indefinitely and deepmerge is never fixed. Upstream releases are the removal condition for each override instead.
@@ -57,10 +55,11 @@ Full detail: `.cursor/explorations/LUM-859-web-deps-security-audit.md`.
 - ESLint 10 flat config (`eslint.config.js`) with `defineConfig`; measured parity against the ESLint 8 `--print-config` dump: only `no-extra-semi` and `no-mixed-spaces-and-tabs` dropped (prettier covers both), `no-inner-declarations` re-added at `error` with `blockScopedFunctions: "disallow"`, six rules added by ESLint 10 `recommended`, no typescript-eslint rule changed; the linted-file set is the ESLint 8 set plus the one new test file.
 - Toolchain: TypeScript 5.9.3 (one typing-only fix, `Uint8Array<ArrayBuffer>` in `webPushBrowser.ts`), `vite-plugin-pwa` 2.0.0, Vite 6.4.5, Playwright 1.65.0, in-range minors; `engines.node >= 20.19.0`. The precache keeps 10 URLs and the same non-hashed set; only the hashed bundle name changed.
 - The build-host tool pin was bumped and its lock-compile flags smoke-tested into `/tmp` (exit 0, `--find-links` line present; the committed locks untouched).
-- Deviation recorded by `/verify-plan`: the eight planned per-step commits landed as one commit on `agent/lum-859` (the headless `/implement` step does not commit); the per-step gate artefacts exist under `/tmp/lum859-*` on the implementing host only. The Playwright 1.65 lane was not run on the implementing host (long-lived dev stack) — tracked as a P1 `gate:pre-main` child.
+- Deviation recorded by verification: the eight planned per-step commits landed as one commit on `agent/lum-859` (the headless implementation step does not commit); the per-step gate artefacts exist under `/tmp/lum859-*` on the implementing host only. The Playwright 1.65 lane was not run on the implementing host (long-lived dev stack) — tracked as a P1 `gate:pre-main` child.
 
 ## Status history
-- 2026-11-06: Draft created by /explore (headless, run-workflow)
-- 2026-11-06: Revised during /review-plan --arbitrate R1. The allowlist moved to a tested table in `scripts/npm_audit_allowlist.py`, with a `src/` import condition and fail-closed empty-lock and root-dependent handling. The pip-half masking and the build-host pin bump were added to Context and Decision. The expiry's planned-red consequence and the two-tranche landing were added. The ESLint parity definition now follows the measured upstream `recommended` diff. Reason: critique R1 (D2 F1/F2, D5 F1, D1 F1, D8 F3).
-- 2026-11-06: Finalised by /verify-plan — implementation confirmed decision (one process deviation: single commit instead of eight; Playwright lane deferred to a gate:pre-main child). Finalised copy at docs/decisions/223-lum-859-web-deps-security-audit.md
+- 2026-11-06: Draft created in exploration (headless, automated workflow)
+- 2026-11-06: Revised during plan review (round 1). The allowlist moved to a tested table in `scripts/npm_audit_allowlist.py`, with a `src/` import condition and fail-closed empty-lock and root-dependent handling. The pip-half masking and the build-host pin bump were added to Context and Decision. The expiry's planned-red consequence and the two-tranche landing were added. The ESLint parity definition now follows the measured upstream `recommended` diff. Reason: critique R1 (D2 F1/F2, D5 F1, D1 F1, D8 F3).
+- 2026-11-06: Finalised by verification — implementation confirmed decision (one process deviation: single commit instead of eight; Playwright lane deferred to a gate:pre-main child). Finalised copy at docs/decisions/223-lum-859-web-deps-security-audit.md
 - 2026-11-10: public-boundary wording (LUM-898).
+- 2026-12-07: References reworded for the public tree (no change to the decision).

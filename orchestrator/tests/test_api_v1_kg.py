@@ -558,7 +558,7 @@ def test_mentions_200_shape(client, kg_store, monkeypatch):
     )
     resp = client.get(f"/api/v1/kg/entities/{_EID}/mentions")
     assert resp.status_code == 200
-    assert set(resp.json()["counts"]) == {"document", "chat", "ai_tool"}
+    assert set(resp.json()["counts"]) == {"document", "chat", "ai_tool", "note"}
 
 
 def _row(**over):

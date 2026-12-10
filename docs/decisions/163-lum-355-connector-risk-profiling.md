@@ -2,8 +2,8 @@
 
 **Status:** Draft (exploration) — recommendation for review, not yet implemented
 **Created:** 2026-07-14
-**Decided by:** `/explore` (Opus 4.8), three parallel codebase surveys + AgentShield/ECC prior-art review
-**Linear:** [LUM-355](https://linear.app/lumogis/issue/LUM-355) (project: MCP & Tool Catalog; milestone v1.5; Urgent)
+**Decided by:** exploration (Opus 4.8), three parallel codebase surveys + AgentShield/ECC prior-art review
+**Linear:** LUM-355 (project: MCP & Tool Catalog; milestone v1.5; Urgent)
 **Builds on:** ADR-054 (paperless connector), ADR-153 (egress allowlist), ADR-046 (zero-telemetry)
 **Consumers / integration:** LUM-151 (trust ladder — activation gate), LUM-131 (per-action classifier — action gate), LUM-141 (safety playground), LUM-333 (connector manager UI), LUM-507 (plugin signing)
 **Prior art:** ECC AgentShield — MCP-server risk profiling (capability scope + write-paths to sensitive external systems + operational risk classification), one of 5 scan categories / 102 static rules.
@@ -16,7 +16,7 @@ Lumogis is building proprietary connectors (email, calendar, photos, git) on top
 
 AgentShield (ECC) is the cited prior art: it *profiles* each MCP server by capability scope and write-paths and emits an A–F risk classification. The key difference for Lumogis: AgentShield is a **reactive scanner**; LUM-355 wants a **proactive profile declared at registration** that actively gates activation and execution.
 
-### What the code survey found (three parallel surveys of `lumogis-app`)
+### What the code survey found (three parallel surveys of the codebase)
 
 **A connector registration seam already exists — attach, don't create.** `ConnectorSpec` / `CONNECTORS` in `orchestrator/connectors/registry.py:171-240`; its docstring explicitly sanctions additive fields (`field(default=...)`). But **there are two connector-id namespaces**: the credential registry (`ConnectorSpec`: `paperless`, `caldav`, `ntfy`, `llm_*`) and the tool registry (`ToolSpec` in `models/tool_spec.py:13`, `TOOL_SPECS` in `services/tools.py:326`: `filesystem-mcp`, `lumogis-memory`, plugin/capability connectors). They do **not** share ids, and OOP capability tools synthesise a third id form `capability.{id}` (`services/unified_tools.py:197`). A profile bolted onto `ConnectorSpec` alone would miss tool-bearing and capability connectors.
 
@@ -145,4 +145,6 @@ Profiles to author (from the ticket, with build status): paperless `medium` (bui
 
 ## Status history
 
-- **2026-07-14:** Draft created by `/explore LUM-355` (Opus 4.8). Three surveys established: a connector-registration seam exists (two id-namespaces + `capability.*`); the Ask/Do chokepoint (`check_permission`) and audit choke (`_write_audit_and_fire`) exist and take the profile now; the trust ladder (LUM-151) does not exist, blocking the activation gate; risk-tier vocabulary exists but is UI-only; zero-telemetry forces the "telemetry" integration to local audit. Recommendation: dedicated risk registry + capability-derived floor + default-deny + three readiness-sequenced arms. Awaiting review before planning.
+- **2026-07-14:** Draft created in exploration (LUM-355) (Opus 4.8). Three surveys established: a connector-registration seam exists (two id-namespaces + `capability.*`); the Ask/Do chokepoint (`check_permission`) and audit choke (`_write_audit_and_fire`) exist and take the profile now; the trust ladder (LUM-151) does not exist, blocking the activation gate; risk-tier vocabulary exists but is UI-only; zero-telemetry forces the "telemetry" integration to local audit. Recommendation: dedicated risk registry + capability-derived floor + default-deny + three readiness-sequenced arms. Awaiting review before planning.
+- 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-08: References reworded for the public tree (no change to the decision).

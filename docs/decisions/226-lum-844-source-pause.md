@@ -2,9 +2,9 @@
 **Status:** Finalised (canonical copy: `docs/decisions/226-lum-844-source-pause.md`)
 **Created:** 2026-11-06
 **Last updated:** 2026-11-06
-**Decided by:** claude-opus-5-5 (`/explore --headless LUM-844`); finalised by claude-opus-5-5 (`/verify-plan --headless LUM-844`)
+**Decided by:** claude-opus-5-5 (exploration (LUM-844)); finalised by claude-opus-5-5 (verification (LUM-844))
 **Amends:** [ADR 192](192-lum-728-paperless-mailbox-overlap.md) — the paperless external-consumer query no longer filters on `active`.
-**Linear:** [LUM-844](https://linear.app/lumogis/issue/LUM-844/a-source-can-be-deleted-but-not-paused-sourcesactive-exists-in-the)
+**Linear:** LUM-844
 
 ## Context
 
@@ -25,8 +25,6 @@ A paused source keeps its last health error, reads as paused ahead of failing (A
 - **Timed pause (`paused_until`):** needs a migration and a wake-up mechanism for an unstated need. Deferred to the issue's Later section.
 - **Skipping inside `_poll_source`:** fails "the job is gone" and adds a read on every tick.
 
-Full detail: `.cursor/explorations/LUM-844-source-pause.md`.
-
 ## Consequences
 
 - **Easier:** pause and resume are one click per row. The job list, `polling_active`, startup and `page_monitor` all agree, because they all derive from the column.
@@ -41,6 +39,7 @@ Full detail: `.cursor/explorations/LUM-844-source-pause.md`.
 - Users ask for "mute for N days". Add `paused_until` to this route, not a verb route.
 
 ## Status history
-- 2026-11-06: Draft created by /explore
-- 2026-11-06: Revised during /review-plan --arbitrate R1 — the race fix is a re-read under one in-process lock, not `RETURNING active` (Decision and Consequences); the poll-cursor claim corrected for RSS/page; added always-reconcile on `active`, `schedule_synced`, the immediate check on resume, and pause-before-purge on delete; named the reversal of the guard test's stated intent.
-- 2026-11-06: **Finalised by `/verify-plan`** — implementation confirmed the decision (re-read under one in-process lock; always-reconcile on `active`; `schedule_synced`; immediate check on resume; pause-before-purge; ADR 192 amended). Three refinements found by the implementation-time code review are recorded in the Decision: (a) a `_deleting` mark under the same lock, because pause-before-purge alone let a concurrent `PATCH {"active": true}` re-add the poll job during the purge; (b) a mailbox is restored to active when its DELETE fails, because PATCH refuses `active` on IMAP and a paused mailbox could never be resumed; (c) the `stop_on_error` clean-up runs under the lock and only when the row was not read as active.
+- 2026-11-06: Draft created in exploration
+- 2026-11-06: Revised during plan review (round 1) — the race fix is a re-read under one in-process lock, not `RETURNING active` (Decision and Consequences); the poll-cursor claim corrected for RSS/page; added always-reconcile on `active`, `schedule_synced`, the immediate check on resume, and pause-before-purge on delete; named the reversal of the guard test's stated intent.
+- 2026-11-06: **Finalised by verification** — implementation confirmed the decision (re-read under one in-process lock; always-reconcile on `active`; `schedule_synced`; immediate check on resume; pause-before-purge; ADR 192 amended). Three refinements found by the implementation-time code review are recorded in the Decision: (a) a `_deleting` mark under the same lock, because pause-before-purge alone let a concurrent `PATCH {"active": true}` re-add the poll job during the purge; (b) a mailbox is restored to active when its DELETE fails, because PATCH refuses `active` on IMAP and a paused mailbox could never be resumed; (c) the `stop_on_error` clean-up runs under the lock and only when the row was not read as active.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

@@ -8,7 +8,7 @@
 // This module is the ONLY place that decides sign-out cleanup. Every new per-member
 // client store registers here: an ephemeral store adds a step to
 // `wipeMemberClientState`; an "only copy" store (the capture outbox) carries an owner id
-// and filters by it instead. `tests/auth/storageInventory.test.ts` fails CI when a new
+// and filters by it instead (its clean rows, which the server already has, are still wiped). `tests/auth/storageInventory.test.ts` fails CI when a new
 // file touches browser storage without being classified.
 //
 // NEVER call `sessionStorage.clear()`, `localStorage.clear()` or idb-keyval `clear()`
@@ -36,6 +36,7 @@ import { clearInviteOnboardingHint } from "../api/invites";
 import { clearCachedEmailActivated } from "../features/email/activation";
 import { clearPersistedThreads } from "../features/chat/threadStore";
 import { setLastOpenConversationId } from "../features/chat/useConversations";
+import { purgeCleanRows, resetCaptureNotesModuleState } from "../pwa/captureOutbox";
 import { clearAllDrafts } from "../pwa/drafts";
 import { clearPersistedQueryCache } from "../pwa/queryPersistence";
 import {
@@ -148,6 +149,13 @@ async function runWipe(queryClient: QueryClient, opts: WipeOptions | undefined):
   await step("lastOpenChat", () => setLastOpenConversationId(null));
   // Bounded: a hung IndexedDB open must not wedge every later wipe, the splash or login.
   await step("drafts", () => bounded(clearAllDrafts(), IDB_WIPE_TIMEOUT_MS, false));
+  // LUM-977 step 2b: this tab forgets the auto-sync's single-flight and backoff, so the next member's
+  // trigger never receives the previous member's run; then every clean note row goes (rows with
+  // unsent content stay: they can be the only copy, and stay tagged with their owner).
+  await step("capture-notes-state", () => {
+    resetCaptureNotesModuleState();
+  });
+  await step("capture-notes-clean", () => bounded(purgeCleanRows(), IDB_WIPE_TIMEOUT_MS, false));
   await step("queries", () => {
     if (keep) {
       const keepHash = hashKey(keep);

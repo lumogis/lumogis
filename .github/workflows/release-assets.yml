@@ -25,8 +25,8 @@
 # releases/latest/download/ keeps serving the previous pair. A re-dispatch is idempotent and completes a run that
 # stopped part-way (for example while `release` was being moved).
 #
-# Dispatch only. Kept in lumogis-app for the export; every job is guarded on
-# github.repository (ADR 261). Third-party actions: immutable SHA pins (ADR 037).
+# Dispatch only. Every job is guarded on `github.repository == 'lumogis/lumogis'`, so
+# it runs only in this repository (ADR 261). Third-party actions: immutable SHA pins (ADR 037).
 
 name: Release assets
 

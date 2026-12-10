@@ -22,9 +22,9 @@ export { KG_DOCS_URL } from "../../copy/docLinks";
 
 export const ADMIN_DIAGNOSTICS_PATH = "/settings/diagnostics";
 
-/** Same lines as the header of docker-compose.premium.yml. */
+/** Same lines as the header of docker-compose.graph.yml. */
 export const ENABLE_ENV_LINES: string[] = [
-  "COMPOSE_FILE=docker-compose.yml:docker-compose.falkordb.yml:docker-compose.premium.yml",
+  "COMPOSE_FILE=docker-compose.yml:docker-compose.falkordb.yml:docker-compose.graph.yml",
   "GRAPH_MODE=service",
   "KG_SERVICE_URL=http://lumogis-graph:8001",
   "GRAPH_WEBHOOK_SECRET=<a long random value>",

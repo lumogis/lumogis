@@ -8,34 +8,33 @@ Because there is no mechanism.
 
 Lumogis runs on your hardware. Your documents, your voice captures,
 your sessions — they live on your machine.
-There is no Lumogis server to send data to.
+Lumogis sends no telemetry. The connections it does make to the outside are each
+listed below, and the one Lumogis service among them, the name service for a
+secure home address, is opt-in.
 
 ## How to verify
 
 1. The orchestrator source code is published under AGPL v3:
    https://github.com/lumogis/lumogis
-2. Search the codebase for any analytics libraries:
-```bash
-   grep -r "posthog\|mixpanel\|amplitude\|segment\|analytics" orchestrator/
-```
-   Expected result: no matches.
-3. Run Lumogis with a network monitor (Wireshark, Little Snitch, mitmproxy)
-   and observe: no unexpected outbound connections.
+2. In a checkout: `make verify-no-telemetry`. It searches `orchestrator/` for the
+   analytics libraries `posthog`, `mixpanel` and `amplitude`, and prints `OK` when
+   there are none.
+3. On any install, including one from the Release files: run Lumogis with a network
+   monitor (Wireshark, Little Snitch, mitmproxy) on the host, and compare the
+   outbound connections you see with the list below.
 
 ## What does leave your machine (with your knowledge)
 
 When you configure a cloud LLM provider (Anthropic, OpenAI, etc.)
 and use cloud routing:
 - Document excerpts are sent to that provider's API for processing
-- This is disclosed in the UI before each cloud-routed query
+- The chat shows which model answers, and local models are marked. Online AI is
+  off until an admin allows it and there is an API key for the service, and
+  privacy mode can keep a member on local models. There is no separate notice
+  before each message
 - You can disable cloud routing entirely in **Settings → AI models** (the Online AI section, for admins)
 - A member's personal instructions (Settings → How Lumogis answers you) are part of the system prompt of every chat of that member, so they go to an online model along with the message when you pick one and privacy mode allows it. They are not sent anywhere else, and nothing new is contacted.
 - Files and photos attached in a chat, including those attached earlier in the same chat, go to an online model when you pick one for that chat and privacy mode allows it; photos are sent as resized copies without location or camera data.
-
-When you use Tailscale for remote access:
-- Your device registers with Tailscale's coordination server
-- Traffic itself is peer-to-peer encrypted
-- This is Tailscale's behaviour, not Lumogis's
 
 When speech-to-text is on (it is in an install from the Release files):
 - The speech engine (Speaches) downloads the speech model from `huggingface.co`
@@ -81,13 +80,3 @@ When you connect something yourself (all off until you set them up):
 
 Everything else stays on your machine. Lumogis has no analytics and sends nothing
 about how you use it to anyone.
-
-## Comparison
-
-| Product     | Analytics | Opt-out? |
-| ----------- | --------- | -------- |
-| Lumogis     | None      | N/A      |
-| Thunderbolt | PostHog   | Yes      |
-| Jan         | Opted-out | Yes      |
-| Khoj Cloud  | Standard  | Yes      |
-| ChatGPT     | Extensive | Limited  |

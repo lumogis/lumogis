@@ -40,7 +40,7 @@ on:
       # is "requires one". Listed here so changes to it still trigger this lane.
       - "orchestrator/tests/test_paperless_guard.py"
       - "orchestrator/tests/fixtures/paperless/**"
-      - "docker-compose.paperless-test.yml"
+      - "tests/compose/docker-compose.paperless-test.yml"
       - ".github/workflows/paperless-integration.yml"
       - "postgres/migrations/**"
   push:
@@ -58,7 +58,7 @@ on:
       # is "requires one". Listed here so changes to it still trigger this lane.
       - "orchestrator/tests/test_paperless_guard.py"
       - "orchestrator/tests/fixtures/paperless/**"
-      - "docker-compose.paperless-test.yml"
+      - "tests/compose/docker-compose.paperless-test.yml"
       - ".github/workflows/paperless-integration.yml"
       - "postgres/migrations/**"
   # The weekly `schedule:` that shipped here has been REMOVED, deliberately.

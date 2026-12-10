@@ -1,6 +1,6 @@
 # What Lumogis knows
 
-The **What Lumogis knows** page lists the entries Lumogis has learned from your documents, chats and notes: people, organisations, projects, concepts and anything else it found. Open it from **Search → Browse what Lumogis knows**.
+The **What Lumogis knows** page lists the entries Lumogis has learned from your documents and chats: people, organisations, projects, concepts and anything else it found. Open it from **Search → Browse what Lumogis knows**.
 
 It works the same whether the knowledge graph is switched on or off.
 
@@ -132,6 +132,17 @@ An entry another household member shared is not yours to delete, so the entry pa
 - **Switching off and deleting.** The switch keeps what you wrote but stops using it. Emptying both boxes and saving removes the text, and deleting your account deletes it. A line by the chat box tells you while they are on, with a link to change them.
 - **What they cannot do.** They do not change what Lumogis may do for you (Ask and Do), your privacy setting, or which documents you can reach.
 
+## Your chats
+
+- **Saved as you go.** Lumogis Web saves your chats on your own Lumogis, on your household's hardware. There is no switch to turn this on. If an online AI service answers (see **Settings → AI models**), your messages are also sent to that service.
+- **What is not saved.** A **Temporary chat** is not saved. A chat that another app sends through the chat API without a chat id is not saved either.
+- **Documents an answer cites.** A saved answer keeps the list of documents it cited. Deleting or un-sharing a document later does not change answers already saved, nor the text they quoted from it. Deleting the chat removes both.
+- **Edited and regenerated messages.** Every earlier version of a message is kept, behind the version switcher and in your data download, until you delete the whole chat.
+- **Deleting a chat.** **Delete chat** removes its messages, its summary, and its search and knowledge graph entries, everywhere.
+- **Removing a member.** Deleting a member does not yet remove their chats or most of their other data. (Their personal instructions are deleted.)
+
 ## For operators
 
 The page uses these routes under `/api/v1/kg`: `GET /entities`, `GET /entities/{id}/mentions` and `PATCH /entities/{id}`, plus, for merging, `POST /entities/{id}/merge`, `GET /entities/{id}/history`, `POST /merges/{id}/undo` and `POST /entities/{id}/mentions/move`. For delete and Hide: `DELETE /entities/{id}?version=N`, `POST` and `DELETE /entities/{id}/hide`, `GET /name-rules` and `POST /name-rules/remove`. The won't-learn list lives in `entity_name_rules` (action `block`; migration 084 also adds `entity_hidden` and `entity_deletions`, retry records of ids only). A delete clears the search points and the graph node in the background and retries every 5 minutes. Undo records live in the `entity_merges` table (migration 083). They are not part of the per-user export or the admin JSON backup; `make backup` includes them. They read Postgres only, identical with `GRAPH_MODE` set to `disabled`, `inprocess` or `service`. See the [reference manual](../LUMOGIS_REFERENCE_MANUAL.md) §8.
+
+Chats are stored in the Postgres tables `web_conversations` and `web_messages`, including every earlier version of an edited or regenerated message; a saved answer's cited documents are kept with it as file path, chunk number and score. `DELETE /api/v1/conversations/{id}` hard-deletes a chat and also works for a chat that has no summary yet. A chat request with no `conversation_id` is not saved.

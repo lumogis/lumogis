@@ -34,6 +34,13 @@ def sanitize_upload_basename(filename: str | None) -> str:
 
 
 def stored_upload_path(*, user_id: str, file_id: str, basename: str) -> Path:
+    """The absolute, resolved path for a member's upload.
+
+    A file stored here with no ``file_index`` row is reported by the Data check as
+    ``file_untracked`` unless its row is one of the tracked sources in
+    ``services/integrity/checks.py`` (``iter_file_untracked`` and ``_tracked``). A new
+    caller must add its path column there (LUM-1051).
+    """
     _reject_unsafe_path_component(user_id, field="user_id")
     dest_dir = config.get_uploads_path() / user_id
     dest_dir.mkdir(parents=True, exist_ok=True)

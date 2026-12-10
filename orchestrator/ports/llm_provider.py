@@ -20,7 +20,17 @@ class LLMProvider(Protocol):
         tools: list[dict] | None = None,
         system: str | None = None,
         max_tokens: int = 4096,
-    ) -> LLMResponse: ...
+        temperature: float | None = None,
+    ) -> LLMResponse:
+        """Return one complete reply.
+
+        ``temperature=None`` means "provider default": nothing is sent. Callers pass a value
+        only for JSON tasks (LUM-1063: entity extraction asks for 0.2). Some cloud reasoning
+        models reject any value but their default with HTTP 400, so don't pass it on a path a
+        cloud model can serve without checking. A wrapper must forward it only when it is not
+        ``None``, so a provider written before this keyword still works.
+        """
+        ...
 
     def chat_stream(
         self,

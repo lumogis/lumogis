@@ -3,7 +3,7 @@
 **Status:** Finalised
 **Created:** 2026-06-08
 **Last updated:** 2026-06-08
-**Decided by:** /explore LUM-449; finalised /verify-plan LUM-449
+**Decided by:** exploration (LUM-449); finalised verification (LUM-449)
 
 ## Context
 
@@ -24,7 +24,7 @@ SPA routes promoted to **`/api/v1/admin/ollama/*`** by **LUM-451** (ADR-088); le
 
 ## Alternatives Considered
 
-- **SSE proxy** — connection-bound; poor tab-refresh UX (see exploration).
+- **SSE proxy** — connection-bound; poor tab-refresh UX.
 - **batch_queue / Celery** — overkill for rare admin pulls.
 - **In-memory job map** — lost on orchestrator restart.
 
@@ -44,5 +44,6 @@ SPA routes promoted to **`/api/v1/admin/ollama/*`** by **LUM-451** (ADR-088); le
 
 ## Status history
 
-- 2026-06-08: Draft created by /explore LUM-449
-- 2026-06-08: Finalised by /verify-plan LUM-449 — implementation confirmed
+- 2026-06-08: Draft created in exploration (LUM-449)
+- 2026-06-08: Finalised by verification (LUM-449) — implementation confirmed
+- 2026-12-07: References reworded for the public tree (no change to the decision).

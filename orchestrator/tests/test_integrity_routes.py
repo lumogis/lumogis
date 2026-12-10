@@ -123,7 +123,6 @@ class RouteStore:
     def __init__(self) -> None:
         self.file_rows: dict[int, dict] = {}
         self.attachments: dict[str, dict] = {}
-        self.indexed_captures: set[str] = set()
 
     def fetch_one(self, query, params=None):
         q = " ".join(query.split())
@@ -143,8 +142,6 @@ class RouteStore:
                 for i, r in self.file_rows.items()
                 if i in params[0] and r.get("scope", "personal") == "personal"
             ]
-        if "FROM captures WHERE id::text = ANY(%s) AND status = 'indexed'" in q:
-            return [{"id": c} for c in params[0] if c in self.indexed_captures]
         return []
 
     def execute(self, query, params=None):  # pragma: no cover - actions never write here
@@ -333,8 +330,13 @@ def test_inbox_and_library_findings_are_informational(env) -> None:
     assert got["inbox"]["informational"] is True and got["uploads"]["informational"] is False
 
 
-def test_missing_capture_on_indexed_capture_offers_no_remove(env) -> None:
-    env.ms.indexed_captures.add("cap-1")
+def test_missing_capture_of_a_note_offers_remove(env) -> None:
+    """LUM-977: every capture is a note, and its attachments can be removed."""
+    env.ms.attachments["a1"] = {"id": "a1", "capture_id": "cap-1", "user_id": "u1"}
+    removed: list[dict] = []
+    env.monkeypatch.setattr(
+        captures, "delete_capture_attachment", lambda ms_, **kw: removed.append(kw)
+    )
     f = env.rep.add(
         kind="file_missing",
         area="captures",
@@ -345,9 +347,10 @@ def test_missing_capture_on_indexed_capture_offers_no_remove(env) -> None:
         },
     )
     listed = env.client.get("/api/v1/admin/integrity/findings").json()["findings"][0]
-    assert listed["actions"] == [] and "already saved to memory" in listed["actions_note"]
+    assert listed["actions"] == ["remove"]
     r = _post_action(env, f["id"], "remove")
-    assert r.status_code == 409 and r.json()["error"] == "action_not_applicable"
+    assert r.status_code == 200
+    assert removed == [{"user_id": "u1", "capture_id": "cap-1", "attachment_id": "a1"}]
     assert env.calls.deleted_attachments == []
 
 
@@ -500,13 +503,13 @@ def test_remove_missing_document_calls_purge_as_the_row_owner(env) -> None:
     assert env.calls.purged == [{"user_id": "owner-from-row", "id": 5}]
 
 
-def test_remove_missing_capture_maps_the_services_409(env) -> None:
+def test_remove_missing_capture_maps_the_services_error(env) -> None:
     env.ms.attachments["a1"] = {"id": "a1", "capture_id": "c1", "user_id": "u1"}
     env.monkeypatch.setattr(
         captures,
         "delete_capture_attachment",
         lambda *a, **k: (_ for _ in ()).throw(
-            HTTPException(409, detail={"error": "capture_indexed"})
+            HTTPException(404, detail={"error": "capture_not_found"})
         ),
     )
     f = env.rep.add(
@@ -519,7 +522,7 @@ def test_remove_missing_capture_maps_the_services_409(env) -> None:
         },
     )
     r = _post_action(env, f["id"], "remove")
-    assert r.status_code == 409 and r.json()["error"] == "capture_indexed"
+    assert r.status_code == 404 and r.json()["error"] == "capture_not_found"
     assert env.rep.findings[f["id"]]["resolved_at"] is None
 
 

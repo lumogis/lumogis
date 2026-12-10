@@ -4,10 +4,8 @@
 **Created:** 2026-06-18  
 **Last updated:** 2026-06-18  
 **Decided by:** as-shipped implementation (retrospective)  
-**Finalised by:** /record-retro 2026-06-18 (Composer)  
+**Finalised by:** retrospective 2026-06-18 (Composer)  
 **Plan:** none — shipped via Claude Code web batch on `integration/claude-2026-06-batch`  
-**Exploration:** `.cursor/explorations/lum_160_document_purge_followups_retro.md`  
-**Draft mirror:** `.cursor/adrs/lum-160-document-purge-followups.md`  
 **Parent ADR:** `docs/decisions/101-lum-160-document-library-ui.md` (amended on integration branch)
 
 ## Context
@@ -43,7 +41,7 @@ ADR-101 is amended in-repo to record tombstone, entity GC, and test posture.
 
 ## Linear linkage (Product OS)
 
-- **LUM-500**, **LUM-501**, **LUM-502**, **LUM-503**, **LUM-499**, **LUM-505** — evidence on `integration/claude-2026-06-batch`; Linear may show Done before `dev` merge — post SHA evidence via `/linear-update comment`.
+- **LUM-500**, **LUM-501**, **LUM-502**, **LUM-503**, **LUM-499**, **LUM-505** — evidence on `integration/claude-2026-06-batch`; Linear may show Done before `dev` merge — post SHA evidence on the issues.
 
 ## Testing retrospective
 
@@ -53,4 +51,5 @@ ADR-101 is amended in-repo to record tombstone, entity GC, and test posture.
 
 ## Status history
 
-- 2026-06-18: Finalised by `/record-retro` (retrospective).
+- 2026-06-18: Finalised by retrospective.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

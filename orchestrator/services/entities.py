@@ -57,6 +57,14 @@ def resolve_relation_source_id(entity_row: dict) -> str:
     return pf if pf else entity_row["entity_id"]
 
 
+# Sampling temperature for extraction (LUM-1063). With none sent, Ollama 0.20.3's /v1 ran
+# at 1.0 and about 40% of llama3.2:3b replies on the release-smoke document were not a JSON
+# array. Not 0: the retry below would get the same broken reply again. Safe to send because
+# the task is local_only (task_models.py); some cloud reasoning models reject any
+# non-default temperature with HTTP 400 (pinned by test_entity_extraction_stays_local_only).
+# Measured in an extraction-temperature benchmark (LUM-1063).
+_EXTRACT_TEMPERATURE = 0.2
+
 _EXTRACT_PROMPT = """\
 Extract all named entities from the text below. For each entity, identify:
 - name: the exact name as it appears in the text (do NOT translate — preserve the original language)
@@ -79,11 +87,57 @@ Text to analyse:
 """
 
 
-def extract_entities(session_text: str, *, user_id: str | None = None) -> list[ExtractedEntity]:
+class EntityExtractionFailed(RuntimeError):
+    """Strict extraction: the model call, the reply or its parsing failed.
+
+    Messages are fixed strings: they reach the batch queue's ``error`` column and
+    logs, so they never carry source text.
+    """
+
+
+class EntityExtractionUnavailable(RuntimeError):
+    """Strict extraction: no model resolves for this member (a setup problem)."""
+
+
+class EntityStoreFailed(RuntimeError):
+    """``store_entities(raise_on_error=True)``: an entry could not be stored.
+
+    The message names the error type only, never the entry (LUM-966).
+    """
+
+
+def entity_extraction_model(user_id: str | None) -> str | None:
+    """The model a member's entity extraction would run on, or ``None``.
+
+    ``None`` means none resolves: none configured, privacy mode blocks the task's
+    model, or its credential is missing or unusable.
+    """
+    from services.connector_credentials import ConnectorNotConfigured
+    from services.connector_credentials import CredentialUnavailable
+    from services.privacy_mode import resolve_job_model
+
+    try:
+        return resolve_job_model(
+            task_models.resolve_task_model("entity_extraction", user_id=user_id), user_id
+        )
+    except (ConnectorNotConfigured, CredentialUnavailable) as exc:
+        _log.warning("entity_extraction_model: no usable credential (user=%s): %s", user_id, exc)
+        return None
+
+
+def extract_entities(
+    session_text: str, *, user_id: str | None = None, strict: bool = False
+) -> list[ExtractedEntity]:
     """Call the local model to extract named entities from session text.
 
     Returns a list of ExtractedEntity objects. Returns an empty list on
     any LLM or parse failure (never raises — caller continues without entities).
+
+    ``strict=True`` is for a caller that **removes** links the result does not
+    name: "found nothing" and "failed" must not look alike there. It raises
+    :class:`EntityExtractionUnavailable` when no model resolves and
+    :class:`EntityExtractionFailed` on a model, parse or truncation failure, and
+    returns ``[]`` only for a real empty answer.
 
     Plan llm_provider_keys_per_user_migration Pass 2.10: ``user_id`` is
     threaded into ``get_llm_provider`` so a future switch to a cloud model
@@ -99,14 +153,13 @@ def extract_entities(session_text: str, *, user_id: str | None = None) -> list[E
 
     from services.connector_credentials import ConnectorNotConfigured
     from services.connector_credentials import CredentialUnavailable
-    from services.privacy_mode import resolve_job_model
 
+    job_model = entity_extraction_model(user_id)
+    if not job_model:
+        if strict:
+            raise EntityExtractionUnavailable("entity extraction: no model resolves")
+        return []
     try:
-        job_model = resolve_job_model(
-            task_models.resolve_task_model("entity_extraction", user_id=user_id), user_id
-        )
-        if not job_model:
-            return []
         provider = config.get_llm_provider(job_model, user_id=user_id)
     except ConnectorNotConfigured as exc:
         _log.warning(
@@ -114,6 +167,8 @@ def extract_entities(session_text: str, *, user_id: str | None = None) -> list[E
             user_id,
             exc,
         )
+        if strict:
+            raise EntityExtractionUnavailable("entity extraction: no credential") from None
         return []
     except CredentialUnavailable as exc:
         _log.warning(
@@ -121,6 +176,8 @@ def extract_entities(session_text: str, *, user_id: str | None = None) -> list[E
             user_id,
             exc,
         )
+        if strict:
+            raise EntityExtractionUnavailable("entity extraction: unusable credential") from None
         return []
     try:
         data = None
@@ -133,6 +190,7 @@ def extract_entities(session_text: str, *, user_id: str | None = None) -> list[E
                     "Never translate entity names — preserve the original language."
                 ),
                 max_tokens=1024,
+                temperature=_EXTRACT_TEMPERATURE,
             )
             # A cut-off answer is not retried: the same max_tokens would cut it again.
             response = llm_truncation.require_complete(response, task="entity_extraction")
@@ -153,18 +211,27 @@ def extract_entities(session_text: str, *, user_id: str | None = None) -> list[E
             _log.warning(
                 "Entity extraction: reply was not a JSON array (attempt %d of 2)", attempt + 1
             )
-        if data is None:
-            return []
-
-        entities = [e for e in (_clean_extracted_item(item) for item in data) if e is not None]
-        if len(entities) < len(data):
-            _log.info("Entity extraction: dropped %d unusable item(s)", len(data) - len(entities))
-        _log.info("Extracted %d entities from session text", len(entities))
-        return entities
+        if data is not None:
+            entities = [e for e in (_clean_extracted_item(item) for item in data) if e is not None]
+            if len(entities) < len(data):
+                _log.info(
+                    "Entity extraction: dropped %d unusable item(s)", len(data) - len(entities)
+                )
 
     except Exception as exc:
-        _log.warning("Entity extraction failed: %s", exc)
+        # Strict callers' text is private to one member: the error type only.
+        _log.warning("Entity extraction failed: %s", type(exc).__name__ if strict else exc)
+        if strict:
+            raise EntityExtractionFailed("entity extraction: model call failed") from None
         return []
+
+    # A reply with items and not one usable entity is a broken reply, not "nothing".
+    if data is None or (strict and data and not entities):
+        if strict:
+            raise EntityExtractionFailed("entity extraction: reply was not usable")
+        return []
+    _log.info("Extracted %d entities from session text", len(entities))
+    return entities
 
 
 # Words a model writes where it means "nothing" (seen in the wild: "aliases": ["null"]).
@@ -260,14 +327,15 @@ def store_entities(
     user_id: str = "default",
     *,
     skip_quality_gate: bool = False,
+    raise_on_error: bool = False,
 ) -> list[str]:
     """Persist extracted entities to Postgres + Qdrant and fire hooks.
 
     For each entity, resolve_entity() decides whether to merge, create new,
     or log as ambiguous. Ambiguous matches are written to review_queue AND
     stored as a separate entity. MENTIONED_IN_SESSION / MENTIONED_IN_DOCUMENT
-    / MENTIONED_IN_MEMORY relations are always recorded regardless of
-    resolution outcome.
+    / MENTIONED_IN_MEMORY / MENTIONED_IN_NOTE relations are always recorded
+    regardless of resolution outcome. NOTE evidence ids are ``captures.id``.
 
     ``skip_quality_gate`` (LUM-291): when True, the LLM-extraction quality gate
     (``score_and_filter_entities``) is bypassed and each entity is given
@@ -288,7 +356,10 @@ def store_entities(
     is written (fail closed): callers retry or re-queue.
 
     Returns the list of resolved entity_id UUIDs (one per entity, in order).
-    Failed entities are skipped and excluded from the returned list.
+    Failed entities are skipped and excluded from the returned list, unless
+    ``raise_on_error`` is True: then the first one raises
+    :class:`EntityStoreFailed` (for a caller that removes links the returned list
+    does not name). Quality-gate and name-rule skips never raise.
     """
     if not entities:
         return []
@@ -331,6 +402,8 @@ def store_entities(
                 entity.entity_type,
                 type(exc).__name__,
             )
+            if raise_on_error:
+                raise EntityStoreFailed(f"entity store failed: {type(exc).__name__}") from None
 
     if entity_ids:
         new_violations = entity_constraints.run_batch_constraints(entity_ids, user_id)
@@ -455,6 +528,7 @@ def _upsert_entity(
     relation_type = {
         "SESSION": "MENTIONED_IN_SESSION",
         "MEMORY": "MENTIONED_IN_MEMORY",  # LUM-291 — MCP-originated provenance
+        "NOTE": "MENTIONED_IN_NOTE",  # "Learn from this note"; evidence_id = captures.id
     }.get(evidence_type, "MENTIONED_IN_DOCUMENT")
 
     # LUM-994 — once per evidence. A re-summary of a growing chat and a re-read of
@@ -656,6 +730,114 @@ def _upsert_entity(
         is_staged=bool(entity.is_staged) if entity.is_staged is not None else False,
     )
     return entity_id
+
+
+# ----------------------------------------------------------------------
+# What one piece of evidence contributed: shared by document re-read and purge,
+# and by "Learn from this note".
+# ----------------------------------------------------------------------
+
+
+def prune_stale_entity_relations(
+    ms,
+    *,
+    evidence_type: str,
+    evidence_id: str,
+    user_id: str,
+    keep_entity_ids: list[str],
+) -> list[str]:
+    """Drop this evidence's relations to entries not in ``keep_entity_ids``.
+
+    A new pass only INSERTs ``entity_relations`` rows (``ON CONFLICT DO NOTHING``),
+    so without this a link the latest pass did not find would stay. Returns the
+    personal ``entity_id`` values whose relations were removed.
+    """
+    if not evidence_id or not user_id:
+        return []
+    rows = ms.fetch_all(
+        """
+        SELECT source_id
+        FROM entity_relations
+        WHERE evidence_type = %s
+          AND evidence_id = %s
+          AND user_id = %s
+          AND NOT (source_id = ANY(%s::uuid[]))
+        """,
+        (evidence_type, evidence_id, user_id, keep_entity_ids or []),
+    )
+    if not rows:
+        return []
+    removed = [str(r["source_id"]) for r in rows]
+    ms.execute(
+        """
+        DELETE FROM entity_relations
+        WHERE evidence_type = %s
+          AND evidence_id = %s
+          AND user_id = %s
+          AND source_id = ANY(%s::uuid[])
+        """,
+        (evidence_type, evidence_id, user_id, removed),
+    )
+    return removed
+
+
+# The evidence kinds whose orphans are collected; an unknown type is a ValueError.
+_ORPHAN_EVIDENCE_TYPES = frozenset({"DOCUMENT", "NOTE"})
+
+_NOT_TYPED_LINKED_SQL = (
+    " AND NOT EXISTS ("
+    "  SELECT 1 FROM entity_edges ee "
+    "  WHERE ee.user_id = e.user_id"
+    "  AND (ee.src_entity_id = e.entity_id::text OR ee.dst_entity_id = e.entity_id::text)"
+    ")"
+)
+
+
+def orphan_entry_ids(
+    ms,
+    *,
+    user_id: str,
+    evidence_type: str,
+    evidence_id: str,
+    keep_linked: bool = False,
+) -> list:
+    """The member's entries whose only mention is this piece of evidence.
+
+    Call it while the evidence's relations still exist. An entry the member shared
+    themselves is never an orphan; ``keep_linked`` also keeps one that has a typed
+    link (``entity_edges``).
+    """
+    if evidence_type not in _ORPHAN_EVIDENCE_TYPES:
+        raise ValueError(f"orphan_entry_ids: unsupported evidence type {evidence_type!r}")
+    # SCOPE-EXEMPT: inline entity GC targets personal entities for the deleting user.
+    sql = (
+        "SELECT e.entity_id FROM entities e "
+        "WHERE e.user_id = %s AND e.scope = 'personal' "
+        "AND e.entity_id IN ("
+        "  SELECT DISTINCT er.source_id FROM entity_relations er "
+        "  WHERE er.evidence_id = %s AND er.evidence_type = %s"
+        "  AND er.user_id = %s"
+        ") "
+        "AND NOT EXISTS ("
+        "  SELECT 1 FROM entity_relations er2 "
+        "  WHERE er2.source_id = e.entity_id AND er2.user_id = %s"
+        "  AND NOT (er2.evidence_id = %s AND er2.evidence_type = %s)"
+        ") "
+        # LUM-581 / ADR-158: a direct user share (or 'multiple' with a surviving
+        # direct share) must survive — the personal row is the FK parent of the
+        # shared projection (ON DELETE CASCADE). Orphan GC must not delete it.
+        "AND NOT EXISTS ("
+        "  SELECT 1 FROM entities sh "
+        "  WHERE sh.published_from = e.entity_id AND sh.scope = 'shared' "
+        "  AND sh.share_origin IN ('user', 'multiple')"
+        ")"
+    )
+    if keep_linked:
+        sql += _NOT_TYPED_LINKED_SQL
+    rows = ms.fetch_all(
+        sql, (user_id, evidence_id, evidence_type, user_id, user_id, evidence_id, evidence_type)
+    )
+    return [r["entity_id"] for r in (rows or [])]
 
 
 # ----------------------------------------------------------------------

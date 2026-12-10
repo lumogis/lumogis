@@ -1,4 +1,4 @@
-# Debug test runners (LUM-377)
+# Debug test runners
 
 Summary-first wrappers around existing **`make`** targets. Full output is teed to
 **`target/debug-logs/`** (gitignored); stdout shows a short summary.
@@ -21,12 +21,6 @@ Integration, RC, graph-parity, restart-e2e, and web e2e require an explicit opt-
 LUMOGIS_DEBUG_HEAVY=1 ./scripts/debug/cli.sh integration rc
 ./scripts/debug/web.sh e2e --heavy
 ```
-
-## Release gates
-
-**`make verify-public-rc`** and **`make verify-public-rc-full`** are **not** wrapped
-here — run them directly on the release line. They appear in **`make test-list`**
-with `wrapper: none`.
 
 ## Environment
 

@@ -6,7 +6,7 @@
 // stack once, and every other spec then runs against the claimed install.
 //
 // Runs only against an UNCLAIMED Lumogis (a fresh checkout stack: `cp .env.example .env`,
-// `docker compose up -d`, nobody has opened it yet; in CI, docker-compose.web-e2e-fresh.yml).
+// `docker compose up -d`, nobody has opened it yet; in CI, tests/compose/docker-compose.web-e2e-fresh.yml).
 // Skipped unless LUMOGIS_E2E_SETUP_BASE_URL is set, because the claim happens once per install
 // and cannot be repeated against a shared smoke stack.
 //

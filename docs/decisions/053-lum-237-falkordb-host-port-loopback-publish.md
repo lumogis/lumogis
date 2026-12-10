@@ -3,8 +3,8 @@
 **Status:** Accepted
 **Created:** 2026-05-21
 **Last updated:** 2026-05-21
-**Decided by:** `/explore --headless` LUM-237 (draft); **`/verify-plan --headless`** finalisation
-**Linear:** [LUM-237](https://linear.app/lumogis/issue/LUM-237/falkordb-not-port-mapped-to-host-make-m1-compat-with-retry-requires)
+**Decided by:** exploration LUM-237 (draft); verification finalisation
+**Linear:** LUM-237
 
 ## Context
 
@@ -30,8 +30,6 @@ Canonical host URL for compat-gate runs: **`redis://127.0.0.1:6380`**. Document 
 - **Separate `docker-compose.falkordb-host.yml` overlay** — rejected (operator friction).
 - **Makefile auto-discovers container IP** — rejected (brittle across Docker setups).
 - **Publish on `0.0.0.0`** — rejected; unauthenticated Redis must not be LAN-reachable.
-
-Full comparison: `.cursor/explorations/LUM-237-falkordb-host-port.md`.
 
 ## Consequences
 
@@ -64,5 +62,6 @@ No changes to: **`docker-compose.premium.yml`**, **`docker-compose.public-rc-sta
 
 ## Status history
 
-- **2026-05-21:** Finalised by **`/verify-plan --headless`** — `make test` **1744** passed / **51** skipped (orchestrator) + stack-control **11** passed (**`PYTHON=.venv/bin/python`**); **`make compose-policy-check`** exit **0**; merged **`check_compose_policy.py`** (base + `docker-compose.falkordb.yml`) exit **0**; **`FALKORDB_URL=redis://127.0.0.1:6380 RUN_M1_COMPAT=1 make m1-compat-with-retry`** green after **`docker compose … up -d falkordb`** (first pytest attempt flaked **`test_ping`**, Makefile retry path passed).
-- **2026-05-21:** Draft created by **`/explore --headless`** LUM-237; **`/review-plan --self`** aligned § Touchpoints with orchestrator docstrings.
+- **2026-05-21:** Finalised by verification — `make test` **1744** passed / **51** skipped (orchestrator) + stack-control **11** passed (**`PYTHON=.venv/bin/python`**); **`make compose-policy-check`** exit **0**; merged **`check_compose_policy.py`** (base + `docker-compose.falkordb.yml`) exit **0**; **`FALKORDB_URL=redis://127.0.0.1:6380 RUN_M1_COMPAT=1 make m1-compat-with-retry`** green after **`docker compose … up -d falkordb`** (first pytest attempt flaked **`test_ping`**, Makefile retry path passed).
+- **2026-05-21:** Draft created in exploration LUM-237; plan review aligned § Touchpoints with orchestrator docstrings.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

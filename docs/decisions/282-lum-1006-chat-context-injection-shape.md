@@ -2,11 +2,8 @@
 **Status:** Finalised (placement amended by [ADR 302](302-lum-1054-block-before-history.md))
 **Created:** 2026-11-23
 **Last updated:** 2026-12-02
-**Decided by:** claude-opus-5-5 (/explore --headless LUM-1006); revised at /review-plan --arbitrate R1; finalised by /verify-plan --headless
-**Linear:** [LUM-1006](https://linear.app/lumogis/issue/LUM-1006/chat-answers-describe-the-injected-excerpts-instead-of-answering-from)
-**Plan:** `.cursor/plans/LUM-1006-chat-context-injection-shape.plan.md`
-**Exploration:** `.cursor/explorations/LUM-1006-chat_context_injection_shape.md`
-**Draft mirror:** `.cursor/adrs/LUM-1006-chat_context_injection_shape.md`
+**Decided by:** claude-opus-5-5 (exploration (LUM-1006)); revised at plan review (round 1); finalised by verification
+**Linear:** LUM-1006
 **Amends:** [ADR 039](039-document-injection-sanitisation.md) §3 (assistant scaffolding lines) and [ADR 066](066-lum-124-memory-as-hint.md) (where the memory hint lives). Checks the revisit condition in [ADR 280](280-chat-auto-rag-default-on.md) ("the injected message shape changes").
 
 ## Context
@@ -117,16 +114,17 @@ Instructions and material travel separately.
 - A capability gets write tools that can run in the same turn as injected material (LUM-976). Then re-check that nothing in the note grants the block authority.
 
 ## Status history
-- 2026-11-23: Draft created by /explore (headless, LUM-1006).
-- 2026-11-23: Revised during /review-plan --arbitrate R1:
+- 2026-11-23: Draft created in exploration (headless, LUM-1006).
+- 2026-11-23: Revised during plan review (round 1):
   - the adapter merge moved into the Decision;
   - the not-found rule moved into `SYSTEM_PROMPT_NO_TOOLS`;
   - the wrap bypass was closed;
   - the sanitiser-off limit and the token cost were recorded;
   - the harness was committed.
-- 2026-11-23: Finalised by /verify-plan --headless. The implementation matches the Decision. Deviations are wording and test details only:
+- 2026-11-23: Finalised by verification. The implementation matches the Decision. Deviations are wording and test details only:
   - the note adds "has" to the not-provided list and a greeting/thanks sentence, found by the Pass 0 wording round;
   - the forged-tag test asserts that every real tag is `trusted='false'` instead of the literal `trusted='true'` being absent, because escaping only changes `<` and `>`.
 - 2026-12-02: **Amended by [ADR 302](302-lum-1054-block-before-history.md)** (LUM-1054). The block now goes above the chat history (after any leading system messages), and right before the question only when the kept history plus the question overshoot the history budget plus the response share. The Alternatives line rejecting "the block at the top of the chat" and the Consequence "front truncation drops it last" no longer hold as written: the fallback keeps the block from being dropped first. The note's opening clause follows the position; the plain block gains an end line.
 
   Numbered 282 because 281 is taken by LUM-994 (ADR 281) on its branch.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

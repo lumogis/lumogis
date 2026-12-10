@@ -1014,13 +1014,6 @@ def test_previous_picks_newest_stable_below_base():
     assert smoke.previous_version("0.13.0", rel) == ""
 
 
-def test_every_catalogue_id_is_in_the_checklist():
-    text = (_ROOT / "docs" / "RELEASE-MANUAL-CHECKLIST.md").read_text()
-    synthesised = {"RUNNER-DISK", "SUITE-MISSING", "RESULTS-INVALID", "RESULTS-DUPLICATE"}
-    missing = [i for i in sorted(smoke.CHECK_IDS - synthesised) if i not in text]
-    assert not missing, missing
-
-
 # ---------------------------------------------------------------- graph
 
 

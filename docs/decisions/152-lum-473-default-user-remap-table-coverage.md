@@ -8,21 +8,17 @@
 
 **Decided by:** as-shipped implementation (retrospective)
 
-**Finalised by:** /record-retro 2026-07-05 (Composer)
+**Finalised by:** retrospective 2026-07-05 (Composer)
 
 **Plan:** none — shipped before formal plan / verify cycle for this slice
 
-**Exploration:** `.cursor/explorations/lum_473_default_user_remap_coverage_retro.md`
-
-**Draft mirror:** `.cursor/adrs/lum_473_default_user_remap_coverage.md`
-
 **Extends:** [ADR-142](142-lum-473-native-core-auth-loopback-chunk-a.md) (LUM-473 Chunk A)
 
-**Linear:** [LUM-473](https://linear.app/lumogis/issue/LUM-473) — follow-up under parent programme (Chunk B still open)
+**Linear:** LUM-473 — follow-up under parent programme (Chunk B still open)
 
 ## Context
 
-LUM-473 Chunk A ([ADR-142](142-lum-473-native-core-auth-loopback-chunk-a.md)) enabled opt-in household sharing on the Lumogis Server appliance, flipping Core to `AUTH_ENABLED=true` on loopback. Boot invokes `orchestrator/db_default_user_remap.py` to re-attribute legacy `user_id='default'` rows to the bootstrap admin so pre-multi-user content remains visible under the post-013 scope model.
+LUM-473 Chunk A ([ADR-142](142-lum-473-native-core-auth-loopback-chunk-a.md)) enabled opt-in household sharing for a non-Docker Core, flipping Core to `AUTH_ENABLED=true` on loopback. Boot invokes `orchestrator/db_default_user_remap.py` to re-attribute legacy `user_id='default'` rows to the bootstrap admin so pre-multi-user content remains visible under the post-013 scope model.
 
 After Chunk A merged, `_SCOPED_TABLES` still omitted **19** user-scoped tables added in later migrations (memories, entity_edges, web chat, captures, notifications, MCP tokens, auth sessions, purge tombstones, etc.). After auth flip, those rows stayed stranded and invisible to the bootstrap admin. A second defect allowed `INBOX_OWNER_USER_ID=default` to win when `AUTH_ENABLED=true`, silently no-oping the remap — the same failure mode identified during Chunk A plan review but not fully closed in the allowlist.
 
@@ -69,14 +65,14 @@ Concrete as-built surface:
 
 ## Linear linkage (Product OS)
 
-- **LUM-473** — recommend **`/linear-update comment LUM-473`** with merge SHA `578eb65ef`, ADR-152 link, 8/8 remap tests green. Parent issue remains open until Chunk B closes programme scope.
+- **LUM-473** — recommend a tracker comment with merge SHA `578eb65ef`, ADR-152 link, 8/8 remap tests green. Parent issue remains open until Chunk B closes programme scope.
 
 ## Testing retrospective
 
 | Item | Detail |
 | --- | --- |
 | Tests added/changed | `test_default_user_remap_tables_exhaustive.py` (new); `test_default_user_remap_target.py` (guard behaviour) |
-| Commands | Docker compose orchestrator pytest on the two test modules (see exploration) |
+| Commands | Docker compose orchestrator pytest on the two test modules |
 | Results | **8 passed**, 0 failed |
 | Gaps | No end-to-end auth-flip integration across all table classes |
 | Follow-ups | none blocking |
@@ -84,4 +80,6 @@ Concrete as-built surface:
 
 ## Status history
 
-- 2026-07-05: Finalised by /record-retro (merged to `dev` at `61ad663fb`).
+- 2026-07-05: Finalised by retrospective (merged to `dev` at `61ad663fb`).
+- 2026-12-07: public-boundary wording (LUM-1065)
+- 2026-12-07: References reworded for the public tree (no change to the decision).

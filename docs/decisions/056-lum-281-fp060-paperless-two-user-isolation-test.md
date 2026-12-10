@@ -4,11 +4,9 @@
 **Created:** 2026-05-21
 **Last updated:** 2026-05-21
 **Decided by:** as-shipped implementation (retrospective)
-**Finalised by:** /record-retro 2026-05-21 (Composer)
+**Finalised by:** retrospective 2026-05-21 (Composer)
 **Plan:** none — P1 follow-up from **`LUM-281`** verify; shipped as **LUM-304**
-**Exploration:** `.cursor/explorations/lum_281_fp060_paperless_two_user_isolation_retro.md`
-**Draft mirror:** `.cursor/adrs/lum_281_fp060_paperless_two_user_isolation.md`
-**Linear:** [LUM-304](https://linear.app/lumogis/issue/LUM-304/p1-add-two-user-postgres-isolation-coverage-for-paperless-in-test-two) (parent [LUM-281](https://linear.app/lumogis/issue/LUM-281/feature-paperless-ngx-lumogis-ingest-v01-docker-hn-persona-a))
+**Linear:** LUM-304 (parent LUM-281)
 
 ## Context
 
@@ -48,8 +46,9 @@ This is the canonical multi-user proof for paperless v0.1 alongside unit tests i
 
 ## Testing retrospective
 
-See exploration **`lum_281_fp060_paperless_two_user_isolation_retro.md`**. Full orchestrator suite was green at **LUM-281** merge (**1783** passed); targeted paperless integration row not re-run in retro pass due to **`AUTH_SECRET`** placeholder gate in local compose.
+Full orchestrator suite was green at **LUM-281** merge (**1783** passed); targeted paperless integration row not re-run in retro pass due to **`AUTH_SECRET`** placeholder gate in local compose.
 
 ## Status history
 
-- **2026-05-21:** Finalised by **`/record-retro`** FP-060 — product commit **`189126a6b`** on **`dev`**.
+- **2026-05-21:** Finalised by retrospective FP-060 — product commit **`189126a6b`** on **`dev`**.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

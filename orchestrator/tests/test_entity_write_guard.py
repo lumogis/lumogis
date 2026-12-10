@@ -16,7 +16,7 @@ from services import entity_write_guard as guard
 
 
 class FakeMetadataStore:
-    """Minimal fake matching premium temporal pipeline tests."""
+    """Minimal fake matching the graph temporal pipeline tests."""
 
     def __init__(self):
         self.fetches: list[tuple[str, tuple]] = []

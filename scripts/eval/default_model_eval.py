@@ -24,6 +24,12 @@ Run from ``orchestrator/`` with its venv::
         --base-url http://127.0.0.1:11500/v1 --model llama3.2:3b --label 3b \\
         --container <ollama container name> --max-seconds 1800
 
+LUM-1063 (extraction temperature): ``--modes extract --temperature none|prod|<0-2>``, one label
+per arm; ``none`` is the pre-LUM-1063 request, ``prod`` what ``extract_entities`` sends today::
+
+    .venv/bin/python ../scripts/eval/default_model_eval.py --modes extract --extract-runs 16 \\
+        --model llama3.2:3b --label t-0.2 --temperature prod --out ~/.cache/lum-1063-eval/
+
 Re-running the same command resumes: finished ``(label, mode, run)`` cells are skipped;
 ``--max-seconds`` stops cleanly (exit 3) so a long run can go in slices. Exit codes: 0 done,
 2 setup error, 3 slice used up, 4 refused for memory.
@@ -288,16 +294,61 @@ def run_memory(args, root: str, warned: list[bool]) -> dict:
     return rec
 
 
-class _Capturing:
-    """Wraps the arm's provider; keeps each reply's text and stop reason, and any error."""
+def parse_temperature_arg(value: str) -> str | float:
+    """``--temperature``: ``"prod"``, ``"none"``, or a float in [0, 2] (LUM-1063).
 
-    def __init__(self, inner):
+    ``prod`` leaves what ``extract_entities`` sends untouched, ``none`` removes it (the
+    pre-LUM-1063 request), a number replaces it. 0–2 is the OpenAI-compatible range.
+    """
+    v = value.strip().lower()
+    if v in ("prod", "none"):
+        return v
+    try:
+        t = float(v)
+    except ValueError:
+        t = None
+    if t is None or not 0 <= t <= 2:
+        raise ValueError(f"--temperature {value!r}: use prod, none, or a number from 0 to 2")
+    return t
+
+
+def reply_stats(texts: list[str]) -> dict:
+    """Malformed-reply counts for one extraction run (LUM-1063).
+
+    "Malformed" is the production predicate: ``parse_json_list`` returns ``None``. A reply
+    the salvage could partly rescue still counts: this measures what the model got wrong.
+    """
+    from services.llm_json import parse_json_list
+
+    bad = [parse_json_list(t) is None for t in texts]
+    return {
+        "first_reply_malformed": bool(bad and bad[0]),
+        "replies": len(texts),
+        "malformed_replies": sum(bad),
+    }
+
+
+class _Capturing:
+    """Wraps the arm's provider; keeps each reply's text and stop reason, and any error.
+
+    ``temperature`` (LUM-1063): ``"prod"`` passes the caller's value through, ``"none"``
+    removes it, a float replaces it. ``sent_temperatures`` holds what each call sent.
+    """
+
+    def __init__(self, inner, temperature: str | float = "prod"):
         self._inner = inner
+        self._temperature = temperature
         self.replies: list[tuple[str, str]] = []
+        self.sent_temperatures: list[float | None] = []
         self.error: str | None = None
         self.longest_call_s = 0.0
 
     def chat(self, *a, **k):
+        if self._temperature == "none":
+            k.pop("temperature", None)
+        elif self._temperature != "prod":
+            k["temperature"] = self._temperature
+        self.sent_temperatures.append(k.get("temperature"))
         t0 = time.time()
         try:
             resp = self._inner.chat(*a, **k)
@@ -310,7 +361,7 @@ class _Capturing:
         return resp
 
 
-def run_extract(args, doc_text: str, warned: list[bool]) -> dict:
+def run_extract(args, doc_text: str, warned: list[bool], run: int = 0) -> dict:
     import services.entities as entities_mod
     import services.entity_quality as quality_mod
     import services.privacy_mode as privacy_mod
@@ -327,7 +378,8 @@ def run_extract(args, doc_text: str, warned: list[bool]) -> dict:
             api_key="x",
             context_budget=8192,
             is_ollama=True,
-        )
+        ),
+        temperature=args.temperature,
     )
     config._get_setting = lambda key, default=None: default
     config.get_llm_provider = lambda *a, **k: capture
@@ -345,7 +397,15 @@ def run_extract(args, doc_text: str, warned: list[bool]) -> dict:
     parsed_last = parse_json_list(texts[-1]) if texts else None
     truncated = "length" in stops
     rec = {
+        # the label's run 0: cold only if this process loaded the model for it (a warm-up
+        # run under another label makes it warm); as in prefill
+        "cold": run == 0,
         "seconds": round(secs, 1),
+        "temperature_mode": args.temperature,
+        # every call's value, so the prod arm proves the retry sent it too
+        "sent_temperatures": capture.sent_temperatures,
+        "sent_temperature": (capture.sent_temperatures[0] if capture.sent_temperatures else None),
+        **reply_stats(texts),
         "raw_replies": texts,
         "stop_reasons": stops,
         "think_chars": think_chars,
@@ -467,6 +527,31 @@ def _gib(b) -> str:
     return "-" if b is None else f"{b / 1024**3:.2f}"
 
 
+def _count(rs: list[dict], key: str) -> str:
+    """``n/m`` over the records that carry ``key`` (LUM-1063 fields); ``-`` when none do."""
+    have = [r for r in rs if key in r]
+    return f"{sum(bool(r[key]) for r in have)}/{len(have)}" if have else "-"
+
+
+def _sent_temperatures(rs: list[dict]) -> str:
+    """Distinct temperatures each call sent, over the label's runs (``-`` before LUM-1063).
+
+    The per-record truth: ``meta`` holds only the current invocation's ``--temperature``.
+    """
+    have = [r for r in rs if "sent_temperatures" in r]
+    if not have:
+        return "-"
+    vals = {t for r in have for t in r["sent_temperatures"]}
+    return ",".join(sorted(("none" if t is None else str(t)) for t in vals)) or "-"
+
+
+def _malformed_replies(rs: list[dict]) -> str:
+    have = [r for r in rs if "malformed_replies" in r and "replies" in r]
+    if not have:
+        return "-"
+    return f"{sum(r['malformed_replies'] for r in have)}/{sum(r['replies'] for r in have)}"
+
+
 def summarize(out_dir: Path, meta: dict) -> None:
     path = out_dir / "results.jsonl"
     recs = [json.loads(line) for line in path.read_text().splitlines() if line]
@@ -498,10 +583,12 @@ def summarize(out_dir: Path, meta: dict) -> None:
         "",
         "## extract (smoke document, kept names)",
         "",
-        "| label | runs | found/7 median (min) | extra median | not_in_doc median | truncated "
-        "| parse failed | discarded median | staged median | seconds median (max) "
-        "| over timeout |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        "| label | runs | found/7 median (min) | extra median | not_in_doc median "
+        "| truncated (n/runs) | parse failed | discarded median | staged median "
+        "| seconds median (max) | over timeout | first reply malformed (n/runs) "
+        "| malformed replies (n/all) | kept median | cold (n/runs) | sent temperatures |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- "
+        "| --- | --- |",
     ]
     for (mode, label), rs in sorted(by.items()):
         if mode != "extract":
@@ -511,9 +598,12 @@ def summarize(out_dir: Path, meta: dict) -> None:
             f"| {label} | {len(rs)} | {_med([r['score']['found'] for r in rs])} "
             f"({min(r['score']['found'] for r in rs)}) | {_med([r['score']['extra'] for r in rs])} "
             f"| {_med([r['score']['not_in_doc'] for r in rs])} "
-            f"| {sum(r['truncated'] for r in rs)} | {sum(r['parse_failed'] for r in rs)} "
+            f"| {sum(r['truncated'] for r in rs)}/{len(rs)} | {sum(r['parse_failed'] for r in rs)} "
             f"| {_med([r['discarded'] for r in rs])} | {_med([r['staged'] for r in rs])} "
-            f"| {_med(secs)} ({max(secs):.1f}) | {sum(r['over_timeout'] for r in rs)} |"
+            f"| {_med(secs)} ({max(secs):.1f}) | {sum(r['over_timeout'] for r in rs)} "
+            f"| {_count(rs, 'first_reply_malformed')} | {_malformed_replies(rs)} "
+            f"| {_med([r.get('kept') for r in rs])} | {_count(rs, 'cold')} "
+            f"| {_sent_temperatures(rs)} |"
         )
 
     lines += [
@@ -570,14 +660,28 @@ def main() -> int:
     ap.add_argument(
         "--max-seconds", type=float, default=0, help="stop after this long (resume later)"
     )
+    ap.add_argument(
+        "--temperature",
+        default="prod",
+        help=(
+            "extract mode only (LUM-1063): prod = what extract_entities sends, none = send "
+            "no temperature (pre-LUM-1063), or a number from 0 to 2. Prefill keeps its own "
+            "temperature=0"
+        ),
+    )
     ap.add_argument("--summary-only", action="store_true")
     ap.add_argument("--orchestrator-dir")
     args = ap.parse_args()
     args.label = args.label or args.model
+    try:
+        args.temperature = parse_temperature_arg(args.temperature)
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 2
 
     out_dir = Path(args.out).expanduser().resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
-    meta = {"model": args.model, "base_url": args.base_url}
+    meta = {"model": args.model, "base_url": args.base_url, "temperature": args.temperature}
     results = out_dir / "results.jsonl"
     if args.summary_only:
         summarize(out_dir, meta)
@@ -642,7 +746,7 @@ def main() -> int:
                 rec = base(mode, run) | run_memory(args, root, warned)
                 rec["seconds"] = round(sum(v for k, v in rec.items() if k.startswith("load_s_")), 1)
             elif mode == "extract":
-                rec = base(mode, run) | run_extract(args, doc_text, warned)
+                rec = base(mode, run) | run_extract(args, doc_text, warned, run=run)
             else:
                 rec = base(mode, run) | run_prefill(args, run, warned)
             if mode != "memory" and rec.get("error"):

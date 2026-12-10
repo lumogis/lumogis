@@ -1,4 +1,4 @@
-# Launch demo — automated recording (LUM-181)
+# Launch demo — automated recording
 
 Records the two-user **household knowledge-base** flow as a clean, paced, jitter-free GIF — instead of hand-recording two browser windows (the thing that keeps failing with GPU "blue jitter" and mistimed clicks).
 

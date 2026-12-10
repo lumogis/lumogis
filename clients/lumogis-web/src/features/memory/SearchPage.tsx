@@ -177,7 +177,7 @@ export function SearchPage(): JSX.Element {
           </Link>
         }
       />
-      <div className="relative mb-4 max-w-xl">
+      <div className="relative mb-4">
         <Input
           type="text"
           placeholder="Search memories and entries…"

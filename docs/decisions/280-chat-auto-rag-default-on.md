@@ -3,10 +3,8 @@
 **Created:** 2026-11-20
 **Last updated:** 2026-11-20
 **Decided by:** as-shipped implementation (retrospective), with Thomas (2026-11-20)
-**Finalised by:** /record-retro 2026-11-20
+**Finalised by:** retrospective 2026-11-20
 **Plan:** none. Shipped in 0.14.1 before a formal plan / verify cycle for this chunk
-**Exploration:** `.cursor/explorations/chat_auto_rag_default_on_retro.md`
-**Draft mirror:** `.cursor/adrs/chat_auto_rag_default_on.md`
 **Supersedes:** ADR 059 decision 6 ("`LUMOGIS_AUTO_RAG_ENABLED` defaults `false`"). The rest of ADR 059 stands.
 
 ## Context
@@ -77,5 +75,6 @@ Core looks up relevant document passages before every unscoped chat turn **by de
 
 ## Status history
 
-- 2026-11-20: Finalised by /record-retro (retrospective).
-- 2026-11-23: Revisit condition "the injected message shape changes" checked by /verify-plan for LUM-1006 ([ADR 282](282-lum-1006-chat-context-injection-shape.md)): citations still match what was injected (`test_cited_files_are_in_the_block`, all four branches). No change to this decision.
+- 2026-11-20: Finalised by retrospective.
+- 2026-11-23: Revisit condition "the injected message shape changes" checked by verification for LUM-1006 ([ADR 282](282-lum-1006-chat-context-injection-shape.md)): citations still match what was injected (`test_cited_files_are_in_the_block`, all four branches). No change to this decision.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

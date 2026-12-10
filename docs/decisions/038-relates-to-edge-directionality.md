@@ -3,11 +3,11 @@
 **Status:** Finalised
 **Created:** 2026-05-14
 **Last updated:** 2026-05-14
-**Linear:** [LUM-208](https://linear.app/lumogis/issue/LUM-208/relates-to-edge-directionality-bug-cypher-direction-mismatch-causes) — parent **LUM-40** (FP-031 graph plugin removal / `graph_projection_state`)
+**Linear:** LUM-208 — parent **LUM-40** (FP-031 graph plugin removal / `graph_projection_state`)
 
 ## Context
 
-FalkorDB / openCypher stores relationships with intrinsic direction; Cypher `MERGE` rejects undirected patterns on relationships. Lumogis projects co-occurrences between entities as `RELATES_TO` edges and treats them as symmetric for reads (`A` relates to `B` ≡ `B` relates to `A`). The repository documented the convention (`docs/private/kg/kg_reference.md` §2.3 + `services/lumogis-graph/graph/schema.py`): persist edges directionally as `lower_lumogis_id → higher_lumogis_id` and query with undirected `(a)-[r:RELATES_TO]-(b)`.
+FalkorDB / openCypher stores relationships with intrinsic direction; Cypher `MERGE` rejects undirected patterns on relationships. Lumogis projects co-occurrences between entities as `RELATES_TO` edges and treats them as symmetric for reads (`A` relates to `B` ≡ `B` relates to `A`). The repository documented the convention (`services/lumogis-graph/graph/schema.py`): persist edges directionally as `lower_lumogis_id → higher_lumogis_id` and query with undirected `(a)-[r:RELATES_TO]-(b)`.
 
 Audit (exploration + plan, 2026-05-14):
 
@@ -44,5 +44,6 @@ No schema migration or new Docker services in this chunk.
 
 ## Status history
 
-- 2026-05-14: Draft created via `/explore --headless LUM-208`; revised through `/review-plan` arbitration rounds.
-- 2026-05-14: **Finalised** by `/verify-plan --headless` — implementation matches decision; canonical copy recorded here.
+- 2026-05-14: Draft created via exploration (LUM-208); revised through plan review arbitration rounds.
+- 2026-05-14: **Finalised** by verification — implementation matches decision; canonical copy recorded here.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

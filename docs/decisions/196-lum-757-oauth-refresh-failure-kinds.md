@@ -3,8 +3,8 @@
 **Status:** Accepted
 **Created:** 2026-07-31
 **Last updated:** 2026-07-31
-**Decided by:** `/explore LUM-757` (Opus 5)
-**Linear:** [LUM-757](https://linear.app/lumogis/issue/LUM-757/oauthrefresherror-cant-tell-a-revoked-grant-from-a-token-endpoint)
+**Decided by:** exploration (LUM-757) (Opus 5)
+**Linear:** LUM-757
 **Relates:** ADR 195 (LUM-633 poll health), ADR 190 (OAuth2 provider connect)
 
 ## Context
@@ -45,8 +45,6 @@ This mirrors `ImapConnectError.kind` in the same lane, whose docstring already s
 * **Return a result object rather than raising** — a signature change across several call sites for a labelling fix.
 * **Retry transient failures in place** (backoff honouring `Retry-After`, short negative cache) — a real improvement, deferred. The poll is already scheduled, so `network` plus the next tick is sufficient; bundling a retry policy into a classification fix hides it.
 
-Full detail: `.cursor/explorations/LUM-757-oauth-refresh-failure-kinds.md`.
-
 ## Consequences
 
 **Easier**
@@ -77,8 +75,9 @@ Full detail: `.cursor/explorations/LUM-757-oauth-refresh-failure-kinds.md`.
 
 ## Status history
 
-- 2026-07-31: **Accepted on verification of LUM-757.** Implementation confirmed the decision: four kinds set at eleven raise sites, read by two consumers, 42 tests, two mutation checks on the production paths plus one on the AST guard. Draft retained at `.cursor/adrs/LUM-757-oauth-refresh-failure-kinds.md`.
+- 2026-07-31: **Accepted on verification of LUM-757.** Implementation confirmed the decision: four kinds set at eleven raise sites, read by two consumers, 42 tests, two mutation checks on the production paths plus one on the AST guard.
 
-- 2026-07-31: **Revised during `/review-plan --arbitrate` R1.** Two independent critics found the same P1: `egress_blocked` was missing. `oauth_egress_scope` turns a tethered block into `EgressBlockedError`, which falls into `refresh_access_token`'s blanket `except Exception` and would have been labelled `network` — telling a household member "usually clears up on its own" for a condition that needs an operator to edit an allowlist and restart Core, while `feed_monitor.py:964` already classifies that type as `egress_blocked`. Three kinds became four. **Also reversed:** a self-review addition that would have made `network` refresh failures retryable on the SMTP send path. `proposal_queue.claim_next` has no production callers, `_CLAIM_BY_ID_SQL` ignores `run_after`, and the composer already assumes the row is dead and builds a fresh proposal — so the change would have left zombie `approved` rows and, once a background worker exists, sent duplicate emails. The send path keeps `PermanentActionError` and changes only its **code**.
+- 2026-07-31: **Revised during plan review R1.** Two independent critics found the same P1: `egress_blocked` was missing. `oauth_egress_scope` turns a tethered block into `EgressBlockedError`, which falls into `refresh_access_token`'s blanket `except Exception` and would have been labelled `network` — telling a household member "usually clears up on its own" for a condition that needs an operator to edit an allowlist and restart Core, while `feed_monitor.py:964` already classifies that type as `egress_blocked`. Three kinds became four. **Also reversed:** a self-review addition that would have made `network` refresh failures retryable on the SMTP send path. `proposal_queue.claim_next` has no production callers, `_CLAIM_BY_ID_SQL` ignores `run_after`, and the composer already assumes the row is dead and builds a fresh proposal — so the change would have left zombie `approved` rows and, once a background worker exists, sent duplicate emails. The send path keeps `PermanentActionError` and changes only its **code**.
 
-- 2026-07-31: Draft created by `/explore` LUM-757. Registered as blocking LUM-688 (🟡) and LUM-689 (🟡).
+- 2026-07-31: Draft created in exploration LUM-757. Registered as blocking LUM-688 (🟡) and LUM-689 (🟡).
+- 2026-12-07: References reworded for the public tree (no change to the decision).

@@ -3,8 +3,8 @@
 **Status:** Accepted
 **Created:** 2026-05-17
 **Last updated:** 2026-05-17
-**Decided by:** `/explore --headless` LUM-53 (draft); **`/verify-plan --headless`** finalisation
-**Linear:** [LUM-53](https://linear.app/lumogis/issue/LUM-53/fp-032-test-debt-capability-health-vs-lifespan) (parent [LUM-78](https://linear.app/lumogis/issue/LUM-78/capability-launchers-gateway-programme-mcp-tools-connector-registry-capability-invoke))
+**Decided by:** exploration LUM-53 (draft); verification finalisation
+**Linear:** LUM-53 (parent LUM-78)
 
 ## Context
 
@@ -37,5 +37,6 @@ Close **LUM-53 / FP-032** as **obsolete** with pytest evidence. Do **not** add n
 
 ## Status history
 
-- **2026-05-17:** Finalised by **`/verify-plan --headless`** — `pytest tests/test_capability_health.py tests/test_capability_registry.py` **30 passed**; **`make test`** **1739 passed**, **51 skipped** (orchestrator + stack-control) using project venv under `orchestrator/.venv`; implementation confirms obsolete-close decision.
-- **2026-05-17:** Draft created by **`/explore --headless`** LUM-53.
+- **2026-05-17:** Finalised by verification — `pytest tests/test_capability_health.py tests/test_capability_registry.py` **30 passed**; **`make test`** **1739 passed**, **51 skipped** (orchestrator + stack-control) using project venv under `orchestrator/.venv`; implementation confirms obsolete-close decision.
+- **2026-05-17:** Draft created in exploration LUM-53.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

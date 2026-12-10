@@ -10,6 +10,7 @@ directly: the routes have their own file (``test_api_v1_conversation_tools.py``)
 
 from __future__ import annotations
 
+import logging
 import threading
 import uuid
 from datetime import datetime
@@ -96,6 +97,24 @@ def test_fork_title_is_cut_to_200():
     long = conv._fork_title("x" * 500)
     assert len(long) == 200 and long.endswith("… (fork)")
     assert len(conv._fork_title("y" * 193)) == 200
+
+
+def test_effective_status_uses_raw_status_when_finished_but_still_in_set(monkeypatch):
+    """LUM-1050: raw status first, then membership, then age."""
+    mid = str(uuid.uuid4())
+    old = datetime.now(timezone.utc) - timedelta(minutes=16)
+    row = {"message_id": mid, "role": "assistant", "status": "complete", "created_at": old}
+    monkeypatch.setattr(conv, "_LIVE_ANSWERS", {mid})
+    # saved, but finish_turn has not discarded the id yet: not live
+    assert conv._effective_status(row) == "complete"
+    assert conv._is_live_answer(row) is False
+    streaming = {**row, "status": "streaming"}
+    assert conv._effective_status(streaming) == "streaming"
+    assert conv._is_live_answer(streaming) is True
+    assert conv._effective_status({"status": "streaming", "created_at": old}) == "stopped"
+    monkeypatch.setattr(conv, "_LIVE_ANSWERS", set())
+    assert conv._effective_status(streaming) == "stopped"  # nobody is writing it
+    assert conv._is_live_answer(streaming) is False
 
 
 # ── fixtures and helpers (real Postgres) ─────────────────────────────────────
@@ -191,6 +210,23 @@ def two_turns(chat):
     return a, b
 
 
+def _backdate(db, message_id, minutes=16):
+    db.execute(
+        "UPDATE web_messages SET created_at = NOW() - (%s * INTERVAL '1 minute') "
+        "WHERE message_id = %s::uuid",
+        (minutes, message_id),
+    )
+
+
+def long_live_turn(db, chat):
+    """A finished turn, then an answer this process has been writing for 16 minutes."""
+    a = turn(chat, "q1", "a1")
+    live = turn(chat, "q2", after=a.assistant_message_id, finish=False)
+    _backdate(db, live.assistant_message_id, 16)
+    assert live.assistant_message_id in conv._LIVE_ANSWERS
+    return a, live
+
+
 # ── §3 readers ───────────────────────────────────────────────────────────────
 
 
@@ -247,6 +283,30 @@ def test_transcript_new_messages_by_seq_not_count(db):
     t2 = conv.load_transcript_for_summary("alice", chat)
     assert [m["content"] for m in t2.new_messages] == ["third", "a3"]
     assert n.user_message_id
+
+
+def test_transcript_waits_for_a_long_live_answer(db):
+    chat = new_chat()
+    _a, live = long_live_turn(db, chat)
+
+    def queue():
+        return conv.queue_chat_summary("alice", chat, respect_retry_backoff=False)
+
+    t = conv.load_transcript_for_summary("alice", chat)
+    assert t.settled_count == 3
+    assert [m["content"] for m in t.messages] == ["q1", "a1", "q2"]
+    assert queue() == "pending"
+    assert (
+        db.fetch_all(
+            "SELECT 1 FROM user_batch_jobs WHERE kind = 'chat_summary' "
+            "AND payload->>'session_id' = %s",
+            (chat,),
+        )
+        == []
+    )
+    conv._LIVE_ANSWERS.discard(live.assistant_message_id)  # now an orphan: settled, as before
+    assert conv.load_transcript_for_summary("alice", chat).settled_count == 4
+    assert queue() == "queued"
 
 
 def test_branch_switch_alone_is_not_due(db):
@@ -708,11 +768,7 @@ def test_fork_stale_streaming_copied_as_stopped(db):
     chat = new_chat()
     s = turn(chat, "q", finish=False)
     conv._LIVE_ANSWERS.discard(s.assistant_message_id)
-    db.execute(
-        "UPDATE web_messages SET created_at = NOW() - INTERVAL '20 minutes' "
-        "WHERE message_id = %s::uuid",
-        (s.assistant_message_id,),
-    )
+    _backdate(db, s.assistant_message_id, 20)
     fork = conv.fork_conversation(user(), chat, s.assistant_message_id)
     assert shown(fork.conversation_id)[-1].status == "stopped"
 
@@ -729,6 +785,112 @@ def test_fork_of_a_live_answer_refused(db):
     live = turn(chat, "q", finish=False)
     with pytest.raises(conv.AnswerInProgressError):
         conv.fork_conversation(user(), chat, live.assistant_message_id)
+
+
+# LUM-1050: an answer this process is writing stays live however long it runs.
+
+
+def test_replace_of_a_long_live_answer_refused_and_nothing_deleted(db):
+    chat = new_chat()
+    _a, live = long_live_turn(db, chat)
+    with pytest.raises(conv.AnswerInProgressError):
+        turn(
+            chat,
+            "q2 again",
+            after=live.assistant_message_id,
+            replaces=live.user_message_id,
+        )
+    kept = {r["id"]: r for r in rows(db, chat)}
+    assert len(kept) == 4 and live.user_message_id in kept
+    assert kept[live.assistant_message_id]["status"] == "streaming"
+    assert str(wc(db, chat)["current_leaf_id"]) == live.assistant_message_id
+
+
+def test_switch_branch_refused_while_a_long_answer_is_live(db):
+    chat = new_chat()
+    a, live = long_live_turn(db, chat)
+    with pytest.raises(conv.AnswerInProgressError):
+        conv.switch_branch(user(), chat, a.user_message_id)
+    assert str(wc(db, chat)["current_leaf_id"]) == live.assistant_message_id
+
+
+def test_fork_of_a_long_live_answer_refused(db):
+    chat = new_chat()
+    _a, live = long_live_turn(db, chat)
+    with pytest.raises(conv.AnswerInProgressError):
+        conv.fork_conversation(user(), chat, live.assistant_message_id)
+    n = db.fetch_one("SELECT count(*) AS n FROM web_conversations WHERE user_id = 'alice'")
+    assert n["n"] == 1
+
+
+def test_long_live_answer_reads_as_streaming(db):
+    chat = new_chat()
+    _a, live = long_live_turn(db, chat)
+    last = shown(chat)[-1]
+    assert last.message_id == live.assistant_message_id
+    assert last.status == "streaming"
+
+
+def test_long_orphaned_answer_still_reads_stopped_and_retry_deletes_it(db):
+    chat = new_chat()
+    _a, orphan = long_live_turn(db, chat)
+    conv._LIVE_ANSWERS.discard(orphan.assistant_message_id)
+    assert shown(chat)[-1].status == "stopped"
+    turn(chat, "q2", "ok", after=orphan.assistant_message_id, replaces=orphan.user_message_id)
+    ids = {r["id"] for r in rows(db, chat)}
+    assert len(ids) == 4
+    assert not ids & {orphan.user_message_id, orphan.assistant_message_id}
+
+
+def test_is_empty_failed_answer_never_true_for_a_live_answer(db):
+    chat = new_chat()
+    _a, live = long_live_turn(db, chat)
+
+    def empty_failed():
+        all_rows = conv._chat_rows(db, chat, "alice")
+        question = next(r for r in all_rows if str(r["message_id"]) == live.user_message_id)
+        return conv._is_empty_failed_answer(db, chat, "alice", question, all_rows)
+
+    assert empty_failed() is False
+    conv._LIVE_ANSWERS.discard(live.assistant_message_id)
+    assert empty_failed() is True  # the same row, once nobody is writing it
+    # finish_turn has committed an empty failed end but not yet discarded the id
+    db.execute(
+        "UPDATE web_messages SET status = 'error' WHERE message_id = %s::uuid",
+        (live.assistant_message_id,),
+    )
+    conv._LIVE_ANSWERS.add(live.assistant_message_id)
+    assert empty_failed() is False
+
+
+def test_rating_a_long_live_answer_refused(db):
+    chat = new_chat()
+    _a, live = long_live_turn(db, chat)
+    with pytest.raises(conv.AnswerInProgressError):
+        conv.set_message_rating("alice", chat, live.assistant_message_id, 1)
+
+
+def test_finish_turn_logs_ids_when_no_row_matches(db, caplog):
+    chat = new_chat()
+    live = turn(chat, "q", finish=False)
+    db.execute("DELETE FROM web_messages WHERE message_id = %s::uuid", (live.user_message_id,))
+    with caplog.at_level(logging.INFO, logger="services.conversations"):
+        conv.finish_turn(
+            user_id="alice",
+            conversation_id=chat,
+            assistant_message_id=live.assistant_message_id,
+            content="x",
+            status="complete",
+        )
+    recs = [
+        r
+        for r in caplog.records
+        if r.name == "services.conversations"
+        and r.getMessage().startswith("finish_turn: no streaming row")
+    ]
+    assert len(recs) == 1 and recs[0].levelno == logging.INFO
+    assert recs[0].args == (chat, live.assistant_message_id)  # ids only, never content
+    assert live.assistant_message_id not in conv._LIVE_ANSWERS
 
 
 def test_fork_message_of_another_chat_404(db):

@@ -3,8 +3,8 @@
 **Status:** Accepted
 **Created:** 2026-08-01
 **Last updated:** 2026-08-01 (amended by LUM-771 and LUM-772 — the 200-body error vocabulary and the standalone-password refusal)
-**Decided by:** `/explore LUM-759` (claude-opus-5)
-**Linear:** [LUM-759](https://linear.app/lumogis/issue/LUM-759/set-email-smtp-maps-a-transient-oauth-refresh-failure-to-422-imap-not), amended by [LUM-771](https://linear.app/lumogis/issue/LUM-771/set-email-smtp-drops-the-oauth-arguments-so-sending-cannot-be-re) and [LUM-772](https://linear.app/lumogis/issue/LUM-772/p2-an-xoauth2-mailbox-can-persist-an-smtp-app-password-that-is-never)
+**Decided by:** exploration (LUM-759) (claude-opus-5)
+**Linear:** LUM-759, amended by LUM-771 and LUM-772
 **Relates:** ADR 196 (LUM-757 `OAuthRefreshError.kind`), ADR 195 (LUM-633 poll health)
 
 ## Context
@@ -88,8 +88,6 @@ Two traps are written into the code because both fail quietly. The host must be 
 * **`200 {ok:false, error}`** mirroring `POST …/test` — rejected: that endpoint is an explicit test where failure is the expected outcome. A failed *mutation* returning 200 hides it from every generic client and monitor.
 * **Do nothing, since the OAuth branch is unreachable through the UI** — rejected: three of the four wrong branches are reachable today on app-password mailboxes, and the missing log is an operator problem now.
 
-Full detail: `.cursor/explorations/LUM-759-smtp-optin-error-mapping.md`.
-
 ## Consequences
 
 **Easier**
@@ -130,4 +128,5 @@ Full detail: `.cursor/explorations/LUM-759-smtp-optin-error-mapping.md`.
 
 - 2026-08-01: **Three decisions taken by the owner.** (1) Narrow the catch rather than only reading `kind`. (2) **Fix the client's empty `catch {}` in the same chunk** — reversing this ADR's own "file it against LUM-650" recommendation, on the grounds that a mapping no client reads is not a fix. (3) `credential` gets a distinct `imap_reauth_required` code, because (2) makes the code render as copy and `imap_not_configured` is still returned in the same chunk for a condition with the opposite fix.
 
-- 2026-08-01: Draft created by `/explore` LUM-759. Impact scan found no 🔴/🟡 tickets; no Linear block edges registered.
+- 2026-08-01: Draft created in exploration LUM-759. Impact scan found no 🔴/🟡 tickets; no Linear block edges registered.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

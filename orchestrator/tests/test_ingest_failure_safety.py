@@ -17,9 +17,11 @@ import pytest
 from adapters.qdrant_store import QdrantStore
 from models.ingest import DocElement
 from models.ingest import IngestResult
+from PIL import Image
 from services.chunking import Chunk
 from services.point_ids import document_chunk_point_id
 from tests._fakes import _matches_qdrant_filter
+from tests.helpers.document_fixtures import require_module
 from tests.helpers.ingest_harness import Harness
 
 from services import ingest as ing
@@ -283,7 +285,7 @@ def test_changed_file_now_empty_clears_and_updates(monkeypatch, tmp_path):
     assert res.chunk_count == 0 and not res.skipped
     assert any(e[0] == "delete_where" for e in h.events)
     ((sql, params),) = h.file_index_writes()
-    assert "ingest_version = %s" in sql and 2 in params
+    assert "ingest_version = %s" in sql and ing.INGEST_VERSION in params
 
 
 def test_embed_batches_of_32(monkeypatch, tmp_path):
@@ -334,6 +336,63 @@ def test_inbox_failure_still_quarantines(monkeypatch, tmp_path):
     monkeypatch.setattr(ing, "ingest_file", MagicMock(side_effect=ValueError("corrupt")))
     assert ing._ingest_file_safe(str(f), user_id=USER, containment_root=root, source="poll") is None
     assert len(quarantined) == 1
+
+
+def _oversized_png(root):
+    """A 50 MP PNG, over the image pixel cap (LUM-1053)."""
+    root.mkdir()
+    p = root / "huge.png"
+    Image.new("L", (10000, 5000)).save(p, format="PNG")
+    return p
+
+
+def test_folder_rescan_when_image_over_pixel_cap_then_counted_error_and_next_file_ingested(
+    monkeypatch, tmp_path
+):
+    require_module("pytesseract")
+    from adapters import ocr_extractor
+
+    root = tmp_path / "lib"
+    huge = _oversized_png(root)
+    (root / "b.txt").write_text("content b", encoding="utf-8")
+    Harness(
+        monkeypatch,
+        existing=None,
+        extractors={".png": ocr_extractor.extract_ocr, ".txt": lambda p: "fine text"},
+    )
+    quarantined = []
+    monkeypatch.setattr(ing, "_quarantine_inbox_file", lambda *a, **k: quarantined.append(a))
+    monkeypatch.setattr(ing, "wait_for_stable_file", lambda *a, **k: True)
+    monkeypatch.setattr("services.index_bootstrap.begin_folder_scan", lambda **k: None)
+    monkeypatch.setattr("services.index_bootstrap.report_folder_scan_progress", lambda **k: None)
+    monkeypatch.setattr("services.index_bootstrap.complete_folder_scan", lambda **k: None)
+    monkeypatch.setattr("services.projection.reproject_shared_on_reingest", lambda *a, **k: None)
+    loads = []
+    orig = Image.Image.load
+    monkeypatch.setattr(
+        Image.Image, "load", lambda self, *a, **k: (loads.append(1), orig(self, *a, **k))[1]
+    )
+    stats = ing.ingest_folder(str(root), user_id=USER)
+    assert stats.errors == 1 and stats.ingested == 1
+    assert quarantined == []
+    assert huge.exists()
+    assert loads == []
+
+
+def test_inbox_when_image_over_pixel_cap_then_quarantined_with_plain_reason(monkeypatch, tmp_path):
+    require_module("pytesseract")
+    from adapters import ocr_extractor
+
+    root = tmp_path / "inbox"
+    huge = _oversized_png(root)
+    Harness(monkeypatch, existing=None, extractors={".png": ocr_extractor.extract_ocr})
+    quarantined = []
+    monkeypatch.setattr(ing, "_quarantine_inbox_file", lambda *a, **k: quarantined.append(k))
+    monkeypatch.setattr(ing, "wait_for_stable_file", lambda *a, **k: True)
+    res = ing._ingest_file_safe(str(huge), user_id=USER, containment_root=root, source="poll")
+    assert res is None
+    (call,) = quarantined
+    assert call["reason"].startswith("ImageTooLarge: image is 10000 by 5000 pixels")
 
 
 def test_httpx_errors_are_transient():
@@ -597,3 +656,36 @@ def test_partial_ocr_never_replaces_a_complete_old_index(monkeypatch, tmp_path):
     assert not res.skipped and res.chunk_count >= 1
     ((sql, params),) = [w for w in h.file_index_writes() if w[0].startswith("insert")]
     assert params[-2:] == (1, True)
+
+
+# ── a failed extraction never drops a document's links (LUM-977 step 4) ──────
+
+
+def test_document_reingest_failure_keeps_links(monkeypatch, caplog):
+    from services import document_entity_cascade
+    from services import entities as entity_service
+    from services import ingest
+
+    touched: list[str] = []
+    seen: dict = {}
+
+    def _fails(text, *, user_id=None, strict=False):
+        seen["strict"] = strict
+        raise entity_service.EntityExtractionFailed("entity extraction: model call failed")
+
+    monkeypatch.setattr(entity_service, "extract_entities", _fails)
+    monkeypatch.setattr(entity_service, "store_entities", lambda *a, **k: touched.append("store"))
+    monkeypatch.setattr(
+        document_entity_cascade,
+        "prune_stale_document_entity_relations",
+        lambda *a, **k: touched.append("prune"),
+    )
+    monkeypatch.setattr(ingest.hooks, "fire_background", lambda *a, **k: None)
+
+    removed = ingest._emit_document_ingested_and_entities(
+        logical_path="/data/a.pdf", chunk_count_written=1, user_id="alice", text="secret words"
+    )
+
+    assert removed == [] and touched == []
+    assert seen == {"strict": True}
+    assert "secret words" not in caplog.text

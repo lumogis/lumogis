@@ -3,7 +3,7 @@
 **Status:** Finalised
 **Created:** 2026-07-20
 **Last updated:** 2026-11-10 (amended for LUM-637 and LUM-903)
-**Decided by:** `/create-plan` + 2 plan-review rounds (Fable, Sonnet 5) + an adversarial code/security review; finalised by `/verify-plan`
+**Decided by:** planning + 2 plan-review rounds (Fable, Sonnet 5) + an adversarial code/security review; finalised by verification
 **Extends:** **ADR-153** (LUM-553 in-process `tethered` allowlist) — the process-wide ceiling deferred from LUM-553 v1
 **Related:** **ADR-178** (LUM-625 email-IMAP containment — the ceiling must remain a superset of its IMAP scope)
 
@@ -138,14 +138,14 @@ suite (subprocess isolation only).
   hostnames pre-resolution), but is the ADR-173/178 revisit for the Layer-2 SNI path it composes with.
 
 ## Status history
-- 2026-07-20: Plan authored (`/create-plan LUM-571`); 2 review rounds — Fable R1 found a P0 (ceiling
+- 2026-07-20: Plan authored (planning (LUM-571)); 2 review rounds — Fable R1 found a P0 (ceiling
   ∩ LUM-625 Layer-2 IMAP-proxy scope = ∅ → all email blocked) + 4 P1s; Sonnet R2 confirmed the core
   design and caught 3 more P1s (the `imap_egress_target_host` oracle mismatch, a false "CalDAV
   auto-folded" claim, and a deterministic test-order bug). All accepted; plan promoted `ready`.
 - 2026-07-20: Implemented on `claude/devtools-memory-skills-review-85zmn1` (`f3addef`); adversarial
   code/security review re-verified the P0/P1 fixes against the real `tethered==0.5.1` source — no
   findings above P3.
-- 2026-07-20: **Finalised by /verify-plan** — 79 targeted tests green (23 new: 18 unit + 5
+- 2026-07-20: **Finalised by verification** — 79 targeted tests green (23 new: 18 unit + 5
   subprocess-isolation), ruff clean. Full-lifespan boot-with-ceiling proof is CI/before-public-release
   (no image pulls in the dev sandbox).
 - 2026-11-10: Amended (LUM-637) — the ceiling now passes `fail_closed=True` (Decision, Alternatives
@@ -167,3 +167,4 @@ suite (subprocess isolation only).
   raised `EgressBlocked`. The same host was reachable from a process without the ceiling.
   `make egress-guard-test` passed (6), and `make caddy-keepalive-check` passed after its stub was made
   to catch the race under asyncio. Not yet covered: graph `service` mode and an Ollama-backed boot.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

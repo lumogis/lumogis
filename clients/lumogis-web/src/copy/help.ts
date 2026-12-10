@@ -125,13 +125,14 @@ export const help = {
     about: "Test runs here change nothing. They show how Lumogis would treat a real request.",
   },
   search: {
-    about: "Search finds words and meaning across your documents, notes and chats. Open a result to see where it came from.",
+    about: "Search finds words and meaning across your documents. To find a note, use the search box on the Notes page.",
   },
   library: {
     about: "Everything Lumogis has read for you. Upload files here, or connect sources in Settings.",
   },
   capture: {
-    about: "Notes wait in the inbox until you add them to memory. Then Lumogis can find and use them.",
+    about:
+      "Notes save as you type, and chat can use them unless switched off. Learn adds who they name to What Lumogis knows; pin keeps a note on top.",
   },
   approvals: {
     about: "When Lumogis wants to act for you, it asks here first. Approve once, or allow it for good.",

@@ -1,11 +1,10 @@
 # ADR-301: Phone and desktop polish part A — app shell on iPhone, rich Copy, on-device read aloud, per-member answer ratings
 **Status:** Finalised
 **Created:** 2026-12-01
-**Last updated:** 2026-12-01 (finalised by /verify-plan --headless)
-**Decided by:** claude-opus-5-5 (/explore --headless LUM-1047); revised in /review-plan --arbitrate R1 and R2; finalised by /verify-plan --headless
-**Linear:** [LUM-1047](https://linear.app/lumogis/issue/LUM-1047/phone-and-desktop-polish-part-a-feels-like-an-app-a-calm-chat-screen)
+**Last updated:** 2026-12-01 (finalised by verification)
+**Decided by:** claude-opus-5-5 (exploration (LUM-1047)); revised in plan review (round 1) and R2; finalised by verification
+**Linear:** LUM-1047
 **Builds on:** ADR 279 (Lumogis Web design system, LUM-993), ADR 298 (chat tools, LUM-1014), ADR 181 (explicit feedback, deliberately not used)
-**Plan:** `.cursor/plans/LUM-1047-phone-polish-part-a.plan.md`
 
 ## Context
 
@@ -38,8 +37,6 @@ LUM-1047 (part A of LUM-1035, Thomas 2026-11-29) makes Lumogis Web feel like an 
 6. **Message time:** `formatMessageTime` on `Intl.DateTimeFormat`, 24-hour: "18:03" today, "Tue 18:03" within six calendar days, "24 Nov, 18:03" older, and the year added for another year. Month and weekday names are `en-GB`, the house format of `formatDateTime` (LUM-993), which the other-year shape and the full `title` reuse. Names and model captions leave the message.
 
 ## Alternatives Considered
-
-Full detail is in `.cursor/explorations/LUM-1047-phone_polish_part_a.md`.
 
 - **CSS only:** leaves the iPhone bounce and keyboard shift.
 - **A scroll-lock library:** a new dependency that fights inner scrollers.
@@ -88,7 +85,8 @@ Full detail is in `.cursor/explorations/LUM-1047-phone_polish_part_a.md`.
 - The per-user import sets `user_id` to the new member on every kept rating row, so an archive row without `user_id` cannot insert as `'default'` and break the owner invariant (verification fix).
 
 ## Status history
-- 2026-12-01: Draft created by /explore (headless, claude-opus-5-5)
-- 2026-12-01: Revised during /review-plan --arbitrate R1. Decision 1 now follows `visualViewport.offsetTop` as well as its height (critique D1-2). "Must know" is corrected: Edit was never on answers (D2-3). Added: a fork starts unrated (D2-2), and the admin card's wording on small households (D5-1). No decision was reversed.
-- 2026-12-01: Revised during /review-plan --arbitrate R2. Decision 6 now pins month and weekday names to `en-GB`, the house format, instead of the browser locale (critique R2-11): the UI is English, and documents and admin already print "17 Nov 2026". Days are counted as calendar days. No other decision changed.
-- 2026-12-01: Finalised by /verify-plan --headless — implementation confirmed the decision (implementation notes above). Delivered in four passes; Pass 0 (iPhone probe) stays Thomas's manual closure check.
+- 2026-12-01: Draft created in exploration (headless, claude-opus-5-5)
+- 2026-12-01: Revised during plan review (round 1). Decision 1 now follows `visualViewport.offsetTop` as well as its height (critique D1-2). "Must know" is corrected: Edit was never on answers (D2-3). Added: a fork starts unrated (D2-2), and the admin card's wording on small households (D5-1). No decision was reversed.
+- 2026-12-01: Revised during plan review (round 2). Decision 6 now pins month and weekday names to `en-GB`, the house format, instead of the browser locale (critique R2-11): the UI is English, and documents and admin already print "17 Nov 2026". Days are counted as calendar days. No other decision changed.
+- 2026-12-01: Finalised by verification — implementation confirmed the decision (implementation notes above). Delivered in four passes; Pass 0 (iPhone probe) stays Thomas's manual closure check.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

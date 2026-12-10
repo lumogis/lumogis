@@ -63,7 +63,7 @@ IMAGES: dict[str, str] = {
 RELEASE_PROFILES = frozenset({"graph", "stt"})
 GRAPH_PROFILE = "graph"
 GRAPH_SERVICES = ("falkordb", "lumogis-graph")
-GRAPH_OVERLAYS = ("docker-compose.falkordb.yml", "docker-compose.premium.yml")
+GRAPH_OVERLAYS = ("docker-compose.falkordb.yml", "docker-compose.graph.yml")
 STT_PROFILE = "stt"
 STT_SERVICE = "lumogis-stt"
 STT_OVERLAY = "docker-compose.stt.yml"
@@ -200,7 +200,7 @@ def load_graph_overlays(compose_dir: Path) -> dict:
             raise Violation(f"cannot read {path}: {exc}") from exc
         _reject_yaml_features(text)
         docs.append(yaml.safe_load(text) or {})
-    return {"falkordb": docs[0], "premium": docs[1]}
+    return {"falkordb": docs[0], "graph": docs[1]}
 
 
 def load_stt_overlay(compose_dir: Path) -> dict:
@@ -234,7 +234,7 @@ def _stt_service(stt_overlay: dict) -> dict:
 def _graph_services(overlays: dict, base: dict) -> tuple[dict, dict, dict]:
     """Return (falkordb, lumogis-graph, backup volume additions) for the Release."""
     fk_src = (overlays["falkordb"].get("services") or {}).get("falkordb")
-    lg_src = (overlays["premium"].get("services") or {}).get("lumogis-graph")
+    lg_src = (overlays["graph"].get("services") or {}).get("lumogis-graph")
     if not fk_src or not lg_src:
         raise Violation("the graph overlays no longer define falkordb and lumogis-graph")
     falkordb = dict(fk_src)
@@ -308,7 +308,7 @@ def transform(base: dict, overlays: dict | None = None, stt_overlay: dict | None
     out["services"] = out_services
     if overlays is not None:
         volumes = dict(base.get("volumes") or {})
-        for overlay in (overlays["falkordb"], overlays["premium"]):
+        for overlay in (overlays["falkordb"], overlays["graph"]):
             for vol, spec in (overlay.get("volumes") or {}).items():
                 volumes.setdefault(vol, spec)
         out["volumes"] = volumes

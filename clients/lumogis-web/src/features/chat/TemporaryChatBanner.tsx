@@ -17,7 +17,7 @@ export function TemporaryChatBanner() {
     <section
       aria-label="Temporary chat"
       data-testid="temporary-chat-banner"
-      className="mx-auto mb-3 w-full max-w-3xl rounded-lg border border-border bg-muted/40 px-3 py-2 text-sm"
+      className="mx-auto mb-3 w-full max-w-(--lumogis-page-w) rounded-lg border border-border bg-muted/40 px-3 py-2 text-sm"
     >
       <p className="m-0 font-medium text-foreground">{TEMPORARY_CHAT_TITLE}</p>
       <p className="m-0 mt-0.5 text-muted-foreground">{TEMPORARY_CHAT_BODY}</p>

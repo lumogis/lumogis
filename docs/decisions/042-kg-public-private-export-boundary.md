@@ -1,8 +1,8 @@
-# ADR-042: KG ships in `lumogis-app` only — public AGPL export boundary
+# ADR-042: KG ships in the development repository only — public AGPL export boundary
 
 **Status:** **Superseded by [ADR 229](229-lum-855-kg-agpl-relicence.md)** (2026-11-07) — the knowledge graph is AGPL-3.0-only and ships in the public export. The strip-list mechanism, the `GRAPH_MODE` default and the fail-closed degradation this ADR introduced all survive; only the KG's place behind the boundary is reversed. Previously: Finalised
 **Created:** 2026-05-15
-**Finalised:** 2026-05-15 (`/verify-plan` LUM-242 — implementation confirmed)
+**Finalised:** 2026-05-15 (verification LUM-242 — implementation confirmed)
 **Decided by:** Exploration LUM-242 + plan `LUM-242-kg-public-private-boundary`; arbitration R1 2026-05-15
 
 ## Context
@@ -33,5 +33,7 @@ Historical framing (e.g. ADR-011, some LUM-238 audit text) assumed more KG surfa
 
 ## Status history
 
-- 2026-05-15: Draft in `.cursor/adrs/lum_242_kg_public_private_boundary.md` (exploration + arbitration).
-- 2026-05-15: Finalised in product `docs/decisions/` — implementation verified (`/verify-plan` LUM-242).
+- 2026-05-15: Draft written (exploration + arbitration).
+- 2026-05-15: Finalised in product `docs/decisions/` — implementation verified (verification LUM-242).
+- 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-08: References reworded for the public tree (no change to the decision).

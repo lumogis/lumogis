@@ -3,7 +3,7 @@
 **Status:** Finalised
 **Created:** 2026-07-06
 **Last updated:** 2026-07-07
-**Decided by:** /explore --headless LUM-197; finalised by /verify-plan (Composer)
+**Decided by:** exploration (LUM-197); finalised by verification (Composer)
 
 ## Context
 
@@ -23,8 +23,6 @@ Extend the existing application-level audit read path (no new store, no triggers
 - **External audit framework** — immature/heavy; duplicates shipped subsystem. Rejected.
 - **DB trigger audit** — rejected by ADR 019. Rejected.
 
-Full detail: `.cursor/explorations/LUM-197-audit-log-ui.md`.
-
 ## Consequences
 
 - **Easier:** member trust surface on a reviewed store; one read contract + taxonomy for LUM-38/LUM-137; AGPL Web + core only; no new infra.
@@ -33,5 +31,6 @@ Full detail: `.cursor/explorations/LUM-197-audit-log-ui.md`.
 
 ## Status history
 
-- 2026-07-06: Draft created by /explore --headless LUM-197.
-- 2026-07-07: Finalised by /verify-plan — implementation confirmed decision.
+- 2026-07-06: Draft created in exploration (LUM-197).
+- 2026-07-07: Finalised by verification — implementation confirmed decision.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

@@ -219,8 +219,8 @@ class TestSelfHealingSmokeTest:
     def test_backfill_heals_after_simulated_gap(self, graph_api):
         """Simulate a gap by triggering backfill and verifying it completes.
 
-        This is a simulation — not a Docker stop/start. The full Docker
-        stop/start version should be run manually using scripts/smoke_test_m2.sh.
+        This is a simulation — not a Docker stop/start. The Docker stop/start
+        variant is not automated.
         """
         r = _start_backfill(graph_api)
         assert r.json()["status"] == "backfill_started"

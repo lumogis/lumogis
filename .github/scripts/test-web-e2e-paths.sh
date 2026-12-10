@@ -88,8 +88,11 @@ run_pr_case true orchestrator/routes/x.py
 echo "test-web-e2e-paths: PR touching postgres/migrations/x.sql -> true (the orchestrator image copies it)"
 run_pr_case true postgres/migrations/x.sql
 
-echo "test-web-e2e-paths: PR touching docker-compose.web-e2e-fresh.yml -> true"
-run_pr_case true docker-compose.web-e2e-fresh.yml
+echo "test-web-e2e-paths: PR touching tests/compose/docker-compose.web-e2e-fresh.yml -> true"
+run_pr_case true tests/compose/docker-compose.web-e2e-fresh.yml
+
+echo "test-web-e2e-paths: PR touching docker-compose.graph.yml -> true (root overlays still match)"
+run_pr_case true docker-compose.graph.yml
 
 echo "test-web-e2e-paths: PR touching config/test.env.example -> true"
 run_pr_case true config/test.env.example

@@ -3,7 +3,7 @@
 **Status:** Finalised (with deviations recorded)
 **Created:** 2026-07-17
 **Last updated:** 2026-07-17
-**Decided by:** /explore (Opus 4.8) → finalised by /verify-plan
+**Decided by:** exploration (Opus 4.8) → finalised by verification
 **Finalised copy:** `docs/decisions/174-email-imap-signal-source.md`
 
 ## Context
@@ -12,7 +12,7 @@ Email is the highest-value household-admin signal source and the `read` foundati
 
 ## Decision
 
-Build the email connector as an **in-process signal source using IMAPClient** (BSD-3, actively maintained — v3.1.0 Jan 2026; structured responses, UID-native, IMAP IDLE, OAuth2/XOAUTH2/OAUTHBEARER). **Revised during /create-plan after codebase scan:** rather than a standalone `orchestrator/signals/email_monitor.py`, email plugs into the **existing `feed_monitor` dispatch** as a new `source_type == "imap"` (an `EmailImapSource` adapter under `adapters/`), mirroring exactly how `caldav` (metadata → `process_signal`) and `paperless` (full-ingest, never `process_signal`) already coexist there — this inherits scheduling, dedup, poll-cursor, and the manual-sync hook for free. It adds a connector-credential wrapper (`orchestrator/services/email_credentials.py`) mirroring `caldav_credentials.py`, is scheduled by APScheduler, stores credentials in the existing ADR-018 store, and reuses `ingest.py`/`signal_processor.py` for the local full-ingest. **v1 auth default = app-password + generic IMAP** (universal, zero OAuth-verification friction); **XOAUTH2 = bring-your-own-OAuth-app opt-in**. Both **metadata signals and local full-ingest are in v1 scope** (sequenced/mergeable internally, not split to a later ticket), and the **primary feature is automated classification of incoming mail** — a hybrid rules + **local** LLM/spaCy pass emitting an importance/priority signal + category labels into the signal/KG store (cloud LLM never on the body). Fetch is **APScheduler poll plus a user-triggered manual "Sync now"** action. v1 classification is **read-only into Lumogis' own store** — mailbox write-back (labels/sort/draft) is the act tier (LUM-229), which reuses this connection layer. The declared mail host is the capability's LUM-618 `external_endpoints` (single-host containment). Scope: **core** (connector + metadata signals + classification); the KG-enrichment / relationship-health consumers stay **app** scope.
+Build the email connector as an **in-process signal source using IMAPClient** (BSD-3, actively maintained — v3.1.0 Jan 2026; structured responses, UID-native, IMAP IDLE, OAuth2/XOAUTH2/OAUTHBEARER). **Revised during planning after codebase scan:** rather than a standalone `orchestrator/signals/email_monitor.py`, email plugs into the **existing `feed_monitor` dispatch** as a new `source_type == "imap"` (an `EmailImapSource` adapter under `adapters/`), mirroring exactly how `caldav` (metadata → `process_signal`) and `paperless` (full-ingest, never `process_signal`) already coexist there — this inherits scheduling, dedup, poll-cursor, and the manual-sync hook for free. It adds a connector-credential wrapper (`orchestrator/services/email_credentials.py`) mirroring `caldav_credentials.py`, is scheduled by APScheduler, stores credentials in the existing ADR-018 store, and reuses `ingest.py`/`signal_processor.py` for the local full-ingest. **v1 auth default = app-password + generic IMAP** (universal, zero OAuth-verification friction); **XOAUTH2 = bring-your-own-OAuth-app opt-in**. Both **metadata signals and local full-ingest are in v1 scope** (sequenced/mergeable internally, not split to a later ticket), and the **primary feature is automated classification of incoming mail** — a hybrid rules + **local** LLM/spaCy pass emitting an importance/priority signal + category labels into the signal/KG store (cloud LLM never on the body). Fetch is **APScheduler poll plus a user-triggered manual "Sync now"** action. v1 classification is **read-only into Lumogis' own store** — mailbox write-back (labels/sort/draft) is the act tier (LUM-229), which reuses this connection layer. The declared mail host is the capability's LUM-618 `external_endpoints` (single-host containment). Scope: **core** (connector + metadata signals + classification); the KG-enrichment / relationship-health consumers stay **app** scope.
 
 ## Alternatives Considered
 
@@ -20,8 +20,6 @@ Build the email connector as an **in-process signal source using IMAPClient** (B
 - **aioimaplib (async, GPLv3)** — async overkill at household scale (scheduled poll, few mailboxes); revisit only if IDLE-push across many mailboxes is required.
 - **EmailEngine gateway** — ruled out: source-available + commercial (~$895/yr) → AGPL-incompatible for core, breaks the self-hoster promise, and adds a Docker service for what a BSD in-process library does.
 - **Provider APIs (Gmail API / MS Graph)** — not universal and carry the same/worse OAuth-audit surface; a later per-provider push enhancement, not the base.
-
-Full detail: `.cursor/explorations/LUM-170-email-imap-signal-source.md`.
 
 ## Consequences
 
@@ -49,6 +47,7 @@ The core decision held (IMAPClient in-process, feed_monitor `source_type=="imap"
 The privacy boundary is enforced on the **real** pipeline (`process_signal`/`score_importance` call sites), guarded by an on-box-local model check stricter than `config.is_local_model`.
 
 ## Status history
-- 2026-07-17: Draft created by /explore (LUM-170). Recommendation: IMAPClient in-process, metadata-only-first, app-password-first auth; High confidence; small optional auth-matrix PoC advised.
-- 2026-07-17: Revised during /create-plan (LUM-170) — (1) scope: both metadata + local full-ingest in v1 with **automated mail classification** (importance + fixed category taxonomy) as the core feature, read-only in v1; (2) placement: **feed_monitor dispatch (`source_type == "imap"`)** instead of a standalone `email_monitor.py`, after the codebase scan showed caldav/paperless already establish this seam.
-- 2026-07-17: **Finalised by /verify-plan** — implementation confirmed the decision; three deviations recorded above (multi-mailbox multi-instance store, XOAUTH2 out of v1, LUM-618 containment → SSRF guard). Tests green (369 across the LUM-170 + regression sweep). Finalised copy at `docs/decisions/174-email-imap-signal-source.md`.
+- 2026-07-17: Draft created in exploration (LUM-170). Recommendation: IMAPClient in-process, metadata-only-first, app-password-first auth; High confidence; small optional auth-matrix PoC advised.
+- 2026-07-17: Revised during planning (LUM-170) — (1) scope: both metadata + local full-ingest in v1 with **automated mail classification** (importance + fixed category taxonomy) as the core feature, read-only in v1; (2) placement: **feed_monitor dispatch (`source_type == "imap"`)** instead of a standalone `email_monitor.py`, after the codebase scan showed caldav/paperless already establish this seam.
+- 2026-07-17: **Finalised by verification** — implementation confirmed the decision; three deviations recorded above (multi-mailbox multi-instance store, XOAUTH2 out of v1, LUM-618 containment → SSRF guard). Tests green (369 across the LUM-170 + regression sweep). Finalised copy at `docs/decisions/174-email-imap-signal-source.md`.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

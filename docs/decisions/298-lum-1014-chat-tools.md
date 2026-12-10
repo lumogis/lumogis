@@ -1,13 +1,10 @@
 # ADR-298: Chat tools — message tree, fork, export, pin and temporary chat
 **Status:** Finalised
 **Created:** 2026-11-25
-**Last updated:** 2026-11-25 (finalised by /verify-plan --headless)
-**Decided by:** claude-opus-5-5 (/explore --headless LUM-1014); revised in /review-plan --arbitrate R1; finalised by /verify-plan --headless
-**Linear:** [LUM-1014](https://linear.app/lumogis/issue/LUM-1014/chat-tools-from-chatgpt-and-claude-fork-a-chat-from-any-message-edits)
+**Last updated:** 2026-11-25 (finalised by verification)
+**Decided by:** claude-opus-5-5 (exploration (LUM-1014)); revised in plan review (round 1); finalised by verification
+**Linear:** LUM-1014
 **Builds on:** ADR 281 (chats saved on the server), ADR 287 (chat basics, `replaces_message_id`), ADR 291 (chat attachments), ADR 297 (thinking and steps), ADR 242 (sign-out wipe)
-**Plan:** `.cursor/plans/LUM-1014-chat-tools.plan.md`
-**Exploration:** `.cursor/explorations/LUM-1014-chat_tools.md`
-**Draft mirror:** `.cursor/adrs/LUM-1014-chat_tools.md`
 
 ## Context
 
@@ -85,8 +82,6 @@ Constraints:
 
 ## Alternatives Considered
 
-Full detail: `.cursor/explorations/LUM-1014-chat_tools.md`.
-
 - **Per-row active flag:** every branch switch rewrites many rows.
 - **Version groups:** cannot express an edit inside a branch.
 - **Every edit forks a new chat (ChatGPT 2026):** drops the arrows the issue asks for.
@@ -122,7 +117,7 @@ Full detail: `.cursor/explorations/LUM-1014-chat_tools.md`.
 - A temporary chat has no server id. Anything that needs one (attachments, share, fork, pin) is unavailable in it.
 - `/chat/temporary` and `/chat/:id` render `ChatPage` under different React keys; a new route that renders `ChatPage` must choose its key deliberately.
 
-## Implementation notes (verify-plan 2026-11-25)
+## Implementation notes (verification 2026-11-25)
 
 - **Empty-answer rule:** the code keeps an empty answer only when a step is `write` **and** `ran`. An empty answer that ran only a read-only tool is deleted on replace, so read-only lookups do not pile up empty versions. The "The model returned no content." placeholder counts as blank.
 - **Pin cap:** the count covers saved chats only (`message_count > 0`). A pinned chat emptied by an older Core's delete is neither listed nor unpinnable, so it does not hold a place.
@@ -137,6 +132,7 @@ Full detail: `.cursor/explorations/LUM-1014-chat_tools.md`.
 - LUM-594 ships a transcript publish: confirm it reads the shown path and drops thinking.
 
 ## Status history
-- 2026-11-25: Draft created by /explore (headless, LUM-1014)
-- 2026-11-25: Revised during /review-plan --arbitrate R1 — NULL parent = root and trigger-kept tree (the original text said "previous by `seq`"); composite parent FK; the temporary chat is not a wipe-list step and has its own turn model; "continues where you left" corrected to "newest message under a version"; retention change recorded; empty stopped answers are deleted like empty errors; a branch switch re-extracts the chosen branch.
-- 2026-11-25: Finalised by /verify-plan — implementation confirmed the decision. Corrected: fork copies the named answer's own ancestors (not the shown path); readers listed as detail, transcript, attachment context, continue seed and export (share is LUM-594); added the empty-answer rule as built, attachment copies on replace, the purge lock, the pin cap at write and the rollback evidence.
+- 2026-11-25: Draft created in exploration (headless, LUM-1014)
+- 2026-11-25: Revised during plan review (round 1) — NULL parent = root and trigger-kept tree (the original text said "previous by `seq`"); composite parent FK; the temporary chat is not a wipe-list step and has its own turn model; "continues where you left" corrected to "newest message under a version"; retention change recorded; empty stopped answers are deleted like empty errors; a branch switch re-extracts the chosen branch.
+- 2026-11-25: Finalised by verification — implementation confirmed the decision. Corrected: fork copies the named answer's own ancestors (not the shown path); readers listed as detail, transcript, attachment context, continue seed and export (share is LUM-594); added the empty-answer rule as built, attachment copies on replace, the purge lock, the pin cap at write and the rollback evidence.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

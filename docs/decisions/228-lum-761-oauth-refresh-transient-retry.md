@@ -2,12 +2,9 @@
 **Status:** Finalised
 **Created:** 2026-11-06
 **Last updated:** 2026-11-07
-**Decided by:** `/explore --headless LUM-761` (claude-opus-5-5); revised by `/review-plan --arbitrate` R1 and R2 (claude-opus-5-5)
-**Finalised by:** /verify-plan 2026-11-07 (claude-opus-5-5)
-**Plan:** `.cursor/plans/LUM-761-oauth-refresh-transient-retry.plan.md`
-**Exploration:** `.cursor/explorations/LUM-761-oauth-refresh-transient-retry.md`
-**Draft mirror:** `.cursor/adrs/LUM-761-oauth-refresh-transient-retry.md`
-**Linear:** [LUM-761](https://linear.app/lumogis/issue/LUM-761/retry-transient-oauth-token-refresh-failures-in-place-honouring-retry)
+**Decided by:** exploration (LUM-761) (claude-opus-5-5); revised by plan review R1 and R2 (claude-opus-5-5)
+**Finalised by:** verification 2026-11-07 (claude-opus-5-5)
+**Linear:** LUM-761
 **Relates:** ADR 196 (OAuth refresh failure kinds, which deferred this), ADR 201 (claim, not queue: send failures dead-letter on first attempt), ADR 195 (mailbox-health taxonomy), ADR 190 (OAuth2 provider connect)
 
 ## Context
@@ -53,8 +50,6 @@ Add a **per-mailbox negative cache** and **one in-place retry for failures that 
 - **tenacity / stamina.** A new dependency for two attempts, and it pulls the design towards sleeping.
 - **MSAL Python.** Microsoft-only, so it would create a second token path beside the provider-agnostic one.
 
-Full detail: `.cursor/explorations/LUM-761-oauth-refresh-transient-retry.md`.
-
 ## Consequences
 
 **Easier**
@@ -90,7 +85,8 @@ Full detail: `.cursor/explorations/LUM-761-oauth-refresh-transient-retry.md`.
 
 ## Status history
 
-- 2026-11-06: Draft created by /explore (headless). Impact scan: all 🟢, no block edges.
-- 2026-11-06: Revised during /review-plan --arbitrate R1. The cache now has two TTL classes: server answers follow `Retry-After` or 60 s, and failures with no token-server answer get 10 s. Critique R1 showed that MSAL's precedent covers server answers only, and that a flat 60 s after a transport blip dead-letters every send for a minute (ADR 201). The cache check moved inside the lock, after the configuration checks. Recorded the timeout split (read kept at 15 s), the 30 s retry-admission deadline, the non-object JSON fix and the uncached unexpected-exception branch. "Sub-second" pause corrected to 0.5–1.0 s.
-- 2026-11-07: Revised during /review-plan --arbitrate R2. The default TTL for a 429/5xx without `Retry-After` drops from 60 s to 10 s, the same as the transport case, so there is one default and only a server's header earns a long hold. Critique R2 showed the "MSAL `ThrottledHttpClient`" attribution was wrong on the numbers: MSAL Python defaults to 5 s with a 3600 s cap, and the 1-minute figure is MSAL.NET's, for 5xx in public-client flows only. A 60 s hold on the commonest real failure (a one-off 503) re-created the minute of dead-lettered sends that R1 removed for transport failures. The Consequences no longer claim the numbers match Microsoft's libraries.
-- 2026-11-07: Finalised by /verify-plan — implementation confirmed decision. `orchestrator/services/email_oauth.py` (`_post_refresh`, the `_REFRESH_BACKOFF` cache, `_parse_retry_after`) matches the Decision as revised in R2; 51 tests in `orchestrator/tests/test_oauth_refresh_retry.py`, and all 17 planned mutations fail their named test.
+- 2026-11-06: Draft created in exploration (headless). Impact scan: all 🟢, no block edges.
+- 2026-11-06: Revised during plan review (round 1). The cache now has two TTL classes: server answers follow `Retry-After` or 60 s, and failures with no token-server answer get 10 s. Critique R1 showed that MSAL's precedent covers server answers only, and that a flat 60 s after a transport blip dead-letters every send for a minute (ADR 201). The cache check moved inside the lock, after the configuration checks. Recorded the timeout split (read kept at 15 s), the 30 s retry-admission deadline, the non-object JSON fix and the uncached unexpected-exception branch. "Sub-second" pause corrected to 0.5–1.0 s.
+- 2026-11-07: Revised during plan review (round 2). The default TTL for a 429/5xx without `Retry-After` drops from 60 s to 10 s, the same as the transport case, so there is one default and only a server's header earns a long hold. Critique R2 showed the "MSAL `ThrottledHttpClient`" attribution was wrong on the numbers: MSAL Python defaults to 5 s with a 3600 s cap, and the 1-minute figure is MSAL.NET's, for 5xx in public-client flows only. A 60 s hold on the commonest real failure (a one-off 503) re-created the minute of dead-lettered sends that R1 removed for transport failures. The Consequences no longer claim the numbers match Microsoft's libraries.
+- 2026-11-07: Finalised by verification — implementation confirmed decision. `orchestrator/services/email_oauth.py` (`_post_refresh`, the `_REFRESH_BACKOFF` cache, `_parse_retry_after`) matches the Decision as revised in R2; 51 tests in `orchestrator/tests/test_oauth_refresh_retry.py`, and all 17 planned mutations fail their named test.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

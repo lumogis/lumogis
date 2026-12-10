@@ -5,7 +5,7 @@
 **Created:** 2026-05-22
 
 **Last updated:** 2026-05-22
-**Decided by:** /explore (headless) + /review-plan --arbitrate R1; finalised by `/verify-plan --headless` 2026-05-22
+**Decided by:** exploration (headless) + plan review (round 1); finalised by verification 2026-05-22
 
 ## Context
 
@@ -21,7 +21,7 @@ Binding constraints inherited from ADR 053-lum-94:
 
 ## Decision
 
-Adopt **oasdiff** (Tufin, Apache-2.0, Go binary) as the OpenAPI breaking-change classifier. Wire it as a sibling step inside the existing path-gated `openapi-check` job, comparing the PR/HEAD `clients/lumogis-web/openapi.snapshot.json` against the same path at a **merge-base** of the PR head and base tips (or `HEAD~1` on push — see plan limits). Control the gate via a new `OPENAPI_BREAKING_FAIL_ON` CI env var (`ERR` | `WARN` | `INFO` | `off`), defaulting to **`ERR`** during initial rollout (oasdiff: `--fail-on ERR` exits non-zero **only** on definite breaking changes) and **tightening to `WARN`** after burn-in so potential-breaking WARN-level findings also fail CI (stricter than `ERR` — tracked as a follow-up Linear child). Document the resulting pass/fail contract in `CONTRIBUTING.md` and `docs/LUMOGIS_REFERENCE_MANUAL.md`. Public-repo (`lumogis/lumogis`) parity is handled in coordination with **LUM-303**.
+Adopt **oasdiff** (Tufin, Apache-2.0, Go binary) as the OpenAPI breaking-change classifier. Wire it as a sibling step inside the existing path-gated `openapi-check` job, comparing the PR/HEAD `clients/lumogis-web/openapi.snapshot.json` against the same path at a **merge-base** of the PR head and base tips (or `HEAD~1` on push). Control the gate via a new `OPENAPI_BREAKING_FAIL_ON` CI env var (`ERR` | `WARN` | `INFO` | `off`), defaulting to **`ERR`** during initial rollout (oasdiff: `--fail-on ERR` exits non-zero **only** on definite breaking changes) and **tightening to `WARN`** after burn-in so potential-breaking WARN-level findings also fail CI (stricter than `ERR` — tracked as a follow-up Linear child). Document the resulting pass/fail contract in `CONTRIBUTING.md` and `docs/LUMOGIS_REFERENCE_MANUAL.md`. Public-repo (`lumogis/lumogis`) parity is handled in coordination with **LUM-303**.
 
 **Implementation notes (as shipped):** Pinned **`github.com/oasdiff/oasdiff@v1.15.2`** with **`actions/setup-go@v5`** **`go-version: 1.26.x`** (module requires Go 1.26+). Shell orchestrator: **`.github/scripts/openapi-breaking-check.sh`**. Fixture smoke under **`scripts/fixtures/openapi-breaking-check/`** runs in CI before the repo snapshot compare.
 
@@ -32,8 +32,6 @@ Adopt **oasdiff** (Tufin, Apache-2.0, Go binary) as the OpenAPI breaking-change 
 - **OpenAPITools/openapi-diff** (Java) — Capable but introduces a JRE toolchain to CI for capabilities oasdiff already exceeds.
 - **Schemathesis** — Property-based fuzzer against a live server; wrong category for a static-spec classifier and violates the LUM-94 "no live orchestrator" constraint.
 - **Custom in-repo classifier** — Reinvents oasdiff's 450+ rule library; rejected on cost.
-
-See `.cursor/explorations/LUM-302-openapi-breaking-change-classifier.md` for the full comparison.
 
 ## Consequences
 
@@ -65,7 +63,8 @@ What future chunks must know:
 
 ## Status history
 
-- 2026-05-22: Draft created by /explore (headless run for LUM-302).
-- 2026-05-22: Revised during /review-plan --arbitrate R1 — corrected oasdiff `--fail-on` semantics: `--fail-on WARN` fails on **ERR and WARN**; `--fail-on ERR` fails **only** on ERR (gentler). Plan/ADR rollout is now **default `ERR`**, then tighten to **`WARN`** after burn-in (matches upstream docs).
-- 2026-05-22: Finalised by `/verify-plan --headless` — implementation confirmed in `.github/scripts/openapi-breaking-check.sh`, `.github/workflows/ci.yml`, fixtures, `Makefile`, `CONTRIBUTING.md`, and `docs/LUMOGIS_REFERENCE_MANUAL.md`.
+- 2026-05-22: Draft created in exploration (headless run for LUM-302).
+- 2026-05-22: Revised during plan review (round 1) — corrected oasdiff `--fail-on` semantics: `--fail-on WARN` fails on **ERR and WARN**; `--fail-on ERR` fails **only** on ERR (gentler). Plan/ADR rollout is now **default `ERR`**, then tighten to **`WARN`** after burn-in (matches upstream docs).
+- 2026-05-22: Finalised by verification — implementation confirmed in `.github/scripts/openapi-breaking-check.sh`, `.github/workflows/ci.yml`, fixtures, `Makefile`, `CONTRIBUTING.md`, and `docs/LUMOGIS_REFERENCE_MANUAL.md`.
 - 2026-06-22: **Burn-in complete — gate tightened `ERR` → `WARN`** (LUM-312). The default `OPENAPI_BREAKING_FAIL_ON` is now `WARN` in both `.github/workflows/ci.yml` and the `.github/scripts/openapi-breaking-check.sh` fallback, so potential-breaking WARN-level findings also fail CI (and `make verify-public-rc` per LUM-313). `ERR` remains available as the looser opt-out; the fixture self-tests stay pinned to `--fail-on ERR` as a deterministic tool-behaviour proof. Docs updated in `CONTRIBUTING.md` and `docs/LUMOGIS_REFERENCE_MANUAL.md`.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

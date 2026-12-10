@@ -3,12 +3,12 @@
 **Status:** Finalised
 **Created:** 2026-05-29
 **Last updated:** 2026-05-29
-**Decided by:** `/explore` → `/create-plan` → `/review-plan --arbitrate R1` → implement → `/verify-plan`
-**Implementation:** C1 `81c6471a7`; C2–C6 product commit on `dev` (verify-plan 2026-05-29)
+**Decided by:** exploration → planning → plan review (round 1) → implement → verification
+**Implementation:** C1 `81c6471a7`; C2–C6 product commit on `dev` (verification 2026-05-29)
 
 ## Context
 
-LUM-397 extends the LUM-329 desktop overlay with session auth (reactive refresh), admin **`ingest_paths`**, **`paperless_configured`**, per-user push upload, and multi-root filesystem ingest/watch boundaries. Exploration and plan: `.cursor/explorations/archived/LUM-397-tauri-overlay-auth-client.md`, `.cursor/plans/archived/LUM-397-tauri-overlay-auth-ingest.plan.md`.
+LUM-397 extends the LUM-329 desktop overlay with session auth (reactive refresh), admin **`ingest_paths`**, **`paperless_configured`**, per-user push upload, and multi-root filesystem ingest/watch boundaries.
 
 ## Decision
 
@@ -58,3 +58,4 @@ Proactive refresh timer; JWT `exp` decode in Rust; upload temp delete-after-inge
 
 - 2026-05-29: Partial — C1 verified.
 - 2026-05-29: **Finalised** — C2–C6 verified; full plan closed.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

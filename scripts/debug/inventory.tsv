@@ -25,7 +25,4 @@ openapi-codegen	make web-codegen-check	none	venv + Node	ci-main	0	0
 openapi-breaking	make openapi-breaking-check	none	Go 1.26+ and oasdiff	ci-main	0	0
 compose-policy	make compose-policy-check	none	PyYAML + compose CLI	ci-main	0	0
 compose-test-doctor	make compose-test-doctor	none	Docker + jq	ci-main	0	0
-export-hygiene	create-upstream-export-tree.sh + check-public-export.sh	none	bash/git	release-rc	0	0
 audit-local	make audit-local	none	network for advisory DBs	local-dev	0	0
-verify-public-rc	make verify-public-rc	none	Docker; .env from .env.example	release-rc	1	0
-verify-public-rc-full	make verify-public-rc-full	none	RC gate + Playwright smoke creds	release-full	1	0

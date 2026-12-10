@@ -50,10 +50,10 @@ _CONTINUE_SUMMARY_MAX_CHARS = 4000
 CHAT_SUMMARY_QUIET_MINUTES = 30
 CHAT_SUMMARY_SWEEP_SECONDS = 300
 CHAT_SUMMARY_RETRY_AFTER_HOURS = 6
-# An answer still ``streaming`` after this long reads as ``stopped`` (a crash or a
-# lost finaliser). Counted from the turn's start, so an answer that really streams
-# longer shows as stopped on *other* devices until it ends; ``finish_turn`` still
-# writes it because its guard is on status, not on age.
+# An answer still ``streaming`` after this long reads as ``stopped`` when no process
+# is writing it (a crash or a lost finaliser). Counted from the turn's start. An
+# answer this process is writing stays ``streaming`` however long it runs
+# (LUM-1050): ``_LIVE_ANSWERS`` decides.
 _STREAMING_STALE_AFTER = timedelta(minutes=15)
 
 _TITLE_MAX = _SUMMARY_TITLE_MAX  # one list-title length for summary and question titles
@@ -113,8 +113,27 @@ PINNED_LIST_LIMIT = 200
 # reserved answer id after its commit and ``finish_turn`` removes it. Core runs as one
 # process (LUM-832), so after a restart the set is empty and an answer orphaned in
 # ``streaming`` is never "in progress": it must not block a replace for 15 minutes.
+#
+# LUM-1050: the set is the authority for "live" (``_effective_status``,
+# ``_is_live_answer`` and, through them, the summary readers), whatever the row's age.
+# So every id ``begin_turn`` adds must reach ``finish_turn``: a leaked id would refuse
+# edits on that chat until Core restarts, not for 15 minutes. In
+# ``routes/api_v1/chat.py`` the guarantees are ``_SavingStreamingResponse.__call__``'s
+# shielded ``finally``, the ``except`` around ``_stream_response``, and in the
+# non-stream branch the ``except``s around ``ask()`` plus the save straight after it;
+# the only code between ``_begin_turn_or_http`` and those guards builds the ``finish``
+# partial. A multi-process Core must move liveness to the database first (a lease
+# column; see LUM-832's worker refusal).
 _LIVE_ANSWERS: set[str] = set()
 _LIVE_ANSWERS_LOCK = threading.Lock()
+
+
+def _answer_is_being_written(message_id: Any) -> bool:
+    """True when this process is writing the answer ``message_id`` right now."""
+    if message_id is None:
+        return False
+    with _LIVE_ANSWERS_LOCK:
+        return str(message_id) in _LIVE_ANSWERS
 
 
 @dataclass(frozen=True)
@@ -130,7 +149,8 @@ class ChatTranscript:
     ``messages`` are the settled user/assistant rows of the **shown path** with status
     complete/stopped and text; ``new_messages`` the same filter over the path rows above
     ``summarised_through_seq``; ``settled_count`` the length of the leading run of rows by
-    ``seq`` (every branch) up to (not including) the first fresh ``streaming`` row.
+    ``seq`` (every branch) up to (not including) the first row that still reads
+    ``streaming``.
     """
 
     messages: list[dict[str, str]]
@@ -229,6 +249,8 @@ def _parse_steps(raw: Any) -> list[MessageStep] | None:
 def _effective_status(row: dict[str, Any]) -> str:
     status = row.get("status") or "complete"
     if status == "streaming":
+        if _answer_is_being_written(row.get("message_id")):
+            return status
         created = row.get("created_at")
         if created is not None and created < datetime.now(timezone.utc) - _STREAMING_STALE_AFTER:
             return "stopped"
@@ -1242,6 +1264,7 @@ def _is_empty_failed_answer(
 
     Such a version has nothing worth keeping, so a replace deletes it as before LUM-1014. An
     empty answer whose steps show a write that ran keeps its record as a version.
+    Never an answer this process is still writing (LUM-1050).
     """
     answers = ms.fetch_all(
         # SCOPE-EXEMPT: owner-keyed read of the target's children on the caller's own chat.
@@ -1255,6 +1278,10 @@ def _is_empty_failed_answer(
         return False
     answer = answers[0]
     if answer["role"] != "assistant" or not answer["blank"]:
+        return False
+    # A live ``streaming`` row already fails the status check below; this also keeps the
+    # answer while ``finish_turn`` has committed its end but not yet dropped the id.
+    if _answer_is_being_written(answer["message_id"]):
         return False
     if _effective_status(answer) not in ("error", "stopped"):
         return False
@@ -1327,6 +1354,9 @@ def begin_turn(
             raise ConversationNotFoundError(conversation_id)
         if is_conversation_purged(user_id=user_id, session_id=conversation_id):  # 4
             raise ConversationNotFoundError(conversation_id)
+        # NOTE (LUM-1050): only a replace refuses a live answer. A plain follow-up sent
+        # after one moves the shown leaf past it; branch switch is then allowed, and a
+        # fork of a later answer copies the unfinished one as ``stopped``.
         if after_message_id is not None:  # 4a
             rows = _chat_rows(ms, conversation_id, user_id)
             path = shown_path(rows, wc["current_leaf_id"])
@@ -1543,7 +1573,15 @@ def _finish_turn(
                         user_id,
                     ),
                 )
-                if updated is not None:
+                if updated is None:
+                    # The question was deleted or the chat purged mid-answer, or a
+                    # second call: not an error, but leave a trace (LUM-1050).
+                    _log.info(
+                        "finish_turn: no streaming row to update conversation_id=%s message_id=%s",
+                        conversation_id,
+                        assistant_message_id,
+                    )
+                else:
                     ms.execute(
                         # SCOPE-EXEMPT: owner-keyed bookkeeping on the caller's own chat row.
                         "UPDATE web_conversations "
@@ -1599,11 +1637,13 @@ def queue_chat_summary(
             return "up_to_date"
         if memory.session_summary_model(user_id) is None:
             return "unavailable"
-        if ms.fetch_one(
-            "SELECT 1 FROM web_messages WHERE conversation_id = %s::uuid "
-            "AND status = 'streaming' AND created_at > NOW() - (%s * INTERVAL '1 second')",
-            (conversation_id, _STREAMING_STALE_AFTER.total_seconds()),
-        ):
+        streaming = ms.fetch_all(
+            # SCOPE-EXEMPT: the chat whose owner row is locked above; ids and times only.
+            "SELECT message_id, status, created_at FROM web_messages "
+            "WHERE conversation_id = %s::uuid AND status = 'streaming'",
+            (conversation_id,),
+        )
+        if any(_effective_status(r) == "streaming" for r in streaming):
             return "pending"
         if ms.fetch_one(
             # SCOPE-EXEMPT: user_batch_jobs is queue state, matched by the chat's id.
@@ -1637,7 +1677,10 @@ def sweep_quiet_chats(*, now: datetime | None = None, batch: int = 50) -> int:
     with the exclusions (answer still streaming, summary job pending/running, a
     ``chat_summary`` job that went ``dead`` in the last 6 h) in the SQL itself.
     ``queue_chat_summary`` re-checks everything under the row lock and stays the
-    authority; a row that raises is logged and skipped.
+    authority; a row that raises is logged and skipped. The ``streaming`` exclusion here
+    is by age only (SQL cannot see ``_LIVE_ANSWERS``); ``queue_chat_summary`` re-checks
+    liveness and returns ``pending`` for an answer Core is still writing (LUM-1050).
+    Such a chat, once past 15 minutes, holds one ``LIMIT`` slot until the answer ends.
     """
     from services import memory
 
@@ -1717,10 +1760,9 @@ def load_transcript_for_summary(user_id: str, conversation_id: str) -> ChatTrans
     )
     through = int((head or {}).get("summarised_through_seq") or 0)
     rows = _chat_rows(ms, conversation_id, user_id)
-    fresh_after = datetime.now(timezone.utc) - _STREAMING_STALE_AFTER
     settled: list[dict[str, Any]] = []
     for r in rows:
-        if r.get("status") == "streaming" and r["created_at"] > fresh_after:
+        if _effective_status(r) == "streaming":
             break
         settled.append(r)
     settled_ids = {str(r["message_id"]) for r in settled}
@@ -1796,11 +1838,13 @@ def mark_summarised(
 
 
 def _is_live_answer(row: Mapping[str, Any] | None) -> bool:
-    """True when ``row`` is an answer this process is still writing."""
-    if row is None or row["role"] != "assistant" or _effective_status(row) != "streaming":
-        return False
-    with _LIVE_ANSWERS_LOCK:
-        return str(row["message_id"]) in _LIVE_ANSWERS
+    """True when ``row`` is an answer this process is still writing, whatever its age (LUM-1050)."""
+    return (
+        row is not None
+        and row["role"] == "assistant"
+        and (row.get("status") or "complete") == "streaming"
+        and _answer_is_being_written(row["message_id"])
+    )
 
 
 def _shown_leaf_is_live(rows: Sequence[Mapping[str, Any]], current_leaf_id: Any) -> bool:

@@ -2,7 +2,7 @@
 # Copyright (C) 2026 Proptagon Pty Ltd
 """``POST /graph/backfill`` and its background runner (LUM-54, was BL-033).
 
-Ported from Core's ``orchestrator/tests/premium/test_graph_reconcile.py::
+Ported from Core's ``orchestrator/tests/graph/test_graph_reconcile.py::
 TestBackfillEndpoint``. That class was skipped once Core stopped mounting
 ``plugins.graph.routes``, which left the route with no unit coverage. The route
 now lives in ``graph/routes.py`` here, so the tests mount its router on a bare

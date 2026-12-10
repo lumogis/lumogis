@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Proptagon Pty Ltd
 
-/** Line icon set (ported from docs/private/design/shared/primitives.jsx). */
+/** Line icon set (ported from the design prototypes). */
 const ICON_PATHS: Record<string, string> = {
   settings:
     '<circle cx="12" cy="12" r="3.2"/><path d="M12 3.5v2.2M12 18.3v2.2M4.6 7.8l1.9 1.1M17.5 15.1l1.9 1.1M4.6 16.2l1.9-1.1M17.5 8.9l1.9-1.1"/>',

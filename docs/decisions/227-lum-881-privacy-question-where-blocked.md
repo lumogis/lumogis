@@ -2,11 +2,8 @@
 **Status:** Finalised
 **Created:** 2026-11-06
 **Last updated:** 2026-11-06
-**Decided by:** /explore (claude-opus-5-5, headless run for LUM-881); revised in /review-plan arbitration R1
-**Finalised by:** /verify-plan 2026-11-06 (claude-opus-5-5) — implementation confirmed decision
-**Plan:** `.cursor/plans/LUM-881-explain-privacy-mode-block.plan.md`
-**Exploration:** `.cursor/explorations/LUM-881-first-run-privacy-question.md`
-**Draft mirror:** `.cursor/adrs/LUM-881-first-run-privacy-question.md`
+**Decided by:** exploration (claude-opus-5-5, headless run for LUM-881); revised in plan review arbitration R1
+**Finalised by:** verification 2026-11-06 (claude-opus-5-5) — implementation confirmed decision
 **Linear:** LUM-881
 **Extends:** [ADR 147](147-lum-194-cloud-llm-privacy-mode.md) (presentation only; enforcement unchanged)
 
@@ -14,7 +11,7 @@
 
 ADR 147 makes fresh installs local-only, so remote models stay off until an admin allows them on `/admin/privacy-mode`. Nothing tells anyone the default exists. An admin who saves a cloud LLM key, or sets one in `.env`, sees the cloud models as `— unavailable` in the chat picker with no reason. LUM-881 asked for the question to be put at first-run setup, and LUM-882 (folded in) asked for a knowledge-graph offer there too.
 
-Two facts shaped the options. First, the onboarding modal never renders when `AUTH_ENABLED=false` (`me.py` synthetic `completed_at`), and that is the default for Persona A and for Persona C until sharing is on. ADR 221 already moved the paperless offer out of the modal for this reason, and LUM-853 recommends keeping it that way. Second, `GRAPH_MODE` is boot-time env backed by a compose overlay, the public Web has no graph surface, ADR 042 strips the graph from the public export, ADR 101 makes it an add-in that is off by default, and LUM-855 keeps `disabled` as the default.
+Two facts shaped the options. First, the onboarding modal never renders when `AUTH_ENABLED=false` (`me.py` synthetic `completed_at`), and that is the default for a Docker install. ADR 221 already moved the paperless offer out of the modal for this reason, and LUM-853 recommends keeping it that way. Second, `GRAPH_MODE` is boot-time env backed by a compose overlay, the public Web has no graph surface, ADR 042 strips the graph from the public export, ADR 101 makes it an add-in that is off by default, and LUM-855 keeps `disabled` as the default.
 
 ## Decision
 
@@ -22,7 +19,6 @@ Lumogis asks the privacy-mode question **at the moment a cloud model is configur
 
 ## Alternatives Considered
 
-See the exploration (`.cursor/explorations/LUM-881-first-run-privacy-question.md`).
 - **Admin-only onboarding modal step:** invisible on the default install, and asks before there is any cloud model to allow.
 - **"Not yet reviewed" badge on the admin page:** honest but reaches only admins who already open the page. Kept as a later polish in LUM-881.
 - **Install-time env var / installer question:** re-opens the env-only policy ADR 147 rejected, and asks even earlier.
@@ -43,6 +39,8 @@ See the exploration (`.cursor/explorations/LUM-881-first-run-privacy-question.md
 - If a cloud call path is added that bypasses `is_model_enabled` / `get_llm_provider` (ADR 147's own revisit condition), the hint would under-report. Revisit then.
 
 ## Status history
-- 2026-11-06: Draft created by /explore (headless, LUM-881)
-- 2026-11-06: Revised during /review-plan --arbitrate R1 — recorded the availability-first precedence the plan chose over the exploration's privacy-first step; corrected the auth-off consequence (Web-saved keys are not seen by availability); key-save hint now shown only when the model list confirms a privacy block
-- 2026-11-06: Finalised by /verify-plan — implementation confirmed decision (`config.model_disabled_reason`, `ModelDescriptor.disabled_reason`, `PrivacyBlockedHint` on chat, document chat and `ConnectorCard`). Numbered 227 because 225/226 are claimed by unmerged `agent/lum-777` / `agent/lum-844`
+- 2026-11-06: Draft created in exploration (headless, LUM-881)
+- 2026-11-06: Revised during plan review (round 1) — recorded the availability-first precedence the plan chose over the exploration's privacy-first step; corrected the auth-off consequence (Web-saved keys are not seen by availability); key-save hint now shown only when the model list confirms a privacy block
+- 2026-11-06: Finalised by verification — implementation confirmed decision (`config.model_disabled_reason`, `ModelDescriptor.disabled_reason`, `PrivacyBlockedHint` on chat, document chat and `ConnectorCard`). Numbered 227 because 225/226 are claimed by unmerged `agent/lum-777` / `agent/lum-844`
+- 2026-12-07: public-boundary wording (LUM-1065)
+- 2026-12-07: References reworded for the public tree (no change to the decision).

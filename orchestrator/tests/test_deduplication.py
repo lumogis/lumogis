@@ -20,7 +20,7 @@ Splink outputs are mocked — no real Splink model is required.
 Runs from repo root: make compose-test (or COMPOSE_FILE=docker-compose.yml docker compose run …).
 
 Weekly quality integration (``edge_quality`` orchestration) lives in
-``tests/premium/test_deduplication_weekly_quality.py``.
+``tests/graph/test_deduplication_weekly_quality.py``.
 """
 
 import uuid

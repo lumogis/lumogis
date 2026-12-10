@@ -3,8 +3,8 @@
 **Status:** Finalised  
 **Finalised copy:** `docs/decisions/020-credential-management-ux.md`  
 **Created:** 2026-04-21  
-**Last updated:** 2026-04-21 (verify-plan — implementation confirmed decision)  
-**Decided by:** /explore (credential_management_ux), arbitrated against critique-round-1-composer2, verified by /verify-plan
+**Last updated:** 2026-04-21 (verification — implementation confirmed decision)  
+**Decided by:** exploration (credential_management_ux), arbitrated against critique-round-1-composer2, verified by verification
 
 ## Context
 
@@ -23,7 +23,7 @@ The fingerprint endpoint lives in a **new** `orchestrator/routes/admin_diagnosti
 
 ## Alternatives Considered
 
-- **Secrets console / Vault-class product** — rejected: new operational surface and deps; violates “minimal” and local-first simplicity for v1 (`see *(maintainer-local only; not part of the tracked repository)*`).
+- **Secrets console / Vault-class product** — rejected: new operational surface and deps; violates “minimal” and local-first simplicity for v1.
 - **HTTP-triggered ciphertext rotation** — rejected here: contradicts shipped operator runbook + ADR posture; remains script + restart.
 - **Reveal/mask endpoints** — rejected: expands attack surface without user benefit given replace-only UX.
 
@@ -42,6 +42,7 @@ The fingerprint endpoint lives in a **new** `orchestrator/routes/admin_diagnosti
 
 ## Status history
 
-- 2026-04-21: Draft created by /explore (`credential_management_ux`).
-- 2026-04-21: Draft revised by /review-plan --arbitrate (round 1) — locked the structured fingerprint response shape, the registry response shape, the new `routes/admin_diagnostics.py` placement, and the additive-evolution rule in the Decision section so the ADR no longer trails the plan.
-- 2026-04-21: Finalised by /verify-plan — implementation confirmed decision. Both endpoints ship with the locked wire shapes; `routes/admin_diagnostics.py` is registered in `main.py`; the registry endpoint sits in `routes/connector_credentials.py` ahead of the `/{connector}` route; `services.connector_credentials.count_rows_by_key_version()` is the single GROUP BY backing the diagnostic; the UI tile + modal in `orchestrator/dashboard/web_index.html` carries every D21–D25 hardening (force-close on admin picker switch, target-aware delete confirm, registry-failure explainer, focus management + ARIA + Escape-polyfill parity, registry cache invalidation on `unknown_connector`). Full orchestrator suite green (1035 passed / 6 skipped). Finalised copy at `docs/decisions/020-credential-management-ux.md`.
+- 2026-04-21: Draft created in exploration (`credential_management_ux`).
+- 2026-04-21: Draft revised by plan review (round 1) — locked the structured fingerprint response shape, the registry response shape, the new `routes/admin_diagnostics.py` placement, and the additive-evolution rule in the Decision section so the ADR no longer trails the plan.
+- 2026-04-21: Finalised by verification — implementation confirmed decision. Both endpoints ship with the locked wire shapes; `routes/admin_diagnostics.py` is registered in `main.py`; the registry endpoint sits in `routes/connector_credentials.py` ahead of the `/{connector}` route; `services.connector_credentials.count_rows_by_key_version()` is the single GROUP BY backing the diagnostic; the UI tile + modal in `orchestrator/dashboard/web_index.html` carries every D21–D25 hardening (force-close on admin picker switch, target-aware delete confirm, registry-failure explainer, focus management + ARIA + Escape-polyfill parity, registry cache invalidation on `unknown_connector`). Full orchestrator suite green (1035 passed / 6 skipped). Finalised copy at `docs/decisions/020-credential-management-ux.md`.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

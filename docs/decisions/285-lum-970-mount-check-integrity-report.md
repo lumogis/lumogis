@@ -2,11 +2,8 @@
 **Status:** Finalised
 **Created:** 2026-11-23
 **Last updated:** 2026-11-23
-**Decided by:** claude-opus-5-5 (/explore --headless LUM-970); revised at /review-plan --self and --arbitrate R1; finalised by /verify-plan --headless
-**Linear:** [LUM-970](https://linear.app/lumogis/issue/LUM-970/refuse-to-start-when-a-data-volume-isnt-mounted-and-show-an-integrity)
-**Plan:** `.cursor/plans/LUM-970-mount-check-integrity-report.plan.md`
-**Exploration:** `.cursor/explorations/LUM-970-mount_check_integrity_report.md`
-**Draft mirror:** `.cursor/adrs/LUM-970-mount_check_integrity_report.md`
+**Decided by:** claude-opus-5-5 (exploration (LUM-970)); revised at plan review (arbitration R1); finalised by verification
+**Linear:** LUM-970
 **Extends:** [ADR 248](248-lum-892-backup-uploads-capture-media.md) (Lumogis-owned files live in the workspace). Reuses its missing-file queries and adds the folder list as a shared rule.
 
 ## Context
@@ -46,8 +43,6 @@ Docker's short `-v` syntax creates a missing host folder as an empty directory. 
 
 ## Alternatives Considered
 
-See `.cursor/explorations/LUM-970-mount_check_integrity_report.md`.
-
 - **Row-derived check only (no marks):** cannot protect folders with no rows (backups, a cleared inbox) or detect a foreign folder. It is kept only as the first-mark step.
 - **Check in the entrypoint, or doctor only:** duplicates the Python resolvers in bash and needs `psql` before uvicorn. Doctor cannot refuse a boot.
 - **Immich-style sticky `…_IGNORE_MOUNT_CHECK_ERRORS=true`:** a forgotten value switches the protection off for every folder, quietly. A scoped reset re-establishes protection.
@@ -75,11 +70,13 @@ See `.cursor/explorations/LUM-970-mount_check_integrity_report.md`.
 - If the first-mark sample (none of up to 20) refuses a healthy upgraded install in the field, or misses a reported lost mount, switch to a ratio rule.
 - If the release compose moves to long-form binds with `create_host_path: false`, the marker check stays, because it also catches an empty mount point. Revisit only the doctor message.
 - If a full integrity check on a 10 000-file / 100 000-point workspace takes more than 10 minutes, split the Qdrant scan across nights like the checksum pass.
-- If Lumogis Server (LUM-490) resumes, its native layout needs its own folder list entries.
+- If a non-Docker install is added, its layout needs its own folder list entries.
 
 ## Status history
-- 2026-11-23: Draft created by /explore (headless, `run-workflow` LUM-970)
-- 2026-11-23: Revised during /review-plan --self: two-phase write (a refused boot writes nothing) and the backups-folder adoption rule, because a disaster-recovery restore on a new machine otherwise refused a correct restore (`foreign` on backups).
-- 2026-11-23: Revised during /review-plan --arbitrate R1 (critique R1, claude-sonnet-5-5): checksum mismatch offers no re-ingest; deleted-document files counted not listed; admin reach over members' files decided with audit-first; `POST /settings/prune` gated on the mount check; phase-2 write failure and the refused-boot visibility gap stated. No earlier decision overturned.
+- 2026-11-23: Draft created in exploration (headless, automated workflow LUM-970)
+- 2026-11-23: Revised during plan review: two-phase write (a refused boot writes nothing) and the backups-folder adoption rule, because a disaster-recovery restore on a new machine otherwise refused a correct restore (`foreign` on backups).
+- 2026-11-23: Revised during plan review (round 1) (critique R1, claude-sonnet-5-5): checksum mismatch offers no re-ingest; deleted-document files counted not listed; admin reach over members' files decided with audit-first; `POST /settings/prune` gated on the mount check; phase-2 write failure and the refused-boot visibility gap stated. No earlier decision overturned.
 
-- 2026-11-23: Finalised by /verify-plan — implementation confirmed the decision. Additions found in implementation and verification, none of which changes a decision above: (1) while a data folder is not in place the Data check skips its missing-file producer and refuses **remove** on `file_missing` / `document_no_vectors` (409 `data_folder_problem`), the same hazard as the prune gate; (2) a partial `purge_document` returns 502 `purge_partial` and keeps the finding open; (3) the library roots are `FILESYSTEM_ROOT` plus `INGEST_PATHS`, and a root skipped as not mounted resolves none of its findings; (4) an invalid integrity cron falls back to the default instead of stopping the boot; (5) retention runs after every nightly run, also a failed one; (6) the orphan re-check confirms the source row even when the vector store cannot read the point, and honours in-flight ingest jobs. Known cost: re-checks of `file_missing`, `document_no_vectors`, orphan sources and checksums run per finding (≤ 200, on the worker thread), not as one batched query per kind (note in `services/integrity/checks.py` `recheck_many`). The live `lumogis-test` PoC and the Playwright spec were not run in the implementing session; the boot rules were exercised against a real Postgres and real folders.
+- 2026-11-23: Finalised by verification — implementation confirmed the decision. Additions found in implementation and verification, none of which changes a decision above: (1) while a data folder is not in place the Data check skips its missing-file producer and refuses **remove** on `file_missing` / `document_no_vectors` (409 `data_folder_problem`), the same hazard as the prune gate; (2) a partial `purge_document` returns 502 `purge_partial` and keeps the finding open; (3) the library roots are `FILESYSTEM_ROOT` plus `INGEST_PATHS`, and a root skipped as not mounted resolves none of its findings; (4) an invalid integrity cron falls back to the default instead of stopping the boot; (5) retention runs after every nightly run, also a failed one; (6) the orphan re-check confirms the source row even when the vector store cannot read the point, and honours in-flight ingest jobs. Known cost: re-checks of `file_missing`, `document_no_vectors`, orphan sources and checksums run per finding (≤ 200, on the worker thread), not as one batched query per kind (note in `services/integrity/checks.py` `recheck_many`). The live `lumogis-test` PoC and the Playwright spec were not run in the implementing session; the boot rules were exercised against a real Postgres and real folders.
+- 2026-12-07: public-boundary wording (LUM-1065)
+- 2026-12-07: References reworded for the public tree (no change to the decision).

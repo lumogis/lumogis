@@ -3,8 +3,7 @@
 **Status:** Accepted
 **Created:** 2026-08-14
 **Last updated:** 2026-08-14
-**Decided by:** `/explore LUM-821`, finalised by `/verify-plan`
-**Exploration:** `.cursor/explorations/LUM-821-unified-mailboxes.md`
+**Decided by:** exploration (LUM-821), finalised by verification
 **Linear:** LUM-821 (relates LUM-745, LUM-666, LUM-654, LUM-677, LUM-719, LUM-819)
 
 ## Context
@@ -53,8 +52,6 @@ else. A unified reading surface must show which mailbox each message came from.
   (`_load_owned_source`, `_require_owned`, credential resolution keyed on
   `instance=source_id`) would need a special case for a source that cannot hold
   credentials. A trap laid for the send path.
-
-See the exploration for the full comparison and the prior-art survey.
 
 ## Consequences
 
@@ -144,6 +141,7 @@ See the exploration for the full comparison and the prior-art survey.
 ## Status history
 
 - 2026-08-15: Revisit condition *"a sending address becomes available on `SourceRow`"* resolved by **LUM-831** — the address ships, deliberately **not** on `SourceRow`. Reason recorded inline above.
-- 2026-08-14: Draft created by `/explore` (LUM-821)
+- 2026-08-14: Draft created in exploration (LUM-821)
 - 2026-08-15: Amended (LUM-830) — the From rule settled when compose-new shipped.
-- 2026-08-14: Finalised by `/verify-plan` — implementation confirmed the decision. The reading surfaces already implemented it; the mailbox indicator this ADR made a consequence shipped in the same pass.
+- 2026-08-14: Finalised by verification — implementation confirmed the decision. The reading surfaces already implemented it; the mailbox indicator this ADR made a consequence shipped in the same pass.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

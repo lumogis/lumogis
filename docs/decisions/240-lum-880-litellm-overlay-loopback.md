@@ -3,10 +3,8 @@
 **Created:** 2026-11-07
 **Last updated:** 2026-11-07
 **Decided by:** as-shipped implementation (retrospective)
-**Finalised by:** /record-retro 2026-11-07 (claude-opus-5-5)
+**Finalised by:** retrospective 2026-11-07 (claude-opus-5-5)
 **Plan:** none — shipped before formal plan / verify cycle for this chunk
-**Exploration:** `.cursor/explorations/litellm_overlay_loopback_retro.md`
-**Draft mirror:** `.cursor/adrs/litellm_overlay_loopback.md`
 **Linear:** LUM-880
 
 ## Context
@@ -54,4 +52,5 @@ The new test fails on the old `"4000:4000"` binding and passes on the fix. `dock
 
 ## Status history
 
-- 2026-11-07: Finalised by /record-retro (retrospective).
+- 2026-11-07: Finalised by retrospective.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

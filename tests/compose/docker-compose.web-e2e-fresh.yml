@@ -1,0 +1,73 @@
+# LUM-1011 — fresh, isolated web-e2e stack: unclaimed, no pinned origin,
+# Docker-assigned loopback ports. Merge after tests/compose/docker-compose.web-e2e-ci.yml:
+#
+#   COMPOSE_FILE=docker-compose.yml:tests/compose/docker-compose.web-e2e-ci.yml:tests/compose/docker-compose.web-e2e-fresh.yml
+#
+# What it changes against the slim CI overlay:
+#   - the stack starts UNCLAIMED (the Playwright setup project claims it through /setup);
+#   - no pinned public origin, so the CSRF check follows the Host the browser used;
+#   - every published port is a Docker-assigned loopback port (read it back with
+#     `docker compose port caddy 80`), so several runs and a live stack never collide;
+#   - each container has a memory cap and is the kernel's first pick when memory runs out,
+#     so a runaway test stack cannot starve a household stack on the same machine;
+#   - an ownership label that the workflow's stale sweep uses (CI sets
+#     LUMOGIS_E2E_OWNER=ci; local runs get "local" and are never swept).
+# Memory caps: sampled peaks over a full suite run (docker stats every 15 s) were orchestrator 320,
+# caddy 87, stack-control 75, postgres 64, qdrant 48 and lumogis-web 8 MiB. Each cap is a few times
+# the peak, because sampling can miss a spike; a container that hits its cap is OOM-killed inside
+# its own cgroup and turns the lane red instead of taking memory from another stack.
+x-web-e2e: &web-e2e
+  labels:
+    org.lumogis.web-e2e: ${LUMOGIS_E2E_OWNER:-local}
+  # The kernel picks these containers before the household's own stack when memory runs out.
+  oom_score_adj: 500
+
+services:
+  orchestrator:
+    <<: *web-e2e
+    mem_limit: 1g
+    memswap_limit: 1g
+    environment:
+      # One source: the caller's COMPOSE_FILE (job env or the local recipe). Fails loudly if unset.
+      COMPOSE_FILE: ${COMPOSE_FILE:?set COMPOSE_FILE to the three-file web-e2e list}
+      # config/test.env.example (the env_file) sets a bootstrap admin; environment beats env_file.
+      LUMOGIS_BOOTSTRAP_ADMIN_EMAIL: ""
+      LUMOGIS_BOOTSTRAP_ADMIN_PASSWORD: ""
+      LUMOGIS_BOOTSTRAP_ADMIN_PASSWORD_FILE: ""
+      # Empty: CSRF judges Origin against scheme + Host (port kept).
+      LUMOGIS_PUBLIC_ORIGIN: ""
+    # Nothing in the lane needs a host port on Core: it is reached through Caddy.
+    ports: !reset []
+
+  stack-control:
+    <<: *web-e2e
+    mem_limit: 256m
+    memswap_limit: 256m
+    environment:
+      COMPOSE_FILE: ${COMPOSE_FILE:?set COMPOSE_FILE to the three-file web-e2e list}
+
+  lumogis-web:
+    <<: *web-e2e
+    mem_limit: 128m
+    memswap_limit: 128m
+
+  caddy:
+    <<: *web-e2e
+    mem_limit: 256m
+    memswap_limit: 256m
+    # Plain HTTP on :80 (CADDY_DOMAIN=:80), so the 443 publish is dropped.
+    ports: !override
+      - "127.0.0.1::80"
+
+  postgres:
+    <<: *web-e2e
+    mem_limit: 512m
+    memswap_limit: 512m
+    ports: !override
+      - "127.0.0.1::5432"
+
+  qdrant:
+    <<: *web-e2e
+    mem_limit: 512m
+    memswap_limit: 512m
+    ports: !reset []

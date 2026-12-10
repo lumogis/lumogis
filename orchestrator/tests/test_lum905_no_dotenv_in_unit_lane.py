@@ -5,7 +5,7 @@
 ``orchestrator/main.py`` calls a bare ``load_dotenv()``. python-dotenv then walks
 up from ``main.py``'s folder through **every parent** until it finds a ``.env``.
 A git worktree under ``.claude/worktrees/`` sits inside the main checkout, so the
-walk reaches the operator's live ``/…/lumogis-app/.env`` three folders up. Its
+walk reaches the operator's live ``/…/<checkout>/.env`` three folders up. Its
 relative ``FILESYSTEM_ROOT=./lumogis-data`` made ``GET /browse`` list a folder
 that does not exist, and ``test_lum884_ownership.py::test_browse_requires_admin``
 failed in the worktree but passed in a copy outside the repo tree.

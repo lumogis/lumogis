@@ -3,7 +3,7 @@
 **Status:** Finalised
 **Created:** 2026-05-16
 **Last updated:** 2026-05-16
-**Linear:** [LUM-268](https://linear.app/lumogis/issue/LUM-268/ci-compose-policy-fails-docker-composetest-policy-adversarialyml) (parent policy programme [LUM-43](https://linear.app/lumogis/issue/LUM-43/fp-050-capability-composepolicy-guard-new-services-must-not-receive))
+**Linear:** LUM-268 (parent policy programme LUM-43)
 
 ## Context
 
@@ -23,5 +23,6 @@ Ship two **tracked** root overlays — `docker-compose.test-policy-adversarial.y
 
 ## Status history
 
-- 2026-05-16: Draft rationale in `.cursor/adrs/LUM-268-compose-policy-adversarial-fixture.md` (exploration Option 1).
-- 2026-05-16: Finalised by `/verify-plan --headless` — implementation confirmed; canonical copy this file (**047** chosen to avoid colliding with portfolio-reserved **`046-telemetry-md-zero-telemetry-proof.md`** naming on integration branches).
+- 2026-05-16: Draft rationale written (exploration Option 1).
+- 2026-05-16: Finalised by verification — implementation confirmed; canonical copy this file (**047** chosen to avoid colliding with portfolio-reserved **`046-telemetry-md-zero-telemetry-proof.md`** naming on integration branches).
+- 2026-12-07: References reworded for the public tree (no change to the decision).

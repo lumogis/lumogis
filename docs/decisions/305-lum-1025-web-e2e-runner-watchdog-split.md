@@ -3,11 +3,9 @@
 **Created:** 2026-12-03
 **Last updated:** 2026-12-03
 **Decided by:** Thomas (LUM-1025 runner decision, 2026-12-03); as-shipped implementation (retrospective)
-**Finalised by:** /record-retro 2026-12-03 (claude-opus-5-5)
-**Linear:** [LUM-1025](https://linear.app/lumogis/issue/LUM-1025/p1-run-the-web-e2e-lane-once-on-the-self-hosted-runner-and-measure)
+**Finalised by:** retrospective 2026-12-03 (claude-opus-5-5)
+**Linear:** LUM-1025
 **Plan:** none. This shipped as the decision for LUM-1025, a P1 child of the LUM-1011 plan.
-**Exploration:** `.cursor/explorations/web_e2e_runner_watchdog_split_retro.md`
-**Draft mirror:** `.cursor/adrs/web_e2e_runner_watchdog_split.md`
 **Amends:** [ADR 284](284-lum-1011-browser-tests-every-push.md) (runner revisit outcome, suite split, triggers)
 
 ## Context
@@ -77,4 +75,5 @@ The set is chosen by file `testMatch` on the two `chromium` projects; the setup 
   - the scheduled nightly has not run yet.
 
 ## Status history
-- 2026-12-03: Finalised by /record-retro (retrospective). Decision by Thomas on LUM-1025; shipped in `3eb2a2f5`, merged into `dev` as `ce3c76b0`.
+- 2026-12-03: Finalised by retrospective. Decision by Thomas on LUM-1025; shipped in `3eb2a2f5`, merged into `dev` as `ce3c76b0`.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

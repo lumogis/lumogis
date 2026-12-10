@@ -3,7 +3,7 @@
 # Copyright (C) 2026 Proptagon Pty Ltd
 #
 # Deterministic integration subset (`integration and public_rc`) against the RC compose stack
-# (docker-compose.yml + docker-compose.test.yml + docker-compose.public-rc-stack.yml).
+# (docker-compose.yml + tests/compose/docker-compose.test.yml + tests/compose/docker-compose.public-rc-stack.yml).
 # Used by Makefile targets `test-integration` and `verify-public-rc`.
 # Also hosts the opt-in `ingest-live-*` lane (LUM-929, `make e2e-ingest-live`).
 
@@ -18,8 +18,8 @@ cd "$ROOT"
 # community capability) would run uncontained while contained_capabilities.txt
 # marks it contained. Pass C (compose-policy-check-egress) verifies the wiring.
 export COMPOSE_PROFILES=community-egress
-export COMPOSE_FILE=docker-compose.yml:docker-compose.test.yml:docker-compose.public-rc-stack.yml:docker-compose.egress.yml
-# Absolute host path to the repo. Carried into stack-control (see docker-compose.public-rc-stack.yml)
+export COMPOSE_FILE=docker-compose.yml:tests/compose/docker-compose.test.yml:tests/compose/docker-compose.public-rc-stack.yml:docker-compose.egress.yml
+# Absolute host path to the repo. Carried into stack-control (see tests/compose/docker-compose.public-rc-stack.yml)
 # so its in-container `docker compose --force-recreate` resolves relative bind-mount sources to real
 # host paths instead of non-existent /project/* dirs.
 export HOST_PROJECT_DIR="$ROOT"
@@ -293,7 +293,7 @@ cmd_restart_e2e_pytest() {
   if [[ "${COMPOSE_PROJECT_NAME:-}" == "lumogis-test" ]]; then
     bash "$ROOT/scripts/seed-public-rc-approvals-fixture.sh"
     bash "$ROOT/scripts/seed-public-rc-ingest-owner.sh"
-    COMPOSE_FILE=docker-compose.yml:docker-compose.test.yml:docker-compose.public-rc-stack.yml \
+    COMPOSE_FILE=docker-compose.yml:tests/compose/docker-compose.test.yml:tests/compose/docker-compose.public-rc-stack.yml \
       docker compose --env-file "$ENV_FILE" up -d --no-deps --force-recreate stack-control orchestrator
     sleep 5
   fi

@@ -857,3 +857,5 @@ def test_legacy_admin_export_returns_410_with_successor(
     body = resp.json()
     assert body["detail"]["error"] == "deprecated"
     assert body["detail"]["successor"] == "POST /api/v1/me/export"
+    assert body["detail"]["see"] == "docs/guides/per-user-export-format.md"
+    assert ".cursor" not in resp.text

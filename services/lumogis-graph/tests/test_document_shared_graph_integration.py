@@ -13,7 +13,7 @@ This module is in no make target (``compose-test-kg-integration`` runs only
 ``test_temporal_integration.py``). Run it by hand against a disposable FalkorDB:
 ``KG_INTEGRATION_FALKORDB=1 FALKORDB_URL=redis://127.0.0.1:16379 python -m pytest
 -q tests/test_document_shared_graph_integration.py``. The CI ``M1 compat`` sweep
-tests in ``orchestrator/tests/premium/test_graph_writer.py`` cover the same Cypher.
+tests in ``orchestrator/tests/graph/test_graph_writer.py`` cover the same Cypher.
 
 Runs against a live FalkorDB when ``KG_INTEGRATION_FALKORDB=1`` and
 ``FALKORDB_URL`` point at the disposable test stack

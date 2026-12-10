@@ -4,7 +4,7 @@
 **Date:** 2026-08-23
 **Ticket:** LUM-839
 **Relates to:** ADR-192 (paperless mailbox overlap), ADR-215 (LUM-837 source edit and health), ADR-216 (LUM-838 outbound policy), LUM-626 (multi-instance credentials — *related, not blocking*)
-**Supersedes:** the admin-scoped surface drafted in `cursor/adrs/LUM-837-paperless-connect-surface.md`, per its own decision **D2**
+**Supersedes:** the admin-scoped surface drafted for LUM-837, per its own decision **D2**
 
 ## Context
 
@@ -96,3 +96,4 @@ The Python constant and the web's `MANAGED_TYPES` are **one idea in two language
 ## Status history
 
 - 2026-08-23: **Accepted.** Implemented with 20 backend tests and 2 web tests, mutation-checked eight ways (each killing only its own tests, including the limiter-position check where a limiter moved after the fetch still returns 429 and still passes a naive test). Two critique rounds (fable-5, sonnet-5) found four defects that would otherwise have shipped: a coverage gate asserting the admin dependency, the second `INSERT` leaving paperless uncapped, a missing sibling component breaking the web build, and a preview error handler telling rate-limited users to "try again". Cap scope (exclude mailboxes) settled by the owner during arbitration.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

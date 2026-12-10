@@ -3,14 +3,14 @@
 **Status:** Finalised — **amended 2026-11-07 by [ADR 229](229-lum-855-kg-agpl-relicence.md):** the graph SKUs are retired. `ISSUABLE_ENTITLEMENTS` becomes `[]`, so no licence can be issued until a real SKU exists; `coding_graph` and `household_graph` stay in `ALL_KNOWN_ENTITLEMENTS` so already-issued JWTs keep validating. The `plan: one_off` freeze recorded here **holds** — it is not widened
 **Created:** 2026-06-25
 **Last updated:** 2026-06-25
-**Decided by:** /verify-plan LUM-263
-**Linear:** [LUM-263](https://linear.app/lumogis/issue/LUM-263/lumogis-cloud-stripe-webhook-licence-jwt-issuance-and) (child of LUM-260)
-**Repo:** `lumogis-cloud/services/entitlement-issuer/` @ verify-plan 2026-06-25
-**Related:** [ADR-101](101-lum-442-commercialisation-ecosystem-model.md) §9, [ADR-102](102-repo-topology-cloud-services-boundary.md), LUM-260 exploration
+**Decided by:** verification (LUM-263)
+**Linear:** LUM-263 (child of LUM-260)
+**Repo:** `lumogis-cloud/services/entitlement-issuer/` @ verification 2026-06-25
+**Related:** [ADR-101](101-lum-442-commercialisation-ecosystem-model.md) §9, LUM-260 exploration
 
 ## Context
 
-Commercial packaging splits graph access into **Coding Graph** (`coding_graph`) and **Household Graph** (`household_graph`) on the ADR-101 JWS entitlement rail. Purchases must produce offline-verifiable licences without placing signing keys in `lumogis-app`.
+Commercial packaging splits graph access into **Coding Graph** (`coding_graph`) and **Household Graph** (`household_graph`) on the ADR-101 JWS entitlement rail. Purchases must produce offline-verifiable licences without placing signing keys in the application repository.
 
 ## Decision
 
@@ -30,12 +30,12 @@ Ship the **lumogis-cloud entitlement issuer** Worker:
 
 **Storage:** D1 (`issued_licences`, `revoked_jti`, `customer_instances`, `stripe_event_failures`); KV idempotency (7d TTL) + D1 `stripe_event_id` UNIQUE backstop.
 
-Private signing material stays in Wrangler secrets only (ADR-102).
+Private signing material stays in Wrangler secrets only.
 
 ## Out of scope (this ADR)
 
 - LUM-262 runtime gates in `lumogis-graph`
-- LUM-96 Core offline verifier in `lumogis-app`
+- LUM-96 Core offline verifier in the application repository
 - LUM-271/LUM-265 storefront / Stripe product creation
 - LUM-510 production key ceremony
 
@@ -47,4 +47,7 @@ Private signing material stays in Wrangler secrets only (ADR-102).
 
 ## Status history
 
-- 2026-06-25: Finalised by /verify-plan — implementation in `lumogis-cloud` @ main; 27 issuer vitest + monorepo green.
+- 2026-06-25: Finalised by verification — implementation in `lumogis-cloud` @ main; 27 issuer vitest + monorepo green.
+- 2026-12-07: public-boundary wording (LUM-1065)
+- 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-08: References reworded for the public tree (no change to the decision).

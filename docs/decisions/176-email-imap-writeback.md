@@ -3,10 +3,9 @@
 **Status:** Finalised
 **Created:** 2026-07-18
 **Last updated:** 2026-07-19
-**Decided by:** `/explore` → `/review-plan` (Fable R1 + Sonnet R2) → `/implement` (Opus 4.8) — LUM-623
-**Linear:** [LUM-623](https://linear.app/lumogis/issue/LUM-623) (child of LUM-513; project Capabilities / Plugins; milestone v1.3)
+**Decided by:** exploration → plan review (Fable R1 + Sonnet R2) → implementation (Opus 4.8) — LUM-623
+**Linear:** LUM-623 (child of LUM-513; project Capabilities / Plugins; milestone v1.3)
 **Builds on:** ADR-164 (email send-action trust model, LUM-229), ADR-174 (email IMAP signal source, LUM-170), ADR-163 (connector risk profiling), ADR-175 (user-editable taxonomy)
-**Draft/source:** `.cursor/adrs/LUM-623-email-imap-writeback.md`; exploration `.cursor/explorations/LUM-623-email-imap-writeback.md`
 
 ## Context
 
@@ -44,7 +43,8 @@ The two review rounds proved the framework encoded ADR-164's *policy* but was mi
 - A second act-tier consumer needing a different producer contract → extract the producer to shared infra.
 
 ## Status history
-- 2026-07-18: Draft created by `/explore` (LUM-623).
-- 2026-07-18: Revised during `/review-plan --arbitrate R1` (Fable) — added the three framework-composition decisions (handler identity, reverse-input carrier, approved-satisfies-ASK); reverse relocation switched from COPYUID to Message-ID.
-- 2026-07-18: Extended during `/review-plan --arbitrate R2` (Sonnet) — the reverse-execute path also threads `approved=True`; added `proposal_queue.dead_letter` + `PermanentActionError` for permanent failures; live Message-ID FETCH (the transient `Signal.headers` cannot carry it); `ActionSpec.input_model` for generic producer validation.
-- 2026-07-19: **Finalised by `/implement` + `/verify-plan`** — implementation confirmed the decision; the six framework edits landed backward-compatible (existing framework/permission suites green) and the write-isolation + ASK-composition + dead-letter invariants are covered by tests (`test_imap_writeback.py`, `test_api_v1_proposal_producer.py`, `test_action_proposals_producer.py`). Real-server IMAP validation deferred to the operator environment (before public release).
+- 2026-07-18: Draft created in exploration (LUM-623).
+- 2026-07-18: Revised during plan review (round 1) (Fable) — added the three framework-composition decisions (handler identity, reverse-input carrier, approved-satisfies-ASK); reverse relocation switched from COPYUID to Message-ID.
+- 2026-07-18: Extended during plan review (round 2) (Sonnet) — the reverse-execute path also threads `approved=True`; added `proposal_queue.dead_letter` + `PermanentActionError` for permanent failures; live Message-ID FETCH (the transient `Signal.headers` cannot carry it); `ActionSpec.input_model` for generic producer validation.
+- 2026-07-19: **Finalised by implementation + verification** — implementation confirmed the decision; the six framework edits landed backward-compatible (existing framework/permission suites green) and the write-isolation + ASK-composition + dead-letter invariants are covered by tests (`test_imap_writeback.py`, `test_api_v1_proposal_producer.py`, `test_action_proposals_producer.py`). Real-server IMAP validation deferred to the operator environment (before public release).
+- 2026-12-07: References reworded for the public tree (no change to the decision).

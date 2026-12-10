@@ -3,10 +3,8 @@
 **Status:** Finalised  
 **Created:** 2026-04-19  
 **Last updated:** 2026-04-20  
-**Finalised:** 2026-04-20 by `/verify-plan` — implementation confirmed against code  
-**Decided by:** composer-2 (Opus 4.7) via `/explore mcp_token_user_map`; revised during `/review-plan --arbitrate` R1 on 2026-04-20 to reconcile with plan binding decisions D2 (16-char prefix) and D6 (multi-user fail-closed for legacy `MCP_AUTH_TOKEN`).
-
-**Draft preserved at:** *(maintainer-local only; not part of the tracked repository)* (historical record; final copy is this file.)
+**Finalised:** 2026-04-20 by verification — implementation confirmed against code  
+**Decided by:** composer-2 (Opus 4.7) via exploration; revised during plan review R1 on 2026-04-20 to reconcile with plan binding decisions D2 (16-char prefix) and D6 (multi-user fail-closed for legacy `MCP_AUTH_TOKEN`).
 
 ## Context
 
@@ -43,8 +41,6 @@ The KG service `/mcp/*` mirror is **out of scope** (plan D1): KG keeps its legac
 
 ## Alternatives Considered
 
-See *(maintainer-local only; not part of the tracked repository)*.
-
 - **Option 2 — long-lived Lumogis JWT, no DB table.** Loses revocation, enumeration, `last_used_at`; does not satisfy audit B10’s “real per-token user table”.
 - **Option 3 — per-user `MCP_AUTH_TOKEN_<USER_ID>` env vars.** Operational pain; restart to revoke.
 - **Option 4 — OAuth 2.1 / DCR.** Too large for family LAN v1.
@@ -62,10 +58,11 @@ See *(maintainer-local only; not part of the tracked repository)*.
 
 ## Revisit conditions
 
-See draft ADR *(maintainer-local only; not part of the tracked repository)* §Revisit conditions (unchanged).
+The revisit conditions are unchanged from the draft.
 
 ## Status history
 
-- 2026-04-19: Draft created by `/explore mcp_token_user_map`.
-- 2026-04-20: Revised during `/review-plan --arbitrate` R1 — D2 prefix 16 chars; D6 mode-conditional legacy token; D8/D1/D7 callouts.
-- 2026-04-20: **Finalised by `/verify-plan`** — implementation in `postgres/migrations/014-mcp-tokens.sql`, `orchestrator/services/mcp_tokens.py`, `orchestrator/auth.py`, `orchestrator/mcp_server.py`, `orchestrator/routes/mcp_tokens.py`, dashboard `orchestrator/dashboard/web_index.html`, docs. Minor recorded deviations: (1) single-user missing-bearer when `MCP_AUTH_TOKEN` is set returns 401 (tightens early plan pseudocode; matches `test_mcp_endpoint_blocks_missing_token_when_token_required`); (2) inside an available transaction, `set_disabled` runs the user **disable UPDATE** before `cascade_revoke_for_user` — order differs from one plan paragraph but both steps share one transaction, preserving D7 atomicity; (3) dashboard mint dialog ships plaintext + copy affordance without a second “Claude Desktop snippet” textarea — Step 9d + README carry the client config example.
+- 2026-04-19: Draft created in exploration.
+- 2026-04-20: Revised during plan review R1 — D2 prefix 16 chars; D6 mode-conditional legacy token; D8/D1/D7 callouts.
+- 2026-04-20: **Finalised by verification** — implementation in `postgres/migrations/014-mcp-tokens.sql`, `orchestrator/services/mcp_tokens.py`, `orchestrator/auth.py`, `orchestrator/mcp_server.py`, `orchestrator/routes/mcp_tokens.py`, dashboard `orchestrator/dashboard/web_index.html`, docs. Minor recorded deviations: (1) single-user missing-bearer when `MCP_AUTH_TOKEN` is set returns 401 (tightens early plan pseudocode; matches `test_mcp_endpoint_blocks_missing_token_when_token_required`); (2) inside an available transaction, `set_disabled` runs the user **disable UPDATE** before `cascade_revoke_for_user` — order differs from one plan paragraph but both steps share one transaction, preserving D7 atomicity; (3) dashboard mint dialog ships plaintext + copy affordance without a second “Claude Desktop snippet” textarea — Step 9d + README carry the client config example.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

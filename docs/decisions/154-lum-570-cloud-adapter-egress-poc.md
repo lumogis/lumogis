@@ -6,19 +6,13 @@
 
 **Last updated:** 2026-07-05
 
-**Decided by:** /explore --headless (claude-opus-4.8, LUM-570)
+**Decided by:** exploration (claude-opus-4.8, LUM-570)
 
-**Finalised by:** /verify-plan 2026-07-05 (Composer, headless)
+**Finalised by:** verification 2026-07-05 (Composer, headless)
 
-**Plan:** `.cursor/plans/LUM-570-cloud-adapter-egress-poc.plan.md`
+**Linear:** LUM-570
 
-**Exploration:** `.cursor/explorations/LUM-570-cloud-adapter-egress-poc.md`
-
-**Draft mirror:** `.cursor/adrs/LUM-570-cloud-adapter-egress-poc.md`
-
-**Linear:** [LUM-570](https://linear.app/lumogis/issue/LUM-570/p1-poc-cloud-adapter-socket-hooks-in-fastapi-worker-threads)
-
-**Parent:** [LUM-553](https://linear.app/lumogis/issue/LUM-553/p2-tethered-in-process-egress-allowlist-defense-in-depth) — tethered egress allowlist (**ADR 153**)
+**Parent:** LUM-553 — tethered egress allowlist (**ADR 153**)
 
 ## Context
 
@@ -44,8 +38,6 @@ Deliverable is **test code + ADR 153 revisit note** — no production code chang
 - **Option 3 — observer audit hook alone:** used as embedded diagnostic only; enforcement remains HTTP/SSE assertions.
 - **Option 4 — live external host / real cloud API:** rejected — offline/privacy CI posture.
 
-Full comparison: `.cursor/explorations/LUM-570-cloud-adapter-egress-poc.md`.
-
 ## Consequences
 
 - **Easier:** genuine, offline, repeatable evidence that the shipped guard observes real `OpenAILLM` egress across sync non-stream, streaming tool-loop reconnect, and cache invalidation; **partially closes** ADR 153 revisit condition.
@@ -61,5 +53,6 @@ Full comparison: `.cursor/explorations/LUM-570-cloud-adapter-egress-poc.md`.
 ## Status history
 
 - 2026-07-05: Residuals closed pre-merge — production SDK unwrap, `allow_localhost=False`, cache eviction closes httpx pools; ADR 153 revisit **closed** for P1 PoC scope.
-- 2026-07-05: Finalised by /verify-plan — `orchestrator/tests/test_egress_guard_poc.py` (8 tests) green with egress suite (40/40); ADR 153 status history updated; revisit condition **partially closed**.
-- 2026-07-05: Draft created by /explore --headless (LUM-570).
+- 2026-07-05: Finalised by verification — `orchestrator/tests/test_egress_guard_poc.py` (8 tests) green with egress suite (40/40); ADR 153 status history updated; revisit condition **partially closed**.
+- 2026-07-05: Draft created in exploration (LUM-570).
+- 2026-12-07: References reworded for the public tree (no change to the decision).

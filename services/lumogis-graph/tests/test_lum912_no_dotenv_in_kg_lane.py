@@ -6,7 +6,7 @@
 python-dotenv then walks up from ``main.py``'s folder through **every parent**
 until it finds a ``.env``. A git worktree under ``.claude/worktrees/`` sits
 inside the main checkout, so the walk reaches the operator's live
-``/…/lumogis-app/.env``. Core's unit lane hit exactly this (LUM-905); the KG
+``/…/<checkout>/.env``. Core's unit lane hit exactly this (LUM-905); the KG
 lane had the same call and no guard.
 
 The service-root ``conftest.py`` now sets ``PYTHON_DOTENV_DISABLED=1`` so the

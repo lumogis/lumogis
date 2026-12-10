@@ -156,9 +156,9 @@ describe("unhealthyReasonText", () => {
 });
 
 describe("enable steps", () => {
-  it("name GRAPH_MODE=service and match the docker-compose.premium.yml header", () => {
+  it("name GRAPH_MODE=service and match the docker-compose.graph.yml header", () => {
     expect(ENABLE_ENV_LINES).toContain("GRAPH_MODE=service");
-    const compose = readFileSync(resolve(__dirname, "../../../../../docker-compose.premium.yml"), "utf8");
+    const compose = readFileSync(resolve(__dirname, "../../../../../docker-compose.graph.yml"), "utf8");
     for (const line of ENABLE_ENV_LINES) {
       if (line.startsWith("GRAPH_WEBHOOK_SECRET=")) {
         expect(compose).toContain("GRAPH_WEBHOOK_SECRET=");

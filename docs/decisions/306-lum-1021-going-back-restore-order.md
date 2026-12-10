@@ -2,12 +2,9 @@
 **Status:** Finalised
 **Created:** 2026-12-03
 **Last updated:** 2026-12-03
-**Decided by:** claude-opus-5-5 (/explore --headless LUM-1021); refined in /review-plan arbitration R1
-**Finalised by:** /verify-plan --headless 2026-12-03 (claude-opus-5-5)
-**Linear:** [LUM-1021](https://linear.app/lumogis/issue/LUM-1021/going-back-empties-the-database-before-it-checks-the-snapshot-so-a)
-**Plan:** `.cursor/plans/LUM-1021-going-back-restore-order.plan.md`
-**Exploration:** `.cursor/explorations/LUM-1021-going_back_restore_order.md`
-**Draft mirror:** `.cursor/adrs/LUM-1021-going_back_restore_order.md`
+**Decided by:** claude-opus-5-5 (exploration (LUM-1021)); refined in plan review arbitration R1
+**Finalised by:** verification 2026-12-03 (claude-opus-5-5)
+**Linear:** LUM-1021
 **Builds on:** [ADR 262](262-lum-980-install-from-published-images.md) (install from two release files), [ADR 278](278-lum-997-release-smoke.md) (release smoke, LUM-997), [ADR 098](098-lum-185-backup-restore.md) (backup/restore, LUM-185); keeps the LUM-999 FalkorDB refusal
 
 ## Context
@@ -43,7 +40,7 @@ Going back also switched the version first, so the restore ran the **older** rel
 - Checkout `make rollback` still sends the operator to `make restore` after the images went back (older `restore.sh` over the newer schema); recorded as an in-code note in `scripts/update/rollback.sh`.
 - Households no longer type SQL during Going back.
 
-## Implementation notes (verify-plan 2026-12-03)
+## Implementation notes (verification 2026-12-03)
 
 - The backup lock is taken right after the manifest check, before the dump check and quiesce (the plan put it after quiesce). The lock now also covers the dump check, so a prune cannot remove the snapshot between its checks and the restore.
 - The reset string also sets `client_min_messages = warning`, which hides the per-table "drop cascades to …" NOTICE list.
@@ -57,6 +54,7 @@ Going back also switched the version first, so the restore ran the **older** rel
 - The Postgres major version changes between releases → Going back also needs the older Postgres data directory, which this procedure does not cover.
 
 ## Status history
-- 2026-12-03: Draft created by /explore --headless (claude-opus-5-5)
-- 2026-12-03: Revised during /review-plan --arbitrate R1 — checksum, backup lock, `lock_timeout`, `lumogis-graph` on the stop line (critique R1, claude-sonnet-5-5)
-- 2026-12-03: Finalised by /verify-plan — implementation confirmed decision (lock placement and NOTICE suppression recorded under Implementation notes)
+- 2026-12-03: Draft created in exploration (claude-opus-5-5)
+- 2026-12-03: Revised during plan review (round 1) — checksum, backup lock, `lock_timeout`, `lumogis-graph` on the stop line (critique R1, claude-sonnet-5-5)
+- 2026-12-03: Finalised by verification — implementation confirmed decision (lock placement and NOTICE suppression recorded under Implementation notes)
+- 2026-12-07: References reworded for the public tree (no change to the decision).

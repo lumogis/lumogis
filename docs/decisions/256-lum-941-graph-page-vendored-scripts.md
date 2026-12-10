@@ -3,11 +3,8 @@
 **Status:** Finalised
 **Created:** 2026-11-11
 **Last updated:** 2026-11-11
-**Decided by:** claude-opus-5-5 (/explore --headless LUM-941)
-**Finalised by:** /verify-plan 2026-11-11 (claude-opus-5-5)
-**Plan:** `.cursor/plans/LUM-941-graph-page-vendored-scripts.plan.md`
-**Exploration:** `.cursor/explorations/LUM-941-graph-page-vendored-scripts.md`
-**Draft mirror:** `.cursor/adrs/LUM-941-graph-page-vendored-scripts.md`
+**Decided by:** claude-opus-5-5 (exploration (LUM-941))
+**Finalised by:** verification 2026-11-11 (claude-opus-5-5)
 **Relates:** [ADR 229](229-lum-855-kg-agpl-relicence.md) (KG relicence; this ADR resolves the CDN loads it left open at `:195`)
 
 ## Context
@@ -49,7 +46,7 @@ Tests pin the vendored files' SHA-256 so the copies can't drift. They also fail 
   - `x-cloak` may only sit on an `x-data` root or inside one. Alpine never clears it elsewhere. The page had `<body x-cloak>` from its first commit, so it stayed blank even with working scripts. Verification moved it onto `#shell`, and `test_x_cloak_only_inside_alpine_roots` guards it.
   - Vendoring doesn't make the page work through Caddy or with sign-in on. That is the follow-up bug.
 
-## Implementation notes (verify-plan 2026-11-11)
+## Implementation notes (verification 2026-11-11)
 
 - Vendored bytes match the npm registry tarballs and the plan's pre-fixed values: cytoscape `92d752b4…d4c6` (365,827 bytes), Alpine `b600e363…5643` (44,758 bytes).
 - Offline proof, headless Chromium, off-origin requests aborted: the baseline page (`4fb474c1`) gives `ok: false`, both CDN URLs aborted, neither library defined. The branch page through the graph-service router gives `ok: true`, both libraries defined, Alpine initialised on `#shell`, the shell visible, nothing aborted.
@@ -64,6 +61,7 @@ Tests pin the vendored files' SHA-256 so the copies can't drift. They also fail 
 
 ## Status history
 
-- 2026-11-11: Draft created by /explore
-- 2026-11-11: Revised during /review-plan --arbitrate R1 (scope of the "no CDN" claim, `.gitattributes`, cache header without `public`, guard scope, ADR 229 link). Decision unchanged.
-- 2026-11-11: Finalised by /verify-plan. The implementation confirmed the decision. Verification also moved `x-cloak` from `<body>` to `#shell`, a pre-existing defect the offline proof exposed; that is an addition, not a deviation from the decision.
+- 2026-11-11: Draft created in exploration
+- 2026-11-11: Revised during plan review (round 1) (scope of the "no CDN" claim, `.gitattributes`, cache header without `public`, guard scope, ADR 229 link). Decision unchanged.
+- 2026-11-11: Finalised by verification. The implementation confirmed the decision. Verification also moved `x-cloak` from `<body>` to `#shell`, a pre-existing defect the offline proof exposed; that is an addition, not a deviation from the decision.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

@@ -101,9 +101,9 @@ export function DocumentsPage(): JSX.Element {
         <DocumentUploadPanel client={client} />
         <EmptyState
           title="No documents yet"
-          helperText="Upload a file via Capture or ingest to build your library."
+          helperText="Upload a file to build your library, or write a note on the Notes page."
           actions={[
-            { label: "Open Capture", href: "/capture", primary: true },
+            { label: "Open Notes", href: "/capture", primary: true },
           ]}
         />
       </section>

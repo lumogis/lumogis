@@ -4,7 +4,7 @@
 
 Pure detection and resolution state transitions. No I/O.
 
-Contracts (also in ``docs/private/specs/biography-conflict-acceptance.md``):
+Contracts:
 
 * **fact_group_key** — ``(category, domain, subject_key)`` where ``subject_key`` is
   normalised ``subject_entity_id`` (UUID string) when present, else normalised

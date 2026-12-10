@@ -532,3 +532,26 @@ def test_list_name_rules_shapes_the_three_lists(env, monkeypatch):
     assert out["corrections"][0]["to_type"] == "ORG"
     assert out["hidden"][0]["type"] == "CONCEPT"
     assert out["blocked_total"] == 501 and out["hidden_total"] == 1
+
+
+def test_delete_entries_in_transaction_clears_two_entries(env):
+    """The shared helper, as a note delete calls it: several ids, no block."""
+    ms, _ = env
+    ms.projections = [PROJ]
+    other = "99999999-2222-3333-4444-555555555555"
+    with ms.transaction():
+        gone = entity_deletions.delete_entries_in_transaction(
+            ms, user_id=USER, entity_ids=[EID, other], graph_enabled=True
+        )
+    assert [t.entity_id for t in gone] == [EID, other]
+    assert gone[0].projection_ids == [PROJ]
+    statements = [s for _k, s, _p in ms.log]
+    for fragment in (
+        "DELETE FROM entity_edges",
+        "UPDATE sessions SET entity_ids = array_remove",
+        "DELETE FROM entity_merges",
+        "INSERT INTO entity_deletions",
+    ):
+        assert sum(s.startswith(fragment) for s in statements) == 2, fragment
+    assert not any("entity_name_rules" in s for s in statements)
+    assert ms.fired == []  # the caller fires after its commit

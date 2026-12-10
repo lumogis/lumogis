@@ -102,6 +102,7 @@ class EntityDeletedPayload(BaseModel):
 
 
 class NoteCapturedPayload(BaseModel):
+    # A capture id when "Learn from this note" fires it (see ``events.Event.NOTE_CAPTURED``).
     note_id: str
     user_id: str
 

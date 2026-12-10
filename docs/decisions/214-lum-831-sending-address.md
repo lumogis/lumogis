@@ -3,8 +3,7 @@
 **Status:** Finalised
 **Created:** 2026-08-15
 **Last updated:** 2026-08-15 (finalised)
-**Decided by:** `/explore LUM-831`
-**Exploration:** `.cursor/explorations/LUM-831-sending-address.md`
+**Decided by:** exploration (LUM-831)
 **Linear:** LUM-831 (blocks LUM-830, LUM-778; relates ADR-199 / LUM-634, ADR-197 / LUM-773, ADR-213)
 
 ## Context
@@ -97,7 +96,7 @@ Full comparison and the prior-art survey: the exploration file.
   on the egress path — must revisit this rather than quietly add the column.
 - **N decrypts per composer open**, N being the caller's SMTP-enabled mailboxes
   (typically 1–2). Cheap, but non-zero, and it is a decrypt on a UI interaction.
-  **Corrected 2026-08-15 (`/review-plan --arbitrate` R1):** the original wording
+  **Corrected 2026-08-15 (plan review R1):** the original wording
   here — *"a Fernet decrypt, not a refresh round-trip"* — was **wrong about the
   cost**, and wrong in the direction that mattered. `mailbox_account_address`
   went through `load_connection`, which also performs a **live `getaddrinfo`**
@@ -175,8 +174,9 @@ Full comparison and the prior-art survey: the exploration file.
     degrade to an unfiltered Cc / skip it). The overlap path's *"skip, don't
     sink"* is now one `try` at the call site rather than a second function.
 
-- 2026-08-15: **Finalised by `/verify-plan`** — implementation confirmed the decision. Two refinements the implementation revealed, both recorded above rather than buried: the accessor was **narrowed to a payload username read** (the ADR's own cost model had been wrong — `load_connection` performed a live `getaddrinfo`, an SSRF walk and, for xoauth2, a token mint-and-persist, none of which a username needs), and **sendability is the SMTP row alone**. Neither changes the decision; both make the recorded consequences true. Verified: no connection path lost a guard — `email_imap_source.py:218` and `load_smtp_connection` each still call `load_connection` in full.
+- 2026-08-15: **Finalised by verification** — implementation confirmed the decision. Two refinements the implementation revealed, both recorded above rather than buried: the accessor was **narrowed to a payload username read** (the ADR's own cost model had been wrong — `load_connection` performed a live `getaddrinfo`, an SSRF walk and, for xoauth2, a token mint-and-persist, none of which a username needs), and **sendability is the SMTP row alone**. Neither changes the decision; both make the recorded consequences true. Verified: no connection path lost a guard — `email_imap_source.py:218` and `load_smtp_connection` each still call `load_connection` in full.
 
-- 2026-08-15: Draft created by `/explore` (LUM-831)
+- 2026-08-15: Draft created in exploration (LUM-831)
 - 2026-08-15: Format, decrypt-failure fallback, visibility scope and the no-interim call settled by Thomas; open questions closed.
-- 2026-08-15: Revised during `/review-plan --arbitrate` R1 — the Consequences cost model was wrong (it omitted the per-mailbox live DNS, SSRF walk and OAuth token write that `load_connection` performs). The decision is unchanged; the accessor is narrowed to a payload username read so the recorded cost becomes true. Sendability narrowed to the SMTP row alone, closing a backend/web predicate divergence before it opened. Raised by Fable 5 (D1.1/D7.1, D8.1).
+- 2026-08-15: Revised during plan review R1 — the Consequences cost model was wrong (it omitted the per-mailbox live DNS, SSRF walk and OAuth token write that `load_connection` performs). The decision is unchanged; the accessor is narrowed to a payload username read so the recorded cost becomes true. Sendability narrowed to the SMTP row alone, closing a backend/web predicate divergence before it opened. Raised by Fable 5 (D1.1/D7.1, D8.1).
+- 2026-12-07: References reworded for the public tree (no change to the decision).

@@ -20,7 +20,7 @@ export function PageSection({
   children: ReactNode;
 }): JSX.Element {
   return (
-    <Card className="mb-4 max-w-2xl">
+    <Card className="mb-4">
       <CardHeader>
         <CardTitle className="flex items-center gap-1 text-base">
           <h2 className="m-0 text-base font-semibold">{title}</h2>

@@ -73,7 +73,7 @@ export function SettingsLayout(): JSX.Element {
         {/* LUM-1048 (P7): below 720 px a subpage gets a sheet-style header: a round back
             button on the left (still named "Settings") and the page's h1 centred in the same
             row (ui.css, `[data-settings-subpage]`). It stays a routed page. */}
-        <div className="relative min-w-0 max-w-3xl" data-settings-subpage={onPage ? "" : undefined}>
+        <div className="relative min-w-0" data-settings-subpage={onPage ? "" : undefined}>
           {onPage ? (
             <Link
               to="/settings"

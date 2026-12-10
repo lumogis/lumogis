@@ -1,11 +1,10 @@
 # ADR-200: Mailbox IMAP host invariant (sources.url vs credential payload)
 
 **Status:** Accepted
-**Draft history:** `.cursor/adrs/LUM-773-mailbox-host-invariant.md`
 **Created:** 2026-08-02
 **Last updated:** 2026-08-02 (accepted on verification of LUM-773)
-**Decided by:** `/explore LUM-773`
-**Linear:** [LUM-773](https://linear.app/lumogis/issue/LUM-773/p2-a-mailboxs-sourcesurl-host-and-its-imap-credential-host-are-two)
+**Decided by:** exploration (LUM-773)
+**Linear:** LUM-773
 **Relates:** ADR-197 (known-gap paragraph closed), LUM-771/LUM-772 (same email opt-in lane), LUM-634 (plaintext host enumeration should read `sources.url`)
 
 ## Context
@@ -30,8 +29,6 @@ Shared parsing lives in `orchestrator/services/imap_source_url.py`:
 * **Atomic POST merging source + credential** — rejected: disproportionate contract change for P2 polish.
 * **Validate only at `set_email_smtp`** — rejected: allows inconsistent stored state and lying `smtp_host_required`.
 * **New persisted host column** — rejected: duplicates `sources.url`; ADR-197 rejected stored `smtp_host_required` for the same reason.
-
-Full detail: `.cursor/explorations/LUM-773-mailbox-host-invariant.md`
 
 ## Consequences
 
@@ -58,6 +55,7 @@ Full detail: `.cursor/explorations/LUM-773-mailbox-host-invariant.md`
 
 ## Status history
 
-- 2026-08-02: Draft created by /explore LUM-773
-- 2026-08-02: Revised during /review-plan --arbitrate R1 — Decision clarified to exact host+port string equality (not provider-equivalence)
-- 2026-08-02: Accepted by /verify-plan — implementation confirmed (LUM-773)
+- 2026-08-02: Draft created in exploration (LUM-773)
+- 2026-08-02: Revised during plan review (round 1) — Decision clarified to exact host+port string equality (not provider-equivalence)
+- 2026-08-02: Accepted by verification — implementation confirmed (LUM-773)
+- 2026-12-07: References reworded for the public tree (no change to the decision).

@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-653 — headless push-to-talk audio recorder (mic → Blob). Factored out of
-// QuickCapturePage so both capture upload and voice dictation share one
+// the old capture page so both capture upload and voice dictation share one
 // MediaRecorder implementation. Records only; transcription lives in
 // useVoiceDictation. Behaviour is preserved from QuickCapture, including the
 // "no supported mime → refuse with guidance" path.
@@ -41,10 +41,23 @@ export interface UseAudioRecorder {
   error: string | null;
 }
 
+/** Recording bitrate: 64 kbit/s keeps 20 minutes near 9.6 MB, under the 25 MB upload cap. */
+const AUDIO_BITS_PER_SECOND = 64000;
+
 export function useAudioRecorder(
-  opts: { onError?: (msg: string) => void } = {},
+  opts: {
+    onError?: (msg: string) => void;
+    /**
+     * The component left while recording (nothing can intercept that exit). The recorder is
+     * stopped and, once its last chunk has arrived, the Blob is handed here so the caller can
+     * keep it (LUM-977 step 2b). The microphone is released either way.
+     */
+    onAbandoned?: (blob: Blob) => void;
+  } = {},
 ): UseAudioRecorder {
   const { onError } = opts;
+  const onAbandonedRef = useRef(opts.onAbandoned);
+  onAbandonedRef.current = opts.onAbandoned;
   const [status, setStatus] = useState<RecorderStatus>("idle");
   const [error, setError] = useState<string | null>(null);
   const [stream, setStream] = useState<MediaStream | null>(null);
@@ -56,6 +69,10 @@ export function useAudioRecorder(
   // Synchronous guard against a double start/stop (state is async, so the
   // closure's `status` can still read "idle" on a second call in the same tick).
   const activeRef = useRef(false);
+  // A start() takes a new generation; cancel() and unmount move it on. After the permission
+  // prompt resolves, a start whose generation is stale releases its stream and records nothing
+  // (a plain "mounted" boolean would let a cancelled first start win over a newer one).
+  const generationRef = useRef(0);
 
   const supported =
     typeof MediaRecorder !== "undefined" &&
@@ -86,6 +103,7 @@ export function useAudioRecorder(
   const start = useCallback(async () => {
     if (activeRef.current) return; // synchronous guard against double-start
     activeRef.current = true;
+    const generation = ++generationRef.current;
     setError(null);
     const mime = pickAudioMimeType();
     if (!mime) {
@@ -96,11 +114,18 @@ export function useAudioRecorder(
     }
     try {
       const media = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (generation !== generationRef.current) {
+        media.getTracks().forEach((t) => t.stop());
+        return;
+      }
       streamRef.current = media;
       setStream(media);
       chunksRef.current = [];
       mimeRef.current = mime;
-      const mr = new MediaRecorder(media, { mimeType: mime });
+      const mr = new MediaRecorder(media, {
+        mimeType: mime,
+        audioBitsPerSecond: AUDIO_BITS_PER_SECOND,
+      });
       recorderRef.current = mr;
       mr.ondataavailable = (ev) => {
         if (ev.data.size > 0) chunksRef.current.push(ev.data);
@@ -109,6 +134,7 @@ export function useAudioRecorder(
       mr.start();
       setStatus("recording");
     } catch {
+      if (generation !== generationRef.current) return; // cancelled or superseded: not this start's error
       fail("Microphone permission denied or recording failed.");
     }
   }, [fail]);
@@ -136,6 +162,7 @@ export function useAudioRecorder(
 
   const cancel = useCallback(() => {
     activeRef.current = false;
+    generationRef.current += 1;
     const mr = recorderRef.current;
     if (mr && mr.state !== "inactive") {
       try {
@@ -151,18 +178,32 @@ export function useAudioRecorder(
     setError(null);
   }, [stopTracks]);
 
-  // Stop any live mic on unmount so a recording never outlives the component.
+  // Stop any live mic on unmount so a recording never outlives the component. A recording in
+  // progress is handed to `onAbandoned` once its last chunk has arrived.
   useEffect(() => {
     return () => {
+      generationRef.current += 1;
+      activeRef.current = false;
       const mr = recorderRef.current;
+      const stream = streamRef.current;
       if (mr && mr.state !== "inactive") {
+        const chunks = chunksRef.current;
+        const type = mimeRef.current;
+        mr.addEventListener(
+          "stop",
+          () => {
+            const blob = new Blob(chunks, { type });
+            if (blob.size > 0) onAbandonedRef.current?.(blob);
+          },
+          { once: true },
+        );
         try {
           mr.stop();
         } catch {
           /* noop */
         }
       }
-      streamRef.current?.getTracks().forEach((t) => t.stop());
+      stream?.getTracks().forEach((t) => t.stop());
     };
   }, []);
 

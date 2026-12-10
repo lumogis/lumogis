@@ -81,12 +81,10 @@ test.describe("phone layout (390 px), signed in as an admin", () => {
     // word check there would fail on content; the source-level vocabulary test covers
     // the pages' own strings.
     const withData = new Set(["/approvals", "/entities", "/documents", "/capture"]);
-    // Capture opens on Compose; the mocked captures are listed under Inbox.
-    const tabs: Record<string, string> = { "/capture": "Inbox" };
     // LUM-1048: /search shows results (typed query, mocked /api/v1/memory/search).
     await sweep(
       page,
-      PHONE_ROUTES.map((url) => ({ url, data: withData.has(url), tab: tabs[url], search: url === "/search" ? "phone" : undefined })),
+      PHONE_ROUTES.map((url) => ({ url, data: withData.has(url), search: url === "/search" ? "phone" : undefined })),
     );
   });
 

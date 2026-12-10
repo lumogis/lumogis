@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import os
 import shutil
@@ -1722,9 +1723,16 @@ def test_doctor_security_mode_refuses_apply(tmp_path):
     root = _fixture_repo(tmp_path, ps_body=_healthy_ps_ndjson())
     # Pre-stage a bandit stub so security.sh does NOT bootstrap a venv (network),
     # and a fast `make` stub so `make audit-local` is deterministic.
+    # The venv needs both tools and a stamp matching the real lock, or
+    # ensure_audit_venv.sh would start a network bootstrap.
     bandit_dir = root / ".venv-bandit-check" / "bin"
     bandit_dir.mkdir(parents=True)
     _write_executable(bandit_dir / "bandit", "#!/bin/sh\nexit 0\n")
+    _write_executable(bandit_dir / "pip-audit", "#!/bin/sh\nexit 0\n")
+    lock = REPO / "scripts" / "requirements-security-audit.txt"
+    (root / ".venv-bandit-check" / ".lock-sha256").write_text(
+        hashlib.sha256(lock.read_bytes()).hexdigest() + "\n", encoding="utf-8"
+    )
     _write_executable(root / "bin" / "make", "#!/bin/sh\nexit 0\n")
     proc = _run(
         root,
@@ -1737,6 +1745,37 @@ def test_doctor_security_mode_refuses_apply(tmp_path):
     assert proc.returncode == 4, proc.stderr + proc.stdout
     assert "DOCTOR_REFUSED: security audit mode cannot apply repairs" in proc.stderr
     assert proc.stdout.strip() == ""
+
+
+def _bandit_row_with_python_310(root: Path, *, strict: bool) -> dict:
+    # A stub interpreter that reports Python 3.10; `make` is a no-op so only the
+    # bandit row is under test. No venv exists, so the guard must refuse.
+    _write_executable(root / "bin" / "make", "#!/bin/sh\nexit 0\n")
+    py310 = root / "bin" / "py310"
+    _write_executable(py310, "#!/bin/sh\necho 3.10\n")
+    extra_env = {"LUMOGIS_DOCTOR_RUN_SECURITY": "1", "PYTHON": str(py310)}
+    if strict:
+        extra_env["LUMOGIS_DOCTOR_SECURITY_STRICT"] = "1"
+    proc = _run(root, "--json", extra_env=extra_env)
+    doc = json.loads(proc.stdout)
+    rows = [c for c in doc["checks"] if c["category"] == "security" and c["name"] == "bandit"]
+    assert len(rows) == 1, proc.stdout
+    assert not (root / ".venv-bandit-check").exists()
+    return rows[0]
+
+
+def test_doctor_security_bandit_needs_python_311(tmp_path):
+    root = _fixture_repo(tmp_path, ps_body=_healthy_ps_ndjson())
+    row = _bandit_row_with_python_310(root, strict=False)
+    assert row["status"] == "warn"
+    assert "Python 3.11" in row["message"]
+
+
+def test_doctor_security_bandit_needs_python_311_strict(tmp_path):
+    root = _fixture_repo(tmp_path, ps_body=_healthy_ps_ndjson())
+    row = _bandit_row_with_python_310(root, strict=True)
+    assert row["status"] == "error"
+    assert "Python 3.11" in row["message"]
 
 
 def test_doctor_audit_file_created(tmp_path):

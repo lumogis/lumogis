@@ -182,6 +182,8 @@ git pull && make update
 - Rollback also returns Postgres and Qdrant to their previous images. If the update changed their version, restore the backup after the rollback (`make restore`).
 - A `docker compose build` without `up` leaves the running containers on images that no longer exist. `make update` then stops and tells you to run `make build` first.
 
+**The graph overlay was renamed.** `docker-compose.premium.yml` is now `docker-compose.graph.yml`. If your `.env` lists it in `COMPOSE_FILE`, `make update` changes the name for you and keeps a copy of the old file as `.env.bak-<time>`. If you update another way, change it in `COMPOSE_FILE` yourself; until then Compose stops with a "no such file" error. If you check out an older version again, change the name back first.
+
 ### Moving a git checkout to the two release files
 
 The release files cover the default stack. Installs that use LibreChat (`COMPOSE_PROFILES=librechat`) or the GPU or LiteLLM overlays stay on a checkout for now.

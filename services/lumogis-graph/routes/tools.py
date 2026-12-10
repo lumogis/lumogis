@@ -77,7 +77,7 @@ def post_query_graph(
     from graph.query import query_graph_tool
 
     # `user_id` is trusted here only because Core's proxy sets it behind the
-    # webhook bearer (kg_premium_core.py); Core is this route's only client.
+    # webhook bearer (graph_query_proxy.py); Core is this route's only client.
     # The proxy maps the invalid_request envelope to GRAPH_QUERY_UNAVAILABLE;
     # Core always sends user_id, so that path is defensive only (LUM-884).
     args = dict(body.arguments)

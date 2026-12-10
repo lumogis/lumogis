@@ -2,11 +2,9 @@
 **Status:** Finalised
 **Created:** 2026-11-06
 **Last updated:** 2026-11-16 (amended for LUM-983; earlier for LUM-927)
-**Decided by:** /explore LUM-230 (architecture) and /explore --headless LUM-877 (build-level rules), revised at /review-plan --arbitrate R1 and R2 (claude-opus-5-5)
-**Finalised by:** /verify-plan --headless 2026-11-08 (claude-opus-5-5)
-**Plan:** `.cursor/plans/LUM-877-task-model-routing.plan.md`
-**Explorations:** `.cursor/explorations/LUM-230-task-model-routing.md`, `.cursor/explorations/LUM-877-task-model-routing-build.md`
-**Draft mirrors:** `.cursor/adrs/LUM-230-task-model-routing.md`, `.cursor/adrs/LUM-877-task-model-routing-build.md` (this record merges both)
+**Decided by:** exploration (LUM-230) (architecture) and exploration (LUM-877) (build-level rules), revised at plan review (round 1) and R2 (claude-opus-5-5)
+**Finalised by:** verification 2026-11-08 (claude-opus-5-5)
+**Merges:** the LUM-230 and LUM-877 task model routing records
 **Linear:** LUM-877 (build), LUM-230 (evaluation parent)
 **Builds on:** ADR 147 (`147-lum-194-cloud-llm-privacy-mode.md`, privacy mode gate), ADR 174 (`174-email-imap-signal-source.md`, email content stays on the box), ADR 151 (temporal validity and the judge pin), ADR 148 (LLM circuit breaker)
 **Amends:** ADR 026 (`026-llm-provider-keys-per-user.md`): its background boot check now covers every task that runs without a user
@@ -92,10 +90,11 @@ Any design had to keep ADR 147's privacy gate as the final authority, keep ADR 0
 
 ## Status history
 
-- 2026-11-06: Draft created by /explore LUM-230 (`.cursor/adrs/LUM-230-task-model-routing.md`)
-- 2026-11-08: Build-level supplement drafted by /explore --headless LUM-877 (`.cursor/adrs/LUM-877-task-model-routing-build.md`)
-- 2026-11-08: Revised at /review-plan --arbitrate R1: no `resolve_job_model` in the temporal pipeline; the judge warning stays in the plugin, plus the AUTO_APPLY guard; destructive tasks use their first entry only; `local_only` extended to `entity_extraction` and `routine_weekly_review`
-- 2026-11-08: Revised at /review-plan --arbitrate R2: only the three email tasks (`email_boundary`) refuse an off-box code default; `local_only` is task-wide on `entity_extraction`; ADR 026 is amended
-- 2026-11-08: Finalised by /verify-plan --headless. The implementation confirmed the decision. Two narrowings and one known gap were recorded under Implementation notes. This record merges the LUM-230 draft and the LUM-877 supplement.
+- 2026-11-06: Draft created in exploration (LUM-230)
+- 2026-11-08: Build-level supplement drafted in exploration (LUM-877)
+- 2026-11-08: Revised at plan review (round 1): no `resolve_job_model` in the temporal pipeline; the judge warning stays in the plugin, plus the AUTO_APPLY guard; destructive tasks use their first entry only; `local_only` extended to `entity_extraction` and `routine_weekly_review`
+- 2026-11-08: Revised at plan review (round 2): only the three email tasks (`email_boundary`) refuse an off-box code default; `local_only` is task-wide on `entity_extraction`; ADR 026 is amended
+- 2026-11-08: Finalised by verification. The implementation confirmed the decision. Two narrowings and one known gap were recorded under Implementation notes. This record merges the LUM-230 draft and the LUM-877 supplement.
 - 2026-11-11: Amended (LUM-927). The maintainer chose `llama3.2:3b` (the `llama` entry, which a standard install pulls) as the default and reference temporal judge. `llama3.1:8b` never resolved and was never pulled, so the judge always ended `judge_failed`. The ADR 151 live eval has still not run for any model, so this is a deployment pin. `apply_or_propose` now refuses auto-apply unless the judge is the reference (Decision §2 and §6, Alternatives, Future chunks, Revisit conditions).
-- 2026-11-16: Amended (LUM-983) by /verify-plan --headless. §8's "unknown, blocked or keyless" sentence is superseded for `local_only` destructive tasks: an unknown or not-on-box first entry now runs the code default; blocked or keyless still fails. Recorded in ADR 250's Decision addendum (2026-11-16).
+- 2026-11-16: Amended (LUM-983) by verification. §8's "unknown, blocked or keyless" sentence is superseded for `local_only` destructive tasks: an unknown or not-on-box first entry now runs the code default; blocked or keyless still fails. Recorded in ADR 250's Decision addendum (2026-11-16).
+- 2026-12-07: References reworded for the public tree (no change to the decision).

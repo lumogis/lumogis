@@ -3,7 +3,7 @@
 **Status:** Finalised
 **Created:** 2026-06-01
 **Last updated:** 2026-06-01
-**Decided by:** /explore --headless LUM-216; implementation verified `/verify-plan --headless` 2026-06-01
+**Decided by:** exploration (LUM-216); implementation verified verification 2026-06-01
 
 ## Context
 
@@ -26,8 +26,6 @@ Extend the LUM-165 `/api/v1/me/*` pattern:
 - Client poll `GET /entities` with `len>0` — rejected as contract (Option 1 in exploration).
 - SSE-only readiness — rejected as foundation; optional slice 2 on `/events`.
 - `localStorage` dismissal — rejected (multi-device).
-
-See `.cursor/explorations/LUM-216-first-wow-moment.md`.
 
 ## Consequences
 
@@ -54,6 +52,7 @@ See `.cursor/explorations/LUM-216-first-wow-moment.md`.
 
 ## Status history
 
-- 2026-06-01: Draft created by /explore --headless LUM-216.
-- 2026-06-01: Revised during /review-plan --arbitrate R1 — non-staged readiness.
-- 2026-06-01: Finalised by /verify-plan --headless — implementation confirmed decision.
+- 2026-06-01: Draft created in exploration (LUM-216).
+- 2026-06-01: Revised during plan review (round 1) — non-staged readiness.
+- 2026-06-01: Finalised by verification — implementation confirmed decision.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

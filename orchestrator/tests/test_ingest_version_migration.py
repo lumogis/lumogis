@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import inspect
 import re
 from pathlib import Path
 
@@ -25,7 +26,12 @@ def test_no_other_migration_uses_090():
 
 
 def test_pipeline_version_matches_what_the_migration_documents():
-    from services.ingest import INGEST_VERSION
+    from services import ingest
 
     text = FILE.read_text(encoding="utf-8")
-    assert re.search(r"2 = structure-aware chunks", text) and INGEST_VERSION == 2
+    assert re.search(r"2 = structure-aware chunks", text)  # history: never edited
+    assert ingest.INGEST_VERSION == 3
+    # versions after 090 are documented beside the constant
+    source = inspect.getsource(ingest)
+    for v in range(1, ingest.INGEST_VERSION + 1):
+        assert f"#   {v} = " in source, f"ingest version {v} is undocumented"

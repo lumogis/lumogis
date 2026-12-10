@@ -3,10 +3,8 @@
 **Created:** 2026-11-06
 **Last updated:** 2026-11-06
 **Decided by:** as-shipped implementation (retrospective)
-**Finalised by:** /record-retro 2026-11-06 (claude-opus-5-5)
+**Finalised by:** retrospective 2026-11-06 (claude-opus-5-5)
 **Plan:** none — shipped before formal plan / verify cycle for this chunk
-**Exploration:** `.cursor/explorations/chat_stream_transient_status_retro.md`
-**Draft mirror:** `.cursor/adrs/chat_stream_transient_status.md`
 **Linear:** LUM-876
 
 ## Context
@@ -71,4 +69,5 @@ Anything a stream says that is not the model's words is sent in the `lumogis` ex
 
 ## Status history
 
-- 2026-11-06: Finalised by /record-retro (retrospective).
+- 2026-11-06: Finalised by retrospective.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

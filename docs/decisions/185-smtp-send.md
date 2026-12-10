@@ -3,7 +3,7 @@
 **Status:** Finalised
 **Created:** 2026-07-23
 **Last updated:** 2026-07-23
-**Decided by:** /explore (claude-opus-4-8)
+**Decided by:** exploration (claude-opus-4-8)
 **Finalised copy:** docs/decisions/185-smtp-send.md
 
 ## Context
@@ -18,14 +18,12 @@ Send outbound email with the Python **standard-library `smtplib`** (`email.messa
 - **Actions `actions/handlers/smtp_send.py`**: `email_reply` + `email_compose` ActionSpecs (`connector="smtp"`, `is_write=True`, `is_reversible=False`, non-hard-limited), routed through the existing proposal queue → Approvals → executor.
 - **Credentials**: an `smtp` connector in `connector_credentials`/`email_credentials`, instance-keyed by `sources.id`, `auth_type="app_password"`, host/port prefilled from the registry.
 - **Egress**: fold the submission host into the LUM-571 ceiling and LUM-625 proxy allow-union (`declared_smtp_hosts` + `smtp_egress_scope`), symmetric with IMAP.
-- **`first_contact` hard-limit**: scoped to autonomous sends only; user-approved compose-new to a new addressee is allowed. **Implementation refinement (verify-plan):** because `email_send` is non-hard-limited, a Do-mode send to a new address would otherwise auto-approve — so `first_contact` is computed at **proposal create** via a new general `ActionSpec.annotate` hook, persisted on `action_proposals.annotation` (migration 062), and read by the Ask/Do resolver to **force Ask** even in Do mode. The hook **fails closed** (uncertainty → Ask). This makes the flag a real auto-approval gate, not merely a UI disclosure.
+- **`first_contact` hard-limit**: scoped to autonomous sends only; user-approved compose-new to a new addressee is allowed. **Implementation refinement (verification):** because `email_send` is non-hard-limited, a Do-mode send to a new address would otherwise auto-approve — so `first_contact` is computed at **proposal create** via a new general `ActionSpec.annotate` hook, persisted on `action_proposals.annotation` (migration 062), and read by the Ask/Do resolver to **force Ask** even in Do mode. The hook **fails closed** (uncertainty → Ask). This makes the flag a real auto-approval gate, not merely a UI disclosure.
 
 ## Alternatives Considered
 - **`aiosmtplib` (async)** — correct for an async send path, but the executor and handlers are synchronous and sends are backgrounded; it would force event-loop bridging inside a sync handler (or an out-of-scope async executor refactor) plus a new dependency, for no real benefit here.
 - **Lumogis relay / home-IP MTA** — terrible deliverability, requires user-owned SPF/DKIM/DMARC/rDNS, breaks send-as-the-user; ticket-forbidden.
 - **Third-party transactional relay (SendGrid/Mailgun/Postmark)** — cloud dependency, per-message data egress, not send-as-the-user; wrong trust model.
-
-Full detail: `.cursor/explorations/LUM-650-smtp-send.md`.
 
 ## Consequences
 **Easier:**
@@ -46,5 +44,6 @@ Full detail: `.cursor/explorations/LUM-650-smtp-send.md`.
 - **A genuine unattended/bulk-send requirement emerges** → separate exploration + trust review; do not extend the attended send path silently.
 
 ## Status history
-- 2026-07-23: Draft created by /explore (LUM-650).
-- 2026-07-23: Finalised by /verify-plan — implementation confirmed the decision (stdlib smtplib, submission-as-the-user, sync handler, reuse-IMAP credential default, egress folded into the LUM-571 ceiling). Refinement recorded: the first-contact protection is a create-time `ActionSpec.annotate` hook forcing Ask (fail-closed), not just a notification. Finalised copy at docs/decisions/185-smtp-send.md.
+- 2026-07-23: Draft created in exploration (LUM-650).
+- 2026-07-23: Finalised by verification — implementation confirmed the decision (stdlib smtplib, submission-as-the-user, sync handler, reuse-IMAP credential default, egress folded into the LUM-571 ceiling). Refinement recorded: the first-contact protection is a create-time `ActionSpec.annotate` hook forcing Ask (fail-closed), not just a notification. Finalised copy at docs/decisions/185-smtp-send.md.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

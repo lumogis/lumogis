@@ -2,7 +2,7 @@
 # Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-625 — live email-IMAP cooperative-audit egress proof (Layer 2).
 
-Brings up docker-compose.egress-imap-test.yml (real squid.conf; allow dir mounted
+Brings up tests/compose/docker-compose.egress-imap-test.yml (real squid.conf; allow dir mounted
 from a temp dir so the committed tree is untouched) and asserts:
 
 * Core (172.31.0.3, the `core_egress_src` ACL) may CONNECT to the DECLARED host
@@ -40,7 +40,7 @@ import pytest
 pytestmark = [pytest.mark.integration, pytest.mark.slow]
 
 _ROOT = Path(__file__).resolve().parents[2]
-_COMPOSE = "docker-compose.egress-imap-test.yml"
+_COMPOSE = "tests/compose/docker-compose.egress-imap-test.yml"
 _PROJECT = "lum625-imap-egress"
 # LUM-763: in-network TLS servers, not internet hosts. The lane needs something to
 # splice TO — nothing listens on example.com:993, so the "allowed" case had no
@@ -70,7 +70,7 @@ _BUMP_CN = "lumogis-egress-proxy-bump"
 # Today's LUM-625 tests are safe by construction (the fixture writes the file
 # before `compose up`, so no rewrite precedes them); this exists so that stays
 # true deliberately rather than by luck.
-_POLL_SECONDS = 1  # docker-compose.egress-imap-test.yml pins this
+_POLL_SECONDS = 1  # tests/compose/docker-compose.egress-imap-test.yml pins this
 ALLOW_FILE_SETTLE = _POLL_SECONDS * 8  # a stated multiple of the poll interval
 
 
@@ -100,7 +100,17 @@ def _compose(
     *args: str, env: dict | None = None, check: bool = True
 ) -> subprocess.CompletedProcess:
     return subprocess.run(
-        ["docker", "compose", "-p", _PROJECT, "-f", _COMPOSE, *args],
+        [
+            "docker",
+            "compose",
+            "--project-directory",
+            str(_ROOT),
+            "-p",
+            _PROJECT,
+            "-f",
+            _COMPOSE,
+            *args,
+        ],
         cwd=str(_ROOT),
         capture_output=True,
         text=True,

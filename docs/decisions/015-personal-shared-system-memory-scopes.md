@@ -1,12 +1,12 @@
 # ADR 015 — Personal / Shared / System memory scopes
 
 **Status:** Finalised — all acceptance criteria green
-**Decided by:** composer-2 (Opus 4.7) running `/explore personal_shared_system_memory_scopes`
+**Decided by:** composer-2 (Opus 4.7) running the exploration
 **Created:** 2026-04-18
 **Last updated:** 2026-11-11 (LUM-36 — real-store scope tests; revisit conditions reviewed)
 
 > **Note for future readers.** This ADR finalises the architectural decision recorded in
-> *(maintainer-local only; not part of the tracked repository)* (Draft (revised)). The decision shipped
+> The decision shipped
 > intact. The implementation deviation originally recorded against acceptance criterion #4 (52
 > untagged raw `WHERE user_id` sites) was **resolved on 2026-04-19 in a fix-only closure pass**
 > (16 files retagged or rewritten through `visible_filter` / `AND scope = 'personal'`; CI gate
@@ -84,7 +84,7 @@ the same `visible_filter` rule as regular users.
 
 App-scope intelligence (household digest, shared-scope relevance boost, auto-promotion
 suggestions, household-graph viz, cross-user redaction in chat) is signposted as a separate
-lumogis-app concern that consumes this column; it is **not** part of this decision.
+concern of the application repository that consumes this column; it is **not** part of this decision.
 
 The migration lands as **`postgres/migrations/013-memory-scopes.sql`** (the originally drafted
 `012` slot was claimed by `entity_relations_evidence_uniq.sql`).
@@ -112,7 +112,7 @@ The migration lands as **`postgres/migrations/013-memory-scopes.sql`** (the orig
 
 ## Closure pass — 2026-04-19
 
-The acceptance #4 deviation recorded by `/verify-plan` was resolved in a fix-only pass on the
+The acceptance #4 deviation recorded by verification was resolved in a fix-only pass on the
 same day. The architectural decision was not changed; only call sites were either rewritten
 through the existing helpers or annotated with the plan's escape-hatch tags. Two findings worth
 recording for future readers:
@@ -173,17 +173,17 @@ all 12/12 plan acceptance criteria are green.
 ## Implementation deviation (now resolved — preserved for historical context)
 
 > **Status:** RESOLVED in the 2026-04-19 closure pass above. Preserved as written for the
-> historical record of what `/verify-plan` initially observed.
+> historical record of what verification initially observed.
 
 The architectural decision shipped intact. One execution-time deviation was originally
-observed by `/verify-plan`:
+observed by verification:
 
 **Acceptance #4 — universal `visible_filter` adoption.** Plan §10 #4 mandates that every raw
 `WHERE user_id …` predicate in `orchestrator/services/`, `orchestrator/routes/`, and
 `services/lumogis-graph/` either be replaced by a `visible_*` helper, be tagged
 `# ADMIN-BYPASS:` (admin/audit/review god-mode), or be tagged `# SCOPE-EXEMPT:` (scope-less
 table per plan §2.10). The CI gate `tests/test_no_raw_user_id_filter_outside_admin.py` was
-**not** written during implementation. `/verify-plan` added it; on first run it failed with
+**not** written during implementation. Verification added it; on first run it failed with
 **52 untagged hits**.
 
 The 52 hits decomposed roughly as:
@@ -312,17 +312,17 @@ here so that this list is the one place to look.
 
 ## Status history
 
-- **2026-04-18:** Draft created by `/explore` (composer-2, Opus 4.7). Recommendation: Option 1
+- **2026-04-18:** Draft created in exploration (composer-2, Opus 4.7). Recommendation: Option 1
   with cardinality 3, application-side helper, payload+property pattern across the three stores,
   all-personal backfill, personal-by-default writes.
 - **2026-04-18 (revision):** All 8 open questions resolved (D1–D8); Amendment A (publish/unpublish
   projection model) and Amendment B (system as first-class) folded in. Migration originally
   numbered `012-memory-scopes.sql`.
-- **2026-04-19:** Revised during `/review-plan --arbitrate R1` — visibility helper API moved to
+- **2026-04-19:** Revised during plan review (round 1) — visibility helper API moved to
   separate `admin_unfiltered_*()` helpers (not the originally drafted `bypass_for_admin=False`
   parameter); migration filename updated to `013-memory-scopes.sql` (012 slot taken by
   `entity_relations_evidence_uniq`).
-- **2026-04-19:** Finalised by `/verify-plan` (composer-2, Opus 4.7). Architectural decision
+- **2026-04-19:** Finalised by verification (composer-2, Opus 4.7). Architectural decision
   intact. One implementation deviation recorded above (acceptance #4 — 52 untagged sites and a
   newly-added failing CI gate).
 - **2026-04-19 (closure pass):** Acceptance #4 deviation resolved (composer-2, Opus 4.7) —
@@ -342,3 +342,5 @@ here so that this list is the one place to look.
   outside this rule (an unfiltered Qdrant scroll). It now uses `recent_sessions` through
   `visible_filter`, proven by a live test in the same module (ADR 288). The decision is
   unchanged.
+- 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-08: References reworded for the public tree (no change to the decision).

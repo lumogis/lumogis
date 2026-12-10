@@ -195,7 +195,7 @@ export function EmailSignalsView(): JSX.Element {
       </p>
 
       {imapSources.length > 0 ? (
-        <div className="grid max-w-2xl gap-4">
+        <div className="grid gap-4">
           <h2 className="m-0 text-base font-semibold">Your mailboxes</h2>
           {/* LUM-849: the autonomy signpost, and it is OUTSIDE the .map() below
               on purpose.

@@ -3,10 +3,8 @@
 **Created:** 2026-11-07
 **Last updated:** 2026-11-07
 **Decided by:** as-shipped implementation (retrospective)
-**Finalised by:** /record-retro 2026-11-07 (claude-opus-5-5)
+**Finalised by:** retrospective 2026-11-07 (claude-opus-5-5)
 **Plan:** none — shipped before formal plan / verify cycle for this chunk
-**Exploration:** `.cursor/explorations/shell_script_exec_bit_check_retro.md`
-**Draft mirror:** `.cursor/adrs/shell_script_exec_bit_check.md`
 **Linear:** LUM-784
 
 ## Context
@@ -52,4 +50,5 @@ The check was red with 30 offenders before the mode fix and green after; `tests/
 
 ## Status history
 
-- 2026-11-07: Finalised by /record-retro (retrospective).
+- 2026-11-07: Finalised by retrospective.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

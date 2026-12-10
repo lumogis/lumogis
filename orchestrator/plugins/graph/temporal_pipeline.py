@@ -64,6 +64,7 @@ from pydantic import BaseModel
 from pydantic import Field
 
 import config
+from services import captures
 from services import context_budget
 from services import llm_truncation
 from services import task_models
@@ -234,7 +235,8 @@ class TemporalCheckResult(BaseModel):
 _HYDRATION_QUERIES: dict[str, tuple[str, str]] = {
     # evidence_type -> (SQL, id column comment). All personal-scope rows are
     # read by primary key + user_id (the episode owner's own row).
-    "NOTE": ("SELECT content AS text FROM notes WHERE note_id = %s AND user_id = %s", "note_id"),
+    # NOTE is read in Python (``hydrate_episode_text``): its evidence id is the capture
+    # id "Learn from this note" stores, and its text is what chat recall would read.
     "SESSION": (
         "SELECT summary AS text FROM sessions WHERE session_id = %s AND user_id = %s",
         "session_id",
@@ -257,12 +259,13 @@ def hydrate_episode_text(evidence_id: str, evidence_type: str, user_id: str, ms=
     """Fetch episode text from the Postgres source row; None when unrecoverable."""
     etype = (evidence_type or "").upper()
     entry = _HYDRATION_QUERIES.get(etype)
-    if entry is None:
+    if entry is None and etype != "NOTE":
         return None
-    sql, _ = entry
     ms = ms or config.get_metadata_store()
     try:
-        row = ms.fetch_one(sql, (evidence_id, user_id))
+        if entry is None:
+            return captures.learn_text(ms, user_id=user_id, capture_id=evidence_id)
+        row = ms.fetch_one(entry[0], (evidence_id, user_id))
     except Exception:
         _log.warning(
             "temporal: text hydration failed evidence_id=%s type=%s",
@@ -864,6 +867,13 @@ def _run_episode_check(
 
     raw_bank = os.environ.get("LUMOGIS_GRAPH_DEFAULT_BANK", "personal").strip() or "personal"
     bank = raw_bank if raw_bank in banks.KNOWN_BANKS else "personal"
+    if (evidence_type or "").upper() == "NOTE":
+        # "last Tuesday" means the Tuesday before the note was written, not before
+        # the Learn (live path) or the graph node's last write (sweep).
+        reference_time = (
+            captures.learn_reference_time(ms, user_id=user_id, capture_id=evidence_id)
+            or reference_time
+        )
     ref = temporal.ensure_utc(reference_time) if reference_time else temporal.now_utc()
 
     def _finish(status: str, **kw) -> TemporalCheckResult:

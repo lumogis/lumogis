@@ -13,11 +13,11 @@ returns `{ok: true, output: …}` or `{ok: false, error: …}`.
 
 ## Not included in the default stack
 
-Use the compose overlay at the repo root:
+Use the compose file in `tests/compose/`, from the repository root:
 
 ```bash
 export MOCK_CAPABILITY_SHARED_SECRET="$(openssl rand -hex 24)"
-docker compose -f docker-compose.mock-capability.yml up --build
+docker compose --project-directory . -f tests/compose/docker-compose.mock-capability.yml up --build
 ```
 
 Default listen: host port **18080** → container **8080**.

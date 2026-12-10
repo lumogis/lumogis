@@ -9,13 +9,17 @@
 
 import type { ReactNode } from "react";
 
+import { useLocation } from "react-router-dom";
+
+import { KeyboardProxy } from "../features/capture/plusFocus";
 import { useVisualViewportHeight } from "../hooks/useVisualViewportHeight";
 import { IosInstallSheet } from "./IosInstallSheet";
 import { AppSidebar } from "./shell/AppSidebar";
 import { MobileNav } from "./shell/MobileNav";
 import { SidebarSlotProvider } from "./shell/SidebarSlot";
 import { ShellBanners } from "./shell/ShellBanners";
-import type { NavKey, ShellNavLists } from "./shell/navItems";
+import { isNoteEditorPath, type NavKey, type ShellNavLists } from "./shell/navItems";
+import type { PageWidth } from "./shell/pageWidth";
 import { TooltipProvider } from "./ui/tooltip";
 
 export type ShellNav = ShellNavLists;
@@ -27,11 +31,16 @@ export interface AppShellProps {
   onNavigate: (href: string) => void;
   /** LUM-1048: the account row shows this label; the email while it is null/undefined. */
   accountLabel?: string | null;
+  /** LUM-1072: the page column the current page sits in (`pathToPageWidth`); defaults to "column". */
+  pageWidth?: PageWidth;
 }
 
-export function AppShell({ children, nav, activeKey, onNavigate, accountLabel }: AppShellProps): JSX.Element {
+export function AppShell({ children, nav, activeKey, onNavigate, accountLabel, pageWidth = "column" }: AppShellProps): JSX.Element {
   // LUM-1047: on a phone the shell follows the visible viewport (keyboard, pan).
   useVisualViewportHeight();
+  // LUM-977: a note fills the phone screen, so the tab bar is not rendered on the editor routes.
+  const { pathname } = useLocation();
+  const hideTabBar = isNoteEditorPath(pathname);
   return (
     <TooltipProvider>
       {/* LUM-1048: a page (/chat) may put content into the sidebar's slot. */}
@@ -50,20 +59,33 @@ export function AppShell({ children, nav, activeKey, onNavigate, accountLabel }:
             />
           </div>
           <main className="lumogis-shell__main" id="lumogis-main">
-            <ShellBanners />
-            {children}
+            {pageWidth === "full" ? (
+              <>
+                <ShellBanners />
+                {children}
+              </>
+            ) : (
+              <div className="lumogis-shell__page" data-page-width={pageWidth} data-testid="page-column">
+                <ShellBanners />
+                {children}
+              </div>
+            )}
           </main>
         </div>
-        <div className="lumogis-shell__bottom">
-          <MobileNav
-            className="w-full"
-            tabs={nav.tabs}
-            more={nav.more}
-            activeKey={activeKey}
-            onNavigate={onNavigate}
-            pendingApprovals={nav.pendingApprovals}
-          />
-        </div>
+        {hideTabBar ? null : (
+          <div className="lumogis-shell__bottom">
+            <MobileNav
+              className="w-full"
+              tabs={nav.tabs}
+              more={nav.more}
+              activeKey={activeKey}
+              onNavigate={onNavigate}
+              pendingApprovals={nav.pendingApprovals}
+            />
+          </div>
+        )}
+        {/* LUM-977 P11: the + button's keyboard proxy sits above the routes so the navigation keeps it. */}
+        <KeyboardProxy />
         {/* LUM-988: iPhone "Add to Home Screen" sheet; renders nothing anywhere else. */}
         <IosInstallSheet />
       </div>

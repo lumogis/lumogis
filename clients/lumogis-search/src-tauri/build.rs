@@ -4,6 +4,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+#[path = "build_support/foreign_config.rs"]
+mod foreign_config;
+
 fn watch_frontend_dist() {
     let dist = Path::new("../dist");
     println!("cargo:rerun-if-changed=../dist");
@@ -116,24 +119,29 @@ fn main() {
         fs::remove_file(&cap_dest).ok();
     }
 
-    // Path-dep'd from lumogis-server: TAURI_CONFIG points at the Server's bundled conf (its
-    // own externalBin paths). Only run tauri_build for Search.
-    // Path-dep'd from lumogis-hub: hub's TAURI_CONFIG must win; skip tauri_build here.
     // Standalone `cargo build` in this crate sets CARGO_PKG_NAME=lumogis-search but leaves
-    // CARGO_PRIMARY_PACKAGE empty — the old `== Ok("lumogis-search")` guard never matched,
-    // so tauri_build (capabilities ACL codegen) silently never ran.
+    // CARGO_PRIMARY_PACKAGE empty, so an `== Ok("lumogis-search")` guard never matches and
+    // tauri_build (capabilities ACL codegen) silently never runs. Both standalone and
+    // dependency builds leave it empty on current cargo, so it cannot tell them apart.
     let pkg = std::env::var("CARGO_PKG_NAME").unwrap_or_default();
     let primary = std::env::var("CARGO_PRIMARY_PACKAGE").unwrap_or_default();
-    // When path-dep'd from lumogis-hub, the hub's `tauri build --config ...` exports its merged
-    // TAURI_CONFIG (identifier com.lumogis.hub or com.lumogis.server, externalBin under the
-    // hub's own binaries/) into the environment. Running tauri_build() here would validate the
-    // HUB's resource/externalBin list against THIS crate's manifest dir and fail (e.g.
-    // "binaries/orchestrator-... doesn't exist"). CARGO_PRIMARY_PACKAGE is empty for both
-    // standalone and dependency builds on current cargo, so it cannot distinguish them — detect
-    // the foreign leaked config directly.
-    let leaked_foreign_config = std::env::var("TAURI_CONFIG")
-        .map(|c| c.contains("com.lumogis.server"))
-        .unwrap_or(false);
+    // When another crate path-depends on this one and runs `tauri build --config ...`, the
+    // CLI exports that app's merged TAURI_CONFIG. Running tauri_build() here would validate
+    // its resource and externalBin list against this crate's directory and fail. A
+    // TAURI_CONFIG whose top-level identifier differs from ours belongs to that app. The
+    // wdio-e2e patch sets no identifier, and the client-only config sets ours.
+    // Runs after the wdio patch sets TAURI_CONFIG above; the patch has no identifier, so
+    // it is not foreign. The order is load-bearing.
+    let own = foreign_config::own_identifier(
+        &fs::read_to_string("tauri.conf.json").expect("read tauri.conf.json"),
+    )
+    .expect("tauri.conf.json has an identifier");
+    println!("cargo:rerun-if-changed=tauri.conf.json");
+    println!("cargo:rerun-if-env-changed=TAURI_CONFIG");
+    let leaked_foreign_config = foreign_config::is_foreign_tauri_config(
+        std::env::var("TAURI_CONFIG").ok().as_deref(),
+        &own,
+    );
     let run_tauri_build = pkg == "lumogis-search"
         && (primary.is_empty() || primary == "lumogis-search")
         && !leaked_foreign_config;

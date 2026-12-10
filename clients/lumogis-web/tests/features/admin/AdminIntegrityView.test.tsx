@@ -103,7 +103,7 @@ describe("AdminIntegrityView", () => {
     expect(screen.getByRole("button", { name: "All (2)" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Files Lumogis does not know about (1)" })).toBeTruthy();
     expect(await screen.findByTestId("finding-1")).toBeTruthy();
-    expect(screen.getByText("This file is on disk, but no document or capture points at it.")).toBeTruthy();
+    expect(screen.getByText("This file is on disk, but no document or note points at it.")).toBeTruthy();
   });
 
   it("filters by kind and asks the server for that kind", async () => {

@@ -43,9 +43,8 @@ import { hasTwoUserCreds, loginAs, memberCreds, twoUserCredsSkipMessage } from "
 
 const EXPECT_ADMIN = process.env.LUMOGIS_E2E_EXPECT_ADMIN === "1";
 const withData = new Set(["/approvals", "/entities", "/documents", "/capture"]);
-const tabs: Record<string, string> = { "/capture": "Inbox" };
 const mainRoutes = (routes: readonly string[]): Visit[] =>
-  routes.map((url) => ({ url, data: withData.has(url), tab: tabs[url], search: url === "/search" ? "phone" : undefined }));
+  routes.map((url) => ({ url, data: withData.has(url), search: url === "/search" ? "phone" : undefined }));
 
 async function report(page: Page, urls: string[]): Promise<void> {
   const lines: string[] = [];

@@ -3,11 +3,9 @@
 **Created:** 2026-11-10
 **Last updated:** 2026-11-10
 **Decided by:** as-shipped implementation (retrospective), `exec:claude` session for LUM-901
-**Finalised by:** /record-retro 2026-11-10 (claude-opus-5-5)
+**Finalised by:** retrospective 2026-11-10 (claude-opus-5-5)
 **Plan:** none — shipped before formal plan / verify cycle for this chunk
-**Exploration:** `.cursor/explorations/doctor_caddy_gateway_check_retro.md`
-**Draft mirror:** `.cursor/adrs/doctor_caddy_gateway_check.md`
-**Linear:** LUM-901 (follow-up of LUM-887; P2 gap from its /verify-plan 2026-11-09)
+**Linear:** LUM-901 (follow-up of LUM-887; P2 gap from its verification 2026-11-09)
 
 ## Context
 
@@ -77,4 +75,5 @@ Not chosen at ship time:
   - The full orchestrator suite (no orchestrator Python changed).
 
 ## Status history
-- 2026-11-10: Finalised by /record-retro (retrospective).
+- 2026-11-10: Finalised by retrospective.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

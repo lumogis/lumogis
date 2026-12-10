@@ -68,14 +68,14 @@ export function MeRelevanceView(): JSX.Element {
 
   return (
     <div data-testid="me-relevance-view">
-      <p className="m-0 mb-4 max-w-2xl text-sm text-muted-foreground">
+      <p className="m-0 mb-4 text-sm text-muted-foreground">
         As you use 👍 and “Not important” on emails, Lumogis learns which topics,
         people, and categories matter to you. Everything it has learned is listed
         here — nothing is hidden.
       </p>
 
       {q.isLoading ? (
-        <LoadingPlaceholder label="Loading what Lumogis has learned…" className="max-w-2xl">
+        <LoadingPlaceholder label="Loading what Lumogis has learned…">
           <SkeletonText lines={4} />
         </LoadingPlaceholder>
       ) : q.isError ? (

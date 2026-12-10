@@ -3,7 +3,7 @@
 **Status:** Finalised
 **Created:** 2026-07-06
 **Last updated:** 2026-07-07
-**Decided by:** /explore --headless; implemented and finalised by /verify-plan --headless (LUM-395)
+**Decided by:** exploration; implemented and finalised by verification (LUM-395)
 
 ## Context
 
@@ -34,7 +34,7 @@ Rich `ActionProposal` payload shape remains **LUM-100**; full server-side thread
 
 - **Easier:** LUM-205 can rely on `source_refs` and `action_proposal_id` on `ConversationMessage`; existing LUM-162 tests remain valid (additive API).
 - **Harder / constrained:** Proposal lifecycle stays in `action_proposals`; citations stored as opaque JSONB (XSS-safe rendering is client-owned).
-- **Downstream:** Linear LUM-395 acceptance should be rewritten from greenfield/Alembic to as-built delta via `/linear-update`.
+- **Downstream:** Linear LUM-395 acceptance should be rewritten from greenfield/Alembic to as-built delta via tracker update.
 
 ## Revisit conditions
 
@@ -44,6 +44,7 @@ Rich `ActionProposal` payload shape remains **LUM-100**; full server-side thread
 
 ## Status history
 
-- 2026-07-06: Draft created by /explore --headless (LUM-395).
-- 2026-07-07: Finalised by /verify-plan --headless — implementation confirmed.
+- 2026-07-06: Draft created in exploration (LUM-395).
+- 2026-07-07: Finalised by verification — implementation confirmed.
 - 2026-07-10: LUM-589 — deferred `openapi-breaking-check` executed (oasdiff, `--fail-on WARN`) against the pre-LUM-395 snapshot (`fdb55a8^`). Result: **6 changes, 0 error / 0 warning / 6 info — no breaking changes**. The new `source_refs` and `action_proposal_id` fields are classified **non-breaking**: `response-optional-property-added` (×4 on `GET`/`POST /api/v1/conversations/{id}` message responses) and `new-optional-request-property` (×2 on the message-append request). Both the project gate (`.github/scripts/openapi-breaking-check.sh`) and the current-branch snapshot diff exit 0. Closes the LUM-395 DoD OpenAPI classification gap.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

@@ -35,7 +35,7 @@ not write, and the sidecar is a separate image.
 
 ``.env`` must never be shell-sourced in a household flow: shell syntax (``;``, ``|``,
 backticks) is not refused here. ``scripts/doctor/run.sh`` (fixture mode only) and
-``scripts/verify_lum_811.sh`` source it today. ``$`` is not refused here either,
+``scripts/verify-email-live.sh`` source it today. ``$`` is not refused here either,
 because the writer is generic: callers that write user-chosen values validate them
 first (``config.validate_ingest_path_entry`` / ``config.ingest_path_env_problem``).
 """

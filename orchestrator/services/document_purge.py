@@ -404,32 +404,14 @@ def _purge_document_locked(
                 document_entity_cascade.plan_document_entity_retraction(ms, file_path, user_id)
             )
             # Detect orphans while their entity_relations rows still exist.
-            # SCOPE-EXEMPT: inline entity GC targets personal entities for the purging user.
-            orphan_rows = ms.fetch_all(
-                "SELECT e.entity_id FROM entities e "
-                "WHERE e.user_id = %s AND e.scope = 'personal' "
-                "AND e.entity_id IN ("
-                "  SELECT DISTINCT er.source_id FROM entity_relations er "
-                "  WHERE er.evidence_id = %s AND er.evidence_type = 'DOCUMENT'"
-                "  AND er.user_id = %s"
-                ") "
-                "AND NOT EXISTS ("
-                "  SELECT 1 FROM entity_relations er2 "
-                "  WHERE er2.source_id = e.entity_id AND er2.user_id = %s"
-                "  AND NOT (er2.evidence_id = %s AND er2.evidence_type = 'DOCUMENT')"
-                ") "
-                # LUM-581 / ADR-158: a direct user share (or 'multiple' with a
-                # surviving direct share) must survive document purge — the
-                # personal row is the FK parent of the shared projection
-                # (ON DELETE CASCADE). Orphan GC must not delete it.
-                "AND NOT EXISTS ("
-                "  SELECT 1 FROM entities sh "
-                "  WHERE sh.published_from = e.entity_id AND sh.scope = 'shared' "
-                "  AND sh.share_origin IN ('user', 'multiple')"
-                ")",
-                (user_id, file_path, user_id, user_id, file_path),
+            from services import entities as entity_service
+
+            orphan_entity_ids = entity_service.orphan_entry_ids(
+                ms, user_id=user_id, evidence_type="DOCUMENT", evidence_id=file_path
             )
-            orphan_entity_ids = [r["entity_id"] for r in (orphan_rows or [])]
+            # NOTE (LUM-977): this delete arm predates ``entity_deletions``: it leaves
+            # ``entity_edges`` and ``sessions.entity_ids`` rows behind. A note delete
+            # uses ``entity_deletions.delete_entries_in_transaction`` instead.
             ms.execute(
                 "DELETE FROM entity_relations "
                 "WHERE evidence_id = %s AND evidence_type = 'DOCUMENT' AND user_id = %s",

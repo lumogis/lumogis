@@ -3,7 +3,7 @@
 **Status:** Finalised  
 **Created:** 2026-06-21  
 **Last updated:** 2026-06-21  
-**Decided by:** /explore LUM-511; implemented and verified 2026-06-21
+**Decided by:** exploration (LUM-511); implemented and verified 2026-06-21
 
 ## Context
 
@@ -49,5 +49,6 @@ Ship **Phases A–B** of LUM-511:
 
 ## Status history
 
-- 2026-06-21: Draft created by `/explore` LUM-511 (full ticket scope including transcription).
-- 2026-06-21: Finalised by `/verify-plan` — scope locked to Phases A–B as implemented; Phase C/D deferred per plan.
+- 2026-06-21: Draft created in exploration LUM-511 (full ticket scope including transcription).
+- 2026-06-21: Finalised by verification — scope locked to Phases A–B as implemented; Phase C/D deferred per plan.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

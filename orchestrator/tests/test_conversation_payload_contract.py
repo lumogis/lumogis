@@ -106,6 +106,26 @@ def test_project_note_payload_is_recallable_by_member(mock_vector_store):
     assert hits[0].scope == "shared"
 
 
+def test_refreshed_note_payload_is_recallable_with_the_live_text(mock_vector_store, monkeypatch):
+    src = str(uuid.uuid4())
+    pk = projection.projection_pk("notes", src, "shared")
+
+    def fetch_one(sql, params=None):
+        if sql.lstrip().startswith("UPDATE notes p"):
+            return {"note_id": pk, "text": "live dinner plan", "source": "lumogis_web_capture"}
+        return {"present": 1}
+
+    monkeypatch.setattr(projection.config.get_metadata_store(), "fetch_one", fetch_one)
+
+    projection.refresh_note_projection(
+        {"note_id": src}, target_scope="shared", actor=UserContext(user_id="alice")
+    )
+
+    (point,) = _points(mock_vector_store)
+    hit = memory._context_hit({"payload": point["payload"], "score": 1.0})
+    assert (hit.session_id, hit.summary, hit.scope) == (pk, "live dinner plan", "shared")
+
+
 def test_project_audio_memo_payload_is_recallable_by_member(mock_vector_store):
     src = str(uuid.uuid4())
     projection.project_audio_memo(
@@ -228,8 +248,8 @@ def test_opted_out_member_does_not_recall_shared_note(mock_vector_store, monkeyp
 # re-upsert stored payloads verbatim) is intentionally not matched.
 _EXPECTED_WRITERS = {
     "services/memory.py": 1,
-    "services/captures.py": 1,
-    "services/projection.py": 3,
+    "services/capture_recall.py": 1,
+    "services/projection.py": 4,
 }
 
 

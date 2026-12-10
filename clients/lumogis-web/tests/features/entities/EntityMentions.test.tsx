@@ -38,7 +38,7 @@ const BODY = {
     { kind: "chat", ref_id: "s-1", title: "Planning the trip", mentioned_at: "2026-11-02T10:00:00Z" },
     { kind: "ai_tool", ref_id: "mcp:add_entity:ab", title: "Added by an AI tool", mentioned_at: "2026-11-01T10:00:00Z" },
   ],
-  counts: { document: 1, chat: 1, ai_tool: 1 },
+  counts: { document: 1, chat: 1, ai_tool: 1, note: 0 },
   total: 3,
 };
 
@@ -57,9 +57,25 @@ describe("EntityMentions", () => {
   });
 
   it("pluralises and omits zero kinds", () => {
-    expect(mentionCountsSentence({ document: 3, chat: 2, ai_tool: 0 })).toBe(
+    expect(mentionCountsSentence({ document: 3, chat: 2, ai_tool: 0, note: 0 })).toBe(
       "3 documents, 2 chats",
     );
+  });
+
+  it("links a note to its editor and counts it between chats and AI-tool additions", async () => {
+    expect(mentionCountsSentence({ document: 0, chat: 0, ai_tool: 0, note: 2 })).toBe("2 notes");
+    expect(mentionCountsSentence({ document: 1, chat: 1, ai_tool: 1, note: 1 })).toBe(
+      "1 document, 1 chat, 1 note, 1 AI-tool addition",
+    );
+    setup(() =>
+      jsonResponse(200, {
+        mentions: [{ kind: "note", ref_id: "cap-1", title: "Falcon kickoff", mentioned_at: "2026-11-03T10:00:00Z" }],
+        counts: { document: 0, chat: 0, ai_tool: 0, note: 1 },
+        total: 1,
+      }),
+    );
+    expect(await screen.findByText("Mentioned in 1 note")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Falcon kickoff" })).toHaveAttribute("href", "/capture/cap-1");
   });
 
   it("shows the non-owner note only when the viewer is not the owner", async () => {
@@ -77,7 +93,7 @@ describe("EntityMentions", () => {
 
   it("says so when there is nothing the viewer can open", async () => {
     setup(() =>
-      jsonResponse(200, { mentions: [], counts: { document: 0, chat: 0, ai_tool: 0 }, total: 0 }),
+      jsonResponse(200, { mentions: [], counts: { document: 0, chat: 0, ai_tool: 0, note: 0 }, total: 0 }),
     );
     expect(await screen.findByText("No mentions you can open.")).toBeInTheDocument();
   });

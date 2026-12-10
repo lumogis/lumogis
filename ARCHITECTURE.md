@@ -2,7 +2,7 @@
 
 This document explains how the lumogis orchestrator (**Core**) is structured and how the pieces fit together. Read this before contributing code. For a **single consolidated overview** aimed at operators and contributors (components, mental model, Web surfaces, deployment, roadmap disambiguation), see [`docs/LUMOGIS_REFERENCE_MANUAL.md`](docs/LUMOGIS_REFERENCE_MANUAL.md). For decisions on *why* specific technologies were chosen, see `docs/decisions/`. For the **post-remediation** framing (Core as policy kernel, tool catalog overlay, household-control `/api/v1` facades), see [ADR 028 — Self-hosted extension architecture and household control surfaces](docs/decisions/028-self-hosted-extension-architecture-and-household-control-surfaces.md).
 
-**Stores and optional services (high level):** **Postgres** (metadata, audit, users), **Qdrant** (vectors / hybrid search), **Ollama** (local embed + LLM). **FalkorDB** backs the knowledge graph when the graph feature is enabled (in-process plugin and/or **`GRAPH_MODE=service`** with the **`lumogis-graph`** HTTP service — see `docker-compose.falkordb.yml` and `docker-compose.premium.yml`). **Testing:** layered pytest, integration, and web targets are summarized in [`docs/testing/automated-test-strategy.md`](docs/testing/automated-test-strategy.md).
+**Stores and optional services (high level):** **Postgres** (metadata, audit, users), **Qdrant** (vectors / hybrid search), **Ollama** (local embed + LLM). **FalkorDB** backs the knowledge graph when the graph feature is enabled (in-process plugin and/or **`GRAPH_MODE=service`** with the **`lumogis-graph`** HTTP service — see `docker-compose.falkordb.yml` and `docker-compose.graph.yml`). **Testing:** layered pytest, integration, and web targets are summarized in [`docs/testing/automated-test-strategy.md`](docs/testing/automated-test-strategy.md).
 
 ---
 
@@ -14,19 +14,19 @@ these directories:
 | If you want to work on... | Look in |
 |---------------------------|---------|
 | Ask/Do permissions, action registry, executor, audit | `orchestrator/actions/` |
-| Signal sources — feed, calendar, page change, system | `orchestrator/signals/` |
+| Source monitors — feed, calendar, page change, system | `orchestrator/signals/` |
 | Ingest, search, memory, entities, tools, MCP | `orchestrator/services/` |
 | Plugin hooks and in-process extensions | `orchestrator/plugins/` |
 | Config singletons and protocol interfaces | `orchestrator/ports/` + `orchestrator/adapters/` |
 | LLM provider clients (Ollama, LiteLLM, cloud) | `orchestrator/providers/` |
-| API routes (v1) | `orchestrator/routes/` |
+| API routes | `orchestrator/routes/` (household API in `routes/api_v1/`) |
 | Domain models and DTOs | `orchestrator/models/` |
 | External connector wiring | `orchestrator/connectors/` |
 | Admin and operator dashboard | `orchestrator/dashboard/` (`index.html`) |
 | Unauthenticated `/web/` login shell (static HTML) | `orchestrator/dashboard/web_index.html` |
 | Web SPA (frontend) | `clients/lumogis-web/` |
 | Graph service (GRAPH_MODE=service) | `services/lumogis-graph/` |
-| Docker compose files | `docker/` + repo root `docker-compose.*.yml` |
+| Docker compose files | `docker/` + repo root `docker-compose.*.yml` (install overlays) + `tests/compose/` (test and CI stacks) |
 | Database migrations and schemas | `postgres/` |
 | Stack control scripts | `stack-control/` |
 
@@ -43,7 +43,7 @@ Everything in the codebase maps to exactly one of five concepts:
 |---|---|---|
 | **Services** | `orchestrator/services/` | Business logic — ingest, search, memory, entity extraction, routines |
 | **Adapters** | `orchestrator/adapters/` | One file per external system. Swap a backend by writing one adapter. |
-| **Plugins** | `orchestrator/plugins/` | Optional, self-contained extensions. Core works without any. |
+| **Plugins** | `orchestrator/plugins/` | Optional, self-contained first-party extensions. Core works without any. |
 | **Signals** | `orchestrator/signals/` | Source monitors that detect and score incoming events |
 | **Actions** | `orchestrator/actions/` | Executable operations with audit logging and Ask/Do enforcement |
 
@@ -68,7 +68,7 @@ routes → services → ports ← adapters
                   ↑
                plugins (via hooks only)
                signals (fire hooks on receipt)
-               actions (registered via hooks, executed by executor)
+               actions (registered with register_action, executed by executor)
 ```
 
 Arrows point in the direction of imports. The rule: **nothing imports inward past its layer boundary**.
@@ -84,19 +84,25 @@ Arrows point in the direction of imports. The rule: **nothing imports inward pas
 
 ## Ports and the config factory
 
-`ports/` contains Protocol interfaces — Python structural typing contracts. Every swappable backend has a corresponding port:
+`ports/` contains Protocol interfaces — Python structural typing contracts. Every swappable backend has a corresponding port. The signatures are documented in each module.
 
 | Port | Methods |
 |---|---|
-| `VectorStore` | `upsert`, `search`, `delete`, `count`, `ping` |
-| `MetadataStore` | `execute`, `fetch_one`, `fetch_all`, `ping` |
-| `Embedder` | `embed`, `embed_batch`, `vector_size`, `ping` |
-| `Reranker` | `rerank(query, candidates, limit)` |
+| `VectorStore` | `ping`, `create_collection`, `ensure_payload_index`, `ensure_tenant_payload_index`, `upsert`, `search`, `delete`, `delete_where`, `count`, `count_where` |
+| `MetadataStore` | `ping`, `execute`, `fetch_one`, `fetch_all`, `isolated_transaction`, `transaction` |
+| `Embedder` | `ping`, `vector_size`, `embed`, `embed_batch` |
+| `Reranker` | `rerank` |
 | `LLMProvider` | `chat`, `chat_stream` |
-| `GraphStore` | `create_node`, `create_edge`, `query`, `ping` |
-| `SignalSource` | `poll() -> list[Signal]`, `source_id: str` |
-| `ActionHandler` | `handle(action: Action) -> ActionResult` |
-| `Notifier` | `send(subject, body, tags)`, `ping` |
+| `GraphStore` | `ping`, `create_node`, `create_edge`, `query` |
+| `SignalSource` | `poll`, `ping` |
+| `ActionHandler` | `execute`, `can_reverse` |
+| `Notifier` | `notify` |
+| `NotificationChannel` | `channel_id`, `deliver` |
+| `SpeechToText` | `ping`, `transcribe` |
+| `SpeechModelInstaller` | `model_installed`, `install_model` |
+| `InjectionScanner` | `scan` |
+| `SecretsScanner` | `scan` |
+| `ToolResultScanner` | `scan` |
 
 `config.py` reads environment variables, constructs the appropriate concrete adapter, and returns it. Subsequent calls return the same cached instance (singleton pattern):
 
@@ -111,24 +117,29 @@ Swapping a backend: write a new adapter satisfying the Protocol, add a factory b
 
 ### Singleton caching
 
-`config.py` uses module-level `_cache` dict to store constructed adapters. The pattern is identical for every `get_*()` function:
+`config.py` keeps constructed adapters in a module-level `_instances` dict. The `get_*()` factories follow this pattern:
 
 ```python
-_cache: dict[str, Any] = {}
+_instances: dict[str, object] = {}
+
 
 def get_vector_store() -> VectorStore:
-    if "vector_store" not in _cache:
-        backend = os.getenv("VECTOR_STORE_BACKEND", "qdrant")
+    if "vector_store" not in _instances:
+        backend = os.environ.get("VECTOR_STORE_BACKEND", "qdrant")
         if backend == "qdrant":
-            _cache["vector_store"] = QdrantStore(url=os.getenv("QDRANT_URL"))
+            from adapters.qdrant_store import QdrantStore
+
+            _instances["vector_store"] = QdrantStore(
+                url=os.environ.get("QDRANT_URL", "http://qdrant:6333")
+            )
         else:
-            raise ValueError(f"Unknown VECTOR_STORE_BACKEND: {backend}")
-    return _cache["vector_store"]
+            raise ValueError(f"Unknown vector store backend: {backend}")
+    return _instances["vector_store"]
 ```
 
 ### Startup health checks
 
-`main.py` calls `ping()` on every service-backed adapter during the FastAPI lifespan startup. A failed `ping()` raises `RuntimeError` and prevents startup. `Reranker` has no `ping()` — it is a loaded model, not a network service.
+During the FastAPI lifespan, `main.py` pings the two hard requirements, the vector store and the metadata store, and raises `RuntimeError` (Core does not start) if either is unreachable. Optional services degrade instead: when speech-to-text is enabled and does not answer, Core logs a warning and starts.
 
 ### VectorStore hybrid search
 
@@ -138,7 +149,7 @@ def get_vector_store() -> VectorStore:
 
 ## Extractor auto-discovery
 
-File type extractors in `adapters/` are discovered at startup by `config.get_extractors()`, which imports every module under `adapters/` and collects functions decorated with **`@extractor(".ext")`** (`extractor()` in `orchestrator/config.py`). No factory branches, no port, no Protocol, and no manual registry entries in `config.py`.
+File type extractors in `adapters/` are discovered by `config.get_extractors()`, which imports every module under `adapters/` and collects functions decorated with **`@extractor(".ext")`** (`extractor()` in `orchestrator/config.py`). No factory branches, no port, no Protocol, and no manual registry entries in `config.py`. An extractor returns `str`, `list[DocElement]` or `ExtractResult`.
 
 ```python
 # adapters/epub_extractor.py
@@ -150,7 +161,7 @@ def extract_epub(path: str) -> str:
     ...
 ```
 
-Reference implementation: `adapters/pdf_extractor.py`. See [CONTRIBUTING.md](CONTRIBUTING.md#how-to-write-a-new-extractor).
+The simplest reference is `adapters/text_extractor.py`. See [How to write a new extractor](docs/extending/extractors.md).
 
 This is deliberately minimal. Extractors are pure functions with no dependencies on the rest of the system.
 
@@ -172,6 +183,7 @@ class Event:
     ACTION_EXECUTED        = "on_action_executed"
     ACTION_REGISTERED      = "on_action_registered"
     ROUTINE_ELEVATION_READY = "on_routine_elevation_ready"
+    # ... see events.py for the full list
 ```
 
 `hooks.py` provides two dispatch modes — the choice matters:
@@ -179,7 +191,7 @@ class Event:
 | Function | Behaviour | When to use |
 |---|---|---|
 | `hooks.fire(event, *args)` | Calls all listeners **synchronously** in the request thread | Lightweight, in-request work where the caller needs completion before continuing |
-| `hooks.fire_background(event, *args)` | Submits all listeners to a **ThreadPoolExecutor** | Slow or non-critical work (graph updates, signal scoring, telemetry) |
+| `hooks.fire_background(event, *args)` | Submits all listeners to a **ThreadPoolExecutor** | Slow or non-critical work (graph updates, signal handling) |
 
 Using `fire_background` for slow work (like graph construction) prevents the ingest endpoint from blocking on plugin processing. Using `fire` for tool registration ensures tools are available before the first request is served.
 
@@ -187,16 +199,14 @@ Using `fire_background` for slow work (like graph construction) prevents the ing
 
 ## Route file structure
 
-| File | Prefix | Key endpoints |
-|---|---|---|
-| `routes/chat.py` | — | `POST /ask`, `POST /v1/chat/completions` |
-| `routes/data.py` | — | `POST /ingest`, `POST /search`, `POST /session/end`, `POST /entities/extract`, `GET /entities` |
-| `routes/signals.py` | `/signals` | `GET /signals`, `POST /signals/sources`, `DELETE /signals/sources/{id}`, `POST /signals/poll` |
-| `routes/actions.py` | `/actions` | `GET /actions`, `POST /actions/execute`, `GET /actions/audit`, `POST /actions/{id}/approve` |
-| `routes/events.py` | — | `GET /events` (SSE stream) |
-| `routes/admin.py` | — | `GET /`, `GET /health`, `GET /permissions`, `GET /review-queue`, `POST /backup`, `POST /restore`, `GET /export` |
+Routes live in two places:
 
-`main.py` does only four things: create the FastAPI app, define the lifespan (startup health checks, collection init, plugin loading, executor shutdown), call `app.include_router()` for each route file, and call `plugins.load_plugins()`.
+- `routes/` — the older, root-mounted routes: chat (`routes/chat.py`), data such as `GET /search` and `POST /ingest` (`routes/data.py`), signals, actions and audit, the SSE stream (`routes/events.py`) and the admin routes (`routes/admin.py`).
+- `routes/api_v1/` — the household API that Lumogis Web uses, mounted under `/api/v1`.
+
+The committed OpenAPI snapshot (`clients/lumogis-web/openapi.snapshot.json`) lists the API paths.
+
+`main.py` creates the FastAPI app, installs the middleware (including authentication), defines the lifespan (start-up checks, collection setup, plugin loading, scheduled jobs, shutdown), includes the routers and mounts `/mcp`.
 
 ---
 
@@ -215,23 +225,22 @@ New routes must define Pydantic request and response models. Services pass plain
 
 ## Signal infrastructure
 
-`signals/` contains source monitors — classes that implement `SignalSource` and poll external systems for new events:
+`signals/` contains the monitors that poll for new events:
 
-| Monitor | Source |
+| Module | What it does |
 |---|---|
-| `feed_monitor.py` | RSS and Atom feeds |
+| `feed_monitor.py` | Schedules one job for every stored source and dispatches it by kind: RSS and page sources, Paperless and email, and the other kinds `_build_adapter` knows |
 | `page_monitor.py` | Web page change detection (hash-based) |
-| `calendar_monitor.py` | Calendar event stream |
-| `system_monitor.py` | Local filesystem and system events |
+| `calendar_monitor.py` | The older single-user CalDAV polling (sign-in off only) |
+| `system_monitor.py` | Health conditions such as disk usage, backup age and queue depth |
 
 The signal processing pipeline:
 
-1. `SignalSource.poll()` returns a list of `Signal` objects
-2. `signal_processor.py` scores each signal and stores it via `MetadataStore`
-3. `hooks.fire(Event.SIGNAL_RECEIVED, signal)` notifies plugins
-4. Plugins decide what to do — store, surface, route to an action
+1. A `SignalSource` adapter's `poll()` returns a list of `Signal` objects
+2. `services/signal_processor.py` scores each signal and stores it via `MetadataStore`
+3. `hooks.fire_background(Event.SIGNAL_RECEIVED, signal=signal)` notifies listeners
 
-Signal sources are registered at startup via `config.get_signal_sources()`. Adding a new source: implement `SignalSource`, add a factory branch.
+Source rows come from the `sources` table, and the source kinds are hard-coded in `signals/feed_monitor.py`. A new kind needs changes in several places: see [Extending Core with code](docs/extending/code-extensions.md#signal-sources).
 
 ---
 
@@ -245,12 +254,12 @@ Signal sources are registered at startup via `config.get_signal_sources()`. Addi
 | `executor.py` | Enforces Ask/Do mode, calls handlers, records results |
 | `audit.py` | Immutable append-only audit log (stored in Postgres) |
 | `reversibility.py` | Metadata about whether an action can be undone |
-| `handlers/` | One file per action domain (filesystem, calendar, etc.) |
+| `handlers/` | One file per action domain (for example IMAP write-back and SMTP send) |
 
-**Ask/Do enforcement:**
-- `mode=ask` → executor writes the action to the review queue and returns a pending result. Execution waits for approval.
-- `mode=do` → executor runs the handler immediately and logs the result.
-- **Routine elevation:** actions that accumulate `ROUTINE_ELEVATION_THRESHOLD` clean approvals are promoted from `ask` to `do` automatically. Demotion is manual.
+**Ask/Do enforcement** is set per member and per connector, and starts in Ask:
+- **Ask** → a write runs only when the person approved that action (for example from **Approvals**); otherwise the executor refuses it and records the refusal.
+- **Do** → the executor runs the handler and records the result.
+- **Routine elevation:** after 15 approvals of the same action with no edits, Core fires `ROUTINE_ELEVATION_READY` to propose it. Nothing is ever switched to Do automatically.
 
 Every action execution (success, failure, approval, rejection) is logged to `audit_log` in Postgres. The log is append-only — no updates, no deletes.
 
@@ -285,7 +294,7 @@ In addition to in-process plugins, Core can discover and interact with **out-of-
         │ GET /health      capability_services summary │
         │ GET /capabilities  Core's own manifest       │
         │ /mcp/            FastMCP streamable HTTP     │
-        │                  (stateless, JSON, 5 tools)  │
+        │                  (stateless, JSON)           │
         └──────────────────────────────────────────────┘
 ```
 
@@ -312,31 +321,32 @@ Capability service failures are **never** escalated to Core's overall health sta
 
 ### MCP server surface (`mcp_server.py` + `routes/capabilities.py`)
 
-Core exposes five read-only community tools over MCP at `/mcp/`:
+Core exposes memory and knowledge tools over MCP at `/mcp/`, registered one by one in `build_fastmcp()`:
 
-| MCP tool | Backing service helper |
-|---|---|
-| `memory.search` | `services.memory.retrieve_context` |
-| `memory.get_recent` | `services.memory.recent_sessions` |
-| `entity.lookup` | `services.entities.lookup_by_name` |
-| `entity.search` | `services.entities.search_by_name` |
-| `context.build` | `services.search.semantic_search` + `services.memory.retrieve_context` + `services.context_budget.truncate_text` |
+- **Read tools**, such as `memory.search`, `memory.get_recent`, `entity.lookup`, `entity.search`, `context.build` and `recall`.
+- **Write tools**, such as `add_memory`, `add_entity`, `add_relation`, `forget`, `update_observation` and `checkpoint`. A token that carries scopes needs `mcp:write` for them (tokens made in Lumogis Web carry scopes). A sign-in token, a token without scopes, the old shared token and an open `/mcp/` are not limited by scope.
 
-All tools are thin wrappers — no business logic in `mcp_server.py`. The three new helpers in `services/memory.py` and `services/entities.py` mirror the existing `routes/data.py::list_entities` error-handling pattern: warn + return empty answer (`[]` or `None`) on any DB failure, never raise.
+`mcp_server.py` is the full list. The tools are wrappers over the services; business logic stays in `services/`.
 
-Transport: `FastMCP(stateless_http=True, json_response=True)` mounted at `/mcp` via `app.mount`. Stateless mode is a deliberate scope choice — every tool is read-only and self-contained, so no sessions, no streaming, no server→client notifications. A future stateful MCP surface (e.g. for long-running KG queries) belongs in a separate capability service rather than Core. The canonical client URL is **`/mcp/`** with the trailing slash; `POST /mcp` triggers a 307 redirect that some HTTP clients drop the `Authorization` header on.
+Transport: `FastMCP(stateless_http=True, json_response=True)` mounted at `/mcp` via `app.mount`. Stateless mode is a deliberate scope choice — each call is self-contained, so there are no sessions, no streaming and no server→client notifications. The canonical client URL is **`/mcp/`** with the trailing slash; `POST /mcp` triggers a 307 redirect that some HTTP clients drop the `Authorization` header on.
 
-Lifespan integration: the SDK's `StreamableHTTPSessionManager` requires its anyio task group to be active even in stateless mode, so the FastAPI lifespan calls `mcp.session_manager.run().__aenter__()` after building a fresh `FastMCP` via `build_fastmcp()`. The factory is rebuilt per lifespan startup because `session_manager.run()` is single-shot per `FastMCP` instance — production lifespans run once so reuse would work, but `TestClient(main.app)` starts a fresh lifespan per test.
+Lifespan integration: the SDK's `StreamableHTTPSessionManager` requires its anyio task group to be active even in stateless mode, so the FastAPI lifespan calls `mcp.session_manager.run().__aenter__()` after building a fresh `FastMCP` via `build_fastmcp()`. The factory is rebuilt per lifespan startup because `session_manager.run()` is single-shot per `FastMCP` instance.
 
 ### Auth
 
-The `auth_middleware` in `auth.py` gates `/mcp/*` independently of `AUTH_ENABLED` using `MCP_AUTH_TOKEN`. When the env var is set, every `/mcp/*` request must present `Authorization: Bearer <token>`; comparison is timing-safe via `hmac.compare_digest`. When unset, `/mcp/*` is open — the documented single-user-local default. `GET /capabilities` is **never** gated; the manifest is the public discovery contract.
+`auth_middleware` in `auth.py` gates `/mcp/*` in both modes. First, an Origin guard refuses browser requests from anywhere but the local machine. Then the bearer token is checked:
+
+- A per-user `lmcp_…` token (created in **Settings → Connected AI apps**) works in both modes.
+- With sign-in on, a valid sign-in token (JWT) also works. A request with no token, or with the old shared `MCP_AUTH_TOKEN`, is rejected.
+- With sign-in off, `MCP_AUTH_TOKEN` is required when it is set; when it is unset, `/mcp/*` is open.
+
+`GET /capabilities` is behind normal sign-in like every other Core route: with sign-in on it needs a bearer token.
 
 ### What is NOT in scope here
 
 - **Plugin loading** is unchanged. Capability services are out-of-process containers; plugins are in-process Python packages under `plugins/`. They serve different extension points.
 - **`plugins/graph/`** is untouched.
-- The MCP surface on Core intentionally exposes a small **read-only** community tool set. Heavier or specialised tools (e.g. graph query surfaces, multi-source packs) belong in **separate capability services** that Core discovers via `CAPABILITY_SERVICE_URLS`, not in `mcp_server.py`.
+- The MCP surface on Core intentionally stays a small set of memory and knowledge tools. Heavier or specialised tools (e.g. graph query surfaces, multi-source packs) belong in **separate capability services** that Core discovers via `CAPABILITY_SERVICE_URLS`, not in `mcp_server.py`.
 
 See [ADR-010 — Ecosystem plumbing](docs/decisions/010-ecosystem-plumbing.md) for the rationale and known technical debt.
 
@@ -344,27 +354,54 @@ See [ADR-010 — Ecosystem plumbing](docs/decisions/010-ecosystem-plumbing.md) f
 
 ## Plugin system
 
-Plugins live in `plugins/<name>/` with an `__init__.py`. The plugin loader scans subdirectories on startup and imports each one.
+Plugins live in `plugins/<name>/` with an `__init__.py`. They are **first-party only**: at start-up the loader imports a plugin only when its name is in `FIRST_PARTY_PLUGINS` (`plugins/__init__.py`) and refuses any other directory, because in-process code has all of Core's privileges. Extensions from outside this repository are [capability services](docs/extending/capability-contract-v1.md).
 
 Plugin interaction points:
 
 ```python
-# Listen for events
-hooks.register(Event.DOCUMENT_INGESTED, my_callback)
+from actions.registry import register_action
+from events import Event
+from fastapi import APIRouter
+from hooks import fire
+from hooks import register
+from models.actions import ActionSpec
+from models.tool_spec import ToolSpec
 
-# Register a tool
-hooks.fire(Event.TOOL_REGISTERED, ToolSpec(
-    name="my_tool",
-    description="...",
-    input_schema={...},
-    mode="ask",
-))
 
-# Register an action handler
-hooks.fire(Event.ACTION_REGISTERED, MyActionHandler())
+# Listen for events (callbacks receive keyword arguments)
+def on_ingested(**kwargs) -> None: ...
+
+
+register(Event.DOCUMENT_INGESTED, on_ingested)
+
+# Register a chat tool (my_handler is called with the input and user_id)
+fire(
+    Event.TOOL_REGISTERED,
+    ToolSpec(
+        name="my_tool",
+        connector="my-plugin",
+        action_type="my_tool",
+        is_write=False,
+        definition={"name": "my_tool", "description": "...", "parameters": {"type": "object"}},
+        handler=my_handler,
+    ),
+)
+
+# Register an action
+register_action(
+    ActionSpec(
+        name="my_action",
+        connector="my-plugin",
+        action_type="my_action",
+        is_write=True,
+        is_reversible=False,
+        handler=my_action_handler,
+    )
+)
 
 # Expose an API route
 router = APIRouter(prefix="/my-plugin")
+
 
 @router.get("/status")
 def status(): ...
@@ -372,9 +409,9 @@ def status(): ...
 
 **Default for plugin packages:** import only from `ports/`, `models/`, `events.py`, and `hooks.py`. Do not import from `services/` or `adapters/`.
 
-**`config`:** In-tree, first-party plugins (e.g. the shipped `plugins/graph` package) may import `config` for documented graph-mode and factory access only. That is a narrow exception, not a general second wiring layer — see [`docs/architecture/plugin-imports.md`](docs/architecture/plugin-imports.md) for the full rule and the distinction from out-of-tree plugins.
+**`config`:** In-tree, first-party plugins (e.g. the shipped `plugins/graph` package) may import `config` for documented graph-mode and factory access only. That is a narrow exception, not a general second wiring layer — see [`docs/architecture/plugin-imports.md`](docs/architecture/plugin-imports.md) for the full rule.
 
-Named plugin directories are listed in `.gitignore` so that plugin packages developed outside this repository can be mounted at deploy time without being tracked here. The orchestrator loads whatever is present — plugins are additive, never required. See [ADR-005](docs/decisions/005-plugin-boundary.md).
+Plugins are additive, never required. See [ADR-005](docs/decisions/005-plugin-boundary.md).
 
 ---
 

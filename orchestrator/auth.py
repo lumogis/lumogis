@@ -792,8 +792,9 @@ def _path_is_bypassed(path: str) -> bool:
 async def auth_middleware(request: Request, call_next):
     """No-op when ``AUTH_ENABLED=false``. Enforces Bearer JWT when true.
 
-    ``/mcp/*`` is gated independently by ``MCP_AUTH_TOKEN`` regardless of
-    ``AUTH_ENABLED``.
+    ``/mcp/*`` is gated separately, in both modes: the Origin guard first, then
+    :func:`_check_mcp_bearer` (a per-user ``lmcp_`` token; a JWT in multi-user
+    mode; the legacy ``MCP_AUTH_TOKEN`` only when ``AUTH_ENABLED=false``).
     """
     if request.url.path.startswith("/mcp"):
         # DNS-rebinding guard runs first: reject foreign-Origin browser

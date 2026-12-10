@@ -3,13 +3,13 @@
 **Status:** Finalised  
 **Created:** 2026-04-20  
 **Last updated:** 2026-04-22  
-**Decided by:** /explore (Composer) — v2 refresh pass; /create-plan (Composer) — revisit triggers; /verify-plan — implementation confirmed
+**Decided by:** exploration (Composer) — v2 refresh pass; planning (Composer) — revisit triggers; verification — implementation confirmed
 
 ## Context
 
 Lumogis is moving to explicit per-user isolation (`user_id` threading, family-LAN multi-user). Background and batch work must remain attributable, fairly scheduled, and durable across process restarts. The orchestrator already uses APScheduler and FastAPI `BackgroundTasks`, but these mechanisms do not provide a first-class per-user job ledger or fix the current routine scheduling gap where job ids omit `user_id`. Audit **B7** (cross-linked from `docs/decisions/022-ntfy-runtime-per-user-shipped.md`) tracks this gap. The option space spans custom Postgres queues, Postgres-native libraries (Procrastinate, Chancy, Oban-py), Redis-broker systems (arq, Dramatiq), and full-broker frameworks (Celery).
 
-**v2 refresh (2026-04-22)** — Migration **016** lifted `routine_do_tracking` to per-`user_id`, which makes the still-broken cron callback in `orchestrator/services/routines.py` (`id=f"routine_{spec.name}"`, `_job_callback(name)` → `run_routine(name)` without the required `user_id` kwarg) actively misleading: storage assumes per-user, scheduling does not. Refreshed evidence on libraries (Procrastinate **3.7.3**, released 2026-03-28; Chancy **v0.24.3**, released 2025-07-21) plus the Hatchet-documented per-tenant `FOR UPDATE SKIP LOCKED` pattern (with the explicit warning that `PARTITION BY` window functions are incompatible with `FOR UPDATE`) tightened the option ratings without changing the direction. See *(maintainer-local only; not part of the tracked repository)*.
+**v2 refresh (2026-04-22)** — Migration **016** lifted `routine_do_tracking` to per-`user_id`, which makes the still-broken cron callback in `orchestrator/services/routines.py` (`id=f"routine_{spec.name}"`, `_job_callback(name)` → `run_routine(name)` without the required `user_id` kwarg) actively misleading: storage assumes per-user, scheduling does not. Refreshed evidence on libraries (Procrastinate **3.7.3**, released 2026-03-28; Chancy **v0.24.3**, released 2025-07-21) plus the Hatchet-documented per-tenant `FOR UPDATE SKIP LOCKED` pattern (with the explicit warning that `PARTITION BY` window functions are incompatible with `FOR UPDATE`) tightened the option ratings without changing the direction.
 
 ## Decision
 
@@ -17,7 +17,7 @@ Lumogis is moving to explicit per-user isolation (`user_id` threading, family-LA
 
 ## Alternatives Considered
 
-- **Procrastinate 3.7.3 (MIT, 2026-03-28)** — actively maintained Postgres-backed task queue with FastAPI `lifespan` integration documented; uses `LISTEN/NOTIFY` + `SELECT FOR UPDATE`. Manages its own tables outside our migration numbering, **no built-in per-user fairness primitive** (queue-per-user is the workable layer-on), and the upstream README is currently flagging a maintainer search. Defer until our custom-queue maintenance cost outgrows comfort. See *(maintainer-local only; not part of the tracked repository)*.
+- **Procrastinate 3.7.3 (MIT, 2026-03-28)** — actively maintained Postgres-backed task queue with FastAPI `lifespan` integration documented; uses `LISTEN/NOTIFY` + `SELECT FOR UPDATE`. Manages its own tables outside our migration numbering, **no built-in per-user fairness primitive** (queue-per-user is the workable layer-on), and the upstream README is currently flagging a maintainer search. Defer until our custom-queue maintenance cost outgrows comfort.
 - **Chancy v0.24.3 (2025-07-21)** — async-first, built-in dashboard, runtime queue management; **no built-in fairness primitive**, smaller community, cadence has slowed since mid-2025. Strongest case is the dashboard once we have a queue-UX requirement (we do not in v1).
 - **Oban-py** — Postgres-native, richer fairness primitives than Procrastinate; revisit if we commit to Python 3.12+ only.
 - **Huey (SQLite/Redis)** — second persistence store or broker dependency; not the default path when Postgres is already authoritative.
@@ -44,7 +44,8 @@ Lumogis is moving to explicit per-user isolation (`user_id` threading, family-LA
 
 ## Status history
 
-- 2026-04-20: Draft created by /explore (Composer) — Option 1 (custom Postgres `user_batch_jobs` + APScheduler sweeper) selected; routine-id fix bundled.
-- 2026-04-22: Draft revised by /explore v2 (Composer) — context refreshed against migration 016 + 2026 library releases (Procrastinate 3.7.3, Chancy v0.24.3) + Hatchet fairness pattern; revisit conditions expanded; alternatives re-rated; direction unchanged. See *(maintainer-local only; not part of the tracked repository)*.
-- 2026-04-22: Revisit triggers extended by /create-plan (Composer) — three explicit follow-up triggers added (operator-triage projection, dead-row audit emission, sidecar worker scaling) so the v1 logs-only / table-only / in-process-only choices have named exits. Plan written to *(maintainer-local only; not part of the tracked repository)*.
-- 2026-04-22: Finalised by /verify-plan — implementation confirmed against the decision above; draft mirror updated at *(maintainer-local only; not part of the tracked repository)*.
+- 2026-04-20: Draft created in exploration (Composer) — Option 1 (custom Postgres `user_batch_jobs` + APScheduler sweeper) selected; routine-id fix bundled.
+- 2026-04-22: Draft revised by exploration v2 (Composer) — context refreshed against migration 016 + 2026 library releases (Procrastinate 3.7.3, Chancy v0.24.3) + Hatchet fairness pattern; revisit conditions expanded; alternatives re-rated; direction unchanged.
+- 2026-04-22: Revisit triggers extended by planning (Composer) — three explicit follow-up triggers added (operator-triage projection, dead-row audit emission, sidecar worker scaling) so the v1 logs-only / table-only / in-process-only choices have named exits.
+- 2026-04-22: Finalised by verification — implementation confirmed against the decision above.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

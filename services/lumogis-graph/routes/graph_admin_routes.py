@@ -104,12 +104,12 @@ _SETTING_META: dict[str, dict] = {
     "graph_viz_max_nodes": {
         "type": "int",
         "default": 150,
-        "description": "Max nodes returned by /graph/viz.",
+        "description": "Max nodes returned by the graph view API (/graph/ego).",
     },
     "graph_viz_max_edges": {
         "type": "int",
         "default": 300,
-        "description": "Max edges returned by /graph/viz.",
+        "description": "Max edges returned by the graph view API (/graph/ego).",
     },
     "decay_half_life_relates_to": {
         "type": "int",

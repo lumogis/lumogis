@@ -8,21 +8,17 @@
 
 **Decided by:** as-shipped implementation (retrospective)
 
-**Finalised by:** /record-retro 2026-06-29 (Composer)
+**Finalised by:** retrospective 2026-06-29 (Composer)
 
-**Plan:** none — shipped on `claude/persona-c-household-launch-ly74ed` without a separate verify-plan for this slice
+**Plan:** none — shipped on a household-launch branch without a separate verification for this slice
 
-**Exploration:** `.cursor/explorations/lumogis_cloud_home_dns_hardening_lum508_ci_retro.md`
+**Builds on:** [ADR-115](115-lum-521-operated-household-cert-dns01.md) (LUM-521 Worker), operated-services boundary (lumogis-cloud)
 
-**Draft mirror:** `.cursor/adrs/lumogis_cloud_home_dns_hardening_lum508_ci.md`
-
-**Builds on:** [ADR-115](115-lum-521-operated-household-cert-dns01.md) (LUM-521 Worker), [ADR-102](102-repo-topology-cloud-services-boundary.md) (lumogis-cloud boundary)
-
-**Linear:** [LUM-521](https://linear.app/lumogis/issue/LUM-521), [LUM-508](https://linear.app/lumogis/issue/LUM-508/bootstrap-lumogis-cloud-operated-services-repo-relay-entitlement)
+**Linear:** LUM-521, LUM-508
 
 ## Context
 
-After LUM-521 landed the home-dns Worker on `lumogis-cloud` @ `86bceef`, a persona-c review pass (`318478a`) and a CI completion commit (`be00f0f`) on `claude/persona-c-household-launch-ly74ed` hardened credential rotation against KV partial-failure lockout and finished the **LUM-508** deploy-workflow slice (concurrency + README contract). This retro records that as-built state before LUM-473 Chunk B consumes the Worker API.
+After LUM-521 landed the home-dns Worker on `lumogis-cloud` @ `86bceef`, a review pass (`318478a`) and a CI completion commit (`be00f0f`) on a household-launch branch hardened credential rotation against KV partial-failure lockout and finished the **LUM-508** deploy-workflow slice (concurrency + README contract). This retro records that as-built state before LUM-473 Chunk B consumes the Worker API.
 
 ## Decision
 
@@ -55,7 +51,7 @@ After LUM-521 landed the home-dns Worker on `lumogis-cloud` @ `86bceef`, a perso
 
 ## Testing retrospective
 
-- **`npm test`** @ repo root: **29/29** (home-dns **25**, entitlement-issuer **4**); **`npm run typecheck`** clean (2026-06-29, pre-merge on `claude/persona-c-household-launch-ly74ed`).
+- **`npm test`** @ repo root: **29/29** (home-dns **25**, entitlement-issuer **4**); **`npm run typecheck`** clean (2026-06-29, pre-merge on a household-launch branch).
 
 ## Revisit conditions
 
@@ -64,4 +60,6 @@ After LUM-521 landed the home-dns Worker on `lumogis-cloud` @ `86bceef`, a perso
 
 ## Status history
 
-- 2026-06-29: Finalised by `/record-retro` — merged `claude/persona-c-household-launch-ly74ed` → `lumogis-cloud` `main` @ `5a54258`.
+- 2026-06-29: Finalised by retrospective — merged a household-launch branch → `lumogis-cloud` `main` @ `5a54258`.
+- 2026-12-07: public-boundary wording (LUM-1065)
+- 2026-12-07: References reworded for the public tree (no change to the decision).

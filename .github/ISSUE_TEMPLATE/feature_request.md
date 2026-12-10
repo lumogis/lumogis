@@ -16,14 +16,12 @@ Describe what you'd like to see added or changed.
 
 What other approaches did you consider and why did you rule them out?
 
-## Which layer does this affect?
+## Which area does this affect?
 
-- [ ] Adapter (storage / embedding backend)
-- [ ] Service (orchestrator business logic)
-- [ ] Plugin (optional extension via hooks)
-- [ ] Signal source (feed / page / calendar monitor)
-- [ ] Action handler
-- [ ] API / route
-- [ ] Dashboard
-- [ ] Docker / infrastructure
-- [ ] Documentation
+- [ ] Core (the orchestrator and its API)
+- [ ] Lumogis Web
+- [ ] Lumogis Search (desktop)
+- [ ] Knowledge graph
+- [ ] Connector or capability service
+- [ ] Install and update
+- [ ] Docs

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Proptagon Pty Ltd
-"""Schema smoke for KG webhook contract shapes (dispatcher / premium strip safe)."""
+"""Schema smoke for KG webhook contract shapes (safe without the dispatcher)."""
 
 from __future__ import annotations
 

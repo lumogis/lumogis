@@ -12,7 +12,7 @@ Phase 2 (Streamable HTTP on Core) is already shipped; this package completes **P
 ## Quick install (Cursor)
 
 ```bash
-export LUMOGIS_MCP_TOKEN="lmcp_…"   # from Web → MCP tokens or Step 9d in connect-and-verify
+export LUMOGIS_MCP_TOKEN="lmcp_…"   # from Lumogis Web → Settings → Connected AI apps
 make lumogis-cursor-install
 # Restart Cursor
 ```
@@ -41,7 +41,7 @@ uvx --from 'git+https://github.com/lumogis/lumogis@dev#subdirectory=clients/lumo
 
 ## Advanced: direct HTTP transport
 
-Cursor can also talk HTTP directly to Core (`url` + `transport: http` in `mcp.json`) — see `docs/private/ops/connect-and-verify.md` Step 10. The stdio bridge is the default for local Persona A installs.
+Cursor can also talk HTTP directly to Core (`url` + `transport: http` in `mcp.json`). The stdio bridge is the default for local Persona A installs.
 
 ## Fallback: `mcp-proxy` (spikes / emergencies)
 

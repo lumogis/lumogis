@@ -3,11 +3,8 @@
 **Status:** Finalised
 **Created:** 2026-11-11
 **Last updated:** 2026-11-11
-**Decided by:** claude-opus-5-5 (/explore --headless LUM-962; revised in /review-plan arbitration R1)
-**Finalised by:** /verify-plan 2026-11-11 (claude-opus-5-5)
-**Plan:** `.cursor/plans/LUM-962-approvals-do-mode-flip.plan.md`
-**Exploration:** `.cursor/explorations/LUM-962-approvals-do-mode-flip.md`
-**Draft mirror:** `.cursor/adrs/LUM-962-approvals-do-mode-flip.md`
+**Decided by:** claude-opus-5-5 (exploration (LUM-962); revised in plan review arbitration R1)
+**Finalised by:** verification 2026-11-11 (claude-opus-5-5)
 **Relates:** [ADR 220](220-lum-849-autonomy-surface.md) (the Ask/Do connector set must be one set; this ADR applies it to Approvals)
 
 ## Context
@@ -34,8 +31,6 @@ One helper module (`services/permission_connectors.py`) defines which connectors
 The RC seed and test move to `smtp` / `email_send`, a denial the product really produces. The test restores ASK afterwards.
 
 ## Alternatives Considered
-
-Full detail: `.cursor/explorations/LUM-962-approvals-do-mode-flip.md`.
 
 - **Retarget the test only.** The gate goes green, but reachable capability rows keep two dead buttons.
 - **Accept tool-only connectors in `set_mode`.** That stores a DO setting with no effect, and widens the accepted set past the enforced set.
@@ -64,6 +59,7 @@ Full detail: `.cursor/explorations/LUM-962-approvals-do-mode-flip.md`.
 - Capability Ask/Do moves off the `connector_permissions` table, for example onto the scope-grant model. `set_mode` would then need a second write path.
 
 ## Status history
-- 2026-11-11: Draft created by /explore (LUM-962)
-- 2026-11-11: Revised during /review-plan --arbitrate R1 — hard-limit refusal is "any gated type" for both connector kinds (exploration said "all", capability only); Approvals reads one registry snapshot and fails closed (404, was 500) on outage while `PUT` keeps degrade-allow; `elevation_eligible` is pair-level; the refusal is recorded as an Approvals-path guard, with the `PUT` gap tracked in LUM-914 AI-005
-- 2026-11-11: Finalised by /verify-plan — implementation confirmed the decision (ADR-258). Live `scripts/integration-public-rc.sh full-cycle`: 17 passed, 0 skipped
+- 2026-11-11: Draft created in exploration (LUM-962)
+- 2026-11-11: Revised during plan review (round 1) — hard-limit refusal is "any gated type" for both connector kinds (exploration said "all", capability only); Approvals reads one registry snapshot and fails closed (404, was 500) on outage while `PUT` keeps degrade-allow; `elevation_eligible` is pair-level; the refusal is recorded as an Approvals-path guard, with the `PUT` gap tracked in LUM-914 AI-005
+- 2026-11-11: Finalised by verification — implementation confirmed the decision (ADR-258). Live `scripts/integration-public-rc.sh full-cycle`: 17 passed, 0 skipped
+- 2026-12-07: References reworded for the public tree (no change to the decision).

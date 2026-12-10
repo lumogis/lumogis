@@ -1,8 +1,8 @@
 # ADR-294: CI failures say why — smoke verdict in the log, name-service results, a name-service watch, per-run backup lane
 **Status:** Finalised
 **Created:** 2026-11-24
-**Last updated:** 2026-11-24 (finalised by /verify-plan)
-**Decided by:** claude-opus-5-5 (`/explore --headless LUM-1012`)
+**Last updated:** 2026-11-24 (finalised by verification)
+**Decided by:** claude-opus-5-5 (exploration (LUM-1012))
 
 ## Context
 
@@ -41,7 +41,7 @@ The constraints:
    - one shared script, `.github/scripts/sweep-stale-ci-stacks.sh`, extracted from the web-e2e lane: a stale-stack sweep by prefix, `=ci` label and age over 135 min (the backstop), and a `--teardown` mode for one project (the mechanism), both with exact per-run image-tag removal;
    - no prune.
 
-## Implementation notes (verify-plan 2026-11-24)
+## Implementation notes (verification 2026-11-24)
 
 The implementation matches the decision. Four details differ from the plan's sketch, each with the intent kept:
 
@@ -53,8 +53,6 @@ The implementation matches the decision. Four details differ from the plan's ske
 The honest wipe passed first time: the old no-op hid no restore bug.
 
 ## Alternatives Considered
-
-Full detail: `.cursor/explorations/LUM-1012-ci_failures_say_why.md`.
 
 - `cat` of the step summary in YAML: no email annotation, and harder to test.
 - The full table on stdout: too noisy for an email.
@@ -104,6 +102,7 @@ Full detail: `.cursor/explorations/LUM-1012-ci_failures_say_why.md`.
 
 ## Status history
 
-- 2026-11-24: Draft created by /explore
-- 2026-11-24: Revised during /review-plan --arbitrate R1 — aligned with the plan's decisions D1 (the probe sends the CI value), D2 (the sweep is extracted into a shared script), D3 (`down` before the checked wipe), D5 (two overlays, always applied) and D8 (no numbers or private names in public text); added from the R1 critique: an `always()` teardown step and `--teardown` mode (cancelled runs leaked stacks), memory caps + `oom_score_adj` + preflight, the classifier narrowed to Core error codes the name service causes with the last state always kept, one probe retry, the inference no longer called "not a Lumogis bug", and the watch's claim about the secrets binding corrected.
-- 2026-11-24: Finalised by /verify-plan — implementation confirmed decision (four details recorded under Implementation notes); amends ADR 257's Known gaps for `backup-integration`
+- 2026-11-24: Draft created in exploration
+- 2026-11-24: Revised during plan review (round 1) — aligned with the plan's decisions D1 (the probe sends the CI value), D2 (the sweep is extracted into a shared script), D3 (`down` before the checked wipe), D5 (two overlays, always applied) and D8 (no numbers or private names in public text); added from the R1 critique: an `always()` teardown step and `--teardown` mode (cancelled runs leaked stacks), memory caps + `oom_score_adj` + preflight, the classifier narrowed to Core error codes the name service causes with the last state always kept, one probe retry, the inference no longer called "not a Lumogis bug", and the watch's claim about the secrets binding corrected.
+- 2026-11-24: Finalised by verification — implementation confirmed decision (four details recorded under Implementation notes); amends ADR 257's Known gaps for `backup-integration`
+- 2026-12-07: References reworded for the public tree (no change to the decision).

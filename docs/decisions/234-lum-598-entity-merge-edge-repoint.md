@@ -3,10 +3,8 @@
 **Created:** 2026-11-07
 **Last updated:** 2026-11-07
 **Decided by:** as-shipped implementation (retrospective)
-**Finalised by:** /record-retro 2026-11-07 (claude-opus-5-5)
+**Finalised by:** retrospective 2026-11-07 (claude-opus-5-5)
 **Plan:** none — shipped before formal plan / verify cycle for this chunk
-**Exploration:** `.cursor/explorations/entity_merge_edge_repoint_retro.md`
-**Draft mirror:** `.cursor/adrs/entity_merge_edge_repoint.md`
 **Linear:** LUM-598
 
 ## Context
@@ -60,4 +58,5 @@ The first live run showed `merge_entities` failing on every real Postgres before
 
 ## Status history
 
-- 2026-11-07: Finalised by /record-retro (retrospective).
+- 2026-11-07: Finalised by retrospective.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

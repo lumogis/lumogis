@@ -2,11 +2,8 @@
 **Status:** Finalised
 **Created:** 2026-07-31
 **Last updated:** 2026-12-03
-**Decided by:** claude-opus-5 (`/explore` LUM-758); corrected at /create-plan and review; finalised by /verify-plan (claude-opus-5-5)
-**Linear:** [LUM-758](https://linear.app/lumogis/issue/LUM-758) (parent LUM-625)
-**Plan:** `.cursor/plans/archived/LUM-758-imap-egress-allow-reload.plan.md`
-**Exploration:** `.cursor/explorations/archived/LUM-758-imap-egress-allow-reload.md`
-**Draft mirror:** `.cursor/adrs/LUM-758-imap-egress-allow-reload.md`
+**Decided by:** claude-opus-5 (exploration LUM-758); corrected at planning and review; finalised by verification (claude-opus-5-5)
+**Linear:** LUM-758 (parent LUM-625)
 **Extends:** [ADR 178](178-lum-625-email-imap-egress-containment.md) (closes its "dynamic reload" revisit condition)
 
 ## Context
@@ -25,7 +22,7 @@ The proxy applies its own allow file. Its existing entrypoint gains a background
 
 - **`squid -k reconfigure` cannot work here.** Squid reads its pid file and refuses to signal a *"unreasonably small PID value: 1"* — and because the entrypoint ends in `exec squid`, Squid **is** PID 1. It fails with `FATAL: Bad PID file`. The working mechanism is `kill -HUP`, sent to a PID resolved from `/proc` rather than hardcoded, so that adding `init: true` to the compose service can never redirect the signal to an init shim.
 - **`squid -k parse` always exits 0** — including with an allow file missing. Gating a reload on its exit status would have been precisely the failure this ADR warns about two paragraphs below: a check that reports nothing wrong while checking nothing. The gate greps its **output** for `ERROR` instead.
-  *Implementation deviated (recorded 2026-12-03 by /verify-plan):* "always exits 0" is true for a **missing allow file** but not for a **malformed directive**, which exits 1 and prints no `ERROR` line. An output-only gate would have let an unloadable config through and taken the shared proxy down on the next mailbox add. The shipped gate (`config_readable` in `docker/egress-proxy/entrypoint.sh`) requires **both** a zero exit **and** no `ERROR` line; `test_gate_rejects_a_nonzero_exit_with_no_error_line` and `test_gate_needs_both_signals_to_pass` pin it.
+  *Implementation deviated (recorded 2026-12-03 by verification):* "always exits 0" is true for a **missing allow file** but not for a **malformed directive**, which exits 1 and prints no `ERROR` line. An output-only gate would have let an unloadable config through and taken the shared proxy down on the next mailbox add. The shipped gate (`config_readable` in `docker/egress-proxy/entrypoint.sh`) requires **both** a zero exit **and** no `ERROR` line; `test_gate_rejects_a_nonzero_exit_with_no_error_line` and `test_gate_needs_both_signals_to_pass` pin it.
 - **`parse` does not validate allow-file contents at all** (a line of `!!! garbage !!!` parses clean), so the gate's honest scope is "a referenced file is missing or unreadable". Content validity remains Core's job via `compute_allow_hosts` / `revalidate_imap_host`.
 
 Proof the mechanism works end to end: with the allow file listing host A, a request to host B is refused **403**; after rewriting the file to host B and signalling, the same request reaches **503** (the ACL now permits it; DNS then fails). That 403→503 flip is the ACL being re-read with no restart and no operator.
@@ -66,7 +63,8 @@ Rejected in favour of this: a watcher **sidecar** (a new Docker service and PID-
 - **If a second connector gains an allow file**, factor the watcher rather than copying it — the second copy is where these drift.
 
 ## Status history
-- 2026-07-31: Draft created by `/explore` (LUM-758)
+- 2026-07-31: Draft created in exploration (LUM-758)
 - 2026-07-31: Three open questions decided — ship alone (with a setup-time warning for the ceiling case); the trigger is the file, not a clock or a message; admins informed via both a delta log and a widening-only notification, never asked to approve.
-- 2026-07-31: **Decision paragraph corrected against the pinned image** — `squid -k reconfigure` cannot signal PID 1, and `squid -k parse` always exits 0, so neither mechanism worked as originally written. Four further sharp edges added (temp-file digest race, watcher-death detection, the escape-hatch pairing, and the recipient rule), all raised by the fable-5 / sonnet-5 review round; see `.cursor/reviews/LUM-758-imap-egress-allow-reload/arbitration.md`. The notification's recipient rule gained an explicit sole-admin fallback: excluding the actor would otherwise mean a one-admin household is told nothing at all, silently forfeiting the audit property this ADR's security argument rests on.
-- 2026-12-03: Finalised by /verify-plan — implementation confirmed the decision, with two recorded deviations: the reload gate requires a zero exit **and** no `ERROR` line (a malformed directive exits 1 silently), and the widening notification has no debounce (one per regeneration that adds a host). A failed reload does not advance the stored digest, so it retries every tick and stops the heartbeat after `MAX_RELOAD_FAILURES` (5), turning the container unhealthy. Live proof on 2026-12-03: `make egress-imap-test` 7 passed, including `test_watcher_applies_a_new_host_with_no_operator_action` and `test_byte_identical_rewrite_does_not_reload` against the pinned image. Finalised copy at `docs/decisions/304-lum-758-imap-egress-allow-reload.md`.
+- 2026-07-31: **Decision paragraph corrected against the pinned image** — `squid -k reconfigure` cannot signal PID 1, and `squid -k parse` always exits 0, so neither mechanism worked as originally written. Four further sharp edges added (temp-file digest race, watcher-death detection, the escape-hatch pairing, and the recipient rule), all raised by the fable-5 / sonnet-5 review round. The notification's recipient rule gained an explicit sole-admin fallback: excluding the actor would otherwise mean a one-admin household is told nothing at all, silently forfeiting the audit property this ADR's security argument rests on.
+- 2026-12-03: Finalised by verification — implementation confirmed the decision, with two recorded deviations: the reload gate requires a zero exit **and** no `ERROR` line (a malformed directive exits 1 silently), and the widening notification has no debounce (one per regeneration that adds a host). A failed reload does not advance the stored digest, so it retries every tick and stops the heartbeat after `MAX_RELOAD_FAILURES` (5), turning the container unhealthy. Live proof on 2026-12-03: `make egress-imap-test` 7 passed, including `test_watcher_applies_a_new_host_with_no_operator_action` and `test_byte_identical_rewrite_does_not_reload` against the pinned image. Finalised copy at `docs/decisions/304-lum-758-imap-egress-allow-reload.md`.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

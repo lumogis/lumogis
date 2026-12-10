@@ -6,28 +6,26 @@
 
 **Last updated:** 2026-06-22
 
-**Decided by:** `/explore` (LUM-521) + `/review-plan --arbitrate` R1; implementation in `lumogis/lumogis-cloud` @ `a554b87`
+**Decided by:** exploration (LUM-521) + plan review R1; implementation in `lumogis/lumogis-cloud` @ `a554b87`
 
-**Issue:** [LUM-521](https://linear.app/lumogis/issue/LUM-521/operated-household-cert-service-lumogis-cloud-dns-zone-dns-01-issuance)
+**Issue:** LUM-521
 
-**Related:** [ADR-102](102-repo-topology-cloud-services-boundary.md) (operated-services boundary), LUM-473 (box-side Caddy/libdns), LUM-506 (relay reuses household name), LUM-522 (PSL), LUM-523 (zone/CAA/CT).
+**Related:** operated-services boundary, LUM-473 (box-side Caddy/libdns), LUM-506 (relay reuses household name), LUM-522 (PSL), LUM-523 (zone/CAA/CT).
 
 ## Context
 
-LUM-473 decided that the Lumogis Server appliance gets a **real Let's Encrypt cert** on a permanent `{household}.homes.lumogis.app` via **DNS-01** (the only ACME method for an inbound-less box), with the **box holding its own cert key** so Lumogis can't MITM — serving laptop Web **and** mobile PWA on the LAN with no per-device CA install, and reused verbatim by the relay later. That requires an **operated DNS + DNS-01 service** which is **not** in LUM-508's scope (relay/issuer/registry). Two verified constraints: Cloudflare API tokens are **zone-scoped, not subdomain-scoped** (a box can't safely hold one), and issuance must be **box-side** (to keep the key on the box). Platform is Cloudflare (ADR-102).
+LUM-473 decided that a non-Docker household box gets a **real Let's Encrypt cert** on a permanent `{household}.homes.lumogis.app` via **DNS-01** (the only ACME method for an inbound-less box), with the **box holding its own cert key** so Lumogis can't MITM — serving laptop Web **and** mobile PWA on the LAN with no per-device CA install, and reused verbatim by the relay later. That requires an **operated DNS + DNS-01 service** which is **not** in LUM-508's scope (relay/issuer/registry). Two verified constraints: Cloudflare API tokens are **zone-scoped, not subdomain-scoped** (a box can't safely hold one), and issuance must be **box-side** (to keep the key on the box). Platform is Cloudflare.
 
 ## Decision
 
-Build **"Lumogis Home DNS"** — a **Cloudflare Worker** in `lumogis-cloud` that holds the zone-scoped Cloudflare token **server-side** and exposes a small **authenticated, per-household-scoped** API the appliance calls for **its own subdomain only**: (1) **allocate** an opaque `{household}.homes.lumogis.app` at first-run; (2) **A-record DDNS** (box posts its LAN IP); (3) **DNS-01 TXT** (box posts the ACME challenge token). The **box runs its own ACME client** (Caddy + a small custom **libdns** provider targeting the Worker) and **holds its own key**. The Worker enforces the per-subdomain scoping that Cloudflare tokens cannot. The service is **free, carries no entitlement** (separate from LUM-263), and the directory stores only `name → IP` (no household data). Harden the zone-control trust point with a **CAA** record (Let's Encrypt only) and **CT-log monitoring** (Cert Spotter / Cloudflare CT) alerting `security@lumogis.app`. Keep **acme-dns** (with the off-the-shelf `caddy-dns/acmedns` provider) as the documented **PoC/fallback**.
+Build **"Lumogis Home DNS"** — a **Cloudflare Worker** in `lumogis-cloud` that holds the zone-scoped Cloudflare token **server-side** and exposes a small **authenticated, per-household-scoped** API the household box calls for **its own subdomain only**: (1) **allocate** an opaque `{household}.homes.lumogis.app` at first-run; (2) **A-record DDNS** (box posts its LAN IP); (3) **DNS-01 TXT** (box posts the ACME challenge token). The **box runs its own ACME client** (Caddy + a small custom **libdns** provider targeting the Worker) and **holds its own key**. The Worker enforces the per-subdomain scoping that Cloudflare tokens cannot. The service is **free, carries no entitlement** (separate from LUM-263), and the directory stores only `name → IP` (no household data). Harden the zone-control trust point with a **CAA** record (Let's Encrypt only) and **CT-log monitoring** (Cert Spotter / Cloudflare CT) alerting `security@lumogis.app`. Keep **acme-dns** (with the off-the-shelf `caddy-dns/acmedns` provider) as the documented **PoC/fallback**.
 
 ## Alternatives Considered
 
 - **acme-dns (self-hosted) + separate DDNS** — mature, off-the-shelf Caddy provider, per-device least-privilege; but a **non-CF persistent Go service** + a **second** A-record/DDNS system. Kept as PoC/fallback, not the platform-coherent end state.
 - **Box holds a Cloudflare API token** — ruled out: CF tokens are zone-wide → any box could edit every household's DNS.
 - **Cloud-side issuance (cloud holds the cert)** — ruled out: breaks box-holds-key (MITM-capable); that's the relay/Nabu-Casa model, right for *remote*, wrong for the LAN.
-- **Per-household NS delegation** — ruled out: too heavy for Persona C/ops. **Wildcard single cert** — ruled out: one shared key across households.
-
-Full comparison: `cursor/explorations/archived/LUM-521-operated-household-cert-dns01.md` (lumogis-devtools).
+- **Per-household NS delegation** — ruled out: too heavy for households without Docker/ops. **Wildcard single cert** — ruled out: one shared key across households.
 
 ## Consequences
 
@@ -53,6 +51,8 @@ Full comparison: `cursor/explorations/archived/LUM-521-operated-household-cert-d
 
 ## Status history
 
-- 2026-06-22: Draft created by `/explore` (LUM-521). Recommendation: Cloudflare-proxy Worker ("Lumogis Home DNS") for per-household-scoped A + DNS-01 TXT, box-side ACME (box holds key), free/no-entitlement, CAA + CT-monitoring; acme-dns as PoC/fallback.
-- 2026-06-22: Refined during `/review-plan --arbitrate` R1 (LUM-521). **No decision overturned** — added PSL prerequisite, deterministic HMAC slug, exact CAA/CT contracts, byte-exact Ed25519 canonicalisation, `MAX_TXT_RECORDS` cap, input bounds, KV-default/DO-fallback.
-- 2026-06-22: Finalised by `/verify-plan` — Worker implementation confirmed in `lumogis-cloud`; P1 ops dependencies (PSL, zone/CAA/CT, live deploy) remain on children LUM-522/LUM-523.
+- 2026-06-22: Draft created in exploration (LUM-521). Recommendation: Cloudflare-proxy Worker ("Lumogis Home DNS") for per-household-scoped A + DNS-01 TXT, box-side ACME (box holds key), free/no-entitlement, CAA + CT-monitoring; acme-dns as PoC/fallback.
+- 2026-06-22: Refined during plan review R1 (LUM-521). **No decision overturned** — added PSL prerequisite, deterministic HMAC slug, exact CAA/CT contracts, byte-exact Ed25519 canonicalisation, `MAX_TXT_RECORDS` cap, input bounds, KV-default/DO-fallback.
+- 2026-06-22: Finalised by verification — Worker implementation confirmed in `lumogis-cloud`; P1 ops dependencies (PSL, zone/CAA/CT, live deploy) remain on children LUM-522/LUM-523.
+- 2026-12-07: public-boundary wording (LUM-1065)
+- 2026-12-07: References reworded for the public tree (no change to the decision).

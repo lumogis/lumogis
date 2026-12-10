@@ -5,8 +5,8 @@
 **Status:** Superseded (export boundary) — behaviour record retained
 **Created:** 2026-05-27
 **Last updated:** 2026-05-27
-**Decided by:** `/explore --headless` LUM-329 (Claude Opus 4.7) + `/review-plan --arbitrate` R1
-**Finalised by:** `/verify-plan --headless` LUM-329 — implementation confirmed
+**Decided by:** exploration LUM-329 (Claude Opus 4.7) + plan review R1
+**Finalised by:** verification LUM-329 — implementation confirmed
 
 ## Context
 
@@ -18,7 +18,7 @@ Ship the overlay as **Tauri 2** **Lumogis Search** (`clients/lumogis-search/`): 
 
 ## Alternatives considered
 
-See `.cursor/explorations/LUM-329-tauri-search-overlay.md` (Tauri 1, Electron, Wails, native×3, browser-only) — rejected for maintenance, size, or capability gaps.
+Alternatives (Tauri 1, Electron, Wails, native×3, browser-only) — rejected for maintenance, size, or capability gaps.
 
 ## Consequences
 
@@ -34,15 +34,17 @@ See `.cursor/explorations/LUM-329-tauri-search-overlay.md` (Tauri 1, Electron, W
 
 ## Status history
 
-- 2026-05-27: Draft created by `/explore --headless` LUM-329.
-- 2026-05-27: Revised during `/review-plan --arbitrate` R1 — locked **`keyring`** for v0.1.
-- 2026-05-27: Finalised by `/verify-plan --headless` LUM-329 — implementation confirmed; canonical copy this file.
+- 2026-05-27: Draft created in exploration LUM-329.
+- 2026-05-27: Revised during plan review R1 — locked **`keyring`** for v0.1.
+- 2026-05-27: Finalised by verification LUM-329 — implementation confirmed; canonical copy this file.
 - 2026-05-27: Filename renumbered **066 → 069** to resolve prefix collision with **`066-lum-124-memory-as-hint.md`** (LUM-124 shipped first).
-- 2026-06-05: Path note amended by `/verify-plan` **LUM-435** — **public** AGPL overlay behaviour ships from **`clients/lumogis-search/`** (**ADR 080**); bundled Persona C appliance uses the same overlay UX via shared crate (**ADR 081**).
+- 2026-06-05: Path note amended by verification **LUM-435** — **public** AGPL overlay behaviour ships from **`clients/lumogis-search/`** (**ADR 080**).
 - 2026-06-05: Export boundary superseded by **ADR 081** (**LUM-434**).
+- 2026-12-07: References reworded for the public tree (no change to the decision).
 
 ## Relation to other decisions
 
 - **[ADR 030](030-cross-device-client-architecture.md)** — status-history documents partial lift: overlay shipped; Phase 6 full SPA-wrapping shell remains **LUM-44** programme scope.
 - **[ADR 081](081-lum-434-export-boundary-reconciliation.md)** — canonical export boundary (**LUM-434**).
 - **[ADR 080](080-lum-430-lumogis-search-public-export.md)** — export split as-shipped record (**LUM-432**).
+- 2026-12-07: public-boundary wording (LUM-1065)

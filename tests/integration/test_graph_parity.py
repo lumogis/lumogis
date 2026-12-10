@@ -59,14 +59,16 @@ PARITY_PROJECT = "lumogis-parity"
 OLLAMA_CACHE_VOLUME = "lumogis-parity-ollama"
 FIXTURE_SUFFIX = "/fixtures/ada_lovelace.md"
 
-CORE_BASE_OVERLAY = "docker-compose.yml:docker-compose.falkordb.yml:docker-compose.parity.yml"
-# docker-compose.parity-premium.yml only overrides the lumogis-graph service, so it can
-# ONLY be layered when the premium overlay is present (otherwise the service has no
+CORE_BASE_OVERLAY = (
+    "docker-compose.yml:docker-compose.falkordb.yml:tests/compose/docker-compose.parity.yml"
+)
+# tests/compose/docker-compose.parity-graph.yml only overrides the lumogis-graph service, so it can
+# ONLY be layered when the graph overlay is present (otherwise the service has no
 # image/build context).
 SERVICE_OVERLAY = (
     "docker-compose.yml:docker-compose.falkordb.yml"
-    ":docker-compose.premium.yml:docker-compose.parity.yml"
-    ":docker-compose.parity-premium.yml"
+    ":docker-compose.graph.yml:tests/compose/docker-compose.parity.yml"
+    ":tests/compose/docker-compose.parity-graph.yml"
 )
 
 
@@ -195,7 +197,7 @@ def _ingest(url: str) -> None:
     """POST /ingest (body-less Rescan) to Core.
 
     /ingest takes no folder any more (LUM-884): it rescans the configured
-    library folders. docker-compose.parity.yml declares /fixtures as one via
+    library folders. tests/compose/docker-compose.parity.yml declares /fixtures as one via
     INGEST_PATHS. /fixtures is the bind-mount path defined there; it
     deliberately sits OUTSIDE /data because the base compose mounts the
     host data root at /data:ro, which prevents creating sub-mountpoints
@@ -383,13 +385,13 @@ _PARITY_CORE_SERVICES = (
     "ollama",
     "stack-control",
 )
-_PARITY_PREMIUM_EXTRA = ("lumogis-graph",)
+_PARITY_GRAPH_EXTRA = ("lumogis-graph",)
 
 
-def _compose_up(env: dict[str, str], *, include_premium: bool = False) -> None:
+def _compose_up(env: dict[str, str], *, include_graph_service: bool = False) -> None:
     services = list(_PARITY_CORE_SERVICES)
-    if include_premium:
-        services.extend(_PARITY_PREMIUM_EXTRA)
+    if include_graph_service:
+        services.extend(_PARITY_GRAPH_EXTRA)
     # The first run waits for the entrypoint to pull the embedder and the extraction
     # model into the empty `lumogis-parity-ollama` volume.
     _compose(["up", "-d", "--wait", "--wait-timeout", str(UP_TIMEOUT_S), *services], env)
@@ -404,19 +406,19 @@ def _deterministic_view(snapshot: dict) -> dict:
 
 
 def _run_phase(
-    phase: str, compose_file: str, graph_mode: str, host_root: Path, *, premium: bool
+    phase: str, compose_file: str, graph_mode: str, host_root: Path, *, graph_service: bool
 ) -> tuple[dict, bool | None]:
     """down -v, up, Rescan, wait for projection, snapshot, down -v. Logs saved on failure."""
     env = _compose_env(compose_file, graph_mode, host_root)
     _ensure_ollama_cache_volume()
     try:
         _compose_down(env)
-        _compose_up(env, include_premium=premium)
+        _compose_up(env, include_graph_service=graph_service)
         _wait_for_http(f"{CORE_URL}/")
-        if premium:
+        if graph_service:
             _wait_for_http(f"{KG_URL}/health")
         _ingest(CORE_URL)
-        if premium:
+        if graph_service:
             _wait_for_idle("kg", KG_URL)
         snapshot = _wait_for_projection(env)
         projected = _file_index_projected(env, FIXTURE_SUFFIX)
@@ -452,7 +454,9 @@ def service_phase(tmp_path_factory, parity_fixture_present):
         pytest.skip("docker CLI not available")
     _assert_test_checkout(REPO_ROOT)
     host_root = tmp_path_factory.mktemp("parity-host-service")
-    snapshot, projected = _run_phase("service", SERVICE_OVERLAY, "service", host_root, premium=True)
+    snapshot, projected = _run_phase(
+        "service", SERVICE_OVERLAY, "service", host_root, graph_service=True
+    )
     path = _write_snapshot("service", snapshot)
     return path, snapshot, projected
 
@@ -492,7 +496,7 @@ def test_graph_parity_inprocess_vs_service(service_phase, tmp_path, tmp_path_fac
     _, service_snapshot, _ = service_phase
     host_root = tmp_path_factory.mktemp("parity-host-inprocess")
     inprocess_snapshot, _ = _run_phase(
-        "inprocess", CORE_BASE_OVERLAY, "inprocess", host_root, premium=False
+        "inprocess", CORE_BASE_OVERLAY, "inprocess", host_root, graph_service=False
     )
     _write_snapshot("inprocess", inprocess_snapshot)
     sys.stderr.write(

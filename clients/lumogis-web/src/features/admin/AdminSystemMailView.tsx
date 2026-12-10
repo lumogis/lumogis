@@ -116,7 +116,7 @@ export function AdminSystemMailView(): JSX.Element {
 
   if (q.isLoading) {
     return (
-      <LoadingPlaceholder label="Loading email settings…" className="max-w-2xl">
+      <LoadingPlaceholder label="Loading email settings…">
         <SkeletonText lines={5} />
       </LoadingPlaceholder>
     );
@@ -135,7 +135,7 @@ export function AdminSystemMailView(): JSX.Element {
 
   return (
     <section data-testid="admin-system-mail" className="flex flex-col gap-2">
-      <p className="m-0 max-w-2xl text-sm text-muted-foreground">
+      <p className="m-0 text-sm text-muted-foreground">
         The mailbox Lumogis sends from as itself — password-reset links today. This is
         not a household member’s mailbox: using one would be circular, since the
         account most likely to need a reset email is the one whose credentials would
@@ -144,7 +144,7 @@ export function AdminSystemMailView(): JSX.Element {
 
       <EnablementSummary data={data} />
 
-      <ErrorAlert error={error} className="max-w-2xl" />
+      <ErrorAlert error={error} />
 
       <PageSection title="Sending account" description="The mail server Lumogis signs in to.">
         <form onSubmit={onSubmit} className="flex flex-col gap-4">
@@ -257,7 +257,7 @@ export function AdminSystemMailView(): JSX.Element {
         </AlertDialogContent>
       </AlertDialog>
 
-      <Collapsible className="max-w-2xl">
+      <Collapsible>
         <CollapsibleTrigger
           render={<Button type="button" variant="ghost" size="sm" className="-ml-2 group/trigger" />}
         >

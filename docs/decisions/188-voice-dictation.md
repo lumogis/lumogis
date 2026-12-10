@@ -2,7 +2,7 @@
 **Status:** Finalised
 **Created:** 2026-07-24
 **Last updated:** 2026-07-24
-**Decided by:** /explore (claude-opus-4-8); finalised by /verify-plan (LUM-653)
+**Decided by:** exploration (claude-opus-4-8); finalised by verification (LUM-653)
 
 ## Context
 The backend for voice dictation already ships in **core** — `POST /api/v1/voice/transcribe` (whisper-sidecar STT, ADR-031) — and browser-side MediaRecorder logic already lived in `QuickCapturePage`, but that logic was **welded to capture creation** (records an audio *attachment* on a saved capture and transcribes via the *capture* route). LUM-653 is a **pure frontend extraction**: make the recording flow a reusable unit that drops into the chat composer and the LUM-652 email composer, backed by the standalone voice route, with **no orchestrator change**. The proprietary boundary is already resolved: push-to-talk local STT is core per ADR-031; the continuous "Jarvis" loop + wake word (`conversational_voice`) is the app-scope concern and is out of scope here.
@@ -17,7 +17,6 @@ Ship a **headless `useAudioRecorder` primitive** (record → `Blob`, mime fallba
 - **Adopt an npm library (`react-media-recorder` / `react-audio-recorder`)** — a new dependency for logic already in-tree; MP3-encoder path (~73 KB gzipped) encodes formats the backend doesn't need. Rejected on dependency hygiene.
 - **Pull the client from React context inside the shared hook** — would crash EmailComposer's bare tests and reverse its documented design. Rejected for dependency injection.
 - **Backend/streaming changes** — forbidden by the ticket and unnecessary; the shipped one-shot route suffices. Live/streaming voice stays app-scope.
-- Full detail: `cursor/explorations/LUM-653-voice-dictation.md`.
 
 ## Consequences
 **Easier:**
@@ -37,5 +36,6 @@ Ship a **headless `useAudioRecorder` primitive** (record → `Blob`, mime fallba
 - **The conversational voice loop lands** → confirm it reuses this hook/route rather than re-implementing capture, and that the core/app boundary still holds.
 
 ## Status history
-- 2026-07-24: Draft created by /explore (LUM-653).
-- 2026-07-24: Finalised by /verify-plan (LUM-653) — implementation confirmed the decision (headless `useAudioRecorder` + `useVoiceDictation` + `VoiceDictationButton` + `api/voice.ts`; DI transcribe; ChatComposer + EmailComposer mounts). One deviation: QuickCapture used the plan-authorised **C2** (share `pickAudioMimeType` only) rather than C1, to avoid a behaviour change on a shipped page. Finalised copy at docs/decisions/188-voice-dictation.md.
+- 2026-07-24: Draft created in exploration (LUM-653).
+- 2026-07-24: Finalised by verification (LUM-653) — implementation confirmed the decision (headless `useAudioRecorder` + `useVoiceDictation` + `VoiceDictationButton` + `api/voice.ts`; DI transcribe; ChatComposer + EmailComposer mounts). One deviation: QuickCapture used the plan-authorised **C2** (share `pickAudioMimeType` only) rather than C1, to avoid a behaviour change on a shipped page. Finalised copy at docs/decisions/188-voice-dictation.md.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

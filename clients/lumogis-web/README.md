@@ -14,9 +14,9 @@ Backend vocabulary for tools vs actions vs MCP vs capabilities:
 
 **Settings → Notifications** (`/me/notifications`) combines a read-only channel snapshot from `GET /api/v1/me/notifications` with **Phase 4C** browser Web Push enrolment (`PushOptIn`: VAPID probe, permission on button click only, `PushManager.subscribe`, redacted subscription list, `PATCH` prefs / `DELETE`) **and Phase 4D** — the production service worker shows system notifications (`push`) and routes clicks through `notificationclick` to same-origin paths only (**/**, **`/chat`**, **`/approvals`**, **`/me/notifications`**) via `src/pwa/swPush.ts`. ntfy credentials are edited under **Connectors**; no tokens or raw push keys are shown in the UI.
 
-**Settings → Profile** (`/me/profile`) lets signed-in users change their password (`POST /api/v1/me/password`). Admins can reset another user’s password from **Admin → Users** (`POST /api/v1/admin/users/{user_id}/password`). **Email-based forgot-password** ships when an operator enables **Admin → System mail** with a proven send test (**LUM-65**, **[ADR 209](../../docs/decisions/209-lum-65-forgot-password-reset.md)**); otherwise `/forgot-password` shows admin or shell recovery guidance. Operator shell recovery remains `python -m scripts.reset_password` from the `orchestrator` directory (see orchestrator script docstring).
+**Settings → Profile** (`/me/profile`) lets signed-in users change their password (`POST /api/v1/me/password`). Admins can reset another user’s password from **Admin → Users** (`POST /api/v1/admin/users/{user_id}/password`). **Email-based forgot-password** ships when an operator enables **Admin → System mail** with a proven send test (**[ADR 209](../../docs/decisions/209-lum-65-forgot-password-reset.md)**); otherwise `/forgot-password` shows admin or shell recovery guidance. Operator shell recovery remains `python -m scripts.reset_password` from the `orchestrator` directory (see orchestrator script docstring).
 
-**Settings → What Lumogis may do** (`/me/permissions`) is the autonomy surface where members choose whether Lumogis sends email or tidies their mailbox without asking first — plain-language questions grouped by reversibility, each scoped to all mailboxes (**LUM-849**, **[ADR 220](../../docs/decisions/220-lum-849-autonomy-surface.md)**). Ask/Do is intentionally not on connector cards (**ADR 219**).
+**Settings → What Lumogis may do** (`/me/permissions`) is the autonomy surface where members choose whether Lumogis sends email or tidies their mailbox without asking first — plain-language questions grouped by reversibility, each scoped to all mailboxes (**[ADR 220](../../docs/decisions/220-lum-849-autonomy-surface.md)**). Ask/Do is intentionally not on connector cards (**ADR 219**).
 
 **Admin → Users** also supports **per-user backup ZIP export** for any row (`POST /api/v1/me/export` with `target_user_id`) and **import from server-side archives** (`GET` / `POST /api/v1/admin/user-imports`): the UI lists ZIPs already on the orchestrator under the export directory, runs an optional dry-run preview, then creates a new account from the archive. Imports require a new email and initial password in the form (not read from the ZIP). The UI does not surface password hashes or other secrets from API responses. ZIPs include **Phase 5** capture metadata (**`captures`**, **`capture_attachments`**, **`capture_transcripts`**) and attachment binaries under **`captures/media/`** in the archive.
 
@@ -82,7 +82,7 @@ make web-e2e-prove           # fails if creds missing — use in CI or release c
 make web-e2e-ollama-prove    # opt-in Ollama pull/delete e2e (full stack + LUMOGIS_E2E_EXPECT_OLLAMA=1)
 ```
 
-**Admin search & retrieval e2e (LUM-159):** `tests/e2e/admin_search_settings.spec.ts` — read-only smoke for `/admin/search-settings` (panel load, nav link, BGE RAM warning, save disabled when clean). Does **not** save or restart the stack. Requires admin smoke user:
+**Admin search & retrieval e2e:** `tests/e2e/admin_search_settings.spec.ts` — read-only smoke for `/admin/search-settings` (panel load, nav link, BGE RAM warning, save disabled when clean). Does **not** save or restart the stack. Requires admin smoke user:
 
 ```bash
 export LUMOGIS_E2E_EXPECT_ADMIN=1
@@ -92,7 +92,7 @@ cd clients/lumogis-web && npx playwright test admin_search_settings --workers=1
 
 Optional: `PLAYWRIGHT_BASE_URL=https://your.host` if not testing on port 80.
 
-**Onboarding e2e (LUM-315):** `tests/e2e/onboarding_dismiss_persists.spec.ts` asserts that
+**Onboarding e2e:** `tests/e2e/onboarding_dismiss_persists.spec.ts` asserts that
 Skip and Done both persist onboarding dismissal across reload. Before each test it resets
 `users.onboarding_completed_at` to `NULL` for the smoke user via Postgres
 (`docker compose exec -T postgres psql …` from the repo root, or host `psql` when
@@ -142,7 +142,7 @@ CHROME_PATH=/path/to/chrome-or-chromium \
 
 **3B — static precache:** Workbox **`injectManifest`** emits **`dist/sw.js`**, registering from **`main.tsx`** **only** in production **`import.meta.env.PROD`**. Precache targets **built static assets only** (`precacheAndRoute`); **there is no `runtimeCaching`**, navigation fallback, or private API/offline semantics — **`/api/*`**, **`/events`**, **`/v1/*`**, and other orchestrator routes are **not** cached here. Detailed notes: **`src/pwa/README.md`**. Safety tests: `tests/pwa/serviceWorker.test.ts`.
 
-**3C — IndexedDB composer drafts:** **`src/pwa/drafts.ts`** uses **`idb-keyval`** to persist **unsent chat input text only**, keyed by chat id (`lumogis:draft:chat:<conversationId>`; a not-yet-sent new chat uses the id the page minted for it). Drafts are debounced while typing, cleared after a stream ends, and restored when a send fails before anything is saved (not after Stop: the question is already saved). **Chat transcripts** are saved on the server by Core (LUM-994) and shown through TanStack Query — they are **not** written to IndexedDB, `localStorage` or `sessionStorage` (the conversation query keys stay off the persistence allowlist).
+**3C — IndexedDB composer drafts:** **`src/pwa/drafts.ts`** uses **`idb-keyval`** to persist **unsent chat input text only**, keyed by chat id (`lumogis:draft:chat:<conversationId>`; a not-yet-sent new chat uses the id the page minted for it). Drafts are debounced while typing, cleared after a stream ends, and restored when a send fails before anything is saved (not after Stop: the question is already saved). **Chat transcripts** are saved on the server by Core and shown through TanStack Query — they are **not** written to IndexedDB, `localStorage` or `sessionStorage` (the conversation query keys stay off the persistence allowlist).
 
 **3D — bounded TanStack Query persistence:** **`src/pwa/queryPersistence.ts`** wires **`PersistQueryClientProvider`** (when not under Vitest) with **`@tanstack/query-sync-storage-persister`** → **`localStorage`** key **`lumogis:query-cache`**, **`maxAge`** 24&nbsp;h, **`buster`** = **`package.json` `version`**. **`PERSISTABLE_QUERY_KEY_PREFIXES`** is an **explicit allowlist** (currently **empty** — no cached query payloads are written until a safe read-only key is added); `auth`/`me`/`admin`/MCP/connectors/me-page queries are **never** persisted by policy (`shouldDehydrateMutation` always false). This is **not** offline search/chat — orchestrator APIs still require network auth. **`drafts.ts`** persistence is separate.
 
@@ -176,7 +176,7 @@ cd orchestrator && python -m scripts.dump_openapi --pretty --sort-keys \
 **`openapi.snapshot.json`** — **no HTTP server**. Optional **`npm run codegen -- --live`** compares against a
 **running** orchestrator using **`LUMOGIS_OPENAPI_URL`** (default `http://localhost:8000/openapi.json`).
 
-## Desktop memory overlay (LUM-329)
+## Desktop memory overlay
 
 - **Tauri 2 overlay** at **`clients/lumogis-search/`** talks to the same **`GET /api/v1/memory/search`** contract as the web UI, using a **bearer JWT** stored in the **OS keychain** when **`AUTH_ENABLED=true`**. See **`clients/lumogis-search/README.md`**.
 - **Token acquisition (v0.1):** there is no in-app “copy bearer” button in Lumogis Web yet; operators paste a JWT from an authenticated browser session (see **`clients/lumogis-search/README.md`** — devtools / storage, never paste tokens into public bug reports).

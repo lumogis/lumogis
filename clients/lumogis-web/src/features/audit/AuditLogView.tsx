@@ -86,7 +86,7 @@ export function AuditLogView(): JSX.Element {
 
   return (
       <section>
-        <p className="mb-4 max-w-2xl text-sm text-muted-foreground">
+        <p className="mb-4 text-sm text-muted-foreground">
           What Lumogis did, and what was done with your account. Open Details on a line for the exact record.
         </p>
         <AuditFilters

@@ -4,10 +4,8 @@
 **Created:** 2026-06-06
 **Last updated:** 2026-06-06
 **Decided by:** as-shipped implementation (retrospective)
-**Finalised by:** /record-retro 2026-06-06 (Composer)
+**Finalised by:** retrospective 2026-06-06 (Composer)
 **Plan:** none — shipped before formal plan / verify cycle for this bugfix
-**Exploration:** `.cursor/explorations/lum_439_conversation_put_upsert_fix_retro.md`
-**Draft mirror:** `.cursor/adrs/lum_439_conversation_put_upsert_fix.md`
 **Amends:** `docs/decisions/074-lum-162-conversation-history-ui.md` (slice-2 `PUT` / transcript sync semantics only)
 
 ## Context
@@ -59,4 +57,5 @@ ADR **074** remains the canonical record for the conversation-history programme;
 
 ## Status history
 
-- 2026-06-06: Finalised by /record-retro (retrospective as-built; amends ADR 074 slice-2 PUT behaviour).
+- 2026-06-06: Finalised by retrospective (as-built; amends ADR 074 slice-2 PUT behaviour).
+- 2026-12-07: References reworded for the public tree (no change to the decision).

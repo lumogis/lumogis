@@ -47,7 +47,7 @@ export function GraphOfferLine(): JSX.Element | null {
   if (data.state !== "off" || !data.turn_on.available || data.memory.enough === false) return null;
 
   return (
-    <p data-testid="graph-offer-line" className="m-0 max-w-2xl text-sm">
+    <p data-testid="graph-offer-line" className="m-0 text-sm">
       {OFFER_LINE_TEXT} <Link to="/settings/knowledge-graph" className="text-accent-text underline underline-offset-2">Open Knowledge graph</Link>{" "}
       <Button
         type="button"

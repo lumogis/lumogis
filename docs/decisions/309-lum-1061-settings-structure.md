@@ -2,12 +2,9 @@
 **Status:** Finalised
 **Created:** 2026-12-04
 **Last updated:** 2026-12-04
-**Decided by:** /explore LUM-1045, guided session with Thomas (Claude Opus); plan decisions P1–P5 confirmed by Thomas 2026-12-04
-**Finalised by:** /verify-plan --headless 2026-12-04 (claude-opus-5-5)
-**Linear:** [LUM-1061](https://linear.app/lumogis/issue/LUM-1061/settings-slice-1-the-new-structure-one-ai-models-page-and-only-what-is) (implementation); [LUM-1045](https://linear.app/lumogis/issue/LUM-1045) (exploration)
-**Plan:** `.cursor/plans/LUM-1061-settings-slice-1-structure-models-page.plan.md`
-**Exploration:** `.cursor/explorations/LUM-1045-settings_structure.md`
-**Draft mirror:** `.cursor/adrs/settings_structure.md`
+**Decided by:** exploration (LUM-1045), guided session with Thomas (Claude Opus); plan decisions P1–P5 confirmed by Thomas 2026-12-04
+**Finalised by:** verification 2026-12-04 (claude-opus-5-5)
+**Linear:** LUM-1061 (implementation); LUM-1045 (exploration)
 **Builds on:** [ADR 279](279-lum-993-web-design-system.md) (one Settings list, `settingsNav.ts`)
 
 ## Context
@@ -80,5 +77,6 @@ Data check becomes a section of Health and backups. Email's three pages become o
 - **Members ask for their own default model in real use** (more than one household reports it).
 
 ## Status history
-- 2026-12-04: Draft created by /explore (decisions D1–D5 agreed with Thomas)
-- 2026-12-04: Finalised by /verify-plan — implementation confirmed the decision. These details came from the plan and were confirmed by Thomas (P1–P5): the household default is "configured" and usability is decided per person; the fit numbers were calibrated to LUM-1008; there is no Folders row; `/admin/apps` is a counts-only read. Evidence: `services/default_model.py`, `routes/admin_models.py`, `services/admin_apps.py`, `features/settings/settingsNav.ts`, `features/models/*`; tests listed in the plan's Implementation Log.
+- 2026-12-04: Draft created in exploration (decisions D1–D5 agreed with Thomas)
+- 2026-12-04: Finalised by verification — implementation confirmed the decision. These details came from the plan and were confirmed by Thomas (P1–P5): the household default is "configured" and usability is decided per person; the fit numbers were calibrated to LUM-1008; there is no Folders row; `/admin/apps` is a counts-only read. Evidence: `services/default_model.py`, `routes/admin_models.py`, `services/admin_apps.py`, `features/settings/settingsNav.ts`, `features/models/*`; tests listed in the plan's Implementation Log.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

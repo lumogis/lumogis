@@ -1,11 +1,10 @@
 # ADR-201: `action_proposals` is a claim, not a queue — failure is terminal
 
 **Status:** Accepted
-**Draft history:** `.cursor/adrs/LUM-762-action-proposals-executor.md`
 **Created:** 2026-08-03
 **Last updated:** 2026-08-03 (accepted on implementation of LUM-762)
-**Decided by:** `/explore LUM-762` (claude-opus-5)
-**Linear:** [LUM-762](https://linear.app/lumogis/issue/LUM-762/action-proposals-has-no-background-executor-claim-next-has-zero)
+**Decided by:** exploration (LUM-762) (claude-opus-5)
+**Linear:** LUM-762
 **Amends:** ADR-040 (atomic claim — its drain obligation superseded), ADR-148 (its retry-cap table row), ADR-196 (its "permanence is load-bearing" consequence, now structural)
 **Relates:** LUM-100 / LUM-147 / LUM-191 / LUM-407 (blocked by this decision), LUM-793 (failed-send recovery)
 
@@ -36,8 +35,6 @@ The real question was never "should we build a worker". It was **what does `stat
 `result.permanent` survives, but only to choose the **error code** the composer renders — it no longer selects between two disposals, because there is only one.
 
 ## Alternatives Considered
-
-Full detail: `.cursor/explorations/LUM-762-action-proposals-executor.md`.
 
 * **Build the in-process executor** (mirror `batch_queue`'s tick) — rejected. A draining queue is at-least-once, at-least-once requires an idempotent consumer, and the consumers here are a third-party SMTP server and a third-party IMAP server. There is no key to dedupe on: `build_message` mints a fresh `Message-ID` per attempt, so a redrive is not the same action retried, it is a second distinct email. Making it safe would mean searching the user's Sent folder before every retry. And the demand is empty: nothing approves without executing, and background action execution already exists via `services/routines.py`, which bypasses this table entirely.
 * **Delete the machinery wholesale** — rejected as one step too far. It also removes the atomic claim, which is the part of ADR-040 that has always run, and spends a migration to drop `run_after`, which LUM-147 will ask for.
@@ -82,5 +79,6 @@ Full detail: `.cursor/explorations/LUM-762-action-proposals-executor.md`.
 ## Status history
 
 - 2026-08-04: **Amended on implementation of LUM-793 piece 1.** The state machine gained one edge, `dead → archived`, for dismissing a failed send from the new recovery listing; recorded above with the reasons it is bounded and the reason `dead → approved` is not. Also relevant to this ADR's "Not every `dead` row is safe to restore-and-resend" paragraph: the resolver LUM-793 built has **four** states, not the three its plan first specified. `_finalize_send` logs the *accepted* recipients and then dead-letters on `recipients_refused`, so a sent-log row exists for a send that only partly went out; a binary resolver reports that as fully sent and locks recovery shut for the recipients who never received it. Two blind critics found it independently.
-- 2026-08-03: **Accepted on implementation of LUM-762.** 18 unit + 7 real-Postgres cases. **The security invariant had to change lanes:** cross-user isolation was guarded by a fake-lane test that *passes under its own mutation* — `FakeProposalQueueStore` gates its claim branch on the literal substring `"where id = %s and user_id = %s"`, so dropping the predicate makes the string miss, `fetch_one` returns `None`, and a test asserting `is None` goes green. Demonstrated empirically, then moved to the Postgres lane. Mutations B/C/F were **run**, not written. Two blind critics (fable-5, sonnet-5) independently found three defects in the plan, including a re-pointed race test that would have **hung CI** (`_CLAIM_BY_ID_SQL` has no `SKIP LOCKED`) and a fake with no `_DEAD_LETTER_SQL` branch at all, making `dead_letter` a silent no-op against it. Draft retained at `.cursor/adrs/LUM-762-action-proposals-executor.md`.
-- 2026-08-03: Draft created by `/explore` LUM-762. Registered as blocking LUM-100 (🔴), LUM-147 (🟡), LUM-761 (🟡), LUM-407 (🟡), LUM-191 (🟡).
+- 2026-08-03: **Accepted on implementation of LUM-762.** 18 unit + 7 real-Postgres cases. **The security invariant had to change lanes:** cross-user isolation was guarded by a fake-lane test that *passes under its own mutation* — `FakeProposalQueueStore` gates its claim branch on the literal substring `"where id = %s and user_id = %s"`, so dropping the predicate makes the string miss, `fetch_one` returns `None`, and a test asserting `is None` goes green. Demonstrated empirically, then moved to the Postgres lane. Mutations B/C/F were **run**, not written. Two blind critics (fable-5, sonnet-5) independently found three defects in the plan, including a re-pointed race test that would have **hung CI** (`_CLAIM_BY_ID_SQL` has no `SKIP LOCKED`) and a fake with no `_DEAD_LETTER_SQL` branch at all, making `dead_letter` a silent no-op against it.
+- 2026-08-03: Draft created in exploration LUM-762. Registered as blocking LUM-100 (🔴), LUM-147 (🟡), LUM-761 (🟡), LUM-407 (🟡), LUM-191 (🟡).
+- 2026-12-07: References reworded for the public tree (no change to the decision).

@@ -2,11 +2,8 @@
 
 **Status:** Finalised — bridge decision deferred (2026-04-18); implementation confirmed decision (2026-04-18); operational follow-ups closed by hardening pass (2026-04-18)
 **Created:** 2026-04-18
-**Finalised:** 2026-04-18 by `/verify-plan` (composer-2)
-**Hardened:** 2026-04-18 by post-/verify-plan hardening pass (composer-2 / Opus 4.7)
-**Source:** *(maintainer-local only; not part of the tracked repository)*
-**Plan:** *(maintainer-local only; not part of the tracked repository)*
-**Exploration:** *(maintainer-local only; not part of the tracked repository)*
+**Finalised:** 2026-04-18 by verification (composer-2)
+**Hardened:** 2026-04-18 by post-verification hardening pass (composer-2 / Opus 4.7)
 **Audit:** Multi-user isolation audit programme (same thread as ADRs 013–024).
 
 ## Context
@@ -25,7 +22,7 @@ The first-party multi-user surface is **Lumogis Web / PWA**, same-origin, consum
 
 `UserContext.role` is propagated through hot paths so Alice and Bob no longer share documents/entities/memory: `permissions.log_action`, `services/tools.run_tool` and friends, `mcp_server` (resolves user from JWT `sub` then `MCP_DEFAULT_USER_ID`), `routes/events.py` (no `user_id="default"`), `services/ingest.py` (resolved `INBOX_OWNER_USER_ID`), `routes/signals.py` (four sites), `actions/executor` (`ExecutionContext(user_id, role)`), `actions/audit` (caller default; admin can query any), and `services/lumogis-graph/auth.py` (KG mirror with admin gating on `/mgm` and write paths). A CI grep gate refuses any new `user_id="default"` literal in `orchestrator/{services,routes,actions,signals,plugins}/` or `services/lumogis-graph/`.
 
-Treat **reverse-proxy / forward-auth** hardening as **optional** outer layering, not a substitute for application-level checks. Coordinate with the **cross-device web** plan (*(maintainer-local only; not part of the tracked repository)*) — both share the same `/api/v1/auth/*` surface and `UserContext.role` abstraction.
+Treat **reverse-proxy / forward-auth** hardening as **optional** outer layering, not a substitute for application-level checks. Coordinate with the **cross-device web** plan — both share the same `/api/v1/auth/*` surface and `UserContext.role` abstraction.
 
 ### Why the LibreChat bridge was deferred
 
@@ -62,10 +59,10 @@ The R1 arbitration revision specified an HMAC-headers + peer-socket + live-role-
 
 ## Status history
 
-- 2026-04-18: Draft created by `/explore`.
-- 2026-04-18: Revised during `/review-plan --arbitrate R1` (composer-2) — bridge approach changed from "Bearer JWT verified by aligned signing secret" to "HMAC headers + peer-socket gate + live role re-check". Refresh-token model added (single-active-jti per user, separate `JWT_REFRESH_SECRET`).
+- 2026-04-18: Draft created in exploration.
+- 2026-04-18: Revised during plan review (round 1) (composer-2) — bridge approach changed from "Bearer JWT verified by aligned signing secret" to "HMAC headers + peer-socket gate + live role re-check". Refresh-token model added (single-active-jti per user, separate `JWT_REFRESH_SECRET`).
 - 2026-04-18: Bridge decision superseded / deferred by the user post-Phase-3.1 acceptance.
-- 2026-04-18: **Finalised by `/verify-plan` (composer-2).** Implementation confirmed the architectural decision; 103/103 family-LAN tests pass. Operational deviations (secret-sentinel string, missing `make secrets`, `AUTH_SECRET` not in entrypoint auto-rotation, `LUMOGIS_PUBLIC_ORIGIN` documented-but-not-enforced) are recorded as follow-ups in the plan and do not change the architectural decision.
+- 2026-04-18: **Finalised by verification (composer-2).** Implementation confirmed the architectural decision; 103/103 family-LAN tests pass. Operational deviations (secret-sentinel string, missing `make secrets`, `AUTH_SECRET` not in entrypoint auto-rotation, `LUMOGIS_PUBLIC_ORIGIN` documented-but-not-enforced) are recorded as follow-ups in the plan and do not change the architectural decision.
 - 2026-04-18: **Operational follow-ups closed by hardening pass (composer-2 / Opus 4.7).** All four prior deviations are closed:
   - Sentinel convention picked: `change-me-in-production` is canonical; both it and the legacy `__GENERATE_ME__` are rejected as placeholders. `make secrets` references removed.
   - `AUTH_SECRET` is now refused-on-boot at two layers (`orchestrator/main.py::_enforce_auth_consistency` and `orchestrator/docker-entrypoint.sh`) when `AUTH_ENABLED=true` and the value is empty / a placeholder. Auto-rotation is intentionally NOT applied — operators flip family-LAN mode on deliberately and own this secret.
@@ -73,3 +70,4 @@ The R1 arbitration revision specified an HMAC-headers + peer-socket + live-role-
   - 18 new regression tests added across `test_auth_phase1.py`, `test_secret_sentinels.py`, and `test_csrf_origin_check.py`.
   - Final test counts: 728 passed / 6 failed / 6 skipped — the 6 failures are the same pre-existing failures owned by `capability_launchers_and_gateway` (4) and `lumogis_graph_service_extraction` (2). Zero regressions from this pass.
   The architectural decision recorded above is unchanged.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

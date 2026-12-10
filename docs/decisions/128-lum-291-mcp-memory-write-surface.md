@@ -3,10 +3,9 @@
 **Status:** Finalised
 **Created:** 2026-06-24
 **Last updated:** 2026-06-24
-**Decided by:** `/create-plan` → `/review-plan --self` (R1+R2) → `/review-plan --critique sonnet` → `/review-plan --arbitrate` → `/implement` → `/verify-plan`
-**Finalised by:** /verify-plan 2026-06-24
-**Linear:** [LUM-291](https://linear.app/lumogis/issue/LUM-291) (epic [LUM-284](https://linear.app/lumogis/issue/LUM-284))
-**Plan:** `.cursor/plans/LUM-291-mcp-memory-write-surface.plan.md`
+**Decided by:** planning → plan review (self-review, critique and arbitration, R1+R2) → implementation → verification
+**Finalised by:** verification 2026-06-24
+**Linear:** LUM-291 (epic LUM-284)
 **Supersedes/extends:** [ADR 017](017-mcp-token-user-map.md) (per-user MCP tokens + scopes)
 
 ## Context
@@ -92,7 +91,8 @@ on the existing FastMCP `/mcp/` mount, gated by an **`mcp:write`** token scope.
 
 ## Status history
 
-- **2026-06-24:** Finalised by /verify-plan — implementation confirmed the
+- **2026-06-24:** Finalised by verification — implementation confirmed the
   decision. 26 LUM-291 tests + full suite (2310 passed; 2 new guard-test
   regressions fixed: `_USER_EXPORT_TABLES` + `# SCOPE-EXEMPT` tags). Adversarial
   code + security review: no critical/high findings.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

@@ -40,8 +40,6 @@ Paging uses **per-source quotas** (`max(1, limit // n)`, remainder distributed, 
 * **A snoozed-style disclosure** — precedented and cheap, but the wrong affordance for a counted queue, and it grows a 1023-line component.
 * **A cross-mailbox subscriptions hub** (the Gmail/Outlook pattern) — the right long-term destination, but no cross-source subscriptions endpoint exists. Deferred rather than allowed to block this chunk.
 
-Full detail: `.cursor/explorations/LUM-742-email-surface-ia.md`.
-
 ## Consequences
 
 **Easier**
@@ -74,4 +72,5 @@ Full detail: `.cursor/explorations/LUM-742-email-surface-ia.md`.
 ## Status history
 
 - 2026-07-29 (LUM-743): Consequence amended — the acknowledgement is now scoped server-side, so the "client is the only binding" caveat this ADR shipped with no longer holds.
-- 2026-07-29: Accepted on verification of LUM-742. Draft was `.cursor/adrs/LUM-742-email-surface-ia.md`; amended twice before acceptance — once when the owner chose the server-side DTO change over a client-only fix, and once when critique round 3 found that the count source (`total`) was impossible and the "fair-shared truncation" wording had been implemented as a merge that does not fair-share.
+- 2026-07-29: Accepted on verification of LUM-742. The draft was amended twice before acceptance — once when the owner chose the server-side DTO change over a client-only fix, and once when critique round 3 found that the count source (`total`) was impossible and the "fair-shared truncation" wording had been implemented as a merge that does not fair-share.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

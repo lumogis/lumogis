@@ -8,13 +8,13 @@
 **Status:** Finalised
 **Created:** 2026-05-16
 **Last updated:** 2026-05-16
-**Decided by:** `/explore --headless LUM-35` (Claude Opus 4.7), `/review-plan --arbitrate` R1 (GPT-5.2), `/verify-plan --headless` (Composer)
+**Decided by:** exploration (LUM-35) (Claude Opus 4.7), plan review R1 (GPT-5.2), verification (Composer)
 
 ## Context
 
 `LUM-35` carries the three deferred items emitted by ADR **016**
 ("per-user backup / restore boundaries") at its 2026-04-18 closure
-pass and recorded in `cursor/follow-up-portfolio.md` as **FP-017**
+pass and recorded as **FP-017**
 (legacy `BL-017`):
 
 1. **CSRF un-skip** — `csrf.require_same_origin` is mounted on every
@@ -69,7 +69,7 @@ outcomes, shipped via a small **doc-only plan** plus **Linear hygiene**
   failures on the host writing the archive and is not the right
   status for the configured `_MAX_ARCHIVE_BYTES` policy cap.
 
-LUM-35 closes via `/verify-plan` once the doc-only plan ships, with
+LUM-35 closes via verification once the doc-only plan ships, with
 closure bullets matching: **(a)** CSRF deferral visible in `csrf.py`
 via **`cross_device_lumogis_web`**, **(b)** erasure strand acknowledged
 on **LUM-188** (default) or documented fallback issue, **(c)** 410/507
@@ -80,8 +80,6 @@ semantics clarified in the format guide.
 - **Bundle CSRF + erasure into a single chunk.** Works against the
   explicit ADR 016 carve-out and inflates the review surface
   (anonymise-vs-hard-delete deserves its own arbitration round).
-  Full evaluation in
-  `.cursor/explorations/LUM-35-per-user-backup-followups.md` § Option 2.
 - **Revert the 410 deviation; restore byte-for-byte legacy
   NDJSON with `DeprecationWarning`.** Walks back a documented
   intentional deviation with no external client demand and risks
@@ -92,9 +90,6 @@ semantics clarified in the format guide.
   physical storage exhaustion). Ruled out (Option 4).
 - **Strip the Bearer bypass now.** Breaks every legitimate non-cookie
   caller in v1; only viable after cookie auth lands.
-
-Full evaluation, web-search evidence, and the impact-scan caveat are
-in `.cursor/explorations/LUM-35-per-user-backup-followups.md`.
 
 ## Consequences
 
@@ -162,13 +157,14 @@ in `.cursor/explorations/LUM-35-per-user-backup-followups.md`.
 
 ## Status history
 
-- 2026-05-16: Draft created by `/explore --headless LUM-35`
+- 2026-05-16: Draft created in exploration (LUM-35)
   (Claude Opus 4.7).
-- 2026-05-16: Revised during `/review-plan --arbitrate` R1 — erasure
+- 2026-05-16: Revised during plan review R1 — erasure
   strand defaults to **LUM-188** (avoid duplicate spin-out); AGPL
   `csrf.py` deferral uses **`cross_device_lumogis_web`** only (no
   `LUM-*` in shipped source); closure bullets updated.
-- 2026-05-16: Finalised by `/verify-plan --headless` — implementation
+- 2026-05-16: Finalised by verification — implementation
   confirmed: `orchestrator/csrf.py` docstring deferral + guide section
   **Policy cap vs host storage exhaustion (413 vs 507)**; portfolio
   **FP-017** closed-by-reconciliation.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

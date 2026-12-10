@@ -2,7 +2,7 @@
 **Status:** Finalised (canonical copy: `docs/decisions/222-lum-852-dead-css-classes.md`)
 **Created:** 2026-11-06
 **Last updated:** 2026-11-06
-**Decided by:** claude-opus-5-5 (`/explore --headless LUM-852`); finalised by claude-fable-5-1 (`/verify-plan --headless LUM-852`)
+**Decided by:** claude-opus-5-5 (exploration (LUM-852)); finalised by claude-fable-5-1 (verification (LUM-852))
 **Linear:** LUM-852
 
 ## Context
@@ -35,8 +35,6 @@ The CSS side of the convention is asserted, not assumed: a second assertion in t
 No new dependency is added.
 
 ## Alternatives Considered
-
-The full detail is in `.cursor/explorations/LUM-852-dead-css-classes.md`.
 
 - **Strict "every class defined":** 207 failures on day one.
 - **Ratchet baseline of all undefined classes:** catches the `lumogis-documents__empty` shape too, but fires on every new BEM hook. Deferred until the email-surface styling question is answered.
@@ -79,6 +77,7 @@ Lumogis Web adopted shadcn/ui on Base UI with Tailwind v4 (LUM-993). The guard k
 Revisit when a third class helper (for example `clsx`) is adopted, or when `ui.css` stops being the single Tailwind entry point.
 
 ## Status history
-- 2026-11-06: Draft created by /explore (headless, run-workflow LUM-852)
-- 2026-11-06: **Finalised by `/verify-plan`** — implementation confirmed the decision. Two amendments recorded from the plan: the scanner parses TSX with the TypeScript compiler API rather than regex, and the CSS-side prefix invariant is asserted by the test (`U5b`) rather than stated as convention. The call-argument blind spot (a future `clsx`/`cn` helper) is added to the consequences and revisit conditions.
-- 2026-11-18: **Amended by `/verify-plan` (LUM-993 Pass 1)** — Tailwind-generated classes accepted (boundary-matched), `cn`/`cva` scanned, legacy cascade layer recorded.
+- 2026-11-06: Draft created in exploration (headless, automated workflow (LUM-852))
+- 2026-11-06: **Finalised by verification** — implementation confirmed the decision. Two amendments recorded from the plan: the scanner parses TSX with the TypeScript compiler API rather than regex, and the CSS-side prefix invariant is asserted by the test (`U5b`) rather than stated as convention. The call-argument blind spot (a future `clsx`/`cn` helper) is added to the consequences and revisit conditions.
+- 2026-11-18: **Amended by verification (LUM-993 Pass 1)** — Tailwind-generated classes accepted (boundary-matched), `cn`/`cva` scanned, legacy cascade layer recorded.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

@@ -241,12 +241,19 @@ class CircuitBreakingLLMProvider:
         self._inner = inner
         self._breaker = breaker
 
-    def chat(self, messages, tools=None, system=None, max_tokens=4096):
+    def chat(self, messages, tools=None, system=None, max_tokens=4096, temperature=None):
         from services.egress_guard import EgressBlockedError
 
         self._breaker.allow()
         try:
-            response = self._inner.chat(messages, tools=tools, system=system, max_tokens=max_tokens)
+            response = self._inner.chat(
+                messages,
+                tools=tools,
+                system=system,
+                max_tokens=max_tokens,
+                # Only when set (LUM-1063), so an inner provider without the keyword works.
+                **({"temperature": temperature} if temperature is not None else {}),
+            )
         except Exception as exc:
             if not isinstance(exc, EgressBlockedError):
                 self._breaker.record_failure()

@@ -2,10 +2,10 @@
 
 **Status:** Draft (exploration) — recommendation for review, not yet implemented
 **Created:** 2026-07-14
-**Decided by:** `/explore` (Opus 4.8) — email connector evaluate (LUM-170 + LUM-229)
-**Linear:** [LUM-229](https://linear.app/lumogis/issue/LUM-229) (project: Capabilities / Plugins; milestone v1.3)
+**Decided by:** exploration (Opus 4.8) — email connector evaluate (LUM-170 + LUM-229)
+**Linear:** LUM-229 (project: Capabilities / Plugins; milestone v1.3)
 **Builds on:** ADR-163 (connector risk profiling), the Ask/Do permission model (`permissions.check_permission`, `_HARD_LIMITED`), ADR-147 (privacy mode)
-**Evaluate:** `lumogis-devtools/cursor/explorations/LUM-170-229-email-connector-evaluate.md`
+**Evaluate:** LUM-170 / LUM-229 email connector evaluation
 
 ---
 
@@ -62,4 +62,6 @@ The Ask/Do model would, in DO mode, let a write auto-execute. For send that is u
 
 ## Status history
 
-- **2026-07-14:** Draft created by `/explore` during the LUM-170+229 email evaluate (Opus 4.8). Recommendation: `send_email` hard-limited + always-Ask, draft-only default, send as a separate auditable scope, reversible tools on normal gating. Awaiting review before planning.
+- **2026-07-14:** Draft created in exploration during the LUM-170+229 email evaluate (Opus 4.8). Recommendation: `send_email` hard-limited + always-Ask, draft-only default, send as a separate auditable scope, reversible tools on normal gating. Awaiting review before planning.
+- **2026-12-07:** public-boundary wording (LUM-1065)
+- 2026-12-07: References reworded for the public tree (no change to the decision).

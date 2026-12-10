@@ -8,9 +8,9 @@
 
 **Decided by:** as-shipped implementation (retrospective)
 
-**Finalised by:** /record-retro 2026-06-22
+**Finalised by:** retrospective 2026-06-22
 
-**Issue:** [LUM-312](https://linear.app/lumogis/issue/LUM-312)
+**Issue:** LUM-312
 
 **Related:** [ADR-060](060-lum-302-openapi-breaking-change-classifier.md)
 
@@ -31,4 +31,5 @@ After LUM-302 rollout, CI defaulted `OPENAPI_BREAKING_FAIL_ON=ERR`. LUM-312 tigh
 
 ## Status history
 
-- 2026-06-22: Finalised by `/record-retro` — on `dev` @ `c1d30c1d4`.
+- 2026-06-22: Finalised by retrospective — on `dev` @ `c1d30c1d4`.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

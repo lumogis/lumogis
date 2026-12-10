@@ -23,7 +23,8 @@ Design notes (see issue questions):
   so a typo in a call site fails loudly instead of silently reading ``False``.
 
 To add a flag, append a :class:`FeatureFlag` to ``_FLAG_LIST`` below and
-document it in ``config/test.env.example`` + ``CONTRIBUTING.md``.
+document it in ``config/test.env.example`` (see
+``docs/extending/code-extensions.md``, "Feature flags").
 """
 
 from __future__ import annotations

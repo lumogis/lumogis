@@ -2,7 +2,7 @@
 
 This is the short operator note for the structured-logging foundation
 landed in the `structured_audit_logging` chunk
-(*(maintainer-local only; not part of the tracked repository)*).
+.
 
 ## Env vars
 

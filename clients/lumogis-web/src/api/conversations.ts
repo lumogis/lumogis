@@ -32,7 +32,10 @@ export interface ConversationSummary extends ConversationShareFields {
   pinned?: boolean;
 }
 
-/** A saved answer's fate (LUM-994). A `streaming` row older than 15 minutes reads as `stopped`. */
+/**
+ * A saved answer's fate (LUM-994). A `streaming` row older than 15 minutes reads as `stopped`
+ * unless Core is still writing it (LUM-1050).
+ */
 export type ConversationMessageStatus = "complete" | "streaming" | "stopped" | "error";
 
 /** One cited chunk, as the first chunk of the chat stream sends it (`routes/chat.py`). */

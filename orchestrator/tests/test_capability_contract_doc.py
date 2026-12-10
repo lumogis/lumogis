@@ -25,11 +25,11 @@ from models.capability import CapabilityManifest
 from models.capability import CapabilityTool
 from models.capability_invoke import CapabilityInvokeMeta
 from models.capability_invoke import CapabilityInvokeRequest
+from tests._public_tree import is_dropped
+from tests._public_tree import strip_entries
 
 REPO = Path(__file__).resolve().parents[2]
 DOC = REPO / "docs" / "extending" / "capability-contract-v1.md"
-STRIP_LIST = REPO / "scripts" / "public-export-strip-list.txt"
-STRIP_LIST_LOCAL = REPO / "scripts" / "public-export-strip-list.local.txt"
 
 # Generic field names that are substring noise (appear everywhere) — excluded
 # from the drift guard so it only protects distinctive contract fields.
@@ -79,32 +79,12 @@ def test_capability_contract_doc_matches_models():
     )
 
 
-def _strip_entries() -> set[str]:
-    """Main strip list plus the local list when present, as the export reads them."""
-    out: set[str] = set()
-    for path in (STRIP_LIST, STRIP_LIST_LOCAL):
-        if not path.is_file():
-            continue
-        for raw in path.read_text(encoding="utf-8").splitlines():
-            line = raw.split("#", 1)[0].strip()
-            if line:
-                out.add(line.rstrip("/"))
-    return out
-
-
-def _is_dropped(protected: str, strip_entries: set[str]) -> bool:
-    """True if any strip entry equals `protected` or a path-prefix ancestor of it."""
-    p = protected.rstrip("/")
-    parts = p.split("/")
-    # Every ancestor directory prefix, plus the path itself.
-    ancestors = {"/".join(parts[: i + 1]) for i in range(len(parts))}
-    return bool(ancestors & strip_entries)
-
-
 def test_extending_docs_ship_publicly():
-    strip_entries = _strip_entries()
+    entries = strip_entries()
     for protected in ("docs/extending", "services/lumogis-mock-capability"):
-        assert not _is_dropped(protected, strip_entries), (
+        # Without the lists the check below is empty, so existence is asserted first.
+        assert (REPO / protected).exists(), f"{protected!r} is missing from this tree"
+        assert not is_dropped(protected, entries), (
             f"public-export strip list drops {protected!r} (or an ancestor of it) — "
             "the capability author guide and its 'fork this' reference must ship publicly"
         )

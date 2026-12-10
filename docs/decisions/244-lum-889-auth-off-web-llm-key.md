@@ -3,10 +3,8 @@
 **Created:** 2026-11-08
 **Last updated:** 2026-11-08
 **Decided by:** as-shipped implementation (retrospective)
-**Finalised by:** /record-retro 2026-11-08 (claude-opus-5-5)
+**Finalised by:** retrospective 2026-11-08 (claude-opus-5-5)
 **Plan:** none — shipped before formal plan / verify cycle for this chunk
-**Exploration:** `.cursor/explorations/auth_off_web_llm_key_retro.md`
-**Draft mirror:** `.cursor/adrs/auth_off_web_llm_key.md`
 **Linear:** LUM-889
 
 ## Context
@@ -51,7 +49,7 @@ Under auth off, a caller with a user id gets the same tier check as auth on. If 
 - **Existing issue:** LUM-889
 - **New issue needed:** no
 - **Historical evidence only:** no
-- **Follow-ups:** the three P2 gaps above go to the LUM-889 "Later" section (`/linear-update fold`). The disabled-row gap is also an in-code note in `orchestrator/config.py`.
+- **Follow-ups:** the three P2 gaps above go to the LUM-889 "Later" section (tracker update). The disabled-row gap is also an in-code note in `orchestrator/config.py`.
 
 ## Testing retrospective
 
@@ -61,4 +59,5 @@ Under auth off, a caller with a user id gets the same tier check as auth on. If 
 
 ## Status history
 
-- 2026-11-08: Finalised by /record-retro (retrospective).
+- 2026-11-08: Finalised by retrospective.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

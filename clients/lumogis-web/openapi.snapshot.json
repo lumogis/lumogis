@@ -2486,7 +2486,7 @@
       },
       "CaptureCreateRequest": {
         "additionalProperties": false,
-        "description": "Canonical body for ``POST /api/v1/captures``.\n\n``text`` and ``url`` are both optional individually; at least one of\nthem must be provided (or a subsequent ``POST …/attachments`` call\nmust supply the media). ``client_id`` is the wire name for the\nclient-generated UUID stored as ``local_client_id`` in the DB —\nused for idempotent replay (plan §7, MVP freeze 2026-04-29).",
+        "description": "Canonical body for ``POST /api/v1/captures``.\n\nEvery field is optional: an empty note is valid (a photo or recording is\nattached before there are words). ``client_id`` is the wire name for the\nclient-generated UUID stored as ``local_client_id`` in the DB —\nused for idempotent replay (plan §7, MVP freeze 2026-04-29).",
         "properties": {
           "client_id": {
             "anyOf": [
@@ -2558,14 +2558,17 @@
         "type": "object"
       },
       "CaptureCreated": {
-        "description": "Success response for capture create (``201 Created``).",
+        "description": "Success response for capture create (``201 Created``).\n\n``status`` is legacy: a new capture is ``indexed``. A replay reports the\nexisting row's status.",
         "properties": {
           "capture_id": {
             "title": "Capture Id",
             "type": "string"
           },
           "status": {
-            "const": "pending",
+            "enum": [
+              "pending",
+              "indexed"
+            ],
             "title": "Status",
             "type": "string"
           }
@@ -2578,7 +2581,7 @@
         "type": "object"
       },
       "CaptureDetail": {
-        "description": "Full capture row with nested attachment and transcript summaries.\n\nReturned by ``GET /api/v1/captures/{id}``, ``PATCH …``, and\n``POST …/index`` (plan §12.4).",
+        "description": "Full capture row with nested attachment and transcript summaries.\n\nReturned by ``GET /api/v1/captures/{id}``, ``PATCH …``, and\n``POST …/index`` (plan §12.4).\n\n``status`` is legacy: every capture is ``indexed`` since LUM-977 step 2a.\n``in_chat`` says whether chat may use the note; ``recall_state`` is\n``catching_up`` while chat does not yet match the saved note.\n``learn_status`` is \"Learn from this note\": the server computes it, and clients\nmust not work out \"changed\" themselves (it covers transcripts and the URL).",
         "properties": {
           "attachments": {
             "default": [],
@@ -2620,6 +2623,11 @@
             "title": "Id",
             "type": "string"
           },
+          "in_chat": {
+            "default": true,
+            "title": "In Chat",
+            "type": "boolean"
+          },
           "indexed_at": {
             "anyOf": [
               {
@@ -2643,6 +2651,30 @@
             ],
             "title": "Last Error"
           },
+          "learn_status": {
+            "default": "never",
+            "enum": [
+              "never",
+              "learning",
+              "learned",
+              "changed",
+              "failed"
+            ],
+            "title": "Learn Status",
+            "type": "string"
+          },
+          "learned_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Learned At"
+          },
           "note_id": {
             "anyOf": [
               {
@@ -2653,6 +2685,20 @@
               }
             ],
             "title": "Note Id"
+          },
+          "pinned": {
+            "default": false,
+            "title": "Pinned",
+            "type": "boolean"
+          },
+          "recall_state": {
+            "default": "current",
+            "enum": [
+              "current",
+              "catching_up"
+            ],
+            "title": "Recall State",
+            "type": "string"
           },
           "source_channel": {
             "title": "Source Channel",
@@ -2767,6 +2813,11 @@
             "title": "Id",
             "type": "string"
           },
+          "in_chat": {
+            "default": true,
+            "title": "In Chat",
+            "type": "boolean"
+          },
           "last_error": {
             "anyOf": [
               {
@@ -2777,6 +2828,25 @@
               }
             ],
             "title": "Last Error"
+          },
+          "learned": {
+            "default": false,
+            "title": "Learned",
+            "type": "boolean"
+          },
+          "pinned": {
+            "default": false,
+            "title": "Pinned",
+            "type": "boolean"
+          },
+          "recall_state": {
+            "default": "current",
+            "enum": [
+              "current",
+              "catching_up"
+            ],
+            "title": "Recall State",
+            "type": "string"
           },
           "status": {
             "enum": [
@@ -2875,8 +2945,30 @@
       },
       "CapturePatchRequest": {
         "additionalProperties": false,
-        "description": "Body for ``PATCH /api/v1/captures/{id}`` — pending captures only.",
+        "description": "Body for ``PATCH /api/v1/captures/{id}``.\n\nAny capture. ``in_chat`` switches the note in or out of chat and ``pinned``\npins or unpins it; leave either out to keep it as it is (``null`` is\nrejected).",
         "properties": {
+          "in_chat": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "In Chat"
+          },
+          "pinned": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pinned"
+          },
           "tags": {
             "anyOf": [
               {
@@ -6290,7 +6382,8 @@
             "enum": [
               "document",
               "chat",
-              "ai_tool"
+              "ai_tool",
+              "note"
             ],
             "title": "Kind",
             "type": "string"
@@ -6333,6 +6426,11 @@
           "document": {
             "default": 0,
             "title": "Document",
+            "type": "integer"
+          },
+          "note": {
+            "default": 0,
+            "title": "Note",
             "type": "integer"
           }
         },
@@ -6507,7 +6605,8 @@
             "enum": [
               "document",
               "chat",
-              "ai_tool"
+              "ai_tool",
+              "note"
             ],
             "title": "Kind",
             "type": "string"
@@ -10147,6 +10246,27 @@
         "title": "NewUserSpec",
         "type": "object"
       },
+      "NoteLearnResponse": {
+        "description": "Answer to ``POST /api/v1/captures/{id}/learn``.\n\n``unavailable`` = no model may read the member's notes; clients say Learn is not\navailable, it is not an error.",
+        "properties": {
+          "status": {
+            "enum": [
+              "queued",
+              "pending",
+              "up_to_date",
+              "empty",
+              "unavailable"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "NoteLearnResponse",
+        "type": "object"
+      },
       "NotificationPreferenceCell": {
         "properties": {
           "channel": {
@@ -10568,6 +10688,35 @@
           "expires_in"
         ],
         "title": "OAuthDeviceStartResponse",
+        "type": "object"
+      },
+      "OlderNotesAnswer": {
+        "additionalProperties": false,
+        "description": "The member's one-time answer to the older-notes offer.",
+        "properties": {
+          "use_in_chat": {
+            "title": "Use In Chat",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "use_in_chat"
+        ],
+        "title": "OlderNotesAnswer",
+        "type": "object"
+      },
+      "OlderNotesOffer": {
+        "description": "Notes from before notes went into chat by themselves.\n\n``GET``: how many are still on offer. ``POST``: how many the answer changed.",
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "count"
+        ],
+        "title": "OlderNotesOffer",
         "type": "object"
       },
       "OllamaCatalogEntry": {
@@ -19173,7 +19322,7 @@
     },
     "/api/v1/captures": {
       "get": {
-        "description": "Return summary rows for the authenticated user's captures.\n\nOrdered by ``updated_at DESC``. Use ``limit`` / ``offset`` for\npagination (plan §12.4). ``status`` (repeatable) restricts the set — the\ncapture Inbox requests ``status=pending&status=failed`` (LUM-606).",
+        "description": "Return summary rows for the authenticated user's captures.\n\nOrdered pinned first, then newest edit (``updated_at DESC``), with or\nwithout ``q``. Use ``limit`` / ``offset`` for pagination (plan §12.4).\n``status`` (repeatable) restricts the set. ``q`` matches part of a word, any\ncase, taken literally; search results are not ranked.",
         "operationId": "list_captures_api_v1_captures_get",
         "parameters": [
           {
@@ -19247,6 +19396,25 @@
               "description": "Filter to these statuses; omit for all. The inbox passes pending+failed (LUM-606).",
               "title": "Status"
             }
+          },
+          {
+            "description": "Search the notes: part of a word in the title, text, url or a voice transcript. At least 2 characters.",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Search the notes: part of a word in the title, text, url or a voice transcript. At least 2 characters.",
+              "title": "Q"
+            }
           }
         ],
         "responses": {
@@ -19264,7 +19432,7 @@
             "description": "Unauthenticated"
           },
           "422": {
-            "description": "Invalid scope query"
+            "description": "Invalid scope or search query"
           }
         },
         "summary": "List my captures (paginated)",
@@ -19274,7 +19442,7 @@
         ]
       },
       "post": {
-        "description": "Create a personal staging capture.\n\n``client_id`` in the body is the wire name for the client-generated\nUUID (``local_capture_id``). Replay with the same ``(user_id,\nclient_id)`` → 200 with the original ``capture_id``; same\n``client_id`` + different payload → 409 (plan §7 idempotency freeze).",
+        "description": "Create a note. Chat can use it as soon as it is saved.\n\n``client_id`` in the body is the wire name for the client-generated\nUUID (``local_capture_id``). Same ``client_id`` and no content → 200\nreplay with the original ``capture_id``, whatever the note holds now;\nsame ``client_id`` with different content → 409.",
         "operationId": "create_capture_api_v1_captures_post",
         "requestBody": {
           "content": {
@@ -19288,7 +19456,7 @@
         },
         "responses": {
           "200": {
-            "description": "Idempotent replay — same client_id + same payload"
+            "description": "Replay — same client_id and no content (whatever the note holds now), or same client_id and same content"
           },
           "201": {
             "content": {
@@ -19304,13 +19472,76 @@
             "description": "Unauthenticated"
           },
           "409": {
-            "description": "Idempotency key conflict — same client_id, different payload"
+            "description": "Idempotency key conflict — same client_id with different content"
           },
           "422": {
             "description": "Validation error"
           }
         },
         "summary": "Create a capture (canonical)",
+        "tags": [
+          "v1",
+          "v1-captures"
+        ]
+      }
+    },
+    "/api/v1/captures/older-notes": {
+      "get": {
+        "description": "Notes from before notes went into chat by themselves, still on offer.",
+        "operationId": "get_older_notes_api_v1_captures_older_notes_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OlderNotesOffer"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Unauthenticated"
+          }
+        },
+        "summary": "Count my older notes that are not in chat yet",
+        "tags": [
+          "v1",
+          "v1-captures"
+        ]
+      },
+      "post": {
+        "description": "Use all my older notes in chat, or keep them out. Returns rows changed.",
+        "operationId": "answer_older_notes_api_v1_captures_older_notes_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OlderNotesAnswer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OlderNotesOffer"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Unauthenticated"
+          },
+          "422": {
+            "description": "Validation error"
+          }
+        },
+        "summary": "Answer the older-notes offer",
         "tags": [
           "v1",
           "v1-captures"
@@ -19385,7 +19616,7 @@
     },
     "/api/v1/captures/{capture_id}": {
       "delete": {
-        "description": "Delete the capture row, its attachments metadata, transcript rows, and\non-disk media files.\n\nReturns 409 with ``indexed_capture_requires_memory_delete`` when\n``status = indexed`` (plan §10).",
+        "description": "Delete the note everywhere: chat recall, household copies, the capture,\nits attachments, transcripts and media files.",
         "operationId": "delete_capture_api_v1_captures__capture_id__delete",
         "parameters": [
           {
@@ -19408,9 +19639,6 @@
           "404": {
             "description": "Capture not found"
           },
-          "409": {
-            "description": "Capture is indexed — delete via memory API"
-          },
           "422": {
             "content": {
               "application/json": {
@@ -19420,9 +19648,12 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "description": "note_delete_unavailable — nothing was deleted"
           }
         },
-        "summary": "Delete a pending or failed capture",
+        "summary": "Delete a capture",
         "tags": [
           "v1",
           "v1-captures"
@@ -19477,7 +19708,7 @@
         ]
       },
       "patch": {
-        "description": "Edit ``text``, ``title``, ``url``, or ``tags`` while status is ``pending``.\n\nReturns 409 when capture is ``indexed`` (plan §10).",
+        "description": "Update a note's ``text``, ``title``, ``url``, ``tags``, ``in_chat`` or ``pinned``.\n\nThe save always commits. ``recall_state`` is ``catching_up`` when chat could\nnot be updated yet. Switching ``in_chat`` off also removes household copies.",
         "operationId": "patch_capture_api_v1_captures__capture_id__patch",
         "parameters": [
           {
@@ -19517,14 +19748,11 @@
           "404": {
             "description": "Capture not found"
           },
-          "409": {
-            "description": "Capture is indexed — not editable"
-          },
           "422": {
             "description": "Validation error"
           }
         },
-        "summary": "Update a pending capture",
+        "summary": "Update a capture",
         "tags": [
           "v1",
           "v1-captures"
@@ -19533,7 +19761,7 @@
     },
     "/api/v1/captures/{capture_id}/attachments": {
       "post": {
-        "description": "Store an image or audio file for an existing capture.\n\nMultipart form fields (plan §12.4):\n- ``file`` — binary upload.\n- ``client_attachment_id`` — optional; client-side ``local_attachment_id``\n  for idempotent replay (same triple ``(user_id, capture_id,\n  client_attachment_id)`` → 200 with existing attachment).\n\nMIME allowlist: ``image/jpeg``, ``image/png``, ``image/webp``,\n``audio/webm``, ``audio/mp4``, ``audio/mpeg``, ``audio/wav``.\nSize limits: images 10 MiB, audio 25 MiB (plan §12.2).",
+        "description": "Store an image or audio file for an existing capture.\n\nMultipart form fields (plan §12.4):\n- ``file`` — binary upload.\n- ``client_attachment_id`` — optional; client-side ``local_attachment_id``\n  for idempotent replay (same triple ``(user_id, capture_id,\n  client_attachment_id)`` → 200 with existing attachment).\n\nMIME allowlist: ``image/jpeg``, ``image/png``, ``image/webp``,\n``audio/webm``, ``audio/mp4``, ``audio/mpeg``, ``audio/wav``.\nSize limits: images 10 MiB, audio 25 MiB (plan §12.2).\n\nA new recording is transcribed automatically after the response.",
         "operationId": "upload_attachment_api_v1_captures__capture_id__attachments_post",
         "parameters": [
           {
@@ -19576,9 +19804,6 @@
           "404": {
             "description": "Not found"
           },
-          "409": {
-            "description": "Conflict — capture is indexed"
-          },
           "413": {
             "description": "File too large"
           },
@@ -19598,7 +19823,7 @@
     },
     "/api/v1/captures/{capture_id}/attachments/{attachment_id}": {
       "delete": {
-        "description": "Remove attachment metadata, transcript rows, and on-disk file.\n\nAllowed only while capture ``status ∈ {pending, failed}`` (plan §10).",
+        "description": "Remove attachment metadata, transcript rows, and on-disk file.",
         "operationId": "delete_attachment_api_v1_captures__capture_id__attachments__attachment_id__delete",
         "parameters": [
           {
@@ -19629,9 +19854,6 @@
           },
           "404": {
             "description": "Attachment or capture not found"
-          },
-          "409": {
-            "description": "Capture is indexed"
           },
           "422": {
             "content": {
@@ -19703,7 +19925,7 @@
     },
     "/api/v1/captures/{capture_id}/index": {
       "post": {
-        "description": "Build a personal ``notes`` row from reviewed capture content and\nupsert the Qdrant ``conversations`` vector.\n\nSets ``status = indexed`` and links ``note_id``. Fires\n``Event.NOTE_CAPTURED`` for graph hook. Returns 409 if already\nindexed (plan §8 + §9).",
+        "description": "Retired; answers 409 since LUM-977 step 2a: every note is already in chat.\n\nOnly a capture an older Core wrote as ``pending`` or ``failed`` is switched\ninto chat here.",
         "operationId": "post_capture_index_api_v1_captures__capture_id__index_post",
         "parameters": [
           {
@@ -19734,16 +19956,76 @@
             "description": "Capture not found"
           },
           "409": {
-            "description": "Already indexed or invalid state"
+            "description": "capture_indexed — every note is already in chat"
           },
           "422": {
-            "description": "Transcript required or no indexable content"
-          },
-          "503": {
-            "description": "Vector / embedder unavailable"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
-        "summary": "Promote capture to memory (notes + conversations)",
+        "summary": "Retired: add a capture to memory",
+        "tags": [
+          "v1",
+          "v1-captures"
+        ]
+      }
+    },
+    "/api/v1/captures/{capture_id}/learn": {
+      "post": {
+        "description": "Pick out the people, organisations, projects and ideas in the note, in the background.\n\nAnswers at once; ``learn_status`` on the note tells how it went.",
+        "operationId": "post_capture_learn_api_v1_captures__capture_id__learn_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "capture_id",
+            "required": true,
+            "schema": {
+              "title": "Capture Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NoteLearnResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Unauthenticated"
+          },
+          "404": {
+            "description": "Capture not found"
+          },
+          "409": {
+            "description": "note_is_checklist — Lumogis does not learn from checklists"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "description": "note_learn_unavailable — the store could not be reached"
+          }
+        },
+        "summary": "Learn from this note",
         "tags": [
           "v1",
           "v1-captures"
@@ -19752,7 +20034,7 @@
     },
     "/api/v1/captures/{capture_id}/transcribe": {
       "post": {
-        "description": "Call the SpeechToText foundation for an audio attachment.\n\n``attachment_id`` in the body targets one attachment; omit to pick the\nfirst audio attachment (by ``created_at``) that lacks a **complete**\ntranscript with non-empty text. Idempotent: repeats return the stored row\nwithout re-invoking STT. On STT **503**, nothing is persisted.",
+        "description": "Call the SpeechToText foundation for an audio attachment.\n\n``attachment_id`` in the body targets one attachment; omit to pick the\nfirst audio attachment (by ``created_at``) that lacks a **complete**\ntranscript with non-empty text. Idempotent: repeats return the stored row\nwithout re-invoking STT. With speech-to-text off nothing is persisted; a\nprocessing error leaves a ``failed`` row that a retry updates.",
         "operationId": "transcribe_capture_api_v1_captures__capture_id__transcribe_post",
         "parameters": [
           {
@@ -19791,9 +20073,6 @@
           },
           "404": {
             "description": "Capture, attachment, or blob missing"
-          },
-          "409": {
-            "description": "Capture is indexed"
           },
           "422": {
             "description": "No pending audio or attachment is not audio"
@@ -26521,7 +26800,7 @@
     },
     "/bundled/start-library-index": {
       "post": {
-        "description": "Hub wizard step — enqueue the first bulk ``ingest_folder`` scan.\n\nLoopback-only bundled mode: requires ``LUMOGIS_DEFER_LIBRARY_INDEX`` and a\nlive embedder. Idempotent once the scan has been queued.",
+        "description": "First-run wizard step — enqueue the first bulk ``ingest_folder`` scan.\n\nLoopback-only bundled mode: requires ``LUMOGIS_DEFER_LIBRARY_INDEX`` and a\nlive embedder. Idempotent once the scan has been queued.",
         "operationId": "bundled_start_library_index_bundled_start_library_index_post",
         "responses": {
           "200": {

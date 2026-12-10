@@ -3,11 +3,8 @@
 **Status:** Finalised (revised: implementation deviations recorded below)
 **Created:** 2026-11-16
 **Last updated:** 2026-11-18
-**Decided by:** /explore (claude-opus-5-5) for LUM-989
-**Finalised by:** /verify-plan 2026-11-17 (claude-opus-5-5)
-**Plan:** `.cursor/plans/LUM-989-graph-release-one-click.plan.md`
-**Exploration:** `.cursor/explorations/LUM-989-graph_release.md`
-**Draft mirror:** `.cursor/adrs/LUM-989-graph_release.md`
+**Decided by:** exploration (claude-opus-5-5) for LUM-989
+**Finalised by:** verification 2026-11-17 (claude-opus-5-5)
 **Linear:** LUM-989
 **Extends / amends:** [ADR 262](262-lum-980-install-from-published-images.md) (two-file Release install; its "profile-only services are dropped" rule gains one allowlisted exception), [ADR 267](267-lum-937-knowledge-graph-offer.md) (admin Knowledge graph page; its read-only point and the deferred button), [ADR 229](229-lum-855-kg-agpl-relicence.md) (graph is AGPL and optional)
 
@@ -80,7 +77,8 @@ Since 0.13.0 the default install is two Release files, and the knowledge graph c
 - **Licence:** if FalkorDB changes its licence or image layout (e.g. drops `falkordb-server`), re-check the Release image choice.
 
 ## Status history
-- 2026-11-16: Draft created by /explore (LUM-989, widened by Thomas: default-on, one click, packaging, site)
-- 2026-11-17: Revised during /review-plan --arbitrate R1. Thomas's 2026-11-17 decisions: Release-only one click; memory verdict advisory with confirmation; offer placement; `falkordb-server` conditional on Pass 0. Critique R1: stack-control's subprocess environment must not carry `.env` values from its start-up, or a recreated `backup` silently drops the graph; new states and the availability table; ADR 267's copy replaced.
-- 2026-11-17: Finalised by /verify-plan (revised) — implementation confirmed the decision on `agent/lum-989` (`make test` 7419 passed, stack-control 74, Vitest 1790, compose-policy and OpenAPI snapshot green). Deviations recorded under "As built"; the footprint measurement, the `falkordb-server` backup/restore and the live proof on a release-shaped install are open in a `gate:pre-main` child of LUM-989.
+- 2026-11-16: Draft created in exploration (LUM-989, widened by Thomas: default-on, one click, packaging, site)
+- 2026-11-17: Revised during plan review (round 1). Thomas's 2026-11-17 decisions: Release-only one click; memory verdict advisory with confirmation; offer placement; `falkordb-server` conditional on Pass 0. Critique R1: stack-control's subprocess environment must not carry `.env` values from its start-up, or a recreated `backup` silently drops the graph; new states and the availability table; ADR 267's copy replaced.
+- 2026-11-17: Finalised by verification (revised) — implementation confirmed the decision on `agent/lum-989` (`make test` 7419 passed, stack-control 74, Vitest 1790, compose-policy and OpenAPI snapshot green). Deviations recorded under "As built"; the footprint measurement, the `falkordb-server` backup/restore and the live proof on a release-shaped install are open in a `gate:pre-main` child of LUM-989.
 - 2026-11-18: LUM-991 live proofs: threshold measured and set to 10 GiB (rule gives 9.5, rounded up to a whole GiB by Thomas's decision); `falkordb-server` backup/restore proven; Pass 6 (a)–(g), the Playwright toggle spec and the arm64 build pass.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

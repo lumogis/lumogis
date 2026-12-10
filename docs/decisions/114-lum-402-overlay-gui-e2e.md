@@ -6,9 +6,9 @@
 
 **Last updated:** 2026-06-22
 
-**Decided by:** `/explore` (LUM-402) + `/review-plan --arbitrate` R1; framework PoC + harness scaffold landed in `clients/lumogis-search/`
+**Decided by:** exploration (LUM-402) + plan review R1; framework PoC + harness scaffold landed in `clients/lumogis-search/`
 
-**Issue:** [LUM-402](https://linear.app/lumogis/issue/LUM-402/overlay-gui-e2e-test-harness-tauri-driver-webdriver)
+**Issue:** LUM-402
 
 **Related:** [ADR 071](071-lum-397-tauri-overlay-auth-ingest.md) (overlay auth/ingest), LUM-433 (`search-overlay-build.yml` — public release builds), LUM-60 / [ADR 064](064-lum-60-web-e2e-ci.md) (web Playwright optional CI pattern).
 
@@ -37,8 +37,6 @@ Run on a new **private** path-gated CI workflow (`.github/workflows/overlay-e2e.
 - **Plain Playwright + WebView2 CDP:** Windows-only (WebKitGTK has no CDP) — cannot be the Linux-CI default.
 - **Extended Vitest/JSDOM with mocked `invoke`:** component-level only; does not render the real webview and cannot meet the GUI-E2E or live-stack smoke criteria.
 
-Full comparison: `cursor/explorations/LUM-402-overlay-gui-e2e.md` (lumogis-devtools).
-
 ## Consequences
 
 - **Easier:** official, mature (Apache/MIT) Linux-first E2E; mock-Core and live-smoke legs from one harness; reliable for a must-not-flake CI surface.
@@ -60,7 +58,9 @@ Full comparison: `cursor/explorations/LUM-402-overlay-gui-e2e.md` (lumogis-devto
 
 ## Status history
 
-- 2026-06-05: Draft created by `/explore` (LUM-402, headless).
-- 2026-06-05: Revised during `/review-plan --arbitrate` R1 — corrected public/private boundary (lumogis-search is AGPL-public); clarified embedded provider; smoke v1 = login+search round-trip (401 refresh deferred).
+- 2026-06-05: Draft created in exploration (LUM-402, headless).
+- 2026-06-05: Revised during plan review R1 — corrected public/private boundary (lumogis-search is AGPL-public); clarified embedded provider; smoke v1 = login+search round-trip (401 refresh deferred).
 - 2026-06-22: Finalised — harness scaffold (5 mock specs + smoke) landed; private `overlay-e2e.yml` + path gate + strip-list wired. Green run remains a hardware-gated follow-up (WebKitGTK + xvfb runner).
 - 2026-06-22: Mock-leg green on Linux — 9/9 WDIO scenarios (`mock-leg.suite.ts`); harness stability fixes on `dev` (`94bf5a7a7`).
+- 2026-12-07: public-boundary wording (LUM-1065)
+- 2026-12-07: References reworded for the public tree (no change to the decision).

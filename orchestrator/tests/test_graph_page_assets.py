@@ -161,7 +161,7 @@ def test_page_roots_exist():
 
 def test_no_household_page_loads_external_assets():
     pages = _pages()
-    assert len(pages) >= 5, f"expected >= 5 pages, scanned {len(pages)}"
+    assert len(pages) >= 4, f"expected >= 4 pages, scanned {len(pages)}"
     bad = [
         f"{p.relative_to(_REPO_ROOT)}: {url}" for p in pages for url in _external_refs_in_page(p)
     ]
@@ -279,7 +279,7 @@ def test_every_vendored_script_tag_has_matching_integrity():
                 f"{page.relative_to(_REPO_ROOT)}: {name} tag attributes {sorted(attrs)}"
             )
             checked += 1
-    assert checked >= 5, f"only {checked} vendored script tags checked"
+    assert checked >= 4, f"only {checked} vendored script tags checked"
 
 
 # 9 ------------------------------------------------------------------------

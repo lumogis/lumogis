@@ -173,7 +173,8 @@ def test_mention_count_counts_existing_items(world, kg_app, monkeypatch):
     assert item["mention_count"] == 3
     mentions = client.get(f"/api/v1/kg/entities/{meier}/mentions").json()
     assert mentions["total"] == 3  # the list and the detail page agree
-    assert mentions["counts"] == {"document": 1, "chat": 1, "ai_tool": 1}
+    # VERIFY-PLAN: updated to match implementation (LUM-977 step 4 adds counts.note)
+    assert mentions["counts"] == {"document": 1, "chat": 1, "ai_tool": 1, "note": 0}
 
 
 def test_mentions_viewer_filter(world, kg_app, monkeypatch):
@@ -198,7 +199,8 @@ def test_mentions_viewer_filter(world, kg_app, monkeypatch):
     b = _as(kg_app, monkeypatch, bob).get(f"/api/v1/kg/entities/{proj}/mentions").json()
     assert b["total"] == 1
     assert [m["ref_id"] for m in b["mentions"]] == [str(d1_shared)]  # the shared copy
-    assert b["counts"] == {"document": 1, "chat": 0, "ai_tool": 0}
+    # VERIFY-PLAN: updated to match implementation (LUM-977 step 4 adds counts.note)
+    assert b["counts"] == {"document": 1, "chat": 0, "ai_tool": 0, "note": 0}
     # Bob can't reach Alice's personal entry at all.
     assert (
         _as(kg_app, monkeypatch, bob).get(f"/api/v1/kg/entities/{meier}/mentions").status_code

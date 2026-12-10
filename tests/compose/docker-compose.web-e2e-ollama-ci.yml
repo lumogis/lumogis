@@ -1,0 +1,51 @@
+# LUM-453 — GitHub Actions stack for the Ollama mutation Playwright subset
+# (admin pull/delete, LUM-450). Sibling of tests/compose/docker-compose.web-e2e-ci.yml but brings
+# up the base `ollama` service so LUMOGIS_E2E_EXPECT_OLLAMA=1 specs can run.
+# Merge last: docker compose -f docker-compose.yml -f tests/compose/docker-compose.web-e2e-ollama-ci.yml ...
+# Optional / label-gated only (ci:run-web-e2e-ollama) — NOT in default web-e2e.yml or
+# verify-public-rc-full (ADR-064: the slim stack keeps its "Ollama not running" assertion).
+#
+# Bootstrap + Playwright smoke credentials must be supplied by the host environment
+# (CI secrets) so they match; see the web-e2e-ollama workflow.
+services:
+  orchestrator:
+    env_file:
+      - config/test.env.example
+    depends_on: !override
+      qdrant:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      stack-control:
+        condition: service_started
+      ollama:
+        condition: service_healthy
+    environment:
+      COMPOSE_FILE: docker-compose.yml:tests/compose/docker-compose.web-e2e-ollama-ci.yml
+      GRAPH_MODE: disabled
+      # `config/test.env.example` above points POSTGRES_HOST/PORT at 127.0.0.1:5433 for
+      # HOST-side pytest (the published port). In-container that address is nothing:
+      # migrations wait 120s and fail, the default-user remap waits another 120s and
+      # fails, and Core then binds with NO SCHEMA — a stack that looks up and is empty.
+      # `tests/compose/docker-compose.test.yml` carries this override for exactly this reason;
+      # this overlay pins the same env_file but is deliberately NOT allowed to import
+      # that file (GHA Compose: "services.orchestrator conflicts with imported
+      # resource"), so it has to be repeated. Never pin that env_file without these.
+      # Same defect as tests/compose/docker-compose.web-e2e-ci.yml carried (LUM-786) — it survived
+      # here longer because this lane has never actually executed (LUM-791).
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      # Unlike the slim stack this run HAS Ollama, so no session_end stub is needed.
+      LUMOGIS_BOOTSTRAP_ADMIN_EMAIL: ${LUMOGIS_BOOTSTRAP_ADMIN_EMAIL}
+      LUMOGIS_BOOTSTRAP_ADMIN_PASSWORD: ${LUMOGIS_BOOTSTRAP_ADMIN_PASSWORD}
+      LUMOGIS_WEB_SMOKE_EMAIL: ${LUMOGIS_WEB_SMOKE_EMAIL}
+      LUMOGIS_WEB_SMOKE_PASSWORD: ${LUMOGIS_WEB_SMOKE_PASSWORD}
+
+  stack-control:
+    environment:
+      COMPOSE_FILE: docker-compose.yml:tests/compose/docker-compose.web-e2e-ollama-ci.yml
+
+  # Host psql for onboarding_dismiss_persists reset (Playwright on GHA runner).
+  postgres:
+    ports:
+      - "127.0.0.1:5432:5432"

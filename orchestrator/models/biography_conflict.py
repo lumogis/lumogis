@@ -3,7 +3,7 @@
 """Biography conflict detection and resolution models (LUM-514).
 
 Machine-readable contracts for LUM-515 (biography_pins), LUM-516 (synthesis),
-and LUM-518 (review UI). See also ``docs/private/specs/biography-conflict-acceptance.md``.
+and LUM-518 (review UI).
 """
 
 from __future__ import annotations

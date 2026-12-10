@@ -2,11 +2,8 @@
 **Status:** Finalised
 **Created:** 2026-11-16
 **Last updated:** 2026-11-17
-**Decided by:** claude-opus-5-5 (`/explore --headless LUM-965`); revised at /review-plan arbitration R1
-**Finalised by:** /verify-plan 2026-11-17 (claude-opus-5-5)
-**Plan:** `.cursor/plans/LUM-965-entity-merge-undo.plan.md`
-**Exploration:** `.cursor/explorations/LUM-965-entity_merge_undo.md`
-**Draft mirror:** `.cursor/adrs/LUM-965-entity_merge_undo.md`
+**Decided by:** claude-opus-5-5 (exploration (LUM-965)); revised at plan review arbitration R1
+**Finalised by:** verification 2026-11-17 (claude-opus-5-5)
 **Linear:** LUM-965
 **Related:** [ADR 234](234-lum-598-entity-merge-edge-repoint.md) (the merge engine and typed-edge repoint), [ADR 266](266-lum-161-entity-browser.md) (the `entity_edit.py` member write path and its advisory lock), [ADR 269](269-lum-967-entity-kind-correction.md) (per-member name rules), [ADR 158](158-graph-aware-entity-sharing-lum586.md) (shared entity projections), [ADR 259](259-lum-952-graph-reconcile-correctness.md) (monotone co-occurrence rule)
 
@@ -50,8 +47,6 @@ The graph follows from Postgres, and no new event is added. For a stale entity n
 The prune is label-scoped, and a failed prune unstamps the row so the next pass retries. The shared Qdrant point's `payload.entity_id` is now the projection row's own id, so a projection moved by a merge still resolves in household chat context. Undo records are kept out of the per-user export and the admin JSON backup, because import renumbers the relation ids they name.
 
 ## Alternatives Considered
-
-See `.cursor/explorations/LUM-965-entity_merge_undo.md` for full detail.
 
 - **Full before-snapshot of both entries:** undo would overwrite everything the survivor learned after the merge.
 - **Trigger-based history tables:** every write to four busy tables would be recorded to support one rare action.
@@ -100,6 +95,7 @@ See `.cursor/explorations/LUM-965-entity_merge_undo.md` for full detail.
 - Proof: `orchestrator/tests/integration/test_entity_merge_undo_live.py` (L1–L23, including a randomised model test), `test_graph_merge_undo_falkordb_live.py` (F0–F4, live FalkorDB), `services/lumogis-graph/tests/test_reconcile_prune.py` (G1–G7).
 
 ## Status history
-- 2026-11-16: Draft created by /explore
-- 2026-11-16: Revised during /review-plan --arbitrate R1: undo became newest first per survivor, a typed-edge prune overrode the G1 revisit condition, the prune is gated and runs after replay, non-member merges may no longer change household visibility, and undo records are omitted from export
-- 2026-11-17: Finalised by /verify-plan. The implementation confirmed the decision. Additions at verification: the review-queue and admin routes answer `503 entry_busy` on a lock wait, undo counts shared copies it could not put back in `skipped_rows`, and the residual that the picker does not filter staged entries is recorded
+- 2026-11-16: Draft created in exploration
+- 2026-11-16: Revised during plan review (round 1): undo became newest first per survivor, a typed-edge prune overrode the G1 revisit condition, the prune is gated and runs after replay, non-member merges may no longer change household visibility, and undo records are omitted from export
+- 2026-11-17: Finalised by verification. The implementation confirmed the decision. Additions at verification: the review-queue and admin routes answer `503 entry_busy` on a lock wait, undo counts shared copies it could not put back in `skipped_rows`, and the residual that the picker does not filter staged entries is recorded
+- 2026-12-07: References reworded for the public tree (no change to the decision).

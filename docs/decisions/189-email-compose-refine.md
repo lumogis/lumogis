@@ -2,7 +2,7 @@
 **Status:** Finalised
 **Created:** 2026-07-24
 **Last updated:** 2026-07-24
-**Decided by:** /explore (claude-opus-4-8); finalised by /verify-plan (LUM-684)
+**Decided by:** exploration (claude-opus-4-8); finalised by verification (LUM-684)
 
 ## Context
 The email composer (LUM-652) suggests an on-box reply draft; dictation/typed text stays verbatim (STT does zero post-processing). The user wanted an **editing-assistance** layer: on-demand transforms of the *current composer body* — preset tone/length changes (Formal · Shorter · Longer · Clearer · Friendlier · Fix grammar) plus a free-form instruction. Because refine **rewrites the user's own text**, it must be **non-destructive** (preview → Apply/Undo). The mechanism is the same local-first, privacy-guarded LLM path LUM-652 established; the decisions were where the code lives, who owns the preset prompts, the UX, and the core/app boundary.
@@ -18,7 +18,6 @@ Ship refine in **core** as an **on-demand, stateless** text transform reusing th
 - **Inline replace / diff view** — inline briefly destroys the draft before the user sees the rewrite; diff over-builds the UI for short bodies. Rejected for non-destructive preview.
 - **App-scope: proactive auto-toning / learning-from-edits / cloud tone-models** — proprietary/proactive territory, deferred (LUM-654-adjacent).
 - **Persisting draft text / streaming / new dependency** — unnecessary; refine is stateless text-in→text-out on the shipped on-box path.
-- Full detail: `cursor/explorations/LUM-684-email-compose-refine.md`.
 
 ## Consequences
 **Easier:**
@@ -36,5 +35,6 @@ Ship refine in **core** as an **on-demand, stateless** text transform reusing th
 - **An autonomous/agentic sender (LUM-654) lands** → confirm it reuses `refine_text` / `local_llm_task` rather than re-implementing, and that proactive/learning stays app-scope.
 
 ## Status history
-- 2026-07-24: Draft created by /explore (LUM-684).
-- 2026-07-24: Finalised by /verify-plan (LUM-684) — implementation confirmed the decision (shared `local_llm_task` cap, `text_refine` service, `POST /api/v1/email/refine`, non-destructive preview refine row). Review hardened it: Sonnet R1 caught that the shared-cap refactor would crash an existing draft test that reaches into the deleted internals (fixed: keep the deadline knob, retarget the concurrency test); Fable R2 caught that refine *inverts* draft's risk and the budgets were mismatched (fixed: aligned the three budgets, stale-response guard, single model resolution). Finalised copy at docs/decisions/189-email-compose-refine.md.
+- 2026-07-24: Draft created in exploration (LUM-684).
+- 2026-07-24: Finalised by verification (LUM-684) — implementation confirmed the decision (shared `local_llm_task` cap, `text_refine` service, `POST /api/v1/email/refine`, non-destructive preview refine row). Review hardened it: Sonnet R1 caught that the shared-cap refactor would crash an existing draft test that reaches into the deleted internals (fixed: keep the deadline knob, retarget the concurrency test); Fable R2 caught that refine *inverts* draft's risk and the budgets were mismatched (fixed: aligned the three budgets, stale-response guard, single model resolution). Finalised copy at docs/decisions/189-email-compose-refine.md.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

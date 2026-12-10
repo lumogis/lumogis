@@ -224,9 +224,8 @@ router** — the backend already converged); `/me/tools-capabilities` calls
 `list_my_capability_grants` has **zero web consumers**. The keep-the-page
 conclusion survives the correction and is strengthened by it — the second
 occupant is not merely real but already enforcing — but the convergence
-question the paragraph deferred has now been answered. See
-`.cursor/explorations/LUM-849-autonomy_surface.md` and
-`.cursor/adrs/autonomy_surface.md`: **converge the list, keep the layers
+question the paragraph deferred has now been answered:
+**converge the list, keep the layers
 separate.**
 
 **The two rows stay.** Verified against the live action registry: every `imap`
@@ -294,3 +293,7 @@ two tiers for the same reason.
    whole suite green. They now apply it only when the statement carries the
    predicate. This is the general lesson — a fake that enforces the invariant
    itself cannot detect the invariant being removed.
+
+## Status history
+
+- 2026-12-07: References reworded for the public tree (no change to the decision).

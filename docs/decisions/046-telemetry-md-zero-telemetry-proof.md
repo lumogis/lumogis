@@ -3,22 +3,20 @@
 > Status: Active (numbering conflict)
 > Last reviewed: 2026-07-12
 > Verified against commit: f75554a
-> Notes: **`046-lum-35-fp017-per-user-backup-followups.md`** also claims **ADR 046** in its title. Resolve by renumbering one document and sweeping references. Filename prefixes **053–161** are already taken (several duplicate clusters, including **061** / **063** / **064** / **072** / **074** / **098** / **101** / **147** / **154** / **156**, plus **`065-lum-320-doctor-v2-shell-fix-remediation.md`** through **`161-lum-606-607-capture-inbox-archive.md`**). Pick a **non-colliding** new slug (for example **`162+`**) when renumbering—coordinate with any **`034-linear-evidence-index.md`** / **072** / **074** rename in the same pass—see `docs/_librarian/docs-inventory.md`.
+> Notes: **`046-lum-35-fp017-per-user-backup-followups.md`** also claims **ADR 046** in its title. Resolve by renumbering one document and sweeping references. Filename prefixes **053–161** are already taken (several duplicate clusters, including **061** / **063** / **064** / **072** / **074** / **098** / **101** / **147** / **154** / **156**, plus **`065-lum-320-doctor-v2-shell-fix-remediation.md`** through **`161-lum-606-607-capture-inbox-archive.md`**). Pick a **non-colliding** new slug (for example **`162+`**) when renumbering—coordinate with any **`034-linear-evidence-index.md`** / **072** / **074** rename in the same pass.
 
 **Status:** Finalised
 **Created:** 2026-05-16
 **Last updated:** 2026-05-16
 **Decided by:** as-shipped implementation (retrospective)
-**Finalised by:** /record-retro 2026-05-16 (GPT-5.2-codex)
+**Finalised by:** retrospective 2026-05-16 (GPT-5.2-codex)
 **Plan:** none — shipped before formal plan / verify cycle for this chunk
-**Exploration:** `.cursor/explorations/telemetry_md_zero_telemetry_proof_retro.md`
-**Draft mirror:** `.cursor/adrs/telemetry_md_zero_telemetry_proof.md`
 
 ## Context
 
-Self-hosted and AGPL audiences need a **durable, cloneable** statement that Lumogis **does not implement** third-party product analytics in Core, plus a **lightweight** way to re-check the orchestrator tree. Work shipped under **LUM-217** (Public AGPL Release programme; parent **LUM-163**) without a prior **`/create-plan`** file for this slice.
+Self-hosted and AGPL audiences need a **durable, cloneable** statement that Lumogis **does not implement** third-party product analytics in Core, plus a **lightweight** way to re-check the orchestrator tree. Work shipped under **LUM-217** (Public AGPL Release programme; parent **LUM-163**) without a prior planning file for this slice.
 
-**Evidence:** public **`lumogis/lumogis`** commit **`9049d62`** (branch `lum-217-telemetrymd-zero-telemetry-proof-document-with-verification`); private **`lumogis-app`** **`dev`** commit **`c612880cd`** (manual port of **`TELEMETRY.md`**, **`Makefile`** guard, **`SECURITY.md`** link). Public-only in that commit: **`README.md`** TELEMETRY pointer.
+**Evidence:** public **`lumogis/lumogis`** commit **`9049d62`** (branch `lum-217-telemetrymd-zero-telemetry-proof-document-with-verification`); development repository **`dev`** commit **`c612880cd`** (manual port of **`TELEMETRY.md`**, **`Makefile`** guard, **`SECURITY.md`** link). Public-only in that commit: **`README.md`** TELEMETRY pointer.
 
 ## Decision
 
@@ -36,14 +34,14 @@ Self-hosted and AGPL audiences need a **durable, cloneable** statement that Lumo
 
 ## Alternatives considered
 
-- **Cherry-pick only** — Private **`Makefile`** / **`SECURITY.md`** had diverged from public; a straight cherry-pick conflicted; **manual port** was chosen for **`lumogis-app`**.
+- **Cherry-pick only** — Private **`Makefile`** / **`SECURITY.md`** had diverged from public; a straight cherry-pick conflicted; **manual port** was chosen for the **development repository**.
 - **Depend only on prose (no Makefile guard)** — Simpler but weaker reproducibility; rejected for this slice.
 - **Broaden grep to `segment`/`analytics`** — Rejected for **automation**: high false-positive rate against existing Core wording; narrower guard + richer **human** grep in **`TELEMETRY.md`** balances signal and noise.
 
 ## Consequences
 
 - Operators and auditors can **`make verify-no-telemetry`** after clone; failures imply an intentional or accidental **`orchestrator/`** analytics SDK string regression.
-- **Future** **`/create-plan`** work that touches outbound telemetry or analytics **must** update **`TELEMETRY.md`** and this guard (**or** formally supersede ADR **046**).
+- **Future** planning work that touches outbound telemetry or analytics **must** update **`TELEMETRY.md`** and this guard (**or** formally supersede ADR **046**).
 - **Portfolio / Linear:** **LUM-217** remains the active issue for programme closure; this ADR is the **repo evidence** anchor.
 
 ## Revisit conditions
@@ -68,4 +66,6 @@ Self-hosted and AGPL audiences need a **durable, cloneable** statement that Lumo
 
 ## Status history
 
-- 2026-05-16: Finalised by `/record-retro` (retrospective) — documents as-shipped **`TELEMETRY.md`**, **`verify-no-telemetry`**, and **`SECURITY.md`** cross-link commits above.
+- 2026-05-16: Finalised by retrospective — documents as-shipped **`TELEMETRY.md`**, **`verify-no-telemetry`**, and **`SECURITY.md`** cross-link commits above.
+- 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-08: References reworded for the public tree (no change to the decision).

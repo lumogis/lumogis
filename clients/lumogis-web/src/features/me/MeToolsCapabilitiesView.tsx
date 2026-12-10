@@ -92,7 +92,7 @@ export function MeToolsCapabilitiesView(): JSX.Element {
 
   if (q.isPending) {
     return (
-      <LoadingPlaceholder label="Loading tools…" className="max-w-2xl">
+      <LoadingPlaceholder label="Loading tools…">
         <SkeletonText lines={6} />
       </LoadingPlaceholder>
     );

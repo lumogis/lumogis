@@ -22,10 +22,11 @@ import {
   wipeMemberClientState,
 } from "../../src/auth/clientStateBoundary";
 import { INVITE_ONBOARDING_STORAGE_KEY } from "../../src/api/invites";
-import { addTextUrlOutboxItem, listOutboxItems } from "../../src/pwa/captureOutbox";
+import { listDeviceNotes, putDeviceNote, syncDeviceNotes, type RowIdentity } from "../../src/pwa/captureOutbox";
 import { getDraft, makeCaptureDraftKey, makeChatDraftKey, setDraft } from "../../src/pwa/drafts";
 import { getLastOpenConversationId, setLastOpenConversationId } from "../../src/features/chat/useConversations";
-import { clear as clearIdb } from "idb-keyval";
+import { clear as clearIdb, get as getIdb, keys as idbKeys } from "idb-keyval";
+import { createFakeCaptureServer } from "../pwa/fakeCaptureServer";
 import { jsonResponse } from "../helpers/jsonResponse";
 import { installServiceWorker, removeServiceWorker } from "../helpers/serviceWorkerStub";
 
@@ -75,15 +76,28 @@ describe("wipeMemberClientState", () => {
     expect(getLastOpenConversationId()).toBeNull();
   });
 
-  it("keeps the outbox, the login flash and device keys", async () => {
-    await addTextUrlOutboxItem({ ownerUserId: "a", kind: "text", text: "unsynced" });
+  it("B1 keeps rows with unsent content, removes clean rows, keeps the login flash and device keys", async () => {
+    const identity: RowIdentity = { origin: "new", base: null, sessionId: "s" };
+    await putDeviceNote("pending-row", "a", { text: "unsynced" }, identity);
+    // a row the server has acknowledged is clean
+    await putDeviceNote("clean-row", "a", { text: "already on the server" }, identity);
+    const server = createFakeCaptureServer();
+    const tokens = new AccessTokenStore();
+    tokens.set("tok");
+    const apiClient = new ApiClient({ tokens, fetchImpl: server.fetch });
+    apiClient.setSessionUserId("a");
+    await syncDeviceNotes(apiClient, "a", { onlyIds: ["clean-row"] });
+    expect(await getIdb("lumogis:capture-notes:meta:clean-row")).toBeDefined();
     sessionStorage.setItem("lumogis_login_flash", "Password changed");
     localStorage.setItem("lumogis-theme", "dark");
     localStorage.setItem(LAST_SIGNED_IN_USER_KEY, "a");
 
     await wipeMemberClientState(newQc());
 
-    expect(await listOutboxItems("a")).toHaveLength(1);
+    expect((await listDeviceNotes("a")).map((r) => r.local_capture_id)).toEqual(["pending-row"]);
+    expect(await getIdb("lumogis:capture-notes:meta:clean-row")).toBeUndefined();
+    const values = JSON.stringify(await Promise.all((await idbKeys()).map((k) => getIdb(k))));
+    expect(values).not.toContain("already on the server");
     expect(sessionStorage.getItem("lumogis_login_flash")).toBe("Password changed");
     expect(localStorage.getItem("lumogis-theme")).toBe("dark");
     expect(localStorage.getItem(LAST_SIGNED_IN_USER_KEY)).toBe("a");

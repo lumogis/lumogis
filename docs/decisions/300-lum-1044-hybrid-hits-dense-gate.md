@@ -3,11 +3,9 @@
 **Created:** 2026-12-01
 **Last updated:** 2026-12-01
 **Decided by:** as-shipped implementation (retrospective), LUM-1044 focused session; reranker default to be confirmed by Thomas
-**Finalised by:** /record-retro 2026-12-01 (claude-opus-5-5)
+**Finalised by:** retrospective 2026-12-01 (claude-opus-5-5)
 **Plan:** none. Fixed in one focused session without the plan / verify cycle
-**Exploration:** `.cursor/explorations/lum_1044_hybrid_dense_gate_retro.md`
-**Draft mirror:** `.cursor/adrs/lum_1044_hybrid_dense_gate.md`
-**Linear:** [LUM-1044](https://linear.app/lumogis/issue/LUM-1044/every-chat-answer-looks-at-an-unrelated-document-when-no-reranker-is)
+**Linear:** LUM-1044
 **Amends:** ADR 059 §2 ("`MIN_BI_ENCODER_SCORE` does not apply to RRF score space"). Touches ADR 280 (its reranker revisit condition) and ADR 282 (the injection note).
 
 ## Context
@@ -83,5 +81,6 @@ The note does not stop the copying; the block's place does. Moving the block reo
 
 ## Status history
 
-- 2026-12-01: Finalised by /record-retro (retrospective).
+- 2026-12-01: Finalised by retrospective.
 - 2026-12-02: The revisit condition "ADR 282's block placement changes" was met by [ADR 302](302-lum-1054-block-before-history.md) (LUM-1054): `test_chat_no_copy_live.py` was re-run on llama3.2:3b and llama3.1:8b and its xfail lifted.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

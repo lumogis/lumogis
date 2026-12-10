@@ -133,9 +133,17 @@ First-party SPA: **[`clients/lumogis-web/`](clients/lumogis-web/)**, served behi
 
 ---
 
-## Getting started
+## Prerequisites
 
-**Prerequisites:** Docker with Compose v2, at least 8 GB RAM and 30 GB free disk (the first download is about 8.5 GB); no GPU needed.
+- **Docker Engine or Docker Desktop with Compose v2.**
+- **8 GB RAM** and **30 GB free disk** at least (the first download is about 8.5 GB). No GPU needed.
+- No Git, Python or `make`: an install is two downloaded files. (Contributors: see [CONTRIBUTING.md](CONTRIBUTING.md).)
+
+Bigger local models, or the optional `RERANKER_BACKEND=bge`, need much more memory: see [`docs/guides/gpu-setup.md`](docs/guides/gpu-setup.md) and the capacity discussion in [`docs/LUMOGIS_REFERENCE_MANUAL.md`](docs/LUMOGIS_REFERENCE_MANUAL.md). Platform notes are in the [quickstart](docs/deployment/quickstart.md#prerequisites).
+
+---
+
+## Getting started
 
 Download two files from the latest release into an empty folder and start it. Nothing is built.
 
@@ -156,7 +164,7 @@ The full first-run guide — Ollama model pulls, migration checks, smoke test, a
 
 ## How do I know it's working?
 
-After a few days of normal use (ingest + chat/search), run the baseline queries and health checks in **[`EVALUATION.md`](EVALUATION.md)** — five search prompts, indexing signals, and copy-paste `curl` / `make doctor` commands for your instance.
+After a few days of normal use (ingest + chat/search), run the baseline queries and health checks in **[`EVALUATION.md`](EVALUATION.md)** — five search prompts, indexing signals and copy-paste `curl` commands for your instance (a checkout also has `make doctor`).
 
 ---
 
@@ -170,15 +178,7 @@ Lumogis is reachable on your home network by default (**http://localhost/** on t
 
 > **Note:** the desktop **Lumogis Search** overlay ships in a **later release** (v1.1). The launch surface is **[Lumogis Web](#lumogis-web)** in the browser — this section describes the overlay for when it lands.
 
-**Lumogis Search** is the global-hotkey memory-search overlay for your household Core. **Persona A** (Docker Compose on the same machine → `http://localhost`) and **Persona B** (household member → operator URL) ship the **same** client-only installer; see the [persona distribution matrix](docs/LUMOGIS_REFERENCE_MANUAL.md#persona-a--b--c--distribution-matrix) and [Persona A install steps](clients/lumogis-search/README.md#persona-a--docker-track-localhost).
-
----
-
-## Prerequisites · hardware hints
-
-**Prerequisites:** Git + Docker Desktop (see **`.env.example`** for platform notes). End users do **not** need Python or Make.
-
-**Rough sizing** — RAM/VRAM rises quickly with bigger local models or optional **`RERANKER_BACKEND=bge`**; see **`docs/guides/gpu-setup.md`** and the capacity discussion in **`docs/LUMOGIS_REFERENCE_MANUAL.md`**.
+**Lumogis Search** is the global-hotkey memory-search overlay for your household Core. **Persona A** (Docker Compose on the same machine → `http://localhost`) and **Persona B** (household member → operator URL) ship the **same** client-only installer; see the [persona distribution matrix](docs/LUMOGIS_REFERENCE_MANUAL.md#persona-a--b--distribution-matrix) and [Persona A install steps](clients/lumogis-search/README.md#persona-a--docker-track-localhost).
 
 ---
 
@@ -188,7 +188,7 @@ Lumogis is reachable on your home network by default (**http://localhost/** on t
 
 | Add-on | How | Notes |
 |---|---|---|
-| Knowledge graph (FalkorDB + `lumogis-graph` service) | **`docker-compose.falkordb.yml`** + **`docker-compose.premium.yml`** (historical name: the graph is AGPL and free) + `GRAPH_MODE=service` | **`GRAPH_MODE` defaults to `disabled`**. `service` is the only mode that works on the standard Core image; `inprocess` needs a Core build that includes `services/lumogis-graph/`. Setup: the overlay header and [`services/lumogis-graph/README.md`](services/lumogis-graph/README.md); steps: [quickstart § Turn on the knowledge graph](docs/deployment/quickstart.md#turn-on-the-knowledge-graph), and the state in **Settings → Knowledge graph**; see **ADR-002** (`docs/decisions/002-graph-store-falkordb.md`) and **`docs/extending/extending-the-stack.md`** |
+| Knowledge graph (FalkorDB + `lumogis-graph` service) | **`docker-compose.falkordb.yml`** + **`docker-compose.graph.yml`** + `GRAPH_MODE=service` | **`GRAPH_MODE` defaults to `disabled`**. `service` is the only mode that works on the standard Core image; `inprocess` needs a Core build that includes `services/lumogis-graph/`. Setup: the overlay header and [`services/lumogis-graph/README.md`](services/lumogis-graph/README.md); steps: [quickstart § Turn on the knowledge graph](docs/deployment/quickstart.md#turn-on-the-knowledge-graph), and the state in **Settings → Knowledge graph**; see **ADR-002** (`docs/decisions/002-graph-store-falkordb.md`) and **`docs/extending/extending-the-stack.md`** |
 | LiteLLM | **`docker-compose.litellm.yml`** | Unified proxy overlay |
 | Activepieces | **`docker-compose.activepieces.yml`** | Automation UI |
 | GPU | **`docker-compose.gpu.yml`** | NVIDIA Container Toolkit (**[`docs/guides/gpu-setup.md`](docs/guides/gpu-setup.md)**). **Optional** — Ollama runs on CPU without it. `make dev` includes this overlay only when Docker reports an `nvidia` runtime; force with **`LUMOGIS_GPU=1`** (hard-fails if absent) or **`LUMOGIS_GPU=0`** (never use it). |
@@ -209,7 +209,8 @@ Operational truth lives in **`.env.example`** (committed) and **`orchestrator/co
 
 - **Compose / capability manifests / MCP bridging:** **`docs/extending/extending-the-stack.md`**
 - **ADR for ecosystem plumbing:** **`docs/decisions/010-ecosystem-plumbing.md`**
-- **Operator verification:** integration tests and stack checks in **[`CONTRIBUTING.md`](CONTRIBUTING.md)** and **[`docs/testing/automated-test-strategy.md`](docs/testing/automated-test-strategy.md)**
+- **New file types and other changes to Core:** **[`docs/extending/extractors.md`](docs/extending/extractors.md)** and **[`docs/extending/code-extensions.md`](docs/extending/code-extensions.md)**
+- **Tests and stack checks:** **[`docs/development/testing.md`](docs/development/testing.md)** and **[`docs/testing/automated-test-strategy.md`](docs/testing/automated-test-strategy.md)**
 - **Optional local STT (Speaches overlay):** **`docker-compose.stt.yml`**, **`docs/guides/gpu-setup.md`**, and **`docs/guides/troubleshooting.md`**
 
 ---
@@ -218,7 +219,7 @@ Operational truth lives in **`.env.example`** (committed) and **`orchestrator/co
 
 First-time contributors: start with **[CONTRIBUTING-BEGINNERS.md](CONTRIBUTING-BEGINNERS.md)** (human steps + copy-paste agent prompt).
 
-See **[CONTRIBUTING.md](CONTRIBUTING.md)** — code boundaries (“services never import concrete adapters”), `make lint` / `make test`, and Docker-based wrappers in **`Makefile`**.
+See **[CONTRIBUTING.md](CONTRIBUTING.md)** for setup, the CLA and how pull requests land, and **[`docs/development/testing.md`](docs/development/testing.md)** for `make lint`, `make test` and the Docker-only ways to run them.
 
 ---
 
@@ -236,10 +237,9 @@ More depth: **`docs/guides/troubleshooting.md`**, **`docs/LUMOGIS_REFERENCE_MANU
 
 ## Community plugins · Security · Licence
 
-- **Community adapters/plugins:** **`COMMUNITY-PLUGINS.md`**
+- **Community extensions (capability services):** **`COMMUNITY-PLUGINS.md`**
 - **Report vulnerabilities:** **`SECURITY.md`** (no public tickets for undisclosed bugs)
-- **Backups / portability:** households use **`POST /api/v1/me/export`** and related admin import flows — manifest and refusal semantics in **`docs/guides/per-user-export-format.md`** (**`GET /api/v1/admin/export`** is **`410 Gone`** by design; see **`CHANGELOG.md`** and per-user export ADRs).
-- **Publishable tree hygiene** (`scripts/create-upstream-export-tree.sh`, `scripts/check-public-export.sh`): see **`CONTRIBUTING.md`**.
+- **Backups / portability:** households use **`POST /api/v1/me/export`** and related admin import flows — manifest and refusal semantics in **`docs/guides/per-user-export-format.md`** (the old **`GET /export`** route is **`410 Gone`** by design; see **`CHANGELOG.md`** and per-user export ADRs).
 
 Lumogis is **`AGPL-3.0-only`** — **`LICENSE`** (the unmodified GNU AGPLv3 text), **`NOTICE`** (copyright holder and licence identifier) and SPDX headers (`AGPL-3.0-only`).
 

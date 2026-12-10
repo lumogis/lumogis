@@ -11,7 +11,7 @@ Install Lumogis from the published images in an empty folder, start it with Dock
 - **Disk:** at least **30 GB free** before you start, plus room for your documents and backups.
 - **GPU:** not needed. Lumogis runs on the CPU. A GPU only makes answers faster ([GPU setup](../guides/gpu-setup.md)).
 - **First download:** about **8.5 GB** on Intel/AMD (about 7.5 GB on arm64): the Lumogis images, Ollama, the speech engine and three models. That is about 45 minutes at 25 Mbit/s or 12 minutes at 100 Mbit/s, plus a few minutes to unpack. (Measured 2026-11-24 for 0.13.1 plus the speech engine; later releases are about the same.) If it seems stuck, see [The first download seems stuck](../guides/troubleshooting.md#the-first-download-seems-stuck).
-  <!-- LUM-1010: re-measure when a release changes the images or default models. Method (2026-11-24): `docker buildx imagetools inspect --raw <ref>` for every image in the release compose, then the amd64/arm64 manifest; sum `.layers[].size` with each layer digest counted once; add the default models (llama3.2:3b, nomic-embed-text, faster-whisper-base.en). 2026-11-24: 5.78 GB images + 2.55 GB models on amd64, rounded up to 8.5 GB. Plan: LUM-1010 D3. -->
+  <!-- Re-measure when a release changes the images or default models. Method (2026-11-24): `docker buildx imagetools inspect --raw <ref>` for every image in the release compose, then the amd64/arm64 manifest; sum `.layers[].size` with each layer digest counted once; add the default models (llama3.2:3b, nomic-embed-text, faster-whisper-base.en). 2026-11-24: 5.78 GB images + 2.55 GB models on amd64, rounded up to 8.5 GB. -->
 
 Before you start, open a **new** terminal and check that Docker answers:
 
@@ -244,7 +244,7 @@ On a git checkout the graph image is built on your machine, so there is no butto
 1. **Set these in `.env`.** If `COMPOSE_FILE` already lists other files (for example `docker-compose.gpu.yml`), keep them and add the two graph files to the end. If `CAPABILITY_SERVICE_URLS` already has a value, add the URL after a comma.
 
    ```
-   COMPOSE_FILE=docker-compose.yml:docker-compose.falkordb.yml:docker-compose.premium.yml
+   COMPOSE_FILE=docker-compose.yml:docker-compose.falkordb.yml:docker-compose.graph.yml
    GRAPH_MODE=service
    KG_SERVICE_URL=http://lumogis-graph:8001
    GRAPH_WEBHOOK_SECRET=<a long random value>

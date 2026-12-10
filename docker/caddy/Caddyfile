@@ -73,7 +73,7 @@
 		# allows https://*.homes.lumogis.app so a page on the home-network address can
 		# check whether this device reaches the household's secure address (CSP applies
 		# to no-cors fetches too); ws:/wss: already allowed any WebSocket host.
-		Content-Security-Policy "default-src 'self'; base-uri 'self'; frame-ancestors 'none'; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss: https://*.homes.lumogis.app; form-action 'self'"
+		Content-Security-Policy "default-src 'self'; base-uri 'self'; frame-ancestors 'none'; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; connect-src 'self' ws: wss: https://*.homes.lumogis.app; form-action 'self'"
 		Permissions-Policy "geolocation=(), microphone=(self), camera=(), payment=(), interest-cohort=()"
 		# Caddy sets Server by default; reduce fingerprinting slightly.
 		-Server

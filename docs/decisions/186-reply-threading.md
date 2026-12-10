@@ -2,7 +2,7 @@
 **Status:** Finalised
 **Created:** 2026-07-23
 **Last updated:** 2026-07-23
-**Decided by:** /explore (claude-opus-4-8)
+**Decided by:** exploration (claude-opus-4-8)
 **Finalised copy:** docs/decisions/186-reply-threading.md
 
 ## Context
@@ -17,11 +17,9 @@ Complete reply threading with a **dedicated reply-header re-fetch** (Option B), 
 - No new dependency, no migration, no new Docker service or env var.
 
 ## Alternatives Considered
-- **Widen the shared `_HEADER_FIELDS`** — one-liner, but adds unused `References` bytes to every ingest poll + the LUM-657 backfill; wrong altitude (couples ingest headers with reply-threading headers). See exploration.
+- **Widen the shared `_HEADER_FIELDS`** — one-liner, but adds unused `References` bytes to every ingest poll + the LUM-657 backfill; wrong altitude (couples ingest headers with reply-threading headers).
 - **Persist `message_id`/`references` columns on `signals` at ingest** — a migration + backfill + unbounded per-row storage for data cheaply re-fetched on demand; the ticket's own "persist only if a need emerges" defers it.
 - **In-Reply-To only / synthesize from local data** — fails the ticket (clients thread on `References`) or lacks the authoritative chain.
-
-Full detail: `.cursor/explorations/LUM-651-reply-threading.md`.
 
 ## Consequences
 **Easier:**
@@ -43,5 +41,6 @@ Full detail: `.cursor/explorations/LUM-651-reply-threading.md`.
 - **An autonomous/bulk sender lands** → confirm it routes through the same `build_message`/`_build_references` path so threading is not re-implemented.
 
 ## Status history
-- 2026-07-23: Draft created by /explore (LUM-651).
-- 2026-07-23: Finalised by /verify-plan — implementation confirmed the decision (dedicated read-only `fetch_thread_headers`; RFC 5322 §3.6.4 construction; jwz-style truncation; re-fetch-at-send, no persistence). Refinements recorded from review: the structural defense is **selective field-copy** (only 4 named headers read + reconstructed); `_build_references` **whitespace-normalizes AND strips non-whitespace control chars** so a hostile original degrades (inert tokens) rather than dead-lettering via `build_message`'s CR/LF backstop; the ingest `_HEADER_FIELDS` + LUM-657 backfill stay untouched (shared `_parse_header_fields` helper). Finalised copy at docs/decisions/186-reply-threading.md.
+- 2026-07-23: Draft created in exploration (LUM-651).
+- 2026-07-23: Finalised by verification — implementation confirmed the decision (dedicated read-only `fetch_thread_headers`; RFC 5322 §3.6.4 construction; jwz-style truncation; re-fetch-at-send, no persistence). Refinements recorded from review: the structural defense is **selective field-copy** (only 4 named headers read + reconstructed); `_build_references` **whitespace-normalizes AND strips non-whitespace control chars** so a hostile original degrades (inert tokens) rather than dead-lettering via `build_message`'s CR/LF backstop; the ingest `_HEADER_FIELDS` + LUM-657 backfill stay untouched (shared `_parse_header_fields` helper). Finalised copy at docs/decisions/186-reply-threading.md.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

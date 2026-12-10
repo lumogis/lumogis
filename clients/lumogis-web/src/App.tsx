@@ -27,11 +27,14 @@ import { isEmailActivated, readCachedEmailActivated, writeCachedEmailActivated }
 import { AppShell, type ShellNav } from "./components/AppShell";
 import { AppErrorBoundary } from "./components/AppErrorBoundary";
 import { buildShellNav, pathToNavKey } from "./components/shell/navItems";
+import { pathToPageWidth } from "./components/shell/pageWidth";
 import { useShellState } from "./api/meShell";
 import { ChatPage } from "./features/chat/ChatPage";
 import { SearchPage } from "./features/memory/SearchPage";
 import { ApprovalsPage } from "./features/approvals/ApprovalsPage";
-import { QuickCapturePage } from "./features/capture/QuickCapturePage";
+import { CapturePage } from "./features/capture/CapturePage";
+import { NoteEditorPage } from "./features/capture/NoteEditorPage";
+import { useCaptureOutboxAutoSync } from "./pwa/useCaptureOutboxAutoSync";
 import { DocumentChatPage } from "./features/document-chat/DocumentChatPage";
 import { DocumentsPage } from "./features/documents/DocumentsPage";
 import { DocumentDetailView } from "./features/documents/DocumentDetailView";
@@ -87,6 +90,7 @@ function ShellRoutes(): JSX.Element {
   const user = useUser();
   const { client } = useAuth();
   const activeKey = useMemo(() => pathToNavKey(location.pathname), [location.pathname]);
+  const pageWidth = pathToPageWidth(location.pathname);
 
   // LUM-642/LUM-655: email is a core opt-in integration — the Email destination
   // appears only once a mailbox is configured. Fail closed (hidden) while the
@@ -120,6 +124,9 @@ function ShellRoutes(): JSX.Element {
 
   const handleNavigate = useCallback((href: string) => navigate(href), [navigate]);
 
+  // LUM-977: waiting notes upload while Lumogis is open, on any page of the signed-in shell.
+  useCaptureOutboxAutoSync();
+
   return (
     // Outer boundary: last-resort net for crashes in the shell/nav itself.
     // Inner boundary (around <Routes>) keeps the nav usable when a page crashes.
@@ -127,7 +134,7 @@ function ShellRoutes(): JSX.Element {
       <OnboardingGate />
       <RouteFlash />
       <Toaster position="top-center" />
-      <AppShell activeKey={activeKey} onNavigate={handleNavigate} nav={nav} accountLabel={shell?.account_label}>
+      <AppShell activeKey={activeKey} onNavigate={handleNavigate} nav={nav} accountLabel={shell?.account_label} pageWidth={pageWidth}>
         <AppErrorBoundary>
         <Routes>
           <Route path="/" element={<Navigate to="/chat" replace />} />
@@ -143,7 +150,12 @@ function ShellRoutes(): JSX.Element {
               needed — `pathToNavKey` already matches on startsWith("/email"),
               so the Email item stays highlighted here. */}
           <Route path="/email/attachments" element={<EmailAttachmentsPage />} />
-          <Route path="/capture" element={<QuickCapturePage />} />
+          <Route path="/capture" element={<CapturePage />} />
+          {/* LUM-977: the note editor. `new` and `device` are matched before `:captureId`; the same
+              element in all three keeps the open editor alive across its own URL changes. */}
+          <Route path="/capture/new" element={<NoteEditorPage />} />
+          <Route path="/capture/device/:localId" element={<NoteEditorPage />} />
+          <Route path="/capture/:captureId" element={<NoteEditorPage />} />
           <Route path="/approvals" element={<ApprovalsPage />} />
           <Route path="/documents" element={<DocumentsPage />} />
           <Route path="/documents/:documentId" element={<DocumentDetailView />} />

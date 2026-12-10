@@ -2,7 +2,7 @@
 
 **Status:** Finalised
 **Created:** 2026-05-21
-**Issue:** [LUM-94](https://linear.app/lumogis/issue/LUM-94/ci-openapi-codegen-check-without-live-orchestrator)
+**Issue:** LUM-94
 **Related:** ADR 037 (RC gates and `web-codegen-check` / `openapi-check` wording); cross-device web plan Pass 0.3 step 19 (mechanism shipped earlier)
 
 ## Context
@@ -21,7 +21,7 @@ The cross-device web plan already shipped `orchestrator/scripts/dump_openapi.py`
 
 4. **Documentation:** Contributor and reference docs describe **`codegen:check` / `make web-codegen-check` / `make openapi-check`** as offline `dump_openapi` vs committed snapshot; **live** pull remains **`npm run codegen -- --live`** with **`LUMOGIS_OPENAPI_URL`**.
 
-5. **Rejected alternatives:** TestClient-only OpenAPI fetch, parallel `MockApp` for spec-only, and curl against a running orchestrator — same rationale as draft ADR (`.cursor/adrs/LUM-94-ci-openapi-codegen.md`).
+5. **Rejected alternatives:** TestClient-only OpenAPI fetch, parallel `MockApp` for spec-only, and curl against a running orchestrator — same rationale as draft ADR.
 
 ## Consequences
 
@@ -31,5 +31,6 @@ The cross-device web plan already shipped `orchestrator/scripts/dump_openapi.py`
 
 ## Status history
 
-- 2026-05-21: Draft created by `/explore --headless` LUM-94 — `.cursor/adrs/LUM-94-ci-openapi-codegen.md`
-- 2026-05-21: Finalised by `/verify-plan --headless` — implementation matches Option 1; canonical copy at this path.
+- 2026-05-21: Draft created in exploration LUM-94
+- 2026-05-21: Finalised by verification — implementation matches Option 1; canonical copy at this path.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

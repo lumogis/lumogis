@@ -6,17 +6,11 @@
 
 **Last updated:** 2026-07-05
 
-**Decided by:** `/explore --headless LUM-358`; implemented per `.cursor/plans/LUM-358-household-concurrent-write-isolation.plan.md`
+**Decided by:** exploration (LUM-358)
 
-**Finalised by:** /verify-plan --headless 2026-07-05 (Composer)
+**Finalised by:** verification 2026-07-05 (Composer)
 
-**Plan:** `.cursor/plans/LUM-358-household-concurrent-write-isolation.plan.md`
-
-**Exploration:** `.cursor/explorations/LUM-358-household-concurrent-write-isolation.md`
-
-**Draft mirror:** `.cursor/adrs/LUM-358-household-concurrent-write-isolation.md`
-
-**Linear:** [LUM-358](https://linear.app/lumogis/issue/LUM-358/explore-household-concurrent-write-isolation-consolidation-lock-scope)
+**Linear:** LUM-358
 
 ## Context
 
@@ -68,6 +62,7 @@ An optional **lease/heartbeat row** (exploration Option 3 prose) remains a futur
 
 ## Status history
 
-- 2026-07-05: Draft created by /explore --headless LUM-358
-- 2026-07-05: Revised during /review-plan --arbitrate R1 — dedicated checkout connection; `staged_summary` column; system-scope read-only; lease-row deferred
-- 2026-07-05: Finalised by /verify-plan --headless — implementation confirmed (migration 044, OCC guard, consolidation lock, conflict policy, PoC unit tests)
+- 2026-07-05: Draft created in exploration (LUM-358)
+- 2026-07-05: Revised during plan review (round 1) — dedicated checkout connection; `staged_summary` column; system-scope read-only; lease-row deferred
+- 2026-07-05: Finalised by verification — implementation confirmed (migration 044, OCC guard, consolidation lock, conflict policy, PoC unit tests)
+- 2026-12-07: References reworded for the public tree (no change to the decision).

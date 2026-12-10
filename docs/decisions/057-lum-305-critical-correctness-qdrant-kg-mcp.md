@@ -4,11 +4,9 @@
 **Created:** 2026-05-21
 **Last updated:** 2026-05-21
 **Decided by:** as-shipped implementation (retrospective)
-**Finalised by:** /record-retro 2026-05-21 (Composer)
+**Finalised by:** retrospective 2026-05-21 (Composer)
 **Plan:** none — shipped via Cursor agent branches before formal plan / verify cycle
-**Exploration:** `.cursor/explorations/lum_305_critical_correctness_bugs_retro.md`
-**Draft mirror:** `.cursor/adrs/lum_305_critical_correctness_bugs.md`
-**Linear:** [LUM-305](https://linear.app/lumogis/issue/LUM-305) (critical correctness bugs — Qdrant isolation + KG MCP cap)
+**Linear:** LUM-305 (critical correctness bugs — Qdrant isolation + KG MCP cap)
 
 ## Context
 
@@ -66,8 +64,9 @@ Record the as-shipped fixes as canonical behaviour:
 
 ## Testing retrospective
 
-Targeted pytest after merge: **`test_qdrant_store_filter_build.py`** **3/3**; **`test_kg_mcp_get_context.py`** **3/3**. Full **`make test`** not re-run in retro pass. See exploration § *Testing retrospective*.
+Targeted pytest after merge: **`test_qdrant_store_filter_build.py`** **3/3**; **`test_kg_mcp_get_context.py`** **3/3**. Full **`make test`** not re-run in retro pass.
 
 ## Status history
 
-- **2026-05-21:** Finalised by **`/record-retro`** — product merges **`fd948ed83`**, **`9601b3055`** on **`dev`**.
+- **2026-05-21:** Finalised by retrospective — product merges **`fd948ed83`**, **`9601b3055`** on **`dev`**.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

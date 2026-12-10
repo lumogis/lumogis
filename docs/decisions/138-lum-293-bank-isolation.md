@@ -3,7 +3,7 @@
 **Status:** Finalised
 **Created:** 2026-06-25
 **Last updated:** 2026-06-25
-**Decided by:** /explore --headless LUM-293; implemented and verified LUM-293
+**Decided by:** exploration (LUM-293); implemented and verified LUM-293
 
 ## Context
 
@@ -33,5 +33,6 @@ Isolate banks per backend using the substrate-appropriate pattern:
 
 ## Status history
 
-- 2026-06-25: Draft created by /explore --headless LUM-293
-- 2026-06-25: Finalised by /verify-plan — implementation confirmed (LUM-293)
+- 2026-06-25: Draft created in exploration (LUM-293)
+- 2026-06-25: Finalised by verification — implementation confirmed (LUM-293)
+- 2026-12-07: References reworded for the public tree (no change to the decision).

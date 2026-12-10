@@ -2,7 +2,7 @@
 # Copyright (C) 2026 Proptagon Pty Ltd
 """Live refcounted document→entity cascade + retraction (LUM-586).
 
-The port-level unit tests (``tests/premium/test_document_entity_cascade.py``)
+The port-level unit tests (``tests/graph/test_document_entity_cascade.py``)
 pin the *decision logic* with a fake metadata store. This suite runs the same
 functions against a **real Postgres + Qdrant** (the compose ``orchestrator``
 container's stack) so the SQL the refcount planner and retraction actually

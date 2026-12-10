@@ -37,6 +37,8 @@ const JOURNEY_SPECS = [
   "phone_preauth",
   "forgot_password",
   "signout-client-state-live",
+  // Notes: write, edit, reopen, photo, voice, offline, delete (LUM-977).
+  "capture-notes-live",
   // Chat: send, stop, model pick, list and reopen.
   "chat-basics",
   "chat_journey",
@@ -96,6 +98,9 @@ const SHARED_USER_SPECS = [
   "**/personal_instructions.spec.ts",
   // LUM-1016: signs in as the smoke admin once per test, so one worker.
   "**/phone_layout.spec.ts",
+  // LUM-977: both sign in as the smoke user and change its notes, so one worker.
+  "**/capture_notes.spec.ts",
+  "**/capture-notes-live.spec.ts",
 ];
 
 export default defineConfig({

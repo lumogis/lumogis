@@ -50,7 +50,7 @@ const KIND_LABEL: Record<FindingKind, string> = {
 };
 
 const KIND_SENTENCE: Record<FindingKind, string> = {
-  file_untracked: "This file is on disk, but no document or capture points at it.",
+  file_untracked: "This file is on disk, but no document or note points at it.",
   file_missing: "Lumogis lists this file, but it is no longer on disk.",
   document_no_vectors: "This document is indexed, but its text is missing from search.",
   vectors_orphaned: "This search entry points at something that no longer exists.",
@@ -152,7 +152,7 @@ export function AdminIntegrityView(): JSX.Element {
 
   if (summary.isPending) {
     return (
-      <LoadingPlaceholder label="Loading the data check…" className="max-w-2xl">
+      <LoadingPlaceholder label="Loading the data check…">
         <SkeletonText lines={4} />
       </LoadingPlaceholder>
     );

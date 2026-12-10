@@ -85,7 +85,11 @@ def _tombstone_update(ms, user_id: str, session_id: str, result: PurgeResult) ->
 
 
 def purge_conversation_point(user_id: str, point_id: str) -> bool:
-    """Delete a single deterministic conversations-collection point (LUM-91 primitive)."""
+    """Delete a single deterministic conversations-collection point (LUM-91 primitive).
+
+    A missing ``conversations`` collection already counts as deleted
+    (``VectorStore.delete``), so a ``False`` here is a real store failure.
+    """
     vs = config.get_vector_store()
     try:
         vs.delete(collection="conversations", id=point_id)

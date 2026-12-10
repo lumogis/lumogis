@@ -866,10 +866,11 @@ def refresh_entity_projection(src: dict, *, target_scope: str, actor: UserContex
     is benign), then the error is raised so the caller logs it at ERROR. If the
     upsert and the re-check both fail, the re-check error is raised.
 
-    Pattern rule for any future edit-then-refresh path (notes, sessions, signals,
-    the LUM-968 split): reuse this **pattern** — update-only from the live source
-    row, write the point, re-check the row — not this entity-specific function, and
-    never a ``project_*`` publish function.
+    Pattern rule for any future edit-then-refresh path (sessions, signals, the
+    LUM-968 split): reuse this **pattern** — update-only from the live source row,
+    write the point, re-check the row — not this entity-specific function, and
+    never a ``project_*`` publish function. Notes implement it in
+    :func:`refresh_note_projection` (LUM-977).
     """
     _validate_target_scope(target_scope)
     src_pk = str(src["entity_id"])
@@ -928,6 +929,141 @@ def refresh_entity_projection(src: dict, *, target_scope: str, actor: UserContex
         _qdrant_delete_safe("entities", point_id)
         _log.warning(
             "projection: entity projection removed during refresh src=%s scope=%s; removing point",
+            src_pk,
+            target_scope,
+        )
+        return False
+    if upsert_error is not None:
+        raise upsert_error
+    return True
+
+
+# SCOPE-EXEMPT: owner's own projection row, keyed by (published_from, scope); values
+# come from the owner's live personal source row ``s`` in the same statement.
+_REFRESH_NOTE_PROJECTION_SQL = """
+    UPDATE notes p
+       SET text = s.text, updated_at = NOW(), graph_projected_at = NULL
+      FROM notes s
+     WHERE s.note_id = %s::uuid AND s.user_id = %s
+       AND s.scope = 'personal' AND s.published_from IS NULL
+       AND p.published_from = s.note_id AND p.user_id = s.user_id AND p.scope = %s
+    RETURNING p.note_id::text AS note_id, p.text, p.source
+"""
+
+# SCOPE-EXEMPT: owner's own projection row, keyed by (published_from, scope).
+_NOTE_PROJECTION_PRESENT_SQL = (
+    "SELECT 1 AS present FROM notes "
+    "WHERE note_id = %s::uuid AND published_from = %s::uuid AND scope = %s"
+)
+
+
+def _note_projection_present(row_id: str, src_pk: str, target_scope: str) -> bool:
+    """True when the note's projection row still exists. Errors propagate."""
+    row = config.get_metadata_store().fetch_one(
+        _NOTE_PROJECTION_PRESENT_SQL, (row_id, src_pk, target_scope)
+    )
+    return bool(row)
+
+
+class NoteProjectionStale(RuntimeError):
+    """A note's household copy has the new text but no point (embedder down)."""
+
+
+def refresh_note_projection(src: dict, *, target_scope: str, actor: UserContext) -> bool:
+    """Refresh an **existing** shared/system copy of an edited note (LUM-977).
+
+    Same contract as :func:`refresh_entity_projection`: update-only from the live
+    personal row (only ``src["note_id"]`` is read from ``src``), write the point,
+    re-check the row. It never creates a copy, so it cannot re-share a note.
+
+    Unlike entries, recall shows a note hit's text straight from the point, with
+    no Postgres re-confirmation. So a point that cannot be rewritten is
+    **deleted** rather than left holding the old text:
+
+    * the UPDATE raises → point deleted, then re-raised;
+    * embedder unavailable → point deleted, raises :class:`NoteProjectionStale`;
+    * the note has no words → point deleted, returns ``True`` (nothing to embed);
+    * upsert raises → point deleted, then re-raised after the re-check.
+
+    A row without a point is the benign state: the note is missing from household
+    recall until the caller retries, or a republish. The delete
+    itself is best-effort (it logs a WARNING if Qdrant is unreachable).
+
+    The only caller today runs this inside a transaction, where the UPDATE's row
+    lock already makes an unshare wait until commit; the re-check guards a caller
+    that autocommits.
+
+    The caller serialises refreshes with edits of the source note
+    (``services.capture_recall``), so upserts cannot land out of order.
+
+    Returns ``False`` when the projection or its personal source was gone.
+    """
+    _validate_target_scope(target_scope)
+    src_pk = str(src["note_id"])
+    point_id = projection_point_id("conversations", src_pk, target_scope)
+
+    try:
+        updated = config.get_metadata_store().fetch_one(
+            _REFRESH_NOTE_PROJECTION_SQL, (src_pk, actor.user_id, target_scope)
+        )
+    except Exception:
+        # The copy could not be rewritten, so its point must not keep the old text.
+        _qdrant_delete_safe("conversations", point_id)
+        raise
+    if not updated:
+        _log.info(
+            "projection: note refresh skipped src=%s scope=%s (projection or source gone)",
+            src_pk,
+            target_scope,
+        )
+        return False
+
+    row_id = str(updated["note_id"])
+    text = updated["text"] or ""
+    if not text.strip():
+        _qdrant_delete_safe("conversations", point_id)
+        return True
+    vector = _embed_for_projection(text)
+    if vector is None:
+        # Skipping the upsert would leave the OLD text in the point's summary.
+        _qdrant_delete_safe("conversations", point_id)
+        _log.warning(
+            "projection: note refresh removed point src=%s scope=%s (embedder unavailable)",
+            src_pk,
+            target_scope,
+        )
+        raise NoteProjectionStale(f"embedder unavailable src={src_pk} scope={target_scope}")
+
+    payload = conversation_payload(
+        item_id=row_id,
+        summary=text,
+        user_id=actor.user_id,
+        scope=target_scope,
+        note_id=row_id,
+        source=updated.get("source") or "quick_capture",
+        published_from=src_pk,
+    )
+    upsert_error: Exception | None = None
+    try:
+        _qdrant_upsert_safe("conversations", point_id, vector, payload)
+    except Exception as exc:  # noqa: BLE001
+        upsert_error = exc
+        _qdrant_delete_safe("conversations", point_id)
+    try:
+        present = _note_projection_present(row_id, src_pk, target_scope)
+    except Exception:
+        # Fail closed: the row's state is unknown; a row without a point is benign.
+        _qdrant_delete_safe("conversations", point_id)
+        _log.warning(
+            "projection: note refresh re-check failed src=%s scope=%s; point removed (fail closed)",
+            src_pk,
+            target_scope,
+        )
+        raise
+    if not present:
+        _qdrant_delete_safe("conversations", point_id)
+        _log.warning(
+            "projection: note projection removed during refresh src=%s scope=%s; removing point",
             src_pk,
             target_scope,
         )
@@ -1235,6 +1371,7 @@ __all__ = [
     "project_file",
     "project_entity",
     "refresh_entity_projection",
+    "refresh_note_projection",
     "project_signal",
     "unproject_note",
     "unproject_audio_memo",

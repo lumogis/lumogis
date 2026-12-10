@@ -1,13 +1,10 @@
 # ADR-290: Keep document structure on ingest — element list, embedder tokenizer from Ollama, ingest version
-**Status:** Finalised
+**Status:** Finalised (chunker loss rules and pipeline version amended by [ADR 317](317-lum-1052-chunker-lost-text.md))
 **Created:** 2026-11-24
-**Last updated:** 2026-11-24 (finalised by /verify-plan --headless)
-**Decided by:** claude-opus-5-5 (/explore --headless LUM-972); finalised by /verify-plan --headless
-**Linear:** [LUM-972](https://linear.app/lumogis/issue/LUM-972/keep-document-structure-on-ingest-word-tables-scanned-pages-page)
+**Last updated:** 2026-11-24 (finalised by verification)
+**Decided by:** claude-opus-5-5 (exploration (LUM-972)); finalised by verification
+**Linear:** LUM-972
 **Builds on:** ADR 277 (the outbound contacts of a default install)
-**Plan:** `.cursor/plans/LUM-972-keep-document-structure-on-ingest.plan.md`
-**Exploration:** `.cursor/explorations/LUM-972-ingest_document_structure.md`
-**Draft mirror:** `.cursor/adrs/LUM-972-ingest_document_structure.md`
 
 ## Context
 
@@ -32,7 +29,6 @@ Operational contracts that come with it:
 
 ## Alternatives Considered
 
-See `.cursor/explorations/LUM-972-ingest_document_structure.md`.
 - **Markdown + form-feed string contract:** smallest change, but page numbers and table rows would be inferred from text the document controls. Kept only as the fallback parser for `str` extractors.
 - **docling-core `HybridChunker`:** a new dependency plus a Hugging Face tokenizer download. The algorithm is ported instead.
 - **Docling extractor:** pulls in torch and model downloads. It stays an optional "Later" item, and the element list is its mapping target.
@@ -52,13 +48,13 @@ See `.cursor/explorations/LUM-972-ingest_document_structure.md`.
 - PDF tables remain paragraphs in this version.
 - OCR speed on arm64 is unmeasured (Pass 0 measured amd64 only), and the release smoke (`scripts/release/smoke/`) uploads plain text, so it does not exercise per-page OCR on either architecture. The per-file OCR budget bounds slow hardware: pages past it are skipped, and a library file is retried by the next Rescan.
 
-## Implementation notes (verify-plan 2026-11-24)
+## Implementation notes (verification 2026-11-24)
 
 - A document whose only content is headings becomes one chunk of its heading lines (the plan said trailing headings are dropped). Deliberate: a one-line Word title must not empty the old index of that file.
 - A re-read that skipped OCR pages does not replace an index the document already has when the file is unchanged, or when the partial read gave no chunks (`ingest_partial_ocr_kept_old_index`; `test_partial_ocr_never_replaces_a_complete_old_index`). The row stays as it was, so a later Rescan tries again. A new or changed file with some readable pages is still indexed and stored as version 1, as planned.
 - The embedding input always carries the full sanitised heading path. For an extreme path (6 headings of 200 characters) the chunker may have sized the chunk against a shortened prefix, so that one input can run past 512 tokens. It still fits the embedder's context window. Noted at the call site in `_ingest_chunked_text`.
 - A file whose read returns no result (transient failure, unstable or oversized file) keeps the folder throttle on, as a read file does. Slightly more conservative than the plan's "throttle only after a read".
-- `/verify-plan` fixed two chunker budget edges: a sentence that fitted later pieces but not the first one under pending heading lines was emitted whole over budget (now cut into words), and the cost of merged sibling sections is now counted on the joined text. The golden chunk output did not change, so `INGEST_VERSION` stays 2.
+- Verification fixed two chunker budget edges: a sentence that fitted later pieces but not the first one under pending heading lines was emitted whole over budget (now cut into words), and the cost of merged sibling sections is now counted on the joined text. The golden chunk output did not change, so `INGEST_VERSION` stays 2.
 - Measured on the test computer (AMD Ryzen 9 5900X VM, 6 vCPU, Ollama 0.40.14, `nomic-embed-text`): OCR 0.57 s/page at 200 DPI, +17 MB peak memory; a 32-text embed batch 0.21 s. Documents per hour during a re-read are set by the 10-files-a-minute throttle (about 600), not by OCR or embedding.
 
 ## Revisit conditions
@@ -69,7 +65,9 @@ See `.cursor/explorations/LUM-972-ingest_document_structure.md`.
 - LUM-532's before/after shows the new chunk size hurts recall → retune `max_tokens` / merge thresholds.
 
 ## Status history
-- 2026-11-24: Draft created by /explore (headless, LUM-972)
-- 2026-11-24: Revised during /review-plan --arbitrate R1 — heading lines kept once in the stored chunk text (critique R1 D1#3: removing them would have regressed keyword search on headings for every text source); the path prefix stays embedding-only.
-- 2026-11-24: Revised during /review-plan --arbitrate R2 — the vocabulary is converted from llama.cpp's phantom-space form before WordPiece (critique R2 D1#2, measured live: the literal vocabulary under-counted by up to 2×); the operational contracts (upsert-then-prune, no quarantine for library files, resumable re-read slices, partial OCR re-read, Form XObject text, OCR merge) are recorded in the Decision.
-- 2026-11-24: Finalised by /verify-plan --headless — implementation confirmed the decision. Corrected `EMBEDDER_MODEL` → `EMBEDDING_MODEL`; recorded that the start-up scan never re-reads (explicit `reread_older` flag), that Rescan re-mirrors shared copies, and that headings are sanitised; implementation notes added.
+- 2026-11-24: Draft created in exploration (headless, LUM-972)
+- 2026-11-24: Revised during plan review (round 1) — heading lines kept once in the stored chunk text (critique R1 D1#3: removing them would have regressed keyword search on headings for every text source); the path prefix stays embedding-only.
+- 2026-11-24: Revised during plan review (round 2) — the vocabulary is converted from llama.cpp's phantom-space form before WordPiece (critique R2 D1#2, measured live: the literal vocabulary under-counted by up to 2×); the operational contracts (upsert-then-prune, no quarantine for library files, resumable re-read slices, partial OCR re-read, Form XObject text, OCR merge) are recorded in the Decision.
+- 2026-11-24: Finalised by verification — implementation confirmed the decision. Corrected `EMBEDDER_MODEL` → `EMBEDDING_MODEL`; recorded that the start-up scan never re-reads (explicit `reread_older` flag), that Rescan re-mirrors shared copies, and that headings are sanitised; implementation notes added.
+- 2026-12-07: **Amended by [ADR 317](317-lum-1052-chunker-lost-text.md)** (LUM-1052). The chunker never drops source text: a heading with nothing after it is now written (as a section of its own), heading lines over the six-line or half-budget cap become a leading paragraph, a wide or split table header is written as a plain line, the stored heading line keeps every word, and `INGEST_VERSION` is 3. The version list moves to `services/ingest.py`; migration 090 is unchanged.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

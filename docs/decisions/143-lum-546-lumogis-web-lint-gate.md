@@ -8,15 +8,11 @@
 
 **Decided by:** as-shipped implementation (retrospective)
 
-**Finalised by:** /record-retro 2026-06-29 (Composer)
+**Finalised by:** retrospective 2026-06-29 (Composer)
 
 **Plan:** none — filed from LUM-520 verify follow-up; shipped on `claude/lum-546-web-lint-gate`
 
-**Exploration:** `.cursor/explorations/lum_546_lumogis_web_lint_gate_retro.md`
-
-**Draft mirror:** `.cursor/adrs/lum_546_lumogis_web_lint_gate.md`
-
-**Linear:** [LUM-546](https://linear.app/lumogis/issue/LUM-546)
+**Linear:** LUM-546
 
 **Related:** [ADR-140](140-lum-520-admin-panel-completion.md) (LUM-520 admin panel — lint debt filed during verify)
 
@@ -53,7 +49,7 @@ As-built changes:
 
 ## Linear linkage (Product OS)
 
-- **LUM-546** — recommend **`/linear-update apply-closure LUM-546 --done`** after merge evidence posted.
+- **LUM-546** — recommend **tracker update (LUM-546)** after merge evidence posted.
 
 ## Testing retrospective
 
@@ -65,4 +61,5 @@ As-built changes:
 
 ## Status history
 
-- 2026-06-29: Finalised by /record-retro; merged to `dev` at `15cb0ff43`.
+- 2026-06-29: Finalised by retrospective; merged to `dev` at `15cb0ff43`.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

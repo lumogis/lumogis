@@ -3,6 +3,7 @@
 .env.*.local
 !.env.example
 .env.bak-*
+.env.migrate.*
 .env.doctor-tmp-*
 .env.lum400-restart-e2e.bak
 .compose-root
@@ -18,12 +19,11 @@ venv/
 # LUM-320 — doctor --fix audit NDJSON (operator host; may contain paths)
 scripts/doctor/.audit/
 
-# Cursor IDE — local workspace (plans, skills, rules); not part of public
-# release trees. See docs/release/public-agpl-release-workflow.md.
+# Cursor IDE local workspace; not part of the source tree
 .cursor/
 
-# Claude Code — local workspace (slash commands); corpus lives in
-# lumogis-devtools/claude/ (symlink). Same split as .cursor.
+# Claude Code — local workspace (slash commands); the commands live in the maintainer
+# tooling checkout (symlinked). Same split as .cursor.
 .claude
 .claude/
 
@@ -70,12 +70,9 @@ ai-workspace/home-dns/
 # Tracked template: config/librechat.coldstart.yaml
 config/librechat.yaml
 
-# Internal maintainer-only notes — not part of the distributed source tree
+# Local audit notes; not tracked
 AUDIT-REPORT.md
 REMEDIATION-PLAN.md
-# docs/private/ — tracked on private main/dev; stripped from the public AGPL tree by
-# scripts/check-public-export.sh (do not gitignore — ignored paths cannot be added reliably).
-#
 # Operator runbooks (`docs/dev-cheatsheet.md`, `docs/connect-and-verify.md`): committed on
 # branch `dev` only. Branch `main` keeps both paths in .gitignore and does not track them.
 # Merges from `main` into `dev` may re-add those ignore lines — remove them on `dev` so the

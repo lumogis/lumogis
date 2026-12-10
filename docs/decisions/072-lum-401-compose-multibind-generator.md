@@ -3,12 +3,12 @@
 > Status: Active (numbering conflict)
 > Last reviewed: 2026-07-07
 > Verified against commit: 6c80e10
-> Notes: **`docs/decisions/072-lum-398-client-only-overlay.md`** also claims **ADR 072** in its title. Resolve by renumbering one document and sweeping references. Filename prefixes **053–161** are already taken (duplicate clusters on **053**, **059**, **060**, **061**, **063**, **064**, **072**, **074**, **098**, **101**, **147**, **154**, **156**, plus **`065-lum-320-*.md`** through **`161-lum-606-607-capture-inbox-archive.md`**). Pick a **non-colliding** new slug (for example **`162+`**) when renumbering—coordinate with any **`034-linear-evidence-index.md`** / **046** / **074** pair rename in the same pass—see `docs/_librarian/docs-inventory.md`.
+> Notes: **`docs/decisions/072-lum-398-client-only-overlay.md`** also claims **ADR 072** in its title. Resolve by renumbering one document and sweeping references. Filename prefixes **053–161** are already taken (duplicate clusters on **053**, **059**, **060**, **061**, **063**, **064**, **072**, **074**, **098**, **101**, **147**, **154**, **156**, plus **`065-lum-320-*.md`** through **`161-lum-606-607-capture-inbox-archive.md`**). Pick a **non-colliding** new slug (for example **`162+`**) when renumbering—coordinate with any **`034-linear-evidence-index.md`** / **046** / **074** pair rename in the same pass.
 
 **Status:** Finalised
 **Created:** 2026-05-29
 **Last updated:** 2026-05-30
-**Decided by:** `/explore --headless` (claude-opus-4-8-thinking-medium); implemented per `.cursor/plans/LUM-401-compose-multibind-generator.plan.md`; finalised by `/verify-plan` (2026-05-30)
+**Decided by:** exploration (claude-opus-4-8-thinking-medium); finalised by verification (2026-05-30)
 
 ## Context
 
@@ -31,8 +31,6 @@ Implementation: `orchestrator/compose_ingest_binds.py`, `orchestrator/config.py`
 - `python-on-whales` / `docker-py` — rejected (redundant with stack-control subprocess).
 - Named volume / broad `/host:ro` — rejected (wrong ingest semantics).
 
-Full detail: `.cursor/explorations/archived/LUM-401-compose-multibind-generator.md`.
-
 ## Consequences
 
 - **Easier:** operators add extra folders using host paths; auto tier + restart mounts binds when platform override exists.
@@ -47,6 +45,7 @@ Full detail: `.cursor/explorations/archived/LUM-401-compose-multibind-generator.
 
 ## Status history
 
-- 2026-05-29: Draft created by `/explore --headless` (LUM-401).
-- 2026-05-30: Revised during `/review-plan --arbitrate` R1.
-- 2026-05-30: Finalised by `/verify-plan` — implementation confirmed.
+- 2026-05-29: Draft created in exploration (LUM-401).
+- 2026-05-30: Revised during plan review R1.
+- 2026-05-30: Finalised by verification — implementation confirmed.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

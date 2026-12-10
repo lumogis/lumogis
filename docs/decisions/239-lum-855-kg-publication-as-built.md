@@ -3,10 +3,8 @@
 **Created:** 2026-11-07
 **Last updated:** 2026-11-07
 **Decided by:** as-shipped implementation (retrospective)
-**Finalised by:** /record-retro 2026-11-07
-**Plan:** `.cursor/plans/LUM-855-kg-agpl-relicence.plan.md` (the work was planned; this records what implementation found outside it)
-**Exploration:** `.cursor/explorations/kg_publication_as_built_retro.md`
-**Draft mirror:** `.cursor/adrs/kg_publication_as_built.md`
+**Finalised by:** retrospective 2026-11-07
+**Plan:** LUM-855 (the work was planned; this records what implementation found outside it)
 **Linear:** LUM-855
 **Corrects:** [ADR 229](229-lum-855-kg-agpl-relicence.md) §Context and §Provenance (the first-publication commit and date)
 
@@ -117,4 +115,5 @@ do. They are dead links, not disclosures, and are left as they are.
 
 ## Status history
 
-- 2026-11-07: Finalised by /record-retro (retrospective).
+- 2026-11-07: Finalised by retrospective.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

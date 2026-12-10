@@ -2,7 +2,7 @@
 **Status:** Finalised  
 **Created:** 2026-04-12  
 **Last updated:** 2026-04-15  
-**Decided by:** /explore (agent)
+**Decided by:** exploration (agent)
 
 ## Context
 
@@ -14,7 +14,7 @@ Provide **first-party, read-only graph exploration** using **Cytoscape.js**, dri
 
 ## Alternatives Considered
 
-- **vis-network** — faster MVP with physics defaults; not chosen as default due to weaker graph-theory tooling vs Cytoscape for path-centric UX (see exploration).
+- **vis-network** — faster MVP with physics defaults; not chosen as default due to weaker graph-theory tooling vs Cytoscape for path-centric UX.
 - **Sigma.js + Graphology** — better for very large graphs; deferred until scale is proven.
 - **Apache ECharts** — attractive if standardising all dashboard charts; otherwise heavier than a dedicated graph library.
 - **cosmos.gl** — high performance but incubating; spike only.
@@ -24,8 +24,6 @@ Provide **first-party, read-only graph exploration** using **Cytoscape.js**, dri
 - **AntV G6** — strong productised graph framework; heavier toolchain/bundle than extending Cytoscape for the current single-page app.
 - **Neo4j NVL** — embeddable WebGL stack; licence and npm-bundler friction vs MIT Cytoscape for AGPL core unless explicitly vetted.
 - **react-force-graph / React island** — viable if the project adopts a bundler for this surface; unnecessary while static Cytoscape meets requirements.
-
-Full evaluation: *(maintainer-local only; not part of the tracked repository)* (initial), *(maintainer-local only; not part of the tracked repository)* (full-featured page, 2026-04-15).
 
 ## Consequences
 
@@ -43,7 +41,8 @@ Full evaluation: *(maintainer-local only; not part of the tracked repository)* (
 
 ## Status history
 
-- 2026-04-12: Draft created by /explore
-- 2026-04-15: Revised during /review-plan --arbitrate R1 — primary UI changed from `GET /graph/viz` to `GET /graph/mgm` (unified management page with Alpine.js + Cytoscape.js). Core Cytoscape decision unchanged; the viz page remains but is no longer the primary linked surface.
-- 2026-04-15: Revisited by /explore — implementation now ships `/graph/viz` + Cytoscape; decision reaffirmed for "full-featured page" via **extension of Cytoscape** and bounded API (see v2 exploration).
-- 2026-04-15: Finalised by /verify-plan — implementation confirmed decision. All five passes delivered: `/graph/mgm` serving `graph_mgm.html` with Overview, Graph, Review Queue, and Settings tabs; Alpine.js + Cytoscape.js from CDN; hot-reload settings via `kg_settings` table; atomic stop-entity file writes; 23/23 tests passing. Finalised copy at `docs/decisions/009-knowledge_graph_visualization.md`.
+- 2026-04-12: Draft created in exploration
+- 2026-04-15: Revised during plan review (round 1) — primary UI changed from `GET /graph/viz` to `GET /graph/mgm` (unified management page with Alpine.js + Cytoscape.js). Core Cytoscape decision unchanged; the viz page remains but is no longer the primary linked surface.
+- 2026-04-15: Revisited by exploration — implementation now ships `/graph/viz` + Cytoscape; decision reaffirmed for "full-featured page" via **extension of Cytoscape** and bounded API (see v2 exploration).
+- 2026-04-15: Finalised by verification — implementation confirmed decision. All five passes delivered: `/graph/mgm` serving `graph_mgm.html` with Overview, Graph, Review Queue, and Settings tabs; Alpine.js + Cytoscape.js from CDN; hot-reload settings via `kg_settings` table; atomic stop-entity file writes; 23/23 tests passing. Finalised copy at `docs/decisions/009-knowledge_graph_visualization.md`.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

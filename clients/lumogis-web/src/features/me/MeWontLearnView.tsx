@@ -127,18 +127,18 @@ export function MeWontLearnView(): JSX.Element {
 
   return (
     <section data-testid="me-wont-learn">
-      <p className="mb-4 max-w-2xl text-sm text-muted-foreground">
+      <p className="mb-4 text-sm text-muted-foreground">
         When you delete an entry in What Lumogis knows, Lumogis keeps its names here so a
         re-read doesn&apos;t bring it back. Remove a name to let Lumogis learn it again.
       </p>
 
       {err && (
-        <Alert variant="destructive" className="mb-4 max-w-2xl">
+        <Alert variant="destructive" className="mb-4">
           <AlertDescription>{err}</AlertDescription>
         </Alert>
       )}
       {listQ.isPending && (
-        <LoadingPlaceholder label="Loading your list…" className="max-w-2xl">
+        <LoadingPlaceholder label="Loading your list…">
           <SkeletonText lines={5} />
         </LoadingPlaceholder>
       )}
@@ -330,7 +330,7 @@ function RereadOffer({
 
   const n = offer.docs.length;
   return (
-    <Alert role="status" data-testid="reread-offer" className="mb-4 max-w-2xl">
+    <Alert role="status" data-testid="reread-offer" className="mb-4">
       <AlertDescription className="flex flex-col gap-2">
         <p className="m-0">Removed “{offer.name}”. Lumogis can learn it again.</p>
         {offer.restored.map((c) => (

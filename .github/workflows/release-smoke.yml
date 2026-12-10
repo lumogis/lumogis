@@ -21,8 +21,8 @@
 # are never printed; the script redacts its own logs before they become artifacts
 # (artifacts of a public repository are public).
 #
-# Kept in lumogis-app for the export; every job is guarded on github.repository
-# (ADR 261) and on refs/heads/main. Third-party actions: immutable SHA pins (ADR 037).
+# Every job is guarded on `github.repository == 'lumogis/lumogis'` (ADR 261), so it runs
+# only in this repository, and on refs/heads/main. Third-party actions: immutable SHA pins (ADR 037).
 # No pull_request trigger, no inherited secrets, no top-level concurrency (the caller's
 # release-assets group already serialises releases).
 #

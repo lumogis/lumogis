@@ -47,7 +47,7 @@ def _report_upstream_error(config: BridgeConfig, exc: BaseException) -> None:
         if status == 401:
             _stderr(
                 "MCP token rejected — mint a new lmcp_… token "
-                "(see docs/private/ops/connect-and-verify.md Step 9d)"
+                "(Lumogis Web → Settings → Connected AI apps)"
             )
         elif status == 403:
             _stderr(

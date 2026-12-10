@@ -1,0 +1,54 @@
+# LUM-60 — slim GitHub Actions stack: no Ollama, no public-rc graph sidecars.
+# Merge last: docker compose -f docker-compose.yml -f tests/compose/docker-compose.web-e2e-ci.yml ...
+# `tests/compose/docker-compose.test.yml` used to include the base file, which GHA Compose rejected
+# (`services.orchestrator conflicts with imported resource`). Pin orchestrator test env here.
+#
+# Bootstrap + Playwright smoke credentials must be supplied by the host environment
+# (CI secrets) so they match; see the web-e2e workflow.
+# Email must satisfy LoginRequest / EmailStr validation (example.com OK; .test rejected).
+services:
+  orchestrator:
+    env_file:
+      - config/test.env.example
+    depends_on: !override
+      qdrant:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      stack-control:
+        condition: service_started
+    environment:
+      COMPOSE_FILE: docker-compose.yml:tests/compose/docker-compose.web-e2e-ci.yml
+      GRAPH_MODE: disabled
+      # `config/test.env.example` above points POSTGRES_HOST/PORT at 127.0.0.1:5433 for
+      # HOST-side pytest (the published port). In-container that address is nothing, and
+      # the entrypoint does not fail fast on it: migrations wait 120s, the default-user
+      # remap waits another 120s, then the Ollama block below burns a third. Core never
+      # binds :8000 inside the 300s start_period and compose reports it unhealthy — the
+      # healthcheck is a bystander. `tests/compose/docker-compose.test.yml` carries exactly this
+      # override for exactly this reason ("otherwise Core/lumogis-graph crash-loop on
+      # boot"); this overlay pins the same env_file but does not merge that file (it
+      # used to include the base file, which GHA Compose rejected), so the override has
+      # to be repeated here. Never pin that env_file
+      # without these two lines.
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      # Slim stack has no Ollama (ADR-064). LUM-414 Playwright needs session_end -> sessions row.
+      LUMOGIS_RC_SESSION_END_STUB: "true"
+      # ...and because there is no Ollama, the entrypoint's readiness wait (60x2s) plus
+      # its embedding/chat model pulls are 120s of guaranteed-futile startup on every
+      # run. tests/compose/docker-compose.test-doctor.yml sets this for the same reason.
+      OLLAMA_SKIP_WAIT: "true"
+      LUMOGIS_BOOTSTRAP_ADMIN_EMAIL: ${LUMOGIS_BOOTSTRAP_ADMIN_EMAIL}
+      LUMOGIS_BOOTSTRAP_ADMIN_PASSWORD: ${LUMOGIS_BOOTSTRAP_ADMIN_PASSWORD}
+      LUMOGIS_WEB_SMOKE_EMAIL: ${LUMOGIS_WEB_SMOKE_EMAIL}
+      LUMOGIS_WEB_SMOKE_PASSWORD: ${LUMOGIS_WEB_SMOKE_PASSWORD}
+
+  stack-control:
+    environment:
+      COMPOSE_FILE: docker-compose.yml:tests/compose/docker-compose.web-e2e-ci.yml
+
+  # Host psql for onboarding_dismiss_persists reset (Playwright on GHA runner).
+  postgres:
+    ports:
+      - "127.0.0.1:5432:5432"

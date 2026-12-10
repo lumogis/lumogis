@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Local dependency vulnerability audit (npm audit + pip-audit). No paid services.
-# Requires: python3, npm when auditing JS (Node ≥ 20 per web client). Network for advisory DBs.
+# Requires: python3 (3.11+ to bootstrap pip-audit; PYTHON selects the interpreter), npm when auditing JS (Node ≥ 20 per web client). Network for advisory DBs.
 #
 # Optional env:
 #   AUDIT_SKIP_NPM=1 — pip-audit only.
@@ -13,7 +13,8 @@
 #
 # pip-audit is bootstrapped from the hashed lock scripts/requirements-security-audit.txt with
 # --require-hashes (ADR-097 convention; inputs and the recompile command are in
-# scripts/requirements-security-audit.in). The venv is rebuilt when the lock changes.
+# scripts/requirements-security-audit.in) by scripts/ensure_audit_venv.sh, which needs Python 3.11+
+# (PYTHON selects the interpreter). The venv is rebuilt when the lock changes.
 #
 # npm allowlist (narrow, fail-closed, expiring): the table lives in scripts/npm_audit_allowlist.py
 # (ALLOWLIST). Currently one entry:
@@ -54,20 +55,8 @@ ensure_pip_audit() {
   if command -v pip-audit >/dev/null 2>&1; then
     PIP_AUDIT_BIN=(pip-audit)
   else
-    require_cmd python3
-    local lock="$ROOT/scripts/requirements-security-audit.txt"
-    local stamp="$PIP_AUDIT_VENV/.lock-sha256"
-    local want
-    [[ -f "$lock" ]] || die "audit_local: missing $lock"
-    want="$(sha256sum "$lock" | cut -d' ' -f1)"
-    if [[ ! -x "$PIP_AUDIT_VENV/bin/pip-audit" ]] || [[ "$(cat "$stamp" 2>/dev/null)" != "$want" ]]; then
-      printf 'audit_local: bootstrapping pip-audit into %s from the hashed lock\n' "$PIP_AUDIT_VENV"
-      rm -rf "$PIP_AUDIT_VENV"
-      python3 -m venv "$PIP_AUDIT_VENV"
-      # --require-hashes: every package, transitive ones included, must match the lock.
-      "$PIP_AUDIT_VENV/bin/pip" install -q --require-hashes -r "$lock"
-      printf '%s\n' "$want" >"$stamp"
-    fi
+    PYTHON="${PYTHON:-python3}" bash "$ROOT/scripts/ensure_audit_venv.sh" "$PIP_AUDIT_VENV" ||
+      die "audit_local: could not set up pip-audit (see above)"
     PIP_AUDIT_BIN=("$PIP_AUDIT_VENV/bin/pip-audit")
   fi
   printf 'audit_local: using %s (%s)\n' "${PIP_AUDIT_BIN[0]}" "$("${PIP_AUDIT_BIN[@]}" --version 2>&1)"

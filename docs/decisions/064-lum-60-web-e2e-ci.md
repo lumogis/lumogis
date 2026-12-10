@@ -2,7 +2,7 @@
 
 **Status:** Finalised
 **Created:** 2026-05-23
-**Finalised:** 2026-05-23 — `/verify-plan --headless` (implementation confirmed)
+**Finalised:** 2026-05-23 — verification (implementation confirmed)
 
 ## Context
 
@@ -41,7 +41,8 @@ Current e2e specs **do not** call streaming **`/v1/chat`** completions; **`LUMOG
 
 ## Status history
 
-- 2026-05-23: Draft in `.cursor/adrs/web-e2e-ci.md` from `/explore` + `/review-plan --arbitrate` R1.
-- 2026-05-23: Finalised as **ADR-064** — `/verify-plan --headless` LUM-60 (workflow + compose overlay + docs).
+- 2026-05-23: Draft from exploration + plan review R1.
+- 2026-05-23: Finalised as **ADR-064** — verification LUM-60 (workflow + compose overlay + docs).
 - 2026-05-31: Nightly **`schedule`** trigger removed from **`.github/workflows/web-e2e.yml`**; live triggers are **`pull_request`** + **`workflow_dispatch`** only. **`CONTRIBUTING.md`** and **`docs/testing/automated-test-strategy.md`** updated to match.
 - 2026-11-23: **Amended by [ADR 284](284-lum-1011-browser-tests-every-push.md)** (LUM-1011). The lane runs on every push to `dev`, on PRs into `main` and by hand, with no `ci:run-web-e2e` label, on the self-hosted runner (the public export rewrites it to `ubuntu-latest`). It uses a fresh, unclaimed per-run stack with Docker-assigned ports and generated credentials, so it no longer reads the `LUMOGIS_WEB_SMOKE_*` secrets. The slim allowlist (no Ollama, `GRAPH_MODE=disabled`) is unchanged.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

@@ -3,3 +3,4 @@
 # directly belong here; anything with an entrypoint role must be 100755.
 scripts/backup/lib/common.sh  # library, sourced by scripts/backup/*.sh, never executed
 scripts/backup/lib/files.sh  # library, sourced by scripts/backup/*.sh, never executed
+scripts/public-export-lists.sh  # library, sourced by the export scripts, never executed (LUM-1065)

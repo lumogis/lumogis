@@ -7,7 +7,9 @@ with its rows (repeating it when a table continues into the next chunk), merges
 small neighbouring sections, and carries each chunk's heading path. The path is
 embedded with the text (``Chunk.embed_text``) but not stored in ``Chunk.text``;
 each heading's own line is stored once, in the first chunk after it, so headings
-stay keyword-searchable.
+stay keyword-searchable. No word of the source is dropped: text that does not fit
+its structured form (a wide table header, a split row's header, heading lines over
+the caps or at the end of a document) is written as a plain paragraph (LUM-1052).
 
 Credits (ideas only, no code copied): the heading stack, ``merge_peers``,
 ``repeat_table_header`` and ``contextualize`` follow docling-core (MIT, pinned
@@ -125,6 +127,7 @@ class _Unit:
     cost: int = 0
     table: "_Table | None" = None
     row_index: int = 0  # data-row index inside its table
+    cells: tuple[str, ...] = ()  # source cells of a row unit
 
 
 @dataclass
@@ -157,6 +160,11 @@ class _Piece:
 
 def _heading_line(level: int, text: str) -> str:
     return "#" * level + " " + text
+
+
+def _plain_cells(cells: Sequence[str]) -> str:
+    """Source cells as one plain line: whitespace collapsed, empty cells dropped, ``|`` kept."""
+    return " | ".join(c for c in (" ".join(str(x).split()) for x in cells) if c)
 
 
 def _blocks_text(units: list[_Unit], *, repeat_header: bool) -> str:
@@ -300,7 +308,11 @@ def chunk_elements(
     def new_unit_section() -> _Section:
         nonlocal current
         if current is None:
-            current = _Section(path=path_now(), heads=list(pending[-_PATH_MAX_DEPTH:]), units=[])
+            current = _Section(path=path_now(), heads=list(pending), units=[])
+            if len(pending) > _PATH_MAX_DEPTH:
+                # Too many lines for a heading block: all of them become body text.
+                current.heads = []
+                current.units.append(_Unit(kind="para", text="\n".join(pending), page=None))
             pending.clear()
             sections.append(current)
         return current
@@ -312,7 +324,8 @@ def chunk_elements(
             while stack and stack[-1][0] >= level:
                 stack.pop()
             stack.append((level, text))
-            pending.append(_heading_line(level, text))
+            # The path is truncated; the stored line keeps every word.
+            pending.append(_heading_line(level, " ".join(el.text.split())))
             current = None  # a heading always starts a new section
             continue
         if el.kind == "table":
@@ -341,6 +354,7 @@ def chunk_elements(
                             page=el.page,
                             table=tbl,
                             row_index=ri,
+                            cells=row,
                         )
                     )
             continue
@@ -353,13 +367,11 @@ def chunk_elements(
         else:
             sec.units.append(_Unit(kind="para", text=text, page=el.page))
 
-    # A document of headings only (a one-line Word title, say) would otherwise index
-    # nothing, and a re-read would delete what the old pipeline had indexed.
-    if not sections and pending:
+    # Heading lines left at the end (a closing "Signatures", or a document of headings
+    # only) would otherwise be in no chunk, and a re-read would delete what was indexed.
+    if pending:
         sections.append(_Section(path=path_now(), heads=[], units=[]))
-        sections[-1].units.append(
-            _Unit(kind="para", text="\n".join(pending[-_PATH_MAX_DEPTH:]), page=None)
-        )
+        sections[-1].units.append(_Unit(kind="para", text="\n".join(pending), page=None))
         pending.clear()
 
     # --- 4-5: pack each section into pieces ----------------------------------
@@ -397,10 +409,13 @@ def chunk_elements(
                 len(sec.path),
                 max_hdr,
             )
-        if heads_cost > max_tokens // 2 and len(sec.heads) > 1:
-            sec.heads = sec.heads[-1:]
-            heads_text = "\n".join(sec.heads)
-            heads_cost = count(heads_text)
+        # Heading lines over half the budget are packed as body text, not repeated
+        # as a block. The precedence above keeps using their cost.
+        if heads_cost > max_tokens // 2:
+            sec.units.insert(0, _Unit(kind="para", text=heads_text, page=None, cost=heads_cost))
+            sec.heads = []
+            heads_text = ""
+            heads_cost = 0
             warn_once(
                 "budget",
                 "chunking_budget_reduced path_len=%d header_tokens=%d",
@@ -414,16 +429,28 @@ def chunk_elements(
         for tbl in {id(u.table): u.table for u in sec.units if u.table is not None}.values():
             if tbl.header_cost * 2 > max_tokens - base - heads_cost:
                 warn_once("row", "chunking_oversized_row header_tokens=%d", tbl.header_cost)
+                # An all-empty header or row falls back to its old text (bare pipes),
+                # so that output is the same as before LUM-1052.
+                htext = _plain_cells(tbl.header)
+                first_row = next(
+                    (i for i, u in enumerate(sec.units) if u.table is tbl and u.kind == "row"),
+                    None,
+                )
+                if first_row is not None and htext:
+                    # The header is not repeated, so write it once before its rows.
+                    page = sec.units[first_row].page
+                    sec.units.insert(
+                        first_row, _Unit(kind="para", text=htext, page=page, cost=count(htext))
+                    )
                 for u in sec.units:
                     if u.table is tbl and u.kind == "row":
-                        cells = [c for c in re.split(r"\s*\|\s*", u.text.strip("| ")) if c != ""]
                         u.kind = "para"
-                        u.text = " | ".join(cells) if cells else u.text
+                        u.text = _plain_cells(u.cells) or u.text
                         u.cost = count(u.text)
                         u.table = None
                     elif u.table is tbl and u.kind == "header_only":
                         u.kind = "para"
-                        u.text = " | ".join(tbl.header)
+                        u.text = htext or " | ".join(tbl.header)
                         u.cost = count(u.text)
                         u.table = None
 
@@ -472,9 +499,12 @@ def chunk_elements(
                     avail_first = max(avail_rest - (heads_cost if first_chunk else 0), 1)
                     plain = u.text
                     if u.kind == "row":
-                        plain = " | ".join(
-                            c for c in re.split(r"\s*\|\s*", u.text.strip("| ")) if c != ""
-                        )
+                        plain = _plain_cells(u.cells) or u.text
+                        header = ""
+                        if u.table is not None and (u.row_index == 0 or repeat_header):
+                            header = _plain_cells(u.table.header)
+                        if header:
+                            plain = header + "\n" + plain
                         warn_once("row", "chunking_oversized_row header_tokens=%d", 0)
                     split = _split_oversized(plain, avail_first, avail_rest, count)
                     for k, (piece_text, over) in enumerate(split):

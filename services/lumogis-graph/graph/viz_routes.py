@@ -2,15 +2,14 @@
 # Copyright (C) 2026 Proptagon Pty Ltd
 """M4 visualization API endpoints.
 
-Read-only, bounded, user-scoped graph queries for the Cytoscape.js viz page.
+Read-only, bounded, user-scoped graph queries for graph views.
 
 Endpoints
 ---------
 GET /graph/ego    — ego network for a named entity
 GET /graph/path   — shortest path between two named entities
-GET /graph/search — entity name autocomplete for the viz search box
-GET /graph/stats  — summary stats for the viz page header
-GET /graph/viz    — serves the standalone HTML visualization page
+GET /graph/search — entity name autocomplete
+GET /graph/stats  — summary stats
 
 Auth model
 ----------
@@ -33,14 +32,12 @@ No endpoint raises 5xx for graph unavailability — only for auth/input errors.
 import logging
 import os
 import time
-from pathlib import Path
 
 from auth import UserContext
 from auth import get_user
 from fastapi import APIRouter
 from fastapi import HTTPException
 from fastapi import Request
-from fastapi.responses import FileResponse
 from visibility import visible_cypher_fragment
 from visibility import visible_filter
 
@@ -51,9 +48,6 @@ from graph.schema import COOCCURRENCE_THRESHOLD
 _log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/graph", tags=["graph"])
-
-_STATIC_DIR = Path(__file__).parent.parent.parent / "static"
-_VIZ_HTML = _STATIC_DIR / "graph_viz.html"
 
 
 def _max_nodes() -> int:
@@ -597,23 +591,3 @@ def get_stats(request: Request):
         "top_entities": top_entities,
         "cooccurrence_threshold": config.get_cooccurrence_threshold(),
     }
-
-
-# ---------------------------------------------------------------------------
-# GET /graph/viz  — serve the standalone visualization page
-# ---------------------------------------------------------------------------
-
-
-@router.get("/viz")
-def graph_viz(request: Request):
-    """Serve the Cytoscape.js knowledge graph visualization page."""
-    _require_auth(request)
-    if not _VIZ_HTML.exists():
-        raise HTTPException(
-            status_code=404,
-            detail=(
-                "Visualization page not found. "
-                "Check that orchestrator/static/graph_viz.html exists."
-            ),
-        )
-    return FileResponse(_VIZ_HTML, media_type="text/html")

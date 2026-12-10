@@ -3,10 +3,8 @@
 **Status:** Finalised
 **Created:** 2026-06-06
 **Last updated:** 2026-06-15
-**Decided by:** `/explore LUM-128`; revised per Thomas review 2026-06-06; implementation verified `/verify-plan LUM-128`
+**Decided by:** exploration (LUM-128); revised per Thomas review 2026-06-06; implementation verified verification (LUM-128)
 **Linear issue:** LUM-128 (parent LUM-122)
-**Exploration:** `.cursor/explorations/LUM-128-continue-site-pattern.md`
-**Plan:** `.cursor/plans/archived/LUM-128-continue-site-pattern.plan.md`
 
 ## Context
 
@@ -27,7 +25,7 @@ Adopt a **phased sync-generator Continue Site** in the AGPL orchestrator (**slic
    > Within a single `ask()` / `ask_stream()` invocation, `SessionState.messages` is never observable as *assistant appended, tool results missing*. A tool round goes from *N* to *N+1+K* in one `replace()`.
 
    Shallow `tuple` wrap is sufficient (reassignment-atomicity); deep-copy only if tests prove provider in-place dict mutation.
-4. Mark SITE_PRE_REQUEST with a **comment-only** seam for future LUM-122 compaction — **no** `compaction_state` stub until LUM-122 `/explore` locks snapshot shape.
+4. Mark SITE_PRE_REQUEST with a **comment-only** seam for future LUM-122 compaction — **no** `compaction_state` stub until LUM-122 exploration locks snapshot shape.
 5. **Do not** convert to `async def` session generators in v1 — sync LLM providers; FastAPI `StreamingResponse` threadpool unchanged. Non-streaming `ask()` discards cheap `StreamEvent` instances via `_finish_session_loop()`.
 
 **Slice B:** `on_loop_event(event, state)` callback at each continue site; `_run_session_loop` returns `(SessionTerminal, SessionState)`.
@@ -42,8 +40,6 @@ Adopt a **phased sync-generator Continue Site** in the AGPL orchestrator (**slic
 - **Status quo with defensive rollback** — rejected: no named sites for LUM-122.
 - **LangGraph / external FSM** — rejected: new dependency, disproportionate for `MAX_TOOL_ROUNDS=2`.
 - **Slices C/D (compaction/denial stubs in LUM-128)** — rejected: negative work before LUM-122 shape is known.
-
-Full analysis: `.cursor/explorations/archived/LUM-128-continue-site-pattern.md`
 
 ## Consequences
 
@@ -72,7 +68,8 @@ Full analysis: `.cursor/explorations/archived/LUM-128-continue-site-pattern.md`
 
 ## Status history
 
-- 2026-06-06: Draft created by /explore LUM-128
+- 2026-06-06: Draft created in exploration (LUM-128)
 - 2026-06-06: Revised — foundation framing, transcript invariant, slices A–B only, drop v1 stubs (Thomas review)
-- 2026-06-15: Revised during /review-plan --arbitrate R1 — Slice B integration is `on_loop_event(event, state)` callback; generator returns `(SessionTerminal, SessionState)`.
-- 2026-06-15: Finalised by /verify-plan — implementation confirmed decision (slices A–B shipped).
+- 2026-06-15: Revised during plan review (round 1) — Slice B integration is `on_loop_event(event, state)` callback; generator returns `(SessionTerminal, SessionState)`.
+- 2026-06-15: Finalised by verification — implementation confirmed decision (slices A–B shipped).
+- 2026-12-07: References reworded for the public tree (no change to the decision).

@@ -11,10 +11,7 @@ on:
   # that kept `dev` uncovered no longer applies.
   #
   # It mattered: `dev` sat red on `ruff format --check` from before the LUM-793
-  # merge until 2026-08-04, and nothing looked. The pre-promotion gate
-  # (scripts/release-preflight.sh) still runs — it fails in seconds, before an
-  # RC branch exists, where this fails minutes later — but it is now a second
-  # net rather than the only one.
+  # merge until 2026-08-04, and nothing looked.
   #
   # The cost that remains is the laptop's CPU while its owner is using it. If
   # that bites, scope the Docker-heavy lanes (doctor-integration,
@@ -105,9 +102,9 @@ jobs:
           --health-timeout 5s
           --health-retries 12
       # Greenmail IMAP/SMTP for test_lum811_verification's live mailbox tests
-      # (same image as scripts/verify_lum_811.sh). LUM811_REQUIRE stays unset:
+      # (same image as scripts/verify-email-live.sh). LUM811_REQUIRE stays unset:
       # it would also unlock the p95 parse benchmark and the image's Python
-      # floor, which belong to `make verify-lum-811`. A configured but
+      # floor, which belong to `make verify-email-live`. A configured but
       # unreachable host still fails under LUMOGIS_REQUIRE_INTEGRATION_DB.
       greenmail:
         image: greenmail/standalone:2.1.0
@@ -151,9 +148,6 @@ jobs:
       - name: LUM-60 — web-e2e path script syntax
         run: bash -n .github/scripts/web-e2e-paths.sh
 
-      - name: LUM-788 — release pre-flight contract tests
-        run: bash scripts/test-release-preflight.sh
-
       - name: LUM-873 — audit_local.sh contract tests (both halves always run)
         run: bash scripts/test-audit-local.sh
 
@@ -169,9 +163,8 @@ jobs:
           shellcheck .github/scripts/run-with-memory-watchdog.sh
           shellcheck .github/scripts/test-run-with-memory-watchdog.sh
           shellcheck .github/scripts/test-security-audit-paths.sh
-          shellcheck scripts/release-preflight.sh
-          shellcheck scripts/test-release-preflight.sh
           shellcheck scripts/audit_local.sh
+          shellcheck scripts/ensure_audit_venv.sh
           shellcheck scripts/test-audit-local.sh
 
       # NO `cache:` ON ANY setup-* STEP IN THIS FILE — deliberate, do not re-add.
@@ -373,7 +366,7 @@ jobs:
       # LUM-379 — report changed-line coverage via diff-cover (advisory; no --fail-under).
       # PR-only (needs a base to diff against). lcov SF paths are emitted relative to each
       # test CWD, so prefix them to repo-relative before diff-cover matches the git diff.
-      # Exemptions (migrations / generated / vendored) are documented in CONTRIBUTING.md.
+      # Exemptions (migrations / generated / vendored) are documented in docs/development/testing.md.
       # Required --fail-under=80 gate deferred until LUM-384 matrix + burn-in (Linear child).
       - name: LUM-379 — changed-line coverage report (diff-cover, advisory)
         if: github.event_name == 'pull_request'
@@ -386,7 +379,7 @@ jobs:
           test -f coverage-stack-control.lcov || { echo "missing coverage-stack-control.lcov" >&2; exit 1; }
           sed -i 's#^SF:#SF:orchestrator/#' coverage-orchestrator.lcov
           sed -i 's#^SF:#SF:stack-control/#' coverage-stack-control.lcov
-          # Advisory only — omit --fail-under until required gate is promoted (see CONTRIBUTING.md).
+          # Advisory only — omit --fail-under until required gate is promoted (see docs/development/testing.md).
           diff-cover coverage-orchestrator.lcov coverage-stack-control.lcov \
             --compare-branch "$BASE_SHA" \
             --show-uncovered \
@@ -394,19 +387,6 @@ jobs:
             --exclude '*/alembic/*' \
             --exclude '*/generated/*' \
             --exclude '*/vendor/*'
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          # Deliberately NOT cached: the two steps below run plain node/bash
-          # scripts with no `npm ci`, so an npm cache here would key on a
-          # lockfile this job never installs and buy nothing. Do not "fix".
-
-      - name: LUM-429 — coverage matrix format + feature-ids.json
-        run: make coverage-matrix-check
-
-      - name: ADR numbering — no new duplicate numbers
-        run: make adr-check
 
       - name: LUM-784 — shell scripts are 100755 in the git index
         run: make exec-bit-check
@@ -523,9 +503,23 @@ jobs:
           context: .
           file: orchestrator/Dockerfile
           # The name docker-compose.yml gives a local build in project `lumogis`
-          # (LUM-980), which docker-compose.egress-guard-test.yml defaults to.
+          # (LUM-980), which tests/compose/docker-compose.egress-guard-test.yml defaults to.
           tags: ghcr.io/lumogis/lumogis-orchestrator:dev-lumogis
           load: true
+
+      # The tests run on the host and import orchestrator modules. The laptop
+      # runner's system python3 has no pytest; this job only runs on pull
+      # requests, so that went unseen until the 0.17.0 RC PR.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install orchestrator deps and pytest
+        # LUM-874: install into the runner's on-disk temp dir, not the VM's
+        # RAM-backed /tmp. Install steps only.
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: pip install -r orchestrator/requirements.txt -r orchestrator/requirements-dev.txt
 
       - name: Scoped egress guard (real allowlist / blocked off-list / reachable control)
         env:
@@ -865,7 +859,7 @@ jobs:
     # LUM-1012 follow-up (in-code): this job has the same shape backup-integration had before
     # LUM-1012 (fixed project `lumogis-test`, per-ref concurrency), so a dev and a main run can
     # collide on the shared daemon. Fix pattern: BACKUP_ROUNDTRIP_PROJECT +
-    # docker-compose.backup-roundtrip.yml + .github/scripts/sweep-stale-ci-stacks.sh (sweep and
+    # tests/compose/docker-compose.backup-roundtrip.yml + .github/scripts/sweep-stale-ci-stacks.sh (sweep and
     # --teardown). When a third lane adopts it, pick one owner-variable name
     # (LUMOGIS_E2E_OWNER and LUMOGIS_BACKUP_ROUNDTRIP_OWNER are the same idea).
     concurrency:
@@ -968,7 +962,7 @@ jobs:
         shell: bash
         env:
           COMPOSE_PROJECT_NAME: lumogis-test
-          COMPOSE_FILE: docker-compose.yml:docker-compose.test-doctor.yml
+          COMPOSE_FILE: docker-compose.yml:tests/compose/docker-compose.test-doctor.yml
         run: |
           set +e
           cd "$GITHUB_WORKSPACE"
@@ -1044,7 +1038,7 @@ jobs:
 
       # Fail fast on a host that is already short of memory, before anything is built or started.
       # 1280 MB = the sampled peaks of one round trip (about 0.7 GB with a full Core's 320 MiB for the
-      # orchestrator) x 1.5, rounded up to 256 MB (docker-compose.backup-roundtrip.yml header).
+      # orchestrator) x 1.5, rounded up to 256 MB (tests/compose/docker-compose.backup-roundtrip.yml header).
       - name: Preflight (memory)
         if: steps.paths.outputs.should_run == 'true' && runner.environment == 'self-hosted'
         run: |
@@ -1075,10 +1069,10 @@ jobs:
           set +e
           cd "$GITHUB_WORKSPACE"
           if [[ -f docker-compose.falkordb.yml ]]; then
-            export COMPOSE_FILE=docker-compose.yml:docker-compose.falkordb.yml:docker-compose.backup-roundtrip.yml:docker-compose.backup-roundtrip.falkordb.yml
+            export COMPOSE_FILE=docker-compose.yml:docker-compose.falkordb.yml:tests/compose/docker-compose.backup-roundtrip.yml:tests/compose/docker-compose.backup-roundtrip.falkordb.yml
             services="backup falkordb orchestrator postgres qdrant"
           else
-            export COMPOSE_FILE=docker-compose.yml:docker-compose.backup-roundtrip.yml
+            export COMPOSE_FILE=docker-compose.yml:tests/compose/docker-compose.backup-roundtrip.yml
             services="backup orchestrator postgres qdrant"
           fi
           docker compose --env-file config/test.env.example ps -a

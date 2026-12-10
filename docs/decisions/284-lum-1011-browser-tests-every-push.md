@@ -2,11 +2,8 @@
 **Status:** Finalised
 **Created:** 2026-11-23
 **Last updated:** 2026-12-03
-**Decided by:** claude-opus-5-5 (/explore --headless LUM-1011); revised at /review-plan --arbitrate R1; finalised by /verify-plan --headless
-**Linear:** [LUM-1011](https://linear.app/lumogis/issue/LUM-1011/browser-tests-run-on-every-push-to-dev-on-a-fresh-stack-with-an-admin)
-**Plan:** `.cursor/plans/LUM-1011-browser-tests-every-push.plan.md`
-**Exploration:** `.cursor/explorations/LUM-1011-browser_tests_every_push.md`
-**Draft mirror:** `.cursor/adrs/LUM-1011-browser_tests_every_push.md`
+**Decided by:** claude-opus-5-5 (exploration (LUM-1011)); revised at plan review (round 1); finalised by verification
+**Linear:** LUM-1011
 **Amends:** [ADR 064](064-lum-60-web-e2e-ci.md) (triggers, label gate, runner and secret handling)
 
 ## Context
@@ -23,7 +20,6 @@ A JSON-reporter script (`clients/lumogis-web/scripts/playwright-skip-summary.mjs
 
 ## Alternatives Considered
 
-See `.cursor/explorations/LUM-1011-browser_tests_every_push.md`.
 - Fixed off-default ports + a concurrency group: rejected in ADR 257, because a leftover container breaks the next run.
 - Stay on `ubuntu-latest`: billed minutes and a cold build on every push. This is the **fallback** if the measured runs show the runner host cannot carry a second stack.
 - Docker-in-Docker: privileged, with a cold cache (ADR 064).
@@ -51,7 +47,8 @@ See `.cursor/explorations/LUM-1011-browser_tests_every_push.md`.
 - The runner moves off the shared daemon (per-runner VMs) → fixed ports become acceptable again; keep Docker-assigned ports anyway unless they cost something.
 
 ## Status history
-- 2026-11-23: Draft created by /explore
-- 2026-11-23: Revised during /review-plan --arbitrate R1: a push always runs (a diff gate with cancel-in-progress could skip untested commits); CI-only project prefix, ownership label and memory caps; no embedder on the lane (document sharing skipped, isolation rows seeded); allowlist keyed by spec; both runners may be busy; smoke secrets retired from this lane only.
-- 2026-11-23: Finalised by /verify-plan — implementation confirmed the decision. Memory caps were set from sampled peaks (orchestrator 1 GiB, Postgres and Qdrant 512 MiB, Caddy and stack-control 256 MiB, Lumogis Web 128 MiB). The measured Playwright time triggered the plan's longer limits (job 50 min, Playwright step 40). The new chat spec found a real bug (clicking Stop sent the message again, because Stop and Send were one reused `<button>` node); verification fixed it in `ChatComposer.tsx` with a `key` per button, so no allowlist entry is needed for it. Still open at finalisation: the first run on the real self-hosted runner (it needs a push), which also takes the concurrent-load memory measurement behind the `ubuntu-latest` revisit condition.
-- 2026-12-03: Re-verified by /verify-plan after the cycle 2 merge. The lane has run on every `dev` push on the self-hosted runner: five of six runs green (304–332 passed, every skip allowlisted, the claim and the member seed ran, the admin and two-member specs ran). Both runner revisit conditions have fired once. On 2026-12-01 (run 46629810259) a host OOM killed the lane first, as `oom_score_adj: 500` intends, and then the live dev stack's Ollama (5.2 GB resident): a non-lane OOM kill. And the job took 33–37 min on five consecutive `dev` runs, over the 30 min trigger for the `@journey` split, with the Playwright step at 32–36 min against its 40 min limit. The decisions those conditions call for are open: the runner on LUM-1025, the split in LUM-1011's Later section.
+- 2026-11-23: Draft created in exploration
+- 2026-11-23: Revised during plan review (round 1): a push always runs (a diff gate with cancel-in-progress could skip untested commits); CI-only project prefix, ownership label and memory caps; no embedder on the lane (document sharing skipped, isolation rows seeded); allowlist keyed by spec; both runners may be busy; smoke secrets retired from this lane only.
+- 2026-11-23: Finalised by verification — implementation confirmed the decision. Memory caps were set from sampled peaks (orchestrator 1 GiB, Postgres and Qdrant 512 MiB, Caddy and stack-control 256 MiB, Lumogis Web 128 MiB). The measured Playwright time triggered the plan's longer limits (job 50 min, Playwright step 40). The new chat spec found a real bug (clicking Stop sent the message again, because Stop and Send were one reused `<button>` node); verification fixed it in `ChatComposer.tsx` with a `key` per button, so no allowlist entry is needed for it. Still open at finalisation: the first run on the real self-hosted runner (it needs a push), which also takes the concurrent-load memory measurement behind the `ubuntu-latest` revisit condition.
+- 2026-12-03: Re-verified by verification after the cycle 2 merge. The lane has run on every `dev` push on the self-hosted runner: five of six runs green (304–332 passed, every skip allowlisted, the claim and the member seed ran, the admin and two-member specs ran). Both runner revisit conditions have fired once. On 2026-12-01 (run 46629810259) a host OOM killed the lane first, as `oom_score_adj: 500` intends, and then the live dev stack's Ollama (5.2 GB resident): a non-lane OOM kill. And the job took 33–37 min on five consecutive `dev` runs, over the 30 min trigger for the `@journey` split, with the Playwright step at 32–36 min against its 40 min limit. The decisions those conditions call for are open: the runner on LUM-1025, the split in LUM-1011's Later section.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

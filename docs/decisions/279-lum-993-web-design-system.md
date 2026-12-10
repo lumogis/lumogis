@@ -2,9 +2,8 @@
 **Status:** Finalised (canonical copy: `docs/decisions/279-lum-993-web-design-system.md`)
 **Created:** 2026-11-17
 **Last updated:** 2026-11-18
-**Decided by:** /explore, plan A review and arbitration, and Thomas (2026-11-17/18)
-**Finalised by:** /verify-plan 2026-11-18 (all four passes merged)
-**Plan:** `LUM-993-design-system-shell-settings.plan.md` (archived)
+**Decided by:** exploration, plan A review and arbitration, and Thomas (2026-11-17/18)
+**Finalised by:** verification 2026-11-18 (all four passes merged)
 
 ## Context
 
@@ -66,8 +65,6 @@ Shipped in four passes, each approved by Thomas from a before/after page: Pass 1
 - **Continue hand-rolled:** re-implements focus traps, positioning and keyboard handling the primitives solve.
 - **MUI, Ant Design, Chakra and Radix Themes:** ruled out for look, weight or no advantage.
 
-Full detail: `.cursor/explorations/LUM-993-web_ux_polish.md`.
-
 ## Consequences
 
 - **Easier:**
@@ -89,8 +86,9 @@ Full detail: `.cursor/explorations/LUM-993-web_ux_polish.md`.
 - Thomas decides Tailwind must stay out of the codebase (switch to the headless-plus-own-CSS option).
 
 ## Status history
-- 2026-11-17: Draft created by /explore
+- 2026-11-17: Draft created in exploration
 - 2026-11-17: Revised after the proof of concept (Preflight scoping, guard rule, bundle +60 KB gzip)
-- 2026-11-17: Revised during /review-plan --arbitrate R1 (plan A): recorded the /settings routing, navigation, Settings-page and accent-token decisions
-- 2026-11-18: **Finalised by `/verify-plan`** after Pass 3 — as-implemented section added (Syne headings, accent token values, core-and-plugins menu with /api/v1/me/shell, frame-level PageHeader, native model chip, bundle cap 400 KB).
-- 2026-11-19: Plan B as-implemented section added by `/verify-plan` (all page bodies on the components, ratchets empty, Preflight back, touch floor in px).
+- 2026-11-17: Revised during plan review (round 1) (plan A): recorded the /settings routing, navigation, Settings-page and accent-token decisions
+- 2026-11-18: **Finalised by verification** after Pass 3 — as-implemented section added (Syne headings, accent token values, core-and-plugins menu with /api/v1/me/shell, frame-level PageHeader, native model chip, bundle cap 400 KB).
+- 2026-11-19: Plan B as-implemented section added by verification (all page bodies on the components, ratchets empty, Preflight back, touch floor in px).
+- 2026-12-07: References reworded for the public tree (no change to the decision).

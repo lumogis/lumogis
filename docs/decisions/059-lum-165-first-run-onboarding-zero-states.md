@@ -3,7 +3,7 @@
 **Status:** Finalised
 **Created:** 2026-05-22
 **Last updated:** 2026-05-22
-**Decided by:** /explore --headless LUM-165 (claude-opus-4.7); implementation verified `/verify-plan --headless` 2026-05-22
+**Decided by:** exploration (LUM-165) (claude-opus-4.7); implementation verified verification 2026-05-22
 
 ## Context
 
@@ -15,7 +15,7 @@ Ship **LUM-165** as a hand-rolled `OnboardingModal` with **`ModalFrame`** provid
 
 ## Alternatives Considered
 
-See draft history in `.cursor/explorations/LUM-165-first-run-onboarding-zero-states.md` — Radix Dialog, tour libraries, headless wizard engines, and localStorage-only completion were rejected for cost, issue fit, or cross-device correctness.
+Radix Dialog, tour libraries, headless wizard engines, and localStorage-only completion were rejected for cost, issue fit, or cross-device correctness.
 
 ## Consequences
 
@@ -42,6 +42,7 @@ See draft history in `.cursor/explorations/LUM-165-first-run-onboarding-zero-sta
 
 ## Status history
 
-- 2026-05-22: Draft created by `/explore --headless LUM-165`.
-- 2026-05-22: Revised during `/review-plan --arbitrate` R1 — focus trap + `helperText` alignment.
-- 2026-05-22: Finalised by `/verify-plan --headless` — implementation matches decision; draft mirror at `.cursor/adrs/LUM-165-first-run-onboarding-zero-states.md`.
+- 2026-05-22: Draft created in exploration (LUM-165).
+- 2026-05-22: Revised during plan review R1 — focus trap + `helperText` alignment.
+- 2026-05-22: Finalised by verification — implementation matches decision.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

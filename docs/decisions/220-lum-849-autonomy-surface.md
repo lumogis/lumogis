@@ -3,7 +3,7 @@
 **Status:** Finalised
 **Created:** 2026-08-25
 **Last updated:** 2026-08-25
-**Decided by:** `/explore` (LUM-849), finalised by `/verify-plan`
+**Decided by:** exploration (LUM-849), finalised by verification
 **Finalised copy:** `docs/decisions/220-lum-849-autonomy-surface.md`
 
 ## Context
@@ -59,8 +59,6 @@ rather than hard-coded, so a third mode (LUM-191) or a finer key (LUM-131) costs
 a migration and not a page rewrite.
 
 ## Alternatives Considered
-
-Full detail: `.cursor/explorations/LUM-849-autonomy_surface.md`.
 
 - **Copy and rename only, leaving the capability gap recorded** — everything in
   it is right, but it ships the page still claiming to answer "what may Lumogis
@@ -167,11 +165,12 @@ as a control that does nothing.
 
 ## Status history
 
-- 2026-08-25: **Finalised by `/verify-plan`** — implementation confirmed the
+- 2026-08-25: **Finalised by verification** — implementation confirmed the
   decision. One addition (a fifth absence boundary on the mutation path) and one
   removal (an unreachable empty-state branch); neither changed the decision.
   Finalised copy at `docs/decisions/220-lum-849-autonomy-surface.md`.
-- 2026-08-25: Draft created by `/explore` (LUM-849). Supersedes the deferred
+- 2026-08-25: Draft created in exploration (LUM-849). Supersedes the deferred
   convergence question in `docs/decisions/219-lum-834-connector-enabled-and-field-presence.md`
   decision 8, and corrects three factual errors carried in that decision, in
   LUM-849's body, and in `MeConnectorsView.tsx:120-126`.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

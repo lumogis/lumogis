@@ -1,7 +1,7 @@
 # Secure address at home (`services/home_dns`)
 
 Admin → Secure address gives this Lumogis a free `https://<id>.homes.lumogis.app`
-name for the home network (LUM-331, ADR 115). The name's public DNS A record
+name for the home network (ADR 115). The name's public DNS A record
 points at the computer's private home-network address; Caddy gets and renews a
 Let's Encrypt certificate for it with a DNS-01 challenge through Lumogis's name
 service. Nothing here runs until an admin turns it on.
@@ -39,7 +39,7 @@ service. Nothing here runs until an admin turns it on.
   Caddy calls never run while `_lock` is held; `_progress_lock` keeps the jobs
   and a route's background task from running the sequence twice at once.
 
-**Detection and re-apply (LUM-996).** `detect_now` (`POST …/detect`) runs the
+**Detection and re-apply.** `detect_now` (`POST …/detect`) runs the
 host-address helper on demand, one at a time, and only records the result;
 `GET` stays read-only. The site block's sha256 is kept as `snippet_fingerprint`;
 step 5b of the 10-minute job re-renders the block and, when the CA, name-service

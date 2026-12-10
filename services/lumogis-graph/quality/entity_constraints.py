@@ -43,6 +43,7 @@ _ALLOWED_EDGE_TYPES = frozenset(
         "MENTIONED_IN_SESSION",
         "MENTIONED_IN_DOCUMENT",
         "MENTIONED_IN_MEMORY",  # LUM-291 — MCP-originated entity provenance
+        "MENTIONED_IN_NOTE",  # LUM-977 — "Learn from this note"
         "RELATED_TO",
         # Semantic edges — used by future passes and graph projection
         "MENTIONS",

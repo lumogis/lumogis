@@ -2,12 +2,9 @@
 **Status:** Finalised
 **Created:** 2026-12-03
 **Last updated:** 2026-12-03
-**Decided by:** claude-opus-5-5 (/explore --headless LUM-1023); revised in /review-plan arbitration R1
-**Finalised by:** /verify-plan --headless 2026-12-03 (claude-opus-5-5)
-**Linear:** [LUM-1023](https://linear.app/lumogis/issue/LUM-1023/renaming-an-entry-can-share-it-with-the-household-again-right-after)
-**Plan:** `.cursor/plans/LUM-1023-entity-refresh-reshare-race.plan.md`
-**Exploration:** `.cursor/explorations/LUM-1023-entity_refresh_reshare_race.md`
-**Draft mirror:** `.cursor/adrs/LUM-1023-entity_refresh_reshare_race.md`
+**Decided by:** claude-opus-5-5 (exploration (LUM-1023)); revised in plan review arbitration R1
+**Finalised by:** verification 2026-12-03 (claude-opus-5-5)
+**Linear:** LUM-1023
 **Builds on:** [ADR 272](272-lum-966-entity-delete-wont-learn.md) (readers re-confirm `entities` hits, LUM-966); [ADR 158](158-graph-aware-entity-sharing-lum586.md) (`project_entity`, `share_origin`)
 
 ## Context
@@ -29,8 +26,6 @@ The refresh never inserts, and copies from the live source row. A new `projectio
 - **Outbox / reconcile for `entities` points:** solves general dual-write drift; disproportionate for this race and explicitly out of scope.
 - **Soft-delete or version column on projections:** changes how unsharing works for every reader.
 
-Full detail: `.cursor/explorations/LUM-1023-entity_refresh_reshare_race.md` (devtools).
-
 ## Consequences
 
 - Easier: an unshare or delete can no longer be undone by a late edit refresh. All five callers are fixed without changes because they share the two helpers. Folding `graph_projected_at = NULL` into the UPDATE makes "refreshed" and "marked for graph re-projection" atomic.
@@ -49,6 +44,7 @@ Full detail: `.cursor/explorations/LUM-1023-entity_refresh_reshare_race.md` (dev
 - If `entities` points drift from Postgres in ways beyond this race (a reconcile is needed anyway), replace per-path re-checks with an outbox/reconcile (Option D).
 
 ## Status history
-- 2026-12-03: Draft created by /explore (headless, LUM-1023)
-- 2026-12-03: Revised during /review-plan --arbitrate R1 — threat model corrected (the leak is the re-inserted row; readers already re-confirm Qdrant hits, so the re-check is defence in depth); the refresh UPDATE copies from the live personal row so a late refresh cannot write an older name into the household copy; a shared re-check error deletes the point and raises (visible ERROR); reader re-confirmation recorded as a revisit invariant.
-- 2026-12-03: Finalised by /verify-plan — implementation confirmed decision (`orchestrator/services/projection.py` `refresh_entity_projection`, `orchestrator/services/entity_edit.py` `_refresh_search_point` / `_refresh_shared_projections`; unit R1–R11, E1–E7; live L12a–L12g on real Postgres, each with a recorded negative control)
+- 2026-12-03: Draft created in exploration (headless, LUM-1023)
+- 2026-12-03: Revised during plan review (round 1) — threat model corrected (the leak is the re-inserted row; readers already re-confirm Qdrant hits, so the re-check is defence in depth); the refresh UPDATE copies from the live personal row so a late refresh cannot write an older name into the household copy; a shared re-check error deletes the point and raises (visible ERROR); reader re-confirmation recorded as a revisit invariant.
+- 2026-12-03: Finalised by verification — implementation confirmed decision (`orchestrator/services/projection.py` `refresh_entity_projection`, `orchestrator/services/entity_edit.py` `_refresh_search_point` / `_refresh_shared_projections`; unit R1–R11, E1–E7; live L12a–L12g on real Postgres, each with a recorded negative control)
+- 2026-12-07: References reworded for the public tree (no change to the decision).

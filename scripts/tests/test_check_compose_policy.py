@@ -17,12 +17,12 @@ MAIN_COMPOSE = REPO_ROOT / "docker-compose.yml"
 
 ADVERSARIAL_CASES = [
     pytest.param(
-        REPO_ROOT / "docker-compose.test-policy-adversarial.yml",
+        REPO_ROOT / "tests/compose/docker-compose.test-policy-adversarial.yml",
         "POSTGRES_PASSWORD",
         id="forbidden_postgres_password",
     ),
     pytest.param(
-        REPO_ROOT / "docker-compose.test-policy-adversarial-envfile.yml",
+        REPO_ROOT / "tests/compose/docker-compose.test-policy-adversarial-envfile.yml",
         "env_file",
         id="env_file_ban",
     ),
@@ -87,7 +87,7 @@ def test_minimal_known_good_stack_passes() -> None:
 
 # ── LUM-620: core/overlay name-squat check ────────────────────────────────────
 
-NAME_SQUAT_OVERLAY = REPO_ROOT / "docker-compose.test-policy-name-squat.yml"
+NAME_SQUAT_OVERLAY = REPO_ROOT / "tests/compose/docker-compose.test-policy-name-squat.yml"
 
 
 def _load_policy_module():
@@ -117,7 +117,7 @@ def test_name_squat_overlay_rejected() -> None:
     """A non-core overlay defining allowlisted `backup` + `playwright` fails in Pass A
     (before docker), naming each squatted service."""
     proc = _run_policy(
-        "--core-file", "docker-compose.yml", "-f", NAME_SQUAT_OVERLAY.name
+        "--core-file", "docker-compose.yml", "-f", str(NAME_SQUAT_OVERLAY)
     )
     assert proc.returncode == 1, (proc.stderr, proc.stdout)
     for svc in ("backup", "playwright"):
@@ -214,3 +214,24 @@ def test_missing_core_file_is_tool_error(tmp_path: Path) -> None:
 def test_no_compose_files_is_usage_error() -> None:
     proc = _run_policy()
     assert proc.returncode == 2, (proc.stderr, proc.stdout)
+
+
+# ── LUM-1069: the RC chain, with files outside the repo root ──────────────────
+
+
+def test_core_closure_walks_rc_chain():
+    """Docker-free twin of tests/integration/test_rc_stack_egress_contained.py::_CHAIN.
+
+    The checker resolves ``include:`` against the including file's folder, so an
+    ``include:`` in a tests/compose/ file would exit 2 here ("compose file not found").
+    """
+    chain = [
+        REPO_ROOT / p
+        for p in (
+            "docker-compose.yml",
+            "tests/compose/docker-compose.test.yml",
+            "tests/compose/docker-compose.public-rc-stack.yml",
+            "docker-compose.egress.yml",
+        )
+    ]
+    assert _load_policy_module().core_closure(chain) == frozenset(p.resolve() for p in chain)

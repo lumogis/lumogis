@@ -1,13 +1,10 @@
 # ADR-287: Chat basics in Lumogis Web — renderer, replacing a question, timeouts
 **Status:** Finalised
 **Created:** 2026-11-24
-**Last updated:** 2026-11-24 (finalised by /verify-plan --headless)
-**Decided by:** claude-opus-5-5 (/explore --headless LUM-1015; cut-off decisions by /create-plan; revised at /review-plan arbitrate R1); finalised by /verify-plan --headless
-**Linear:** [LUM-1015](https://linear.app/lumogis/issue/LUM-1015/chat-basics-people-expect-from-chatgpt-and-claude-copy-regenerate-edit)
+**Last updated:** 2026-11-24 (finalised by verification)
+**Decided by:** claude-opus-5-5 (exploration (LUM-1015); cut-off decisions by planning; revised at plan review R1); finalised by verification
+**Linear:** LUM-1015
 **Builds on:** ADR 281 (LUM-994, chats saved on the server)
-**Plan:** `.cursor/plans/LUM-1015-chat-basics.plan.md`
-**Exploration:** `.cursor/explorations/LUM-1015-chat_basics.md`
-**Draft mirror:** `.cursor/adrs/LUM-1015-chat_basics.md`
 
 ## Context
 
@@ -32,8 +29,6 @@ Lumogis Web's chat lacks the controls people expect from ChatGPT and Claude: cop
 **Citations gain `document_id` (null when the caller can no longer see the document) and a short `snippet`.** At stream time the id is resolved on the cited chunk's exact `(file_path, scope, owner)`, because `file_path` alone is not unique across members. The owner comes from the Qdrant payload and is never sent or stored. The id and snippet are saved with the answer. On every read the id is re-checked for that reader under `visible_filter`, so a stored id never grants access, and the snippet is dropped whenever the id is null.
 
 ## Alternatives Considered
-
-Full detail: `.cursor/explorations/LUM-1015-chat_basics.md`.
 
 - **react-markdown + remark-gfm (+ rehype-highlight):** 49 KB gzip without highlighting and 102 KB with it (measured 2026-11-24), against about 45 KB headroom.
 - **Streamdown + Shiki:** contains react-markdown, and Shiki's WASM engine would need `'wasm-unsafe-eval'` in the CSP.
@@ -76,7 +71,7 @@ Full detail: `.cursor/explorations/LUM-1015-chat_basics.md`.
 - If Core starts reading history from `web_messages` instead of trusting the browser (ADR 281 follow-up), the client's cut-before rule in `buildWireMessages` becomes redundant and can go.
 - If a CPU-only run shows the 45 s idle timeout firing during a legitimate wait (e.g. a tool step without a heartbeat), widen the heartbeat's coverage before raising the timeout.
 
-## Implementation notes (verify-plan 2026-11-24)
+## Implementation notes (verification 2026-11-24)
 
 - **Languages:** 10 languages put all JS at 400.9 KB, so the plan's pre-approved 6-language fallback shipped. Other fence languages show as plain code.
 - **Citation key:** `DocumentCitation` also carries an internal `scope` beside `owner_user_id`, which the `(file_path, scope, owner)` key needs. Neither reaches a DTO, the SSE or a saved ref.
@@ -84,6 +79,7 @@ Full detail: `.cursor/explorations/LUM-1015-chat_basics.md`.
 - **Failed replace in the Web:** with no answer, or a 5xx (Core may have committed the delete before failing), the page refetches before deciding whether to reopen the edit box. Only a 4xx is read as "rolled back".
 
 ## Status history
-- 2026-11-24: Draft created by /explore (headless, LUM-1015)
-- 2026-11-24: Revised during /review-plan --arbitrate R1. Recorded the cut-off decisions (boolean column, `finish_reason: "length"` on both routes, Continue as a turn) and the 120 s pre-header limit. Citations now resolve on the owner, not the path alone, with the stored id re-checked per reader. Live-answer tracking for `answer_in_progress`. Replace is streaming-only. The send-time delete and tool re-run consequences are now stated. Reason: the critique found these decisions only in the plan (D2-1) and a path collision across members (D3-1).
-- 2026-11-24: Finalised by /verify-plan --headless — implementation confirmed the decision, with the deviations in *Implementation notes* (6 languages, the lowlight alias, internal `scope`, title re-derived).
+- 2026-11-24: Draft created in exploration (headless, LUM-1015)
+- 2026-11-24: Revised during plan review (round 1). Recorded the cut-off decisions (boolean column, `finish_reason: "length"` on both routes, Continue as a turn) and the 120 s pre-header limit. Citations now resolve on the owner, not the path alone, with the stored id re-checked per reader. Live-answer tracking for `answer_in_progress`. Replace is streaming-only. The send-time delete and tool re-run consequences are now stated. Reason: the critique found these decisions only in the plan (D2-1) and a path collision across members (D3-1).
+- 2026-11-24: Finalised by verification — implementation confirmed the decision, with the deviations in *Implementation notes* (6 languages, the lowlight alias, internal `scope`, title re-derived).
+- 2026-12-07: References reworded for the public tree (no change to the decision).

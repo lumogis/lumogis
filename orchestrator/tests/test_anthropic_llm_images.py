@@ -18,6 +18,11 @@ IMG_B = {"mime_type": "image/png", "data_b64": "QkJC"}
 
 def _sent(messages: list[dict]) -> list[dict]:
     """The ``messages`` the SDK receives for a ``chat`` call."""
+    return _sent_kwargs(messages, system="SYS")["messages"]
+
+
+def _sent_kwargs(messages: list[dict], **chat_kw) -> dict:
+    """Every kwarg the SDK's ``messages.create`` receives for a ``chat`` call."""
     seen: list[dict] = []
 
     def create(**kwargs):
@@ -28,8 +33,8 @@ def _sent(messages: list[dict]) -> list[dict]:
 
     llm = AnthropicLLM(model="claude-x", api_key="k")
     llm._client = SimpleNamespace(messages=SimpleNamespace(create=create))
-    llm.chat(messages, system="SYS")
-    return seen[0]["messages"]
+    llm.chat(messages, **chat_kw)
+    return seen[0]
 
 
 def test_user_message_with_images_when_translated_then_image_blocks_come_before_the_text():
@@ -96,3 +101,11 @@ def test_images_on_an_earlier_user_message_when_translated_then_only_that_messag
     )
     assert out[0]["content"][0]["type"] == "image"
     assert out[2] == {"role": "user", "content": "second"}
+
+
+def test_chat_sends_temperature_only_when_given():
+    # LUM-1063: the port keyword reaches the request when set, and nothing is sent otherwise.
+    # chat_stream calls _build_kwargs without it, so its default (None) adds nothing there.
+    msgs = [{"role": "user", "content": "hi"}]
+    assert _sent_kwargs(msgs, temperature=0.2)["temperature"] == 0.2
+    assert "temperature" not in _sent_kwargs(msgs)

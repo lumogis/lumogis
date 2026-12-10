@@ -28,7 +28,7 @@ from tests.integration._pgguard import require_postgres
 
 if importlib.util.find_spec("plugins.graph") is None:
     pytest.skip(
-        "plugins.graph not in tree (public AGPL export — premium graph plugin omitted)",
+        "plugins.graph not in tree",
         allow_module_level=True,
     )
 

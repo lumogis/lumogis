@@ -1939,7 +1939,7 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
     conversationId !== undefined && !readOnly && longChat !== "none" && !dismissedLongChat.has(chatKey) && !streaming;
 
   const bottom = (
-    <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 pt-2">
+    <div className="mx-auto flex w-full max-w-(--lumogis-page-w) flex-col gap-2 pt-2">
       {submitError !== null ? <ChatError message={submitError} /> : null}
       {showLongChatNotice ? (
         <LongChatNotice
@@ -2047,7 +2047,7 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
           className={threadEmpty ? "sr-only" : "min-h-0 flex-1 overflow-y-auto overscroll-y-contain"}
         >
           {/* Always mounted, so the stick-to-bottom observer is attached from the first message. */}
-          <div ref={contentRef} className={threadEmpty ? undefined : "mx-auto flex w-full max-w-3xl flex-col gap-5 px-1 py-4"}>
+          <div ref={contentRef} className={threadEmpty ? undefined : "mx-auto flex w-full max-w-(--lumogis-page-w) flex-col gap-5 px-1 py-4"}>
             {threadEmpty ? null : (
               <>
               {opening ? (

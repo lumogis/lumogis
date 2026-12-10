@@ -3,10 +3,9 @@
 **Status:** Finalised
 **Created:** 2026-06-24
 **Last updated:** 2026-06-24 (amended by LUM-531 — route default now least-privilege)
-**Decided by:** `/create-plan` → `/review-plan --self` (R1+R2) → `/review-plan --critique sonnet` → `/review-plan --arbitrate` → `/implement` → `/verify-plan`
-**Finalised by:** /verify-plan 2026-06-24
-**Linear:** [LUM-527](https://linear.app/lumogis/issue/LUM-527) (epic [LUM-284](https://linear.app/lumogis/issue/LUM-284))
-**Plan:** `.cursor/plans/LUM-527-mcp-token-scope-selection.plan.md`
+**Decided by:** planning → plan review (self-review, critique and arbitration, R1+R2) → implementation → verification
+**Finalised by:** verification 2026-06-24
+**Linear:** LUM-527 (epic LUM-284)
 **Extends:** [ADR 128](128-lum-291-mcp-memory-write-surface.md) (MCP write surface + `mcp:write` scope), [ADR 017](017-mcp-token-user-map.md) (per-user MCP tokens + scopes)
 
 ## Context
@@ -101,7 +100,7 @@ the surface a human touches.
 
 ## Status history
 
-- **2026-06-24:** Finalised by /verify-plan — implementation confirmed the
+- **2026-06-24:** Finalised by verification — implementation confirmed the
   decision. Route + model validator + Web selector shipped; scope enforcement
   proven end-to-end over `/mcp/` with a real minted `lmcp_` token (read-scoped
   denied / write-scoped allowed). Self-review (R1+R2) + Sonnet critique R1 +
@@ -115,3 +114,4 @@ the surface a human touches.
   model's parse behaviour is unchanged (the route interprets `None`). A deliberate
   breaking change for raw-API callers that omitted `scopes` expecting write. See
   the LUM-531 plan + `### Security` CHANGELOG entry.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

@@ -2,9 +2,9 @@
 
 **Status:** Accepted (implemented)
 **Created:** 2026-07-14
-**Decided by:** `/explore` (Opus 4.8)
-**Linear:** [LUM-41](https://linear.app/lumogis/issue/LUM-41) (parent LUM-78; project Capabilities / Plugins; milestone v1.3)
-**Builds on:** ADR-010 (ecosystem plumbing), ADR-011 (capability system), the phase-5 capability-contract reference plan (`docs/private/architecture/phase-5-capability-contract-reference-plan.md`), LUM-42 (KG auth hardening — done)
+**Decided by:** exploration (Opus 4.8)
+**Linear:** LUM-41 (parent LUM-78; project Capabilities / Plugins; milestone v1.3)
+**Builds on:** ADR-010 (ecosystem plumbing), ADR-011 (capability system), LUM-42 (KG auth hardening — done)
 **Feeds:** LUM-241 (Extension Contract v1 / author guide), LUM-171 (marketplace), LUM-507 (plugin permission/sandbox), LUM-355 (connector/capability risk)
 
 ---
@@ -77,7 +77,7 @@ LUM-41 is the **keystone of the plugin/marketplace programme**: the capability *
 - **Signed manifests land (LUM-507/510)** → add a `signature` block + verification to the manifest; contract minor-bump.
 - **Output-schema validation** proves valuable → make it default-on.
 
-## Planning refinements (2026-07-14, `/create-plan LUM-41`)
+## Planning refinements (2026-07-14, planning (LUM-41))
 
 Two decisions taken at planning that refine the draft above:
 
@@ -86,6 +86,7 @@ Two decisions taken at planning that refine the draft above:
 
 ## Status history
 
-- **2026-07-14:** Draft created by `/explore LUM-41` (Opus 4.8), grounded in the phase-5 capability-contract reference plan + a live survey. Found the invoke path is a hardcoded `{base}/tools/{name}` convention and the KG reference impl's declared tool names are disjoint from its single real endpoint. Recommends 10 additive formalisations (declared invoke path, versioned wrapped request/response envelopes, structured errors, manifest-declared auth, per-tool is_write/idempotent/timeout, contract version, honoured discovery/health paths, streaming-out) proven by a two-implementation conformance suite. Awaiting review before planning.
-- **2026-07-14:** `/create-plan LUM-41` — scope confirmed (all 10 formalisations), back-compat hard-cut (no external capabilities), output validation mandatory-when-declared, KG manifest fixed in-scope + follow-up KG tickets for live-invoke. See planning refinements above; plan at `.cursor/plans/LUM-41-capability-invoke-contract-v1.plan.md`.
-- **2026-07-15:** **Implemented** on `dev` @ `835d9d945` (merge `claude/lum-41-capability-invoke-contract`). Core speaks invoke contract v1 only (hard cut); KG reference impl migrated to the versioned envelope; five aspirational `graph.*` tools removed from the shipped manifest (manifest must not advertise 404s) — live invoke for those endpoints is a **child issue under LUM-78** (see plan Follow-up register). `/verify-plan` 2026-07-15: orchestrator conformance **66** targeted tests green; KG service tests **11/11** green.
+- **2026-07-14:** Draft created in exploration (LUM-41) (Opus 4.8), grounded in the phase-5 capability-contract reference plan + a live survey. Found the invoke path is a hardcoded `{base}/tools/{name}` convention and the KG reference impl's declared tool names are disjoint from its single real endpoint. Recommends 10 additive formalisations (declared invoke path, versioned wrapped request/response envelopes, structured errors, manifest-declared auth, per-tool is_write/idempotent/timeout, contract version, honoured discovery/health paths, streaming-out) proven by a two-implementation conformance suite. Awaiting review before planning.
+- **2026-07-14:** planning (LUM-41) — scope confirmed (all 10 formalisations), back-compat hard-cut (no external capabilities), output validation mandatory-when-declared, KG manifest fixed in-scope + follow-up KG tickets for live-invoke. See planning refinements above.
+- **2026-07-15:** **Implemented** on `dev` @ `835d9d945` (merge `claude/lum-41-capability-invoke-contract`). Core speaks invoke contract v1 only (hard cut); KG reference impl migrated to the versioned envelope; five aspirational `graph.*` tools removed from the shipped manifest (manifest must not advertise 404s) — live invoke for those endpoints is a **child issue under LUM-78**. Verification 2026-07-15: orchestrator conformance **66** targeted tests green; KG service tests **11/11** green.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

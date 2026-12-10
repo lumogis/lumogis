@@ -50,7 +50,7 @@ export function MePermissionsView(): JSX.Element {
 
   if (q.isPending) {
     return (
-      <LoadingPlaceholder label="Loading your settings…" className="max-w-2xl">
+      <LoadingPlaceholder label="Loading your settings…">
         <SkeletonText lines={4} />
       </LoadingPlaceholder>
     );
@@ -79,7 +79,7 @@ export function MePermissionsView(): JSX.Element {
 
   return (
     <section>
-      <p className="mb-4 max-w-2xl text-sm text-muted-foreground">
+      <p className="mb-4 text-sm text-muted-foreground">
         These decide when Lumogis acts for you without checking first. Everything it
         does either way is recorded in <strong>My activity</strong>.
       </p>
@@ -88,7 +88,7 @@ export function MePermissionsView(): JSX.Element {
         // B3. A successful response that admits it is missing rows. The rows
         // present are still accurate, so they render — this says only that
         // there may be more, which is the honest reading of the advisory.
-        <Alert role="status" className="mb-4 max-w-2xl">
+        <Alert role="status" className="mb-4">
           <AlertDescription>
             Some settings couldn&apos;t be loaded just now, so this list may be incomplete.
             What you can see below is accurate.

@@ -91,7 +91,7 @@ export function MeMcpTokensView(): JSX.Element {
 
   if (listQ.isPending) {
     return (
-      <LoadingPlaceholder label="Loading your keys…" className="max-w-2xl">
+      <LoadingPlaceholder label="Loading your keys…">
         <SkeletonText lines={4} />
       </LoadingPlaceholder>
     );
@@ -117,7 +117,7 @@ export function MeMcpTokensView(): JSX.Element {
 
   return (
     <div className="flex flex-col gap-2">
-      <ErrorAlert error={err} className="max-w-2xl" />
+      <ErrorAlert error={err} />
 
       <PageSection
         title="Your keys"

@@ -8,15 +8,11 @@
 
 **Decided by:** as-shipped implementation (retrospective)
 
-**Finalised by:** /record-retro 2026-06-24
+**Finalised by:** retrospective 2026-06-24
 
 **Plan:** none — shipped on MCP epic integration before formal plan / verify for this slice
 
-**Exploration:** `.cursor/explorations/lum-296-mcp-origin-dns-rebinding-guard-retro.md`
-
-**Draft mirror:** `.cursor/adrs/lum_296_mcp_origin_dns_rebinding_guard.md`
-
-**Linear:** [LUM-296](https://linear.app/lumogis/issue/LUM-296) (milestone v1.3 MCP security)
+**Linear:** LUM-296 (milestone v1.3 MCP security)
 
 **Extends:** [ADR 017](017-mcp-token-user-map.md) (bearer gate remains primary; this is defence-in-depth)
 
@@ -71,9 +67,10 @@ The Streamable HTTP MCP endpoint at `/mcp/` is bearer-gated per ADR 017, but a m
 
 ## Linear linkage (Product OS)
 
-- **LUM-296** — Done on integrated `dev` @ `dc716c0f5` (prior `/linear-update` closure).
+- **LUM-296** — Done on integrated `dev` @ `dc716c0f5` (prior tracker update closure).
 
 ## Status history
 
 - 2026-06-24: Shipped (`d6eba93b1`, `b29a12704`) on MCP epic branch; merged to `dev`.
-- 2026-06-24: Finalised by `/record-retro`.
+- 2026-06-24: Finalised by retrospective.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

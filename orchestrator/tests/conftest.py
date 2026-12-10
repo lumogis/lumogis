@@ -380,6 +380,15 @@ def _override_config(
 
 
 @pytest.fixture(autouse=True)
+def _reset_capture_embedder_pause():
+    """The note embedder circuit breaker is process-global (LUM-977)."""
+    yield
+    module = sys.modules.get("services.capture_recall")
+    if module is not None:
+        module.reset_embedder_pause()
+
+
+@pytest.fixture(autouse=True)
 def _logging_reset():
     """Reset structlog + stdlib logging to a known baseline per test.
 
@@ -480,6 +489,9 @@ _BATCH_QUEUE_REAL_TEST_FILES = frozenset(
         "test_chat_attachment_images_to_model.py",
         "test_conversation_read_attachments.py",
         "test_chat_attachments_live.py",
+        # LUM-977: a Learn enqueues a ``note_learn`` job; these suites read it back.
+        "test_note_learn.py",
+        "test_note_learn_live.py",
     }
 )
 
@@ -528,7 +540,7 @@ def _stub_lifespan_mount_check(monkeypatch, request):
     workspace. ``test_data_folders.py`` covers the check itself and opts out.
 
     ``config/test.env.example`` sets ``LUMOGIS_MOUNT_CHECK_RESET=all`` and
-    ``docker-compose.test.yml`` pins it into the test container, so the variable is
+    ``tests/compose/docker-compose.test.yml`` pins it into the test container, so the variable is
     cleared for every test: otherwise each backup-status and diagnostics test would
     gain a ``mount_check_override_set`` warning. Tests that need it set it themselves.
     """

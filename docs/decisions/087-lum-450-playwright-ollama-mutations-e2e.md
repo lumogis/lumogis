@@ -3,11 +3,11 @@
 **Status:** Finalised
 **Created:** 2026-06-08
 **Last updated:** 2026-06-08
-**Decided by:** /explore LUM-450; finalised /verify-plan LUM-450
+**Decided by:** exploration (LUM-450); finalised verification (LUM-450)
 
 ## Context
 
-LUM-423 added Ollama pull/delete to `/admin/system-status`. Vitest (row 2.2.7) proves UI wiring with mocks. LUM-449 shipped async pull (ADR-086) with progress bar and poll endpoints. LUM-450 closes the verify-plan P2 gap: Playwright coverage through **Caddy → Lumogis Web → orchestrator → real Ollama**. ADR-064 (LUM-60) keeps default GitHub Actions web-e2e on a **slim** stack that **excludes Ollama**.
+LUM-423 added Ollama pull/delete to `/admin/system-status`. Vitest (row 2.2.7) proves UI wiring with mocks. LUM-449 shipped async pull (ADR-086) with progress bar and poll endpoints. LUM-450 closes the verification P2 gap: Playwright coverage through **Caddy → Lumogis Web → orchestrator → real Ollama**. ADR-064 (LUM-60) keeps default GitHub Actions web-e2e on a **slim** stack that **excludes Ollama**.
 
 ## Decision
 
@@ -28,8 +28,6 @@ Ship **Phase 1** as a **manual-only gated** Playwright spec (`admin_ollama_mutat
 - **RC-only gate** — acceptable supplement; not primary deliverable for Phase 1.
 - **`llama3.2:1b` default pull** — rejected (~2× download; mechanics-only test).
 
-Full comparison: `.cursor/explorations/archived/LUM-450-playwright-ollama-mutations-e2e.md`
-
 ## Consequences
 
 **Easier:** Maintainers can prove real Ollama pull/delete on the same-origin admin path without destabilizing slim PR web-e2e.
@@ -47,5 +45,6 @@ Full comparison: `.cursor/explorations/archived/LUM-450-playwright-ollama-mutati
 
 ## Status history
 
-- 2026-06-08: Draft created by `/explore` LUM-450
-- 2026-06-08: Finalised by `/verify-plan` LUM-450 — implementation confirmed (`7ac6fc61d` on `dev`)
+- 2026-06-08: Draft created in exploration LUM-450
+- 2026-06-08: Finalised by verification LUM-450 — implementation confirmed (`7ac6fc61d` on `dev`)
+- 2026-12-07: References reworded for the public tree (no change to the decision).

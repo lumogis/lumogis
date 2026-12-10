@@ -109,7 +109,7 @@ export function MeEmailLabelsView(): JSX.Element {
   }, [taxQ.error, rulesQ.error]);
 
   if (taxQ.isPending || rulesQ.isPending) return (
-      <LoadingPlaceholder label="Loading your labels…" className="max-w-2xl">
+      <LoadingPlaceholder label="Loading your labels…">
         <SkeletonText lines={6} />
       </LoadingPlaceholder>
     );
@@ -183,7 +183,7 @@ export function MeEmailLabelsView(): JSX.Element {
 
   return (
     <div className="flex flex-col gap-2">
-      <ErrorAlert error={error} className="max-w-2xl" />
+      <ErrorAlert error={error} />
 
       <PageSection
         title="Labels"

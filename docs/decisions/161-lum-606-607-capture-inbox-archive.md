@@ -4,12 +4,11 @@
 **Created:** 2026-07-10
 **Last updated:** 2026-07-10
 **Decided by:** as-shipped implementation (retrospective)
-**Finalised by:** /record-retro 2026-07-10 (Composer)
+**Finalised by:** retrospective 2026-07-10 (Composer)
 **Plan:** none — shipped on `claude/design-context-status-w7xez3` (5 commits fast-forwarded to `dev`)
-**Exploration:** `.cursor/explorations/archived/capture_inbox_archive_retro.md`
-**Draft mirror:** `.cursor/adrs/lum_606_607_capture_inbox_archive.md`
+**Amended by:** ADR 324 (the archive detail edits title, note and link; an edit replaces the note's text in chat recall); ADR 325 (decisions 2 and 3 superseded: every capture is a note in chat on save, with no Inbox commit step)
 
-**Linear:** [LUM-606](https://linear.app/lumogis/issue/LUM-606), [LUM-607](https://linear.app/lumogis/issue/LUM-607)
+**Linear:** LUM-606, LUM-607
 
 ## Context
 
@@ -52,5 +51,9 @@ Quick Capture already created server-side capture rows (`pending` → `indexed` 
 
 ## Linear linkage (Product OS)
 
-- **LUM-606** — inbox scope complete; apply `/linear-update apply-closure LUM-606 --done`.
-- **LUM-607** — archive scope complete; apply `/linear-update apply-closure LUM-607 --done`.
+- **LUM-606** — inbox scope complete; apply tracker update (LUM-606).
+- **LUM-607** — archive scope complete; apply tracker update (LUM-607).
+
+## Status history
+
+- 2026-12-07: References reworded for the public tree (no change to the decision).

@@ -3,10 +3,8 @@
 **Created:** 2026-11-08
 **Last updated:** 2026-11-08
 **Decided by:** as-shipped implementation (retrospective)
-**Finalised by:** /record-retro 2026-11-08 (claude-opus-5-5)
+**Finalised by:** retrospective 2026-11-08 (claude-opus-5-5)
 **Plan:** none — shipped as a targeted `exec:claude` fix without a plan / verify cycle
-**Exploration:** `.cursor/explorations/caddy_upstream_keepalive_retro.md`
-**Draft mirror:** `.cursor/adrs/caddy_upstream_keepalive.md`
 **Linear:** LUM-875
 
 ## Context
@@ -51,7 +49,7 @@ The proxy's idle timeout must be shorter than the upstream's keep-alive, so Cadd
 - Changing either number means changing the other. The test asserts that Caddy's keepalive is less than uvicorn's.
 - Any new launch path that runs Core's uvicorn behind a pooling proxy needs `--timeout-keep-alive` above that proxy's idle timeout. The native Core launcher has a code note for the day LAN exposure puts a proxy in front of it.
 - Core holds idle upstream connections for up to 60 s (Caddy closes them first). Each costs little on uvicorn's event loop.
-- LUM-887 (deployment hardening, run-workflow in progress on 2026-11-08) plans a `(to_orchestrator)` snippet with `header_up X-Forwarded-For {client_ip}` over the same one-liners. The snippet name was chosen to match, so the `import to_orchestrator` lines merge cleanly. The snippet body and the `/events*` transport block need a manual merge that keeps both `header_up` and `keepalive 60s`. The static test fails if `keepalive` is dropped.
+- LUM-887 (deployment hardening, automated workflow in progress on 2026-11-08) plans a `(to_orchestrator)` snippet with `header_up X-Forwarded-For {client_ip}` over the same one-liners. The snippet name was chosen to match, so the `import to_orchestrator` lines merge cleanly. The snippet body and the `/events*` transport block need a manual merge that keeps both `header_up` and `keepalive 60s`. The static test fails if `keepalive` is dropped.
 
 ## Revisit conditions
 
@@ -62,7 +60,7 @@ The proxy's idle timeout must be shorter than the upstream's keep-alive, so Cadd
 
 ## Linear linkage (Product OS)
 
-- **Existing issue:** [LUM-875](https://linear.app/lumogis/issue/LUM-875/intermittent-502-on-authrefresh-logs-the-user-out-caddy-reuses-a-keep)
+- **Existing issue:** LUM-875
 - **New issue needed:** no
 - **Historical evidence only:** no. LUM-875 is active; suggested status In Review until the fix is on the dev stack.
 - **Follow-ups:** the dev-stack confirmation (no upstream `EOF` in Caddy's error log over a Playwright lane after the rebuild) is P2, recorded in the LUM-875 closing comment. The SPA upstream and the native Core launcher are in-code notes. No new issues.
@@ -79,4 +77,5 @@ The proxy's idle timeout must be shorter than the upstream's keep-alive, so Cadd
 
 ## Status history
 
-- 2026-11-08: Finalised by /record-retro (retrospective).
+- 2026-11-08: Finalised by retrospective.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

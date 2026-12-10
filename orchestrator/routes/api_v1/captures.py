@@ -1,24 +1,28 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Proptagon Pty Ltd
-"""Phase-5 capture endpoints — 5B CRUD + **5C attachments** + **5D transcribe** + **5G index**.
+"""Phase-5 capture endpoints — 5B CRUD + **5C attachments** + **5D transcribe**.
 
-Core create/list/detail/patch/delete (**5B**); multipart attachment
-upload/download/delete (**5C**); **POST …/transcribe** via the verified STT
-facade (**5D**); **POST …/index** promotes to notes + Qdrant **conversations** (**5G**).
+Every capture is a note that chat can use (LUM-977). Each write commits through
+``services.captures`` and then syncs chat recall once through
+``services.capture_recall``. ``POST …/index`` is retired.
 
-Route ordering: FastAPI evaluates fixed-segment routes before
-parameterised ones; the `/{id}` group is declared after the literal
-paths (/text, /upload).
+Route ordering: FastAPI matches routes in declaration order, so the literal
+paths (/text, /upload, /older-notes) are declared before the ``/{id}`` group.
 """
 
 from __future__ import annotations
 
+import json
+import logging
 from typing import Literal
 from typing import Optional
 
+import psycopg2
+from actions.audit import write_audit
 from auth import UserContext
 from authz import require_user
 from fastapi import APIRouter
+from fastapi import BackgroundTasks
 from fastapi import Depends
 from fastapi import File
 from fastapi import Form
@@ -28,6 +32,7 @@ from fastapi import Response
 from fastapi import UploadFile
 from fastapi import status
 from fastapi.responses import FileResponse
+from models.actions import AuditEntry
 from models.api_v1 import CaptureAttachmentSummary
 from models.api_v1 import CaptureCreated
 from models.api_v1 import CaptureCreateRequest
@@ -37,14 +42,22 @@ from models.api_v1 import CapturePatchRequest
 from models.api_v1 import CaptureTextRequest
 from models.api_v1 import CaptureTranscribeRequest
 from models.api_v1 import CaptureTranscriptSummary
+from models.api_v1 import NoteLearnResponse
+from models.api_v1 import OlderNotesAnswer
+from models.api_v1 import OlderNotesOffer
+from ports.metadata_store import MetadataStore
+from ports.metadata_store import PoolExhaustedError
 from services.speech_to_text import SttDisabled
 from services.speech_to_text import SttProcessingError
 from services.speech_to_text import SttValidationError
-from services.speech_to_text import transcribe_blob
 from starlette.concurrency import run_in_threadpool
 
 import config
+from services import capture_recall
 from services import captures as capture_svc
+from services import note_learn
+
+_log = logging.getLogger(__name__)
 
 router = APIRouter(
     prefix="/api/v1/captures",
@@ -56,16 +69,13 @@ _COMMON_LIVE = {401: {"description": "Unauthenticated"}}
 _COMMON_INDEX = {
     401: {"description": "Unauthenticated"},
     404: {"description": "Capture not found"},
-    409: {"description": "Already indexed or invalid state"},
-    422: {"description": "Transcript required or no indexable content"},
-    503: {"description": "Vector / embedder unavailable"},
+    409: {"description": "capture_indexed — every note is already in chat"},
 }
 _STT_413 = getattr(status, "HTTP_413_CONTENT_TOO_LARGE", 413)
 _STT_422 = getattr(status, "HTTP_422_UNPROCESSABLE_CONTENT", 422)
 _ATTACHMENT_LIVE = {
     **_COMMON_LIVE,
     404: {"description": "Not found"},
-    409: {"description": "Conflict — capture is indexed"},
     413: {"description": "File too large"},
     415: {"description": "MIME type not in allowlist"},
 }
@@ -78,6 +88,43 @@ def _not_implemented():
     )
 
 
+def _sync_recall(ms: MetadataStore, user_id: str, capture_id: str) -> None:
+    """Sync chat recall after a committed write.
+
+    Never fails the request: the row is already marked ``catching_up``, so the
+    sweep finishes whatever this could not.
+    """
+    try:
+        capture_recall.sync_note_recall(ms, user_id=user_id, capture_id=capture_id)
+    except Exception:  # noqa: BLE001
+        _log.exception("capture recall sync failed capture_id=%s", capture_id)
+
+
+def _auto_transcribe(user_id: str, capture_id: str, attachment_id: str) -> None:
+    """Transcribe a new recording after the upload response. Never raises.
+
+    A plain ``def``: Starlette runs it in the threadpool. Not durable: a restart
+    leaves no transcript, and ``POST …/transcribe`` retries.
+    """
+    ms = config.get_metadata_store()
+    try:
+        capture_svc.transcribe_attachment(
+            ms, user_id=user_id, capture_id=capture_id, attachment_id=attachment_id
+        )
+    except SttDisabled:
+        _log.info("auto-transcribe skipped: speech-to-text is off capture_id=%s", capture_id)
+        return
+    except Exception as exc:  # noqa: BLE001
+        _log.warning(
+            "auto-transcribe failed capture_id=%s attachment_id=%s error=%s",
+            capture_id,
+            attachment_id,
+            type(exc).__name__,
+        )
+        return
+    _sync_recall(ms, user_id, capture_id)
+
+
 # ── Create / alias routes (fixed paths first) ─────────────────────────
 
 
@@ -87,9 +134,12 @@ def _not_implemented():
     status_code=status.HTTP_201_CREATED,
     responses={
         **_COMMON_LIVE,
-        200: {"description": "Idempotent replay — same client_id + same payload"},
+        200: {
+            "description": "Replay — same client_id and no content (whatever the note holds now), "
+            "or same client_id and same content"
+        },
         201: {"description": "Created"},
-        409: {"description": "Idempotency key conflict — same client_id, different payload"},
+        409: {"description": "Idempotency key conflict — same client_id with different content"},
         422: {"description": "Validation error"},
     },
     summary="Create a capture (canonical)",
@@ -99,15 +149,17 @@ def create_capture(
     response: Response,
     user: UserContext = Depends(require_user),
 ):
-    """Create a personal staging capture.
+    """Create a note. Chat can use it as soon as it is saved.
 
     ``client_id`` in the body is the wire name for the client-generated
-    UUID (``local_capture_id``). Replay with the same ``(user_id,
-    client_id)`` → 200 with the original ``capture_id``; same
-    ``client_id`` + different payload → 409 (plan §7 idempotency freeze).
+    UUID (``local_capture_id``). Same ``client_id`` and no content → 200
+    replay with the original ``capture_id``, whatever the note holds now;
+    same ``client_id`` with different content → 409.
     """
     ms = config.get_metadata_store()
     out, code = capture_svc.create_capture(ms, user_id=user.user_id, body=body)
+    if code == status.HTTP_201_CREATED:
+        _sync_recall(ms, user.user_id, out.capture_id)
     response.status_code = code
     return out
 
@@ -149,6 +201,8 @@ def create_capture_text(
         tags=body.tags,
     )
     out, code = capture_svc.create_capture(ms, user_id=user.user_id, body=canonical)
+    if code == status.HTTP_201_CREATED:
+        _sync_recall(ms, user.user_id, out.capture_id)
     response.status_code = code
     return out
 
@@ -180,7 +234,7 @@ def capture_upload_stub():
     response_model=CaptureListResponse,
     responses={
         **_COMMON_LIVE,
-        422: {"description": "Invalid scope query"},
+        422: {"description": "Invalid scope or search query"},
     },
     summary="List my captures (paginated)",
 )
@@ -197,13 +251,25 @@ def list_captures(
         description="Filter to these statuses; omit for all. The inbox passes "
         "pending+failed (LUM-606).",
     ),
+    q: Optional[str] = Query(
+        default=None,
+        max_length=200,
+        description="Search the notes: part of a word in the title, text, url or a "
+        "voice transcript. At least 2 characters.",
+    ),
 ):
     """Return summary rows for the authenticated user's captures.
 
-    Ordered by ``updated_at DESC``. Use ``limit`` / ``offset`` for
-    pagination (plan §12.4). ``status`` (repeatable) restricts the set — the
-    capture Inbox requests ``status=pending&status=failed`` (LUM-606).
+    Ordered pinned first, then newest edit (``updated_at DESC``), with or
+    without ``q``. Use ``limit`` / ``offset`` for pagination (plan §12.4).
+    ``status`` (repeatable) restricts the set. ``q`` matches part of a word, any
+    case, taken literally; search results are not ranked.
     """
+    if q is not None:
+        # Postgres text cannot hold NUL, so it can never match.
+        q = q.replace("\x00", "").strip()
+        if len(q) < 2:
+            raise HTTPException(status_code=422, detail={"error": "query_too_short"})
     ms = config.get_metadata_store()
     items, total = capture_svc.list_captures(
         ms,
@@ -212,8 +278,46 @@ def list_captures(
         limit=limit,
         offset=offset,
         status_filter=list(status) if status else None,
+        q=q,
     )
     return CaptureListResponse(captures=items, total=total, limit=limit, offset=offset)
+
+
+# ── Older notes (declared before ``/{capture_id}``) ───────────────────
+
+
+@router.get(
+    "/older-notes",
+    response_model=OlderNotesOffer,
+    responses=_COMMON_LIVE,
+    summary="Count my older notes that are not in chat yet",
+)
+def get_older_notes(user: UserContext = Depends(require_user)):
+    """Notes from before notes went into chat by themselves, still on offer."""
+    ms = config.get_metadata_store()
+    return OlderNotesOffer(count=capture_recall.older_notes_count(ms, user_id=user.user_id))
+
+
+@router.post(
+    "/older-notes",
+    response_model=OlderNotesOffer,
+    responses={**_COMMON_LIVE, 422: {"description": "Validation error"}},
+    summary="Answer the older-notes offer",
+)
+def answer_older_notes(
+    body: OlderNotesAnswer,
+    background: BackgroundTasks,
+    user: UserContext = Depends(require_user),
+):
+    """Use all my older notes in chat, or keep them out. Returns rows changed."""
+    ms = config.get_metadata_store()
+    count = capture_recall.answer_older_notes(
+        ms, user_id=user.user_id, use_in_chat=body.use_in_chat
+    )
+    if body.use_in_chat and count:
+        # One batch now; the periodic sweep drains the rest.
+        background.add_task(capture_recall.sweep_recall_catch_up, user_id=user.user_id)
+    return OlderNotesOffer(count=count)
 
 
 # ── Per-capture CRUD ──────────────────────────────────────────────────
@@ -237,20 +341,33 @@ def get_capture(capture_id: str, user: UserContext = Depends(require_user)):
     responses={
         **_COMMON_LIVE,
         404: {"description": "Capture not found"},
-        409: {"description": "Capture is indexed — not editable"},
         422: {"description": "Validation error"},
     },
-    summary="Update a pending capture",
+    summary="Update a capture",
 )
 def patch_capture(
     capture_id: str, body: CapturePatchRequest, user: UserContext = Depends(require_user)
 ):
-    """Edit ``text``, ``title``, ``url``, or ``tags`` while status is ``pending``.
+    """Update a note's ``text``, ``title``, ``url``, ``tags``, ``in_chat`` or ``pinned``.
 
-    Returns 409 when capture is ``indexed`` (plan §10).
+    The save always commits. ``recall_state`` is ``catching_up`` when chat could
+    not be updated yet. Switching ``in_chat`` off also removes household copies.
     """
     ms = config.get_metadata_store()
-    return capture_svc.patch_capture(ms, user_id=user.user_id, capture_id=capture_id, body=body)
+    switched = capture_svc.patch_capture(ms, user_id=user.user_id, capture_id=capture_id, body=body)
+    if switched:
+        write_audit(
+            AuditEntry(
+                action_name="capture_chat_switch",
+                connector="memory",
+                mode="sync",
+                input_summary=json.dumps({"capture_id": capture_id}),
+                result_summary=json.dumps({"in_chat": body.in_chat}),
+                user_id=user.user_id,
+            ),
+        )
+    _sync_recall(ms, user.user_id, capture_id)
+    return capture_svc.get_capture(ms, user_id=user.user_id, capture_id=capture_id)
 
 
 @router.delete(
@@ -259,19 +376,23 @@ def patch_capture(
     responses={
         **_COMMON_LIVE,
         404: {"description": "Capture not found"},
-        409: {"description": "Capture is indexed — delete via memory API"},
+        503: {"description": "note_delete_unavailable — nothing was deleted"},
     },
-    summary="Delete a pending or failed capture",
+    summary="Delete a capture",
 )
 def delete_capture(capture_id: str, user: UserContext = Depends(require_user)):
-    """Delete the capture row, its attachments metadata, transcript rows, and
-    on-disk media files.
-
-    Returns 409 with ``indexed_capture_requires_memory_delete`` when
-    ``status = indexed`` (plan §10).
+    """Delete the note everywhere: chat recall, household copies, the capture,
+    its attachments, transcripts and media files.
     """
     ms = config.get_metadata_store()
-    capture_svc.delete_capture(ms, user_id=user.user_id, capture_id=capture_id)
+    try:
+        capture_recall.delete_note(ms, user_id=user.user_id, capture_id=capture_id)
+    except capture_recall.RecallDeleteUnavailable as exc:
+        # No ``message`` key: Web would show its generic fallback instead.
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"error": "note_delete_unavailable"},
+        ) from exc
 
 
 # ── Attachments ───────────────────────────────────────────────────────
@@ -292,6 +413,7 @@ def delete_capture(capture_id: str, user: UserContext = Depends(require_user)):
 async def upload_attachment(
     capture_id: str,
     response: Response,
+    background: BackgroundTasks,
     file: UploadFile = File(...),
     client_attachment_id: Optional[str] = Form(default=None),
     user: UserContext = Depends(require_user),
@@ -307,10 +429,14 @@ async def upload_attachment(
     MIME allowlist: ``image/jpeg``, ``image/png``, ``image/webp``,
     ``audio/webm``, ``audio/mp4``, ``audio/mpeg``, ``audio/wav``.
     Size limits: images 10 MiB, audio 25 MiB (plan §12.2).
+
+    A new recording is transcribed automatically after the response.
     """
     ms = config.get_metadata_store()
     body = await file.read()
-    out, code = capture_svc.add_capture_attachment(
+    # Threadpool: the insert waits on the capture row lock while a sync embeds.
+    out, code = await run_in_threadpool(
+        capture_svc.add_capture_attachment,
         ms,
         user_id=user.user_id,
         capture_id=capture_id,
@@ -319,6 +445,8 @@ async def upload_attachment(
         original_filename=file.filename,
         client_attachment_id=client_attachment_id,
     )
+    if code == status.HTTP_201_CREATED and out.attachment_type == "audio":
+        background.add_task(_auto_transcribe, user.user_id, capture_id, out.id)
     response.status_code = code
     return out
 
@@ -367,7 +495,6 @@ def download_attachment(
     responses={
         **_COMMON_LIVE,
         404: {"description": "Attachment or capture not found"},
-        409: {"description": "Capture is indexed"},
     },
     summary="Delete an attachment",
 )
@@ -376,10 +503,7 @@ def delete_attachment(
     attachment_id: str,
     user: UserContext = Depends(require_user),
 ):
-    """Remove attachment metadata, transcript rows, and on-disk file.
-
-    Allowed only while capture ``status ∈ {pending, failed}`` (plan §10).
-    """
+    """Remove attachment metadata, transcript rows, and on-disk file."""
     ms = config.get_metadata_store()
     capture_svc.delete_capture_attachment(
         ms,
@@ -387,6 +511,7 @@ def delete_attachment(
         capture_id=capture_id,
         attachment_id=attachment_id,
     )
+    _sync_recall(ms, user.user_id, capture_id)
 
 
 # ── Transcription + Index ─────────────────────────────────────────────
@@ -398,7 +523,6 @@ def delete_attachment(
     responses={
         **_COMMON_LIVE,
         404: {"description": "Capture, attachment, or blob missing"},
-        409: {"description": "Capture is indexed"},
         422: {"description": "No pending audio or attachment is not audio"},
         503: {"description": "STT disabled or processing error"},
     },
@@ -414,26 +538,18 @@ async def transcribe_capture(
     ``attachment_id`` in the body targets one attachment; omit to pick the
     first audio attachment (by ``created_at``) that lacks a **complete**
     transcript with non-empty text. Idempotent: repeats return the stored row
-    without re-invoking STT. On STT **503**, nothing is persisted.
+    without re-invoking STT. With speech-to-text off nothing is persisted; a
+    processing error leaves a ``failed`` row that a retry updates.
     """
     ms = config.get_metadata_store()
     aid = body.attachment_id.strip() if body.attachment_id else None
-    target = capture_svc.prepare_capture_transcribe(
-        ms, user_id=user.user_id, capture_id=capture_id, attachment_id=aid
-    )
-    if target.idempotent_summary is not None:
-        return target.idempotent_summary
-
-    att_id = str(target.attachment["id"])
-    audio_bytes, mime = capture_svc.read_transcribe_audio_bytes(target.attachment)
-
     try:
-        result = await run_in_threadpool(
-            transcribe_blob,
-            audio_bytes,
-            mime_type=mime,
-            language=None,
+        out = await run_in_threadpool(
+            capture_svc.transcribe_attachment,
+            ms,
             user_id=user.user_id,
+            capture_id=capture_id,
+            attachment_id=aid,
         )
     except SttDisabled as exc:
         raise HTTPException(
@@ -462,15 +578,51 @@ async def transcribe_capture(
             detail={"code": exc.code, "message": exc.message},
         ) from exc
 
-    return capture_svc.finish_capture_transcribe(
-        ms,
-        user_id=user.user_id,
-        capture_id=capture_id,
-        attachment_id=att_id,
-        transcript_row_id_to_update=target.transcript_row_id_to_update,
-        result=result,
-        failed=False,
+    await run_in_threadpool(_sync_recall, ms, user.user_id, capture_id)
+    return out
+
+
+@router.post(
+    "/{capture_id}/learn",
+    response_model=NoteLearnResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    responses={
+        **_COMMON_LIVE,
+        404: {"description": "Capture not found"},
+        409: {"description": "note_is_checklist — Lumogis does not learn from checklists"},
+        503: {"description": "note_learn_unavailable — the store could not be reached"},
+    },
+    summary="Learn from this note",
+)
+def post_capture_learn(capture_id: str, user: UserContext = Depends(require_user)):
+    """Pick out the people, organisations, projects and ideas in the note, in the background.
+
+    Answers at once; ``learn_status`` on the note tells how it went.
+    """
+    ms = config.get_metadata_store()
+    try:
+        outcome = note_learn.queue_note_learn(ms, user_id=user.user_id, capture_id=capture_id)
+    except note_learn.NoteIsChecklist as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail={"error": "note_is_checklist"}
+        ) from exc
+    except (psycopg2.Error, PoolExhaustedError) as exc:
+        _log.warning("capture learn failed capture_id=%s error=%s", capture_id, type(exc).__name__)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"error": "note_learn_unavailable"},
+        ) from exc
+    write_audit(
+        AuditEntry(
+            action_name="capture_learn",
+            connector="memory",
+            mode="sync",
+            input_summary=json.dumps({"capture_id": capture_id}),
+            result_summary=json.dumps({"status": outcome}),
+            user_id=user.user_id,
+        ),
     )
+    return NoteLearnResponse(status=outcome)
 
 
 @router.post(
@@ -480,18 +632,18 @@ async def transcribe_capture(
         **_COMMON_LIVE,
         **_COMMON_INDEX,
     },
-    summary="Promote capture to memory (notes + conversations)",
+    summary="Retired: add a capture to memory",
 )
 def post_capture_index(
     capture_id: str,
     user: UserContext = Depends(require_user),
 ):
-    """Build a personal ``notes`` row from reviewed capture content and
-    upsert the Qdrant ``conversations`` vector.
+    """Retired; answers 409 since LUM-977 step 2a: every note is already in chat.
 
-    Sets ``status = indexed`` and links ``note_id``. Fires
-    ``Event.NOTE_CAPTURED`` for graph hook. Returns 409 if already
-    indexed (plan §8 + §9).
+    Only a capture an older Core wrote as ``pending`` or ``failed`` is switched
+    into chat here.
     """
     ms = config.get_metadata_store()
-    return capture_svc.index_capture(ms, user_id=user.user_id, capture_id=capture_id)
+    capture_svc.index_capture(ms, user_id=user.user_id, capture_id=capture_id)
+    _sync_recall(ms, user.user_id, capture_id)
+    return capture_svc.get_capture(ms, user_id=user.user_id, capture_id=capture_id)

@@ -51,7 +51,7 @@ def _kg_base_url() -> str:
     """Default in-network URL Core uses to reach this service.
 
     Read at import time so the manifest is a constant. The default matches
-    `docker-compose.premium.yml` (service name `lumogis-graph`, port 8001).
+    `docker-compose.graph.yml` (service name `lumogis-graph`, port 8001).
     Operators MUST override `KG_BASE_URL` if they rename the service or
     expose it on a non-default port.
     """

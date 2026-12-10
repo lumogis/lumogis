@@ -1,13 +1,10 @@
 # ADR-297: How Lumogis answered — thinking, steps, answering model and the long-chat warning
 **Status:** Finalised
 **Created:** 2026-11-25
-**Last updated:** 2026-11-25 (finalised by /verify-plan --headless)
-**Decided by:** claude-opus-5-5 (/explore --headless LUM-1013); revised in /review-plan --arbitrate R1; finalised by /verify-plan --headless
-**Linear:** [LUM-1013](https://linear.app/lumogis/issue/LUM-1013/see-how-lumogis-answered-the-models-thinking-in-a-collapsible-block)
+**Last updated:** 2026-11-25 (finalised by verification)
+**Decided by:** claude-opus-5-5 (exploration (LUM-1013)); revised in plan review (round 1); finalised by verification
+**Linear:** LUM-1013
 **Builds on:** ADR 281 (chats saved on the server, single writer), ADR 287 (chat basics), ADR 039 (injection envelope, unchanged).
-**Plan:** `.cursor/plans/LUM-1013-how-lumogis-answered.plan.md`
-**Exploration:** `.cursor/explorations/LUM-1013-how_lumogis_answered.md`
-**Draft mirror:** `.cursor/adrs/LUM-1013-how_lumogis_answered.md`
 
 ## Context
 
@@ -45,7 +42,6 @@ Constraints:
 
 ## Alternatives Considered
 
-Full detail: `.cursor/explorations/LUM-1013-how_lumogis_answered.md`.
 - **Thinking kept in the answer text with tags (Open WebUI pattern):** it would flow into summaries, memory, the knowledge graph and history replay.
 - **Native Ollama `/api/chat` adapter:** declined by LUM-974 as a second protocol on the hottest path. `/v1` already carries `delta.reasoning`.
 - **Inferring Claude's thinking form from the model id:** breaks on renames and proxy aliases.
@@ -92,6 +88,7 @@ Full detail: `.cursor/explorations/LUM-1013-how_lumogis_answered.md`.
 - A household asks for an admin-wide "never show thinking": add the Core setting (E2).
 
 ## Status history
-- 2026-11-25: Draft created by /explore
-- 2026-11-25: Revised during /review-plan --arbitrate R1. (1) The bundled `claude` thinks by default only after a live replay proof, with a retry-without-thinking fallback; the critique showed a default-on setting with an unproven replay and no degraded mode could break every Claude tool turn. (2) `provider_blocks` are kept whenever the response holds thinking blocks, not only when thinking was requested. (3) `history_share` is measured against the plain-turn reference, and the notice no longer fires on a dropped message alone; the per-builder slices made the old signal jump between turns of one chat. (4) Admin-export inclusion recorded as a Consequence.
-- 2026-11-25: Finalised by /verify-plan --headless. The implementation confirmed the decision. The bundled `claude` ships `off` pending the live replay proof; implementation notes added.
+- 2026-11-25: Draft created in exploration
+- 2026-11-25: Revised during plan review (round 1). (1) The bundled `claude` thinks by default only after a live replay proof, with a retry-without-thinking fallback; the critique showed a default-on setting with an unproven replay and no degraded mode could break every Claude tool turn. (2) `provider_blocks` are kept whenever the response holds thinking blocks, not only when thinking was requested. (3) `history_share` is measured against the plain-turn reference, and the notice no longer fires on a dropped message alone; the per-builder slices made the old signal jump between turns of one chat. (4) Admin-export inclusion recorded as a Consequence.
+- 2026-11-25: Finalised by verification. The implementation confirmed the decision. The bundled `claude` ships `off` pending the live replay proof; implementation notes added.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

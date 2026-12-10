@@ -2,8 +2,8 @@
 
 **Status:** Draft (design) — pillars **(a)** and **(b)** implemented (**ADR 171** / LUM-612, **ADR 172** / LUM-613 on `dev` @ 2026-07-16); pillar **(c)** signing pending LUM-614
 **Created:** 2026-07-14
-**Decided by:** `/explore` (Opus 4.8)
-**Linear:** [LUM-507](https://linear.app/lumogis/issue/LUM-507) (parent LUM-78; project Capabilities / Plugins; milestone v1.3; Urgent — "critical, non-deferrable")
+**Decided by:** exploration (Opus 4.8)
+**Linear:** LUM-507 (parent LUM-78; project Capabilities / Plugins; milestone v1.3; Urgent — "critical, non-deferrable")
 **Builds on:** ADR-005 (plugin boundary), ADR-010 (ecosystem plumbing), ADR-028 (control surfaces), ADR-024 (connector permissions), ADR-042 (export boundary), ADR-153 (egress guard), ADR-136 (entitlement JWS), ADR-169/LUM-41 (invoke contract)
 **Feeds:** LUM-171 (marketplace trust gradient), LUM-241 (author contract)
 
@@ -21,7 +21,7 @@ A survey of the current substrate shows all three are far from done — and, cri
 
 **(b) Sandbox/egress — a real primitive, wrongly scoped.** `egress_guard.py` (`tethered.scope()`, PEP-578) is built (LUM-553 **Done**) but is **opt-in (default off) and wraps only Core's *LLM* calls.** In-process plugins are loaded by `load_plugins()` via `importlib.import_module` — **full-privilege Python inside Core, zero sandbox** (ADR-005: "structural, not policy-enforced"). A plugin/hook handler runs *outside* any `scope()` and can open a socket to anywhere — **the exfiltration path is completely open.** OOP capabilities are process-isolated, but `egress_guard` doesn't touch them, and the LUM-43 compose-policy guard (Done) only withholds Core DB creds from **non-allowlisted** services — the first-party `lumogis-graph` service is allowlisted and *does* hold full Postgres creds. ADR-153 explicitly says LUM-507 plugin egress "must compose via `scope()` intersection" = net-new.
 
-**(c) Signing/verification — 0% in `lumogis-app`.** No plugin/manifest signature verification, no embedded Core public key, no entitlement/licence verifier. The Ed25519 JWS + JWKS rail exists **only issuer-side in the separate `lumogis-cloud` repo** (ADR-136); the Core-side offline verifier (LUM-96), the embedded public key + key ceremony (LUM-510), the runtime gate (LUM-262), and any manifest `signature` field are **all net-new**. Furthest from done.
+**(c) Signing/verification — 0% in the application repository.** No plugin/manifest signature verification, no embedded Core public key, no entitlement/licence verifier. The Ed25519 JWS + JWKS rail exists **only issuer-side in the separate `lumogis-cloud` repo** (ADR-136); the Core-side offline verifier (LUM-96), the embedded public key + key ceremony (LUM-510), the runtime gate (LUM-262), and any manifest `signature` field are **all net-new**. Furthest from done.
 
 ---
 
@@ -109,5 +109,7 @@ Reuse ADR-136's Ed25519 JWS/JWKS rail: add a `signature` block to the manifest (
 
 ## Status history
 
-- **2026-07-14:** Draft created by `/explore LUM-507` (Opus 4.8) + substrate survey. Findings: current trust model assumes trusted first-party extensions; in-process plugins are full-privilege/unsandboxed; the exfiltration path is wide open; `permissions_required` is inert; signing is 0% in-repo and rides the cross-repo entitlement key rail. Recommends the OOP-only-for-untrusted decision + a three-pillar decomposition, shipping a sandboxed community tier (a+b) before the signed official tier (c, gated on LUM-510/LUM-96). LUM-507 is unblocked (LUM-553 Done). Awaiting review before planning.
-- **2026-07-16:** Pillars **(a)** and **(b)** shipped to `dev` via LUM-612 / LUM-613 (`/record-retro` → **ADR 171**, **ADR 172**). Parent LUM-507 remains open for pillar **(c)** (LUM-614) and hard container egress (LUM-618).
+- **2026-07-14:** Draft created in exploration (LUM-507) (Opus 4.8) + substrate survey. Findings: current trust model assumes trusted first-party extensions; in-process plugins are full-privilege/unsandboxed; the exfiltration path is wide open; `permissions_required` is inert; signing is 0% in-repo and rides the cross-repo entitlement key rail. Recommends the OOP-only-for-untrusted decision + a three-pillar decomposition, shipping a sandboxed community tier (a+b) before the signed official tier (c, gated on LUM-510/LUM-96). LUM-507 is unblocked (LUM-553 Done). Awaiting review before planning.
+- **2026-07-16:** Pillars **(a)** and **(b)** shipped to `dev` via LUM-612 / LUM-613 (retrospective → **ADR 171**, **ADR 172**). Parent LUM-507 remains open for pillar **(c)** (LUM-614) and hard container egress (LUM-618).
+- 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-08: References reworded for the public tree (no change to the decision).

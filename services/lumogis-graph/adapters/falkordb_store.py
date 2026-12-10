@@ -31,7 +31,8 @@ approach avoids any locking overhead and is safe for any concurrency level.
 Config env vars
 ---------------
 FALKORDB_URL          redis URL, e.g. redis://falkordb:6379 (required when GRAPH_BACKEND=falkordb)
-FALKORDB_GRAPH_NAME   legacy source graph name for migration scripts only (default: lumogis).
+FALKORDB_GRAPH_NAME   deprecated and ignored for routing (default: lumogis). It is only the
+                      constructor default when no ``graph_name`` is passed.
                       Runtime routing uses per-bank graph keys via ``get_graph_store(bank)``.
 
 MERGE semantics

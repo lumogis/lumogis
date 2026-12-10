@@ -212,6 +212,46 @@ def _stray(env, name: str, *, age: float = 7200.0) -> Path:
     return p
 
 
+def _chat_attachment(
+    env,
+    path: Path | None,
+    *,
+    conversation_id: str | None = None,
+    message_id: str | None = None,
+    kind: str = "image",
+) -> str:
+    """Insert a ``chat_attachments`` row the way ``chat_attachments.create`` leaves it."""
+    aid = str(uuid.uuid4())
+    env.pg.execute(
+        "INSERT INTO chat_attachments (id, user_id, conversation_id, message_id, stored_path, "
+        "original_filename, stored_suffix, mime_type, kind, size_bytes, status) "
+        "VALUES (%s::uuid, %s, %s::uuid, %s::uuid, %s, 'photo.jpg', '.jpg', 'image/jpeg', "
+        "%s, 1, 'ready')",
+        (aid, env.uid, conversation_id, message_id, None if path is None else str(path), kind),
+    )
+    return aid
+
+
+def _chat_with_question(env) -> tuple[str, str]:
+    """A chat and its question message (the bound case); returns ``(cid, mid)``."""
+    cid, mid = str(uuid.uuid4()), str(uuid.uuid4())
+    env.pg.execute(
+        "INSERT INTO web_conversations (conversation_id, user_id) VALUES (%s::uuid, %s)",
+        (cid, env.uid),
+    )
+    env.pg.execute(
+        "INSERT INTO web_messages (message_id, conversation_id, user_id, role, content) "
+        "VALUES (%s::uuid, %s::uuid, %s, 'user', 'what is this?')",
+        (mid, cid, env.uid),
+    )
+    return cid, mid
+
+
+def _clean_chats(env) -> None:
+    env.pg.execute("DELETE FROM chat_attachments WHERE user_id = %s", (env.uid,))
+    env.pg.execute("DELETE FROM web_conversations WHERE user_id = %s", (env.uid,))
+
+
 def _job(env, kind: str, status: str, path: str) -> int:
     key = "stored_path" if kind == "ingest_upload" else "path"
     row = env.pg.fetch_one(
@@ -301,6 +341,76 @@ def test_untracked_tracks_capture_storage_and_audio_memo_paths(env) -> None:
     finally:
         env.pg.execute("DELETE FROM captures WHERE user_id = %s", (env.uid,))
         env.pg.execute("DELETE FROM audio_memos WHERE user_id = %s", (env.uid,))
+
+
+def test_untracked_tracks_chat_attachment_files(env) -> None:
+    """LUM-1051: a chat attachment file has a ``chat_attachments`` row, often no ``file_index``."""
+    cid, mid = _chat_with_question(env)
+    bound = _stray(env, f"{uuid.uuid4().hex}_photo.jpg")
+    draft = _stray(env, f"{uuid.uuid4().hex}_draft.pdf")
+    loose = _stray(env, "loose.bin")
+    try:
+        _chat_attachment(env, bound, conversation_id=cid, message_id=mid)
+        _chat_attachment(env, draft, kind="document")
+        drafts = [
+            d
+            for d in checks.iter_file_untracked(checks.RunStats())
+            if d.path.startswith(str(env.ws))
+        ]
+        assert _paths(drafts) == [str(loose)]
+    finally:
+        _clean_chats(env)
+
+
+def test_remove_refuses_a_chat_attachment_file_as_resolved(env) -> None:
+    """LUM-1051: Remove on a finding from before the fix must not move the file out of its chat."""
+    cid, mid = _chat_with_question(env)
+    photo = _stray(env, f"{uuid.uuid4().hex}_photo.jpg")
+    try:
+        _chat_attachment(env, photo, conversation_id=cid, message_id=mid)
+        run = store.create_run("full", "admin", None)
+        store.upsert_findings(
+            run,
+            [
+                checks.FindingDraft(
+                    kind="file_untracked", area="uploads", ref=str(photo), path=str(photo)
+                )
+            ],
+        )
+        finding = next(
+            f
+            for f in store.list_findings(kind="file_untracked", limit=200)
+            if f["path"] == str(photo)
+        )
+        assert checks._tracked([str(photo)]) == {str(photo)}
+        with pytest.raises(actions.IntegrityActionError) as exc:
+            actions.apply_action(finding, "remove", "admin-1")
+        assert exc.value.status == 409 and exc.value.error == "finding_resolved"
+        assert photo.is_file()
+        after = store.get_finding(finding["id"])
+        assert after["resolved_at"] is not None
+        assert after["detail"]["resolved_by"] == "recheck"
+        assert not (env.ws / "integrity-removed").exists()
+    finally:
+        _clean_chats(env)
+
+
+def test_chat_attachment_rows_track_only_their_own_paths(env) -> None:
+    """LUM-1051 negative control: a NULL ``stored_path`` or another path tracks nothing else."""
+    cid, _mid = _chat_with_question(env)
+    stray = _stray(env, "unrelated.bin")
+    try:
+        _chat_attachment(env, None, conversation_id=cid)
+        _chat_attachment(env, env.uploads / "gone.jpg", conversation_id=cid)
+        drafts = [
+            d
+            for d in checks.iter_file_untracked(checks.RunStats())
+            if d.path.startswith(str(env.ws))
+        ]
+        assert _paths(drafts) == [str(stray)]
+        assert checks._tracked([str(stray)]) == set()
+    finally:
+        _clean_chats(env)
 
 
 def test_file_missing_lists_documents_and_captures_with_areas(env) -> None:

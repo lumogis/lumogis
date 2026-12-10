@@ -9,7 +9,7 @@ real IMAP stack and/or a real browser:
    recovery, oversized whole-message with text-only fetch (LUM-814).
 2. p95 latency for ``fetch_body_bounded`` (target < 2.5 s on a bounded fetch).
 3. 1 MiB adversarial ``html.parser`` input through ``extract_text``.
-4. (Playwright is run separately by ``scripts/verify_lum_811.sh``.)
+4. (Playwright is run separately by ``scripts/verify-email-live.sh``.)
 
 Uses Greenmail when ``LUM811_IMAP_HOST`` is unset (``docker run
 greenmail/standalone`` on ports 3025/3143). Set ``LUM811_IMAP_HOST``,
@@ -17,7 +17,7 @@ greenmail/standalone`` on ports 3025/3143). Set ``LUM811_IMAP_HOST``,
 exercise a real provider mailbox instead.
 
 Skips when Greenmail / the configured host is unreachable unless
-``LUM811_REQUIRE=1`` (CI / ``make verify-lum-811``).
+``LUM811_REQUIRE=1`` (CI / ``make verify-email-live``).
 """
 
 from __future__ import annotations
@@ -305,12 +305,12 @@ def test_lum811_adversarial_parse_benchmark():
     # And it is a *timing* assertion. Run on an arbitrary machine under
     # arbitrary load it measures the load, not the parser — the same mistake
     # that produced non-monotonic ALTCHA numbers earlier in this arc. It
-    # belongs in the deliberate `make verify-lum-811` lane, where the operator
+    # belongs in the deliberate `make verify-email-live` lane, where the operator
     # has chosen to measure.
     if not _REQUIRE:
         pytest.skip(
             "parse benchmark is a timing assertion for the deliberate lane; "
-            "set LUM811_REQUIRE=1 (make verify-lum-811)"
+            "set LUM811_REQUIRE=1 (make verify-email-live)"
         )
 
     """CVE-2025-6069 class: 1 MiB pathological HTML must stay bounded in time."""
@@ -335,7 +335,7 @@ def test_lum811_python_patch_at_least_3_12_11():
 
     Gated on ``LUM811_REQUIRE`` like the rest of this module, because the claim
     is about the runtime that actually parses untrusted mail — the orchestrator
-    image, which ``make verify-lum-811`` runs this inside. Asserted ungated it
+    image, which ``make verify-email-live`` runs this inside. Asserted ungated it
     instead measured whatever interpreter invoked pytest, so a contributor whose
     venv is 3.12.3 got a red ``make test`` describing a risk their deployment
     does not carry, while a green run on a laptop proved nothing about the image.
@@ -349,7 +349,7 @@ def test_lum811_python_patch_at_least_3_12_11():
     if not _REQUIRE:
         pytest.skip(
             "python-version floor is a property of the deployed image; set "
-            "LUM811_REQUIRE=1 (make verify-lum-811 runs this in the container)"
+            "LUM811_REQUIRE=1 (make verify-email-live runs this in the container)"
         )
     major, minor, patch = sys.version_info[:3]
     assert (major, minor, patch) >= (3, 12, 11), sys.version

@@ -4,7 +4,7 @@
 
 Exercises the admin temporal backfill route on the running RC stack and
 verifies idempotent 202/409 behaviour. Shadow-mode / auto-apply end-to-end
-paths are covered by ``orchestrator/tests/premium/test_temporal_pipeline.py``
+paths are covered by ``orchestrator/tests/graph/test_temporal_pipeline.py``
 (mocked LLM at the provider seam, real FalkorDB semantics in
 ``services/lumogis-graph/tests/test_temporal_integration.py``).
 """

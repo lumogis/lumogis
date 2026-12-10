@@ -194,11 +194,10 @@ export function relativeLinks(markdown: string): Array<{ line: number; target: s
   return out;
 }
 
-/** Files the public export writes from docs/public-export/ — keep in step with scripts/create-upstream-export-tree.sh. */
+/** Files the public export writes from docs/public-export/ — keep in step with the export script. */
 export const EXPORT_PROVIDED: Record<string, string> = {
   "EVALUATION.md": "docs/public-export/EVALUATION.md",
   "CONTRIBUTING-BEGINNERS.md": "docs/public-export/CONTRIBUTING-BEGINNERS.md",
-  "docs/LUMOGIS_AGENT_ORIENTATION.md": "docs/public-export/LUMOGIS_AGENT_ORIENTATION.md",
 };
 
 export function resolveRepoPath(repoRelative: string, exists: (p: string) => boolean): string | null {

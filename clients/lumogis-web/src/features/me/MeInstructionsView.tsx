@@ -80,7 +80,7 @@ export function MeInstructionsView(): JSX.Element {
 
   if (q.isLoading) {
     return (
-      <LoadingPlaceholder label="Loading your instructions…" className="max-w-2xl">
+      <LoadingPlaceholder label="Loading your instructions…">
         <SkeletonText lines={4} />
       </LoadingPlaceholder>
     );

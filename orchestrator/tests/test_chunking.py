@@ -81,8 +81,9 @@ def test_heading_lines_stored_once():
     # a heading directly followed by a deeper heading has its line in the first chunk after it
     c = chunk_elements([H("Title", 1), H("Sub", 2), P("body")], words)
     assert c[0].text.splitlines()[:2] == ["# Title", "## Sub"]
-    # a trailing heading with no content is in no chunk
-    assert all("Trailing" not in x.text for x in chunk_elements([P("a b"), H("Trailing")], words))
+    # a trailing heading with no content is still stored, once (LUM-1052)
+    trailing = chunk_elements([P("a b"), H("Trailing")], words)
+    assert sum(x.text.count("# Trailing") for x in trailing) == 1
 
 
 def test_budget_precedence_wide_header_long_prefix(caplog):
@@ -140,6 +141,25 @@ def _subword(s):
     return sum(math.ceil(len(w) / 4) for w in s.split()) + sum(1 for ch in s if ch in ".,;:|-")
 
 
+def _source_words(e):
+    if e.kind == "table":
+        return [w for r in e.rows or () for c in r for w in str(c).split()]
+    return e.text.split()
+
+
+def _assert_all_words_survive(els, chunks):
+    """Every word of every element is a whole token of some ``Chunk.text`` (LUM-1052).
+
+    Tokens, not substrings: a substring check passes a lost ``c1`` when ``c10``
+    survives. A Markdown table stores a cell ``a|b`` as ``a\\|b``, so that escape
+    is undone before comparing.
+    """
+    tokens = set(" ".join(c.text for c in chunks).replace("\\|", "|").split())
+    for e in els:
+        for w in _source_words(e):
+            assert w in tokens, f"{e.kind} lost the word {w!r}"
+
+
 @pytest.mark.parametrize("counter", [words, _subword])
 def test_chunker_property_random_elements(counter):
     for seed in range(300):
@@ -158,12 +178,7 @@ def test_chunker_property_random_elements(counter):
             assert c.text.strip()
             if not c.oversized:
                 assert counter(c.embed_text) + 2 <= mt, (seed, mt)
-        # every paragraph's words survive (whole or as consecutive pieces)
-        blob = " ".join(c.text for c in chunks)
-        for e in els:
-            if e.kind == "paragraph":
-                for w in e.text.split():
-                    assert w in blob
+        _assert_all_words_survive(els, chunks)
 
 
 def _serialise(chunks):
@@ -186,13 +201,14 @@ def _golden_fixture():
             " ".join(f"internationalization{i % 3} tokenization, unbelievable." for i in range(60)),
             2,
         ),
+        H("Signatures", 2),  # a closing heading with nothing after it (LUM-1052)
     ]
 
 
 # Bump services.ingest.INGEST_VERSION AND both constants below when chunk output changes.
-EXPECTED_INGEST_VERSION = 2
-GOLDEN_WORD_COUNTER_SHA256 = "da6aa28c7e0f37ece38eebf764abdc095ded68e5292cfdcf2438f95456cc24db"
-GOLDEN_WORDPIECE_SHA256 = "2845276467bda22c8a63726adf5dec1453c7ec9f2513fdcef92bcd525bc1e0a9"
+EXPECTED_INGEST_VERSION = 3
+GOLDEN_WORD_COUNTER_SHA256 = "e691a298d6471fe99b7e2460a5b577ea6c2c97b9ef7d980fbbf96693f0c2fa19"
+GOLDEN_WORDPIECE_SHA256 = "f5f918f9d419fbd3b97b5ede477c5cb71ff77148f1bf86238e0a4c2940c13501"
 
 
 def _wordpiece_counter():
@@ -354,3 +370,152 @@ def test_oversized_sentence_under_pending_headings_is_cut_to_fit():
         assert not c.oversized
         assert words(c.embed_text) + 2 <= 120
     assert " ".join(c.text for c in chunks).count("w") >= 61
+
+
+# --- LUM-1052: no source text is dropped -----------------------------------
+
+
+def _joined(chunks):
+    return "\n".join(c.text for c in chunks)
+
+
+def _assert_within_budget(chunks, max_tokens, counter=words):
+    for c in chunks:
+        if not c.oversized:
+            assert counter(c.embed_text) + 2 <= max_tokens
+
+
+def test_wide_table_header_is_indexed():
+    els = [T([("HA", "HB", "HC", "HD"), ("e", "f", "g", "h"), ("i", "j", "k", "l")])]
+    chunks = chunk_elements(els, words, max_tokens=32)
+    text = _joined(chunks)
+    assert "| --- |" not in text  # the header is too wide to repeat: rows became paragraphs
+    assert text.count("HA | HB | HC | HD") == 1
+    assert text.index("HA | HB | HC | HD") < text.index("e | f | g | h")
+    _assert_all_words_survive(els, chunks)
+
+
+def test_oversized_row_keeps_header_repeat_on():
+    els = [T([("HDRC", "y"), ("w " * 90, "q")])]
+    chunks = chunk_elements(els, words, max_tokens=64)
+    first_with_row = next(c for c in chunks if "w" in c.text.split())
+    assert "HDRC" in first_with_row.text.split()
+    _assert_all_words_survive(els, chunks)
+    _assert_within_budget(chunks, 64)
+
+
+def test_oversized_row_keeps_header_repeat_off(caplog):
+    # The exploration's two-table recipe: the 12-column header makes the section's
+    # largest header too costly to repeat (repeat_header=False) while the narrow
+    # second table's own header is small enough that it is not converted to
+    # paragraphs. Its oversized row must still carry that header.
+    els = [
+        H("Sec"),
+        T([tuple(f"c{i}" for i in range(12)), tuple("v" for _ in range(12))]),
+        T([("NARROWHDR", "b"), ("z " * 90, "q")]),
+    ]
+    with caplog.at_level(logging.INFO):
+        chunks = chunk_elements(els, words, max_tokens=64)
+    assert sum("chunking_budget_reduced" in r.message for r in caplog.records) == 1
+    text = _joined(chunks)
+    assert "| NARROWHDR | b |" not in text
+    assert "NARROWHDR | b" in text
+    _assert_all_words_survive(els, chunks)
+    _assert_within_budget(chunks, 64)
+
+
+def test_later_oversized_row_carries_header_when_repeating():
+    els = [T([("HDRC", "y"), ("a", "b"), ("w " * 90, "q")])]
+    chunks = chunk_elements(els, words, max_tokens=64)
+    first_with_row = next(c for c in chunks if "w" in c.text.split())
+    assert "HDRC" in first_with_row.text.split()
+
+
+def test_later_oversized_row_has_no_header_when_not_repeating():
+    # Same recipe as above for repeat_header=False. The header is already stored
+    # with the table's first row, so the later split row does not repeat it.
+    els = [
+        H("Sec"),
+        T([tuple(f"c{i}" for i in range(12)), tuple("v" for _ in range(12))]),
+        T([("NARROWHDR", "b"), ("a", "b"), ("z " * 90, "q")]),
+    ]
+    chunks = chunk_elements(els, words, max_tokens=64)
+    assert _joined(chunks).split().count("NARROWHDR") == 1
+    _assert_all_words_survive(els, chunks)
+
+
+def test_trailing_heading_is_indexed():
+    chunks = chunk_elements([P("body"), H("SENTINELTAIL Appendix")], words)
+    holding = [c for c in chunks if "# SENTINELTAIL Appendix" in c.text]
+    assert len(holding) == 1
+    assert holding[0].heading_path == ("SENTINELTAIL Appendix",)
+    # after small siblings under the same parent
+    els = [H("Doc"), P("a b"), H("A", 2), P("c"), H("Signatures", 2)]
+    assert _joined(chunk_elements(els, words)).count("## Signatures") == 1
+
+
+def test_more_than_six_pending_headings_kept_in_order():
+    heads = [H(f"HEAD{i}", min(i + 1, 6)) for i in range(8)]
+    for els in ([*heads, P("x")], heads):  # with a body, and headings only
+        chunks = chunk_elements(els, words)
+        tokens = _joined(chunks).split()
+        names = [f"HEAD{i}" for i in range(8)]
+        assert [t for t in tokens if t.startswith("HEAD")] == names
+        assert all(len(c.heading_path) <= 6 for c in chunks)
+
+
+def test_heading_lines_over_half_budget_kept():
+    els = [H("BIGONE " + "a " * 29), H("SECOND " + "b " * 29, 2), P("body")]
+    chunks = chunk_elements(els, words, max_tokens=100)
+    text = _joined(chunks)
+    assert text.index("BIGONE") < text.index("SECOND") < text.index("body")
+    assert not any(c.oversized for c in chunks)
+    _assert_all_words_survive(els, chunks)
+    _assert_within_budget(chunks, 100)
+
+
+def test_long_heading_stored_in_full_path_truncated():
+    title = " ".join(f"LONGW{i}" for i in range(60))
+    assert len(title) > 200
+    els = [H(title), P("body")]
+    chunks = chunk_elements(els, words)
+    _assert_all_words_survive(els, chunks)
+    assert all(len(h) <= 200 for c in chunks for h in c.heading_path)
+    # the path really was cut (VERIFY-PLAN: proves the stored line, not the path, kept LONGW59)
+    assert any(len(h) == 200 and h.endswith("…") for c in chunks for h in c.heading_path)
+
+
+def test_converted_row_uses_source_cells():
+    header = tuple(f"col{i}" for i in range(12))
+    row = ("a|b",) + tuple(f"v{i}" for i in range(1, 12))
+    chunks = chunk_elements([T([header, row])], words, max_tokens=20)
+    text = _joined(chunks)
+    assert "| --- |" not in text  # VERIFY-PLAN: the wide table really was converted
+    assert "a|b" in text
+    assert "a\\ |" not in text
+
+
+def test_split_row_uses_source_cells():
+    els = [T([("HDRC", "y"), ("w " * 90 + "a|b", "q")])]
+    text = _joined(chunk_elements(els, words, max_tokens=64))
+    assert "a|b" in text.split()
+    assert "a\\ |" not in text
+
+
+def test_empty_header_adds_no_junk_chunk():
+    els = [T([("",) * 12, tuple(f"v{i}" for i in range(12))])]
+    chunks = chunk_elements(els, words, max_tokens=20)
+    assert all(c.text.strip(" |") for c in chunks)
+    _assert_all_words_survive(els, chunks)
+
+
+@pytest.mark.parametrize("counter", [words, _subword])
+def test_all_words_survive_random_elements(counter):
+    """The chunker's contract: no source word vanishes, whatever the budget."""
+    for seed in range(2000):
+        rng = random.Random(seed)
+        els = _random_elements(rng)
+        mt = rng.choice([16, 32, 64, 128, 256, 512])
+        chunks = chunk_elements(els, counter, max_tokens=mt)
+        _assert_all_words_survive(els, chunks)
+        _assert_within_budget(chunks, mt, counter)

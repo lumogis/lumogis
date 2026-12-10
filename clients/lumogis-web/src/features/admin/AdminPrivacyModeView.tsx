@@ -18,7 +18,7 @@ export function AdminPrivacyModeView(): JSX.Element {
 
   if (q.isLoading) {
     return (
-      <LoadingPlaceholder label="Loading privacy settings…" className="max-w-2xl">
+      <LoadingPlaceholder label="Loading privacy settings…">
         <SkeletonText lines={4} />
       </LoadingPlaceholder>
     );

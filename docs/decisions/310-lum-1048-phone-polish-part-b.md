@@ -1,12 +1,10 @@
 # ADR-310: Phone and desktop polish part B — one layer style on the visible screen, a sidebar slot, and the chat list's two sections
 **Status:** Finalised
 **Created:** 2026-12-04
-**Last updated:** 2026-12-04 (finalised by /verify-plan --headless)
-**Decided by:** claude-opus-5-5 (/create-plan LUM-1048, decisions P1–P11); revised in /review-plan --arbitrate R1; implemented by /run-workflow; recorded and finalised by /verify-plan --headless (no exploration or draft ADR preceded it)
-**Linear:** [LUM-1048](https://linear.app/lumogis/issue/LUM-1048/phone-and-desktop-polish-part-b-the-chat-drawer-one-sheet-style-and)
+**Last updated:** 2026-12-04 (finalised by verification)
+**Decided by:** claude-opus-5-5 (planning (LUM-1048), decisions P1–P11); revised in plan review (round 1); implemented by automated workflow; recorded and finalised by verification (no exploration or draft ADR preceded it)
+**Linear:** LUM-1048
 **Builds on:** [ADR 301](301-lum-1047-phone-polish-part-a.md) (app shell, `--lumogis-app-h` / `--lumogis-app-top`), [ADR 309](309-lum-1061-settings-structure.md) (Settings structure, unchanged here), [ADR 279](279-lum-993-web-design-system.md) (Lumogis Web design system)
-**Plan:** `.cursor/plans/LUM-1048-phone-polish-part-b.plan.md`
-**Draft mirror:** `.cursor/adrs/LUM-1048-phone_polish_part_b.md`
 
 ## Context
 
@@ -62,5 +60,6 @@ LUM-1048 is part B of LUM-1035 (items 7–12): a tidy chat list, one desktop sid
 
 ## Status history
 
-- 2026-12-04: Decided in /create-plan and /review-plan --arbitrate R1 (LUM-1048 plan, P1–P11).
-- 2026-12-04: Finalised by /verify-plan --headless — implementation confirmed the decision; recorded as an ADR here because no exploration or draft ADR preceded the plan.
+- 2026-12-04: Decided in planning and plan review (round 1) (LUM-1048 plan, P1–P11).
+- 2026-12-04: Finalised by verification — implementation confirmed the decision; recorded as an ADR here because no exploration or draft ADR preceded the plan.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

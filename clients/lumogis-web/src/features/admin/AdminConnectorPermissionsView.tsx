@@ -73,7 +73,7 @@ export function AdminConnectorPermissionsView(): JSX.Element {
 
   if (listQ.isPending) {
     return (
-      <LoadingPlaceholder label="Loading permissions…" className="max-w-2xl">
+      <LoadingPlaceholder label="Loading permissions…">
         <SkeletonText lines={4} />
       </LoadingPlaceholder>
     );
@@ -88,12 +88,12 @@ export function AdminConnectorPermissionsView(): JSX.Element {
 
   return (
     <section>
-      <p className="mb-4 max-w-2xl text-sm text-muted-foreground">
+      <p className="mb-4 text-sm text-muted-foreground">
         By default Lumogis asks before it acts for anyone. Settings that someone changed are listed here;
         everyone else is not.
       </p>
 
-      <ErrorAlert error={error} className="mb-4 max-w-2xl" />
+      <ErrorAlert error={error} className="mb-4" />
 
       <PageSection title="Changed settings" description="Choose what Lumogis does for each person, or put it back to the default.">
         {rows.length === 0 ? (

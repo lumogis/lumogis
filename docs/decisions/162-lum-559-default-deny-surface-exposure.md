@@ -2,8 +2,8 @@
 
 **Status:** Draft (exploration) — recommendation for review, not yet implemented
 **Created:** 2026-07-14
-**Decided by:** `/explore` (Opus 4.8), three parallel codebase surveys
-**Linear:** [LUM-559](https://linear.app/lumogis/issue/LUM-559) (project: Auth / Users / Credentials; milestone v1.2; Urgent)
+**Decided by:** exploration (Opus 4.8), three parallel codebase surveys
+**Linear:** LUM-559 (project: Auth / Users / Credentials; milestone v1.2; Urgent)
 **Builds on:** ADR-015 (personal/shared/system scopes), ADR-130/LUM-531 (MCP token scopes), ADR-112/LUM-334 (household RBAC), ADR-106 (unscoped auto-RAG)
 **Blocks:** LUM-166 (voice) · **Informs:** LUM-172 (Home Assistant) · **Complements:** LUM-157 (publish/unpublish), LUM-131 (per-action Allow/Ask/Block)
 
@@ -23,7 +23,7 @@ This ADR is the exploration deliverable: a recommended schema, an enforcement ch
 
 ### What the code survey found (the constraints that shape everything)
 
-Three surveys of `lumogis-app` establish the ground truth. **Two of the four matrix axes do not exist today**, so LUM-559 is not one feature — it is a prerequisite chain.
+Three surveys of the codebase establish the ground truth. **Two of the four matrix axes do not exist today**, so LUM-559 is not one feature — it is a prerequisite chain.
 
 **Axis `surface` — DOES NOT EXIST.** The authenticated principal is `UserContext(user_id, role∈{admin,user}, allows_shared)` (`orchestrator/auth.py:51`). The access JWT carries `sub`, `role`, `allows_shared` — **no `aud`, no `client_id`, no device, no surface claim** (`auth.py:389`). Consequently **Web chat and the Search overlay are indistinguishable at the enforcement point**: both send an ordinary Lumogis JWT to overlapping `/api/v1/*` routes guarded by `require_user` (ADR-069/071; `routes/api_v1/memory.py:42`). The **only** surface-like boundary that exists is the `/mcp/*` path prefix, which runs a separate bearer gate and is the only place a per-request capability (`mcp:read`/`mcp:write`) lives — and those scopes are **write-gating only; read tools never gate** (ADR-130, `mcp_server.py:207`). There is no per-surface *read* gate anywhere in the system.
 
@@ -163,4 +163,6 @@ Mirror the ADR-015 store-symmetry discipline: prove a hidden entity leaks via **
 
 ## Status history
 
-- **2026-07-14:** Draft created by `/explore LUM-559` (Opus 4.8). Three parallel codebase surveys established: surface identity and sensitivity class do not exist today; `visible_*` is the single logical (not physical) recall contract with two documented bypass paths; MCP scopes are write-only. Recommendation: three-class derived sensitivity + `surface_exposure_policy` table + application-layer post-filter chokepoint, phased behind a surface-identity prerequisite. Awaiting review before planning.
+- **2026-07-14:** Draft created in exploration (LUM-559) (Opus 4.8). Three parallel codebase surveys established: surface identity and sensitivity class do not exist today; `visible_*` is the single logical (not physical) recall contract with two documented bypass paths; MCP scopes are write-only. Recommendation: three-class derived sensitivity + `surface_exposure_policy` table + application-layer post-filter chokepoint, phased behind a surface-identity prerequisite. Awaiting review before planning.
+- 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-08: References reworded for the public tree (no change to the decision).

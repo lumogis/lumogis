@@ -137,7 +137,7 @@ export function AdminKnowledgeGraphView(): JSX.Element {
 
   if (q.isPending) {
     return (
-      <LoadingPlaceholder label="Loading the knowledge graph…" className="max-w-2xl">
+      <LoadingPlaceholder label="Loading the knowledge graph…">
         <SkeletonText lines={5} />
       </LoadingPlaceholder>
     );
@@ -309,7 +309,7 @@ export function AdminKnowledgeGraphView(): JSX.Element {
         </PageSection>
       ) : null}
 
-      <div className="flex max-w-2xl flex-col gap-2 text-sm">
+      <div className="flex flex-col gap-2 text-sm">
         {copy.checkoutNote ? <p className="m-0 text-muted-foreground">{copy.checkoutNote}</p> : null}
         <p className="m-0">
           <a

@@ -492,6 +492,43 @@ def test_non_stream_failure_keeps_the_question_with_an_error_answer(client, chat
     assert fin["status"] == "error" and fin["content"] == ""
 
 
+@pytest.mark.parametrize("stream", [True, False])
+def test_source_refs_failure_reserves_no_answer(client, chat_env, monkeypatch, stream):
+    """LUM-1050: a reserved answer that never reaches ``finish_turn`` stays live."""
+
+    def boom(*a, **kw):
+        raise TypeError("bad citation")
+
+    monkeypatch.setattr(v1_chat, "_source_refs_for_save", boom)
+    with pytest.raises(TypeError, match="bad citation"):
+        client.post(
+            "/api/v1/chat/completions",
+            json=_body(
+                stream=stream, conversation_id=str(uuid.uuid4()), user_message_id=str(uuid.uuid4())
+            ),
+        )
+    assert chat_env["begin"] == []
+
+
+def test_non_stream_saves_the_answer_before_building_the_response(client, chat_env, monkeypatch):
+    """LUM-1050: nothing that can raise after ``ask()`` may leave the answer unsaved (live)."""
+
+    def boom(*a, **kw):
+        raise RuntimeError("response build failed")
+
+    monkeypatch.setattr(v1_chat, "ask", lambda *a, **kw: "a full answer")
+    monkeypatch.setattr(v1_chat, "LumogisChatExtensions", boom)
+    with pytest.raises(RuntimeError, match="response build failed"):
+        client.post(
+            "/api/v1/chat/completions",
+            json=_body(
+                stream=False, conversation_id=str(uuid.uuid4()), user_message_id=str(uuid.uuid4())
+            ),
+        )
+    (fin,) = chat_env["finish"]
+    assert fin["content"] == "a full answer" and fin["status"] == "complete"
+
+
 # ── LUM-1015: replace, cut-off, heartbeat, citations ─────────────────────────
 
 

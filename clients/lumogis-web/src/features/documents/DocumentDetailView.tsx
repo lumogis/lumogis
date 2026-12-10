@@ -98,7 +98,7 @@ export function DocumentDetailView(): JSX.Element {
 
   if (isLoading) {
     return (
-      <LoadingPlaceholder label="Loading document…" className="max-w-2xl">
+      <LoadingPlaceholder label="Loading document…">
         <SkeletonText lines={6} />
       </LoadingPlaceholder>
     );
@@ -161,7 +161,7 @@ export function DocumentDetailView(): JSX.Element {
         action={actions.length > 0 ? <RowActions label={`More actions for ${title}`} items={actions} /> : undefined}
       />
       {deleteErrors !== null && (
-        <Alert variant="destructive" className="mb-4 max-w-2xl">
+        <Alert variant="destructive" className="mb-4">
           <AlertDescription>
             <p className="m-0">Deletion incomplete:</p>
             <ul className="m-0 pl-5">
@@ -243,7 +243,7 @@ export function DocumentDetailView(): JSX.Element {
           </p>
         ) : !doc.source_available ? (
           <p className="m-0 mt-3 text-sm text-muted-foreground">
-            Source file is no longer on disk — re-upload via Capture to index again.
+            Source file is no longer on disk — upload it again on the Library page to index it again.
           </p>
         ) : null}
       </PageSection>
@@ -264,7 +264,7 @@ export function DocumentDetailView(): JSX.Element {
           </ul>
         </PageSection>
       ) : null}
-      <Collapsible className="max-w-2xl">
+      <Collapsible>
         <CollapsibleTrigger
           render={<Button type="button" variant="ghost" size="sm" className="-ml-2 group/trigger" />}
         >

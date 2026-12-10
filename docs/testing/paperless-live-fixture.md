@@ -1,4 +1,4 @@
-# The live paperless-ngx fixture (LUM-309)
+# The live paperless-ngx fixture
 
 A throwaway paperless-ngx server that the connector lane runs against, so the
 paperless adapter is exercised by a real REST API instead of by fakes.
@@ -19,7 +19,7 @@ Every paperless test in the repository monkeypatches
 its URL, its params, its auth header, its envelope parsing, its terminal
 condition — had therefore **never made a real request** to anything.
 
-That is not a theoretical gap. Planning this lane surfaced **LUM-747** before a
+That is not a theoretical gap. Planning this lane surfaced a real defect before a
 line of code was written: the fakes modelled the end of a page walk as an empty
 page, the real server returns a 404, and the adapter retried that 404 through
 its full backoff ladder — ~31 seconds of sleeping and an ERROR log on *every
@@ -42,13 +42,13 @@ Read this before treating a green run as broader assurance than it is.
   meaningless. Any assertion here about relevance or ranking would be invalid.
 - **OCR.** `PAPERLESS_OCR_MODE=skip_noarchive`, and seeds are plain `.txt`. The
   connector reads the `content` field and does not care how it was produced.
-- **Correspondents and tags** — not fetched by the adapter today (LUM-283).
-- **Writing to paperless** as a product feature (LUM-725). The seeding helper
-  uses `post_document`, and LUM-725 inherits that call's shape, but nothing here
+- **Correspondents and tags** — not fetched by the adapter today.
+- **Writing to paperless** as a product feature. The seeding helper
+  uses `post_document`, and attachment filing inherits that call's shape, but nothing here
   hardens it as a client.
-- **Deletion reconciliation** (LUM-733).
+- **Deletion reconciliation**.
 
-`make test` **collects** this lane (the `paperless_live` marker is for **`make compose-test-paperless`** to select with — **ADR 194** / **LUM-753** removed the old `-m "not paperless_live"` deselection). Without the compose fixture the tests **skip** and the LUM-718 terminal summary reports how many integration items validated nothing. A green `make test` on a laptop is therefore *not* evidence that any of this works. The gate is the dedicated make target.
+`make test` **collects** this lane (the `paperless_live` marker is for **`make compose-test-paperless`** to select with — **ADR 194** removed the old `-m "not paperless_live"` deselection). Without the compose fixture the tests **skip** and the integration-database terminal summary reports how many integration items validated nothing. A green `make test` on a laptop is therefore *not* evidence that any of this works. The gate is the dedicated make target.
 
 ## Cost
 
@@ -64,7 +64,7 @@ only. Treat >4 minutes as a regression worth investigating.
 
 ## Version floor and pinning
 
-The image is pinned **by digest** in `docker-compose.paperless-test.yml`:
+The image is pinned **by digest** in `tests/compose/docker-compose.paperless-test.yml`:
 
 ```
 ghcr.io/paperless-ngx/paperless-ngx@sha256:3838b9a4260d23acc5bb63aed407138435e70b56e5806f4baa350ca184e57582
@@ -72,7 +72,7 @@ ghcr.io/paperless-ngx/paperless-ngx@sha256:3838b9a4260d23acc5bb63aed407138435e70
 
 paperless-ngx **3.0.4**, captured by the Step 0 spike on 2026-07-30.
 
-**Operator floor: ≥ 2.16.2.** LUM-309's original description claimed ≥2.16.1
+**Operator floor: ≥ 2.16.2.** An earlier description claimed ≥2.16.1
 "for the `added__gt` timezone fix". That attribution is wrong, and the changelog
 says so: [v2.16.1](https://github.com/paperless-ngx/paperless-ngx/releases/tag/v2.16.1)
 ships PR #9976, which fixes **`created`** date filtering broken in 2.16.0 (a
@@ -85,12 +85,12 @@ recommended as the floor because of the MariaDB skip warning affecting
 
 ## Live-shape facts worth knowing
 
-Recorded here rather than only in the plan, because LUM-725 and LUM-733 both
-need them.
+Recorded here rather than only in the plan, because later paperless work needs
+both.
 
 - **A page past the last returns HTTP 404**, body `{"detail":"Invalid page."}` —
   not an empty 200. This is DRF's `PageNumberPagination`. It is the whole of
-  LUM-747.
+  that defect.
 - **An *empty* first page returns 200 with `count: 0`**, because DRF's
   `allow_empty_first_page` defaults True. So a 404 on page 1 never means "the
   archive is empty" — it means the endpoint is wrong. The adapter warns on that
@@ -100,7 +100,7 @@ need them.
   ignored the read-only field. The server's own OpenAPI schema
   (`/api/schema/?format=json`) lists the writable document fields and `added` is
   not among them; **`created` is**. A spike that checks only the status code
-  will conclude the opposite, and LUM-309's Step 0 Obs 7 did exactly that.
+  will conclude the opposite, and an early observation did exactly that.
   Manufacturing an equal-`added` precondition therefore needs a write to
   paperless's own database — see `force_equal_added()` in `_paperless_seed.py`.
 - **A `.txt` upload populates `content`** without any OCR pass, so no text-layer
@@ -114,10 +114,10 @@ need them.
 ## Safety: the teardown is scoped, and that is load-bearing
 
 The make target runs under `COMPOSE_PROJECT_NAME=lumogis-paperless-test` and
-brings Postgres and Qdrant up from `docker-compose.paperless-test.yml` itself,
+brings Postgres and Qdrant up from `tests/compose/docker-compose.paperless-test.yml` itself,
 never from the production `docker-compose.yml`.
 
-The teardown trap runs `docker compose down -v`, **which deletes volumes**.
+The teardown trap runs `docker compose --project-directory . down -v`, **which deletes volumes**.
 Scoped to the fixture's project that is exactly right. Under the default project
 name it would delete a developer's real dev-stack volumes — their household
 data — the first time they ran the target. Do not remove the export, and do not
@@ -131,7 +131,7 @@ ten services and all eight named `lumogis_*` volumes survived.
 **"paperless fixture is unreachable" and the run fails rather than skips.** That
 is `LUMOGIS_REQUIRE_PAPERLESS_FIXTURE=1` doing its job — the make target and CI
 both set it, so a fixture that did not come up is a hard failure. A skip there
-would report green while validating nothing (LUM-718). On a laptop with no
+would report green while validating nothing. On a laptop with no
 fixture running, the same tests skip.
 
 **"No module named pytest".** `$(PYTHON)` is not your venv. The target checks
@@ -148,6 +148,6 @@ seeds genuinely new content. If it does, suspect that nonce: paperless dedupes
 by checksum, so re-seeding identical bytes creates no new document, and the
 surviving one predates the run's watermark.
 
-**A failed boot.** The trap dumps `docker compose logs paperless` *before*
+**A failed boot.** The trap dumps `docker compose --project-directory . logs paperless` *before*
 `down -v`, because `down -v` destroys the container and logs gathered after it
 are gone.

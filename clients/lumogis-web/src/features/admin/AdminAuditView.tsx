@@ -95,10 +95,10 @@ export function AdminAuditView(): JSX.Element {
 
   return (
     <section>
-      <p className="mb-4 max-w-2xl text-sm text-muted-foreground">
+      <p className="mb-4 text-sm text-muted-foreground">
         Everything Lumogis did for the household. Reverse undoes an action where that is possible.
       </p>
-      <ErrorAlert error={msg} className="mb-4 max-w-2xl" />
+      <ErrorAlert error={msg} className="mb-4" />
       <AuditFilters
         scope="household"
         liveEnabled={liveEnabled}

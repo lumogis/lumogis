@@ -9,7 +9,7 @@ import { Alert, AlertDescription } from "./ui/alert";
 
 /** Copy is intentionally constrained: drafts may remain locally; orchestrator APIs require network. */
 export const OFFLINE_BANNER_COPY =
-  "You're offline. Drafts you type can stay on this device, but chat, search, approvals, and admin actions need a connection.";
+  "You're offline. Drafts you type can stay on this device, and new notes are kept on this device and upload when you're back online, but chat, search, approvals, and admin actions need a connection.";
 
 export interface OfflineBannerProps {
   visible: boolean;

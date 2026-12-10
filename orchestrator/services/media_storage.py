@@ -128,7 +128,8 @@ def classify_inbound_mime(mime_type: str) -> tuple[Literal["image", "audio"], st
     Raises ``MimeNotAllowedError`` when the type is not in either MVP
     allowlist.
     """
-    m = mime_type.strip().lower()
+    # Drop parameters: ``audio/webm;codecs=opus`` -> ``audio/webm``.
+    m = mime_type.split(";", 1)[0].strip().lower()
     if m in _IMAGE_MIME_ALLOWLIST:
         return "image", m
     if m in _AUDIO_MIME_ALLOWLIST:

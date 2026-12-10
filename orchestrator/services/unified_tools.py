@@ -11,7 +11,7 @@ Classification limits (observable today):
   the three built-in LLM tool names and not the KG service proxy is labeled
   ``source="plugin"`` (true plugin-registered in-process tools).
 * ``query_graph`` is ``source="proxy"`` when the handler is
-  :func:`services.kg_premium_core._query_graph_proxy_handler` when that module is
+  :func:`services.graph_query_proxy._query_graph_proxy_handler` when that module is
   present, else ``source="plugin"``.
 * ``actions.registry`` metadata is cross-referenced; actions without a
   matching tool name get their own ``transport="catalog_only"`` rows.
@@ -137,10 +137,12 @@ def _classify_inprocess_spec(
 
 def _resolve_query_graph_proxy_handler() -> Any:
     """Return service-mode proxy handler when the optional KG module ships; else None."""
+    # The ``except ImportError`` is a leftover from when the graph modules could be
+    # stripped; both always ship since ADR 229. Removing the fallback is a separate change.
     try:
-        from services import kg_premium_core as kgpc
+        from services import graph_query_proxy as gqp
 
-        return kgpc._query_graph_proxy_handler
+        return gqp._query_graph_proxy_handler
     except ImportError:
         return None
 

@@ -107,6 +107,19 @@ export const GLOSSARY: readonly GlossaryEntry[] = [
     name: "AI model (local AI / online AI service)",
     avoid: [{ pattern: "\\bLLMs?\\b", say: "AI model", audience: "everyone" }],
   },
+  {
+    concept: "What Lumogis can recall when it answers you",
+    name: "Memory",
+    avoid: [
+      { pattern: "\\b[Cc]ommit(?:ted)?\\b", say: "save / saved to memory", audience: "members" },
+      { pattern: "\\b[Ii]ndex(?:ed)?\\b", say: "read / added to memory", audience: "members" },
+    ],
+  },
+  {
+    concept: "Something you wrote, photographed or recorded on the Notes page",
+    name: "Note",
+    avoid: [{ pattern: "\\b[Cc]aptures?\\b", say: "note / notes (the page is Notes)", audience: "members" }],
+  },
 ];
 
 /** Flattened avoid list, compiled once. */

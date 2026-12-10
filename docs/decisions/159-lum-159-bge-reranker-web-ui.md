@@ -4,17 +4,18 @@
 **Created:** 2026-06-21
 **Last updated:** 2026-07-10
 **Decided by:** planned implementation
-**Finalised by:** /verify-plan 2026-07-10 (Composer)
-**Plan:** `.cursor/plans/archived/LUM-159-bge-reranker-web-ui.plan.md`
-**Exploration:** `.cursor/explorations/archived/LUM-159-bge-reranker-web-ui.md`
-**Draft mirror:** `.cursor/adrs/lum_159_reranker_web_ui.md`
-**Builds on:** ADR-093 (LUM-466 debundle — BGE in base Core), `.cursor/adrs/lum_159_reranker_ui_decouple_from_462.md`
+**Finalised by:** verification 2026-07-10 (Composer)
+**Builds on:** LUM-466 (BGE in base Core)
 
-**Linear:** [LUM-159](https://linear.app/lumogis/issue/LUM-159/bge-reranker-ui-toggle-expose-retrieval-quality-setting-in-admin-ui)
+**Linear:** LUM-159
+
+**Status history:**
+
+- 2026-12-07: public-boundary wording (LUM-1065)
 
 ## Context
 
-The orchestrator already exposed a BGE reranker enable/disable toggle on the legacy dashboard (`PUT /settings`, `POST /settings/restart`). Lumogis Web admin had no equivalent. LUM-159 ports that flow with honest pending-vs-live state, Compose auto-restart polling, and a system-status health chip — decoupled from the LUM-462 optional-upgrades registry (ADR-093).
+The orchestrator already exposed a BGE reranker enable/disable toggle on the legacy dashboard (`PUT /settings`, `POST /settings/restart`). Lumogis Web admin had no equivalent. LUM-159 ports that flow with honest pending-vs-live state, Compose auto-restart polling, and a system-status health chip — decoupled from the LUM-462 optional-upgrades registry.
 
 ## Decision
 
@@ -31,13 +32,12 @@ The orchestrator already exposed a BGE reranker enable/disable toggle on the leg
 
 ## Consequences
 
-**Positive:** Household operators can toggle retrieval quality from Lumogis Web with the same semantics as the legacy dashboard; pending state is honest across Compose and Lumogis Server paths.
+**Positive:** Household operators can toggle retrieval quality from Lumogis Web with the same semantics as the legacy dashboard; pending state is honest during a Compose restart.
 
-**Limits:** Lumogis Server still requires manual orchestrator restart until LUM-466 supervisor restart ships; Playwright smokes are read-only (no live restart in CI).
+**Limits:** Playwright smokes are read-only (no live restart in CI).
 
 ## Revisit conditions
 
-- Native orchestrator restart on Lumogis Server (LUM-466) — enable Save & restart on Server persona.
 - GGUF reranker path (LUM-461) — revisit toggle copy if torch leaves base profile.
 
 ## Testing retrospective
@@ -51,5 +51,9 @@ The orchestrator already exposed a BGE reranker enable/disable toggle on the leg
 
 ## Linear linkage (Product OS)
 
-- **LUM-159** — scope complete; apply `/linear-update apply-closure LUM-159 --done`.
+- **LUM-159** — scope complete; apply tracker update (LUM-159).
 - Remove stale **LUM-462 blocks LUM-159** edge if still present in Linear.
+
+## Status history
+
+- 2026-12-07: References reworded for the public tree (no change to the decision).

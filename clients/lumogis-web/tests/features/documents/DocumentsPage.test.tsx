@@ -52,7 +52,7 @@ describe("DocumentsPage", () => {
 
     render(wrapper(<DocumentsPage />));
     expect(await screen.findByText("No documents yet")).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Open Capture" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Open Notes" })).toBeTruthy();
   });
 
   it("renders status pills for indexed documents", async () => {

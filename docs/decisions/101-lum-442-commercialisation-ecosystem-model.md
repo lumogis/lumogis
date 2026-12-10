@@ -3,9 +3,8 @@
 **Status:** Accepted — canonical commercial model. **Builds on ADR-042** (KG ships proprietary/stripped; `GRAPH_MODE` default `disabled`; GraphStore Protocol stays the public contract) and refines the paid surface it named (graph + connectors + Lumogis Cloud relay). Supersedes the prior LUM-442 lean (Option A "KG-as-pillar / Pro = household") and the scattered framings in LUM-260 / LUM-96 / LUM-169. Implementation tickets re-scoped below; no code shipped yet.
 **Created:** 2026-06-15
 **Last updated:** 2026-06-15
-**Decided by:** `/explore LUM-442` dialogue + operator decision (2026-06-15)
+**Decided by:** exploration (LUM-442) dialogue + operator decision (2026-06-15)
 **Linear:** LUM-442 (exploration → this ADR is the canonical reference for the LUM-260 chain)
-**Exploration:** `.cursor/explorations/LUM-442-commercialisation-and-licensing-model.md` (devtools; maintainer-local — rewritten in parallel with this ADR)
 
 > **Scope.** Product-governance and commercial-boundary decision (free/AGPL vs paid). Decision artefact only; no implementation. This ADR is the single decision owner for the Lumogis commercial model and supersedes earlier, contradictory framings. Read it as the cornerstone the LUM-260 chain builds on.
 
@@ -24,7 +23,7 @@ That lean was pressure-tested in dialogue and **did not survive**. The decisive 
    - **Onyx/Danswer** — free self-host (MIT); paid = managed cloud + SSO + support.
    - **Immich / PhotoPrism** — **optional** lifetime "support us, we won't lock you out" licences (Immich $99 server / $25 user). Goodwill, not a moat.
    - **Khoj** — pure-cloud play **walked back**; self-host is now primary.
-   A FOSS-literate Docker self-hoster (Persona A) self-provides everything — Tailscale, Docker, BYO-keys, self-built binaries — and will pay for almost nothing. The paying customer is, by definition, **not** Persona A: it is Persona C and the large "capable but can't be bothered" middle that Plex Pass actually sells to.
+   A FOSS-literate Docker self-hoster (Persona A) self-provides everything — Tailscale, Docker, BYO-keys, self-built binaries — and will pay for almost nothing. The paying customer is, by definition, **not** Persona A: it is the household without Docker and the large "capable but can't be bothered" middle that Plex Pass actually sells to.
 
 3. **The code moat was the wrong kind of moat.** A private KG image is defensible as code, but the API is AGPL and open: a third party can build their own app + relay against it and sell access, and AGPL's network clause does **not** reach an independent client/relay that merely calls Core over HTTP. The durable moat for a local-first product that tunnels into someone's **private home** is **trust + the official default + the registry + execution** — none of which can be stripped into a private repo or signed into a binary. Every comparable above faces the identical clone exposure and thrives on exactly this non-code moat.
 
@@ -38,7 +37,7 @@ Lumogis is a **trust-and-execution business with an open plugin ecosystem**, not
 
 - Core (orchestrator, ingest, folder search, Ask/Do, hooks, MCP), all clients (Web, Search overlay, future Desktop), folder watch, and **community connectors**.
 - **Multi-user / household is FREE.** It lives in the AGPL Core (`AUTH_ENABLED`, per-user isolation, household credential scopes — ADR-012/018/024/027) and the family value comes from shared data, not from logins. **This reverses the earlier "multi-user = Pro" reading.** There is **no licence gate on `POST /api/v1/admin/users`** — drop that mechanic entirely.
-- A **self-built** Lumogis Server (build-from-source / Docker) is free. The base product is complete and useful with **zero** paid component and **zero** cloud touchpoint.
+- A **self-built** server (build-from-source / Docker) is free. The base product is complete and useful with **zero** paid component and **zero** cloud touchpoint.
 
 ### 2. The cloud — exactly one operated touchpoint, and it stores no user data
 
@@ -96,7 +95,7 @@ The durable moat is being **the official, trusted Lumogis that just works**: off
 ### 8. Persona mapping
 
 - **Persona A (FOSS-literate, self-hosts everything):** uses the free base + their own Tailscale/reverse proxy for remote access; never pays for the relay. Captured (optionally) by the **goodwill licence**. Not the revenue base — by design.
-- **Persona C + the "capable but can't be bothered" middle:** pay for **remote access** (relay + official apps + no-Docker installer), **official connectors**, and optionally the **KG add-in**. This is the revenue base, and it only exists if Lumogis commits to a genuinely no-terminal, one-click, it-just-works product. **Monetisation viability is contingent on that commitment** (see Revisit conditions).
+- **Households without Docker + the "capable but can't be bothered" middle:** pay for **remote access** (relay + official apps + no-Docker installer), **official connectors**, and optionally the **KG add-in**. This is the revenue base, and it only exists if Lumogis commits to a genuinely no-terminal, one-click, it-just-works product. **Monetisation viability is contingent on that commitment** (see Revisit conditions).
 
 ### 9. Entitlement / licence mechanism
 
@@ -114,8 +113,8 @@ The durable moat is being **the official, trusted Lumogis that just works**: off
 
 - **Supersedes** the prior LUM-442 lean (Option A KG-as-pillar; "Pro = per-household licence"; multi-user = Pro). The new primary lever is **remote access**, the moat is **trust/ecosystem**, and **multi-user is free**.
 - **Refines, does not reverse, ADR-042** (LUM-242 / LUM-238): the KG, connectors, and a Lumogis Cloud relay remain the paid surface, and the KG stays proprietary/stripped. What changes: the KG is demoted from *pillar* to an **optional one-off add-in (off by default)**, the **relay becomes the primary lever**, multi-user is **free**, and the moat is relocated from a KG code-gate to trust + ecosystem. The only thing superseded is the **mid-dialogue "default-on, free, open KG" idea** — the agreed final form is **KG off by default, optional paid one-off add-in**.
-- **Reconciles** the "Lumogis Server free vs paid packaging" question (Lever 3 in the exploration): the no-Docker official installer is a **bundled convenience inside the remote-access offering**, not a separate SKU; self-build stays free; the official installer build stays commercial.
-- **Confirms** managed-keys (LUM-169) as a separate optional add-on, **deferred past v1.x** — revisit only if Persona-C demand is proven.
+- **Reconciles** the "free vs paid packaging" question (Lever 3 in the exploration): the no-Docker official installer is a **bundled convenience inside the remote-access offering**, not a separate SKU; self-build stays free; the official installer build stays commercial.
+- **Confirms** managed-keys (LUM-169) as a separate optional add-on, **deferred past v1.x** — revisit only if no-Docker-household demand is proven.
 - **Confirms** v1.0/HN is search-first and sells nothing; the commercial surface is a later gate, not a launch blocker.
 
 ## Code & strip-list posture
@@ -162,7 +161,7 @@ Largely **unchanged** — a strength, since most of the shipped open-core split 
 
 **Harder / foreclosed:**
 - **The moat is soft.** It must be continuously earned through execution and trust; a better third-party app/relay can take share if the official offering slips. There is no legal/code lock.
-- **Monetisation now depends on serving Persona C.** If Lumogis stays a Docker/self-build tool for Persona A, there is effectively no business — only a (legitimate) goodwill-funded project. This is the central strategic bet (see Revisit conditions).
+- **Monetisation now depends on serving the no-Docker household.** If Lumogis stays a Docker/self-build tool for Persona A, there is effectively no business — only a (legitimate) goodwill-funded project. This is the central strategic bet (see Revisit conditions).
 - **New operational burden:** running a relay (uptime, bandwidth, abuse) and maintaining official connectors and an app-store presence — real, ongoing, and outside the current Docker-only footprint.
 - **Plugin security is now on the critical path.** Opening the ecosystem without a permission/sandbox/signing model would expose users' entire private datasets.
 
@@ -173,7 +172,7 @@ Largely **unchanged** — a strength, since most of the shipped open-core split 
 
 ## Revisit conditions
 
-- **Persona-C commitment falters** (product stays terminal/Docker-only) → there is no paying base; fall back to a goodwill/donation-funded project and **stop building the entitlement/relay machinery** (it would be a toll booth on a road only Persona A drives).
+- **No-Docker-household commitment falters** (product stays terminal/Docker-only) → there is no paying base; fall back to a goodwill/donation-funded project and **stop building the entitlement/relay machinery** (it would be a toll booth on a road only Persona A drives).
 - **Remote-access willingness-to-pay is unproven** → validate with a beta before building the full relay + LUM-260 chain; do not build the chain ahead of the signal.
 - **A third party captures the relay/app layer** → compete on trust/official/integration, not price; revisit registry/signing leverage.
 - **Managed-keys (LUM-169) demand proves out** → evaluate as a separate add-on.
@@ -181,5 +180,7 @@ Largely **unchanged** — a strength, since most of the shipped open-core split 
 
 ## Status history
 
-- 2026-06-15: Accepted via `/explore LUM-442` dialogue + operator decision. Reverses the prior LUM-442 lean (Option A KG-as-pillar, Pro = household): KG demoted to optional one-off paid add-in (off by default); multi-user made free; primary lever moved to relay-based remote access; moat relocated from a KG code-gate to trust + official apps/relay + an open plugin registry; managed-keys deferred. LUM-260 chain re-scoped onto a generic entitlement rail. Exploration rewritten in parallel (devtools).
+- 2026-06-15: Accepted via exploration (LUM-442) dialogue + operator decision. Reverses the prior LUM-442 lean (Option A KG-as-pillar, Pro = household): KG demoted to optional one-off paid add-in (off by default); multi-user made free; primary lever moved to relay-based remote access; moat relocated from a KG code-gate to trust + official apps/relay + an open plugin registry; managed-keys deferred. LUM-260 chain re-scoped onto a generic entitlement rail. Exploration rewritten in parallel (devtools).
 - 2026-11-10: public-boundary wording (LUM-898).
+- 2026-12-07: public-boundary wording (LUM-1065)
+- 2026-12-07: References reworded for the public tree (no change to the decision).

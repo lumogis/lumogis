@@ -45,7 +45,8 @@ const INVENTORY: Record<string, string> = {
   "features/me/SignOutEverywhereSection.tsx": "device/flow: login flash writer (Sign out everywhere, LUM-917) — kept",
   "features/onboarding/OnboardingGate.tsx": "flow: invite onboarding hint reader",
   "features/onboarding/useOnboardingStatus.ts": "flow: invite onboarding hint remover",
-  "pwa/captureOutbox.ts": "only copy: owner-fenced by owner_user_id, never wiped",
+  "pwa/captureOutbox.ts":
+    "only copy: `lumogis:capture-notes:` rows with unsent content are owner-fenced by owner_user_id and kept at sign-out; clean rows (the server has everything) are removed by clientStateBoundary (purgeCleanRows); `moved` records (ids only) are kept",
   "pwa/drafts.ts": "per-member: wiped by clientStateBoundary (clearAllDrafts, by prefix)",
   "pwa/install/dismissal.ts": "device/flow: iPhone install-sheet snooze (LUM-988) — kept",
   "pwa/install/phoneAddress.ts": "device/flow: typed phone address of the household computer (LUM-988) — kept",

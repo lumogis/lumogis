@@ -19,7 +19,10 @@ export function makeChatDraftKey(threadId: string): string {
   return `${DB_PREFIX_CHAT}${threadId}`;
 }
 
-/** Reserved for Phase 5 capture UI — wired in tests/docs only for now. */
+/**
+ * No longer written: capture keeps unsent note edits in the capture-notes store (LUM-977 step
+ * 2b). Kept so old keys are still recognised and wiped at sign-out. No behaviour change.
+ */
 export function makeCaptureDraftKey(captureId: string): string {
   return `${DB_PREFIX_CAPTURE}${captureId}`;
 }

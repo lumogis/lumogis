@@ -4,11 +4,9 @@
 **Created:** 2026-07-14
 **Last updated:** 2026-07-14
 **Decided by:** as-shipped implementation (retrospective)
-**Finalised by:** /record-retro 2026-07-14 (Composer)
+**Finalised by:** retrospective 2026-07-14 (Composer)
 **Plan:** none — shipped on `claude/lum-141-safety-playground` before formal plan / verify cycle
-**Exploration:** `.cursor/explorations/safety_playground_retro.md`
-**Draft mirror:** `.cursor/adrs/safety_playground.md`
-**Linear:** [LUM-141](https://linear.app/lumogis/issue/LUM-141/safety-playground-admin-injection-test-suite-live-sanitiser-validation)
+**Linear:** LUM-141
 
 ## Context
 
@@ -75,7 +73,7 @@ When `SECRETS_SCANNER_ENABLED` or tool-result scanner gates are off, suite detai
 ## Linear linkage (Product OS)
 
 - **LUM-141** — primary issue; partial vs full Linear DoD (upload/replay deferred).
-- **Follow-ups:** sanitiser gaps → **covered-by: LUM-127**; remaining Linear acceptance → `/linear-update apply-closure LUM-141` with scope note.
+- **Follow-ups:** sanitiser gaps → **covered-by: LUM-127**; remaining Linear acceptance → tracker update (LUM-141) with scope note.
 
 ## Testing retrospective
 
@@ -85,4 +83,5 @@ When `SECRETS_SCANNER_ENABLED` or tool-result scanner gates are off, suite detai
 
 ## Status history
 
-- 2026-07-14: Finalised by `/record-retro` (retrospective) after merge `4cba6704c` on `dev`.
+- 2026-07-14: Finalised by retrospective after merge `4cba6704c` on `dev`.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

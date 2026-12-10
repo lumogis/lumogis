@@ -2,12 +2,9 @@
 **Status:** Finalised
 **Created:** 2026-11-17
 **Last updated:** 2026-11-17
-**Decided by:** claude-opus-5-5 (`/explore --headless LUM-966`); revised at /review-plan arbitration R1
-**Finalised by:** /verify-plan 2026-11-17 (claude-opus-5-5)
-**Plan:** `.cursor/plans/LUM-966-entity-delete-wont-learn.plan.md`
+**Decided by:** claude-opus-5-5 (exploration (LUM-966)); revised at plan review arbitration R1
+**Finalised by:** verification 2026-11-17 (claude-opus-5-5)
 **Linear:** LUM-966
-**Exploration:** `.cursor/explorations/LUM-966-entity_delete_wont_learn.md`
-**Draft mirror:** `.cursor/adrs/LUM-966-entity_delete_wont_learn.md`
 **Related:** [ADR 266](266-lum-161-entity-browser.md) (member write path, lock, OCC), [ADR 269](269-lum-967-entity-kind-correction.md) (`entity_name_rules`), [ADR 270](270-lum-965-entity-merge-undo.md) (`entity_merges`), ADR 259 (orphan GC), ADR 158 (shared entity projections), ADR 015 (scopes)
 
 ## Context
@@ -54,8 +51,6 @@ One settings page, "Names Lumogis won't learn", lists the member's blocks, kind 
 - **Hide as a block rule on the viewer:** changes the viewer's own extraction and is keyed by name, not by entry.
 - **Delete through the document-purge orphan path:** that path is document-keyed and skips shared entries; only its Qdrant arm is reused.
 
-Full detail: `.cursor/explorations/LUM-966-entity_delete_wont_learn.md`
-
 ## Consequences
 
 - **Easier:** a wrong entry is gone from the page, search, chat and the graph at once, and stays gone after re-reads, including re-reads that find its aliases. Kind corrections, blocks and hidden entries live in one place for the member.
@@ -95,6 +90,7 @@ Full detail: `.cursor/explorations/LUM-966-entity_delete_wont_learn.md`
 - Proof: `orchestrator/tests/integration/test_entity_delete_live.py` (L1–L11, including the 200-step randomised invariant walk on the real table), `test_graph_entity_delete_falkordb_live.py` (F1–F4), `orchestrator/tests/test_entity_delete.py`, `test_entity_name_rules.py`, `test_entity_deletions.py`, `test_api_v1_kg_delete.py`, `services/lumogis-graph/tests/test_writer_entity_delete_lum966.py`.
 
 ## Status history
-- 2026-11-17: Draft created by /explore
-- 2026-11-17: Revised during /review-plan --arbitrate R1 — Hide scope stated as every Core reader plus graph-context seeds (neighbours Later), matching the plan; blocks also apply to LLM-chosen MCP `add_memory` endpoints; a rename, an added alias or a kind correction lifts a block (merge only via its cross-kind correction). The Decision text had said context-building excludes hidden entries while the plan deferred all of it.
-- 2026-11-17: Finalised by /verify-plan. The implementation confirmed the decision. Wording brought in line with what shipped (all agreed at arbitration R1): Qdrant clearing moved off the request path to an `ENTITY_DELETED` listener, the skip rule covers the canonical name and already-corrected names, the fail-closed end states per extraction path, and the `project_entity` revisit question answered by the tombstone guard
+- 2026-11-17: Draft created in exploration
+- 2026-11-17: Revised during plan review (round 1) — Hide scope stated as every Core reader plus graph-context seeds (neighbours Later), matching the plan; blocks also apply to LLM-chosen MCP `add_memory` endpoints; a rename, an added alias or a kind correction lifts a block (merge only via its cross-kind correction). The Decision text had said context-building excludes hidden entries while the plan deferred all of it.
+- 2026-11-17: Finalised by verification. The implementation confirmed the decision. Wording brought in line with what shipped (all agreed at arbitration R1): Qdrant clearing moved off the request path to an `ENTITY_DELETED` listener, the skip rule covers the canonical name and already-corrected names, the fail-closed end states per extraction path, and the `project_entity` revisit question answered by the tombstone guard
+- 2026-12-07: References reworded for the public tree (no change to the decision).

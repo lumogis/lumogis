@@ -101,7 +101,7 @@ export function AdminDiagnosticsView(): JSX.Element {
 function DiagSection({ title, children }: { title: string; children: ReactNode }): JSX.Element {
   return (
     <Collapsible defaultOpen>
-      <Card className="mb-4 max-w-4xl">
+      <Card className="mb-4">
         <CardHeader>
           <h2 className="m-0 text-base font-semibold">
             <CollapsibleTrigger
@@ -129,7 +129,7 @@ function Facts({ children }: { children: ReactNode }): JSX.Element {
 
 function Note({ children, ...rest }: { children: ReactNode; role?: string }): JSX.Element {
   return (
-    <p className="m-0 max-w-2xl text-xs text-muted-foreground" {...rest}>
+    <p className="m-0 text-xs text-muted-foreground" {...rest}>
       {children}
     </p>
   );
@@ -137,7 +137,7 @@ function Note({ children, ...rest }: { children: ReactNode; role?: string }): JS
 
   if (summary.isPending) {
     return (
-      <LoadingPlaceholder label="Loading diagnostics…" className="max-w-4xl">
+      <LoadingPlaceholder label="Loading diagnostics…">
         <SkeletonText lines={8} />
       </LoadingPlaceholder>
     );

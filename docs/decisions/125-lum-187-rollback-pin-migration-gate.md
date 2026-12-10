@@ -8,17 +8,13 @@
 
 **Decided by:** as-shipped implementation (retrospective)
 
-**Finalised by:** /record-retro 2026-06-24 (Composer)
+**Finalised by:** retrospective 2026-06-24 (Composer)
 
 **Plan:** none — shipped via Cursor bug-fix branch before formal plan / verify for this slice
 
-**Exploration:** `.cursor/explorations/lum_187_rollback_pin_migration_gate_retro.md`
-
-**Draft mirror:** `.cursor/adrs/lum_187_rollback_pin_migration_gate.md`
-
 **Amends:** `docs/decisions/123-lum-187-update-mechanism.md` (operator scripts: rollback pinning + post-health migration verification)
 
-**Issue:** [LUM-187](https://linear.app/lumogis/issue/LUM-187)
+**Issue:** LUM-187
 
 **Amended by:** [ADR-268](268-lum-984-rollback-image-tags.md) (LUM-984) — the rollback ref is now a local `lumogis-rollback/<project>/<service>:<time>` tag pinned with `pull_policy: never`, and `rollback.sh` generates the override from the state file (decisions 2 and 3 below describe the original behaviour).
 
@@ -45,13 +41,13 @@ Fix landed via **`cursor/critical-bug-investigation-add0`** (commit **`1bcf79fec
 
 **ADR 123** remains the canonical record for version check, migration preview, and the original operator-script contract; this ADR **narrows** update/rollback script behaviour for GHCR rollback correctness and migration verification.
 
-**Not shipped (unchanged from ADR 123):** live `make update` prove in CI; native Server auto-update (**LUM-396** / **LUM-408**). Admin SPA Software updates card shipped **LUM-524** ([ADR-147](147-lum-524-admin-update-banner.md)).
+**Not shipped (unchanged from ADR 123):** live `make update` prove in CI. Admin SPA Software updates card shipped **LUM-524** ([ADR-147](147-lum-524-admin-update-banner.md)).
 
 ## Alternatives considered
 
 - **Pull digests only, no compose override** (ADR 123 as-shipped rollback) — rejected; `:latest` compose refs ignore pulled digests on `up -d`.
 - **`/healthz` only post-restart gate** — rejected; health can pass while migrations pending or boot logged migration failures.
-- **Edit ADR 123 in place** — rejected; Lumogis record-retro convention is amendment ADRs (see **ADR 111** amending **ADR 109**).
+- **Edit ADR 123 in place** — rejected; Lumogis retrospective convention is amendment ADRs (see **ADR 111** amending **ADR 109**).
 
 ## Consequences
 
@@ -66,7 +62,7 @@ Fix landed via **`cursor/critical-bug-investigation-add0`** (commit **`1bcf79fec
 
 ## Linear linkage (Product OS)
 
-- **LUM-187:** parent update-mechanism issue — post-ship hardening (comment via **`/linear-update`**, not a new issue required).
+- **LUM-187:** parent update-mechanism issue — post-ship hardening (comment via tracker update, not a new issue required).
 - **New issue needed:** no
 
 ## Testing retrospective
@@ -80,5 +76,7 @@ Full **`make test`** not re-run for this retro slice.
 
 ## Status history
 
-- 2026-06-24: Finalised by `/record-retro` — amendment on `dev` @ `35eb534cb` (includes merge `c465a1668`).
-- 2026-11-16: Amended by [ADR-268](268-lum-984-rollback-image-tags.md) (`/verify-plan` LUM-984) — local rollback tags replace digest refs; override generated at rollback time.
+- 2026-06-24: Finalised by retrospective — amendment on `dev` @ `35eb534cb` (includes merge `c465a1668`).
+- 2026-11-16: Amended by [ADR-268](268-lum-984-rollback-image-tags.md) (verification LUM-984) — local rollback tags replace digest refs; override generated at rollback time.
+- 2026-12-07: public-boundary wording (LUM-1065)
+- 2026-12-07: References reworded for the public tree (no change to the decision).

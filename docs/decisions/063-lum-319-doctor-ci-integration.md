@@ -2,8 +2,8 @@
 
 **Status:** Finalised
 **Created:** 2026-05-23
-**Finalised:** 2026-05-23 (`/verify-plan --headless` — LUM-319)
-**Decided by:** `.cursor/explorations/LUM-319-doctor-ci-integration.md` + `.cursor/plans/LUM-319-doctor-ci-integration.plan.md`; implementation verified on **`agent/lum-319`**.
+**Finalised:** 2026-05-23 (verification — LUM-319)
+**Decided by:** exploration and planning (LUM-319); implementation verified on **`agent/lum-319`**.
 
 ## Context
 
@@ -31,5 +31,6 @@ Implements the **ADR 061-lum-199** *revisit* slice for optional **CI `make docto
 
 ## Status history
 
-- 2026-05-23: Draft in `.cursor/adrs/LUM-319-doctor-ci-integration.md` (exploration Option D).
-- 2026-05-23: Finalised by `/verify-plan --headless` — implementation matches decision; canonical copy here.
+- 2026-05-23: Draft written (exploration Option D).
+- 2026-05-23: Finalised by verification — implementation matches decision; canonical copy here.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

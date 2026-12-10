@@ -61,7 +61,7 @@ export function AdminMcpTokensView(): JSX.Element {
 
   return (
     <div className="flex flex-col gap-2">
-      <ErrorAlert error={err} className="max-w-2xl" />
+      <ErrorAlert error={err} />
       <PageSection
         title="Keys for one person"
         description="Choose a person to see the keys that let AI apps reach their Lumogis. People create their own keys; you can take one away."

@@ -8,13 +8,14 @@
 
 ## Status
 
-Finalised by `/verify-plan` on 2026-04-17 — implementation matches the architectural decision recorded here. Copied to `docs/decisions/011-lumogis-graph-service-extraction.md`.
+Finalised by verification on 2026-04-17 — implementation matches the architectural decision recorded here. Copied to `docs/decisions/011-lumogis-graph-service-extraction.md`.
 
 ### Status history
 
-- 2026-04-17: Created (post-implementation) by `/verify-plan` because the original plan declared `adr: none` despite the work being a major architectural decision.
-- 2026-04-17: Finalised by `/verify-plan` — implementation confirmed every recorded decision (Core ↔ KG boundary, webhook contract, mode switch, premium tier).
+- 2026-04-17: Created (post-implementation) by verification because the original plan declared `adr: none` despite the work being a major architectural decision.
+- 2026-04-17: Finalised by verification — implementation confirmed every recorded decision (Core ↔ KG boundary, webhook contract, mode switch, premium tier).
 - 2026-04-30: Docs Librarian — corrected §Decision text that implied `services/lumogis-graph/` exists only in a private fork; source ships in the public `lumogis/lumogis` repo; commercial **packaging** may still omit or replace the image (see `services/lumogis-graph/README.md`).
+- 2026-12-07: References reworded for the public tree (no change to the decision).
 
 ## Context
 
@@ -121,6 +122,5 @@ This is now a public manifest contract. Future capability services SHOULD use it
 
 ## Implementation references
 
-- Plan: *(maintainer-local only; not part of the tracked repository)*
 - Implementation commits: `c3bc036` (Pass 1), `016b37f` / `f9aa501` / `f94f236` (Pass 2), `ef2098b` (Pass 3)
-- Verification: `/verify-plan` 2026-04-17 — 575 Core tests + 55 KG service tests passing; parity test infrastructure built (`make test-graph-parity`) but not run live in this verification pass.
+- Verification: 2026-04-17 — 575 Core tests + 55 KG service tests passing; parity test infrastructure built (`make test-graph-parity`) but not run live in this verification pass.

@@ -3,10 +3,8 @@
 **Created:** 2026-07-19
 **Last updated:** 2026-07-19
 **Decided by:** as-shipped implementation (retrospective)
-**Finalised by:** /record-retro 2026-07-19 (Composer)
+**Finalised by:** retrospective 2026-07-19 (Composer)
 **Plan:** none — shipped before formal plan / verify cycle for this chunk
-**Exploration:** `.cursor/explorations/email_imap_poll_cursor_safe_advance_retro.md`
-**Draft mirror:** `.cursor/adrs/email_imap_poll_cursor_safe_advance.md`
 
 ## Context
 
@@ -59,4 +57,5 @@ Email IMAP poll handlers (`_poll_email_source`, `_poll_email_ingest_source`) per
 
 ## Status history
 
-- 2026-07-19: Finalised by /record-retro (retrospective).
+- 2026-07-19: Finalised by retrospective.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

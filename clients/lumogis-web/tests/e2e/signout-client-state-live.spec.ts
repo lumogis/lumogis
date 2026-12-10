@@ -71,6 +71,62 @@ async function idbKeys(page: Page): Promise<string[]> {
   );
 }
 
+/** Write one value into idb-keyval's default store, as the app's own drafts do. */
+async function idbPut(page: Page, key: string, value: string): Promise<void> {
+  await page.evaluate(
+    ([k, v]) =>
+      new Promise<void>((resolve, reject) => {
+        const open = indexedDB.open("keyval-store");
+        open.onerror = () => reject(open.error);
+        open.onupgradeneeded = () => {
+          if (!open.result.objectStoreNames.contains("keyval")) open.result.createObjectStore("keyval");
+        };
+        open.onsuccess = () => {
+          const db = open.result;
+          const tx = db.transaction("keyval", "readwrite");
+          tx.objectStore("keyval").put(v, k);
+          tx.oncomplete = () => {
+            db.close();
+            resolve();
+          };
+          tx.onerror = () => reject(tx.error);
+        };
+      }),
+    [key, value] as const,
+  );
+}
+
+/** Remove every key under these prefixes (test cleanup; the notes page has no bulk discard). */
+async function idbDeleteByPrefix(page: Page, prefixes: string[]): Promise<void> {
+  await page.evaluate(
+    (ps) =>
+      new Promise<void>((resolve, reject) => {
+        const open = indexedDB.open("keyval-store");
+        open.onerror = () => reject(open.error);
+        open.onsuccess = () => {
+          const db = open.result;
+          if (!db.objectStoreNames.contains("keyval")) {
+            db.close();
+            resolve();
+            return;
+          }
+          const tx = db.transaction("keyval", "readwrite");
+          const store = tx.objectStore("keyval");
+          const req = store.getAllKeys();
+          req.onsuccess = () => {
+            for (const k of req.result) if (typeof k === "string" && ps.some((p) => k.startsWith(p))) store.delete(k);
+          };
+          tx.oncomplete = () => {
+            db.close();
+            resolve();
+          };
+          tx.onerror = () => reject(tx.error);
+        };
+      }),
+    prefixes,
+  );
+}
+
 async function threadsKey(page: Page): Promise<string | null> {
   return page.evaluate((key) => sessionStorage.getItem(key), THREADS_KEY);
 }
@@ -97,17 +153,25 @@ for (const vp of VIEWPORTS) {
         // LUM-994: nothing writes the old thread key any more, not even on the chat page.
         expect(await threadsKey(page)).toBeNull();
 
-        // A quick-capture draft and an unsynced offline capture (the only copy — must survive).
+        // An unsynced offline note (the only copy: it must survive) and a capture draft key (capture
+        // no longer writes drafts, but the key family is still wiped at sign-out). Uploads are
+        // refused at the network so the note stays on the device when the connection returns.
+        await page.route("**/api/v1/captures", (route) =>
+          route.request().method() === "POST" ? route.abort("failed") : route.continue(),
+        );
         await page.goto("/capture");
-        const note = page.getByPlaceholder(/short note/i);
-        await note.fill("admin offline capture");
+        await expect(page.getByTestId("capture-page")).toBeVisible({ timeout: 30_000 });
         await context.setOffline(true);
         await page.waitForFunction(() => navigator.onLine === false);
-        await page.getByTestId("quick-capture-save-local").click();
+        await page.getByRole("button", { name: "New note" }).click();
+        await page.getByLabel("Note", { exact: true }).fill("admin offline capture");
+        await expect(page).toHaveURL(/\/capture\/device\//);
+        await page.getByRole("button", { name: "Back" }).click();
+        await expect(page.getByRole("button", { name: /admin offline capture, not synced/i })).toBeVisible();
         storedOutboxRow = true;
         await context.setOffline(false);
         await page.waitForFunction(() => navigator.onLine === true);
-        await note.fill("admin quick-capture draft");
+        await idbPut(page, "lumogis:draft:capture:e2e-draft", "admin quick-capture draft");
 
         // Type in the chat composer and sign out inside the 400 ms debounce, so the only draft
         // write is ChatPage's unmount write racing the wipe (D8 in a real browser).
@@ -120,7 +184,7 @@ for (const vp of VIEWPORTS) {
         expect(await threadsKey(page)).toBeNull();
         const keys = await idbKeys(page);
         expect(keys.filter((k) => k.startsWith("lumogis:draft:"))).toEqual([]);
-        expect(keys.some((k) => k.startsWith("lumogis:capture-outbox:"))).toBe(true);
+        expect(keys.some((k) => k.startsWith("lumogis:capture-notes:"))).toBe(true);
 
         // --- the member signs in
         await loginAs(page, memberCreds.email, memberCreds.password);
@@ -133,33 +197,33 @@ for (const vp of VIEWPORTS) {
         expect(markerB).toBeTruthy();
         expect(markerB).not.toBe(markerA);
 
+        // The other member's notes page shows none of the admin's waiting notes.
         await page.goto("/capture");
-        await expect(page.getByPlaceholder(/short note/i)).toHaveValue("");
-        await page.getByTestId("capture-tab-outbox").click();
-        await expect(page.getByTestId("capture-outbox-stats")).toContainText(/Pending:\s*0/);
-        await expect(page.getByTestId("capture-outbox-list")).toHaveCount(0);
+        await expect(page.getByTestId("capture-page")).toBeVisible({ timeout: 30_000 });
+        await expect(page.getByText("Not synced")).toHaveCount(0);
+        await expect(page.getByText("admin offline capture")).toHaveCount(0);
         await signOut(page);
 
-        // --- the admin signs back in and still has the capture
+        // --- the admin signs back in and still has the note
+        // Flaked once at 390 px in a combined run (2026-12-08: the card had no "not synced" mark),
+        // then passed 4/4 isolated. Verification found the product's owner fences hold: an upload
+        // for the admin cannot start while the member is signed in. The fence above aborts only
+        // the create POST, so if this fails again, check first whether the note reached the server
+        // by another request before suspecting the sign-out path.
         await loginAs(page, adminCreds.email, adminCreds.password);
         await page.goto("/capture");
-        await page.getByTestId("capture-tab-outbox").click();
-        const list = page.getByTestId("capture-outbox-list");
-        await expect(list.locator("li")).toHaveCount(1);
+        await expect(page.getByRole("button", { name: /admin offline capture, not synced/i })).toBeVisible({
+          timeout: 30_000,
+        });
       } finally {
-        // Leave no row behind, even when the body failed midway (R1-D6.5).
+        // Leave no row behind, even when the body failed midway (R1-D6.5): remove the device
+        // note's keys and the draft key directly.
         if (storedOutboxRow) {
           try {
             if (!(await page.getByTestId("chat-page").isVisible().catch(() => false))) {
               await loginAs(page, adminCreds.email, adminCreds.password);
             }
-            await page.goto("/capture");
-            await page.getByTestId("capture-tab-outbox").click();
-            const discard = page.getByTestId("capture-outbox-list").getByRole("button", { name: "Discard" });
-            while ((await discard.count()) > 0) {
-              await discard.first().click();
-              await page.waitForTimeout(150);
-            }
+            await idbDeleteByPrefix(page, ["lumogis:capture-notes:", "lumogis:draft:capture:"]);
           } catch {
             /* best effort cleanup */
           }

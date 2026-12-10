@@ -147,7 +147,10 @@ def test_next_free_integer_is_unambiguous() -> None:
     # 093-web-messages-thinking-steps (LUM-1013) lands the 94 step.
     # 094-web-messages-tree (LUM-1014) lands the 95 step.
     # 095-web-message-ratings (LUM-1047) lands the 96 step.
-    assert next_free == 96, (
+    # 096-capture-chat-recall (LUM-977) lands the 97 step.
+    # 097-capture-pin-and-ticks (LUM-977) lands the 98 step.
+    # 99 came after migration 098-capture-learn (LUM-977 step 4).
+    assert next_free == 99, (
         f"next free migration integer is {next_free:03d}; update this assertion "
         "when adding migrations so the expected next number stays documented"
     )

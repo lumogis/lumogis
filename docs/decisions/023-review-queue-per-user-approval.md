@@ -4,16 +4,14 @@
 **Created:** 2026-04-21
 **Last updated:** 2026-04-21
 **Decided by:** as-shipped implementation (retrospective)
-**Finalised by:** /record-retro 2026-04-21 (Claude Opus 4.7)
+**Finalised by:** retrospective 2026-04-21 (Claude Opus 4.7)
 **Plan:** none — shipped before formal plan / verify cycle for this chunk
-**Exploration:** *(maintainer-local only; not part of the tracked repository)*
-**Draft mirror:** *(maintainer-local only; not part of the tracked repository)*
 
 ## Context
 
 The unified review queue (Pass 4a KG quality pipeline) exposes `POST /review-queue/decide` so operators can merge ambiguous entities, promote/discard staged entities, and resolve constraint violations. In multi-user (family-LAN) mode, allowing **any** authenticated user to act on **any** queue item would let one household member change another’s pending merge or violation resolution.
 
-This gap was tracked in the multi-user audit response as **row B9** (`review_queue_per_user_approval_scope` in code). The work shipped without a prior `.plan.md` or `/verify-plan` for this specific slice. This ADR records the as-built contract.
+This gap was tracked in the multi-user audit response as **row B9** (`review_queue_per_user_approval_scope` in code). The work shipped without a prior `.plan.md` or verification for this specific slice. This ADR records the as-built contract.
 
 ## Decision
 
@@ -63,4 +61,5 @@ This gap was tracked in the multi-user audit response as **row B9** (`review_que
 
 ## Status history
 
-- 2026-04-21: Finalised by /record-retro (retrospective) — as-built documentation for `review_queue_per_user_approval_scope` (audit B9).
+- 2026-04-21: Finalised by retrospective — as-built documentation for `review_queue_per_user_approval_scope` (audit B9).
+- 2026-12-07: References reworded for the public tree (no change to the decision).

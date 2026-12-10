@@ -3,8 +3,8 @@
 **Status:** Accepted
 **Created:** 2026-05-21
 **Last updated:** 2026-05-21
-**Decided by:** `/explore --headless LUM-281` (draft); `/review-plan --arbitrate` R1; **`/verify-plan --headless` LUM-281** (finalisation)
-**Linear:** [LUM-281](https://linear.app/lumogis/issue/LUM-281/feature-paperless-ngx-lumogis-ingest-v01-docker-hn-persona-a)
+**Decided by:** exploration (LUM-281) (draft); plan review R1; **verification LUM-281** (finalisation)
+**Linear:** LUM-281
 
 ## Context
 
@@ -32,7 +32,7 @@ v0.1 ships a **read-only paperless-ngx** connector for self-hosted deployments: 
 
 ## Alternatives Considered
 
-See **`.cursor/explorations/LUM-281-paperless-ngx-ingest.md`** (exploration) and draft **`.cursor/adrs/LUM-281-paperless-ngx-ingest.md`**: **`pypaperless`**, webhook-only, third-party MCP servers, **`document_exporter`** consumer — rejected for v0.1.
+Alternatives: **`pypaperless`**, webhook-only, third-party MCP servers, **`document_exporter`** consumer — rejected for v0.1.
 
 ## Consequences
 
@@ -42,5 +42,6 @@ See **`.cursor/explorations/LUM-281-paperless-ngx-ingest.md`** (exploration) and
 
 ## Status history
 
-- **2026-05-21:** Finalised by **`/verify-plan --headless` LUM-281** — implementation confirmed against plan; canonical copy under **`docs/decisions/`**.
+- **2026-05-21:** Finalised by **verification LUM-281** — implementation confirmed against plan; canonical copy under **`docs/decisions/`**.
 - **2026-09-14:** **LUM-282** (Web onboarding offer on **`/me/sources`**) shipped — see **[ADR 221](221-lum-282-paperless-onboarding-offer.md)**. Context §Out-of-scope note for **LUM-282** is historical only.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

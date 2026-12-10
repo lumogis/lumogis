@@ -11,8 +11,8 @@
 //    - DeniedActionItem  (kind = "denied_action")
 //    - ElevationCandidateItem (kind = "elevation_candidate")
 //  * Two modal flows:
-//    (a) "Switch to DO mode" → POST /api/v1/approvals/connector/{c}/mode
-//    (b) "Always allow this action type" → POST /api/v1/approvals/elevate
+//    (a) "Allow everything" (DO mode) → POST /api/v1/approvals/connector/{c}/mode
+//    (b) "Always allow" (one action type) → POST /api/v1/approvals/elevate
 //  * Default focus on the confirm dialogs is Cancel (initialFocus).
 //  * Hard-limited rows render the action button disabled with tooltip.
 /* eslint-disable react-refresh/only-export-components */
@@ -207,7 +207,7 @@ export function ApprovalsPage(): JSX.Element {
       closeModal();
       invalidate();
     } catch (err: unknown) {
-      setActionError(describeApprovalError(err, "switch this connected service to DO mode"));
+      setActionError(describeApprovalError(err, "let this connected service act without asking"));
     } finally {
       setActionLoading(false);
     }
@@ -249,7 +249,7 @@ export function ApprovalsPage(): JSX.Element {
     );
 
   return (
-    <section className="mx-auto w-full max-w-3xl p-4" aria-label="Pending approvals">
+    <section aria-label="Pending approvals">
       <PageHeader
         title="Approvals"
         info={help.approvals.about}
@@ -365,7 +365,7 @@ function DeniedActionRow({ item, onSetMode, onElevate }: DeniedActionRowProps): 
   return (
     <li aria-label={`Denied: ${item.connector} ${item.action_type}`}>
       <Card size="sm">
-        <CardContent className="flex flex-col gap-2">
+        <CardContent className="flex min-w-0 flex-col gap-2 wrap-anywhere">
           <ItemHeader connector={item.connector} actionType={item.action_type} tier={item.risk_tier} />
 
           {item.input_summary && <p className="m-0 text-sm">{item.input_summary}</p>}
@@ -384,19 +384,29 @@ function DeniedActionRow({ item, onSetMode, onElevate }: DeniedActionRowProps): 
               </span>
             ) : (
               <>
-                {canSetMode && (
-                  <Button type="button" size="sm" onClick={() => onSetMode(item.connector, isHardLimited)}>
-                    Switch {item.connector} to DO mode
-                  </Button>
-                )}
+                {/* LUM-1072: button labels are fixed words; the service and action names sit in
+                    the card header and the dialog, where long text wraps. The narrower choice
+                    (this action type) is the main button, the whole service the outline one.
+                    Screen readers get the names in aria-label, as every card has the same labels. */}
                 {canElevate && (
                   <Button
                     type="button"
-                    variant="outline"
                     size="sm"
+                    aria-label={`Always allow ${item.action_type} on ${item.connector}`}
                     onClick={() => onElevate(item.connector, item.action_type, isHardLimited)}
                   >
-                    Always allow this action type
+                    Always allow
+                  </Button>
+                )}
+                {canSetMode && (
+                  <Button
+                    type="button"
+                    variant={canElevate ? "outline" : "default"}
+                    size="sm"
+                    aria-label={`Allow everything from ${item.connector}`}
+                    onClick={() => onSetMode(item.connector, isHardLimited)}
+                  >
+                    Allow everything
                   </Button>
                 )}
                 {!canSetMode && !canElevate && (
@@ -422,7 +432,7 @@ function ElevationCandidateRow({ item, onElevate }: ElevationCandidateRowProps):
   return (
     <li aria-label={`Elevation candidate: ${item.connector} ${item.action_type}`}>
       <Card size="sm">
-        <CardContent className="flex flex-col gap-2">
+        <CardContent className="flex min-w-0 flex-col gap-2 wrap-anywhere">
           <ItemHeader connector={item.connector} actionType={item.action_type} tier={item.risk_tier} />
 
           <p className="m-0 text-sm">
@@ -441,11 +451,12 @@ function ElevationCandidateRow({ item, onElevate }: ElevationCandidateRowProps):
               <Button
                 type="button"
                 size="sm"
+                aria-label={`Always allow ${item.action_type} on ${item.connector}`}
                 onClick={() => onElevate(item.connector, item.action_type, isHardLimited)}
                 disabled={!item.elevation_eligible}
                 title={!item.elevation_eligible ? "Not eligible for elevation" : undefined}
               >
-                Always allow this action type
+                Always allow
               </Button>
             )}
           </div>
@@ -476,9 +487,7 @@ function ApprovalsModal({
 }: ApprovalsModalProps): JSX.Element {
   const isSetMode = modal.kind === "set_mode";
   const isHardLimited = modal.isHardLimited;
-  const confirmLabel = isSetMode
-    ? `Switch ${modal.connector} to DO mode`
-    : `Always allow ${modal.kind === "elevate" ? modal.action_type : ""}`;
+  const confirmLabel = isSetMode ? "Allow everything" : "Always allow";
 
   // LUM-993 Pass 7: was a hand-made dialog element. The ui AlertDialog traps focus, closes on
   // Escape and hands focus back to the invoking button. Cancel is the first button in the
@@ -486,25 +495,27 @@ function ApprovalsModal({
   return (
     <AlertDialog open onOpenChange={(open) => (open ? undefined : onClose())}>
       <AlertDialogContent
+        className="wrap-anywhere"
         initialFocus={() => document.querySelector<HTMLElement>('[data-slot="alert-dialog-cancel"]')}
       >
         <AlertDialogHeader>
           <AlertDialogTitle data-testid="approvals-modal-title">
-            {isSetMode ? "Switch this connected service to DO mode?" : "Always allow this action type?"}
+            {isSetMode
+              ? `Let ${modal.connector} act without asking?`
+              : `Always allow ${modal.kind === "elevate" ? modal.action_type : "this action"}?`}
           </AlertDialogTitle>
           <AlertDialogDescription render={<div />}>
             {isSetMode ? (
               <p className="m-0">
-                Switching <strong>{modal.connector}</strong> to <strong>DO mode</strong> means Lumogis
-                will execute actions for this connected service without asking. You can switch back at any
-                time.
+                Lumogis will carry out every action for <strong>{modal.connector}</strong> without asking
+                you first. You can switch back at any time.
               </p>
             ) : (
               modal.kind === "elevate" && (
                 <p className="m-0">
-                  Marking <strong>{modal.action_type}</strong> on <strong>{modal.connector}</strong> as
-                  "always allowed" will auto-approve future requests for this action type.
-                  Hard-limited actions cannot be elevated.
+                  Lumogis will carry out <strong>{modal.action_type}</strong> on{" "}
+                  <strong>{modal.connector}</strong> without asking you first. Everything else from this
+                  service still asks.
                 </p>
               )
             )}
@@ -531,9 +542,9 @@ function ApprovalsModal({
 // ── Error humanisation ────────────────────────────────────────────────────
 
 const APPROVAL_ERROR_CODES = {
-  hard_limited_connector: "This connected service is hard-limited and cannot be switched to DO mode.",
+  hard_limited_connector: "This connected service is hard-limited, so it always asks first.",
   hard_limited_action: "This action type is hard-limited and cannot be elevated.",
-  unknown_connector: "This connected service can't be switched to DO mode right now.",
+  unknown_connector: "This connected service can't be allowed to act without asking right now.",
   unknown_action: "This action type can't be elevated right now.",
 } as const;
 

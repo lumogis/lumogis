@@ -3,11 +3,8 @@
 **Status:** Finalised
 **Created:** 2026-11-16
 **Last updated:** 2026-11-16
-**Decided by:** claude-opus-5-5 (/explore --headless LUM-964); the `es.user_id` filter decided in the LUM-964 plan self-review
-**Finalised by:** /verify-plan 2026-11-16 (claude-opus-5-5)
-**Plan:** `.cursor/plans/LUM-964-kg-entity-routes-every-graph-mode.plan.md`
-**Exploration:** `.cursor/explorations/LUM-964-kg_entity_routes_graph_mode.md`
-**Draft mirror:** `.cursor/adrs/LUM-964-kg_entity_routes_graph_mode.md`
+**Decided by:** claude-opus-5-5 (exploration (LUM-964)); the `es.user_id` filter decided in the LUM-964 plan self-review
+**Finalised by:** verification 2026-11-16 (claude-opus-5-5)
 **Related:** [ADR 035](035-kg-graph-proxy-service-bearer-fail-closed.md) (`GRAPH_MODE=service` fail-closed wiring), [ADR 229](229-lum-855-kg-agpl-relicence.md) (Knowledge Graph is AGPL and public), [ADR 155](155-lum-157-document-content-projection.md) (shared projections); LUM-938, LUM-161
 
 ## Context
@@ -54,6 +51,7 @@ The guard was added in LUM-44 Phase 0 (`dabb49b0`, 2026-04-23) as a placeholder 
 
 ## Status history
 
-- 2026-11-16: Draft created by /explore
+- 2026-11-16: Draft created in exploration
 - 2026-11-16: `/related` cross-member question settled in the plan self-review: add the `es.user_id` filter
-- 2026-11-16: Finalised by /verify-plan — implementation confirmed decision
+- 2026-11-16: Finalised by verification — implementation confirmed decision
+- 2026-12-07: References reworded for the public tree (no change to the decision).

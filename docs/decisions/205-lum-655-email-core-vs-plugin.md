@@ -3,12 +3,11 @@
 **Status:** Accepted
 **Created:** 2026-07-21
 **Last updated:** 2026-08-06 (finalised from draft — implementation had already confirmed the decision)
-**Decided by:** `/explore LUM-655` (Opus 4.8), 2026-07-21
-**Linear:** [LUM-655](https://linear.app/lumogis/issue/LUM-655/explore-email-as-core-capability-vs-marketplace-plugin-and-the-opt) (unblocked LUM-642)
+**Decided by:** exploration (LUM-655) (Opus 4.8), 2026-07-21
+**Linear:** LUM-655 (unblocked LUM-642)
 **Relates:** [ADR 193](193-lum-742-email-surface-routing.md) (attachment activation nests inside email activation), LUM-642 (Email surface v1 — consumed this decision), LUM-171 (capability marketplace registry — email is explicitly out of its scope), LUM-506 / LUM-442 (where the commercial line actually sits)
-**Exploration:** `.cursor/explorations/LUM-655-email-core-vs-plugin.md`
 
-> **Finalisation note (2026-08-06).** This ADR sat as a draft under `.cursor/adrs/`
+> **Finalisation note (2026-08-06).** This ADR sat as a draft
 > for two weeks while the decision it records was implemented and shipped. The
 > code in `clients/lumogis-web/src/features/email/activation.ts` names LUM-655 in
 > its header comment and implements exactly the recommended model. Numbering it
@@ -67,6 +66,7 @@ The decision is implemented, not merely accepted:
 
 ## Status history
 
-- 2026-07-21: Draft created by `/explore LUM-655`.
+- 2026-07-21: Draft created in exploration (LUM-655).
 - 2026-07-21 – 2026-08-04: Implemented via LUM-642 (nav gate), LUM-658 (cold-load cache), LUM-742 / ADR-193 (attachment activation inherits it). The draft was never promoted, so ADR-193 shipped carrying a forward-reference to a decision that had in fact already been made.
 - 2026-08-06: Finalised and numbered. ADR-193's forward-reference corrected. The one question the exploration deferred — where exactly the commercial line falls for email intelligence — was split out to its own Linear issue rather than left to lapse with LUM-655.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

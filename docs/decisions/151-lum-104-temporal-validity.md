@@ -3,14 +3,14 @@
 **Status:** Accepted — Finalised
 **Created:** 2026-07-03
 **Last updated:** 2026-11-11 (amended for LUM-927)
-**Decided by:** LUM-104 plan loop (create-plan → self-review ×2 → Opus 4.8 critique → arbitration R1 → exec:guided human checkpoint, ratified 2026-07-02) — implemented at `lumogis-app` `0dad1d3`
+**Decided by:** LUM-104 plan loop (planning → self-review ×2 → Opus 4.8 critique → arbitration R1 → exec:guided human checkpoint, ratified 2026-07-02) — implemented at development repository commit `0dad1d3`
 **Status history:**
-- 2026-07-03: Finalised by /verify-plan — implementation confirmed decision.
+- 2026-07-03: Finalised by verification — implementation confirmed decision.
 - 2026-11-11: Amended (LUM-927) — the reference judge is the `llama` entry (`llama3.2:3b`), chosen by the maintainer as a deployment pin, not a measured pass; `apply_or_propose` now enforces the pin (Decision §4).
 
 ## Context
 
-LUM-104 adds real-world temporal validity and LLM contradiction detection to the premium FalkorDB knowledge graph. ADR-150 (LUM-558) fixed the direction: build clean-room on the existing KG layer, borrowing Graphiti's four-timestamp schema and contradiction semantics as reference detail only — no vendoring, no imports, no pip dependency. The shipped substrate is ADR-133's single-axis Postgres `valid_until` recall contract (authoritative and untouched), ADR-015's single household graph with scope-column union, ADR-138's per-bank graphs, and ADR-042's export boundary (`GRAPH_MODE` default `disabled`). Plan: `.cursor/plans/archived/LUM-104-temporal-validity.plan.md` (hardened through self-review ×2, external critique, arbitration; three checkpoint decisions ratified 2026-07-02).
+LUM-104 adds real-world temporal validity and LLM contradiction detection to the premium FalkorDB knowledge graph. ADR-150 (LUM-558) fixed the direction: build clean-room on the existing KG layer, borrowing Graphiti's four-timestamp schema and contradiction semantics as reference detail only — no vendoring, no imports, no pip dependency. The shipped substrate is ADR-133's single-axis Postgres `valid_until` recall contract (authoritative and untouched), ADR-015's single household graph with scope-column union, ADR-138's per-bank graphs, and ADR-042's export boundary (`GRAPH_MODE` default `disabled`). The plan was hardened through self-review ×2, external critique, arbitration; three checkpoint decisions ratified 2026-07-02.
 
 ## Decision
 
@@ -39,7 +39,11 @@ LUM-104 adds real-world temporal validity and LLM contradiction detection to the
 
 ## Evidence
 
-- Plan + implementation log: `.cursor/plans/archived/LUM-104-temporal-validity.plan.md`
 - Mechanics: `services/lumogis-graph/graph/temporal.py`; pipeline: `orchestrator/plugins/graph/temporal_pipeline.py`
 - Tests: `services/lumogis-graph/tests/test_temporal.py` (59), `orchestrator/tests/premium/test_temporal_pipeline.py` (38), eval `orchestrator/tests/premium/temporal_eval/` (fixture + gate mechanics)
 - Constraint input: ADR-150 (`150-lum-558-graphiti-build-vs-wrap.md`); conformance: ADR-015, ADR-038, ADR-042, ADR-066, ADR-133, ADR-138, ADR-147
+
+## Status history
+
+- 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-08: References reworded for the public tree (no change to the decision).

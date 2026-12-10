@@ -1,13 +1,10 @@
 # ADR-296: Personal instructions used in every chat
 **Status:** Finalised
 **Created:** 2026-11-25
-**Last updated:** 2026-11-25 (finalised by /verify-plan --headless)
-**Decided by:** claude-opus-5-5 (/explore --headless LUM-1018); figures revised in /review-plan --arbitrate R1; finalised by /verify-plan --headless
-**Linear:** [LUM-1018](https://linear.app/lumogis/issue/LUM-1018/tell-lumogis-about-yourself-and-how-to-answer-personal-instructions)
+**Last updated:** 2026-11-25 (finalised by verification)
+**Decided by:** claude-opus-5-5 (exploration (LUM-1018)); figures revised in plan review (round 1); finalised by verification
+**Linear:** LUM-1018
 **Extends:** ADR 282 (the per-request system text gains a member block before the looked-up note). ADR 039 unchanged.
-**Plan:** `.cursor/plans/LUM-1018-personal-instructions.plan.md`
-**Exploration:** `.cursor/explorations/LUM-1018-personal_instructions.md`
-**Draft mirror:** `.cursor/adrs/LUM-1018-personal_instructions.md`
 
 ## Context
 
@@ -29,8 +26,6 @@ The row is in `_USER_EXPORT_TABLES` (exported and restored), in the default-user
 - **A per-model prompt (Ollama `SYSTEM`).** Not chosen: per model and household-wide.
 - **A second system message.** Ruled out: Llama 3.x templates take only the first.
 
-Full detail: `.cursor/explorations/LUM-1018-personal_instructions.md`.
-
 ## Consequences
 
 - **Easier:** members steer tone, length, units and context once. Later layers (household policy LUM-148, personas) have a fixed place: between the base prompt and the member block.
@@ -48,7 +43,7 @@ Full detail: `.cursor/explorations/LUM-1018-personal_instructions.md`.
 - The block plus note no longer fits the 4096 test budget, or members hit the 1,000-character limit often (support reports). Then reconsider the limit together with the context budget.
 - A tool or capability can write per-user settings. Then re-check that nothing but the member's own `/me` route can write this row.
 
-## Implementation notes (verify-plan, 2026-11-25)
+## Implementation notes (verification, 2026-11-25)
 
 Implementation matches the decision. Four additions beyond the plan, intent preserved:
 
@@ -60,6 +55,7 @@ Implementation matches the decision. Four additions beyond the plan, intent pres
 Not measured yet: the `member` group in `scripts/eval/chat_injection_eval.py` (M-on / M-off) was not run, because the dev Ollama had no model. The Limits consequence above stands unmeasured.
 
 ## Status history
-- 2026-11-25: Draft created by /explore (headless, LUM-1018)
-- 2026-11-25: Figures and visibility wording updated during /review-plan --arbitrate R1 (token cost from the plan's per-part estimate; admin export on behalf named). Decision unchanged; status stays Draft.
-- 2026-11-25: Finalised by /verify-plan — implementation confirmed decision (with the four additions in Implementation notes)
+- 2026-11-25: Draft created in exploration (headless, LUM-1018)
+- 2026-11-25: Figures and visibility wording updated during plan review (round 1) (token cost from the plan's per-part estimate; admin export on behalf named). Decision unchanged; status stays Draft.
+- 2026-11-25: Finalised by verification — implementation confirmed decision (with the four additions in Implementation notes)
+- 2026-12-07: References reworded for the public tree (no change to the decision).

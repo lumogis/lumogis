@@ -4,10 +4,8 @@
 **Created:** 2026-07-14  
 **Last updated:** 2026-07-14  
 **Decided by:** as-shipped implementation (retrospective)  
-**Finalised by:** /record-retro 2026-07-14 (Composer)  
+**Finalised by:** retrospective 2026-07-14 (Composer)  
 **Plan:** none — shipped via Cursor branch `critical-bug-investigation-e4c1` before formal plan / verify for this slice  
-**Exploration:** `.cursor/explorations/purge_tombstone_reingest_path_guard_retro.md`  
-**Draft mirror:** `.cursor/adrs/purge_tombstone_reingest_path_guard.md`  
 **Parent ADRs:** `docs/decisions/103-lum-160-document-purge-followups.md` (LUM-500 tombstone), `docs/decisions/109-lum-160-sparse-qdrant-reingest-clear.md` (re-ingest path clears)
 
 ## Context
@@ -45,7 +43,7 @@ Fix landed on **`dev`** via **`cursor/critical-bug-investigation-e4c1`** (commit
 
 ## Linear linkage (Product OS)
 
-- **LUM-500:** tombstone programme — post-ship correctness (comment via **`/linear-update comment LUM-500`**, not a new issue required).
+- **LUM-500:** tombstone programme — post-ship correctness (a tracker comment, not a new issue required).
 - **LUM-160:** parent document-library programme.
 - **New issue needed:** no
 
@@ -55,4 +53,5 @@ Fix landed on **`dev`** via **`cursor/critical-bug-investigation-e4c1`** (commit
 
 ## Status history
 
-- **2026-07-14:** Finalised by **`/record-retro`** — merge **`0f04adb7f`** on **`dev`**.
+- **2026-07-14:** Finalised by retrospective — merge **`0f04adb7f`** on **`dev`**.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

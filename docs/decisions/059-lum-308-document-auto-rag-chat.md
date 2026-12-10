@@ -3,12 +3,9 @@
 **Status:** Finalised
 **Created:** 2026-05-22
 **Last updated:** 2026-05-22
-**Decided by:** `.cursor/plans/LUM-308-document-auto-rag-chat.plan.md` + `.cursor/explorations/LUM-308-auto-rag-chat.md`
-**Finalised by:** `/verify-plan --headless` LUM-308 (2026-05-22)
-**Plan:** `.cursor/plans/LUM-308-document-auto-rag-chat.plan.md`
-**Exploration:** `.cursor/explorations/LUM-308-auto-rag-chat.md`
-**Draft mirror:** `.cursor/adrs/LUM-308-auto-rag-chat.md`
-**Linear:** [LUM-308](https://linear.app/lumogis/issue/LUM-308/document-auto-rag-in-chat-inject-relevant-chunks-into-default-context)
+**Decided by:** exploration and planning (LUM-308)
+**Finalised by:** verification LUM-308 (2026-05-22)
+**Linear:** LUM-308
 
 ## Context
 
@@ -30,7 +27,7 @@ The chat hot path (`orchestrator/routes/chat.py::_inject_context`) previously in
 
 ## ADR 051 §6 mirror (explicit v1 scope)
 
-ADR 051 requires Core / **`lumogis-graph`** env mirrors for getters consumed in **`GRAPH_MODE=service`**. The KG service **does not** invoke auto-RAG in v1; **`LUMOGIS_AUTO_RAG_*`** is read only from orchestrator **`config.get_auto_rag_*`**. A **future** graph-side reader must add the mirror — tracked as a Linear follow-up under **LUM-308** / **LUM-289** (see plan **Follow-up register**), not as dead config in v1.
+ADR 051 requires Core / **`lumogis-graph`** env mirrors for getters consumed in **`GRAPH_MODE=service`**. The KG service **does not** invoke auto-RAG in v1; **`LUMOGIS_AUTO_RAG_*`** is read only from orchestrator **`config.get_auto_rag_*`**. A **future** graph-side reader must add the mirror — tracked as a Linear follow-up under **LUM-308** / **LUM-289**, not as dead config in v1.
 
 ## Consequences
 
@@ -40,6 +37,7 @@ ADR 051 requires Core / **`lumogis-graph`** env mirrors for getters consumed in 
 
 ## Status history
 
-- **2026-05-22:** Draft created by `/explore --headless LUM-308` (exploration + `.cursor/adrs/LUM-308-auto-rag-chat.md`).
-- **2026-05-22:** Revised during `/review-plan --arbitrate` R1 — RRF vs dense gating, **`CONTEXT_BUILDING`** contract, streaming dedupe.
-- **2026-05-22:** Finalised by `/verify-plan --headless` — implementation in **`orchestrator/services/auto_rag.py`**, **`routes/chat.py`**, **`services/tools.py`**, **`loop.py`**, **`adapters/bge_reranker.py`**, **`services/search.py`**, **`models/search.py`**, **`models/memory.py`**, **`config.py`** confirmed against plan; tests + **`make openapi-check`** + **`make compose-policy-check`** green in verification environment.
+- **2026-05-22:** Draft created in exploration (LUM-308).
+- **2026-05-22:** Revised during plan review R1 — RRF vs dense gating, **`CONTEXT_BUILDING`** contract, streaming dedupe.
+- **2026-05-22:** Finalised by verification — implementation in **`orchestrator/services/auto_rag.py`**, **`routes/chat.py`**, **`services/tools.py`**, **`loop.py`**, **`adapters/bge_reranker.py`**, **`services/search.py`**, **`models/search.py`**, **`models/memory.py`**, **`config.py`** confirmed against plan; tests + **`make openapi-check`** + **`make compose-policy-check`** green in verification environment.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

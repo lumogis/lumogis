@@ -56,8 +56,8 @@ env:
   LUMOGIS_E2E_SUITE: ${{ github.event_name == 'push' && 'journey' || inputs.suite || 'full' }}
   # `lumogis-ci-` is reserved for CI: the stale sweep below only ever touches this prefix.
   COMPOSE_PROJECT_NAME: lumogis-ci-web-e2e-${{ github.run_id }}-${{ github.run_attempt }}
-  COMPOSE_FILE: docker-compose.yml:docker-compose.web-e2e-ci.yml:docker-compose.web-e2e-fresh.yml
-  LUMOGIS_E2E_COMPOSE_FILES: docker-compose.yml:docker-compose.web-e2e-ci.yml:docker-compose.web-e2e-fresh.yml
+  COMPOSE_FILE: docker-compose.yml:tests/compose/docker-compose.web-e2e-ci.yml:tests/compose/docker-compose.web-e2e-fresh.yml
+  LUMOGIS_E2E_COMPOSE_FILES: docker-compose.yml:tests/compose/docker-compose.web-e2e-ci.yml:tests/compose/docker-compose.web-e2e-fresh.yml
   LUMOGIS_E2E_ENV_FILE: config/test.env.example
   LUMOGIS_E2E_OWNER: ci
   # The slim stack has no embedder, so an upload never becomes a document (see household-sharing-live).

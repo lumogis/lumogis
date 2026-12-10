@@ -2,9 +2,8 @@
 **Status:** Finalised
 **Created:** 2026-12-02
 **Last updated:** 2026-12-02
-**Decided by:** Thomas at /create-plan (2026-12-01, "move the block before the history"); measured in Pass 0; gate re-worded by Thomas after the first live run (2026-12-02); finalised by /verify-plan
-**Linear:** [LUM-1054](https://linear.app/lumogis/issue/LUM-1054/a-small-local-model-copies-an-earlier-answer-when-the-same-question-is)
-**Plan:** `.cursor/plans/LUM-1054-block-before-history.plan.md`
+**Decided by:** Thomas at planning (2026-12-01, "move the block before the history"); measured in Pass 0; gate re-worded by Thomas after the first live run (2026-12-02); finalised by verification
+**Linear:** LUM-1054
 **Amends:** [ADR 282](282-lum-1006-chat-context-injection-shape.md) (where the block sits; its Alternatives "the block at the top of the chat, where Ollama's front truncation drops it first" and its Consequence "front truncation drops it last"), [ADR 039](039-document-injection-sanitisation.md) (the envelope is no longer "just before the question"). Meets [ADR 300](300-lum-1044-hybrid-hits-dense-gate.md)'s revisit condition "ADR 282's block placement changes".
 
 ## Context
@@ -104,7 +103,8 @@ ADR 282 rejected "the block at the top of the chat, where Ollama's front truncat
 - LUM-1008 (default model): the 8b no-block copy, the merged first question on cloud providers, and tool-based lookup.
 
 ## Status history
-- 2026-12-01: Decision taken by Thomas at /create-plan; plan reviewed (self, Sonnet critique R1, arbitration).
+- 2026-12-01: Decision taken by Thomas at planning; plan reviewed (self, Sonnet critique R1, arbitration).
 - 2026-12-01: Pass 0 measured (D0 against B1); Option A kept.
 - 2026-12-02: First live run missed the "at most 1 of 10 above the fresh-answer bar" gate (3/10); Thomas chose to gate on clear copies (above 0.70); confirmed on a fresh run.
-- 2026-12-02: Finalised by /verify-plan. The implementation matches the Decision. Deviations: the live gate (above), and the coverage-matrix row id 1.8.42 (dev already had 1.8.41).
+- 2026-12-02: Finalised by verification. The implementation matches the Decision. Deviations: the live gate (above), and the coverage-matrix row id 1.8.42 (dev already had 1.8.41).
+- 2026-12-07: References reworded for the public tree (no change to the decision).

@@ -3,7 +3,7 @@
 **Status:** Finalised
 **Created:** 2026-06-25
 **Last updated:** 2026-06-25
-**Decided by:** /explore (LUM-301); finalised by /verify-plan
+**Decided by:** exploration (LUM-301); finalised by verification
 **Linear:** LUM-301
 **Scope:** **AGPL public** (amended 2026-11-07 by [ADR 229](229-lum-855-kg-agpl-relicence.md); was "APP / proprietary") — ships in `services/lumogis-graph/`, which is no longer strip-listed (`CapabilityLicenseMode.COMMUNITY`, off by default). Per ADR-101 / ADR-042, only the `GraphStore` Protocol/port stays AGPL-public.
 
@@ -20,8 +20,6 @@ Build a **native Python tree-sitter ingest adapter** (Lumogis-owned) that parses
 - **CodeGraph as-is (Node sidecar)** — rejected: adds a Node runtime + second graph store to a Python local-first deployment; no control over taxonomy mapping.
 - **Bridge CodeGraph CLI (subprocess → FalkorDB)** — rejected: still needs Node; brittle coupling to an external SQLite schema for parsing we can do in-process.
 - **Adopt a Python engine (CodeGraphContext MIT / Blarify)** — not as primary: right language, but its own graph schema re-introduces an impedance layer; kept as reference + optional **SCIP** accuracy booster.
-
-See `.cursor/explorations/LUM-301-codegraph-code-structure-ingest.md` for full detail.
 
 ## Implementation notes (deviations recorded at finalisation)
 
@@ -46,5 +44,6 @@ The implementation matched the core decision (native tree-sitter, no CodeGraph r
 - If `Component`-node volume materially impacts FalkorDB or bank isolation (LUM-293), revisit retention policy for structure nodes.
 
 ## Status history
-- 2026-06-25: Draft created by /explore (LUM-301).
-- 2026-06-25: Finalised by /verify-plan — implementation confirmed the decision (native tree-sitter, no CodeGraph runtime); three sub-decisions recorded above (offline grammar wheels, AST traversal, dedicated entity↔entity projector).
+- 2026-06-25: Draft created in exploration (LUM-301).
+- 2026-06-25: Finalised by verification — implementation confirmed the decision (native tree-sitter, no CodeGraph runtime); three sub-decisions recorded above (offline grammar wheels, AST traversal, dedicated entity↔entity projector).
+- 2026-12-07: References reworded for the public tree (no change to the decision).

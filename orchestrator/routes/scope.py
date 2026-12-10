@@ -59,6 +59,7 @@ from fastapi import HTTPException
 from fastapi import Response
 
 import config
+from services import capture_recall
 from services import projection as proj
 
 _log = logging.getLogger(__name__)
@@ -125,6 +126,18 @@ def _entity_publish_guard(src: dict) -> None:
         )
 
 
+def _note_publish_guard(src: dict) -> None:
+    """Refuse to share a note that is out of chat, or has no words (LUM-977).
+
+    Known residual: the guard takes no lock, so a switch-off committing between
+    it and the projection can leave one copy; the note's next sync removes it.
+    """
+    if capture_recall.note_is_out_of_chat(config.get_metadata_store(), note_id=str(src["note_id"])):
+        raise HTTPException(status_code=409, detail={"error": "note_out_of_chat"})
+    if src.get("text") == "":
+        raise HTTPException(status_code=409, detail={"error": "note_empty"})
+
+
 # Per-resource registration. Each entry maps the public route name to a
 # concrete fetcher + projector + unprojector trio. Keeping every
 # resource on the same shape lets the 12 routes share one `_publish_one`
@@ -137,7 +150,7 @@ _RESOURCE_REGISTRY: dict[str, dict[str, Any]] = {
         "fetch": _fetch_uuid_pk("notes", "note_id"),
         "project": proj.project_note,
         "unproject": proj.unproject_note,
-        "pre_publish": None,
+        "pre_publish": _note_publish_guard,
     },
     "audio_memos": {
         "table": "audio_memos",

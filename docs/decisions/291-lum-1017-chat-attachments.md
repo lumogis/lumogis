@@ -1,13 +1,10 @@
 # ADR-291: Files and photos attached in a chat
 **Status:** Finalised
 **Created:** 2026-11-24
-**Last updated:** 2026-11-24 (finalised by /verify-plan --headless)
-**Decided by:** claude-opus-5-5 (/explore --headless LUM-1017); finalised by /verify-plan --headless
-**Linear:** [LUM-1017](https://linear.app/lumogis/issue/LUM-1017/attach-a-file-or-photo-inside-a-chat-drop-paste-or-pick-it-and-ask)
+**Last updated:** 2026-11-24 (finalised by verification)
+**Decided by:** claude-opus-5-5 (exploration (LUM-1017)); finalised by verification
+**Linear:** LUM-1017
 **Builds on:** ADR 039 (untrusted material envelope), ADR 281 (chats saved on the server, LUM-994), ADR 282 (system note + material before the question, LUM-1006), ADR 147 (privacy mode)
-**Plan:** `.cursor/plans/LUM-1017-attach-file-or-photo-in-chat.plan.md`
-**Exploration:** `.cursor/explorations/LUM-1017-chat_attachments.md`
-**Draft mirror:** `.cursor/adrs/LUM-1017-chat_attachments.md`
 
 ## Context
 
@@ -65,8 +62,6 @@ A member should be able to drop, paste or pick a file or photo in a chat and ask
 - **Vision detection by model name:** wrong for real models such as gemma3.
 - **A local vision model that captions photos for a blind chat model:** deferred (Later), because it means a second model pull and run on an 8 GB box.
 
-Full detail: `.cursor/explorations/LUM-1017-chat_attachments.md`.
-
 ## Consequences
 
 **Easier**
@@ -91,13 +86,13 @@ Full detail: `.cursor/explorations/LUM-1017-chat_attachments.md`.
 - Attachments are personal and never shared, so there is no scope column. Sharing a chat shares its summary, never its files.
 - The originals' metadata is stored as uploaded until LUM-92; only the copy sent to a model is clean.
 
-## Implementation notes (2026-11-24, /verify-plan)
+## Implementation notes (2026-11-24, verification)
 
 - Code: `orchestrator/services/chat_attachments.py` (record, read worker + watchdog, turn binding, context, photos, sweeps, purge hooks), `services/upload_storage.py`, `services/extract_read.py`, `services/image_prepare.py`, `services/image_constants.py`, `routes/api_v1/chat_attachments.py`, `GET /api/v1/ingest/limits` in `routes/api_v1/ingest.py`; migration `091-chat-attachments.sql`.
-- The image planning constants (`IMAGE_TOKENS` 1600 cloud / 1300 Ollama, the 1024 px Ollama edge, the 2500 px OCR edge) were **not measured**: the Pass 0 host had no vision model or Tesseract (`.cursor/reviews/LUM-1017-attach-file-or-photo-in-chat/pass0-vision-spike.md`). Revisit them when a vision model is measured.
-- A chat purge deletes the never-filed rows with `DELETE … RETURNING` before the chat goes, so a turn filing the same row at that moment keeps its file (added at /verify-plan).
+- The image planning constants (`IMAGE_TOKENS` 1600 cloud / 1300 Ollama, the 1024 px Ollama edge, the 2500 px OCR edge) were **not measured**: the Pass 0 host had no vision model or Tesseract. Revisit them when a vision model is measured.
+- A chat purge deletes the never-filed rows with `DELETE … RETURNING` before the chat goes, so a turn filing the same row at that moment keeps its file (added at verification).
 - Library delete updates the attachment rows inside the purge transaction, deliberately without a savepoint: a skipped update would keep the deleted document's text in later chat turns.
-- A turn with photos runs only the tools it offered (`SessionParams.offered_tools_only`, `loop._tool_result`). Offering the read-only base tools was not enough on its own: `run_tool` dispatches any registered name, a plugin write tool included (added at /verify-plan).
+- A turn with photos runs only the tools it offered (`SessionParams.offered_tools_only`, `loop._tool_result`). Offering the read-only base tools was not enough on its own: `run_tool` dispatches any registered name, a plugin write tool included (added at verification).
 
 ## Revisit conditions
 
@@ -109,6 +104,7 @@ Full detail: `.cursor/explorations/LUM-1017-chat_attachments.md`.
 - **Household feedback says earlier attachments crowd out other context in long chats.** Then lower the budget share for attachments from older messages.
 
 ## Status history
-- 2026-11-24: Draft created by /explore (headless, LUM-1017)
-- 2026-11-24: Revised during /review-plan --arbitrate R1 — "chat tools are read-only today" was wrong (capability tools reach chat turns through the tool catalog), so image turns now get read-only base tools only; read watchdog added; MPO accepted as JPEG; attachment share 43 % with a 12 % system slot; earlier attachments and later online models stated.
-- 2026-11-24: Finalised by /verify-plan --headless — implementation confirmed the decision with the plan-time decisions D1–D6 recorded: no filenames or counts in `system_note`; at most 4 photos per request within a 30 % image share, 1568 px cloud / 1024 px Ollama; EXIF orientation in chat and Library OCR; content sniff with canonical suffix (MPO as JPEG; HEIC/GIF refused); no filing while photo OCR is off; a canonical `images` key on the question only. Text retention with the chat, the chat-purge locking `DELETE`, and the unmeasured image constants were added.
+- 2026-11-24: Draft created in exploration (headless, LUM-1017)
+- 2026-11-24: Revised during plan review (round 1) — "chat tools are read-only today" was wrong (capability tools reach chat turns through the tool catalog), so image turns now get read-only base tools only; read watchdog added; MPO accepted as JPEG; attachment share 43 % with a 12 % system slot; earlier attachments and later online models stated.
+- 2026-11-24: Finalised by verification — implementation confirmed the decision with the plan-time decisions D1–D6 recorded: no filenames or counts in `system_note`; at most 4 photos per request within a 30 % image share, 1568 px cloud / 1024 px Ollama; EXIF orientation in chat and Library OCR; content sniff with canonical suffix (MPO as JPEG; HEIC/GIF refused); no filing while photo OCR is off; a canonical `images` key on the question only. Text retention with the chat, the chat-purge locking `DELETE`, and the unmeasured image constants were added.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

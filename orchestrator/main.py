@@ -149,9 +149,11 @@ def _wire_graph_mode_handlers(graph_mode: str) -> str:
 
     effective_mode = graph_mode
     if graph_mode == "service":
+        # The ``except ImportError`` is a leftover from when the graph modules could be
+        # stripped; both always ship since ADR 229. Removing the fallback is a separate change.
         try:
+            from services.graph_query_proxy import register_query_graph_proxy
             from services.graph_webhook_dispatcher import register_core_callbacks
-            from services.kg_premium_core import register_query_graph_proxy
 
             register_core_callbacks()
             register_query_graph_proxy()
@@ -665,7 +667,7 @@ async def lifespan(app: FastAPI):
     config._check_background_model_defaults()
 
     # Embedder is a soft requirement — start in degraded mode if model unavailable.
-    # Bundled Hub may start Core before Ollama is warm; a retry job flips ready later.
+    # A host app may start Core before Ollama is warm; a retry job flips ready later.
     from services.embedding_readiness import try_activate_embedding
 
     app.state.embedding_ready = False
@@ -738,7 +740,7 @@ async def lifespan(app: FastAPI):
     from services.ingest import start_ingest_path_watchers
 
     start_ingest_path_watchers()
-    # Hub wizard sets LUMOGIS_DEFER_LIBRARY_INDEX — bulk scan is triggered only
+    # A first-run wizard sets LUMOGIS_DEFER_LIBRARY_INDEX — bulk scan is triggered only
     # from POST /bundled/start-library-index after models are ready. Otherwise
     # defer until the embedder is live (warm Docker) or the readiness retry.
     if _library_index_deferred():
@@ -746,9 +748,9 @@ async def lifespan(app: FastAPI):
 
         if _library_resync_on_start() and _embedding_ready and prior_library_index_exists():
             enqueue_initial_ingest_scan()
-            _log.info("Library index resync enqueued on Hub cold start (prior index present)")
+            _log.info("Library index resync enqueued on cold start (prior index present)")
         else:
-            _log.info("Library index scan deferred — Hub wizard will trigger explicitly")
+            _log.info("Library index scan deferred — a first-run wizard will trigger it")
     elif _embedding_ready:
         enqueue_initial_ingest_scan()
     else:
@@ -1137,6 +1139,27 @@ async def lifespan(app: FastAPI):
             seconds=entity_deletions.SWEEP_INTERVAL_SECONDS,
             id="entity_deletion_sweep",
             name="Entity delete reconciliation sweeper",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+        )
+
+    if scheduler:
+        # LUM-977: finish chat recall for notes saved while it was unavailable.
+        from services import capture_recall
+
+        def _capture_recall_sweep() -> None:
+            try:
+                capture_recall.sweep_recall_catch_up()
+            except Exception:
+                _log.exception("capture_recall_sweep failed")
+
+        scheduler.add_job(
+            _capture_recall_sweep,
+            trigger="interval",
+            seconds=capture_recall.RECALL_SWEEP_INTERVAL_SECONDS,
+            id="capture_recall_sweep",
+            name="Note chat-recall catch-up sweeper",
             replace_existing=True,
             max_instances=1,
             coalesce=True,
@@ -1561,7 +1584,7 @@ def _embedding_readiness_retry_tick(app: FastAPI, scheduler) -> None:
 
             if _library_resync_on_start() and prior_library_index_exists():
                 enqueue_initial_ingest_scan()
-                _log.info("Library index resync enqueued after embedding ready (Hub cold start)")
+                _log.info("Library index resync enqueued after embedding ready (cold start)")
     except Exception:
         _log.exception("Failed to enqueue initial library scan after embedding ready")
     try:
@@ -1572,7 +1595,7 @@ def _embedding_readiness_retry_tick(app: FastAPI, scheduler) -> None:
 
 
 def _library_index_deferred() -> bool:
-    """When set (Lumogis Hub bundled wizard), skip auto bulk library scan."""
+    """When set, skip the automatic bulk library scan until a first-run wizard starts it."""
     return os.environ.get("LUMOGIS_DEFER_LIBRARY_INDEX", "").strip().lower() in (
         "1",
         "true",
@@ -1581,7 +1604,7 @@ def _library_index_deferred() -> bool:
 
 
 def _library_resync_on_start() -> bool:
-    """Hub post-onboarding cold start — resync files added while the app was quit."""
+    """Post-onboarding cold start — resync files added while the app was quit."""
     return os.environ.get("LUMOGIS_LIBRARY_RESYNC_ON_START", "").strip().lower() in (
         "1",
         "true",
@@ -1591,7 +1614,7 @@ def _library_resync_on_start() -> bool:
 
 @app.post("/bundled/start-library-index")
 def bundled_start_library_index(request: Request) -> dict[str, str]:
-    """Hub wizard step — enqueue the first bulk ``ingest_folder`` scan.
+    """First-run wizard step — enqueue the first bulk ``ingest_folder`` scan.
 
     Loopback-only bundled mode: requires ``LUMOGIS_DEFER_LIBRARY_INDEX`` and a
     live embedder. Idempotent once the scan has been queued.

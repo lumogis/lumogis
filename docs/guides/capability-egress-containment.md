@@ -1,9 +1,9 @@
-# Wiring a community capability for egress containment (LUM-618)
+# Wiring a community capability for egress containment
 
 **Status:** v1 (reference pattern + CI proof). Docker-Compose only.
 
 An untrusted **community** capability runs in its own container and makes its own
-outbound calls, so Core cannot constrain its egress in-process (LUM-613 honestly
+outbound calls, so Core cannot constrain its egress in-process (the dispatch gate honestly
 deferred the hard guarantee here). This guide shows how to contain one at the
 **container-network layer** so it can reach **only** the hosts it declared.
 
@@ -89,7 +89,7 @@ make egress-containment-test       # live: allowed spliced / denied refused / by
 
 - **Docker only.** Native (non-Docker) deployments cannot contain a separate
   container's egress; community capabilities stay **refused** there (fail-closed
-  on the LUM-613 dispatch gate).
+  on the community-dispatch gate).
 - **Only the shipped overlay is supported.** CI verifies the compose YAML, not
   the artifact you actually deploy. Hand-editing the overlay, or deploying
   without it while still marking a capability contained, **voids the guarantee**.
@@ -104,12 +104,12 @@ make egress-containment-test       # live: allowed spliced / denied refused / by
   both are recorded ADR revisit triggers.)
 - **Editing the marker no longer needs a restart; editing a manifest needs a regenerate.**
   The `contained_capabilities.txt` marker is **mtime-reloaded** on the next OOP
-  dispatch (LUM-621). The static allow file does not auto-track a manifest whose
+  dispatch. The static allow file does not auto-track a manifest whose
   `external_endpoints` changed — regenerate it and run
   `make check-egress-acl-divergence`.
 - The egress proxy is the single trusted egress node — default image is
   **digest-pinned** (linux/amd64); keep it patched.
-- **Deny signal (LUM-621):** with the community-egress overlay, Core tails Squid's
+- **Deny signal:** with the community-egress overlay, Core tails Squid's
   access log and emits structured `egress.denied` WARNINGs (logger
   `lumogis.egress`). Spike outcome **A** (2026-07-17): HTTPS CONNECT denials log
   as `TCP_DENIED` under `lumogis_egress` format. Alert on that event name;

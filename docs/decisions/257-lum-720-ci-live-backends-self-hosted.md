@@ -4,10 +4,8 @@
 **Created:** 2026-11-11
 **Last updated:** 2026-11-11
 **Decided by:** as-shipped implementation (retrospective)
-**Finalised by:** /record-retro 2026-11-11 (claude-opus-5-5)
-**Plan:** none — shipped as a CI repair after LUM-874's verified plan (`.cursor/plans/archived/LUM-874-ci-runner-ephemeral-service-ports.plan.md`)
-**Exploration:** `.cursor/explorations/ci_live_backends_self_hosted_retro.md`
-**Draft mirror:** `.cursor/adrs/ci_live_backends_self_hosted.md`
+**Finalised by:** retrospective 2026-11-11 (claude-opus-5-5)
+**Plan:** none — shipped as a CI repair after LUM-874's verified plan
 **Relates:** [ADR 235](235-lum-869-web-checks-ci-lane.md) (web-checks lane on the same runners)
 
 ## Context
@@ -82,5 +80,6 @@ The two runners are treated as **one shared environment**. Anything that is per-
 
 ## Status history
 
-- 2026-11-11: Finalised by /record-retro (retrospective).
-- 2026-11-24: Known gaps amended by /verify-plan LUM-1012 (ADR 294 closes the `backup-integration` half).
+- 2026-11-11: Finalised by retrospective.
+- 2026-11-24: Known gaps amended by verification (LUM-1012) (ADR 294 closes the `backup-integration` half).
+- 2026-12-07: References reworded for the public tree (no change to the decision).

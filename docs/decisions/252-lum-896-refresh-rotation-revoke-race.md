@@ -3,10 +3,8 @@
 **Created:** 2026-11-10
 **Last updated:** 2026-11-10
 **Decided by:** as-shipped implementation (retrospective)
-**Finalised by:** /record-retro 2026-11-10 (claude-opus-5-5)
+**Finalised by:** retrospective 2026-11-10 (claude-opus-5-5)
 **Plan:** none. Shipped as a targeted `exec:claude` session without a plan / verify cycle
-**Exploration:** `.cursor/explorations/refresh_rotation_revoke_race_retro.md`
-**Draft mirror:** `.cursor/adrs/refresh_rotation_revoke_race.md`
 **Linear:** LUM-896 (security audit #2 ID-008, deferred from LUM-885)
 
 ## Context
@@ -59,7 +57,7 @@ As built: `orchestrator/services/auth_sessions.py` (`rotate_refresh`), unit test
 
 ## Linear linkage (Product OS)
 
-- **Existing issue:** LUM-896 (https://linear.app/lumogis/issue/LUM-896/a-refresh-racing-a-password-change-or-log-out-everywhere-can-leave-a). Implemented on branch `claude/lum-896`, not yet merged.
+- **Existing issue:** LUM-896. Implemented on branch `claude/lum-896`, not yet merged.
 - **New issue needed:** no.
 - **Historical evidence only:** no.
 - **Follow-ups:** the reuse-on-race question is a Revisit condition above and a Later item for LUM-883 (where ID-008 sits). Whether ID-008 moves to the fixed table of `docs/security/security-audit-2026-11.md` depends on that decision ([ADR 249](249-lum-883-security-audit-public-summary.md)).
@@ -73,4 +71,5 @@ As built: `orchestrator/services/auth_sessions.py` (`rotate_refresh`), unit test
 
 ## Status history
 
-- 2026-11-10: Finalised by /record-retro (retrospective).
+- 2026-11-10: Finalised by retrospective.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

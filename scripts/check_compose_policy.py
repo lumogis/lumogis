@@ -105,6 +105,10 @@ def _normalize_raw_env_keys(env_block: Any) -> list[str]:
     _die_tool(f"check_compose_policy: unhandled environment shape (Pass A): {type(env_block)!r}")
 
 
+# Resolves `include:` against the including file's folder. Compose resolves it against the
+# project directory for a file merged after the base, so the two differ for a file outside
+# the repo root. No file in tests/compose/ carries `include:`
+# (orchestrator/tests/test_repo_layout.py).
 def _collect_include_paths(doc: dict[str, Any], base_dir: Path) -> list[Path]:
     out: list[Path] = []
     inc = doc.get("include")

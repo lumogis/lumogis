@@ -8,6 +8,7 @@ import re
 import uuid
 from unittest.mock import patch
 
+import pytest
 from models.entities import ExtractedEntity
 from models.llm import LLMResponse
 from services.entities import extract_entities
@@ -109,6 +110,31 @@ class TestExtractEntities:
         result = extract_entities("Bob led the team.")
         assert [e.name for e in result] == ["Bob"]
         assert mock_get_llm.return_value.chat.call_count == 2
+
+    @patch("services.entities.config.get_llm_provider")
+    def test_extract_entities_asks_for_low_temperature(self, mock_get_llm):
+        # LUM-1063: extraction asks the local model for 0.2 (no temperature ran at 1.0).
+        from services import entities
+
+        mock_get_llm.return_value.chat.return_value = _llm_response("[]")
+        extract_entities("Bob led the team.")
+        sent = mock_get_llm.return_value.chat.call_args.kwargs["temperature"]
+        assert sent == entities._EXTRACT_TEMPERATURE == 0.2
+
+    @patch("services.entities.config.get_llm_provider")
+    def test_extract_entities_retry_uses_same_temperature(self, mock_get_llm):
+        # "sorry" holds nothing salvage_json_array_items can keep, so the retry fires. A
+        # partial array such as '[{"name": "A"}, {"name"' would be salvaged and skip the
+        # retry, quietly making this a one-call test.
+        good = json.dumps([_entity_json("Bob", "PERSON")])
+        mock_get_llm.return_value.chat.side_effect = [
+            _llm_response("sorry"),
+            _llm_response(good),
+        ]
+        assert [e.name for e in extract_entities("Bob led the team.")] == ["Bob"]
+        calls = mock_get_llm.return_value.chat.call_args_list
+        assert mock_get_llm.return_value.chat.call_count == 2
+        assert [c.kwargs["temperature"] for c in calls] == [0.2, 0.2]
 
     @patch("services.entities.config.get_llm_provider")
     def test_multiple_entities_parsed(self, mock_get_llm):
@@ -1298,3 +1324,105 @@ class TestMentionCountedOncePerEvidence:
         self._run(fresh, evidence_id="ev-2")
         counted = [p for q, p in fresh.executed if "mention_count = mention_count + 1" in q]
         assert counted and counted[0][-1] == "eid-first"
+
+
+# ---------------------------------------------------------------------------
+# LUM-977 step 4: strict extraction, raise_on_error, NOTE evidence
+# ---------------------------------------------------------------------------
+
+
+def _strict_cases():
+    """(what the model does, reply is a failure) — as the real adapters behave."""
+    return [
+        ([ConnectionError("down")], "raises"),
+        ([_llm_response("not a list"), _llm_response("still not")], "unparseable twice"),
+        ([LLMResponse(text='[{"name": "Bo', stop_reason="length")], "truncated"),
+        ([_llm_response('[{"nope": 1}]')], "items, none usable"),
+    ]
+
+
+@pytest.mark.parametrize(("replies", "case"), _strict_cases())
+def test_extract_entities_strict_raises_where_non_strict_returns_nothing(replies, case):
+    from services.entities import EntityExtractionFailed
+
+    with patch("services.entities.config.get_llm_provider") as get_llm:
+        get_llm.return_value.chat.side_effect = list(replies)
+        assert extract_entities("Bob led the team.") == [], case
+        get_llm.return_value.chat.side_effect = list(replies)
+        with pytest.raises(EntityExtractionFailed) as exc:
+            extract_entities("Bob led the team.", strict=True)
+    assert "Bob" not in str(exc.value) and exc.value.__cause__ is None
+
+
+@pytest.mark.parametrize(
+    ("reply", "names"),
+    [("[]", []), ('[{"name": "Bob", "entity_type": "PERSON"}, {"name": ]', ["Bob"])],
+)
+def test_extract_entities_strict_returns_a_real_answer(reply, names):
+    with patch("services.entities.config.get_llm_provider") as get_llm:
+        get_llm.return_value.chat.return_value = _llm_response(reply)
+        assert [e.name for e in extract_entities("text", strict=True)] == names
+
+
+def test_extract_entities_strict_unavailable_without_a_model():
+    from services.entities import EntityExtractionUnavailable
+
+    with patch("services.entities.entity_extraction_model", return_value=None):
+        assert extract_entities("text") == []
+        with pytest.raises(EntityExtractionUnavailable):
+            extract_entities("text", strict=True)
+
+
+@pytest.mark.parametrize("where", ["resolve", "provider"])
+@pytest.mark.parametrize("error", ["ConnectorNotConfigured", "CredentialUnavailable"])
+def test_extract_entities_strict_credential_problem_is_unavailable(where, error):
+    from services.entities import EntityExtractionUnavailable
+
+    from services import connector_credentials
+
+    exc = getattr(connector_credentials, error)("no key")
+    target = {
+        "resolve": "services.privacy_mode.resolve_job_model",
+        "provider": "services.entities.config.get_llm_provider",
+    }[where]
+    with patch(target, side_effect=exc):
+        assert extract_entities("text") == []
+        with pytest.raises(EntityExtractionUnavailable):
+            extract_entities("text", strict=True)
+
+
+def _wire_store(ms):
+    _config._instances["metadata_store"] = ms
+    _config._instances["embedder"] = MockEmbedder()
+    _config._instances["vector_store"] = MockVectorStore()
+
+
+def test_run_learn_relation_type_note():
+    ms = TrackingMetadataStore()
+    _wire_store(ms)
+    store_entities(
+        [ExtractedEntity(name="Ada Lovelace", entity_type="PERSON")],
+        evidence_id="11111111-2222-3333-4444-555555555555",
+        evidence_type="NOTE",
+        user_id="alice",
+    )
+    (params,) = [p for q, p in ms.executed if q.lstrip().startswith("INSERT INTO entity_relations")]
+    assert params[1:3] == ("MENTIONED_IN_NOTE", "NOTE")
+
+
+def test_store_entities_raise_on_error_names_no_entry():
+    from services.entities import EntityStoreFailed
+
+    class _Broken(TrackingMetadataStore):
+        def execute(self, query, params=None):
+            if "INSERT INTO entities" in query:
+                raise RuntimeError("Key (name)=(Ada Lovelace) already exists")
+            super().execute(query, params)
+
+    _wire_store(_Broken())
+    found = [ExtractedEntity(name="Ada Lovelace", entity_type="PERSON")]
+    kw = {"evidence_id": "n1", "evidence_type": "NOTE", "user_id": "alice"}
+    assert store_entities(list(found), **kw) == []  # the default: skipped
+    with pytest.raises(EntityStoreFailed) as exc:
+        store_entities(list(found), raise_on_error=True, **kw)
+    assert "Ada" not in str(exc.value) and exc.value.__cause__ is None

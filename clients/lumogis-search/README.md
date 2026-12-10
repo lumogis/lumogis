@@ -29,7 +29,7 @@ Maintainers publish unsigned installers for **`lumogis/lumogis`** by pushing a *
 
 ## Personas
 
-**Persona A and Persona B ship the same binary** (`lumogis-overlay-{macos-arm64,macos-x64,linux-x64,windows-x64}` per [ADR 082](../../docs/decisions/082-lum-433-search-overlay-public-ci.md) and `.github/workflows/search-overlay-build.yml`). Only the **server URL** you enter in first-run onboarding differs. Installers are **unsigned** in v1 — acceptable for household use; code signing is tracked as **LUM-406**.
+**Persona A and Persona B ship the same binary** (`lumogis-overlay-{macos-arm64,macos-x64,linux-x64,windows-x64}` per [ADR 082](../../docs/decisions/082-lum-433-search-overlay-public-ci.md) and `.github/workflows/search-overlay-build.yml`). Only the **server URL** you enter in first-run onboarding differs. Installers are **unsigned** in v1 — acceptable for household use; code signing is not done yet.
 
 ### Persona A — Docker-track (localhost)
 
@@ -43,11 +43,13 @@ For operators who run Lumogis **Core via Docker Compose** on the same machine as
 
 ### Persona B — household member
 
-Same installer as Persona A. Your operator provides the **household server URL** (LAN or remote-access HTTPS). Download the release from **[lumogis/lumogis Releases](https://github.com/lumogis/lumogis/releases)** or use a copy from your operator, then enter their URL in first-run onboarding. See the [Persona A / B / C distribution matrix](../../docs/LUMOGIS_REFERENCE_MANUAL.md#persona-a--b--c--distribution-matrix).
+Same installer as Persona A. Your operator provides the **household server URL** (LAN or remote-access HTTPS). Download the release from **[lumogis/lumogis Releases](https://github.com/lumogis/lumogis/releases)** or use a copy from your operator, then enter their URL in first-run onboarding. See the [Persona A / B distribution matrix](../../docs/LUMOGIS_REFERENCE_MANUAL.md#persona-a--b--distribution-matrix).
 
 ## System tray
 
 Lumogis Search installs an OS tray icon at startup. **Left-click** toggles the overlay (same as the global hotkey). **Right-click** opens a menu with **Show Lumogis** and **Quit**. On Linux with GNOME/Wayland, tray icon visibility may require a StatusNotifier/AppIndicator extension — best-effort per desktop environment.
+
+The icons in `src-tauri/icons/` are generated from `branding/logo-mark.svg` with the Tauri CLI. From `clients/lumogis-search/`, run `npm run tauri -- icon ../../branding/logo-mark.svg -o src-tauri/icons`. The build uses the `tauri.conf.json` bundle set and `32x32.png` for the tray. Commit only files that are already in `src-tauri/icons/`, not the extra platform files the CLI writes, and check that each one was rewritten: a size the CLI does not produce keeps the old design.
 
 ## License
 

@@ -2,23 +2,18 @@
 **Status:** Finalised (revised: implementation deviations recorded in "As built")
 **Created:** 2026-11-17
 **Last updated:** 2026-11-17
-**Decided by:** /explore LUM-981 (Claude Code); owner decisions Thomas 2026-11-17 (open claim with a claim-now warning, the phone fix in scope, one Web UI for one person and a family)
-**Finalised by:** /verify-plan 2026-11-17 (Claude Code)
-**Plan:** `.cursor/plans/LUM-981-first-admin-setup.plan.md`
-**Draft mirror:** `.cursor/adrs/LUM-981-first-admin-setup.md`
+**Decided by:** exploration (LUM-981) (Claude Code); owner decisions Thomas 2026-11-17 (open claim with a claim-now warning, the phone fix in scope, one Web UI for one person and a family)
+**Finalised by:** verification 2026-11-17 (Claude Code)
 **Supersedes:** ADR 247's rejection of "sign-in on by default" and its Web decisions 1, 2 and 6 (see Decision 7)
-**Exploration:** `.cursor/explorations/LUM-981-first-admin-setup.md`
 **Linear:** LUM-981
 
 ## Context
 
 A default install runs with sign-in off (ADR 247). Anyone who can reach its address uses Lumogis as its admin. LUM-980 makes the install two files and `docker compose up -d`, so new households will rarely read `.env`.
 
-ADR 247 rejected sign-in on by default on 2026-11-09 for two reasons:
-1. It needed a credential generated and shown at first start.
-2. The single-user Server had no household to sign in to.
+ADR 247 rejected sign-in on by default on 2026-11-09 for one reason: it needed a credential generated and shown at first start.
 
-A first-visitor setup page removes the first reason. The Server pause (2026-11-14) removes the second.
+A first-visitor setup page removes that reason.
 
 Today, turning sign-in on means typing an admin email and password, `AUTH_SECRET`, a distinct refresh secret and a Fernet credential key into `.env`. Core refuses to boot without each of them (`main.py:314-411`). Also, a phone that opens Lumogis at `http://<lan-ip>` is refused by the CSRF origin pin (`LUMOGIS_PUBLIC_ORIGIN=http://localhost`), and it loses the `Secure` refresh cookie over plain HTTP.
 
@@ -38,7 +33,7 @@ Today, turning sign-in on means typing an admin email and password, `AUTH_SECRET
    - Setup completion is that durable row. Deleting the admin never reopens setup.
    - `GET /api/v1/auth/me` is unchanged: 401 with sign-in on, the synthetic admin with it off.
    - **A claim-now warning** tells the installer to create the account straight after `docker compose up -d`, and what to remove if someone beat them to it. It appears in the quickstart, the env templates, a repeating orchestrator log banner while setup is open, and on the setup page.
-3. **`LUMOGIS_BOOTSTRAP_ADMIN_EMAIL` / `_PASSWORD[_FILE]` stay as an optional override.** When any of them is set, setup never opens: a complete set creates the admin at start, and an incomplete set refuses to boot. This covers CI, scripted installs and the native Server.
+3. **`LUMOGIS_BOOTSTRAP_ADMIN_EMAIL` / `_PASSWORD[_FILE]` stay as an optional override.** When any of them is set, setup never opens: a complete set creates the admin at start, and an incomplete set refuses to boot. This covers CI and scripted installs.
 4. **Secrets are generated on first start into `.env`.** The entrypoint:
    - generates `AUTH_SECRET` (with sign-in on) and `LUMOGIS_CREDENTIAL_KEY` (in both modes, unless `LUMOGIS_CREDENTIAL_KEYS` is set) when each is missing or a placeholder;
    - keeps today's LUM-885 behaviour for the refresh secret: it writes `JWT_REFRESH_SECRET`, and a set `LUMOGIS_JWT_REFRESH_SECRET` still wins;
@@ -68,8 +63,6 @@ This supersedes ADR 247's rejection of "sign-in on by default", and its Web deci
 
 ## Alternatives Considered
 
-Full detail is in `.cursor/explorations/LUM-981-first-admin-setup.md`.
-
 - **A one-time setup code (Jupyter, Authentik):** declined by the owner. A hijacked new install holds nothing; you delete it and start again. Kept as a Later option.
 - **Refusing installs that already hold data** (arbitration R1): rejected. It also counted audit, action and session rows written while setup waits, so a restart before the claim would brick a fresh install. Accepted cost instead: on such an install, the first visitor inherits the data (owner: no such installs exist).
 - **A setup time window (Portainer):** still first-come, and the install breaks when the window closes.
@@ -98,7 +91,7 @@ Full detail is in `.cursor/explorations/LUM-981-first-admin-setup.md`.
 - With sign-in on, `/mcp` needs a per-user `lmcp_…` token from Lumogis Web.
 
 **Future chunks must know:**
-- Lumogis Web does not run with sign-in off. The paused Lumogis Server, which bundles the Web with sign-in off while sharing is off, must run sign-in on when it resumes (LUM-473).
+- Lumogis Web does not run with sign-in off.
 - Never answer "needs setup" from `/auth/me`. Lumogis Search treats a 200 there as "sign-in off".
 - `instance_setup` is the setup-complete marker. Do not infer it from `count_admins()`.
 - Anything new that reads `AUTH_ENABLED` must keep "unset means off".
@@ -108,7 +101,6 @@ Full detail is in `.cursor/explorations/LUM-981-first-admin-setup.md`.
 - A takeover of an unclaimed install is reported, or scanners are seen probing `/api/v1/setup`. Add the setup code (A2).
 - A browser starts keeping `Secure` cookies on plain-HTTP LAN addresses (Pass 0, 2026-11-17, showed Chromium drops them), or the derived origin breaks a proxy setup. Then re-decide Decision 6.
 - The nightly backup becomes encrypted. Moving generated secrets into the backed-up workspace (B2) becomes attractive.
-- Lumogis Server resumes. Decide whether its sharing switch uses the setup page instead of the password file (LUM-473).
 
 ## As built (2026-11-17)
 
@@ -132,16 +124,16 @@ Implementation confirmed the decisions above. These deviations are recorded here
 
 ## Status history
 
-- 2026-11-17: Finalised by /verify-plan. Implementation confirmed the decision; the deviations are recorded in "As built" (migration 085, no `init.sql` entry, trailing dot kept, any bootstrap setting closes setup, the shared remap wrapper, generated secrets reaching other services after the next `up`).
-- 2026-11-17: Draft created by /explore LUM-981.
-- 2026-11-17: Revised during /review-plan --arbitrate R2:
+- 2026-11-17: Finalised by verification. Implementation confirmed the decision; the deviations are recorded in "As built" (migration 085, no `init.sql` entry, trailing dot kept, any bootstrap setting closes setup, the shared remap wrapper, generated secrets reaching other services after the next `up`).
+- 2026-11-17: Draft created in exploration (LUM-981).
+- 2026-11-17: Revised during plan review (round 2):
   - Caddy's forwarded-header defaults kept (no `header_up` lines; R1's explicit lines stripped the port and overrode trusted upstreams);
   - a same-host `https` Origin is accepted (TLS terminators in front of Caddy);
   - the cookie stays `Secure` for a pinned `https://` origin or an `https` Origin;
   - the Web waits while Core is still starting;
   - Decision 9 renamed to rebinding-safe hosts, with the secure-zone rationale;
   - the "data" alternative reworded as an accepted cost.
-- 2026-11-17: Revised during /review-plan --arbitrate R1:
+- 2026-11-17: Revised during plan review (round 1):
   - dropped the "holds data" refusal (it would brick a restart before the claim), so setup opens whenever no user exists and the claim's remap moves `default` rows;
   - the remap gains the setup-admin tier;
   - the credential-key mismatch warns instead of refusing;
@@ -149,5 +141,7 @@ Implementation confirmed the decisions above. These deviations are recorded here
   - added the private-`Host` rule for the claim (Decision 9);
   - corrected the transaction order and the refresh-secret name;
   - recorded the email-link and invite-link consequences of removing the origin default.
-- 2026-11-17: Revised by /create-plan: single-user mode removed from Lumogis Web (owner: one UI for one person and a family); no-`Origin` requests allowed when no origin is pinned.
+- 2026-11-17: Revised by planning: single-user mode removed from Lumogis Web (owner: one UI for one person and a family); no-`Origin` requests allowed when no origin is pinned.
 - 2026-11-17: Revised after owner decisions: open claim (not a setup code) on empty installs only, a claim-now warning, the credential key generated in both modes, the phone fix in scope; installs with data keep the env bootstrap.
+- 2026-12-07: public-boundary wording (LUM-1065)
+- 2026-12-07: References reworded for the public tree (no change to the decision).

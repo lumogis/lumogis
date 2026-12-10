@@ -2,7 +2,7 @@
 **Status:** Finalised
 **Created:** 2026-07-25
 **Last updated:** 2026-07-25
-**Decided by:** /explore LUM-697, hardened through two critique/arbitration rounds
+**Decided by:** exploration (LUM-697), hardened through two critique/arbitration rounds
 **Finalised copy:** docs/decisions/191-email-unsubscribe.md
 
 > **Finalisation note (LUM-697):** implemented as decided, with one scoped
@@ -20,7 +20,7 @@
 **Status:** Finalised
 **Created:** 2026-07-25
 **Last updated:** 2026-07-25
-**Decided by:** Sonnet 5 (via `/explore LUM-697`)
+**Decided by:** Sonnet 5 (via exploration (LUM-697))
 
 ## Context
 
@@ -47,8 +47,6 @@ Comparable products have shipped this and been bitten: Nextcloud Mail took a bli
 - **Generic link-following from the message body** — unbounded fetch of attacker-chosen URLs with no RFC gate. Already ruled out by the ticket itself.
 - **Third-party unsubscribe services** — require forwarding mailbox contents to a cloud service; categorically incompatible with the product.
 - **LLM-driven navigation of the sender's unsubscribe page** — an LLM acting on a live attacker-controlled page; fails the LUM-699 prompt-injection posture with a much larger blast radius than a string.
-
-Full detail: `cursor/explorations/LUM-697-email-unsubscribe.md`.
 
 ## Consequences
 
@@ -82,5 +80,6 @@ Full detail: `cursor/explorations/LUM-697-email-unsubscribe.md`.
 
 ## Status history
 
-- 2026-07-25: Draft created by `/explore` (LUM-697)
+- 2026-07-25: Draft created in exploration (LUM-697)
 - 2026-07-25: Finalised at merge to `dev` — implemented in LUM-697
+- 2026-12-07: References reworded for the public tree (no change to the decision).

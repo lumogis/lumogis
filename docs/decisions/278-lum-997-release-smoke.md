@@ -2,13 +2,10 @@
 **Status:** Finalised (implementation refinements recorded in "As built"; the lumogis-cloud CI scope is not built yet)
 **Created:** 2026-11-18
 **Last updated:** 2026-11-18
-**Decided by:** /explore (claude-opus-5-5, headless run-workflow); owner decision Thomas 2026-11-18 (release checks run in CI, not by hand)
-**Finalised by:** /verify-plan 2026-11-18 (claude-opus-5-5)
-**Plan:** `.cursor/plans/LUM-997-release-smoke.plan.md`
-**Draft mirror:** `.cursor/adrs/LUM-997-release_smoke.md`
-**Exploration:** `.cursor/explorations/LUM-997-release_smoke.md`
+**Decided by:** exploration (claude-opus-5-5, headless automated workflow); owner decision Thomas 2026-11-18 (release checks run in CI, not by hand)
+**Finalised by:** verification 2026-11-18 (claude-opus-5-5)
 **Linear:** LUM-997
-**Amends:** [ADR 262](262-lum-980-install-from-published-images.md) (install from the release files): `release-assets.yml` publishes only after the smoke. Works within [ADR 261](261-ghcr-publish-workflows-travel-with-export.md) (public-only workflows kept in lumogis-app, guarded on `github.repository`) and [ADR 037](037-ghcr-publish-public-repo-only.md) (SHA-pinned actions).
+**Amends:** [ADR 262](262-lum-980-install-from-published-images.md) (install from the release files): `release-assets.yml` publishes only after the smoke. Works within [ADR 261](261-ghcr-publish-workflows-travel-with-export.md) (public-only workflows, guarded on `github.repository`) and [ADR 037](037-ghcr-publish-public-repo-only.md) (SHA-pinned actions).
 
 ## Context
 
@@ -21,8 +18,6 @@ Every public release ended with a person running `docs/RELEASE-MANUAL-CHECKLIST.
 MS-005 is proved by rejecting and counting new connections from the orchestrator's container address to non-private destinations during a local chat completion, with a negative control. The secure address uses a CI-scoped registration value in the name service (lumogis-cloud). That value gives CI households their own daily budget and removes them after one hour; Core uses it via `LUMOGIS_HOME_DNS_REGISTRATION_SECRET` with `LUMOGIS_HOME_DNS_ACME_STAGING=true`. The Ollama volume is not cached. The manual checklist keeps only rows that cannot run in CI, each saying why.
 
 ## Alternatives Considered
-
-Full detail is in `.cursor/explorations/LUM-997-release_smoke.md`.
 
 - **Standalone smoke that the publish skill reads:** the gate would be a person following a step, and a stable release would be published before it is checked.
 - **Smoke steps inline in the single release-assets job:** one runner, so no arm64.
@@ -65,7 +60,7 @@ Full detail is in `.cursor/explorations/LUM-997-release_smoke.md`.
 - If a CI registration value leaks, or a production certificate is ever issued for a CI name (seen in CT logs), pin CI names to a staging ACME account with CAA `accounturi`, or rotate the value.
 - If Linear, the publish skill or GitHub adds a native Release-protection gate, consider moving the gate there.
 
-## As built (2026-11-18, /verify-plan)
+## As built (2026-11-18, verification)
 
 - **Upload moved into `publish`.** `stage` resolves, attests and hands the four files to the smoke as an artifact; it no longer writes to the Release (`packages: read`, no `gh release upload|edit`). `publish` downloads the artifact, re-checks `SHA256SUMS`, uploads, appends a `Release checks:` line to the notes (replaced, not duplicated, on a re-dispatch), moves `release` / `X.Y` and then checks both tags anonymously against `image-digests.txt`. A red smoke therefore leaves a draft without new files, and a `replace_published` re-dispatch leaves the published files as they were.
 - **The skip is decided inside the smoke.** `publish` has `needs: [stage, smoke]` with default success semantics and an `if:` that is exactly the repo + `main` guard (no `always()`, no `needs.*.result`). With `skip_reason` set, the smoke runs no suite and its `summary` job succeeds with `verdict=skipped`. Static tests assert this structure.
@@ -80,6 +75,8 @@ Full detail is in `.cursor/explorations/LUM-997-release_smoke.md`.
 Proven: 113 unit and static tests of the script and both workflows (fake Core, fake `docker` / `iptables` / `openssl` / `dig`), pinned actionlint 1.7.12, the attestation-guard `release-assets` yq lines (one attest step, no `if:`), `make test-export-gates` (37/37), `check-public-export.sh` on a fresh export tree, and a transcript of the voice fixture by the pinned Speaches 0.8.3 image (9/9 words). **Not yet proven:** any run on hosted runners (it can only run in `lumogis/lumogis` after an export), the local amd64 rehearsals against 0.13.0 / 0.13.1 (the dev host's Qdrant held port 6334), and the `graph` and `secure-address` suites live (0.13.x has neither feature, so their first live run is the first gated rc).
 
 ## Status history
-- 2026-11-18: Draft created by /explore (headless, LUM-997)
-- 2026-11-18: Refined during /review-plan --arbitrate R1 — upload moved into `publish`; skip decided inside the smoke; sign-in-off releases and the update from them handled (`UPGRADE-SIGNIN`); `GRAPH-RESTORE` added for the MS-009 graph round-trip; mandatory pre-tag rehearsal
-- 2026-11-18: Finalised by /verify-plan — implementation confirmed the decision; refinements recorded in As built; lumogis-cloud CI scope still to build
+- 2026-11-18: Draft created in exploration (headless, LUM-997)
+- 2026-11-18: Refined during plan review (round 1) — upload moved into `publish`; skip decided inside the smoke; sign-in-off releases and the update from them handled (`UPGRADE-SIGNIN`); `GRAPH-RESTORE` added for the MS-009 graph round-trip; mandatory pre-tag rehearsal
+- 2026-11-18: Finalised by verification — implementation confirmed the decision; refinements recorded in As built; lumogis-cloud CI scope still to build
+- 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-08: References reworded for the public tree (no change to the decision).

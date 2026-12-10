@@ -4,19 +4,17 @@
 **Created:** 2026-06-22
 **Last updated:** 2026-06-22
 **Decided by:** as-shipped implementation (`claude/lum-520-admin-panel-last-active`)
-**Finalised by:** `/record-retro` 2026-06-22 (Composer)
+**Finalised by:** retrospective 2026-06-22 (Composer)
 **Plan:** none — Chunk B of LUM-334 shipped without a separate plan file
-**Exploration:** `.cursor/explorations/lum-520-admin-panel-last-active_retro.md`
-**Draft mirror:** `.cursor/adrs/lum-520-admin-panel-last-active.md`
 **Builds on:** ADR-112 (LUM-334 Chunk A — `last_seen_at` on `GET /api/v1/admin/users`)
 
-**Linear:** [LUM-520](https://linear.app/lumogis/issue/LUM-520) (child of LUM-334)
+**Linear:** LUM-520 (child of LUM-334)
 
 ## Context
 
 LUM-334 Chunk A (ADR-112) added `users.last_seen_at` and backend RBAC hardening. Chunk B needed a Lumogis Web admin panel update: show **Last active** from `last_seen_at`, surface wire role `user` as **Member** (not rename the JWT value), and keep last-admin safety UX from FP-046.
 
-Implementation landed on `claude/lum-520-admin-panel-last-active` (2 commits) and merged to `dev` without `/create-plan` → `/verify-plan`.
+Implementation landed on `claude/lum-520-admin-panel-last-active` (2 commits) and merged to `dev` without planning → verification.
 
 ## Decision
 
@@ -52,4 +50,5 @@ No new API routes or backend changes in this chunk.
 ## Status history
 
 - 2026-06-22: Merged to `dev` from `claude/lum-520-admin-panel-last-active`.
-- 2026-06-22: Finalised by `/record-retro`.
+- 2026-06-22: Finalised by retrospective.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

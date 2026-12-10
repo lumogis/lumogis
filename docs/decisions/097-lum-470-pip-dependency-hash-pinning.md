@@ -1,17 +1,15 @@
-# ADR-097: Bundled Core venv pip hash-pinning (LUM-470)
+# ADR-097: Core venv pip hash-pinning (LUM-470)
 
 **Status:** Finalised
 **Created:** 2026-06-13
 **Last updated:** 2026-06-14 (Docker image build-time dependency pinning accepted gap documented)
-**Decided by:** `/explore LUM-470` + `/review-plan --arbitrate` R1 + `/verify-plan` reconcile; LUM-480 amend at `/verify-plan`
-**Plan:** `.cursor/plans/LUM-470-pip-dependency-hash-pinning.plan.md` (archived); LUM-480 amend: `.cursor/plans/archived/LUM-480-mandatory-pbs-sha256-pin.plan.md`
-**Exploration:** `.cursor/explorations/LUM-470-pip-dependency-hash-pinning.md`
-**Draft mirror:** `.cursor/adrs/LUM-470-pip-dependency-hash-pinning.md` (superseded pointer — this `docs/decisions/097` file is canonical)
-**Parent:** ADR-093 (LUM-466 Core debundle delivery)
+**Decided by:** exploration (LUM-470) + plan review R1 + verification reconcile; LUM-480 amend at verification
+**Amended:** LUM-480 (mandatory runtime hash pin)
+**Parent:** LUM-466
 
 ## Context
 
-LUM-466 Phase 1 (ADR **093**) stages a full Core Python environment for the bundled appliance using `python-build-standalone` and unpinned `pip install -r orchestrator/requirements.txt`. CPython and the BGE model revision are pinned; **PyPI packages are not**, leaving a supply-chain gap. LUM-470 closes the pip gap with per-platform hashed locks and `pip install --require-hashes --no-deps`. **LUM-480** closes the remaining interpreter tarball gap with a committed per-triple sha256 pin verified on every download.
+LUM-466 staged a Core Python environment outside Docker using `python-build-standalone` and unpinned `pip install -r orchestrator/requirements.txt`. CPython and the BGE model revision are pinned; **PyPI packages are not**, leaving a supply-chain gap. LUM-470 closes the pip gap with per-platform hashed locks and `pip install --require-hashes --no-deps`. **LUM-480** closes the remaining interpreter tarball gap with a committed per-triple sha256 pin verified on every download.
 
 CPU-only `torch` must come from `download.pytorch.org/whl/cpu`, never the default PyPI CUDA build. Two facts shaped the as-built design:
 
@@ -22,7 +20,7 @@ These two facts are why the implementation diverged from the originally-planned 
 
 ## Decision
 
-Adopt **`uv pip compile --generate-hashes --emit-find-links --python-version 3.12`** as the **build-time-only** lock generator, storing **per-target-triple hashed lock files** as appliance build inputs, compiled from an appliance input list (`-r requirements.txt` + `torch` with `--find-links` to the CPU index). On a mixed PyPI + pytorch index resolution failure the compile retries with **`--index-strategy unsafe-best-match`**.
+Adopt **`uv pip compile --generate-hashes --emit-find-links --python-version 3.12`** as the **build-time-only** lock generator, storing **per-target-triple hashed lock files** as build inputs, compiled from an input list (`-r requirements.txt` + `torch` with `--find-links` to the CPU index). On a mixed PyPI + pytorch index resolution failure the compile retries with **`--index-strategy unsafe-best-match`**.
 
 **Compile-time torch narrowing (load-bearing):** after `uv pip compile`, `compile-bundled-core-lock.sh` downloads the CPU `torch` wheel from `--index-url https://download.pytorch.org/whl/cpu` (`--only-binary=:all: --no-deps`), computes its hash with `pip hash`, and **rewrites the torch stanza to a single `torch==<version>` requirement pinned to that one CPU-wheel hash**. The committed lock therefore records `torch==2.12.0` (no `+cpu` local segment on the requirement line) bound to exactly the CPU wheel's hash, so a hashed install cannot resolve to a CUDA wheel.
 
@@ -35,25 +33,25 @@ A post-install guard asserts `torch.__version__` contains `+cpu` and aborts othe
 
 **`--emit-find-links` and the `--find-links` grep guards remain load-bearing** even though the torch-first `--index-url` step (not `--find-links`) is what now forces the CPU build at install time. They enforce the lock **format contract** asserted by both the compile post-guard and `check-bundled-core-lock.sh` (lock must contain `^--find-links https://download.pytorch.org/whl/cpu$`), document CPU-index provenance, and keep the lock valid for the LUM-468 per-OS extension. Removing them would require relaxing two fail-closed guards; they are kept deliberately.
 
-**Binding fail-closed gate:** `server-stage-core-venv` depends on **`server-check-core-lock`** in the appliance build targets (local verify; bash-only, no uv). `hub-build.yml` (since retired) included the same check as a **dormant** step (path triggers wired) until Actions quota is restored.
+**Binding fail-closed gate:** the core-venv staging build target depends on the core-lock check target (local verify; bash-only, no uv).
 
-Build uv pin: the appliance build pins `uv` in its own build requirements file, at a version ≥ the CVE-2025-13327 fix in `uv 0.9.6`.
+Build uv pin: the build pins `uv` in its own build requirements file, at a version ≥ the CVE-2025-13327 fix in `uv 0.9.6`.
 
 **Fallback:** pip-tools `pip-compile --generate-hashes` with identical on-disk contract if uv is blocked.
 
 ### CPython tarball pin (LUM-480)
 
-The **python-build-standalone** CPython tarball is a separate supply-chain surface from pip wheels. **LUM-480** commits a per-target-triple sha256 pin beside the pip lock as **`<triple>.pbs-sha256`** (single lowercase hex line). The appliance's **`pbs-asset.sh`** is the sole source for the PBS asset name and download URL (shared by **`stage-core-venv.sh`** and **`refresh-pbs-sha256.sh`**).
+The **python-build-standalone** CPython tarball is a separate supply-chain surface from pip wheels. **LUM-480** commits a per-target-triple sha256 pin beside the pip lock as **`<triple>.pbs-sha256`** (single lowercase hex line). The build's **`pbs-asset.sh`** is the sole source for the PBS asset name and download URL (shared by **`stage-core-venv.sh`** and **`refresh-pbs-sha256.sh`**).
 
 **Mandatory fail-closed verify:** `stage-core-venv.sh` **errors** if the pin file is missing or invalid (64-char hex); after `curl` download it **always** runs `sha256sum -c` against the committed pin. The optional `PBS_SHA256` env bypass is **removed** — the committed file is the only source.
 
-**Binding gate:** `server-check-core-lock` / `check-bundled-core-lock.sh` require a valid `.pbs-sha256` before staging. **`server-refresh-pbs-pin`** (appliance build target) regenerates the pin via curl + sha256sum when `PYTHON_VERSION` or `PYTHON_BUILD_STANDALONE_VERSION` changes.
+**Binding gate:** `check-bundled-core-lock.sh` requires a valid `.pbs-sha256` before staging. The PBS pin refresh build target regenerates the pin via curl + sha256sum when `PYTHON_VERSION` or `PYTHON_BUILD_STANDALONE_VERSION` changes.
 
 **Rebuild-skip contract:** `manifest.json` records `pbs_sha256` and `python_build_standalone`; staging skips rebuild only when lock, pip inputs, python version, PBS pin, and PBS release tag all match.
 
 **v1 scope:** `x86_64-unknown-linux-gnu` only. macOS/Windows pins ship with **LUM-468** / **LUM-474** on each target OS. Docker Compose interpreter path remains unpinned.
 
-## As-built divergence (recorded at `/verify-plan`)
+## As-built divergence (recorded at verification)
 
 The plan and the original draft ADR specified a **single** self-contained `pip install --require-hashes --no-deps -r <lock>` with torch resolved purely via the lock's `--find-links` line, and removal of the `TORCH_CPU_INDEX` override. Implementation revealed that pip's PyPI-before-find-links ordering selects the CUDA `torch` wheel under that shape. The accepted, verified divergence is:
 
@@ -77,7 +75,7 @@ Intent is fully preserved: every package, including torch, installs only with `-
 
 ## Public/private boundary
 
-Hashed locks and their input list are **appliance build inputs**, outside the AGPL corresponding source. Public corresponding source remains `orchestrator/` + unpinned `requirements.txt` / `requirements-core.txt` via Docker Compose. Supply-chain guarantees apply to the **signed distributed appliance binary**, not to public AGPL rebuilds.
+Hashed locks and their input list are **build inputs**, outside the AGPL corresponding source. Public corresponding source remains `orchestrator/` + unpinned `requirements.txt` / `requirements-core.txt` via Docker Compose. Supply-chain guarantees apply to the **signed distributed build** that uses these locks, not to public AGPL rebuilds.
 
 ## Known gap: Docker image build-time dependency pinning (accepted)
 
@@ -89,14 +87,16 @@ This is an accepted gap, not an oversight:
 - Published GHCR images carry SLSA provenance attestation (LUM-228), so a consumer can verify an image was built by the expected workflow from the expected source commit. That is tamper-evidence at the distribution layer.
 - The residual window is narrow: a build-time dependency swap would require PyPI serving a malicious in-range version during the CI build. Attestation attests whatever was built, so it would not catch that one case, but the exposure is small and the build is controlled.
 
-Closing it would mean `--require-hashes` in the Dockerfile against a Docker-specific lock — a different dependency surface from the bundled venv, so its own lock, not the shared one. That is defence-in-depth on top of attestation plus a controlled build, not a structural hole. Out of scope for v1.0 and untracked. Revisit only if the public Docker supply-chain story is wanted at parity with the shipped appliance, at which point it becomes its own work.
+Closing it would mean `--require-hashes` in the Dockerfile against a Docker-specific lock — a different dependency surface from the bundled venv, so its own lock, not the shared one. That is defence-in-depth on top of attestation plus a controlled build, not a structural hole. Out of scope for v1.0 and untracked. Revisit only if the public Docker supply-chain story is wanted at parity with the shipped build, at which point it becomes its own work.
 
 ## Status history
 
-- 2026-06-13: Draft in `.cursor/adrs/` from `/explore LUM-470`
-- 2026-06-13: Revised at `/review-plan --arbitrate` R1 (`--emit-find-links`, public strip)
-- 2026-06-13: Implemented at `/implement LUM-470`
-- 2026-06-13: Reconciled at `/verify-plan` — recorded the as-built **two-step** install (torch-first from the CPU index, then remainder; both `--require-hashes`) and the compile-time CPU-hash narrowing. The single self-contained `--require-hashes` install in the original decision was abandoned because pip prefers the PyPI CUDA `torch` wheel ahead of `--find-links`.
-- 2026-06-13: Amended at `/verify-plan` **LUM-480** — committed per-triple **CPython tarball sha256 pin** (`<triple>.pbs-sha256`), mandatory `sha256sum -c` in `stage-core-venv.sh`, shared `pbs-asset.sh`, `server-refresh-pbs-pin`, extended `server-check-core-lock` / `hub-test-locks`. **Status** finalised.
+- 2026-06-13: Draft from exploration (LUM-470)
+- 2026-06-13: Revised at plan review R1 (`--emit-find-links`, public strip)
+- 2026-06-13: Implemented at implementation (LUM-470)
+- 2026-06-13: Reconciled at verification — recorded the as-built **two-step** install (torch-first from the CPU index, then remainder; both `--require-hashes`) and the compile-time CPU-hash narrowing. The single self-contained `--require-hashes` install in the original decision was abandoned because pip prefers the PyPI CUDA `torch` wheel ahead of `--find-links`.
+- 2026-06-13: Amended at verification **LUM-480** — committed per-triple **CPython tarball sha256 pin** (`<triple>.pbs-sha256`), mandatory `sha256sum -c` in `stage-core-venv.sh`, shared `pbs-asset.sh`, the PBS pin refresh target, extended the core-lock check target and the lock tests. **Status** finalised.
 - 2026-06-14: Documented accepted gap — Docker image build-time pip installs remain unpinned (`orchestrator/Dockerfile`); mitigated by controlled CI (LUM-225) and SLSA attestation (LUM-228); Docker-specific lock deferred.
 - 2026-11-10: public-boundary wording (LUM-898, LUM-872).
+- 2026-12-07: public-boundary wording (LUM-1065)
+- 2026-12-07: References reworded for the public tree (no change to the decision).

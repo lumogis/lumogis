@@ -40,17 +40,17 @@ const labels = (items: ReadonlyArray<{ label: string }>) => items.map((i) => i.l
 describe("buildShellNav (what the menu shows)", () => {
   it("always shows the four core places; Email and Approvals only when they apply", () => {
     const bare = buildShellNav({ emailActive: false, canAct: false, isAdmin: false });
-    expect(labels(bare.primary)).toEqual(["Chat", "Search", "Library", "Capture"]);
+    expect(labels(bare.primary)).toEqual(["Chat", "Search", "Library", "Notes"]);
     expect(labels(bare.secondary)).toEqual(["Settings"]);
     // Only Settings would be in More, so Settings is the fifth tab and there is no More.
-    expect(labels(bare.tabs)).toEqual(["Chat", "Search", "Library", "Capture", "Settings"]);
+    expect(labels(bare.tabs)).toEqual(["Chat", "Search", "Library", "Notes", "Settings"]);
     expect(bare.more).toEqual([]);
 
     const full = buildShellNav({ emailActive: true, canAct: true, isAdmin: true, pendingApprovals: 3 });
-    expect(labels(full.primary)).toEqual(["Chat", "Search", "Library", "Capture", "Email", "Approvals"]);
+    expect(labels(full.primary)).toEqual(["Chat", "Search", "Library", "Notes", "Email", "Approvals"]);
     // LUM-993 Pass 3: household pages live inside Settings; there is no Admin item.
     expect(labels(full.secondary)).toEqual(["Settings"]);
-    expect(labels(full.tabs)).toEqual(["Chat", "Search", "Library", "Capture"]);
+    expect(labels(full.tabs)).toEqual(["Chat", "Search", "Library", "Notes"]);
     expect(labels(full.more)).toEqual(["Email", "Approvals", "Settings"]);
     expect(full.pendingApprovals).toBe(3);
   });
@@ -271,7 +271,7 @@ describe("MobileNav", () => {
   it("has four tabs and More", () => {
     mobile();
     const nav = screen.getByRole("navigation", { name: "Primary navigation" });
-    expect(within(nav).getAllByRole("link").map((a) => a.textContent)).toEqual(["Chat", "Search", "Library", "Capture"]);
+    expect(within(nav).getAllByRole("link").map((a) => a.textContent)).toEqual(["Chat", "Search", "Library", "Notes"]);
     expect(within(nav).getByRole("button", { name: "More, 2 waiting" })).toBeInTheDocument();
   });
 
@@ -304,7 +304,7 @@ describe("MobileNav", () => {
     const nav = buildShellNav({ emailActive: false, canAct: false, isAdmin: false });
     render(<MobileNav tabs={nav.tabs} more={nav.more} activeKey="settings" onNavigate={vi.fn()} />);
     const bar = screen.getByRole("navigation", { name: "Primary navigation" });
-    expect(within(bar).getAllByRole("link").map((a) => a.textContent)).toEqual(["Chat", "Search", "Library", "Capture", "Settings"]);
+    expect(within(bar).getAllByRole("link").map((a) => a.textContent)).toEqual(["Chat", "Search", "Library", "Notes", "Settings"]);
     expect(within(bar).getByRole("link", { name: "Settings" })).toHaveAttribute("aria-current", "page");
     expect(within(bar).queryByRole("button", { name: /^More/ })).toBeNull();
   });

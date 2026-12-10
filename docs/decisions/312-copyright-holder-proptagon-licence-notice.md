@@ -3,10 +3,8 @@
 **Created:** 2026-12-05
 **Last updated:** 2026-12-05
 **Decided by:** as-shipped implementation (retrospective)
-**Finalised by:** /record-retro 2026-12-05 (claude-opus-5-5)
+**Finalised by:** retrospective 2026-12-05 (claude-opus-5-5)
 **Plan:** none — shipped before formal plan / verify cycle for this chunk
-**Exploration:** `.cursor/explorations/licence_holder_proptagon_retro.md`
-**Draft mirror:** `.cursor/adrs/licence_holder_proptagon.md`
 **Linear:** none yet — backfill required (see Linear linkage)
 **Amends:** [ADR 032](032-agpl-3-0-only-repository-licence.md) — its `LICENSE` bullet (project notice above the FSF text) is superseded
 **Relates:** [ADR 229](229-lum-855-kg-agpl-relicence.md) (knowledge graph relicensed to AGPL-3.0-only)
@@ -16,7 +14,7 @@
 The copyright notices named a holder that cannot hold rights:
 
 - `LICENSE` and about 2,070 source headers said `Copyright (C) 2026 Lumogis`. "Lumogis" is a product name, not a legal entity, so the notice pointed at no one.
-- The desktop search client and the Server app named the maintainer personally, "trading as Lumogis".
+- The desktop search client named the maintainer personally, "trading as Lumogis".
 
 Ownership of Lumogis has moved to **Proptagon Pty Ltd**, an Australian company.
 
@@ -29,7 +27,6 @@ Separately, GitHub listed the public repository's licence as "Other". GitHub ide
 - **Headers and metadata.** Every first-party header reads `Copyright (C) 2026 Proptagon Pty Ltd`; 2026 is the year of the first commit. The same holder appears in:
   - the Tauri `copyright` fields;
   - the `lumogis-search` README;
-  - the Server app's bundle metadata;
   - the `authors` of both Tauri crates.
 - **`LICENSE`** contains only the unmodified FSF GNU AGPLv3 text, starting at "GNU AFFERO GENERAL PUBLIC LICENSE".
 - **`NOTICE`** (repository root) carries the project notice: the copyright line, "version 3 only (not any later version)" and `SPDX-License-Identifier: AGPL-3.0-only`. It replaces the notice ADR 032 put above the FSF text, with the same legal effect.
@@ -78,4 +75,6 @@ Separately, GitHub listed the public repository's licence as "Other". GitHub ide
 
 ## Status history
 
-- 2026-12-05: Finalised by /record-retro (retrospective).
+- 2026-12-05: Finalised by retrospective.
+- 2026-12-07: public-boundary wording (LUM-1065)
+- 2026-12-07: References reworded for the public tree (no change to the decision).

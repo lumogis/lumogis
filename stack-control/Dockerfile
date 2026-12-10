@@ -3,7 +3,7 @@ FROM python:3.12-slim-trixie
 
 # stack-control is a published, long-lived image (LUM-980): pin the Docker CLI
 # and Compose plugin to a minor line (patch releases float) and check both at
-# each release (docs/RELEASE-MANUAL-CHECKLIST.md).
+# each release, with the other release checks.
 ARG DOCKER_CLI_VERSION=5:29.9.*
 ARG DOCKER_COMPOSE_VERSION=5.7.*
 

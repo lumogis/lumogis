@@ -1038,9 +1038,8 @@ def get_recall_reranker():
     cross-encoder independently of the document-search reranker. Reuses the
     existing ``BGEReranker`` adapter (a model-agnostic ``sentence-transformers``
     ``CrossEncoder`` — zero new dependency). Returns ``None`` when the backend
-    is ``none`` OR when ``sentence-transformers`` is unavailable (e.g. the Hub
-    PyInstaller freeze) OR the model fails to load — recall then returns raw
-    RRF order rather than crashing.
+    is ``none`` OR when ``sentence-transformers`` is unavailable OR the model
+    fails to load — recall then returns raw RRF order rather than crashing.
     """
     if "recall_reranker" not in _instances:
         backend = os.environ.get("RECALL_RERANKER_BACKEND", "cross_encoder")
@@ -1052,7 +1051,7 @@ def get_recall_reranker():
                 from adapters.bge_reranker import BGEReranker
 
                 _instances["recall_reranker"] = BGEReranker(model_name=model)
-            except Exception as exc:  # noqa: BLE001 — degrade (e.g. Hub freeze: no sentence-transformers)
+            except Exception as exc:  # noqa: BLE001 — degrade (e.g. no sentence-transformers)
                 logging.getLogger(__name__).warning(
                     "recall reranker unavailable (model=%s) — recall returns RRF order: %s",
                     model,
@@ -2898,7 +2897,7 @@ def get_kg_service_url() -> str:
 
     Used by Core's `graph_webhook_dispatcher` and the `query_graph` proxy
     ToolSpec when `GRAPH_MODE=service`. Defaults to the in-cluster service
-    name `http://lumogis-graph:8001` (matches the docker-compose.premium.yml
+    name `http://lumogis-graph:8001` (matches the docker-compose.graph.yml
     overlay). Trailing slashes are stripped so callers can safely append paths.
 
     Not cached — operators may rotate the URL via .env + container restart;
@@ -2935,7 +2934,7 @@ def get_kg_webhook_secret() -> str | None:
 def get_graph_proxy_require_service_bearer() -> bool:
     """Return whether Core requires ``GRAPH_WEBHOOK_SECRET`` before HTTP to KG ``query_graph``.
 
-    Used by :func:`services.kg_premium_core.graph_query_tool_proxy_call`
+    Used by :func:`services.graph_query_proxy.graph_query_tool_proxy_call`
     when ``GRAPH_MODE=service``. Implements the posture matrix::
 
         secret present (any legacy opt-in env) → True (send bearer when configured)

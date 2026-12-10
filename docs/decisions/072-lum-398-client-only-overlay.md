@@ -5,19 +5,17 @@
 > Status: Active (numbering conflict)
 > Last reviewed: 2026-07-07
 > Verified against commit: 6c80e10
-> Notes: **`docs/decisions/072-lum-401-compose-multibind-generator.md`** also claims **ADR 072** in its title. Resolve by renumbering one document and sweeping references. Filename prefixes **053–161** are already taken (duplicate clusters on **053**, **059**, **060**, **061**, **063**, **064**, **072**, **074**, **098**, **101**, **147**, **154**, **156**, plus **`065-lum-320-*.md`** through **`161-lum-606-607-capture-inbox-archive.md`**). Pick a **non-colliding** new slug (for example **`162+`**) when renumbering—coordinate with any **`034-linear-evidence-index.md`** / **046** / **074** pair rename in the same pass—see `docs/_librarian/docs-inventory.md`.
+> Notes: **`docs/decisions/072-lum-401-compose-multibind-generator.md`** also claims **ADR 072** in its title. Resolve by renumbering one document and sweeping references. Filename prefixes **053–161** are already taken (duplicate clusters on **053**, **059**, **060**, **061**, **063**, **064**, **072**, **074**, **098**, **101**, **147**, **154**, **156**, plus **`065-lum-320-*.md`** through **`161-lum-606-607-capture-inbox-archive.md`**). Pick a **non-colliding** new slug (for example **`162+`**) when renumbering—coordinate with any **`034-linear-evidence-index.md`** / **046** / **074** pair rename in the same pass.
 
 **Status:** Superseded (export boundary) — distribution UX record retained
 **Created:** 2026-05-29
 **Last updated:** 2026-05-29
-**Decided by:** `/explore --headless LUM-398` → `/create-plan` → `/review-plan` (self + critique + arbitrate) → implement → `/verify-plan`
-**Implementation:** `agent/lum-398` worktree (verify-plan 2026-05-29)
+**Decided by:** exploration (LUM-398) → planning → plan review (self + critique + arbitrate) → implement → verification
+**Implementation:** `agent/lum-398` worktree (verification 2026-05-29)
 
 ## Context
 
 Persona B (household member) needs a thin overlay installer that points at an existing household Lumogis server — no local Core, Qdrant, or Ollama. LUM-329 (ADR-069) and LUM-397 (ADR-071) already deliver the thin HTTP client with keychain JWT auth and role gating. LUM-398 adds **distribution profile + first-run UX** and fixes search being incorrectly gated on empty `libraryRoots`.
-
-Exploration and plan: `.cursor/explorations/LUM-398-client-only-overlay.md`, `.cursor/plans/LUM-398-client-only-overlay.plan.md`.
 
 ## Decision
 
@@ -56,7 +54,8 @@ Exploration and plan: `.cursor/explorations/LUM-398-client-only-overlay.md`, `.c
 
 ## Status history
 
-- 2026-05-29: Draft created by `/explore --headless LUM-398`.
-- 2026-05-29: Finalised by `/verify-plan` — implementation confirmed decision.
-- 2026-06-05: Path note amended by `/verify-plan` **LUM-435** — public client-only overlay is **`clients/lumogis-search/`**.
+- 2026-05-29: Draft created in exploration (LUM-398).
+- 2026-05-29: Finalised by verification — implementation confirmed decision.
+- 2026-06-05: Path note amended by verification **LUM-435** — public client-only overlay is **`clients/lumogis-search/`**.
 - 2026-06-05: Export boundary superseded by **ADR 081** (**LUM-434**).
+- 2026-12-07: References reworded for the public tree (no change to the decision).

@@ -479,13 +479,30 @@ def test_detail_orders_by_seq_not_created_at(ms):
 
 def test_stale_streaming_reads_as_stopped(ms):
     u, cid = _uid(), _id()
-    _turn(u, cid, finish=False)
+    ids = _turn(u, cid, finish=False)
     assert conv.get_conversation(_user(u), cid).messages[1].status == "streaming"
+    conv._LIVE_ANSWERS.discard(ids.assistant_message_id)  # orphaned: nobody is writing it
     ms.execute(
         "UPDATE web_messages SET created_at = NOW() - INTERVAL '16 minutes' WHERE conversation_id = %s::uuid AND role = 'assistant'",
         (cid,),
     )
     assert conv.get_conversation(_user(u), cid).messages[1].status == "stopped"
+
+
+def test_long_live_answer_reads_as_streaming(ms):
+    u, cid = _uid(), _id()
+    ids = _turn(u, cid, finish=False)
+    try:
+        ms.execute(
+            "UPDATE web_messages SET created_at = NOW() - INTERVAL '16 minutes' WHERE message_id = %s::uuid",
+            (ids.assistant_message_id,),
+        )
+        assert conv.get_conversation(_user(u), cid).messages[1].status == "streaming"
+    finally:
+        conv.finish_turn(
+            user_id=u, conversation_id=cid, assistant_message_id=ids.assistant_message_id,
+            content="done", status="complete",
+        )  # fmt: skip
 
 
 def test_list_three_arms_newest_first(ms):
@@ -647,13 +664,17 @@ def test_queue_chat_summary_concurrent_calls_enqueue_once(ms):
 
 def test_queue_chat_summary_pending_while_streaming(ms):
     u, cid = _uid(), _id()
-    _turn(u, cid, finish=False)
+    ids = _turn(u, cid, finish=False)
     assert conv.queue_chat_summary(u, cid, respect_retry_backoff=False) == "pending"
     assert _jobs(ms, cid) == []
     ms.execute(
         "UPDATE web_messages SET created_at = NOW() - INTERVAL '16 minutes' WHERE conversation_id = %s::uuid",
         (cid,),
     )
+    # Core is still writing it: pending however long it runs (LUM-1050).
+    assert conv.queue_chat_summary(u, cid, respect_retry_backoff=False) == "pending"
+    assert _jobs(ms, cid) == []
+    conv._LIVE_ANSWERS.discard(ids.assistant_message_id)
     assert (
         conv.queue_chat_summary(u, cid, respect_retry_backoff=False) == "queued"
     )  # stale = settled
@@ -1237,15 +1258,37 @@ def test_replace_answer_in_progress_409(ms):
     assert ids.assistant_message_id not in conv._LIVE_ANSWERS
 
 
-def test_replace_stale_streaming_allowed(ms):
+def test_replace_stale_orphaned_streaming_allowed(ms):
     u, cid = _uid(), _id()
     ids = _turn(u, cid, finish=False)
+    conv._LIVE_ANSWERS.discard(ids.assistant_message_id)
     ms.execute(
         "UPDATE web_messages SET created_at = NOW() - INTERVAL '20 minutes' WHERE message_id = %s::uuid",
         (ids.assistant_message_id,),
     )
     _replace(u, cid, ids.user_message_id, ids.assistant_message_id)
     assert [r["content"] for r in _rows(ms, cid)] == ["again", "new answer"]
+
+
+def test_replace_long_live_answer_409_rows_kept(ms):
+    u, cid = _uid(), _id()
+    ids = _turn(u, cid, finish=False)
+    try:
+        ms.execute(
+            "UPDATE web_messages SET created_at = NOW() - INTERVAL '20 minutes' WHERE message_id = %s::uuid",
+            (ids.assistant_message_id,),
+        )
+        with pytest.raises(conv.AnswerInProgressError):
+            _replace(u, cid, ids.user_message_id, ids.assistant_message_id)
+        assert len(_rows(ms, cid)) == 2
+    finally:
+        conv.finish_turn(
+            user_id=u, conversation_id=cid, assistant_message_id=ids.assistant_message_id,
+            content="done", status="complete",
+        )  # fmt: skip
+    answer = _rows(ms, cid)[1]
+    assert (answer["content"], answer["status"]) == ("done", "complete")
+    assert ids.assistant_message_id not in conv._LIVE_ANSWERS
 
 
 def test_replace_orphaned_streaming_after_restart_allowed(ms):

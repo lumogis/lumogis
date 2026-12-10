@@ -3,12 +3,10 @@
 **Status:** Accepted
 **Created:** 2026-08-06
 **Last updated:** 2026-08-06
-**Decided by:** `/explore LUM-809`
-**Linear:** [LUM-809](https://linear.app/lumogis/issue/LUM-809/explore-where-the-commercial-line-falls-for-email-intelligence-which)
+**Decided by:** exploration (LUM-809)
+**Linear:** LUM-809
 **Extends:** [ADR-205](205-lum-655-email-core-vs-plugin.md) (email is a core, opt-in integration) — this settles the question ADR-205 deferred
 **Relates:** [ADR-101](101-lum-442-commercialisation-ecosystem-model.md) §3 pricing principle and §9 one-rail entitlement, [ADR-042](042-kg-public-private-export-boundary.md) (KG public/private boundary), LUM-516 / LUM-517 (the precedent), LUM-262 (enforcement), LUM-169 (model-cost line), LUM-654 / LUM-703 (re-scoped by this)
-**Exploration:** `.cursor/explorations/LUM-809-email-intelligence-commercial-line.md`
-**Draft mirror:** `.cursor/adrs/email-intelligence-commercial-line.md`
 
 ## Context
 
@@ -16,7 +14,7 @@ ADR-205 settled that base email is core and AGPL, and named the monetisation lay
 
 Three facts, none of them in the ticket, decide the answer.
 
-**Nothing email-related is proprietary today.** `scripts/public-export-strip-list.txt` strips exactly the bundled build artefacts, the knowledge graph (`services/lumogis-graph/`, `orchestrator/plugins/graph/`, `adapters/falkordb_store.py`, `services/kg_premium_core.py`, `services/edge_quality.py`, the premium compose files), and maintainer docs. No email, IMAP, SMTP, or refine path appears, and `docs/public-export/AGENTS.md` names the whole email arc (ADRs 174–202) as shipping in the public AGPL tree.
+**Nothing email-related is proprietary today.** `scripts/public-export-strip-list.txt` strips exactly the bundled build artefacts, the knowledge graph (`services/lumogis-graph/`, `orchestrator/plugins/graph/`, `adapters/falkordb_store.py`, `services/kg_premium_core.py`, `services/edge_quality.py`, the premium compose files), and maintainer docs. No email, IMAP, SMTP, or refine path appears, and the public `AGENTS.md` names the whole email arc (ADRs 174–202) as shipping in the public AGPL tree.
 
 **Email intelligence has no graph dependency.** Across `orchestrator/services/email_*.py`, `services/text_refine.py`, and `actions/handlers/smtp_send.py` there is no reference to `plugins.graph`, `GRAPH_MODE`, `GraphStore`, or `kg_premium`. It runs on `services/local_llm_task.run_bounded_completion` — on-box Ollama. `services/relevance_learning.py` and `services/feedback.py` (ADR-181) are plain core Postgres work. `GRAPH_MODE` defaults to `"disabled"` (`config.py`).
 
@@ -86,6 +84,7 @@ Full option table and external precedents are in the exploration.
 
 ## Status history
 
-- 2026-08-06: Draft created by `/explore LUM-809`.
+- 2026-08-06: Draft created in exploration (LUM-809).
 - 2026-08-06: Finalised and numbered. LUM-654 re-scoped from "app-scope, deferred" to core as a direct consequence.
 - 2026-11-10: public-boundary wording (LUM-898).
+- 2026-12-07: References reworded for the public tree (no change to the decision).

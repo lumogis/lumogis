@@ -26,10 +26,9 @@ concurrency:
 
 jobs:
   build-matrix:
-    # PUBLIC-REPO-ONLY (free macOS/Windows runners). Mirrors the ADR-037 guard used by
-    # publish-image.yml. In private lumogis-app this job is SKIPPED → 0 billed minutes;
-    # the file still flows to lumogis/lumogis via the export pipeline (LUM-433), where it
-    # runs for free. Releases therefore cost nothing and private quota is never touched.
+    # Every job is guarded on `github.repository == 'lumogis/lumogis'`, so it runs only in
+    # this repository, on its free macOS/Windows runners (LUM-433). Mirrors the ADR-037
+    # guard used by publish-image.yml.
     if: github.repository == 'lumogis/lumogis'
     permissions:
       contents: write

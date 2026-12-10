@@ -3,17 +3,14 @@
 **Status:** Finalised
 **Created:** 2026-11-16
 **Last updated:** 2026-11-16
-**Decided by:** /explore (claude-opus-5-5, headless run for LUM-937)
-**Finalised by:** /verify-plan 2026-11-16 (claude-opus-5-5)
-**Plan:** `.cursor/plans/LUM-937-knowledge-graph-admin-page.plan.md`
-**Exploration:** `.cursor/explorations/LUM-937-knowledge_graph_offer.md`
-**Draft mirror:** `.cursor/adrs/LUM-937-knowledge_graph_offer.md`
+**Decided by:** exploration (claude-opus-5-5, headless run for LUM-937)
+**Finalised by:** verification 2026-11-16 (claude-opus-5-5)
 **Linear:** LUM-937
 **Extends:** [ADR 227](227-lum-881-privacy-question-where-blocked.md) (meets its revisit condition "LUM-855 ships and `GRAPH_MODE` becomes readable at runtime by the Web"), [ADR 229](229-lum-855-kg-agpl-relicence.md) / [ADR 239](239-lum-855-kg-publication-as-built.md) (graph is AGPL and optional), [ADR 247](247-lum-853-default-install-first-run.md) (first run on single-user installs is in-page)
 
 ## Context
 
-The knowledge graph has been AGPL and in the public export since 0.12.0, so there is no longer a commercial reason to hide it, but a default install gives no sign it exists or what it costs. Lumogis Web cannot read `GRAPH_MODE`; the graph needs FalkorDB plus the `lumogis-graph` service (capped at 4 GB) on top of a base stack documented at 8 GB; only `GRAPH_MODE=service` works on the standard image; and the default install since 0.13.0 (two Release files, ADR 262) cannot run the graph at all, because `lumogis-graph` is not a published image and no graph overlay ships with the Release. The onboarding modal never renders on the default single-user install (ADR 247). Lumogis Server and the paid line are paused (2026-11-14).
+The knowledge graph has been AGPL and in the public export since 0.12.0, so there is no longer a commercial reason to hide it, but a default install gives no sign it exists or what it costs. Lumogis Web cannot read `GRAPH_MODE`; the graph needs FalkorDB plus the `lumogis-graph` service (capped at 4 GB) on top of a base stack documented at 8 GB; only `GRAPH_MODE=service` works on the standard image; and the default install since 0.13.0 (two Release files, ADR 262) cannot run the graph at all, because `lumogis-graph` is not a published image and no graph overlay ships with the Release. The onboarding modal never renders on the default single-user install (ADR 247).
 
 ## Decision
 
@@ -32,7 +29,6 @@ The knowledge graph has been AGPL and in the public export since 0.12.0, so ther
 
 ## Alternatives Considered
 
-Full detail in `.cursor/explorations/LUM-937-knowledge_graph_offer.md`.
 - **On by default (checkout installs):** raises everyone's memory floor by up to 4 GB plus FalkorDB, and does nothing for Release installs.
 - **Explanation only, no steps:** fails the theme's demo step 1.
 - **`graph_mode` on the feature-flags route:** flags are `LUMOGIS_FF_*` booleans; health and memory don't fit.
@@ -49,18 +45,20 @@ Full detail in `.cursor/explorations/LUM-937-knowledge_graph_offer.md`.
 - **Easier:** admins can see whether the graph is on, why it is not, and how to turn it on, without reading env files. Later graph-only surfaces (LUM-196 first) have one status read to use instead of their own `GRAPH_MODE` checks.
 - **Harder / foreclosed:** the page is read-only; turning the graph on still means editing `.env` and restarting. Release-file installs are told they cannot turn it on until the graph image and overlay ship. The memory verdict uses total engine memory, not free headroom, so a busy host may be offered a graph it struggles to run; the copy says "about 4 GB more" so the admin can judge.
 - **"On" depends on the capability registry.** A service-mode install that sets `KG_SERVICE_URL` but omits `CAPABILITY_SERVICE_URLS` has working webhooks yet reads `service_unreachable`; the copy names `CAPABILITY_SERVICE_URLS` as part of the setup. Right after a restart the registry may take up to five minutes to discover the service.
-- **Future chunks must know:** the 12 GiB threshold is derived (8 GB base + 4 GB graph cap), not measured. The diagnostics `graph` row reports Core's local store and reads "not configured" on a working service-mode install; don't use it as "is the graph on". The `state` enum is the contract LUM-196 reads; add a state only with a new copy row and a contract-test update. No per-edition decision is made for Lumogis Server or the paid line.
+- **Future chunks must know:** the 12 GiB threshold is derived (8 GB base + 4 GB graph cap), not measured. The diagnostics `graph` row reports Core's local store and reads "not configured" on a working service-mode install; don't use it as "is the graph on". The `state` enum is the contract LUM-196 reads; add a state only with a new copy row and a contract-test update.
 
 ## Revisit conditions
 
 - When `lumogis-graph` is published to GHCR and a graph overlay ships with the Release: replace the "Release installs cannot turn it on yet" copy with Release steps.
 - When LUM-937 Later's "turn it on with a button" is picked up: the page gains a write path through `stack-control`, and this ADR is superseded on that point.
-- When Lumogis Server resumes: decide its graph default (its native install has no FalkorDB today).
+- If a non-Docker install is added: decide its graph default.
 - If a measured graph footprint on a real household library differs from 4 GB by more than about 1 GB: change the threshold.
 - If ADR 247's revisit conditions fire (the onboarding modal renders on default installs): reconsider an admin graph pointer in the modal.
 - If `GRAPH_MODE=inprocess` is retired or ships in the standard image (LUM-937 Later): update `derive_state` rule 1 and the degraded-mode copy together.
 
 ## Status history
-- 2026-11-16: Draft created by /explore (headless, LUM-937)
-- 2026-11-16: Revised during /review-plan --self (claude-opus-5-5) — memory verdict no longer takes the minimum with Core's cgroup `memory.max`: inside the container that file is the orchestrator's own `mem_limit`, so it could only under-report the memory the graph containers share (the exploration's research already noted this).
-- 2026-11-16: Finalised by /verify-plan — implementation confirmed decision (`agent/lum-937`; `make test` 7151 passed, `make web-test` 1617 passed, OpenAPI snapshot in sync)
+- 2026-11-16: Draft created in exploration (headless, LUM-937)
+- 2026-11-16: Revised during plan review (claude-opus-5-5) — memory verdict no longer takes the minimum with Core's cgroup `memory.max`: inside the container that file is the orchestrator's own `mem_limit`, so it could only under-report the memory the graph containers share (the exploration's research already noted this).
+- 2026-11-16: Finalised by verification — implementation confirmed decision (`agent/lum-937`; `make test` 7151 passed, `make web-test` 1617 passed, OpenAPI snapshot in sync)
+- 2026-12-07: public-boundary wording (LUM-1065)
+- 2026-12-07: References reworded for the public tree (no change to the decision).

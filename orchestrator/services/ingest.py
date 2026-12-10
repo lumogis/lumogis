@@ -58,7 +58,11 @@ _log = logging.getLogger(__name__)
 # a re-read. The counter built by OllamaEmbedder.token_counter() is part of the
 # pipeline: changing it changes chunk boundaries and needs the same bump
 # (tests/test_chunking.py::test_chunker_golden_output_pins_ingest_version).
-INGEST_VERSION = 2
+# Versions (file_index.ingest_version; migration 090 documents 1 and 2):
+#   1 = before LUM-972, or a read that skipped OCR pages (the next Rescan retries)
+#   2 = structure-aware chunks with pages (LUM-972)
+#   3 = no source text dropped: table headers, closing and over-cap headings (LUM-1052)
+INGEST_VERSION = 3
 
 # Texts per ``embed_batch`` call: a large document never depends on one 60 s request.
 _EMBED_BATCH = 32
@@ -381,12 +385,22 @@ def _emit_document_ingested_and_entities(
         ingestion_source_kind=ingestion_source_kind,
     )
     try:
+        from services.entities import EntityExtractionFailed
+        from services.entities import EntityExtractionUnavailable
         from services.entities import extract_entities
         from services.entities import store_entities
 
         from services import document_entity_cascade
 
-        entities = extract_entities(text, user_id=user_id)
+        # Strict: the prune below removes links this pass does not name, so a failed
+        # model call must not look like "found nothing". The links stay; the next
+        # change re-reads. NOTE (LUM-977): an entry that fails to *store* is still
+        # skipped and pruned here (``raise_on_error`` is Learn's only).
+        try:
+            entities = extract_entities(text, user_id=user_id, strict=True)
+        except (EntityExtractionFailed, EntityExtractionUnavailable) as exc:
+            _log.warning("Entities not read from document %s: %s", logical_path, exc)
+            return []
         entity_ids: list[str] = []
         if entities:
             entity_ids = store_entities(

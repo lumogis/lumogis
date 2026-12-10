@@ -32,10 +32,9 @@ SHELL := /bin/bash
         search-dev search-build search-build-client \
         lumogis-cursor-install test-lumogis-mcp test-cursor-integration test-cursor-integration-full \
         seed-cursor-integration-fixture prove-cursor-integration-full \
-        audit-local bandit-check web-audit-fix zap-rc-baseline-lum318 \
+        audit-local bandit-check web-audit-fix zap-baseline \
         compose-policy-check caddy-keepalive-check \
         graph-relates-to-merge-policy-check \
-        verify-public-rc verify-public-rc-full release-doc-sync-check \
         compose-test-backup backup backup-prune backup-verify restore \
         migrate-dry-run update rollback \
         test-backup-retention test-backup-files rescue-captures rescue-stop-entities \
@@ -52,13 +51,11 @@ SHELL := /bin/bash
         web-install web-codegen web-codegen-check openapi-check openapi-breaking-check web-dockerfile-check shellcheck-web-docker-build-paths shellcheck-ci-paths web-docker-build web-test web-lint web-build web-dev web-e2e \
         test-web-e2e \
         web-e2e-prove web-e2e-ollama-prove web-demo web-screenshots overlay-e2e overlay-e2e-smoke web-caddy-headers web-caddy-headers-prove caddy-client-ip-prove caddy-config-check \
-        verify-lum-811 \
+        verify-email-live \
         m1-compat-with-retry \
         auth-sessions-grep-guard \
         changelog-check exec-bit-check check-home-dns-registration \
-        coverage-matrix-check \
         verify-no-telemetry \
-        render-site-pages check-site-pages \
         debug test-list
 
 # ─── User-facing convenience ─────────────────────────────────────────────────
@@ -100,20 +97,20 @@ doctor-fix doctor-fix-dry:
 doctor-fix-apply:
 	@bash "$(CURDIR)/scripts/doctor/run.sh" --fix --apply $(ARGS)
 
-# LUM-319 — CI parity: disposable lumogis-test (docker-compose.yml + docker-compose.test-doctor.yml;
-# avoids docker-compose.test.yml include chain — GHA "orchestrator conflicts with imported resource"),
+# LUM-319 — CI parity: disposable lumogis-test (docker-compose.yml + tests/compose/docker-compose.test-doctor.yml;
+# tests/compose/docker-compose.test.yml used to include the base file, which GHA Compose rejected),
 # then `make doctor ARGS="--json"` + jq shape check. Overwrites ./.env from config/test.env.example;
 # backs up locally if needed. See scripts/doctor/README.md and .cursor/plans/LUM-319-doctor-ci-integration.plan.md.
 compose-test-doctor:
 	@REPO="$(CURDIR)"; \
 	set -euo pipefail; \
 	cleanup() { \
-	  (cd "$$REPO" && export COMPOSE_PROJECT_NAME=lumogis-test COMPOSE_FILE=docker-compose.yml:docker-compose.test-doctor.yml && docker compose --env-file config/test.env.example down -v) || true; \
+	  (cd "$$REPO" && export COMPOSE_PROJECT_NAME=lumogis-test COMPOSE_FILE=docker-compose.yml:tests/compose/docker-compose.test-doctor.yml && docker compose --env-file config/test.env.example down -v) || true; \
 	}; \
 	trap cleanup EXIT INT TERM; \
 	cp -f "$$REPO/config/test.env.example" "$$REPO/.env"; \
 	export COMPOSE_PROJECT_NAME=lumogis-test; \
-	export COMPOSE_FILE=docker-compose.yml:docker-compose.test-doctor.yml; \
+	export COMPOSE_FILE=docker-compose.yml:tests/compose/docker-compose.test-doctor.yml; \
 	cd "$$REPO"; \
 	docker compose --env-file config/test.env.example up -d --wait --wait-timeout 480; \
 	$(MAKE) --no-print-directory doctor ARGS="--json" > "$$REPO/doctor.json"; \
@@ -162,7 +159,7 @@ compose-test-paperless: check-pytest
 	@REPO="$(CURDIR)"; \
 	set -euo pipefail; \
 	export COMPOSE_PROJECT_NAME=lumogis-paperless-test; \
-	export COMPOSE_FILE=docker-compose.paperless-test.yml; \
+	export COMPOSE_FILE=tests/compose/docker-compose.paperless-test.yml; \
 	PAPERLESS_ADMIN_USER=admin; \
 	PAPERLESS_ADMIN_PASSWORD="$$(openssl rand -hex 16 2>/dev/null || $(PYTHON) -c 'import secrets;print(secrets.token_hex(16))')"; \
 	PAPERLESS_SECRET_KEY="$$(openssl rand -hex 32 2>/dev/null || $(PYTHON) -c 'import secrets;print(secrets.token_hex(32))')"; \
@@ -171,14 +168,14 @@ compose-test-paperless: check-pytest
 	  status=$$?; \
 	  if [ "$$status" -ne 0 ]; then \
 	    echo "--- paperless container logs (dumped before teardown destroys them) ---" >&2; \
-	    (cd "$$REPO" && docker compose logs --tail 200 paperless) >&2 || true; \
+	    (cd "$$REPO" && docker compose --project-directory "$$REPO" logs --tail 200 paperless) >&2 || true; \
 	  fi; \
-	  (cd "$$REPO" && docker compose down -v) || true; \
+	  (cd "$$REPO" && docker compose --project-directory "$$REPO" down -v) || true; \
 	  return $$status; \
 	}; \
 	trap cleanup EXIT INT TERM; \
 	cd "$$REPO"; \
-	docker compose up -d --wait --wait-timeout 420; \
+	docker compose --project-directory "$$REPO" up -d --wait --wait-timeout 420; \
 	cd "$$REPO/orchestrator" && \
 	  LUMOGIS_MIGRATIONS_DIR="$$REPO/postgres/migrations" \
 	  POSTGRES_HOST=127.0.0.1 POSTGRES_PORT=5434 \
@@ -195,7 +192,6 @@ compose-test-paperless: check-pytest
 	  POSTGRES_USER=lumogis POSTGRES_PASSWORD=lumogis-dev POSTGRES_DB=lumogis \
 	  QDRANT_URL=http://127.0.0.1:6337 \
 	  $(PYTHON) -m pytest tests/integration -v --tb=short -m paperless_live
-	@$(MAKE) --no-print-directory coverage-matrix-check
 
 # Admin-only Rescan of the configured library folders (LUM-884); no folder argument.
 # Works as-is on an AUTH_ENABLED=false dev stack; with auth on, use the dashboard
@@ -215,14 +211,14 @@ compose-policy-check-baseline:
 
 # Expect checker exit 1 (policy violation); make exit 0 means the guard caught the regression.
 compose-policy-check-adversarial:
-	@$(PYTHON) scripts/check_compose_policy.py --core-file docker-compose.yml -f docker-compose.test-policy-adversarial.yml; \
+	@$(PYTHON) scripts/check_compose_policy.py --core-file docker-compose.yml -f tests/compose/docker-compose.test-policy-adversarial.yml; \
 	ec=$$?; \
 	if [ $$ec -eq 1 ]; then exit 0; fi; \
 	echo "compose-policy-check-adversarial: expected policy violation (exit 1), got $$ec" >&2; \
 	exit 1
 
 compose-policy-check-adversarial-envfile:
-	@$(PYTHON) scripts/check_compose_policy.py --core-file docker-compose.yml -f docker-compose.test-policy-adversarial-envfile.yml; \
+	@$(PYTHON) scripts/check_compose_policy.py --core-file docker-compose.yml -f tests/compose/docker-compose.test-policy-adversarial-envfile.yml; \
 	ec=$$?; \
 	if [ $$ec -eq 1 ]; then exit 0; fi; \
 	echo "compose-policy-check-adversarial-envfile: expected policy violation (exit 1), got $$ec" >&2; \
@@ -231,7 +227,7 @@ compose-policy-check-adversarial-envfile:
 # LUM-613 — a COMMUNITY capability overlay must not obtain Core creds via env_file.
 # Expect checker exit 1 (policy violation); make exit 0 means the guard caught it.
 compose-policy-check-community:
-	@$(PYTHON) scripts/check_compose_policy.py --core-file docker-compose.yml -f docker-compose.test-policy-community-capability.yml; \
+	@$(PYTHON) scripts/check_compose_policy.py --core-file docker-compose.yml -f tests/compose/docker-compose.test-policy-community-capability.yml; \
 	ec=$$?; \
 	if [ $$ec -eq 1 ]; then exit 0; fi; \
 	echo "compose-policy-check-community: expected policy violation (exit 1), got $$ec" >&2; \
@@ -243,7 +239,7 @@ compose-policy-check-community:
 # `docker compose config`, so this needs no Docker.
 compose-policy-check-name-squat:
 	@out=$$($(PYTHON) scripts/check_compose_policy.py --core-file docker-compose.yml \
-	  -f docker-compose.test-policy-name-squat.yml 2>&1); ec=$$?; \
+	  -f tests/compose/docker-compose.test-policy-name-squat.yml 2>&1); ec=$$?; \
 	if [ $$ec -ne 1 ]; then \
 	  echo "$$out" >&2; \
 	  echo "compose-policy-check-name-squat: expected policy violation (exit 1), got $$ec" >&2; exit 1; \
@@ -269,22 +265,21 @@ compose-policy-check-egress:
 	@echo "==> Pass C fires on the violation fixture (expect exit 1)"
 	@# No --core-file: the fixture is a non-core overlay (it defines no allowlisted name).
 	@$(PYTHON) scripts/check_compose_policy.py \
-	  -f docker-compose.test-policy-community-egress-violation.yml \
+	  -f tests/compose/docker-compose.test-policy-community-egress-violation.yml \
 	  --community-service bad-community-cap; \
 	ec=$$?; \
 	if [ $$ec -ne 1 ]; then \
 	  echo "compose-policy-check-egress: violation fixture expected exit 1, got $$ec" >&2; exit 1; \
 	fi
 	@echo "==> Pass C passes on the real RC render — mock must be contained (expect exit 0)"
-	@# Do NOT merge docker-compose.test.yml here: its `include:` of the base file
-	@# triggers GHA Compose "services.orchestrator conflicts with imported resource"
-	@# (same class as LUM-319 / LUM-60 doctor + web-e2e overlays). Pass C only needs
-	@# network topology from base + public-rc-stack + egress.
+	@# tests/compose/docker-compose.test.yml is not merged here: it used to include the base
+	@# file, which GHA Compose rejected (same class as LUM-319 / LUM-60 doctor + web-e2e
+	@# overlays). Pass C only needs network topology from base + public-rc-stack + egress.
 	@COMPOSE_PROFILES=community-egress MOCK_CAPABILITY_SHARED_SECRET=lumogis-ci-mock-capability-placeholder \
 	  $(PYTHON) scripts/check_compose_policy.py \
 	  --project-directory "$(CURDIR)" \
 	  --core-file docker-compose.yml \
-	  --core-file docker-compose.public-rc-stack.yml --core-file docker-compose.egress.yml \
+	  --core-file tests/compose/docker-compose.public-rc-stack.yml --core-file docker-compose.egress.yml \
 	  --community-service lumogis-mock-capability
 	@echo "compose-policy-check-egress: PASSED"
 
@@ -305,10 +300,10 @@ egress-containment-test: check-pytest
 egress-imap-test:
 	$(PYTHON) -m pytest tests/integration/test_email_imap_egress.py -v --tb=short -m integration
 
-# LUM-811 — LUM-810 pre-main gate: live IMAP + p95 + adversarial parse + Playwright.
+# Email live gate: live IMAP + p95 + adversarial parse + Playwright.
 # Starts Greenmail when LUM811_IMAP_HOST is unset. Requires docker compose stack for e2e.
-verify-lum-811:
-	bash scripts/verify_lum_811.sh
+verify-email-live:
+	bash scripts/verify-email-live.sh
 
 # LUM-572 — Layer-1 scoped egress guard against a REAL container environment.
 # build_allowlist derives from env vars AND DB state, and every other test supplies
@@ -345,31 +340,6 @@ auth-sessions-grep-guard:
 changelog-check:
 	@scripts/check-changelog-touched.sh
 
-release-doc-sync-check: ## main vs dev — CHANGELOG, capabilities, public-export templates
-	@scripts/check-dev-release-doc-sync.sh
-
-# LUM-226 — lumogis.ai static /capabilities + /changelog (Cloudflare Pages sibling repo).
-LUMOGIS_SITE_ROOT ?= $(abspath ../lumogis-site/public)
-render-site-pages: ## Regenerate lumogis-site capabilities + changelog HTML
-	@test -d "$(LUMOGIS_SITE_ROOT)" || { echo "LUMOGIS_SITE_ROOT missing: $(LUMOGIS_SITE_ROOT)"; exit 1; }
-	node scripts/render-lumogis-site-pages.mjs --site-out "$(LUMOGIS_SITE_ROOT)" \
-	  --omit-unreleased --strip-ticket-ids
-
-check-site-pages: check-pytest ## Dry-run renderer + pytest harness for site page generator
-	node scripts/render-lumogis-site-pages.mjs --site-out "$(LUMOGIS_SITE_ROOT)" \
-	  --omit-unreleased --strip-ticket-ids --dry-run
-	$(PYTHON) -m pytest orchestrator/tests/test_render_lumogis_site_pages_script.py -q
-
-# LUM-429 — TEST-COVERAGE-MATRIX format + feature-ids.json sync (Node; no network).
-coverage-matrix-check:
-	@node scripts/check-coverage-matrix.mjs
-
-# Ratchet against new duplicate ADR numbers in docs/decisions/ (two ADRs both
-# numbered 199 landed from parallel branches on 2026-08-02). Historical
-# duplicates are baselined in scripts/adr-duplicate-baseline.txt.
-adr-check:
-	@bash scripts/check-adr-numbering.sh
-
 # LUM-996 — does the name service accept the registration value this tree ships?
 # Run from the tree that will be promoted, before the export push (exit 0 required).
 check-home-dns-registration:
@@ -381,14 +351,6 @@ check-home-dns-registration:
 # in scripts/exec-bit-allowlist.txt.
 exec-bit-check:
 	@bash scripts/check-exec-bits.sh
-
-# LUM-789 — report files origin/main changed that this tree does not have the change
-# for, so RC-cycle CI fixes stop stranding on the release line. Needs a FULL clone
-# (git fetch --unshallow) and a current origin/main; known dev-ahead paths are
-# retired in scripts/main-dev-drift-baseline.txt. Run after a promotion goes green
-# (/prepare-private-release-from-dev Step 10).
-main-dev-drift-check:
-	@bash scripts/check-main-dev-drift.sh
 
 verify-no-telemetry:
 	grep -r "posthog\|mixpanel\|amplitude" orchestrator/ && echo "FAIL: analytics library found" && exit 1 || echo "OK: no analytics libraries found"
@@ -408,7 +370,7 @@ compose-policy-check:
 	@python3 -c "import yaml" 2>/dev/null || \
 	  python3 -m pip install -q -r scripts/requirements-compose-policy.txt
 	MOCK_CAPABILITY_SHARED_SECRET=lumogis-ci-mock-capability-placeholder \
-	  $(PYTHON) scripts/check_compose_policy.py --core-file docker-compose.yml -f docker-compose.mock-capability.yml
+	  $(PYTHON) scripts/check_compose_policy.py --core-file docker-compose.yml -f tests/compose/docker-compose.mock-capability.yml
 	@python3 scripts/check_compose_policy.py \
 	  --project-directory "$(CURDIR)" \
 	  --core-file docker-compose.yml \
@@ -428,18 +390,6 @@ RELEASE_VERSION ?= dev
 release-compose: ## Generate the release docker-compose.yml + example.env into dist/release (LUM-980)
 	@python3 scripts/release/build_release_compose.py --check --version "$(RELEASE_VERSION)" --out "$(RELEASE_COMPOSE_OUT)"
 
-# ─── RC verification gates (LUM-225) ─────────────────────────────────────────
-# verify-public-rc: smoke gate — run before /publish-private-main-to-public.
-# verify-public-rc-full: full gate — includes Playwright e2e + optional graph parity.
-#
-# web-codegen-check runs scripts.dump_openapi (no running orchestrator).
-# Set VERIFY_PUBLIC_RC_SKIP_WEB_CODEGEN_CHECK=1 to skip (non-default; requires
-# Implementation Log justification).
-# Set VERIFY_PUBLIC_RC_SKIP_INTEGRATION=1 on verify-public-rc (only) to skip
-# integration-public-rc.sh (dev machines with production stacks); never for publish prep.
-# Set VERIFY_PUBLIC_RC_SKIP_WEB_E2E=1 in full mode to skip Playwright (discouraged).
-# Set LUMOGIS_RC_GRAPH_PARITY=1 in full mode to include test-graph-parity.
-
 caddy-keepalive-check: ## LUM-875 — live: POSTs through Caddy after ~5 s idle must not 502 (throwaway containers; ARGS="--around 75" etc.)
 	scripts/check-caddy-upstream-keepalive.sh $(ARGS)
 
@@ -447,74 +397,7 @@ graph-relates-to-merge-policy-check: ## LUM-208 — AST-aware scan for invalid R
 	$(PYTHON) scripts/check_graph_relates_to_merge_policy.py
 
 m1-compat-with-retry: ## Live FalkorDB compat gate — e.g. FALKORDB_URL=redis://127.0.0.1:6380 RUN_M1_COMPAT=1 (optional FALKORDB_HOST_PORT if not 6380); one retry on flake
-	cd orchestrator && (RUN_M1_COMPAT=1 $(PYTHON) -m pytest tests/premium/test_graph_writer.py::TestFalkorDBCompatGate -q || (sleep 2 && RUN_M1_COMPAT=1 $(PYTHON) -m pytest tests/premium/test_graph_writer.py::TestFalkorDBCompatGate -q))
-
-# NOTE: Intended for release/export-shaped checkouts (see scripts/create-upstream-export-tree.sh).
-verify-public-rc: ## RC gate (smoke) — run before /publish-private-main-to-public
-	@echo "==> verify-public-rc (smoke)"
-	scripts/check-main-hygiene.sh
-	$(MAKE) compose-policy-check
-	$(MAKE) graph-relates-to-merge-policy-check
-	$(MAKE) compose-test
-	@# The graph service's tests in its own image: CI runs them in the checkout
-	@# layout only, so a test that broke in the image shipped in 0.12.0 unseen.
-	$(MAKE) compose-test-kg
-	@if [ -z "$${VERIFY_PUBLIC_RC_SKIP_WEB_CODEGEN_CHECK:-}" ]; then \
-	  $(MAKE) web-codegen-check; \
-	else \
-	  echo "WARN: web-codegen-check skipped (VERIFY_PUBLIC_RC_SKIP_WEB_CODEGEN_CHECK set)"; \
-	fi
-	$(MAKE) web-lint
-	$(MAKE) web-test
-	$(MAKE) web-build
-	@# LUM-313 — run the offline OpenAPI breaking-change gate locally so the RC
-	@# gate is closer to "runnable proof" (ADR-061 deferred this from LUM-303).
-	@# oasdiff is a Go dev tool that may be absent on dev machines; CI
-	@# (.github/workflows/ci.yml openapi-check job) is the binding gate, so a
-	@# missing oasdiff degrades to a documented WARN. Set
-	@# VERIFY_PUBLIC_RC_REQUIRE_OPENAPI_BREAKING=1 to make it a hard local gate.
-	@if command -v oasdiff >/dev/null 2>&1; then \
-	  echo "==> openapi-breaking-check (RC gate, LUM-313)"; \
-	  $(MAKE) openapi-breaking-check; \
-	elif [ "$${VERIFY_PUBLIC_RC_REQUIRE_OPENAPI_BREAKING:-}" = "1" ]; then \
-	  echo "ERROR: oasdiff not on PATH and VERIFY_PUBLIC_RC_REQUIRE_OPENAPI_BREAKING=1 (LUM-313)" >&2; \
-	  echo "       install Go 1.26+ then: go install github.com/oasdiff/oasdiff@v1.15.2" >&2; \
-	  exit 1; \
-	else \
-	  echo "WARN: openapi-breaking-check skipped — oasdiff not on PATH (LUM-313)."; \
-	  echo "      Binding gate is CI (ci.yml openapi-check job). Set"; \
-	  echo "      VERIFY_PUBLIC_RC_REQUIRE_OPENAPI_BREAKING=1 to require it locally."; \
-	fi
-	@if [ "$${VERIFY_PUBLIC_RC_FORCE_INTEGRATION:-}" = "1" ]; then \
-	  scripts/integration-public-rc.sh full-cycle; \
-	elif [ "$${VERIFY_PUBLIC_RC_SKIP_INTEGRATION:-}" = "1" ]; then \
-	  echo "WARN: integration step skipped (VERIFY_PUBLIC_RC_SKIP_INTEGRATION=1) — only use this on dev machines with live production stacks"; \
-	else \
-	  scripts/integration-public-rc.sh full-cycle; \
-	fi
-	scripts/create-upstream-export-tree.sh
-	scripts/check-public-export.sh /tmp/lumogis-upstream-export
-	@echo "==> verify-public-rc PASSED"
-
-# Runs verify-public-rc with VERIFY_PUBLIC_RC_FORCE_INTEGRATION=1 so integration
-# always executes even if VERIFY_PUBLIC_RC_SKIP_INTEGRATION=1 is set in the environment.
-verify-public-rc-full: ## Full RC gate — includes e2e and optional graph parity
-	@echo "==> verify-public-rc-full"
-	@VERIFY_PUBLIC_RC_FORCE_INTEGRATION=1 $(MAKE) verify-public-rc
-	@if [ -z "$${VERIFY_PUBLIC_RC_SKIP_WEB_E2E:-}" ]; then \
-	  COMPOSE_FILE=docker-compose.yml:docker-compose.test.yml:docker-compose.public-rc-stack.yml \
-	    docker compose --env-file config/test.env.example build lumogis-web; \
-	  scripts/integration-public-rc.sh gate-start; \
-	  set -a && . config/test.env.example && set +a && \
-	  $(MAKE) web-e2e-prove || { ec=$$?; scripts/integration-public-rc.sh gate-end || true; exit $$ec; }; \
-	  scripts/integration-public-rc.sh gate-end; \
-	else \
-	  echo "WARN: web-e2e-prove skipped (VERIFY_PUBLIC_RC_SKIP_WEB_E2E set)"; \
-	fi
-	@if [ "$${LUMOGIS_RC_GRAPH_PARITY:-0}" = "1" ]; then \
-	  $(MAKE) test-graph-parity; \
-	fi
-	@echo "==> verify-public-rc-full PASSED"
+	cd orchestrator && (RUN_M1_COMPAT=1 $(PYTHON) -m pytest tests/graph/test_graph_writer.py::TestFalkorDBCompatGate -q || (sleep 2 && RUN_M1_COMPAT=1 $(PYTHON) -m pytest tests/graph/test_graph_writer.py::TestFalkorDBCompatGate -q))
 
 # Run unit tests inside the orchestrator container (does not require a running stack).
 # Dev deps (pytest, pytest-asyncio) are installed on the fly; **runtime**
@@ -562,7 +445,7 @@ compose-test-integration:
 	  sh -c "pip install -q -r /project/orchestrator/requirements-dev.txt && cd /project/orchestrator && PYTHONPATH=/project/services/lumogis-graph:. python -m pytest /integration-tests/integration tests/integration/test_entity_edges_reconcile_falkordb_live.py tests/integration/test_entity_merge_edges_live.py tests/integration/test_document_shared_entity_cascade_live.py tests/integration/test_document_shared_graph_recall_live.py tests/integration/test_document_entity_unshare_live.py tests/integration/test_document_reingest_entity_retraction_live.py -v --tb=short -m 'integration and not slow and not manual'"
 
 compose-test-temporal-compose:
-	COMPOSE_FILE=docker-compose.yml:docker-compose.test.yml:docker-compose.public-rc-stack.yml \
+	COMPOSE_FILE=docker-compose.yml:tests/compose/docker-compose.test.yml:tests/compose/docker-compose.public-rc-stack.yml \
 	  docker compose --env-file config/test.env.example run --rm --no-deps \
 	  --entrypoint sh \
 	  -v $(PWD)/tests:/integration-tests:ro \
@@ -642,8 +525,7 @@ debug:
 # ─── Developer tools (requires local venv) ───────────────────────────────────
 
 # Dependency CVE audit (npm audit + pip-audit). Free/local only; needs network for advisory DBs.
-# Bootstrap: creates .venv-audit/ when pip-audit is not on PATH (gitignored).
-# Optional env: LUMOGIS_DEVTOOLS=/path/to/lumogis-devtools (default ../lumogis-devtools).
+# Bootstrap: creates .venv-audit/ when pip-audit is not on PATH (gitignored); needs Python 3.11+ then.
 # AUDIT_SKIP_NPM=1 or AUDIT_SKIP_PIP=1 to scan one ecosystem only.
 audit-local:
 	bash scripts/audit_local.sh
@@ -654,12 +536,12 @@ audit-local:
 #     zap-baseline.py -t "https://<rc-base-url>/" -J zap-baseline-2026.json -I
 # Do not use deprecated Docker Hub owasp/zap2docker-stable; pin ghcr.io/zaproxy/zaproxy by digest for reproducibility.
 bandit-check:
-	@test -x "$(CURDIR)/.venv-bandit-check/bin/bandit" || ( $(PYTHON) -m venv "$(CURDIR)/.venv-bandit-check" && "$(CURDIR)/.venv-bandit-check/bin/pip" install -q --require-hashes -r scripts/requirements-security-audit.txt )
+	@PYTHON="$(PYTHON)" bash scripts/ensure_audit_venv.sh "$(CURDIR)/.venv-bandit-check"
 	-@"$(CURDIR)/.venv-bandit-check/bin/bandit" -r orchestrator/ -ll -ii
 
-# LUM-318 — RC-target OWASP ZAP baseline + update audit artefacts (after release / verify-public-rc-full).
-zap-rc-baseline-lum318:
-	bash scripts/zap-rc-baseline-lum318.sh
+# OWASP ZAP baseline against the public-RC stack; updates docs/security artefacts.
+zap-baseline:
+	bash scripts/zap-baseline.sh
 
 # npm audit fix must run under clients/lumogis-web (package-lock.json lives there; repo root has none).
 web-audit-fix:
@@ -737,7 +619,7 @@ test-integration-full:
 
 # LUM-400 — disruptive live-stack proof: ingest_paths change + POST /settings/restart.
 # Requires Docker and scripts/integration-public-rc.sh RC stack (~3–5 min). Not part of
-# default test-integration or verify-public-rc.
+# default test-integration or the RC gate.
 # OLLAMA_SKIP_WAIT=true keeps every orchestrator --force-recreate fast and deterministic
 # (no on-boot Ollama wait/model pull); the proof is file_index_count, not embeddings.
 e2e-ingest-restart: export OLLAMA_SKIP_WAIT = true
@@ -750,7 +632,7 @@ e2e-ingest-restart:
 # test_integration_flow.py on the seeded RC stack (AUTH_ENABLED=true, a real
 # INBOX_OWNER_USER_ID, GRAPH_MODE=service, the extraction model pulled and warmed),
 # failing on any skip. About 15-40 min on CPU (LLM waits). Opt-in: NOT part of
-# verify-public-rc or test-integration. The RC port preflight covers only Core
+# the RC gate or test-integration. The RC port preflight covers only Core
 # (ORCHESTRATOR_HOST_PORT, default 8000) and the RC Qdrant (6335): a Qdrant on 6334 is
 # left alone, but a daily Core publishing 8000 is still stopped by gate-start (existing
 # behaviour). Evidence lands in .cache/lum929/.
@@ -865,12 +747,12 @@ compose-test-kg-integration: test-kg-image
 	  -e LOG_LEVEL=ERROR \
 	  lumogis-graph:test python -m pytest tests/test_temporal_integration.py -v --tb=short -m integration
 
-# LUM-567 — full P1 slice: KG unit + FalkorDB integration + premium temporal + live eval.
+# LUM-567 — full P1 slice: KG unit + FalkorDB integration + graph temporal + live eval.
 compose-test-temporal-lum567: compose-test-kg compose-test-kg-integration compose-test-temporal-compose
 	$(MAKE) compose-test-temporal-eval
 
 compose-test-temporal-eval:
-	COMPOSE_FILE=docker-compose.yml:docker-compose.test.yml:docker-compose.public-rc-stack.yml \
+	COMPOSE_FILE=docker-compose.yml:tests/compose/docker-compose.test.yml:tests/compose/docker-compose.public-rc-stack.yml \
 	  docker compose --env-file config/test.env.example run --rm --no-deps \
 	  --entrypoint sh \
 	  -v $(PWD):/project \
@@ -880,7 +762,7 @@ compose-test-temporal-eval:
 	  -e MODELS_CONFIG=/project/orchestrator/tests/fixtures/models.temporal-eval.yaml \
 	  -e GRAPH_MODE=inprocess \
 	  orchestrator \
-	  -c "pip install -q -r /project/orchestrator/requirements.txt && pip install -q -r /project/orchestrator/requirements-dev.txt && cd /project/orchestrator && PYTHONPATH=/project/services/lumogis-graph:/project/orchestrator python -m pytest tests/premium/temporal_eval/test_contradiction_eval.py::test_contradiction_eval_runs_and_emits_report tests/premium/test_temporal_pipeline.py -q --tb=short"
+	  -c "pip install -q -r /project/orchestrator/requirements.txt && pip install -q -r /project/orchestrator/requirements-dev.txt && cd /project/orchestrator && PYTHONPATH=/project/services/lumogis-graph:/project/orchestrator python -m pytest tests/graph/temporal_eval/test_contradiction_eval.py::test_contradiction_eval_runs_and_emits_report tests/graph/test_temporal_pipeline.py -q --tb=short"
 
 # Local-venv variant for contributors with a KG-side venv set up.
 test-kg:
@@ -1034,7 +916,7 @@ test-web-e2e: web-e2e
 # Caddy on PLAYWRIGHT_BASE_URL (default http://127.0.0.1) and valid
 # LUMOGIS_WEB_SMOKE_EMAIL / LUMOGIS_WEB_SMOKE_PASSWORD in the environment.
 # LUM-1011: CI sets LUMOGIS_E2E_FRESH_STACK=1 against an UNCLAIMED stack built with
-# docker-compose.web-e2e-fresh.yml; the setup projects then claim it and seed the member.
+# tests/compose/docker-compose.web-e2e-fresh.yml; the setup projects then claim it and seed the member.
 # Without it (RC recipe, a claimed local stack) the same projects are skipped or idempotent.
 web-e2e-prove:
 	cd clients/lumogis-web && npm run e2e:prove
@@ -1054,13 +936,13 @@ web-screenshots:
 
 # Opt-in Ollama mutation Playwright (LUM-450). Requires full stack (docker compose up -d
 # including ollama), smoke creds, LUMOGIS_E2E_EXPECT_ADMIN=1 and LUMOGIS_E2E_EXPECT_OLLAMA=1.
-# NOT part of web-e2e-prove or verify-public-rc-full (ADR-064).
+# NOT part of web-e2e-prove (ADR-064).
 web-e2e-ollama-prove:
 	cd clients/lumogis-web && \
 	  E2E_REQUIRE_CREDS=1 \
 	  LUMOGIS_E2E_EXPECT_ADMIN=1 \
 	  LUMOGIS_E2E_EXPECT_OLLAMA=1 \
-	  npx playwright test admin_ollama_mutations capture-inbox-archive-live first_answer_timing --workers=1
+	  npx playwright test admin_ollama_mutations first_answer_timing --workers=1
 
 # LUM-402 — overlay GUI E2E (WebdriverIO + tauri-driver) for the Lumogis Search Tauri
 # overlay. Linux + xvfb only (WebKitGTK WebDriver); needs webkit2gtk-driver + Rust + Node.
@@ -1108,6 +990,3 @@ demo-test: ## Test all demo queries pass before recording
 	bash scripts/demo-test.sh
 
 demo-ready: demo-seed demo-test ## Full demo prep in one command
-
-test-export-gates: ## Regression tests for the public-export gates (runner allowlist + personal-token scan)
-	bash scripts/test-public-export-gates.sh

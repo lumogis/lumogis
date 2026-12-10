@@ -18,7 +18,7 @@ except one:
 
 Not at detection, not at poll. The gap was never argued for — the other two
 paths each got a dedicated decision and this class was simply never looked at.
-Nothing in `docs/decisions/`, `cursor/plans/` or `cursor/explorations/` mentioned
+Nothing in `docs/decisions/`, the plans or the explorations mentioned
 `detect_signal_source` or `_detect_feed_url` before LUM-838.
 
 **Severity, stated fairly.** `POST /sources` is `require_admin` and is the only
@@ -135,3 +135,4 @@ this ADR provides; a network-layer control remains a separate question.
 - 2026-08-20: Accepted. Implemented with 16 tests, mostly negative, including
   four redirect cases. Mutation-checked: reverting to entry-only validation fails
   exactly the two blocked-redirect tests.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

@@ -4,10 +4,8 @@
 **Created:** 2026-06-19  
 **Last updated:** 2026-06-19  
 **Decided by:** as-shipped implementation (retrospective)  
-**Finalised by:** /record-retro 2026-06-19 (Composer)  
+**Finalised by:** retrospective 2026-06-19 (Composer)  
 **Plan:** none — Claude Code web batch (`claude/youthful-carson-84uh2i`)  
-**Exploration:** `.cursor/explorations/web_ux_cluster_retro.md`  
-**Draft mirror:** `.cursor/adrs/web-ux-cluster.md`  
 **Builds on:** ADR-074 (LUM-178 stack health — admin surface), ADR-101 (LUM-160 document library)
 
 ## Context
@@ -42,7 +40,7 @@ Lumogis Web needed consistent loading and error UX across document library, audi
 
 ## Linear linkage (Product OS)
 
-- **LUM-212**, **LUM-211**, **LUM-512**, **LUM-420** — implementation complete on branch; `/linear-update apply-closure` after merge to `dev`.
+- **LUM-212**, **LUM-211**, **LUM-512**, **LUM-420** — implementation complete on branch; tracker update after merge to `dev`.
 - **LUM-511** — deferred (no code); remains Backlog.
 
 ## Testing retrospective
@@ -58,4 +56,5 @@ Lumogis Web needed consistent loading and error UX across document library, audi
 
 ## Status history
 
-- 2026-06-19: Finalised by `/record-retro` (web UX cluster, `claude/youthful-carson-84uh2i`).
+- 2026-06-19: Finalised by retrospective (web UX cluster, `claude/youthful-carson-84uh2i`).
+- 2026-12-07: References reworded for the public tree (no change to the decision).

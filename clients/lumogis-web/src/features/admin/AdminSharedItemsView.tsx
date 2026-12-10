@@ -90,16 +90,16 @@ export function AdminSharedItemsView(): JSX.Element | null {
 
   return (
     <section data-testid="admin-shared-items">
-      <p className="mb-4 max-w-2xl text-sm text-muted-foreground">
+      <p className="mb-4 text-sm text-muted-foreground">
         Everything members have shared with the household. As an admin you can
         stop a share on a member&apos;s behalf. This removes the household
         copy only; the owner keeps their private original and can share it again.
       </p>
 
-      <ErrorAlert error={err} className="mb-4 max-w-2xl" />
+      <ErrorAlert error={err} className="mb-4" />
 
       {listQ.isPending && (
-        <LoadingPlaceholder label="Loading shared items…" className="max-w-2xl">
+        <LoadingPlaceholder label="Loading shared items…">
           <SkeletonText lines={4} />
         </LoadingPlaceholder>
       )}

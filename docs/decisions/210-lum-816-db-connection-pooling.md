@@ -3,7 +3,7 @@
 **Created:** 2026-08-09
 **Last updated:** 2026-08-09
 **Finalised copy:** `docs/decisions/210-lum-816-db-connection-pooling.md`
-**Decided by:** Claude Opus 5 (Claude Code) via `/explore` — LUM-816
+**Decided by:** Claude Opus 5 (Claude Code) via exploration — LUM-816
 
 ## Context
 
@@ -26,8 +26,6 @@ Replace the single process-wide connection with an in-process **`psycopg2.pool.T
 
 ## Alternatives Considered
 
-Full detail: `.cursor/explorations/LUM-816-db-connection-pooling.md`.
-
 - **psycopg3 + `psycopg_pool`** — the better destination (background health checks, `max_lifetime` recycling, ~20× faster acquisition, actively developed against psycopg2's maintenance mode). Deferred, not rejected: it welds an urgent concurrency fix to an unhurried driver migration across 15 files, 21 `RealDictCursor` sites and the container's boot-path migration scripts, where a regression would be indistinguishable from a pooling regression.
 - **SQLAlchemy 2.0 Core `QueuePool`** — better-engineered than psycopg2's pool, but a large dependency for a codebase that deliberately has no ORM and hand-writes every parameterised query; buys little over the recommendation that psycopg3 would not buy better later.
 - **PgBouncer sidecar** — rejected. It addresses many app instances exhausting `max_connections`, not threads inside one process sharing one client-side connection object; it would sit *behind* the shared `self._conn` and change nothing. Transaction-mode pooling would also silently break every `pg_advisory_lock` the codebase relies on, and it violates "no new Docker services unless justified."
@@ -43,7 +41,7 @@ Full detail: `.cursor/explorations/LUM-816-db-connection-pooling.md`.
 **Future chunks must know.** The pool is **per process**. `uvicorn --workers N` means N pools and N × `pool_max` connections, which is where the sizing formula breaks and where PgBouncer would genuinely earn its place. LUM-407's startup-reclaim guard rests on the single-worker assumption and must be amended alongside any move to multi-worker. `transaction()` and `isolated_transaction()` converge in meaning once pooling lands — the LUM-65 distinction dissolves and should be retired deliberately rather than left as two names for one thing.
 
 
-## Implementation amendments (2026-08-09, /verify-plan)
+## Implementation amendments (2026-08-09, verification)
 
 The decision held. Five details in the draft were wrong or incomplete, each
 found by measurement rather than by reading, and each is now the shipped
@@ -112,5 +110,6 @@ surface.
 - **Postgres `max_connections` is lowered** below roughly 4× `LUMOGIS_PG_POOL_MAX` — the headroom for advisory-lock checkouts, boot migrations and admin `psql` no longer holds.
 
 ## Status history
-- 2026-08-09: Draft created by /explore (LUM-816)
-- 2026-08-09: Finalised by /verify-plan — implementation confirmed the decision; five details amended above. Finalised copy at `docs/decisions/210-lum-816-db-connection-pooling.md`.
+- 2026-08-09: Draft created in exploration (LUM-816)
+- 2026-08-09: Finalised by verification — implementation confirmed the decision; five details amended above. Finalised copy at `docs/decisions/210-lum-816-db-connection-pooling.md`.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

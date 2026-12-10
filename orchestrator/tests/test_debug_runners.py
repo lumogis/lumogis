@@ -36,15 +36,13 @@ def test_cli_list_includes_fast_suites() -> None:
     assert proc.returncode == 0
     out = proc.stdout
     assert "unit" in out and "lint" in out and "web" in out and "rust" in out
-    assert "verify-public-rc" in out
     assert "none" in out
 
 
-def test_cli_list_includes_release_umbrella() -> None:
+def test_cli_list_includes_rc_integration() -> None:
     proc = _run("cli.sh", "list")
     assert proc.returncode == 0
-    assert "verify-public-rc" in proc.stdout
-    assert "verify-public-rc-full" in proc.stdout
+    assert "rc-integration" in proc.stdout
 
 
 def test_cli_list_marks_private_tree_only() -> None:

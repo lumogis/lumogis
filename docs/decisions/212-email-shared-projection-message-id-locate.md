@@ -3,16 +3,14 @@
 **Created:** 2026-08-10
 **Last updated:** 2026-08-10
 **Decided by:** as-shipped implementation (retrospective)
-**Finalised by:** /record-retro 2026-08-10 (Cursor Grok 4.5)
+**Finalised by:** retrospective 2026-08-10 (Cursor Grok 4.5)
 **Plan:** none — shipped before formal plan / verify cycle for this chunk
-**Exploration:** `.cursor/explorations/email_shared_projection_message_id_locate_retro.md`
-**Draft mirror:** `.cursor/adrs/email_shared_projection_message_id_locate.md`
 
 ## Context
 
 Household email cards can show a **shared projection** of the owner's own mail after `collapseProjections` (LUM-661). Projection INSERTs omit `email_message_id` — that column lives on the personal original only. LUM-810's body card already passed `published_from ?? signal_id` so `/body` worked. Quote / reply / reply-all / forward still keyed on the projection id, so after mail left INBOX the locate path fell back to a blind UID fetch and returned empty quotes despite a working body.
 
-LUM-813 had unified two disagreeing `_message_id_for` copies into `services/email_message_locate.py`. A Cursor bugfix that walked `published_from` never merged; three re-applies followed (`fb65` → `8c30` → `2fb4`). Merged to `dev` as `feab4e448` / `9fe0edf22` via `/review-cursor-branches` on 2026-08-10.
+LUM-813 had unified two disagreeing `_message_id_for` copies into `services/email_message_locate.py`. A Cursor bugfix that walked `published_from` never merged; three re-applies followed (`fb65` → `8c30` → `2fb4`). Merged to `dev` as `feab4e448` / `9fe0edf22` via branch review on 2026-08-10.
 
 ## Decision
 
@@ -53,7 +51,7 @@ Do **not** reintroduce a second Message-ID helper beside `email_message_locate`.
 ## Linear linkage (Product OS)
 
 - **Existing issue:** none for this defect. Related history: **LUM-813** (Done — unify locate helpers), **LUM-810** / **ADR-207**, **LUM-661**, **LUM-814** / **ADR-208**.
-- **New issue needed:** yes — Product OS backfill for as-shipped closure (see `/record-retro` chat **`### Linear backfill required`**).
+- **New issue needed:** yes — Product OS backfill for as-shipped closure (see retrospective chat **`### Linear backfill required`**).
 - Skills do **not** call the Linear API.
 
 ## Testing retrospective
@@ -67,4 +65,5 @@ Do **not** reintroduce a second Message-ID helper beside `email_message_locate`.
 
 ## Status history
 
-- 2026-08-10: Finalised by /record-retro (retrospective). Shipped in `feab4e448`; merge `9fe0edf22` on `dev`.
+- 2026-08-10: Finalised by retrospective. Shipped in `feab4e448`; merge `9fe0edf22` on `dev`.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

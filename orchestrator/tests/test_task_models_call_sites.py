@@ -669,7 +669,7 @@ def test_substituted_judge_is_the_reference_and_may_auto_apply(monkeypatch):
     Deliberate (LUM-983): the same result as a household with no judge entry. The pin
     in apply_or_propose checks the model that judged; `_run_episode_check` passes it
     the name it resolved once. apply_or_propose with a reference judge is pinned by
-    tests/premium/test_temporal_pipeline.py.
+    tests/graph/test_temporal_pipeline.py.
     """
     tp = _tp()
     install(monkeypatch, models={"claude": dict(CLOUD)}, tasks={"temporal_judge": ["claude"]})

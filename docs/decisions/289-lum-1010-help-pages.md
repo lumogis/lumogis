@@ -1,13 +1,10 @@
 # ADR-289: Help pages that match the app — start page, one doc-link module, docs-vs-nav test
 **Status:** Finalised
 **Created:** 2026-11-24
-**Last updated:** 2026-11-24 (finalised by /verify-plan --headless; re-verified after the `cycle/2` merge that brought LUM-970)
-**Decided by:** claude-opus-5-5 (/explore --headless LUM-1010); finalised by /verify-plan --headless
-**Linear:** [LUM-1010](https://linear.app/lumogis/issue/LUM-1010/help-pages-that-match-the-app-fix-stale-menu-paths-rewrite)
+**Last updated:** 2026-11-24 (finalised by verification; re-verified after the `cycle/2` merge that brought LUM-970)
+**Decided by:** claude-opus-5-5 (exploration (LUM-1010)); finalised by verification
+**Linear:** LUM-1010
 **Builds on:** ADR 235 (Lumogis Web checks on every `dev` push), ADR 218 / 219 (connector Test connection, on/off, field presence)
-**Plan:** `.cursor/plans/LUM-1010-help-pages-that-match-the-app.plan.md`
-**Exploration:** `.cursor/explorations/LUM-1010-help_pages.md`
-**Draft mirror:** `.cursor/adrs/LUM-1010-help_pages.md`
 
 ## Context
 
@@ -21,7 +18,7 @@ Lumogis Web's Settings now come from one typed list, `clients/lumogis-web/src/fe
    - a `Settings → …` path names no Settings page or group/page pair (Docker Desktop's `Resources`, `Advanced`, `General` are allowed);
    - a developer page is named without "Show developer tools" in the same paragraph or list item;
    - a retired name appears: `Admin →`, `System status`, `localhost:8000/dashboard`, a compose container name, or an old Web address from `redirectsFrom`; and `LibreChat` on the Release pages (`docs/help.md`, troubleshooting);
-   - a relative link or anchor between household docs is broken (files the public export writes from `docs/public-export/` resolve through `EXPORT_PROVIDED`);
+   - a relative link or anchor between household docs is broken (files the public export writes from templates resolve through `EXPORT_PROVIDED`);
    - an in-app doc link (every `docLinks` export and every `docUrl("…", "…")` call in `src/`) points at a missing file or heading, a `docUrl()` call has a non-literal argument, or a `blob/main` URL is hand-written outside `docLinks.ts`.
    The reference manual is checked for menu paths, the developer-tools note and `Admin →` only, because it legitimately discusses LibreChat, the dashboard and old routes.
 4. `troubleshooting.md` is rewritten symptom-first (eight H2 sections plus `Advanced`); the mailbox entry names the two "admin restarts Lumogis" cases that `_operator_action_reason()` reports. LUM-970's data-folder section is the first H2, ahead of "Lumogis Web doesn't open", which points back to it (see Implementation notes).
@@ -30,8 +27,6 @@ Lumogis Web's Settings now come from one typed list, `clients/lumogis-web/src/fe
 7. The `web-checks` pull-request path filter (`.github/scripts/web-checks-paths.sh`) also matches the household docs, so a docs-only PR runs the suite. Push behaviour is unchanged.
 
 ## Alternatives Considered
-
-Full detail: `.cursor/explorations/LUM-1010-help_pages.md`.
 
 - **`docs/README.md` as the start page (A2):** it moves the maintainer index and its incoming links for a benefit no in-app link needs.
 - **A docs website (A3, MkDocs/Starlight/Docusaurus):** a second public publishing pipeline and hostname before there are enough pages to justify one.
@@ -49,7 +44,7 @@ Full detail: `.cursor/explorations/LUM-1010-help_pages.md`.
 - The heading "Lumogis did not start: a data folder does not look right" is load-bearing: Core's refusal log, three docs and the suite (whenever `SETTINGS` has `data-check`) depend on its anchor.
 - The checker is regex-based. Known misses, none present in the docs today: `**Settings** →`, lowercase `settings →`, reference-style links, single-quoted link titles, parentheses in link targets, and full URLs that contain an old address.
 
-## Implementation notes (2026-11-24, /verify-plan)
+## Implementation notes (2026-11-24, verification)
 
 - **Revised from the draft:** the draft banned `LibreChat` in every household doc; it is banned only on the Release pages, because the README, quickstart, upgrading and remote-access pages describe it correctly as a checkout-only profile.
 - **Revised from the draft:** the draft said to branch after `agent/lum-970` merged. It had not merged, so merge order B applies: troubleshooting ships without LUM-970's section, and whichever branch merges second inserts it as the second H2 with "Admin → Health and backups" changed to "Settings → Health and backups". The suite fails on that merge until this is done.
@@ -65,6 +60,7 @@ Full detail: `.cursor/explorations/LUM-1010-help_pages.md`.
 - `settingsNav.ts` stops being the single source of the Settings menu → the suite's import no longer guards the menu; rewrite the check.
 
 ## Status history
-- 2026-11-24: Draft created by /explore --headless (LUM-1010)
-- 2026-11-24: Revised and finalised by /verify-plan --headless — implementation confirmed the decision; LibreChat ban narrowed to Release pages, LUM-970 merge order B, link check and CI filter added (see Implementation notes).
-- 2026-11-24: Re-verified by /verify-plan --headless after the `cycle/2` merge (`ed0bf1b1`): LUM-970's section is in, first; Decision 4 updated to match.
+- 2026-11-24: Draft created in exploration (LUM-1010)
+- 2026-11-24: Revised and finalised by verification — implementation confirmed the decision; LibreChat ban narrowed to Release pages, LUM-970 merge order B, link check and CI filter added (see Implementation notes).
+- 2026-11-24: Re-verified by verification after the `cycle/2` merge (`ed0bf1b1`): LUM-970's section is in, first; Decision 4 updated to match.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

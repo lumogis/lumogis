@@ -4,11 +4,9 @@
 **Created:** 2026-07-16
 **Last updated:** 2026-07-16
 **Decided by:** as-shipped implementation (retrospective)
-**Finalised by:** /record-retro 2026-07-16 (Composer)
+**Finalised by:** retrospective 2026-07-16 (Composer)
 **Plan:** none — shipped on `claude/lum-613-capability-sandbox-egress`
-**Exploration:** `.cursor/explorations/lum_613_capability_sandbox_egress_retro.md`
-**Draft mirror:** `.cursor/adrs/lum_613_capability_sandbox_egress.md`
-**Linear:** [LUM-613](https://linear.app/lumogis/issue/LUM-613) (LUM-507 pillar b; parent LUM-507)
+**Linear:** LUM-613 (LUM-507 pillar b; parent LUM-507)
 
 ## Context
 
@@ -67,4 +65,5 @@ Community capabilities are **refused dispatch** (structured `tool-unavailable`, 
 
 ## Status history
 
-- **2026-07-16:** Finalised by /record-retro (as-shipped on `claude/lum-613` → `dev`).
+- **2026-07-16:** Finalised by retrospective (as-shipped on `claude/lum-613` → `dev`).
+- 2026-12-07: References reworded for the public tree (no change to the decision).

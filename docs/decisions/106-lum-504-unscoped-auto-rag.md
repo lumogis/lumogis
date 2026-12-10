@@ -4,10 +4,8 @@
 **Created:** 2026-06-18  
 **Last updated:** 2026-06-18  
 **Decided by:** as-shipped implementation (retrospective)  
-**Finalised by:** /record-retro 2026-06-18 (Composer)  
+**Finalised by:** retrospective 2026-06-18 (Composer)  
 **Plan:** none — Claude Code web batch  
-**Exploration:** `.cursor/explorations/lum_504_unscoped_auto_rag_retro.md`  
-**Draft mirror:** `.cursor/adrs/lum-504-unscoped-auto-rag.md`  
 **Builds on:** ADR-059 (LUM-308 auto-RAG), ADR-101 (LUM-175 document chat)
 
 ## Context
@@ -40,4 +38,5 @@ When `document_id` is absent, `_resolve_scoped_injection()` calls `build_injecte
 
 ## Status history
 
-- 2026-06-18: Finalised by `/record-retro`.
+- 2026-06-18: Finalised by retrospective.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

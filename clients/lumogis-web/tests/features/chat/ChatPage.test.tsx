@@ -3289,7 +3289,8 @@ describe("ChatPage — suggested follow-ups (LUM-1041)", () => {
     await sendText(user, "Tell me a lot");
     await screen.findByTestId("cut-off-badge");
     core.answer = { chunks: [" ...and the rest"] };
-    await user.click(screen.getByRole("button", { name: "Continue" }));
+    // The chat's address can land one render after the badge (see the Continue test at the top of this block).
+    await user.click(await screen.findByRole("button", { name: "Continue" }));
     await waitFor(() => expect(core.chatBodies).toHaveLength(2));
     await waitFor(() => expect(screen.queryByRole("button", { name: /stop/i })).not.toBeInTheDocument());
     await act(async () => new Promise((r) => setTimeout(r, 80)));

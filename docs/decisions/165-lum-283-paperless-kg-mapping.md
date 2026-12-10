@@ -2,8 +2,8 @@
 
 **Status:** Draft (exploration) — recommendation for review, not yet implemented
 **Created:** 2026-07-14
-**Decided by:** `/explore` (Opus 4.8)
-**Linear:** [LUM-283](https://linear.app/lumogis/issue/LUM-283) (project: Knowledge Graph; milestone v1.4) · parent LUM-236
+**Decided by:** exploration (Opus 4.8)
+**Linear:** LUM-283 (project: Knowledge Graph; milestone v1.4) · parent LUM-236
 **Builds on:** ADR-054 (paperless v0.1 ingest), ADR-042 (KG public/private export boundary), ADR-158 (graph-aware entity sharing / shared-scope projection), ADR-015 (scopes)
 
 ---
@@ -92,4 +92,5 @@ This mirrors ADR-158 exactly (Postgres/Qdrant rows created in any non-disabled m
 
 ## Status history
 
-- **2026-07-14:** Draft created by `/explore LUM-283` (Opus 4.8). Resolves the ticket's three explicit asks: mapping schema (`:Correspondent` interim nodes + `:Tag` nodes + qualifiers), sync (extend the poller; webhook later), packaging (premium/service-mode-only per ADR-042). Phased plan splits verifiable metadata capture (AGPL core) from the premium FalkorDB projection (verify on a KG stack). Awaiting review before planning.
+- **2026-07-14:** Draft created in exploration (LUM-283) (Opus 4.8). Resolves the ticket's three explicit asks: mapping schema (`:Correspondent` interim nodes + `:Tag` nodes + qualifiers), sync (extend the poller; webhook later), packaging (premium/service-mode-only per ADR-042). Phased plan splits verifiable metadata capture (AGPL core) from the premium FalkorDB projection (verify on a KG stack). Awaiting review before planning.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

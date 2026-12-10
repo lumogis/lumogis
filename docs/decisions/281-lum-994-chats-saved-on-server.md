@@ -1,12 +1,11 @@
 # ADR-281: Chats are saved on the server and summarised after a quiet period
 **Status:** Finalised (canonical copy: `docs/decisions/281-lum-994-chats-saved-on-server.md`)
 **Created:** 2026-11-23
-**Last updated:** 2026-11-23 (/verify-plan)
-**Decided by:** claude-opus-5-5 (/explore --headless LUM-994), plan review R1/R2 arbitration
-**Finalised by:** /verify-plan 2026-11-23 (headless; Passes 1–3 implemented on `agent/lum-994`)
-**Plan:** `LUM-994-chats-saved-on-server.plan.md`
+**Last updated:** 2026-11-23 (verification)
+**Decided by:** claude-opus-5-5 (exploration (LUM-994)), plan review R1/R2 arbitration
+**Finalised by:** verification 2026-11-23 (headless; Passes 1–3 implemented on `agent/lum-994`)
 **Amends:** ADR 074 (LUM-162 conversation history UI), ADR 156 (LUM-395 server-side conversation persistence)
-**Linear:** [LUM-994](https://linear.app/lumogis/issue/LUM-994/keep-chats-like-claude-and-chatgpt-every-chat-is-saved-listed-and-can)
+**Linear:** LUM-994
 
 ## Context
 
@@ -21,8 +20,6 @@ The scan also found two defects the new design must remove: summarising the same
 The **server conversation is the source of truth**. `POST /api/v1/chat/completions` takes an optional `conversation_id` and saves the turn itself: the question before the model call (idempotent on the client's message id), the answer with its sources when the stream ends, and a partial answer marked `stopped` if the stream is cut. Messages carry a per-chat `seq` assigned under a row lock, and the read order is `seq`. The chat list is the caller's `web_conversations` that have messages, newest `last_message_at` first with cursor paging, unioned with the caller's own summary-only sessions from before (legacy) and with household-shared session projections as today; it no longer needs a summary. A turn names the last saved message the client had (`after_message_id`); a turn from a stale view is refused (409 `stale_history`), so two devices cannot answer from different histories. Lumogis Web reads the list and the open chat through TanStack Query, keeps the open chat id in the URL, continues a chat in place, renames and deletes from the list, and writes no transcript to `sessionStorage` or `localStorage` (old `sessionStorage` threads are uploaded once, then deleted). **A chat is summarised after 30 quiet minutes** by a Core job that runs every 5 minutes and builds the summary from the saved transcript (its own job kind, `chat_summary`, so an older Core image after a rollback leaves those jobs alone); starting a new chat asks for the summary straight away. Both triggers go through one function that does nothing when the chat is already summarised up to its current length (`summarised_message_count`) or a summary job is pending. An entity mention is counted once per `(entity, evidence_id)`, so a chat summarised again never inflates counts. A summary run records only the answers that had finished when it read the chat, an empty summary from a model is a failure that keeps the stored summary, and when no summary model is available to the member nothing is queued at all (no retry loop; Share says why). An answer that ends with no text is saved as an error, never as a complete answer, so it is not replayed to the model. **Chats from before this change are not summarised retroactively**: they enter memory only if the member continues them. Messages written through the legacy `POST /messages` route (the one-off upload of open-tab threads, old cached tabs, other clients) count as already summarised, because those clients summarise through `POST /session/end` or not at all.
 
 ## Alternatives Considered
-
-Full comparison: `.cursor/explorations/LUM-994-chats_saved_on_server.md`.
 
 - **The browser keeps pushing messages (fixed and ordered):** a closed tab or a backgrounded phone still loses the answer, and every future client must copy the sync logic.
 - **A local-first sync engine (IndexedDB outbox, Yjs, PGlite):** chat cannot work offline because the model runs on Core, and it puts transcripts on shared devices' disks.
@@ -58,7 +55,7 @@ Full comparison: `.cursor/explorations/LUM-994-chats_saved_on_server.md`.
 - `POST /session/end` with browser-supplied messages and `POST /conversations/{id}/continue` / `POST /messages` stay for compatibility but are no longer the Lumogis Web path.
 - Retention is "kept until deleted". An auto-delete option (LUM-994 Later) must purge through `purge_session_memory` so the summary, entities' evidence, Qdrant point and graph node go too.
 
-## Implementation refinements (recorded during /implement)
+## Implementation refinements (recorded during implementation)
 
 - **Order is assigned by a database trigger** (`web_messages_assign_seq`, migration 086), not by each caller: it locks the conversation row and sets `seq = max(seq) + 1`, so the chat route, the legacy `POST /messages`, the open-tab upload and the per-user import all get correct order.
 - **The answer row is reserved when the turn starts** (`status 'streaming'`), in the same transaction as the question; the stream's end updates it (`complete` / `stopped` / `error`). A `streaming` row older than 15 minutes reads as `stopped`.
@@ -77,8 +74,9 @@ Full comparison: `.cursor/explorations/LUM-994-chats_saved_on_server.md`.
 - If chats ever need to work offline (a model on the device), revisit the local-first options.
 
 ## Status history
-- 2026-11-23: **Finalised by `/verify-plan`** (headless) — implementation confirmed the decision, including the recorded refinement (abandonable body iteration). Proven: full orchestrator suite, the real-Postgres integration lane, the real-socket disconnect test, and the Playwright chat specs including the live-model `chat-saved-live.spec.ts` on a stack built from the branch.
-- 2026-11-23: Implementation refinements recorded by /implement (headless, LUM-994).
-- 2026-11-23: Draft created by /explore (headless, LUM-994)
-- 2026-11-23: Revised during /review-plan --arbitrate R2 — critique R2 (Sonnet 5.5): an empty answer is saved as an error; legacy-route messages count as summarised (open-tab uploads contradicted no-catch-up); no queueing without a summary model; queue shared with ingest; retention of cited paths and of removed members' chats (LUM-188) stated.
-- 2026-11-23: Revised during /review-plan --arbitrate R1 — critique (Sonnet 5.5) showed "delete is final everywhere" was false for chats with no summary (purge returned early), and that a background catch-up of old chats would ingest old transcripts into memory without consent. Recorded: the purge fix, the legacy third list arm, the `stale_history` guard, the separate `chat_summary` job kind (rollback safety), no retroactive summaries (headless default; Thomas may choose "last N days" instead), and seed provenance.
+- 2026-11-23: **Finalised by verification** (headless) — implementation confirmed the decision, including the recorded refinement (abandonable body iteration). Proven: full orchestrator suite, the real-Postgres integration lane, the real-socket disconnect test, and the Playwright chat specs including the live-model `chat-saved-live.spec.ts` on a stack built from the branch.
+- 2026-11-23: Implementation refinements recorded by implementation (headless, LUM-994).
+- 2026-11-23: Draft created in exploration (headless, LUM-994)
+- 2026-11-23: Revised during plan review (round 2) — critique R2 (Sonnet 5.5): an empty answer is saved as an error; legacy-route messages count as summarised (open-tab uploads contradicted no-catch-up); no queueing without a summary model; queue shared with ingest; retention of cited paths and of removed members' chats (LUM-188) stated.
+- 2026-11-23: Revised during plan review (round 1) — critique (Sonnet 5.5) showed "delete is final everywhere" was false for chats with no summary (purge returned early), and that a background catch-up of old chats would ingest old transcripts into memory without consent. Recorded: the purge fix, the legacy third list arm, the `stale_history` guard, the separate `chat_summary` job kind (rollback safety), no retroactive summaries (headless default; Thomas may choose "last N days" instead), and seed provenance.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

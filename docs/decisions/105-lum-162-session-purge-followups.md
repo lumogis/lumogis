@@ -4,15 +4,13 @@
 **Created:** 2026-06-18  
 **Last updated:** 2026-06-18  
 **Decided by:** as-shipped implementation (retrospective)  
-**Finalised by:** /record-retro 2026-06-18 (Composer)  
+**Finalised by:** retrospective 2026-06-18 (Composer)  
 **Plan:** none — Claude Code web batch  
-**Exploration:** `.cursor/explorations/lum_162_session_purge_followups_retro.md`  
-**Draft mirror:** `.cursor/adrs/lum-162-session-purge-followups.md`  
 **Parent:** ADR-074 (`074-lum-162-conversation-history-ui.md`)
 
 ## Context
 
-LUM-162 verify-plan registered P2 follow-ups for session-end UX and graph projection purge. **LUM-417** and **LUM-419** shipped on the Claude batch without formal plan files.
+LUM-162 verification registered P2 follow-ups for session-end UX and graph projection purge. **LUM-417** and **LUM-419** shipped on the Claude batch without formal plan files.
 
 ## Decision
 
@@ -52,4 +50,5 @@ LUM-162 verify-plan registered P2 follow-ups for session-end UX and graph projec
 
 ## Status history
 
-- 2026-06-18: Finalised by `/record-retro`.
+- 2026-06-18: Finalised by retrospective.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

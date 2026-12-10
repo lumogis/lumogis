@@ -2,8 +2,8 @@
 **Status:** Finalised
 **Created:** 2026-11-06
 **Last updated:** 2026-11-06
-**Decided by:** claude-opus-5-5 (`/explore --headless LUM-777`), revised at `/review-plan` arbitration R1
-**Finalised by:** /verify-plan 2026-11-06 (claude-opus-5-5)
+**Decided by:** claude-opus-5-5 (exploration (LUM-777)), revised at plan review arbitration R1
+**Finalised by:** verification 2026-11-06 (claude-opus-5-5)
 **Linear:** LUM-777
 **Amends:** ADR-195's LUM-760 amendment (its revisit condition is met)
 
@@ -74,6 +74,7 @@ Full detail is in the LUM-777 exploration.
 - `GET /sources` moves to pagination or a per-row loader. Keep the credential read to one query per request.
 
 ## Status history
-- 2026-11-06: Draft created by /explore (headless, run-workflow LUM-777)
-- 2026-11-06: Revised at /review-plan arbitration R1: `smtp_own_password` dropped, `mailbox_records` added, pre-079 heal claims corrected
-- 2026-11-06: Finalised by /verify-plan. The implementation confirmed the decision.
+- 2026-11-06: Draft created in exploration (headless, automated workflow (LUM-777))
+- 2026-11-06: Revised at plan review arbitration R1: `smtp_own_password` dropped, `mailbox_records` added, pre-079 heal claims corrected
+- 2026-11-06: Finalised by verification. The implementation confirmed the decision.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

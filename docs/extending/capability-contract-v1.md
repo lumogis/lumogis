@@ -58,7 +58,7 @@ tool. (A tool may call Core's public API back over HTTP if it needs to — see
 | `capabilities_endpoint` | str | **Must be `"/capabilities"`.** Core discovers at that fixed path and **rejects** a manifest declaring anything else (it is validated, not documentary). |
 | `contract_version` | str | This contract's version. Use `"1.0"`. See [§7](#7-versioning). |
 | `auth` | `CapabilityAuth` | `{mode, credential_ref}` — see [§5](#5-authentication). |
-| `permissions_required` | list[str] | Least-privilege scopes Core enforces at invoke (**ADR 171** / LUM-612). Each string is `area:verb` (e.g. `memory:read`). Use `[]` only when no scopes are needed. Grant via **`PUT /api/v1/me/permissions/capability.{id}`**. |
+| `permissions_required` | list[str] | Least-privilege scopes Core enforces at invoke (**ADR 171**). Each string is `area:verb` (e.g. `memory:read`). Use `[]` only when no scopes are needed. Grant via **`PUT /api/v1/me/permissions/capability.{id}`**. |
 | `config_schema` | JSON Schema | Reserved. Use `{"type": "object"}`. |
 | `min_core_version` | str | Minimum Core version. **See the rc footgun below.** |
 | `maintainer` | str | Contact. |
@@ -143,7 +143,7 @@ On startup (and every 5 minutes thereafter) Core:
 
 Failure to reach a service is a logged warning — Core boots cleanly even when
 every declared service is down. A registered service appears under
-`capability_services` in `GET /` and on the dashboard.
+`capability_services` in `GET /`.
 
 `LUMOGIS_TOOL_CATALOG_ENABLED` defaults to **`true`**, so your tools reach the
 LLM loop as soon as the service registers and a bearer is configured — **no flag
@@ -246,7 +246,7 @@ appears). This is why your `id` must be stable.
 > `auth: {mode: "bearer", credential_ref: "reserved"}`. Do **not** expect Core to
 > read a custom `credential_ref` to find your secret — the env var above (derived
 > from `id`) is the only binding today. `credential_ref` is a forward-looking
-> field for the plugin permission/signing work (LUM-507).
+> field for the plugin permission/signing work.
 
 Set `auth.mode: "none"` only for a genuinely public tool; Core then invokes
 without a bearer. Prefer `"bearer"`.
@@ -267,8 +267,8 @@ data in `arguments` (including `arguments.user_id`) and returns real content in
   the box and why.
 - **Do not phone home**, collect analytics, or log user content off the machine.
 - Treat outbound network access as privileged. Core's tethered-egress allowlist
-  (LUM-553), capability permission scopes (**ADR 171** / LUM-612), and the
-  community-dispatch gate (**ADR 172** / LUM-613) enforce this for untrusted
+  , capability permission scopes (**ADR 171**), and the
+  community-dispatch gate (**ADR 172**) enforce this for untrusted
   capabilities; declare honest **`external_endpoints`** and expect dispatch to be
   refused until an operator opts in.
 

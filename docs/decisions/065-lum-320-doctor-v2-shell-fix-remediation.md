@@ -2,8 +2,8 @@
 
 **Status:** Finalised
 **Created:** 2026-05-24
-**Finalised:** 2026-05-24 (`/verify-plan` — **LUM-320**, headless agent branch)
-**Decided by:** Exploration + dual-round plan arbitration; implementation verified against `LUM-320-doctor-v2-fix-remediation.plan.md`. Parent context: **ADR-061** (v1 read-only doctor).
+**Finalised:** 2026-05-24 (verification — **LUM-320**, headless agent branch)
+**Decided by:** Exploration + dual-round plan arbitration; implementation verified. Parent context: **ADR-061** (v1 read-only doctor).
 
 ## Context
 
@@ -24,7 +24,7 @@ Doctor v2 extends the **shell** doctor with **`--fix`**. Detection (v1 behaviour
 - Single operator entrypoint for detection **and** slice-1 repairs; **`schema.v2.json`** is the machine contract for **`--json --fix`**; LUM-178 must validate v1 vs v2 separately.
 - v1 invariant preserved: doctor still runs when the orchestrator container will not boot.
 - LUM-322 scope must remain **in-process probes only — not remediation** after this ships.
-- New testing surface: `orchestrator/tests/test_doctor_cli.py` covers v2 JSON, apply, refusal, audit redaction, and path policy (additional cases remain deferred; see plan follow-up register).
+- New testing surface: `orchestrator/tests/test_doctor_cli.py` covers v2 JSON, apply, refusal, audit redaction, and path policy (additional cases remain deferred).
 - **LUM-338 (2026-05-29):** Closes the deferred **audit NDJSON rotation** gap — in-process size cap + generation retention on the **`repair.sh`** write path (`LUMOGIS_DOCTOR_AUDIT_MAX_BYTES` / `LUMOGIS_DOCTOR_AUDIT_MAX_FILES`); policy recorded in **ADR-061** amendment and **`scripts/doctor/README.md`**. Concurrent **`--fix --apply`** locking remains a separate LUM-320 follow-up.
 
 ## Revisit conditions
@@ -36,16 +36,18 @@ Doctor v2 extends the **shell** doctor with **`--fix`**. Detection (v1 behaviour
 
 ## Status history
 
-- 2026-05-24: Draft created by `/explore --headless` (LUM-320).
-- 2026-05-24: Revised during `/review-plan --arbitrate` R1–R2 (JSON triad, **`command_argv`**, security refusal, exit band, compose state gate).
-- 2026-05-24: Finalised by `/verify-plan --headless` — implementation confirmed; canonical copy here (draft mirror remains under `.cursor/adrs/LUM-320-doctor-v2-fix-remediation.md` until devtools sync).
+- 2026-05-24: Draft created in exploration (LUM-320).
+- 2026-05-24: Revised during plan review R1–R2 (JSON triad, **`command_argv`**, security refusal, exit band, compose state gate).
+- 2026-05-24: Finalised by verification — implementation confirmed; canonical copy here.
 - 2026-05-29: **LUM-338** shipped audit log rotation — pointer only; see **ADR-061** amendment (audit retention bullet).
 - 2026-06-15: **LUM-342** pointer — fourth repair kind **`compose_restart_service`** for unhealthy running containers; slice-1 behaviour unchanged.
 - 2026-06-19: **LUM-341** — slice-2 `.env` config-edit safelist: threat model + decision + rollback amendment added below **and implemented** (append-only `set_env_key` repair kind behind `LUMOGIS_DOCTOR_ALLOW_ENV_EDITS=1`). Satisfies the slice-1 Revisit condition.
+- 2026-12-07: public-boundary wording (LUM-1065)
+- 2026-12-07: References reworded for the public tree (no change to the decision).
 
 ## Amendment — slice 2: `.env` config-edit safelist (2026-06-19, LUM-341)
 
-**Status of this amendment:** Design accepted **and implemented** — `repair.sh` ships the `set_env_key` repair kind (append-only, opt-in via `LUMOGIS_DOCTOR_ALLOW_ENV_EDITS=1`), with manifest `scripts/doctor/env-safelist.json`, `config.sh` detection, `schema.v2.json` target shape, README, and tests in `orchestrator/tests/test_doctor_cli.py`. Implementation plan: `lumogis-devtools/cursor/plans/LUM-341-doctor-env-safelist.plan.md`.
+**Status of this amendment:** Design accepted **and implemented** — `repair.sh` ships the `set_env_key` repair kind (append-only, opt-in via `LUMOGIS_DOCTOR_ALLOW_ENV_EDITS=1`), with manifest `scripts/doctor/env-safelist.json`, `config.sh` detection, `schema.v2.json` target shape, README, and tests in `orchestrator/tests/test_doctor_cli.py`. Implementation plan: LUM-341.
 
 ### Why this is needed
 

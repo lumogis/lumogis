@@ -2,11 +2,8 @@
 **Status:** Finalised
 **Created:** 2026-11-16
 **Last updated:** 2026-11-16
-**Decided by:** claude-opus-5-5 (`/explore --headless LUM-967`); revised at /review-plan arbitration R1
-**Finalised by:** /verify-plan 2026-11-16 (claude-opus-5-5)
-**Plan:** `.cursor/plans/LUM-967-entity-kind-correction.plan.md`
-**Exploration:** `.cursor/explorations/LUM-967-entity_kind_correction.md`
-**Draft mirror:** `.cursor/adrs/LUM-967-entity_kind_correction.md`
+**Decided by:** claude-opus-5-5 (exploration (LUM-967)); revised at plan review arbitration R1
+**Finalised by:** verification 2026-11-16 (claude-opus-5-5)
 **Linear:** LUM-967
 **Related:** [ADR 266](266-lum-161-entity-browser.md) (the `entity_edit.py` write path, collision rule, graph via the stale rule), [ADR 259](259-lum-952-graph-reconcile-correctness.md) (orphan GC labels), [ADR 015](015-personal-shared-system-memory-scopes.md) (scopes), [ADR 158](158-graph-aware-entity-sharing-lum586.md) (shared entity projections)
 
@@ -41,8 +38,6 @@ In the graph, `project_entity` labels the node from the **stored row's** kind (t
 - **Allow same-name, same-kind duplicates:** creates the mess merge has to clean up.
 - **Wait for merge:** puts the stretch item behind the larger ticket.
 
-Full detail: `.cursor/explorations/LUM-967-entity_kind_correction.md`
-
 ## Consequences
 
 - **Easier:** correcting a kind keeps every link and edge, and the graph relabels a stale entry's node on its next projection. LUM-966 adds `action = 'block'` to the same table and applies retype, then block, in one lookup.
@@ -67,6 +62,7 @@ Full detail: `.cursor/explorations/LUM-967-entity_kind_correction.md`
 - The graph service runs more than one worker process: the per-entity lock needs a cross-process guard.
 
 ## Status history
-- 2026-11-16: Draft created by /explore
-- 2026-11-16: Revised during /review-plan --arbitrate R1 — invariant restated (no chains); converge is label-scoped, gated on a stale row and run under a per-entity projection lock (a concurrent projection could otherwise leave a permanent duplicate node); stored kind labels the node; row-read failure fails closed; conditional stamp; consequences for same-name twins and rule retention recorded. Decisions C1 (`409`) and name-keyed rules unchanged.
-- 2026-11-16: Revised by /verify-plan — implementation revealed two additive refinements, intent preserved: the entity stamp also checks the `version` read (closes the change-and-change-back case the kind check cannot see), and an empty stored kind counts as CONCEPT so "blank → CONCEPT" is a no-op rather than a rule the table's no-self CHECK would refuse. Finalised.
+- 2026-11-16: Draft created in exploration
+- 2026-11-16: Revised during plan review (round 1) — invariant restated (no chains); converge is label-scoped, gated on a stale row and run under a per-entity projection lock (a concurrent projection could otherwise leave a permanent duplicate node); stored kind labels the node; row-read failure fails closed; conditional stamp; consequences for same-name twins and rule retention recorded. Decisions C1 (`409`) and name-keyed rules unchanged.
+- 2026-11-16: Revised by verification — implementation revealed two additive refinements, intent preserved: the entity stamp also checks the `version` read (closes the change-and-change-back case the kind check cannot see), and an empty stored kind counts as CONCEPT so "blank → CONCEPT" is a no-op rather than a rule the table's no-self CHECK would refuse. Finalised.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

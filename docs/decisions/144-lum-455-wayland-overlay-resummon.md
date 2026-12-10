@@ -6,19 +6,13 @@
 
 **Last updated:** 2026-06-29
 
-**Decided by:** as-shipped implementation after `/verify-plan` on feature branch
+**Decided by:** as-shipped implementation after verification on feature branch
 
-**Finalised by:** /record-retro 2026-06-29 (Composer)
+**Finalised by:** retrospective 2026-06-29 (Composer)
 
-**Plan:** `.cursor/plans/archived/LUM-455-wayland-overlay-resummon.plan.md`
+**Linear:** LUM-455 — **In Review** until exec:human GNOME/KDE Wayland sign-off
 
-**Exploration:** `.cursor/explorations/lum_455_wayland_overlay_resummon_retro.md`
-
-**Draft mirror:** `.cursor/adrs/lum_455_wayland_overlay_resummon.md`
-
-**Linear:** [LUM-455](https://linear.app/lumogis/issue/LUM-455) — **In Review** until exec:human GNOME/KDE Wayland sign-off
-
-**Extends:** [ADR-089](089-lum-446-hub-overlay-handoff.md) (Hub handoff Wayland fallback); supersedes cross-persona hint scope in LUM-456 for Search Wayland recovery
+**Extends:** LUM-446 (overlay handoff Wayland fallback); supersedes cross-persona hint scope in LUM-456 for Search Wayland recovery
 
 ## Context
 
@@ -61,7 +55,7 @@ Pure decision logic in **`summon.rs`** (`SummonAction`, `SummonSource`, `Desktop
 
 - Tauri ships XDG GlobalShortcuts portal → revisit zero-config in-app Wayland hotkey.
 - GNOME native SNI tray → strengthen tray-as-guaranteed path.
-- Manual GNOME + KDE Wayland sign-off passes → **`/linear-update apply-closure LUM-455 --done`**.
+- Manual GNOME + KDE Wayland sign-off passes → **tracker update (LUM-455)**.
 
 ## Linear linkage (Product OS)
 
@@ -80,4 +74,6 @@ Pure decision logic in **`summon.rs`** (`SummonAction`, `SummonSource`, `Desktop
 
 ## Status history
 
-- 2026-06-29: Finalised by /record-retro (code on `dev` @ `5ff8f5c19`); manual acceptance gate open.
+- 2026-06-29: Finalised by retrospective (code on `dev` @ `5ff8f5c19`); manual acceptance gate open.
+- 2026-12-07: public-boundary wording (LUM-1065)
+- 2026-12-07: References reworded for the public tree (no change to the decision).

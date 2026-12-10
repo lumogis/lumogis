@@ -24,8 +24,8 @@ pytestmark = pytest.mark.integration
 _ROOT = Path(__file__).resolve().parents[2]
 _CHAIN = [
     "docker-compose.yml",
-    "docker-compose.test.yml",
-    "docker-compose.public-rc-stack.yml",
+    "tests/compose/docker-compose.test.yml",
+    "tests/compose/docker-compose.public-rc-stack.yml",
     "docker-compose.egress.yml",
 ]
 _MOCK = "lumogis-mock-capability"

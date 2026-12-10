@@ -142,7 +142,10 @@ export async function mockPhoneData(page: Page): Promise<void> {
     }),
   );
 
-  // Capture inbox: one pending capture.
+  // Notes: no older notes waiting for the one-time offer (LUM-977).
+  await page.route(/\/api\/v1\/captures\/older-notes$/, (route) => json(route, 200, { count: 0 }));
+
+  // Notes page: one note with a long name.
   await page.route(/\/api\/v1\/captures(\?.*)?$/, async (route) => {
     if (route.request().method() !== "GET") return route.continue();
     return json(route, 200, {
@@ -152,7 +155,10 @@ export async function mockPhoneData(page: Page): Promise<void> {
           attachment_count: 0,
           capture_type: "text",
           created_at: "2026-11-24T09:00:00Z",
-          status: "pending",
+          status: "indexed",
+          in_chat: true,
+          pinned: false,
+          recall_state: "current",
           title: LONG_NAME,
           text: `${LONG_NAME} ${LONG_NAME}`,
           transcript_count: 0,

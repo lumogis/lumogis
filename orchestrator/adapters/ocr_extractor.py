@@ -91,6 +91,8 @@ def group_paragraphs(lines: list[str]) -> list[str]:
 def extract_ocr(path: str) -> ExtractResult:
     # LUM-1017: through image_prepare.ocr_copy so EXIF orientation is fixed. No downscale
     # here: Library OCR keeps full resolution (the chat read caps the long edge instead).
+    # LUM-1053: image_prepare.oriented() enforces the 40 MP cap and the format allowlist
+    # before decoding; an ImageTooLarge or UnsupportedImage takes the caller's failure route.
     lines = ocr_image_lines(ocr_copy(path, long_edge=None))
     paragraphs = group_paragraphs(lines)
     if not paragraphs:

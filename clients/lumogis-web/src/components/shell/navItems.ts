@@ -28,7 +28,7 @@ export interface NavItem {
 export const CHAT: NavItem = { key: "chat", label: "Chat", href: "/chat", icon: MessageSquare };
 export const SEARCH: NavItem = { key: "search", label: "Search", href: "/search", icon: Search };
 export const LIBRARY: NavItem = { key: "documents", label: "Library", href: "/documents", icon: Library };
-export const CAPTURE: NavItem = { key: "capture", label: "Capture", href: "/capture", icon: NotebookPen };
+export const CAPTURE: NavItem = { key: "capture", label: "Notes", href: "/capture", icon: NotebookPen };
 export const EMAIL: NavItem = { key: "email", label: "Email", href: "/email", icon: Mail };
 export const APPROVALS: NavItem = { key: "approvals", label: "Approvals", href: "/approvals", icon: CheckCheck };
 // One Settings since LUM-993 Pass 3; household pages live inside it, so there is no Admin item.
@@ -48,6 +48,14 @@ export function pathToNavKey(pathname: string): NavKey {
   if (pathname.startsWith("/approvals")) return "approvals";
   if (["/settings", "/me", "/admin", "/audit"].some((p) => pathname === p || pathname.startsWith(`${p}/`))) return "settings";
   return "chat";
+}
+
+/**
+ * The note editor routes (`/capture/new`, `/capture/device/<id>`, `/capture/<id>`; not `/capture`):
+ * on a phone the note fills the screen, so the tab bar is not rendered (LUM-977 step 2b, P4).
+ */
+export function isNoteEditorPath(pathname: string): boolean {
+  return /^\/capture\/[^/]+/.test(pathname);
 }
 
 export interface ShellNavInput {

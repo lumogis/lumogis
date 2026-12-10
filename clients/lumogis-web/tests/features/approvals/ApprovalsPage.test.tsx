@@ -204,24 +204,24 @@ describe("ApprovalsPage", () => {
   // (vacuous-test principle). The server logic is proven in
   // orchestrator/tests/test_api_v1_approvals.py, the live API path by
   // `integration-public-rc.sh full-cycle`; here we only prove the rendering.
-  it("hides Switch and Always allow on a row the server marks explain_only", async () => {
+  it("hides Allow everything and Always allow on a row the server marks explain_only", async () => {
     mountApprovals([STALE_ITEM]);
     await waitFor(() => {
       expect(screen.getByText("filesystem-mcp")).toBeInTheDocument();
     });
-    expect(screen.queryByRole("button", { name: /switch .* to do mode/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /allow everything/i })).toBeNull();
     expect(screen.queryByRole("button", { name: /always allow/i })).toBeNull();
     expect(screen.getByText("This can't be switched from here.")).toBeInTheDocument();
   });
 
   // A pin, not a discriminating test: it also passes on the pre-LUM-962 component.
-  it("offers Switch but not Always allow on a capability row", async () => {
+  it("offers Allow everything but not Always allow on a capability row", async () => {
     mountApprovals([CAPABILITY_ITEM]);
     await waitFor(() => {
       expect(screen.getByText("capability.notes")).toBeInTheDocument();
     });
     expect(
-      screen.getByRole("button", { name: /switch capability\.notes to do mode/i }),
+      screen.getByRole("button", { name: /allow everything from capability\.notes/i }),
     ).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /always allow/i })).toBeNull();
     expect(screen.queryByText(/can't be switched/i)).toBeNull();
@@ -235,14 +235,14 @@ describe("ApprovalsPage", () => {
       expect(screen.getByText("capability.notes")).toBeInTheDocument();
     });
     await userEvent.click(
-      screen.getByRole("button", { name: /switch capability\.notes to do mode/i }),
+      screen.getByRole("button", { name: /allow everything from capability\.notes/i }),
     );
     const dialog = await waitFor(() => screen.getByRole("alertdialog"));
     await userEvent.click(
-      within(dialog).getByRole("button", { name: /switch capability\.notes to do mode/i }),
+      within(dialog).getByRole("button", { name: /^allow everything$/i }),
     );
     const alert = await waitFor(() => screen.getByRole("alert"));
-    expect(alert.textContent).toContain("This connected service can't be switched to DO mode right now.");
+    expect(alert.textContent).toContain("This connected service can't be allowed to act without asking right now.");
     expect(alert.textContent).not.toMatch(/action registry/i);
   });
 
@@ -302,19 +302,19 @@ describe("ApprovalsPage", () => {
     expect(screen.getByText(/hard-limited — cannot approve/i)).toBeInTheDocument();
   });
 
-  it("opens set-mode modal when Switch to DO button is clicked", async () => {
+  it("opens set-mode modal when Allow everything is clicked", async () => {
     mountApprovals([DENIED_ITEM]);
     await waitFor(() => {
       expect(screen.getByText("filesystem")).toBeInTheDocument();
     });
 
-    const btn = screen.getByRole("button", { name: /switch filesystem to do mode/i });
+    const btn = screen.getByRole("button", { name: /allow everything from filesystem/i });
     await userEvent.click(btn);
 
     await waitFor(() => {
       expect(screen.getByRole("alertdialog")).toBeInTheDocument();
     });
-    expect(screen.getByText(/switch this connected service to do mode/i)).toBeInTheDocument();
+    expect(screen.getByTestId("approvals-modal-title").textContent).toBe("Let filesystem act without asking?");
   });
 
   it("confirmation dialog has a description and exactly two footer buttons", async () => {
@@ -323,9 +323,9 @@ describe("ApprovalsPage", () => {
       expect(screen.getByText("filesystem")).toBeInTheDocument();
     });
 
-    await userEvent.click(screen.getByRole("button", { name: /switch filesystem to do mode/i }));
+    await userEvent.click(screen.getByRole("button", { name: /allow everything from filesystem/i }));
     const dialog = await waitFor(() => screen.getByRole("alertdialog"));
-    expect(within(dialog).getByText(/without asking/i)).toBeInTheDocument();
+    expect(within(dialog).getByText(/without asking you first/i)).toBeInTheDocument();
     expect(within(dialog).getAllByRole("button")).toHaveLength(2);
   });
 
@@ -335,7 +335,7 @@ describe("ApprovalsPage", () => {
       expect(screen.getByText("filesystem")).toBeInTheDocument();
     });
 
-    await userEvent.click(screen.getByRole("button", { name: /switch filesystem to do mode/i }));
+    await userEvent.click(screen.getByRole("button", { name: /allow everything from filesystem/i }));
     await waitFor(() => {
       expect(screen.getByRole("alertdialog")).toBeInTheDocument();
     });
@@ -350,7 +350,7 @@ describe("ApprovalsPage", () => {
       expect(screen.getByText("filesystem")).toBeInTheDocument();
     });
 
-    await userEvent.click(screen.getByRole("button", { name: /switch filesystem to do mode/i }));
+    await userEvent.click(screen.getByRole("button", { name: /allow everything from filesystem/i }));
     await waitFor(() => {
       expect(screen.getByRole("alertdialog")).toBeInTheDocument();
     });
@@ -368,7 +368,7 @@ describe("ApprovalsPage", () => {
       expect(screen.getByText("filesystem")).toBeInTheDocument();
     });
 
-    const trigger = screen.getByRole("button", { name: /switch filesystem to do mode/i });
+    const trigger = screen.getByRole("button", { name: /allow everything from filesystem/i });
     await userEvent.click(trigger);
     await waitFor(() => {
       expect(screen.getByRole("alertdialog")).toBeInTheDocument();
@@ -423,7 +423,7 @@ describe("ApprovalsPage", () => {
       expect(screen.getByText("filesystem")).toBeInTheDocument();
     });
 
-    await userEvent.click(screen.getByRole("button", { name: /switch filesystem to do mode/i }));
+    await userEvent.click(screen.getByRole("button", { name: /allow everything from filesystem/i }));
     await waitFor(() => {
       expect(screen.getByRole("alertdialog")).toBeInTheDocument();
     });
@@ -442,7 +442,7 @@ describe("ApprovalsPage", () => {
       expect(screen.getByText("filesystem")).toBeInTheDocument();
     });
 
-    await userEvent.click(screen.getByRole("button", { name: /switch filesystem to do mode/i }));
+    await userEvent.click(screen.getByRole("button", { name: /allow everything from filesystem/i }));
     await waitFor(() => {
       expect(screen.getByRole("alertdialog")).toBeInTheDocument();
     });
@@ -450,7 +450,7 @@ describe("ApprovalsPage", () => {
     // Confirm inside the dialog (same label as the row trigger).
     const dialog = screen.getByRole("alertdialog");
     const modalConfirm = within(dialog).getByRole("button", {
-      name: /switch filesystem to do mode/i,
+      name: /^allow everything$/i,
     });
     await userEvent.click(modalConfirm);
 
@@ -469,7 +469,7 @@ describe("ApprovalsPage", () => {
       expect(screen.getByText("calendar")).toBeInTheDocument();
     });
 
-    const btn = screen.getByRole("button", { name: /always allow this action type/i });
+    const btn = screen.getByRole("button", { name: /^always allow .+ on calendar$/i });
     await userEvent.click(btn);
 
     await waitFor(() => {
@@ -478,7 +478,7 @@ describe("ApprovalsPage", () => {
     // The modal heading ends with "?" so use a broader pattern scoped to the dialog
     const dialog = screen.getByRole("alertdialog");
     expect(within(dialog).getByTestId("approvals-modal-title").textContent).toMatch(
-      /always allow this action type/i,
+      /^always allow .+\?$/i,
     );
   });
 
@@ -488,7 +488,7 @@ describe("ApprovalsPage", () => {
       expect(screen.getByText("filesystem")).toBeInTheDocument();
     });
 
-    await userEvent.click(screen.getByRole("button", { name: /switch filesystem to do mode/i }));
+    await userEvent.click(screen.getByRole("button", { name: /allow everything from filesystem/i }));
     await waitFor(() => {
       expect(screen.getByRole("alertdialog")).toBeInTheDocument();
     });

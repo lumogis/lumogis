@@ -1,13 +1,10 @@
 # ADR-295: Make installing Lumogis Web obvious — in-house install prompts, a phone tour step and Phone page, and a locally drawn QR code that prefers the secure address
 **Status:** Finalised
 **Created:** 2026-11-16
-**Last updated:** 2026-11-25 (finalised by /verify-plan --headless)
-**Decided by:** /explore (claude-opus-5-5); revised in /review-plan --arbitrate R1 and R2; finalised by /verify-plan --headless
-**Linear:** [LUM-988](https://linear.app/lumogis/issue/LUM-988/lumogis-web-make-installing-the-mobile-app-obvious-iphone-install)
+**Last updated:** 2026-11-25 (finalised by verification)
+**Decided by:** exploration (claude-opus-5-5); revised in plan review (round 1) and R2; finalised by verification
+**Linear:** LUM-988
 **Builds on:** ADR 030 (Lumogis Web PWA), ADR 273 (sign-in on by default), ADR 275 (secure address release), ADR 292 (one tour step list), ADR 242 (per-member client state), ADR 289 (help pages)
-**Plan:** `.cursor/plans/LUM-988-pwa-install.plan.md`
-**Exploration:** `.cursor/explorations/LUM-988-pwa_install_v2.md` (re-anchors `.cursor/explorations/LUM-988-pwa_install.md`)
-**Draft mirror:** `.cursor/adrs/LUM-988-pwa_install.md`
 
 ## Context
 
@@ -59,8 +56,6 @@ Build the install prompts **in Lumogis Web itself** (`clients/lumogis-web/src/pw
 - **HTTPS on the LAN by default:** separate work (LUM-331 keeps it opt-in).
 - **A new PNG codec in Node for the 180 icon:** the existing Pillow generator draws it.
 
-Full analysis: `.cursor/explorations/LUM-988-pwa_install_v2.md`.
-
 ## Consequences
 
 **Easier:**
@@ -103,8 +98,9 @@ Full analysis: `.cursor/explorations/LUM-988-pwa_install_v2.md`.
 - **A store-listed native shell** (LUM-988 "Later") ships: point the sheet at the listing.
 
 ## Status history
-- 2026-11-16: Draft created by /explore
-- 2026-11-24: Revised by /explore (re-anchored to `cycle/2`): tour step replaces the zero-state link; QR and plain-HTTP handling prefer a reachable secure address.
-- 2026-11-25: Revised during /review-plan --arbitrate R1: the Phone page detects once for an admin on `localhost`; tour handoff; a way out under every secure-address QR; both account-menu items plus a More-sheet row; the sheet gives way to the notice; one pure invite-QR rule.
-- 2026-11-25: Revised during /review-plan --arbitrate R2: the invite QR never uses a typed address; a typed address must be a home-network address.
-- 2026-11-25: Finalised by /verify-plan --headless — implementation confirmed the decision, with the as-built refinements under Implementation notes.
+- 2026-11-16: Draft created in exploration
+- 2026-11-24: Revised by exploration (re-anchored to `cycle/2`): tour step replaces the zero-state link; QR and plain-HTTP handling prefer a reachable secure address.
+- 2026-11-25: Revised during plan review (round 1): the Phone page detects once for an admin on `localhost`; tour handoff; a way out under every secure-address QR; both account-menu items plus a More-sheet row; the sheet gives way to the notice; one pure invite-QR rule.
+- 2026-11-25: Revised during plan review (round 2): the invite QR never uses a typed address; a typed address must be a home-network address.
+- 2026-11-25: Finalised by verification — implementation confirmed the decision, with the as-built refinements under Implementation notes.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

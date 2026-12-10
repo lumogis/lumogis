@@ -6,7 +6,7 @@ Run these checks after you have used Lumogis for several days (ingest, chat, and
 
 **Prerequisites:** Docker Compose stack running (`docker compose up -d`), documents indexed under your configured ingest roots, and at least one chat or search session. See [`docs/deployment/quickstart.md`](docs/deployment/quickstart.md).
 
-When **`AUTH_ENABLED=true`**, browser UI checks use your logged-in session. Raw `curl` calls to `/health` and `/graph/health` need the same credentials (session cookie or bearer token) unless you use the **System status** panel in Lumogis Web, which calls the admin diagnostics surface for you.
+When **`AUTH_ENABLED=true`**, browser UI checks use your logged-in session. Raw `curl` calls to `/health` and `/graph/health` need the same credentials (session cookie or bearer token) unless you use **Settings → Health and backups** in Lumogis Web (admins), which shows the health of the install for you.
 
 ---
 
@@ -52,26 +52,30 @@ Optional API check (authenticated): `GET /api/v1/memory/search?q=...` — same s
 - **`constraint_violation_counts.CRITICAL`** in `/graph/health` is non-zero.
 - Answers contradict text you indexed this week, or search returns empty while `file_index_count` is large.
 
-Use Lumogis Web **System status** for a curated view, or inspect raw JSON from the commands in Section 3.
+Use **Settings → Health and backups** for a curated view, or inspect raw JSON from the commands in Section 3.
 
 ---
 
 ## Section 3 — Minimal self-evaluation commands
 
-Replace `http://localhost` with your deployment origin if different (LAN IP, secure home address, etc.).
+Run these on the computer that runs Lumogis. Replace `http://localhost` with your deployment origin if different (LAN IP, secure home address, etc.).
 
 ```bash
-# Liveness — no authentication required
-curl -fsS http://localhost/healthz
+# Liveness: Core's own check, no sign-in needed (works before the admin exists).
+# It listens on this computer only; use your ORCHESTRATOR_HOST_PORT if you changed it.
+curl -fsS http://127.0.0.1:8000/healthz
 
 # Indexing counts, drift, and Postgres status
-# (authenticate when AUTH_ENABLED=true — or use System status in the Web UI)
+# (authenticate when AUTH_ENABLED=true — or use Settings → Health and backups)
 curl -fsS http://localhost/health | python3 -m json.tool
 
 # Knowledge-graph quality metrics (Postgres-backed; available even when FalkorDB is off)
 curl -fsS http://localhost/graph/health | python3 -m json.tool
+```
 
-# Host-side stack and config checks (read-only)
+**From a checkout** you also have the read-only stack and configuration checks:
+
+```bash
 make doctor
 make doctor ARGS="--json"    # requires jq; see scripts/doctor/README.md
 ```
@@ -94,13 +98,13 @@ These definitions are for **contributors** measuring retrieval and extraction im
 | Entity extraction precision/recall | 20-document labelled corpus for ingest → entity pipeline | **Stub** — depends on public KG evaluation fixtures |
 | Meeting-brief completeness | Rubric 1–5 for attendee coverage, topics, and action items | **Stub** — blocked on meeting-brief product feature |
 
-Contributors: open a GitHub issue on **`lumogis/lumogis`** with the label query for evaluation work, or extend tests under `orchestrator/tests/` and `tests/integration/` following [`CONTRIBUTING.md`](CONTRIBUTING.md).
+Contributors: open a GitHub issue on **`lumogis/lumogis`** to discuss evaluation work, or extend tests under `orchestrator/tests/` and `tests/integration/` following [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ---
 
 ## Related operator docs
 
 - [`docs/deployment/quickstart.md`](docs/deployment/quickstart.md) — first-run setup
-- [`docs/LUMOGIS_REFERENCE_MANUAL.md`](docs/LUMOGIS_REFERENCE_MANUAL.md) — operator reference and `make doctor` detail
+- [`docs/LUMOGIS_REFERENCE_MANUAL.md`](docs/LUMOGIS_REFERENCE_MANUAL.md) — operator reference (including `make doctor` in a checkout)
 - [`docs/guides/troubleshooting.md`](docs/guides/troubleshooting.md) — common failures
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) — verification commands for contributors

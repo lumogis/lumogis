@@ -48,7 +48,7 @@ def test_build_injected_context_scoped_skips_session_and_graph(
         return []
 
     monkeypatch.setattr("services.memory.retrieve_context", _session)
-    # Premium graph dispatcher is stripped from the public AGPL export.
+    # Skipped when the graph dispatcher is not in the tree.
     if importlib.util.find_spec("services.graph_webhook_dispatcher") is not None:
         monkeypatch.setattr("services.graph_webhook_dispatcher.get_context_sync", _graph)
 

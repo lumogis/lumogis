@@ -3,10 +3,8 @@
 **Created:** 2026-11-10
 **Last updated:** 2026-11-10 (owner decision: fixed findings only)
 **Decided by:** as-shipped implementation (retrospective)
-**Finalised by:** /record-retro 2026-11-10 (claude-opus-5-5)
+**Finalised by:** retrospective 2026-11-10 (claude-opus-5-5)
 **Plan:** none — shipped as a targeted `exec:claude` docs session without a plan / verify cycle
-**Exploration:** `.cursor/explorations/security_audit_2_public_summary_retro.md`
-**Draft mirror:** `.cursor/adrs/security_audit_2_public_summary.md`
 **Linear:** LUM-883
 
 ## Context
@@ -62,5 +60,6 @@ Docs only; no tests added. Checks run: boundary greps on the new and edited file
 
 ## Status history
 
-- 2026-11-10: Finalised by /record-retro (retrospective).
+- 2026-11-10: Finalised by retrospective.
 - 2026-11-10: Amended before merge on the owner's decision: open findings are not published; the open-findings table was removed, and the CSRF-001 revisit note no longer describes the open gap.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

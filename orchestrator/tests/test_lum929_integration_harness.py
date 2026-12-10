@@ -399,7 +399,7 @@ def test_parity_compose_always_pins_project(monkeypatch, tmp_path):
     argvs = _fake_run(monkeypatch)
     env = tgp._compose_env(tgp.SERVICE_OVERLAY, "service", tmp_path)
     tgp._compose_down(env)
-    tgp._compose_up(env, include_premium=True)
+    tgp._compose_up(env, include_graph_service=True)
     assert len(argvs) == 2
     for argv in argvs:
         assert argv[:4] == ["docker", "compose", "-p", "lumogis-parity"]
@@ -421,8 +421,12 @@ def test_parity_env_ignores_rc_api_url_and_pins_ports(monkeypatch, tmp_path):
     assert tgp.KG_URL == "http://127.0.0.1:18011"
 
 
+def _load_yaml(rel: str) -> dict:
+    return yaml.safe_load((REPO / rel).read_text(encoding="utf-8"))
+
+
 def test_parity_overlay_sets_mode_auth_and_graph_mount():
-    doc = yaml.safe_load((REPO / "docker-compose.parity.yml").read_text(encoding="utf-8"))
+    doc = _load_yaml("tests/compose/docker-compose.parity.yml")
     env = doc["services"]["orchestrator"]["environment"]
     assert env["AUTH_ENABLED"] == "false"
     assert env["GRAPH_MODE"].startswith("${GRAPH_MODE")
@@ -436,12 +440,12 @@ def test_parity_overlay_sets_mode_auth_and_graph_mount():
     assert vol == {"external": True, "name": "lumogis-parity-ollama"}
 
 
-def test_parity_premium_kg_port_loopback_and_overridable():
-    prem = yaml.safe_load((REPO / "docker-compose.parity-premium.yml").read_text(encoding="utf-8"))
-    kg = prem["services"]["lumogis-graph"]
+def test_parity_graph_kg_port_loopback_and_overridable():
+    overlay = _load_yaml("tests/compose/docker-compose.parity-graph.yml")
+    kg = overlay["services"]["lumogis-graph"]
     assert kg["ports"] == ["127.0.0.1:${KG_HOST_PORT:-8001}:8001"]
     assert kg["environment"]["POSTGRES_HOST"] == "postgres"
-    core = yaml.safe_load((REPO / "docker-compose.parity.yml").read_text(encoding="utf-8"))
+    core = _load_yaml("tests/compose/docker-compose.parity.yml")
     cenv = core["services"]["orchestrator"]["environment"]
     assert cenv["POSTGRES_HOST"] == "postgres" and cenv["POSTGRES_PORT"] == "5432"
 

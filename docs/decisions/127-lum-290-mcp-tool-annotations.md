@@ -8,7 +8,7 @@
 
 **Decided by:** as-shipped implementation
 
-**Issue:** [LUM-290](https://linear.app/lumogis/issue/LUM-290) (duplicate: [LUM-297](https://linear.app/lumogis/issue/LUM-297))
+**Issue:** LUM-290 (duplicate: LUM-297)
 
 **Related:** [ADR-010](010-ecosystem-plumbing.md) (capability plumbing); [ADR-017](017-mcp-token-user-map.md) (MCP bearer tokens); parent **LUM-284** (Lumogis as MCP memory server)
 
@@ -100,3 +100,4 @@ fails if the SDK ever drops below the 2025-06-18 floor.
   KG requirements (floor = bundled-lock version; major-version guard for the
   stateless-mount internals); bundled lock-inputs stamp regenerated.
 - 2026-11-10: public-boundary wording (LUM-898).
+- 2026-12-07: References reworded for the public tree (no change to the decision).

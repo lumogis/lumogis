@@ -57,9 +57,9 @@ FALKORDB_OVERLAY="${ROOT}/docker-compose.falkordb.yml"
 INCLUDE_FALKORDB=false
 if [[ -f "$FALKORDB_OVERLAY" ]]; then
   INCLUDE_FALKORDB=true
-  export COMPOSE_FILE=docker-compose.yml:docker-compose.falkordb.yml:docker-compose.backup-roundtrip.yml:docker-compose.backup-roundtrip.falkordb.yml
+  export COMPOSE_FILE=docker-compose.yml:docker-compose.falkordb.yml:tests/compose/docker-compose.backup-roundtrip.yml:tests/compose/docker-compose.backup-roundtrip.falkordb.yml
 else
-  export COMPOSE_FILE=docker-compose.yml:docker-compose.backup-roundtrip.yml
+  export COMPOSE_FILE=docker-compose.yml:tests/compose/docker-compose.backup-roundtrip.yml
 fi
 
 BACKUP_INCLUDE_FALKORDB="${BACKUP_INCLUDE_FALKORDB:-$INCLUDE_FALKORDB}"

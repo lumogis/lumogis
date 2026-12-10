@@ -3,7 +3,7 @@
 **Status:** Finalised
 **Created:** 2026-06-14
 **Last updated:** 2026-06-14
-**Decided by:** /explore --headless LUM-185; implemented and finalised by /verify-plan --headless LUM-185
+**Decided by:** exploration (LUM-185); implemented and finalised by verification (LUM-185)
 
 ## Context
 
@@ -18,16 +18,14 @@ Constraints shaping the option space: the household instance is **always on**
 (downtime-during-backup is undesirable); backups must survive an orchestrator
 crash (operational independence); artefacts must be portable across image
 versions and individually verifiable; the solution must ship in the public
-**AGPL Compose** stack **and** be reusable by the non-Docker **Lumogis Server**
-(Persona C); and it must not overload the existing lossy logical `POST /backup`
+**AGPL Compose** stack **and** be reusable by a non-Docker install; and it must not overload the existing lossy logical `POST /backup`
 route or the user-scoped per-user export (LUM-35 / ADR 016).
 
 ## Decision
 
 Implement backup as **store-native dumps driven by a dedicated Compose sidecar
 service**, with the dump/restore/verify logic factored into a shared
-`scripts/backup/` toolkit that the **Lumogis Server** supervisor reuses via a
-`systemd --user` timer.
+`scripts/backup/` toolkit that a non-Docker install could reuse.
 
 Per run: `pg_dump -Fc` (Postgres, over the Docker network, no downtime);
 Qdrant **snapshot REST API** + download; FalkorDB `BGSAVE` then copy `dump.rdb`
@@ -67,7 +65,7 @@ tag as the graph service (vended into the backup sidecar at build time).
 ## Consequences
 
 **Easier:** consistent, portable, individually-verifiable backups with no
-downtime; a single shared toolkit serves both Compose and native Server; a
+downtime; a single shared toolkit serves Compose and any non-Docker install; a
 tested restore unblocks LUM-187 (update/rollback); admin visibility reuses
 LUM-178.
 
@@ -93,6 +91,8 @@ separate later opt-in (restic/S3); that the backup-status endpoint is read-only.
 
 ## Status history
 
-- 2026-06-14: Draft created by /explore --headless LUM-185.
-- 2026-06-14: Finalised by /verify-plan --headless LUM-185 — implementation confirmed decision.
+- 2026-06-14: Draft created in exploration (LUM-185).
+- 2026-06-14: Finalised by verification (LUM-185) — implementation confirmed decision.
 - 2026-06-15: Hardening shipped — FalkorDB `BGSAVE` waits for `LASTSAVE` advance before copying `dump.rdb`; Qdrant backup fails when `/collections` is unreachable; restore enforces quiesce via orchestrator/lumogis-web `/healthz` probes; FalkorDB restore follows manifest inclusion (not current `GRAPH_MODE`). Operator runbook: `docs/guides/backup-restore.md`.
+- 2026-12-07: public-boundary wording (LUM-1065)
+- 2026-12-07: References reworded for the public tree (no change to the decision).

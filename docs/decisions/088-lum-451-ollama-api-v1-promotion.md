@@ -3,7 +3,7 @@
 **Status:** Finalised
 **Created:** 2026-06-08
 **Last updated:** 2026-06-08
-**Decided by:** /create-plan LUM-451; finalised /verify-plan LUM-451
+**Decided by:** planning (LUM-451); finalised verification (LUM-451)
 
 ## Context
 
@@ -48,5 +48,6 @@ Discovery v1 uses `response_model_exclude_none=True` so optional fields match le
 
 ## Status history
 
-- 2026-06-08: Planned by /create-plan LUM-451 (P3 child of LUM-423)
-- 2026-06-08: Finalised by /verify-plan LUM-451 — implementation confirmed
+- 2026-06-08: Planned by planning (LUM-451) (P3 child of LUM-423)
+- 2026-06-08: Finalised by verification (LUM-451) — implementation confirmed
+- 2026-12-07: References reworded for the public tree (no change to the decision).

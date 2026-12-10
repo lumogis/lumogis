@@ -3,10 +3,8 @@
 **Created:** 2026-11-10
 **Last updated:** 2026-11-16 (Decision addendum for LUM-983)
 **Decided by:** as-shipped implementation (retrospective)
-**Finalised by:** /record-retro 2026-11-10 (claude-opus-5-5)
+**Finalised by:** retrospective 2026-11-10 (claude-opus-5-5)
 **Plan:** none. This shipped before a formal plan / verify cycle for the slice (`exec:claude` session).
-**Exploration:** `.cursor/explorations/session_summary_local_only_retro.md`
-**Draft mirror:** `.cursor/adrs/session_summary_local_only.md`
 **Linear:** LUM-899; LUM-983 (Decision addendum, 2026-11-16)
 **Amends:** ADR 241 (`241-lum-877-task-model-routing.md`) §9 and §10. `session_summary` joins the `local_only` set.
 **Builds on:** ADR 174 (`174-email-imap-signal-source.md`, email content stays on the box), ADR 147 (privacy mode)
@@ -67,8 +65,9 @@ ADR 241 §9 should now be read as listing `session_summary` with `entity_extract
 
 ## Status history
 
-- 2026-11-10: Finalised by /record-retro (retrospective).
-- 2026-11-16: Decision addendum (LUM-983) added by /verify-plan --headless. The 2026-11-10 addendum's rule for `temporal_judge` was not enforced; it is now. Draft: `.cursor/adrs/LUM-983-temporal_judge_on_box.md`. Amends ADR 241 §8.
+- 2026-11-10: Finalised by retrospective.
+- 2026-11-16: Decision addendum (LUM-983) added by verification. The 2026-11-10 addendum's rule for `temporal_judge` was not enforced; it is now. Amends ADR 241 §8.
+- 2026-12-07: References reworded for the public tree (no change to the decision).
 
 ## Decision addendum (2026-11-10, before merge)
 
@@ -80,7 +79,7 @@ The 2026-11-10 addendum made `temporal_judge` `local_only`, but the resolver did
 
 **Decision.** For a destructive task that is also `local_only`, the first listed entry is used only when it is **proven on-box**: it is found in one `_ModelLookup`, and `is_on_box_local(name, cfg=cfg)` is true. Otherwise the task uses its code default (`resolved_from="default"`): that covers an off-box entry, a host that does not resolve, an entry that is not found, and a lookup or on-box check that raises. The task still never moves to a later entry. There is still no key, privacy or switched-off check, so an on-box entry that is keyless, blocked or switched off fails at the call site into `judge_failed` (ADR 241 §8). One private helper, `_destructive_choice` in `orchestrator/services/task_models.py`, encodes the rule for both `resolve_task_model` and `explain_task`, so admin diagnostics report the model actually used. `resolve_task_model` logs one warning per process per task and reason, then DEBUG for later substitutions; `explain_task` does not spend the warning.
 
-**Alternatives not chosen** (`.cursor/explorations/LUM-983-temporal_judge_on_box.md`): gating only a proven off-box entry (an unknown dynamic alias could come back at the call site on a remote `OLLAMA_URL`); failing closed to `judge_failed` (contradicts the 2026-11-10 addendum and the `-> str` contract); a guard at the call site (diagnostics would stay wrong, and the rule would exist twice); the full skip check (would also swap keyless or blocked entries and read privacy per user).
+**Alternatives not chosen**: gating only a proven off-box entry (an unknown dynamic alias could come back at the call site on a remote `OLLAMA_URL`); failing closed to `judge_failed` (contradicts the 2026-11-10 addendum and the `-> str` contract); a guard at the call site (diagnostics would stay wrong, and the rule would exist twice); the full skip check (would also swap keyless or blocked entries and read privacy per user).
 
 **Consequences.**
 

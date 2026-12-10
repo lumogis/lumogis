@@ -3,11 +3,8 @@
 **Status:** Accepted
 **Created:** 2026-08-10
 **Last updated:** 2026-08-10
-**Decided by:** `/explore LUM-819`, revised through two critique rounds, decided by Thomas, finalised by `/verify-plan`
+**Decided by:** exploration (LUM-819), revised through two critique rounds, decided by Thomas, finalised by verification
 **Linear:** LUM-819 (blocks LUM-173, LUM-89; children LUM-824, LUM-825)
-**Exploration:** `.cursor/explorations/LUM-819-email-search.md`
-**Plan:** `.cursor/plans/LUM-819-email-search.plan.md`
-**Draft mirror:** `.cursor/adrs/email-search.md`
 **Relates:** ADR-207 (the read view whose owner-only posture this inherits), ADR-206 (confirms this is core — it reads no graph), ADR-205 (base email is core and AGPL), migration `041` (the `memories` FTS pattern this follows)
 
 > **This ADR reverses its own first draft.** The 2026-08-09 version decided email search would cover subject, sender and summary only, and would *not* store message text. That was wrong. The reversal is recorded rather than overwritten because the same reasoning is easy to reach for again.
@@ -109,9 +106,10 @@ Precedent the first draft missed: `projection.py` stores extracted *document* te
 
 ## Status history
 
-- 2026-08-09: Draft created by `/explore` LUM-819 — subject/sender/summary only, body storage ruled out.
+- 2026-08-09: Draft created in exploration LUM-819 — subject/sender/summary only, body storage ruled out.
 - 2026-08-09: Revised — retention finding added; provider path reframed from "body text" to "everything not ingested".
 - 2026-08-10: **Reversed.** Body search established as a product requirement; two of the three grounds for ruling out body storage did not survive checking.
-- 2026-08-10: Revised during `/review-plan --arbitrate` (R1 sonnet-5 + R2 fable-5) — backfill primitive named (`fetch_body_bounded`), the metadata-mode promise stated to bind the backfill, and the two-engine divergence recorded as a consequence.
+- 2026-08-10: Revised during plan review (R1 sonnet-5 + R2 fable-5) — backfill primitive named (`fetch_body_bounded`), the metadata-mode promise stated to bind the backfill, and the two-engine divergence recorded as a consequence.
 - 2026-08-10: **Decided (Thomas)** — `'english'` + prefix matching, and per-field match counts, after measuring five options on Postgres 16.
-- 2026-08-10: **Accepted**, finalised by `/verify-plan` after implementation. Implementation confirmed the decision end to end on real Postgres and corrected one shipped defect the unit lane could not see: a literal `%` in a parameterised statement, which made every search 500.
+- 2026-08-10: **Accepted**, finalised by verification after implementation. Implementation confirmed the decision end to end on real Postgres and corrected one shipped defect the unit lane could not see: a literal `%` in a parameterised statement, which made every search 500.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

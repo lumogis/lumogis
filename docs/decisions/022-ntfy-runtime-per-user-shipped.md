@@ -4,16 +4,14 @@
 **Created:** 2026-04-21
 **Last updated:** 2026-05-07
 **Decided by:** as-shipped implementation (retrospective)
-**Finalised by:** /record-retro 2026-04-21 (Claude Opus 4.7)
+**Finalised by:** retrospective 2026-04-21 (Claude Opus 4.7)
 **Plan:** none — shipped before formal plan / verify cycle for this slice
-**Exploration:** *(maintainer-local only; not part of the tracked repository)*
-**Draft mirror:** *(maintainer-local only; not part of the tracked repository)*
 
 ## Context
 
 ADR 018 (`per_user_connector_credentials`) shipped the substrate (encrypted `user_connector_credentials` table, registry, CRUD routes, audit, rotation, backup-export omission, boot-time refusal). Its §D5 locked a rollout order onto real connectors — **testconnector → ntfy → CalDAV → LLM provider keys** — each chunk to be its own plan.
 
-**Step 2 (ntfy)** shipped without going through `/create-plan` → `/verify-plan`. The earlier `/explore per_user_notifier_targets` (2026-04-18) had recommended a different design (Option 2: separate `user_notifier_prefs` sibling table with `NTFY_TOPIC_PREFIX` env), but by the time the work happened the ADR 018 substrate was live, making the sibling table redundant. The chunk landed directly against the substrate.
+**Step 2 (ntfy)** shipped without going through planning → verification. The earlier exploration of per-user notifier targets (2026-04-18) had recommended a different design (Option 2: separate `user_notifier_prefs` sibling table with `NTFY_TOPIC_PREFIX` env), but by the time the work happened the ADR 018 substrate was live, making the sibling table redundant. The chunk landed directly against the substrate.
 
 This ADR is the **retrospective** record: it locks the as-built decision so future planners do not re-litigate it, supersedes the prior exploration's Option 2 design, and gives steps 3 (CalDAV — already shipped) and 4 (LLM provider keys — pending) a documented prior-art reference.
 
@@ -89,5 +87,6 @@ The ntfy notifier resolves its delivery config per call from the ADR 018 `user_c
 
 ## Status history
 
-- 2026-05-07: Amendment recorded by `/verify-plan` (**LUM-39** — plan `LUM-39-ntfy-upstream-410-digest-advisory-lock`). **Migration 021** adds **additive** `delivery_paused*` columns on `user_connector_credentials`; **HTTP 410** from the ntfy upstream persists delivery pause metadata on the per-user **`ntfy`** row (when present), **truncated** upstream detail (`TEXT`), **cleared** again on user **PUT**; **`signal_digest`** uses Postgres **`pg_try_advisory_lock` / `pg_advisory_unlock`** keyed **`(8420607, 39)`** so **one uvicorn worker per database** runs the digest body per tick; **`GET /api/v1/me/notifications`** and Lumogis Web expose **paused** channel state (**`delivery_paused_detail`** remains DB-only — not on public credential or notification façade). Wire payload `{url?, topic, token?}` unchanged; zero new env vars in this amendment.
-- 2026-04-21: Finalised by /record-retro (retrospective). Records as-shipped chunk D from the topic-area work that landed alongside ADRs 017–021. Supersedes the prior `per_user_notifier_targets` exploration's Option 2 design (sibling table) — the as-shipped chunk uses the ADR 018 substrate instead. Audit B5 closure bookkeeping in the multi-user audit thread was flagged as a follow-up; not done in this retro.
+- 2026-05-07: Amendment recorded by verification (**LUM-39** — plan `LUM-39-ntfy-upstream-410-digest-advisory-lock`). **Migration 021** adds **additive** `delivery_paused*` columns on `user_connector_credentials`; **HTTP 410** from the ntfy upstream persists delivery pause metadata on the per-user **`ntfy`** row (when present), **truncated** upstream detail (`TEXT`), **cleared** again on user **PUT**; **`signal_digest`** uses Postgres **`pg_try_advisory_lock` / `pg_advisory_unlock`** keyed **`(8420607, 39)`** so **one uvicorn worker per database** runs the digest body per tick; **`GET /api/v1/me/notifications`** and Lumogis Web expose **paused** channel state (**`delivery_paused_detail`** remains DB-only — not on public credential or notification façade). Wire payload `{url?, topic, token?}` unchanged; zero new env vars in this amendment.
+- 2026-04-21: Finalised by retrospective. Records as-shipped chunk D from the topic-area work that landed alongside ADRs 017–021. Supersedes the prior `per_user_notifier_targets` exploration's Option 2 design (sibling table) — the as-shipped chunk uses the ADR 018 substrate instead. Audit B5 closure bookkeeping in the multi-user audit thread was flagged as a follow-up; not done in this retro.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

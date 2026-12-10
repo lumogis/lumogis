@@ -3,7 +3,7 @@
 **Status:** Accepted  
 **Created:** 2026-05-08  
 **Last updated:** 2026-05-08  
-**Decided by:** `/verify-plan` after implementation of `LUM-42-fp049-kg-capability-auth-hardening.plan.md`.
+**Decided by:** verification after implementation (LUM-42).
 
 ## Context
 
@@ -32,4 +32,5 @@ The KG service still enforces **`check_webhook_auth`** (shared secret / insecure
 
 ## Status history
 
-- **2026-05-08:** Finalised by `/verify-plan` — implementation confirmed decision.
+- **2026-05-08:** Finalised by verification — implementation confirmed decision.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

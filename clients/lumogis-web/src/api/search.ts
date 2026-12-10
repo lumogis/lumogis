@@ -142,7 +142,7 @@ export interface ListEntitiesParams {
 }
 
 // Only the kinds a shipping writer produces; extend when a writer exists.
-export type EntityMentionKind = "document" | "chat" | "ai_tool";
+export type EntityMentionKind = "document" | "chat" | "ai_tool" | "note";
 
 export interface EntityMention {
   kind: EntityMentionKind;
@@ -155,6 +155,7 @@ export interface EntityMentionCounts {
   document: number;
   chat: number;
   ai_tool: number;
+  note: number;
 }
 
 export interface EntityMentionsResponse {

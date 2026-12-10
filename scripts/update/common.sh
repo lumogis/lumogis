@@ -27,6 +27,71 @@ _dotenv_value() {
   printf '%s' "$val"
 }
 
+# Rename the graph overlay in ./.env COMPOSE_FILE (docker-compose.premium.yml was renamed
+# to docker-compose.graph.yml). Idempotent; fixed literal swap; backs up .env first.
+# Sets MIGRATED_ENV_BACKUP to the backup path when it changed .env. Pure bash for the
+# rewrite, so CR line endings and a missing final newline survive on any sed.
+migrate_graph_overlay_name() {
+  local old="docker-compose.premium.yml" new="docker-compose.graph.yml"
+  local key_re='^[[:space:]]*(export[[:space:]]+)?COMPOSE_FILE[[:space:]]*[=:]'
+  # A whole entry: bounded by the key's = or :, a separator, a quote, space, # or a path /.
+  local entry_re="^(.*[=:;/\"'[:space:]#])docker-compose\\.premium\\.yml([:;\"'[:space:]#].*)?\$"
+  local tmp backup line eol changed replaced=""
+  MIGRATED_ENV_BACKUP=""
+
+  # The shell value wins over .env, so editing .env would not help it.
+  case "${COMPOSE_FILE:-}" in *"$old"*)
+    die "COMPOSE_FILE in your shell names $old; change it to $new (and in .env if it is there) and run make update again. Nothing was changed." ;;
+  esac
+  [[ -f .env ]] || return 0
+
+  # The temp file holds every .env secret: owner-only, and removed on every exit.
+  tmp="$(umask 077; mktemp .env.migrate.XXXXXX)" || die "cannot create a temporary file; .env is unchanged"
+  # shellcheck disable=SC2064  # expand $tmp now
+  trap "rm -f '$tmp'" EXIT
+  while true; do
+    eol=$'\n'
+    if ! IFS= read -r line; then
+      [[ -n "$line" ]] || break
+      eol=""
+    fi
+    if [[ "$line" =~ $key_re ]]; then
+      while [[ "$line" =~ $entry_re ]]; do
+        line="${BASH_REMATCH[1]}${new}${BASH_REMATCH[2]}"
+        replaced=1
+      done
+    fi
+    printf '%s%s' "$line" "$eol"
+    [[ -n "$eol" ]] || break
+  done <.env >"$tmp"
+
+  # Nothing renamed: leave .env alone, even if the copy differs (a NUL byte is dropped).
+  if [[ -z "$replaced" ]] || cmp -s "$tmp" .env; then
+    rm -f "$tmp"
+    trap - EXIT
+    return 0
+  fi
+
+  # Only COMPOSE_FILE lines may differ, and no line may appear or vanish.
+  changed="$(diff .env "$tmp" | grep -E '^[<>] ' || true)"
+  if [[ "$(wc -l <.env)" -ne "$(wc -l <"$tmp")" ]] \
+    || grep -qvE '^[<>] [[:space:]]*(export[[:space:]]+)?COMPOSE_FILE[[:space:]]*[=:]' <<<"$changed"; then
+    die "renaming the graph overlay in .env failed its check; .env is unchanged"
+  fi
+
+  [[ -w .env ]] || die "cannot write .env; run make update as the user that owns it"
+  backup=".env.bak-$(date -u +%Y%m%dT%H%M%SZ)"
+  [[ ! -e "$backup" ]] || backup="$backup.$$"
+  ( umask 077; cp -p .env "$backup" ) && chmod 600 "$backup" \
+    || die "cannot back up .env; .env is unchanged"
+  # Write into the existing file: a new inode (mv) would lose the owner and any ACL.
+  cat "$tmp" >.env || die "writing .env failed; restore it with: cp $backup .env"
+  rm -f "$tmp"
+  trap - EXIT
+  MIGRATED_ENV_BACKUP="$backup"
+  log "renamed $old to $new in .env COMPOSE_FILE (backup: $backup)"
+}
+
 # Append the generated rollback override to COMPOSE_FILE for image pinning.
 # Exporting COMPOSE_FILE overrides the one in .env, so the .env value (where
 # households set their overlays: ghcr, gpu, falkordb, ...) is carried over first;

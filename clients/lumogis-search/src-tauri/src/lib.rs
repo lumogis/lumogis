@@ -7,6 +7,10 @@ mod auth;
 pub mod commands;
 mod overlay_window;
 mod summon;
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../build_support/foreign_config.rs"]
+mod foreign_config;
 pub mod system_tray;
 
 pub use overlay_window::{enter_overlay_mode_inner, is_wayland_session};
@@ -531,7 +535,7 @@ pub fn shared_setup(
 /// LUM-455 — on Wayland, show the overlay once on cold start (Search only) until the
 /// user has a confirmed recovery path or has opted out, so the silently-failing
 /// in-app global hotkey can never leave an A/B user locked out. Kept in `run()`
-/// (not `shared_setup`) so the Hub's own overlay lifecycle (ADR-089) is untouched.
+/// (not `shared_setup`) so a host app that embeds this crate keeps its own overlay lifecycle.
 #[cfg(feature = "standalone-app")]
 fn wayland_cold_start_show_once(app: &AppHandle) {
     let (wayland, recovery_confirmed, opt_out) = {

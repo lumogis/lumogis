@@ -2,13 +2,11 @@
 # Copyright (C) 2026 Proptagon Pty Ltd
 #
 # publish-image.yml — builds from lumogis/lumogis (public verified
-# source only). Images must not be published from lumogis/lumogis-app.
+# source only). Images are published only from lumogis/lumogis.
 # See LUM-225 and ADR 037.
 #
-# This file is kept in lumogis-app so the public export carries it: the
-# export is an rsync with --delete, which removed a public-only copy in
-# 0.5.0. Every job is guarded on github.repository, so it never runs in
-# lumogis-app (ADR 037, amended 2026-11-14).
+# Every job is guarded on `github.repository == 'lumogis/lumogis'`, so it runs only
+# in this repository (ADR 037, amended 2026-11-14).
 #
 # LUM-980 / LUM-989: six images, everything a household's docker compose pulls
 # (lumogis-graph only once its Compose profile is switched on):

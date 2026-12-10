@@ -4,16 +4,14 @@
 **Created:** 2026-04-26  
 **Last updated:** 2026-04-26  
 **Decided by:** as-shipped implementation (retrospective)  
-**Finalised by:** /record-retro 2026-04-26 (Composer)  
+**Finalised by:** retrospective 2026-04-26 (Composer)  
 **Plan:** none — shipped before formal plan / verify cycle for this slice  
-**Exploration:** *(maintainer-local only; not part of the tracked repository)*  
-**Draft mirror:** *(maintainer-local only; not part of the tracked repository)*
 
 ## Context
 
 Family-LAN and Lumogis Web shipped multi-user auth (`users` table, argon2id hashes, refresh cookie + access JWT). Operators still needed a **supported** way to rotate credentials without database surgery: **self-service** change for signed-in users, **admin** reset for another account, and **shell/CLI** recovery when the UI is unreachable.
 
-This chunk landed as implementation-first work (commit `e8a4925`) without a dedicated `/create-plan` → `/verify-plan` file. Child-plan follow-up **LWAS-1** / reconciliation slug **`lumogis_password_management_foundation`** described the same intent. This ADR records the **as-built** contract so future plans (for example email-based forgot-password) do not contradict the v1 foundation.
+This chunk landed as implementation-first work (commit `e8a4925`) without a dedicated planning → verification file. Child-plan follow-up **LWAS-1** / reconciliation slug **`lumogis_password_management_foundation`** described the same intent. This ADR records the **as-built** contract so future plans (for example email-based forgot-password) do not contradict the v1 foundation.
 
 ## Decision
 
@@ -61,5 +59,6 @@ Lumogis v1 provides **three password mutation paths**, all backed by one service
 
 ## Status history
 
-- **2026-04-26:** Finalised by /record-retro (retrospective) — as-built record for foundation shipped in `e8a4925`.
+- **2026-04-26:** Finalised by retrospective — as-built record for foundation shipped in `e8a4925`.
 - **2026-04-26:** Documentation correction — CLI entry point aligned with the shipped module (`python -m scripts.reset_password` with working directory `orchestrator/`, not `python -m orchestrator.scripts.reset_password`).
+- 2026-12-07: References reworded for the public tree (no change to the decision).

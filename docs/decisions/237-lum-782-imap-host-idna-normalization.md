@@ -3,10 +3,8 @@
 **Created:** 2026-11-07
 **Last updated:** 2026-11-07
 **Decided by:** as-shipped implementation (retrospective)
-**Finalised by:** /record-retro 2026-11-07 (claude-opus-5-5)
+**Finalised by:** retrospective 2026-11-07 (claude-opus-5-5)
 **Plan:** none — shipped before formal plan / verify cycle for this chunk
-**Exploration:** `.cursor/explorations/imap_host_idna_normalization_retro.md`
-**Draft mirror:** `.cursor/adrs/imap_host_idna_normalization.md`
 **Linear:** LUM-782
 **Amends:** ADR-200 (its IDNA revisit condition; the host compare is no longer bare `lower()`)
 
@@ -56,4 +54,5 @@ About 34 new cases across the helper, the compare, the route and the connection 
 
 ## Status history
 
-- 2026-11-07: Finalised by /record-retro (retrospective).
+- 2026-11-07: Finalised by retrospective.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

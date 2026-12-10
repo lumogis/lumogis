@@ -3,9 +3,8 @@
 **Status:** Finalised
 **Created:** 2026-06-22
 **Last updated:** 2026-06-22
-**Decided by:** `/create-plan` + `/review-plan` R1 LUM-334; implemented `claude/lum-334-household-rbac-impl`; finalised by `/verify-plan` 2026-06-22
-**Plan:** `.cursor/plans/archived/LUM-334-household-auth-rbac.plan.md`
-**Linear:** [LUM-334](https://linear.app/lumogis/issue/LUM-334/household-auth-admin-and-member-roles-rbac-enforcement-user-management)
+**Decided by:** planning + plan review R1 LUM-334; implemented `claude/lum-334-household-rbac-impl`; finalised by verification 2026-06-22
+**Linear:** LUM-334
 
 ## Context
 
@@ -34,9 +33,9 @@ Migration **035** was already taken by LUM-511 ingest progress; this chunk ships
 
 ## Consequences
 
-**Positive:** LUM-473 appliance multi-user on loopback can rely on audited enforcement; Chunk B consumes `last_seen_at`; scope publish cannot silently fail open.
+**Positive:** LUM-473 multi-user on loopback can rely on audited enforcement; Chunk B consumes `last_seen_at`; scope publish cannot silently fail open.
 
-**Limits:** Plan-listed `last_seen_at` API/throttle/migration tests were not all shipped in the branch — P2 follow-up under LUM-334 or Chunk B verify (see verify-plan adequacy notes). Route introspection tests must use `_iter_api_routes` (FastAPI `_IncludedRouter` nesting).
+**Limits:** Plan-listed `last_seen_at` API/throttle/migration tests were not all shipped in the branch — P2 follow-up under LUM-334 or Chunk B verify (see verification adequacy notes). Route introspection tests must use `_iter_api_routes` (FastAPI `_IncludedRouter` nesting).
 
 **Coordination:** Unblocks LUM-473; Chunk B (LUM-520) surfaces “Member” / “Last active” in Lumogis Web.
 
@@ -50,4 +49,6 @@ Migration **035** was already taken by LUM-511 ingest progress; this chunk ships
 
 - 2026-06-22: Plan ready after arbitration R1 (`p0=0`, `p1=0`).
 - 2026-06-22: Implemented on `claude/lum-334-household-rbac-impl`; merged to `dev` with migration renumber **036**.
-- 2026-06-22: Finalised by `/verify-plan` — ADR-112; test fix for `_iter_api_routes`.
+- 2026-06-22: Finalised by verification — ADR-112; test fix for `_iter_api_routes`.
+- 2026-12-07: public-boundary wording (LUM-1065)
+- 2026-12-07: References reworded for the public tree (no change to the decision).

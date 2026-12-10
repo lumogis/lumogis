@@ -154,7 +154,7 @@ test("capture main screens", async ({ browser }) => {
 
   await page.goto("/capture");
   await waitForShell(page);
-  await page.getByTestId("quick-capture-page").waitFor({ timeout: 15_000 });
+  await page.getByTestId("capture-page").waitFor({ timeout: 15_000 });
   await capture(page, "07-capture.png");
 
   await page.goto("/approvals");

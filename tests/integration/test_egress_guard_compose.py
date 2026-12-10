@@ -56,7 +56,7 @@ import pytest
 pytestmark = [pytest.mark.integration, pytest.mark.slow]
 
 _ROOT = Path(__file__).resolve().parents[2]
-_COMPOSE = "docker-compose.egress-guard-test.yml"
+_COMPOSE = "tests/compose/docker-compose.egress-guard-test.yml"
 _PROJECT = "lum572-egress-guard"
 
 # Reachable on the compose network, named by nothing build_allowlist reads.
@@ -89,7 +89,17 @@ if not _docker_available():
 
 def _compose(*args: str, check: bool = True) -> subprocess.CompletedProcess:
     return subprocess.run(
-        ["docker", "compose", "-p", _PROJECT, "-f", _COMPOSE, *args],
+        [
+            "docker",
+            "compose",
+            "--project-directory",
+            str(_ROOT),
+            "-p",
+            _PROJECT,
+            "-f",
+            _COMPOSE,
+            *args,
+        ],
         cwd=str(_ROOT),
         capture_output=True,
         text=True,

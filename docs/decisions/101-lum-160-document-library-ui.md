@@ -8,7 +8,7 @@
 **Status:** Finalised
 **Created:** 2026-06-15
 **Last updated:** 2026-06-18
-**Decided by:** /explore --headless LUM-160; finalised by /verify-plan 2026-06-15
+**Decided by:** exploration (LUM-160); finalised by verification 2026-06-15
 
 ## Context
 
@@ -27,8 +27,6 @@ Ship the document library by reusing the LUM-162 blueprint in one chunk:
 
 ## Alternatives considered
 
-See `.cursor/explorations/LUM-160-document-library-ui.md` and `.cursor/adrs/LUM-160-document-library-ui.md`.
-
 ## Consequences
 
 - **Easier:** trust surface (true delete) + visibility ship together; LUM-175 inherits `/documents/:documentId` identity; no migration or new Docker services.
@@ -37,12 +35,13 @@ See `.cursor/explorations/LUM-160-document-library-ui.md` and `.cursor/adrs/LUM-
 
 ## Status history
 
-- 2026-06-15: Draft created by /explore --headless LUM-160
+- 2026-06-15: Draft created in exploration (LUM-160)
 - 2026-06-15: Plan arbitration R1 — SSE debounce isolation, user-scoped entity counts, orphan-entity v1 policy
-- 2026-06-15: Finalised by /verify-plan — implementation confirmed (LUM-160)
+- 2026-06-15: Finalised by verification — implementation confirmed (LUM-160)
 - 2026-06-18: Amended — LUM-500 partial-failure reconciliation (tombstone + retry)
 - 2026-06-18: Amended — LUM-501 orphan-entity inline GC (Postgres + Qdrant entities)
 - 2026-07-07: **LUM-157 shipped** — share/unpublish UI + shared Qdrant content projection; canonical record **[ADR 155](155-lum-157-document-content-projection.md)**. The Decision bullet "LUM-157 deferred" and Coordination note are historical for this chunk only.
+- 2026-12-07: References reworded for the public tree (no change to the decision).
 
 ---
 

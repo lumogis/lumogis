@@ -119,7 +119,7 @@ RUN rm -rf /app/tests /app/conftest.py /app/.dockerignore /app/requirements-dev.
 
 # The KG service is graph-only; bind only its private port. Compose maps it
 # to the internal Docker network, never to the host (no `ports:` entry in
-# docker-compose.premium.yml — see the plan §F2).
+# docker-compose.graph.yml — see the plan §F2).
 EXPOSE 8001
 
 USER lumogis

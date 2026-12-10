@@ -3102,6 +3102,6 @@ def export_data(request: Request):
         detail={
             "error": "deprecated",
             "successor": "POST /api/v1/me/export",
-            "see": ".cursor/plans/per_user_backup_export.plan.md",
+            "see": "docs/guides/per-user-export-format.md",
         },
     )

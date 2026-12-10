@@ -2,8 +2,8 @@
 
 **Status:** Finalised
 **Created:** 2026-06-15
-**Finalised:** 2026-06-15 (`/verify-plan` — **LUM-342**)
-**Decided by:** `/explore LUM-342`; plan arbitration R1; implementation verified against `LUM-342-doctor-compose-restart-unhealthy.plan.md`. Parent context: **ADR-061** / **ADR-065** (LUM-320 slice 1).
+**Finalised:** 2026-06-15 (verification — **LUM-342**)
+**Decided by:** exploration (LUM-342); plan arbitration R1; implementation verified. Parent context: **ADR-061** / **ADR-065** (LUM-320 slice 1).
 
 ## Context
 
@@ -40,6 +40,7 @@ Add a fourth safelisted repair kind **`compose_restart_service`**: when `docker 
 
 ## Status history
 
-- 2026-06-15: Draft created by `/explore` (LUM-342).
-- 2026-06-15: Revised during `/review-plan --arbitrate` R1 — S-miss → `error` divergence; stateful DB acceptance.
-- 2026-06-15: Finalised by `/verify-plan` — implementation confirmed; canonical copy here.
+- 2026-06-15: Draft created in exploration (LUM-342).
+- 2026-06-15: Revised during plan review R1 — S-miss → `error` divergence; stateful DB acceptance.
+- 2026-06-15: Finalised by verification — implementation confirmed; canonical copy here.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

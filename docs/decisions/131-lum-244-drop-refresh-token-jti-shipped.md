@@ -8,15 +8,11 @@
 
 **Decided by:** as-shipped implementation (retrospective)
 
-**Finalised by:** /record-retro 2026-06-24
+**Finalised by:** retrospective 2026-06-24
 
 **Plan:** none — shipped on `claude/blissful-cerf-293p51` before formal plan / verify for this slice
 
-**Exploration:** `.cursor/explorations/lum-244-drop-refresh-token-jti-retro.md`
-
-**Draft mirror:** `.cursor/adrs/lum_244_drop_refresh_token_jti.md`
-
-**Linear:** [LUM-244](https://linear.app/lumogis/issue/LUM-244) (child of [LUM-29](https://linear.app/lumogis/issue/LUM-29); umbrella [LUM-51](https://linear.app/lumogis/issue/LUM-51))
+**Linear:** LUM-244 (child of LUM-29; umbrella LUM-51)
 
 **Extends:** [ADR 041](041-jwt-access-token-revocation-multi-device-sessions.md) (closes the dual-write downgrade window)
 
@@ -77,9 +73,10 @@ LUM-244 tracks removal of that column after a safe release window. Six releases 
 ## Linear linkage (Product OS)
 
 - **Existing issue:** LUM-244
-- **Recommended closure:** `/linear-update apply-closure LUM-244 --done` with evidence SHA on `dev` and this ADR.
+- **Recommended closure:** tracker update (LUM-244) with evidence SHA on `dev` and this ADR.
 
 ## Status history
 
 - 2026-06-23: Shipped on `claude/blissful-cerf-293p51` (migration 037 + ADR 041 amend).
-- 2026-06-24: Finalised by `/record-retro` (retrospective ADR + exploration on integrated `dev`).
+- 2026-06-24: Finalised by retrospective (ADR and exploration on integrated `dev`).
+- 2026-12-07: References reworded for the public tree (no change to the decision).

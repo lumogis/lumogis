@@ -53,6 +53,7 @@ from models.webhook import DocumentSharedPayload
 from models.webhook import SharedEntityRef
 
 import config
+from services import entities as entity_service
 
 _log = logging.getLogger(__name__)
 
@@ -218,38 +219,17 @@ def prune_stale_document_entity_relations(
 ) -> list[str]:
     """Drop DOCUMENT relations for ``file_path`` not in the current extraction set.
 
-    Re-ingest only INSERTs new ``entity_relations`` rows (``ON CONFLICT DO
-    NOTHING``); without this prune, ``_extracted_personal_entities`` would keep
-    returning entities dropped by the latest extraction. Returns the personal
-    ``entity_id`` values whose relations were removed (the prior-minus-new diff).
+    Without this prune, ``_extracted_personal_entities`` would keep returning
+    entities dropped by the latest extraction. Returns the personal ``entity_id``
+    values whose relations were removed (the prior-minus-new diff).
     """
-    if not file_path or not owner_user_id:
-        return []
-    rows = ms.fetch_all(
-        """
-        SELECT source_id
-        FROM entity_relations
-        WHERE evidence_type = 'DOCUMENT'
-          AND evidence_id = %s
-          AND user_id = %s
-          AND NOT (source_id = ANY(%s::uuid[]))
-        """,
-        (file_path, owner_user_id, keep_entity_ids or []),
+    return entity_service.prune_stale_entity_relations(
+        ms,
+        evidence_type="DOCUMENT",
+        evidence_id=file_path,
+        user_id=owner_user_id,
+        keep_entity_ids=keep_entity_ids,
     )
-    if not rows:
-        return []
-    removed = [str(r["source_id"]) for r in rows]
-    ms.execute(
-        """
-        DELETE FROM entity_relations
-        WHERE evidence_type = 'DOCUMENT'
-          AND evidence_id = %s
-          AND user_id = %s
-          AND source_id = ANY(%s::uuid[])
-        """,
-        (file_path, owner_user_id, removed),
-    )
-    return removed
 
 
 def plan_document_entity_retraction(

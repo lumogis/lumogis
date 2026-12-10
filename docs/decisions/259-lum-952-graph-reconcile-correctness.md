@@ -3,11 +3,8 @@
 **Status:** Finalised
 **Created:** 2026-11-11
 **Last updated:** 2026-11-12
-**Decided by:** /explore LUM-952 + Thomas (2026-11-11), /review-plan R1
-**Finalised by:** /verify-plan 2026-11-12 (claude-opus-5-5)
-**Plan:** `.cursor/plans/LUM-952-graph-reconcile-correctness.plan.md`
-**Draft mirror:** `.cursor/adrs/LUM-952-graph-reconcile-correctness.md`
-**Exploration:** `.cursor/explorations/LUM-952-graph-reconcile-correctness.md`
+**Decided by:** exploration (LUM-952) + Thomas (2026-11-11), plan review R1
+**Finalised by:** verification 2026-11-12 (claude-opus-5-5)
 **Linear:** LUM-952 (absorbs LUM-953, LUM-956)
 
 ## Context
@@ -57,8 +54,9 @@ The graph service's daily reconcile has three defects found by LUM-54's live tes
 
 ## Status history
 
-- 2026-11-12: Finalised by /verify-plan. Implementation added the empty-live-set refusal, honest delete counts, a deterministic pair-cap order, the reconcile-path temporal timestamp, the stub-entity skip, and recount scope tolerance for LUM-961. All of these came from code review or verification, within the decision above.
+- 2026-11-12: Finalised by verification. Implementation added the empty-live-set refusal, honest delete counts, a deterministic pair-cap order, the reconcile-path temporal timestamp, the stub-entity skip, and recount scope tolerance for LUM-961. All of these came from code review or verification, within the decision above.
 
-- 2026-11-11: Draft by /explore LUM-952 (claude-opus-5-5).
-- 2026-11-11: Revised at /review-plan --arbitrate R1. Projection writes are monotone, with the recount as the only lowering path; the guard covers personal labels only; deletes are batched by id; the evidence index migration was added; the page wording was made accurate.
+- 2026-11-11: Draft in exploration (LUM-952) (claude-opus-5-5).
+- 2026-11-11: Revised at plan review (round 1). Projection writes are monotone, with the recount as the only lowering path; the guard covers personal labels only; deletes are batched by id; the evidence index migration was added; the page wording was made accurate.
 - 2026-11-11: Revised after Thomas's questions. The stop-list decision changed from "share via a mount" to "remove the dead copy", and the guard thresholds and threshold choice were recorded.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

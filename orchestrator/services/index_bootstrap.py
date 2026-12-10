@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Proptagon Pty Ltd
-"""Bundled Hub bootstrap: library scan progress for ``GET /healthz``."""
+"""Index bootstrap: library scan progress for ``GET /healthz``."""
 
 from __future__ import annotations
 
@@ -93,7 +93,7 @@ def _file_index_count() -> int:
 def prior_library_index_exists() -> bool:
     """True when ``file_index`` already has rows for the ingest-path owner.
 
-    Used by bundled Hub cold start: ``LUMOGIS_DEFER_LIBRARY_INDEX`` must still
+    Used by a first-run wizard's cold start: ``LUMOGIS_DEFER_LIBRARY_INDEX`` must still
     block the first wizard scan, but after onboarding a Core restart should
     resync files added while the app was fully quit (watchers only see live
     events).

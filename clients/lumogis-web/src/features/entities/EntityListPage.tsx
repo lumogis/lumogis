@@ -73,7 +73,7 @@ export function DeletedNotice({ deleted }: { deleted: EntityDeleteResponse }): J
   const joined =
     names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : names[0];
   return (
-    <Alert className="mb-4 max-w-2xl" role="status" data-testid="entity-deleted-notice">
+    <Alert className="mb-4" role="status" data-testid="entity-deleted-notice">
       <AlertDescription className="flex flex-col gap-1">
       <p className="m-0">
         {names.length > 0
@@ -168,7 +168,7 @@ export function EntityListPage(): JSX.Element {
       {!loadFailed && counts && allCount === 0 && !filtered && (
         <EmptyState
           title="Lumogis hasn't learned anything yet"
-          helperText="Add documents, chat, or capture a note. People, organisations, projects and ideas it finds will show up here."
+          helperText="Add documents, chat, or write a note. People, organisations, projects and ideas it finds will show up here."
           actions={[{ label: "Add documents", href: "/documents", primary: true }]}
         />
       )}
@@ -224,7 +224,7 @@ export function EntityListPage(): JSX.Element {
           {items.length === 0 ? (
             <p className="text-sm text-muted-foreground">Nothing matches this filter.</p>
           ) : (
-            <ul role="list" className="m-0 flex max-w-2xl list-none flex-col divide-y divide-border p-0">
+            <ul role="list" className="m-0 flex list-none flex-col divide-y divide-border p-0">
               {items.map((e) => (
                 <EntityRow key={e.entity_id} entity={e} />
               ))}
@@ -232,7 +232,7 @@ export function EntityListPage(): JSX.Element {
           )}
 
           {q.isFetchNextPageError && (
-            <Alert variant="destructive" className="mt-3 max-w-2xl">
+            <Alert variant="destructive" className="mt-3">
               <AlertDescription>Couldn't load more. Try again.</AlertDescription>
             </Alert>
           )}

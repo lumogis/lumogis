@@ -113,12 +113,11 @@ def test_approvals_pending_without_bearer_returns_401(api_anon: httpx.Client):
 
 
 @pytest.mark.public_rc
-def test_capture_blank_text_returns_422(api):
-    """Whitespace-only text normalizes to empty — service rejects before insert."""
+def test_capture_blank_text_creates_an_empty_note(api):
+    """Whitespace-only text is an empty note: accepted since 0.17.0, nothing to recall."""
     r = api.post(
         "/api/v1/captures",
         json={"text": " \n\t ", "client_id": str(uuid.uuid4())},
     )
-    assert r.status_code == 422
-    body = r.json()
-    assert body.get("detail", {}).get("error") == "capture_requires_text_or_url"
+    assert r.status_code == 201, r.text
+    assert r.json().get("status") == "indexed"

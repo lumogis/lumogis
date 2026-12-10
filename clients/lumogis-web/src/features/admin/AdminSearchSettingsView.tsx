@@ -120,7 +120,7 @@ export function AdminSearchSettingsView(): JSX.Element {
   if (q.isPending) {
     return (
       <div data-testid="retrieval-settings-page">
-        <LoadingPlaceholder label="Loading search settings…" className="max-w-2xl">
+        <LoadingPlaceholder label="Loading search settings…">
           <SkeletonText lines={4} />
         </LoadingPlaceholder>
       </div>
@@ -197,8 +197,8 @@ export function AdminSearchSettingsView(): JSX.Element {
         {savedNeedsManualRestart && !stackControlReachable ? (
           <Alert role="status" className="mt-3">
             <AlertDescription>
-              Settings saved. Restart Lumogis manually (Docker: recreate the
-              Lumogis container; Lumogis Server: restart from the server tray or supervisor).
+              Settings saved. Restart Lumogis manually to apply them (Docker: recreate the
+              Lumogis container).
             </AlertDescription>
           </Alert>
         ) : null}
@@ -241,7 +241,7 @@ export function AdminSearchSettingsView(): JSX.Element {
         </div>
       </PageSection>
 
-      <Collapsible className="max-w-2xl">
+      <Collapsible>
         <CollapsibleTrigger
           render={<Button type="button" variant="ghost" size="sm" className="-ml-2 group/trigger" />}
         >

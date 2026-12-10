@@ -9,7 +9,7 @@
 # PR head code with elevated token exposure. Fork PRs must stay on pull_request.
 #
 # Third-party Actions: immutable SHA pins only (ADR 037).
-# Kept in lumogis-app for the export; every job is guarded on github.repository.
+# Every job is guarded on `github.repository == 'lumogis/lumogis'`, so it runs only in this repository.
 
 name: Attestation guard
 

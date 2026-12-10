@@ -3,8 +3,8 @@
 **Status:** Accepted
 **Created:** 2026-05-16
 **Last updated:** 2026-05-17
-**Decided by:** `/explore --headless` (draft); `/review-plan --arbitrate` R1; **`/verify-plan`** finalisation
-**Linear:** [LUM-243](https://linear.app/lumogis/issue/LUM-243/p2-per-request-sid-lookup-for-immediate-per-device-access-token) (extends [ADR 041](041-jwt-access-token-revocation-multi-device-sessions.md) / **LUM-29**)
+**Decided by:** exploration (draft); plan review R1; verification finalisation
+**Linear:** LUM-243 (extends [ADR 041](041-jwt-access-token-revocation-multi-device-sessions.md) / **LUM-29**)
 
 ## Context
 
@@ -26,7 +26,7 @@ Multi-worker coherence was **LUM-30** (same class of problem as **`_TOKEN_VER_CA
 
 ## Alternatives Considered
 
-See draft history and `.cursor/explorations/archived/LUM-243-sid-revocation-lookup.md`: unconditional DB lookup (Option 1), Bloom/Cuckoo filters, **`LISTEN/NOTIFY`**, status quo until access TTL — rejected per exploration.
+Alternatives: unconditional DB lookup (Option 1), Bloom/Cuckoo filters, **`LISTEN/NOTIFY`**, status quo until access TTL — rejected per exploration.
 
 ## Consequences
 
@@ -37,6 +37,7 @@ See draft history and `.cursor/explorations/archived/LUM-243-sid-revocation-look
 ## Status history
 
 - **2026-08-15:** Cross-worker staleness caveat retired (LUM-832) — LUM-30 was cancelled 2026-08-11 and multi-worker is now a boot refusal, so the `sid` LRU has no second process to diverge from.
-- **2026-05-17:** Finalised by **`/verify-plan`** — implementation confirmed; canonical copy under **`docs/decisions/`**.
-- **2026-05-17:** Draft revised during **`/review-plan --arbitrate` R1** — **`users.py`** / **`delete_user`** invalidation, **`_TTLSidLRU`**, exception-no-**`put`** rule; dropped **`invalidate_sid_cache_for_user`** from Decision text.
-- **2026-05-16:** Draft created by **`/explore --headless`** — Option 2 (TTL LRU mirroring **`_TTLVersionLRU`**).
+- **2026-05-17:** Finalised by verification — implementation confirmed; canonical copy under **`docs/decisions/`**.
+- **2026-05-17:** Draft revised during **plan review R1** — **`users.py`** / **`delete_user`** invalidation, **`_TTLSidLRU`**, exception-no-**`put`** rule; dropped **`invalidate_sid_cache_for_user`** from Decision text.
+- **2026-05-16:** Draft created in exploration — Option 2 (TTL LRU mirroring **`_TTLVersionLRU`**).
+- 2026-12-07: References reworded for the public tree (no change to the decision).

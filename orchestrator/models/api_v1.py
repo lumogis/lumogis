@@ -320,10 +320,10 @@ class EntityListResponse(BaseModel):
 
 
 # Only kinds a shipping writer of ``entity_relations`` produces (DOCUMENT from
-# ingest, SESSION from session end, MEMORY from the MCP write tools). Add note /
-# voice-memo kinds here when a writer emits NOTE / AUDIO evidence — considered,
-# not filed (LUM-161).
-MentionKind = Literal["document", "chat", "ai_tool"]
+# ingest, SESSION from session end, MEMORY from the MCP write tools, NOTE from
+# "Learn from this note"). Add a voice-memo kind here when a writer emits AUDIO
+# evidence — considered, not filed (LUM-161).
+MentionKind = Literal["document", "chat", "ai_tool", "note"]
 
 
 class EntityMention(BaseModel):
@@ -339,6 +339,7 @@ class EntityMentionCounts(BaseModel):
     document: int = 0
     chat: int = 0
     ai_tool: int = 0
+    note: int = 0
 
 
 class EntityMentionsResponse(BaseModel):
@@ -786,9 +787,8 @@ class CaptureTextRequest(BaseModel):
 class CaptureCreateRequest(BaseModel):
     """Canonical body for ``POST /api/v1/captures``.
 
-    ``text`` and ``url`` are both optional individually; at least one of
-    them must be provided (or a subsequent ``POST …/attachments`` call
-    must supply the media). ``client_id`` is the wire name for the
+    Every field is optional: an empty note is valid (a photo or recording is
+    attached before there are words). ``client_id`` is the wire name for the
     client-generated UUID stored as ``local_client_id`` in the DB —
     used for idempotent replay (plan §7, MVP freeze 2026-04-29).
     """
@@ -804,30 +804,46 @@ class CaptureCreateRequest(BaseModel):
     tags: _TagList = None
 
     @model_validator(mode="after")
-    def _require_content(self) -> "CaptureCreateRequest":
-        if self.text is None and self.url is None:
-            raise ValueError("at least one of 'text' or 'url' is required")
+    def _cap_tag_count(self) -> "CaptureCreateRequest":
         if self.tags is not None and len(self.tags) > 20:
             raise ValueError("at most 20 tags")
         return self
 
 
 class CapturePatchRequest(BaseModel):
-    """Body for ``PATCH /api/v1/captures/{id}`` — pending captures only."""
+    """Body for ``PATCH /api/v1/captures/{id}``.
+
+    Any capture. ``in_chat`` switches the note in or out of chat and ``pinned``
+    pins or unpins it; leave either out to keep it as it is (``null`` is
+    rejected).
+    """
 
     model_config = _REQ
     text: Optional[str] = Field(default=None, max_length=32_000)
     title: Optional[str] = Field(default=None, max_length=256)
     url: Optional[str] = Field(default=None, max_length=2048)
     tags: _TagList = None
+    in_chat: Optional[bool] = None
+    pinned: Optional[bool] = None
+
+    @model_validator(mode="after")
+    def _switches_are_never_null(self) -> "CapturePatchRequest":
+        for name in ("in_chat", "pinned"):
+            if name in self.model_fields_set and getattr(self, name) is None:
+                raise ValueError(f"'{name}' must be true or false")
+        return self
 
 
 class CaptureCreated(BaseModel):
-    """Success response for capture create (``201 Created``)."""
+    """Success response for capture create (``201 Created``).
+
+    ``status`` is legacy: a new capture is ``indexed``. A replay reports the
+    existing row's status.
+    """
 
     model_config = _RES
     capture_id: str
-    status: Literal["pending"]
+    status: Literal["pending", "indexed"]
 
 
 class CaptureAttachmentSummary(BaseModel):
@@ -858,11 +874,20 @@ class CaptureTranscriptSummary(BaseModel):
     updated_at: datetime
 
 
+LearnStatus = Literal["never", "learning", "learned", "changed", "failed"]
+
+
 class CaptureDetail(BaseModel):
     """Full capture row with nested attachment and transcript summaries.
 
     Returned by ``GET /api/v1/captures/{id}``, ``PATCH …``, and
     ``POST …/index`` (plan §12.4).
+
+    ``status`` is legacy: every capture is ``indexed`` since LUM-977 step 2a.
+    ``in_chat`` says whether chat may use the note; ``recall_state`` is
+    ``catching_up`` while chat does not yet match the saved note.
+    ``learn_status`` is "Learn from this note": the server computes it, and clients
+    must not work out "changed" themselves (it covers transcripts and the URL).
     """
 
     model_config = _RES
@@ -880,6 +905,11 @@ class CaptureDetail(BaseModel):
     updated_at: datetime
     captured_at: Optional[datetime] = None
     indexed_at: Optional[datetime] = None
+    in_chat: bool = True
+    recall_state: Literal["current", "catching_up"] = "current"
+    pinned: bool = False
+    learn_status: LearnStatus = "never"
+    learned_at: Optional[datetime] = None  # last successful Learn
     attachments: List[CaptureAttachmentSummary] = []
     transcripts: List[CaptureTranscriptSummary] = []
 
@@ -896,10 +926,25 @@ class CaptureListItem(BaseModel):
     url: Optional[str] = None
     # LUM-606: surfaced so the inbox can show why a failed capture failed
     last_error: Optional[str] = None
+    in_chat: bool = True
+    recall_state: Literal["current", "catching_up"] = "current"
+    pinned: bool = False
+    learned: bool = False  # learned at least once; "changed" shows on the note only
     attachment_count: int = 0
     transcript_count: int = 0
     created_at: datetime
     updated_at: datetime
+
+
+class NoteLearnResponse(BaseModel):
+    """Answer to ``POST /api/v1/captures/{id}/learn``.
+
+    ``unavailable`` = no model may read the member's notes; clients say Learn is not
+    available, it is not an error.
+    """
+
+    model_config = _RES
+    status: Literal["queued", "pending", "up_to_date", "empty", "unavailable"]
 
 
 class CaptureListResponse(BaseModel):
@@ -910,6 +955,23 @@ class CaptureListResponse(BaseModel):
     total: int
     limit: int
     offset: int
+
+
+class OlderNotesOffer(BaseModel):
+    """Notes from before notes went into chat by themselves.
+
+    ``GET``: how many are still on offer. ``POST``: how many the answer changed.
+    """
+
+    model_config = _RES
+    count: int
+
+
+class OlderNotesAnswer(BaseModel):
+    """The member's one-time answer to the older-notes offer."""
+
+    model_config = _REQ
+    use_in_chat: bool
 
 
 class CaptureTranscribeRequest(BaseModel):
@@ -2449,6 +2511,8 @@ __all__ = [
     "VapidPublicKeyResponse",
     "CaptureTextRequest",
     "CaptureCreated",
+    "OlderNotesAnswer",
+    "OlderNotesOffer",
     "MeToolsItem",
     "MeToolsSummary",
     "MeToolsResponse",

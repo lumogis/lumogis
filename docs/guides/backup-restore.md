@@ -25,7 +25,7 @@ The **Backups** section of **Settings → Health and backups** (admins) shows th
 
 The file copy is the workspace folder (`WORKSPACE_HOST_DIR`, default `./ai-workspace`) minus `backups/` and `mcp/`. Anything Lumogis writes under the workspace is covered; a path you moved outside it (`LUMOGIS_UPLOADS_PATH`, `LUMOGIS_INBOX_PATH`, `CAPTURE_MEDIA_ROOT`, `STOP_ENTITIES_PATH`) is listed as not covered, with its location.
 
-The stop-entities list is the phrase list an admin edits on the knowledge graph settings page. Before LUM-922 it lived inside the orchestrator container and was lost on every recreate; on its first boot the orchestrator copies the shipped list to `config/stop_entities.txt` once and never overwrites it after that. `make update` and `make build` first copy a list that was edited inside the old container (`make rescue-stop-entities` runs that step alone). A restore puts your list back over the shipped one, which is moved to `restore-displaced/`.
+The stop-entities list is the phrase list an admin edits on the knowledge graph settings page. In earlier releases it lived inside the orchestrator container and was lost on every recreate; on its first boot the orchestrator copies the shipped list to `config/stop_entities.txt` once and never overwrites it after that. `make update` and `make build` first copy a list that was edited inside the old container (`make rescue-stop-entities` runs that step alone). A restore puts your list back over the shipped one, which is moved to `restore-displaced/`.
 
 `quarantine/` (inbox files that failed to ingest) is backed up and restored on purpose: it is household data waiting for a person, and restored files go back to `quarantine/`, never into the inbox.
 
@@ -54,11 +54,11 @@ backups/
       postgres.dump
       qdrant/*.snapshot
       falkordb/dump.rdb   # when graph enabled
-      files/workspace/    # uploads, inbox, captures (LUM-892)
+      files/workspace/    # uploads, inbox, captures
       files.list          # sha256 of every file (sha256sum -c format)
       files.inodes        # hash cache for the next snapshot (no file names)
   backup_*.zip            # legacy logical exports (POST /backup) — not DR
-  users/                  # per-user export archives (LUM-35)
+  users/                  # per-user export archives
 ```
 
 Inside containers:
@@ -68,7 +68,7 @@ Inside containers:
 
 ### Files in a snapshot
 
-- **One physical copy of each unchanged file.** Snapshots are hard-linked against the previous one (`rsync --link-dest`), so a daily backup of a large library adds only what changed. Hard links protect against deletion and overwrite, **not against disk failure**: that is the job of an offsite copy (LUM-489). Run `make backup-verify ARGS="/backups/snapshots/<snapshot-id> --deep"` by hand about once a month; it re-reads every file against `files.list`. Nothing schedules it, because a full read of the library every week costs too much on a household disk. A snapshot that failed verification is never used as the base of the next one, so the next backup is a full copy from the workspace and corruption is not carried forward.
+- **One physical copy of each unchanged file.** Snapshots are hard-linked against the previous one (`rsync --link-dest`), so a daily backup of a large library adds only what changed. Hard links protect against deletion and overwrite, **not against disk failure**: that is the job of an offsite copy. Run `make backup-verify ARGS="/backups/snapshots/<snapshot-id> --deep"` by hand about once a month; it re-reads every file against `files.list`. Nothing schedules it, because a full read of the library every week costs too much on a household disk. A snapshot that failed verification is never used as the base of the next one, so the next backup is a full copy from the workspace and corruption is not carried forward.
 - **Snapshot files are owned by root and read-only on purpose.** The orchestrator mounts the backup folder read-write, and hard links make every retained snapshot share one file, so a single write would change them all. Do not `chmod` or `chown` files inside `snapshots/`.
 - **Filesystems.** The backup folder must support hard links. On CIFS/NTFS shares (and some Docker Desktop binds) the copy is retried without owner and permission changes; if hard links are missing too, each snapshot is a full copy and the log says so (`hard links unavailable`). If the copy still fails, the snapshot keeps the databases and the card shows the files as missing from the backup.
 - **Where to put the backup folder.** The default `ai-workspace/backups`, or a folder **outside** the workspace. Never another folder inside it: the backup excludes it, but the orchestrator's ownership repair walks it on every boot.
@@ -95,7 +95,7 @@ Captures live in `<workspace>/captures` (`ai-workspace/captures` by default). Be
 
 ## Restore procedure
 
-1. **Stop** `orchestrator`, `lumogis-web` and, when the knowledge graph is on, `falkordb`: `docker compose stop orchestrator lumogis-web falkordb`. Restore probes `/healthz` on the first two and pings FalkorDB, and **refuses** if any of them still responds (override only for maintainer scripts: `RESTORE_SKIP_QUIESCE=1`). FalkorDB must be stopped *before* the restore: a running FalkorDB saves its current graph over the restored `dump.rdb` when it stops, and the restored graph is lost without an error (LUM-999).
+1. **Stop** `orchestrator`, `lumogis-web` and, when the knowledge graph is on, `falkordb`: `docker compose stop orchestrator lumogis-web falkordb`. Restore probes `/healthz` on the first two and pings FalkorDB, and **refuses** if any of them still responds (override only for maintainer scripts: `RESTORE_SKIP_QUIESCE=1`). FalkorDB must be stopped *before* the restore: a running FalkorDB saves its current graph over the restored `dump.rdb` when it stops, and the restored graph is lost without an error.
 2. Run `make restore SNAPSHOT=<id>` and confirm with `--yes`. It runs the backup container with `--no-deps`, so Compose does not start FalkorDB again for it; Postgres and Qdrant stay running. Restoring a snapshot an **older** release took, over a newer database, needs `--reset-schema`. Follow [Upgrading § Going back](../deployment/upgrading.md#going-back).
 3. If the snapshot manifest includes FalkorDB (not `skipped`), restore copies `dump.rdb` **even when graph is currently disabled** — match the snapshot, not today's `GRAPH_MODE`.
 4. Start the stack again with `docker compose up -d`. FalkorDB loads the restored `dump.rdb` as it starts. Never *restart* a running FalkorDB to load a restored dump.
@@ -107,7 +107,7 @@ Restore order: Postgres → Qdrant (recreate collections from manifest meta, upl
 
 A snapshot made before file backup (schema 1) restores the databases only; restore logs `snapshot holds no files` and, after the stack starts, the card warns about documents missing from disk.
 
-**Data folder markers (LUM-970).** Core refuses to start when a data folder it marked no longer has its `.lumogis-folder` marker, or holds another database's marker. A snapshot holds the workspace markers and the database's record of them, so restoring **the database and the workspace together, before `docker compose up -d`**, brings them back in step. If only one of the two comes back, Core refuses to start until the other does, or until you set `LUMOGIS_MOUNT_CHECK_RESET=<ids>` in `.env` for one start when you are starting fresh on purpose. A refused start changes nothing, so it is safe to run the restore after one. On a new machine the backups folder is not part of a snapshot, so Core accepts the backups folder as it finds it (it says so in its log). See [Troubleshooting](troubleshooting.md#lumogis-did-not-start-a-data-folder-does-not-look-right).
+**Data folder markers.** Core refuses to start when a data folder it marked no longer has its `.lumogis-folder` marker, or holds another database's marker. A snapshot holds the workspace markers and the database's record of them, so restoring **the database and the workspace together, before `docker compose up -d`**, brings them back in step. If only one of the two comes back, Core refuses to start until the other does, or until you set `LUMOGIS_MOUNT_CHECK_RESET=<ids>` in `.env` for one start when you are starting fresh on purpose. A refused start changes nothing, so it is safe to run the restore after one. On a new machine the backups folder is not part of a snapshot, so Core accepts the backups folder as it finds it (it says so in its log). See [Troubleshooting](troubleshooting.md#lumogis-did-not-start-a-data-folder-does-not-look-right).
 
 **Backup capture notes:** FalkorDB dumps wait for `BGSAVE` and require `LASTSAVE` to advance before copying `dump.rdb`. Qdrant backup **fails** if `/collections` is unreachable (no silent empty-vector snapshot).
 
@@ -121,6 +121,4 @@ A snapshot made before file backup (schema 1) restores the databases only; resto
 
 ## See also
 
-- Decision record: [`docs/decisions/098-lum-185-backup-restore.md`](../decisions/098-lum-185-backup-restore.md) (**ADR 098**, LUM-185)
-- Maintainer notes: `docs/private/ops/backup-restore-dev.md`
-- Release gate: `docs/RELEASE-MANUAL-CHECKLIST.md` MS-009
+- Decision record: [`docs/decisions/098-lum-185-backup-restore.md`](../decisions/098-lum-185-backup-restore.md) (**ADR 098**)

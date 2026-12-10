@@ -3,7 +3,7 @@
 **Status:** Accepted
 **Created:** 2026-05-17
 **Last updated:** 2026-05-17
-**Decided by:** `/verify-plan` after implementation of `LUM-210-context-building-hybrid-entity-selection.plan.md` (implements exploration Option C for **LUM-210**).
+**Decided by:** verification after implementation (implements exploration Option C for **LUM-210**).
 
 ## Context
 
@@ -29,8 +29,9 @@ The `CONTEXT_BUILDING` phase on the chat hot path had no documented entity-selec
 
 - **Easier:** LUM-98 / LUM-156 can import **`select_context_entities`**; LUM-202 wires **`domain_boost`** at **`γ`**; operators tune behaviour via documented **`LUMOGIS_CONTEXT_*`** env vars (`config/test.env.example`).
 - **Harder:** Vendored **`services/lumogis-graph/models/webhook.py`** must stay in lockstep with **`orchestrator/models/webhook.py`** (**`make sync-vendored`**).
-- **v1 ranking posture:** With default coefficients, semantic candidates mainly fill budget slots not already taken by explicit matches; aggressive semantic-over-explicit tuning waits for an offline replay harness (**deferred**; see plan Follow-up register).
+- **v1 ranking posture:** With default coefficients, semantic candidates mainly fill budget slots not already taken by explicit matches; aggressive semantic-over-explicit tuning waits for an offline replay harness (**deferred**).
 
 ## Status history
 
-- **2026-05-17:** Finalised by `/verify-plan` — implementation confirmed decision (draft: `.cursor/adrs/LUM-210-context-building-entity-selection.md`).
+- **2026-05-17:** Finalised by verification — implementation confirmed decision.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

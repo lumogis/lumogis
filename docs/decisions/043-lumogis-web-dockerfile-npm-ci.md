@@ -2,7 +2,7 @@
 
 **Status:** Finalised (amended 2026-06-08 — LUM-253 BuildKit npm cache mount)
 **Date:** 2026-05-15 / verified 2026-05-15; amended 2026-06-08
-**Issue:** [LUM-224](https://linear.app/lumogis/issue/LUM-224/lumogis-web-dockerfile-switch-to-npm-ci-copy-package-lockjson)
+**Issue:** LUM-224
 **Related:** LUM-223 (OpenAPI codegen before `tsc`); [ADR 036](036-docker-image-ci-ghcr.md); [ADR 037](037-ghcr-publish-public-repo-only.md)
 
 ## Context
@@ -31,10 +31,13 @@ The `clients/lumogis-web` image previously ran `npm install` without copying the
 
 - Image dependency graph matches the committed lockfile; lockfile drift fails `npm ci` before network-heavy ambiguity.
 - Contributors must update `package.json` and `package-lock.json` together when adding dependencies.
-- Draft mirror: `.cursor/adrs/lum_224_lumogis_web_dockerfile_npm_ci.md`.
 
 ## Implementation notes (verification)
 
 - `docker build --no-cache -f clients/lumogis-web/Dockerfile clients/lumogis-web` — exit 0; log shows `npm ci`, `npm run codegen`, `vite build`.
 - `make web-dockerfile-check` — exit 0.
-- BuildKit cache mount speeds warm rebuilds; poisoned cache → `docker builder prune` or `docker build --no-cache` (see `docs/private/ops/dev-cheatsheet.md`).
+- BuildKit cache mount speeds warm rebuilds; poisoned cache → `docker builder prune` or `docker build --no-cache`.
+
+## Status history
+
+- 2026-12-07: References reworded for the public tree (no change to the decision).

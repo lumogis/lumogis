@@ -79,10 +79,12 @@ test.describe("LUM-988 phone install", () => {
       await seedStored(page, null);
       await page.goto("/settings/phone");
       await expect(page.getByRole("heading", { level: 1, name: "Phone app" })).toBeVisible({ timeout: 30_000 });
-      // If Core already knows an address the form is folded under this button.
+      // If Core already knows an address the form is folded under this button. Wait for
+      // one of the two first: an immediate isVisible() runs before Core's answer arrives.
       const fold = page.getByRole("button", { name: "Use a different address" });
-      if (await fold.isVisible().catch(() => false)) await fold.click();
       const field = page.getByLabel("Your computer's network address");
+      await expect(field.or(fold)).toBeVisible({ timeout: 30_000 });
+      if (await fold.isVisible()) await fold.click();
       await expect(field).toBeVisible({ timeout: 30_000 });
 
       await field.fill("localhost");

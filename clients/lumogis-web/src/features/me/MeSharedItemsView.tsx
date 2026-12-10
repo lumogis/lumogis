@@ -82,16 +82,16 @@ export function MeSharedItemsView(): JSX.Element {
 
   return (
     <section data-testid="me-shared-items">
-      <p className="mb-4 max-w-2xl text-sm text-muted-foreground">
+      <p className="mb-4 text-sm text-muted-foreground">
         Everything you&apos;ve shared with your household. Stopping a share removes the
         household copy; your private original stays with you and you can share
         it again anytime.
       </p>
 
-      <ErrorAlert error={err} className="mb-4 max-w-2xl" />
+      <ErrorAlert error={err} className="mb-4" />
 
       {listQ.isPending && (
-        <LoadingPlaceholder label="Loading what you've shared…" className="max-w-2xl">
+        <LoadingPlaceholder label="Loading what you've shared…">
           <SkeletonText lines={4} />
         </LoadingPlaceholder>
       )}

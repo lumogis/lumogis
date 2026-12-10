@@ -3,7 +3,7 @@
 **Status:** Finalised
 **Created:** 2026-07-08
 **Last updated:** 2026-07-08
-**Decided by:** /explore (Opus 4.8); finalised by /verify-plan (Composer)
+**Decided by:** exploration (Opus 4.8); finalised by verification (Composer)
 
 ## Context
 
@@ -25,15 +25,13 @@ Adopt **Option A** (as explored): on document share, cascade each document-extra
 - **Option B** — graph-only nodes without shared entity rows (rejected; forks projection model).
 - **Option C** — query-time visibility union (rejected; traversal-leak risk).
 
-Full detail: `.cursor/explorations/LUM-586-graph-aware-entity-sharing.md`.
-
 ## Consequences
 
 **Easier:** Reuses LUM-157 share job + LUM-581 `project_entity`; honest `partial` on per-entity failure; reconcile backstop for dropped webhooks; flat "my shared items" entities arm (LUM-583) surfaces cascaded entities automatically.
 
 **Harder:** Three teardown call sites must stay consistent; `share_origin` state machine must be correct; sweep fix was mandatory before any cascade could work; migration `050-entities-share-origin.sql` required on existing volumes.
 
-### As-built notes (verify-plan, 2026-07-08)
+### As-built notes (verification, 2026-07-08)
 
 - **`_sweep_incident_edges` fix:** personal matches are label-agnostic with `scope IS NULL`; shared projections keep `:Entity` + `scope`. Proven live against FalkorDB (`test_document_shared_projects_edge_between_two_shared_entities`).
 - **`entities.share_origin`:** migration `050`; `project_entity` defaults to `'user'`; cascade passes `'document'`; `ON CONFLICT` promotes to `'multiple'`.
@@ -47,7 +45,8 @@ Full detail: `.cursor/explorations/LUM-586-graph-aware-entity-sharing.md`.
 
 ## Status history
 
-- 2026-07-08: Draft created by /explore LUM-586.
+- 2026-07-08: Draft created in exploration (LUM-586).
 - 2026-07-08: Revised during plan review (R1/R2) — sweep fix, reconcile scope filter, purge ordering, `share_origin` defaults, service-mode-only v1.
-- 2026-07-08: Finalised by /verify-plan — implementation confirmed; live FalkorDB merge gate + live Postgres/Qdrant refcount integration green on test stack.
+- 2026-07-08: Finalised by verification — implementation confirmed; live FalkorDB merge gate + live Postgres/Qdrant refcount integration green on test stack.
 - 2026-07-09: **LUM-603** — formalised `GRAPH_MODE=service` as the v1 hard requirement for shared FalkorDB projection (no in-process parity); CI guards in `orchestrator/tests/premium/test_lum586_graph_mode_service_requirement.py`.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

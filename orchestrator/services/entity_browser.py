@@ -70,7 +70,10 @@ OWN_MENTIONS_SQL = (
     "            AND f.published_from IS NULL)) "
     "    OR (er.evidence_type = 'SESSION' AND EXISTS (SELECT 1 FROM sessions s "
     "          WHERE s.user_id = er.user_id AND s.session_id::text = er.evidence_id "
-    "            AND s.published_from IS NULL))"
+    "            AND s.published_from IS NULL)) "
+    # A learned note: NOTE evidence ids are ``captures.id``.
+    "    OR (er.evidence_type = 'NOTE' AND EXISTS (SELECT 1 FROM captures c "
+    "          WHERE c.user_id = er.user_id AND c.id::text = er.evidence_id))"
     "  )"
 )
 
@@ -303,6 +306,11 @@ def _mention_title(kind: str, row: dict) -> str:
         )
     if kind == "chat":
         return _truncate((row.get("summary") or "").strip() or "Chat")
+    if kind == "note":
+        # The title, else the first line with words (``summary`` holds the text).
+        title = (row.get("display_name") or "").strip()
+        lines = (ln.strip() for ln in (row.get("summary") or "").splitlines())
+        return _truncate(title or next((ln for ln in lines if ln), "Note"))
     return "Added by an AI tool"
 
 
@@ -313,7 +321,8 @@ def _mention_arms(
 
     Every arm joins to the item the **viewer** can open (``visible_filter`` on
     that item); a relation whose item no longer exists or is not visible
-    produces no row. The AI-tool arm has no item to join and is owner-only.
+    produces no row. The AI-tool arm has no item to join and is owner-only. So is
+    the note arm: another member must not learn that a private note names an entry.
     """
     fi_clause, fi_params = visible_filter(user, scope_filter=None, qualifier="fi")
     sv_clause, sv_params = visible_filter(user, scope_filter=None, qualifier="sv")
@@ -359,6 +368,16 @@ def _mention_arms(
             "er.created_at AS mentioned_at, er.id AS relation_id "
             "FROM entity_relations er "
             "WHERE er.evidence_type = 'MEMORY' AND er.source_id = %s AND er.user_id = %s)"
+        )
+        params.extend([source_id, owner])
+        arms.append(
+            "(SELECT 'note'::text AS kind, c.id::text AS ref_id, "
+            "c.title AS display_name, NULL::text AS file_path, "
+            "left(c.text, 2000) AS summary, er.created_at AS mentioned_at, "
+            "er.id AS relation_id "
+            "FROM entity_relations er "
+            "JOIN captures c ON c.user_id = er.user_id AND c.id::text = er.evidence_id "
+            "WHERE er.evidence_type = 'NOTE' AND er.source_id = %s AND er.user_id = %s)"
         )
         params.extend([source_id, owner])
     return " UNION ALL ".join(arms), tuple(params)
@@ -407,7 +426,7 @@ def list_mentions(
         _log.warning("kg.list_mentions: query failed entity_id=%s", entity_id, exc_info=True)
         raise EntityStoreUnavailable("mentions unavailable") from exc
 
-    counts = {"document": 0, "chat": 0, "ai_tool": 0}
+    counts = {"document": 0, "chat": 0, "ai_tool": 0, "note": 0}
     for c in count_rows:
         if c["kind"] in counts:
             counts[c["kind"]] = int(c["n"])

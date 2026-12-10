@@ -267,7 +267,7 @@ export function MeConnectorsView({ llmOnly = false, basePath = ME_CONNECTORS_BAS
 
   if (listQ.isPending || (regQ.isPending && !regQ.isError)) {
     return (
-      <LoadingPlaceholder label="Loading your connected services…" className="max-w-2xl">
+      <LoadingPlaceholder label="Loading your connected services…">
         <SkeletonText lines={5} />
       </LoadingPlaceholder>
     );
@@ -305,7 +305,7 @@ export function MeConnectorsView({ llmOnly = false, basePath = ME_CONNECTORS_BAS
   return (
     <div className="flex flex-col gap-4">
       {regQ.isError && (
-        <Alert role="status" className="max-w-2xl">
+        <Alert role="status">
           <AlertDescription>
             Some setup hints could not be loaded, so each service below uses the advanced form.
           </AlertDescription>
@@ -321,7 +321,7 @@ export function MeConnectorsView({ llmOnly = false, basePath = ME_CONNECTORS_BAS
         in miniature.
       */}
       {basePath === ME_CONNECTORS_BASE && !llmOnly && (
-        <p className="m-0 max-w-2xl text-sm">
+        <p className="m-0 text-sm">
           Email mailboxes and sending are set up on the{" "}
           <Link to={MAILBOX_SURFACE} className="text-accent-text underline underline-offset-2">
             Email
@@ -330,13 +330,13 @@ export function MeConnectorsView({ llmOnly = false, basePath = ME_CONNECTORS_BAS
         </p>
       )}
       {mainItems.length === 0 && advancedItems.length === 0 ? (
-        <p className="m-0 max-w-2xl text-sm text-muted-foreground">
+        <p className="m-0 text-sm text-muted-foreground">
           There are no services to connect here yet.
         </p>
       ) : null}
       {mainItems.map(renderCard)}
       {advancedItems.length > 0 ? (
-        <Collapsible className="max-w-2xl">
+        <Collapsible>
           <CollapsibleTrigger
             render={<Button type="button" variant="ghost" size="sm" className="-ml-2 group/trigger" />}
           >
@@ -539,7 +539,7 @@ function ConnectorCard({
   );
 
   return (
-    <Card data-testid={`connector-${connector}`} className="max-w-2xl">
+    <Card data-testid={`connector-${connector}`}>
       <CardHeader>
         <CardTitle className="flex flex-wrap items-center gap-2">
           <h2 className="m-0 text-base font-semibold">{name}</h2>

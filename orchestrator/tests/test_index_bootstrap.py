@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Bundled Hub index bootstrap status on ``GET /healthz``."""
+"""Index bootstrap status on ``GET /healthz``."""
 
 from __future__ import annotations
 
@@ -108,7 +108,7 @@ def test_healthz_includes_index_and_embedding_fields(monkeypatch) -> None:
 
 
 # ---------------------------------------------------------------------------
-# LUM-478: lifespan integration — defer + resync path (ADR-096)
+# LUM-478: lifespan integration — defer + resync path (LUM-477)
 # ---------------------------------------------------------------------------
 
 
@@ -128,7 +128,7 @@ def _patch_embedding_ready(monkeypatch) -> None:
 def test_lifespan_defer_resync_enqueues_when_prior_index_exists(monkeypatch) -> None:
     """Lifespan enqueues resync when defer flag set, prior index present, embedder ready (LUM-478).
 
-    This is the ADR-096 cold-start path: Hub was fully quit, files were dropped
+    This is the cold-start path: the app was fully quit, files were dropped
     into an ingest folder, Core restarts. Scan must be queued even though the
     wizard already ran (LUMOGIS_DEFER_LIBRARY_INDEX is still set in env).
 
@@ -152,7 +152,7 @@ def test_lifespan_defer_skips_resync_when_no_prior_index(monkeypatch) -> None:
     """Lifespan does NOT enqueue resync when file_index is empty (first-run wizard path, LUM-478).
 
     When LUMOGIS_DEFER_LIBRARY_INDEX is set and file_index has no rows, Core
-    must stay silent so the Hub wizard controls the first bulk scan via
+    must stay silent so a first-run wizard controls the first bulk scan via
     POST /bundled/start-library-index.
     """
     monkeypatch.setenv("LUMOGIS_DEFER_LIBRARY_INDEX", "1")
@@ -214,7 +214,7 @@ def test_lifespan_defer_skips_resync_when_resync_flag_absent(monkeypatch) -> Non
 def test_embedding_readiness_retry_enqueues_resync_when_prior_index(monkeypatch) -> None:
     """Retry job enqueues resync when it finds a ready embedder + prior index (LUM-478).
 
-    This is ADR-096 branch #3: Core started with the embedder cold, the retry
+    This is cold-start branch #3: Core started with the embedder cold, the retry
     scheduler job fires 15 s later, finds the embedder now warm, and must enqueue
     the resync scan via the same defer+prior-index gate.
 

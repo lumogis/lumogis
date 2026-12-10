@@ -6,17 +6,11 @@
 
 **Last updated:** 2026-06-25
 
-**Decided by:** /explore --headless LUM-292; implemented per `.cursor/plans/LUM-292-mcp-stdio-bridge.plan.md`
+**Decided by:** exploration (LUM-292)
 
-**Finalised by:** /verify-plan 2026-06-25
+**Finalised by:** verification 2026-06-25
 
-**Plan:** `.cursor/plans/LUM-292-mcp-stdio-bridge.plan.md`
-
-**Exploration:** `.cursor/explorations/LUM-292-mcp-stdio-bridge.md`
-
-**Draft mirror:** `.cursor/adrs/lum_292_mcp_stdio_bridge.md`
-
-**Linear:** [LUM-292](https://linear.app/lumogis/issue/LUM-292)
+**Linear:** LUM-292
 
 **Extends:** [ADR 017](017-mcp-token-user-map.md) (bearer forwarding), [ADR 132](132-lum-296-mcp-origin-dns-rebinding-guard-shipped.md) (absent-Origin stdio path)
 
@@ -40,8 +34,6 @@ LUM-292 bundled two phases: a stdio entrypoint and a Streamable HTTP endpoint fo
 - **FastMCP 2.x `create_proxy`** — rejected (parallel fast-moving dep).
 - **Re-declaring tools / in-process Core imports** — rejected (surface drift / coupling).
 
-Full comparison: `.cursor/explorations/LUM-292-mcp-stdio-bridge.md`.
-
 ## Consequences
 
 **Easier:**
@@ -63,6 +55,7 @@ Full comparison: `.cursor/explorations/LUM-292-mcp-stdio-bridge.md`.
 
 ## Status history
 
-- 2026-06-25: Draft created by /explore (headless).
-- 2026-06-25: Revised during /review-plan --arbitrate R1 (optional token, `mcpServers` nesting, pinned ref).
-- 2026-06-25: Finalised by /verify-plan — implementation confirmed.
+- 2026-06-25: Draft created in exploration (headless).
+- 2026-06-25: Revised during plan review (round 1) (optional token, `mcpServers` nesting, pinned ref).
+- 2026-06-25: Finalised by verification — implementation confirmed.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

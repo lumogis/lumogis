@@ -3,10 +3,8 @@
 **Status:** Finalised (Phase 4 Web Push programme verified **2026-04-29**)
 **Created:** 2026-04-17
 **Last updated:** 2026-04-29 (+ Phase 5 Capture confirmation)
-**Decided by:** /explore (Composer)
-**Finalised by:** `/verify-plan`-style closeout — Phase **4A–4E** Web Push verification (**2026-04-29**; operator notes in **this ADR**, **`clients/lumogis-web/src/pwa/README.md`**, and **`docs/LUMOGIS_REFERENCE_MANUAL.md`** §13).
-
-**Draft mirror:** *(maintainer-local only; not part of the tracked repository)* (kept in sync with status history)
+**Decided by:** exploration (Composer)
+**Finalised by:** verification-style closeout — Phase **4A–4E** Web Push verification (**2026-04-29**; operator notes in **this ADR**, **`clients/lumogis-web/src/pwa/README.md`**, and **`docs/LUMOGIS_REFERENCE_MANUAL.md`** §13).
 
 ## Context
 
@@ -28,8 +26,6 @@ Ship **Lumogis Web** as a **responsive browser application** backed by a **versi
 - **Dedicated BFF Docker service** — Extra operational burden; rejected for v1 per small-team constraint.  
 - **Desktop shell (Tauri) first** — Slows API contract validation; rejected for initial rollout.
 
-Full analysis: *(maintainer-local only; not part of the tracked repository)*
-
 ## Consequences
 
 **Easier:** Single deployment story for v1; reuse Ask/Do and audit; reuse `GET /events`; consistent security boundary; fastest path to mobile-usable UX.
@@ -46,10 +42,11 @@ Full analysis: *(maintainer-local only; not part of the tracked repository)*
 
 ## Status history
 
-- 2026-04-17: Draft created by /explore
+- 2026-04-17: Draft created in exploration
 - 2026-04-23: Phase 0 implementation confirmed the decision (`/api/v1/*` in-process façade shipped, no BFF, no PWA, no Tauri). ADR remains Draft; finalisation deferred until the multi-phase rollout completes.
 - 2026-04-23: Phase 1 Pass 1.1 (client foundation) confirmed — ADR remains Draft per multi-phase finalisation policy.
 - 2026-04-24: Phase 1 Passes 1.2–1.5 + Phase 1 closure re-confirmed — ADR Draft; `docs/decisions/` deferred to Phase 4 per plan.
 - 2026-04-29: **Phase 4 Web Push programme (4A–4E)** verified — PWA **`injectManifest`** + **`sw.ts`** **`push`**/**`notificationclick`** + VAPID/**`pywebpush`** + Me notifications opt-in documented; **`runtimeCaching`** absent; **`ACTION_EXECUTED`** push intentionally not wired (follow-up **FP-053**). **Manual end-to-end Web Push exercises** — operator checklist in **`clients/lumogis-web/src/pwa/README.md`** — not executed in headless CI (documented caveat). Finalised copy: **this file** (`docs/decisions/030-cross-device-client-architecture.md`). Parent plan **`cross_device_lumogis_web`** Phase **5–6** and optional **LibreChat compose-profile deprecation** (:: Pass 4.3) remain **out of scope** for this verification pass.
 - 2026-04-29: **Phase 5 Capture / QuickCapture MVP** implementation confirmed — bounded IndexedDB staging + manual sync (**no** silent server mutation, **no** SW API caching for capture payloads), explicit **Add to memory** / **`POST …/index`** only, STT via existing server facade, export/import includes capture metadata + **`captures/media/`** binaries. **Does not** change the core decision (server-brained, **no** offline-first local brain). **Phase 6 (Tauri)** and §21 **FP-TBD-5.*** follow-ups remain **out of chunk** scope.
 - 2026-05-27: **LUM-329 — Lumogis Search overlay (Tauri 2 v0.1)** shipped: system-wide hotkey overlay, **`GET /api/v1/memory/search`** consumer, bearer + OS keychain, native open/reveal behind **library roots**; **not** a Phase 6 full `lumogis-web` shell (cookie/SPA bundle) — that programme item stays **deferred** per LUM-44. Public AGPL export ships **`clients/lumogis-search/`** (**ADR 081**).
+- 2026-12-07: References reworded for the public tree (no change to the decision).

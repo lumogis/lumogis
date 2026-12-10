@@ -9,6 +9,7 @@ import random
 from pathlib import Path
 
 import pytest
+from PIL import GifImagePlugin
 from PIL import Image
 from PIL import ImageStat
 
@@ -70,10 +71,8 @@ def test_sniff_image_when_text_bytes_then_unsupported(tmp_path: Path) -> None:
         ip.sniff_image(p)
 
 
-def test_sniff_image_when_over_pixel_cap_then_image_too_large_without_decoding(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    p = _save(tmp_path, "huge.png", Image.new("L", (10000, 5000)), "PNG")
+def _spy_on_load(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Count decodes. Install it AFTER the fixture is written: ``Image.save`` calls ``load``."""
     loads: list[int] = []
     orig = Image.Image.load
 
@@ -82,6 +81,14 @@ def test_sniff_image_when_over_pixel_cap_then_image_too_large_without_decoding(
         return orig(self, *a, **k)
 
     monkeypatch.setattr(Image.Image, "load", spy)
+    return loads
+
+
+def test_sniff_image_when_over_pixel_cap_then_image_too_large_without_decoding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    p = _save(tmp_path, "huge.png", Image.new("L", (10000, 5000)), "PNG")
+    loads = _spy_on_load(monkeypatch)
     with pytest.raises(ip.ImageTooLarge):
         ip.sniff_image(p)
     assert loads == []
@@ -122,6 +129,104 @@ def test_oriented_when_16_bit_grayscale_then_scaled_not_clipped(tmp_path: Path) 
     out = ip.oriented(p)
     assert out.mode == "RGB"
     assert abs(ImageStat.Stat(out.convert("L")).mean[0] - ImageStat.Stat(ref).mean[0]) <= 5
+
+
+def test_oriented_when_over_pixel_cap_then_image_too_large_without_decoding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    p = _save(tmp_path, "huge.png", Image.new("L", (10000, 5000)), "PNG")
+    loads = _spy_on_load(monkeypatch)
+    with pytest.raises(ip.ImageTooLarge):
+        ip.oriented(p)
+    assert loads == []
+
+
+@pytest.mark.parametrize(
+    "decode",
+    [
+        pytest.param(lambda p: ip.ocr_copy(p, long_edge=None), id="library-ocr"),
+        pytest.param(lambda p: ip.ocr_copy(p), id="chat-ocr"),
+        pytest.param(lambda p: ip.model_copy(p, long_edge=1568), id="model-copy"),
+    ],
+)
+def test_ocr_copy_and_model_copy_when_over_pixel_cap_then_image_too_large_without_decoding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, decode
+) -> None:
+    p = _save(tmp_path, "huge.png", Image.new("L", (10000, 5000)), "PNG")
+    loads = _spy_on_load(monkeypatch)
+    with pytest.raises(ip.ImageTooLarge):
+        decode(p)
+    assert loads == []
+
+
+def test_oriented_when_at_pixel_cap_then_decoded_and_one_over_then_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ip, "MAX_IMAGE_PIXELS", 100)
+    at_cap = _save(tmp_path, "at.png", Image.new("L", (10, 10)), "PNG")
+    over = _save(tmp_path, "over.png", Image.new("L", (10, 11)), "PNG")
+    assert ip.oriented(at_cap).size == (10, 10)
+    with pytest.raises(ip.ImageTooLarge):
+        ip.oriented(over)
+
+
+def test_oriented_when_gif_named_png_then_unsupported(tmp_path: Path) -> None:
+    p = _save(tmp_path, "a.png", Image.new("P", (8, 8)), "GIF")
+    with pytest.raises(ip.UnsupportedImage):
+        ip.oriented(p)
+
+
+@pytest.mark.parametrize("read", [ip.sniff_image, ip.oriented], ids=["sniff", "oriented"])
+def test_image_open_when_gif_then_the_gif_parser_never_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, read
+) -> None:
+    # An upload must only reach the JPEG, PNG and WebP parsers (LUM-1053).
+    p = _save(tmp_path, "a.png", Image.new("P", (8, 8)), "GIF")
+    parsed: list[int] = []
+    orig = GifImagePlugin.GifImageFile._open
+
+    def spy(self):
+        parsed.append(1)
+        return orig(self)
+
+    monkeypatch.setattr(GifImagePlugin.GifImageFile, "_open", spy)
+    with pytest.raises(ip.UnsupportedImage):
+        read(p)
+    assert parsed == []
+
+
+def test_oriented_when_pillow_bomb_guard_trips_then_image_too_large(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    p = _save(tmp_path, "a.png", Image.new("L", (100, 100)), "PNG")
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 1000)
+    with pytest.raises(ip.ImageTooLarge):
+        ip.oriented(p)
+
+
+def test_oriented_when_file_missing_then_file_not_found_not_unsupported(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError):
+        ip.oriented(tmp_path / "gone.png")
+
+
+def test_oriented_when_mpo_then_frame_zero_decoded(tmp_path: Path) -> None:
+    a, b = Image.new("RGB", (32, 24), "red"), Image.new("RGB", (32, 24), "blue")
+    p = _save(tmp_path, "phone.jpg", a, "MPO", save_all=True, append_images=[b])
+    out = ip.oriented(p)
+    assert (out.mode, out.size) == ("RGB", (32, 24))
+    r, _, bl = out.getpixel((2, 2))
+    assert r > 200 and bl < 60
+
+
+def test_image_too_large_message_is_plain_and_survives_status_sanitiser(tmp_path: Path) -> None:
+    from services.documents import _sanitize_error_message
+
+    p = _save(tmp_path, "huge.png", Image.new("L", (10000, 5000)), "PNG")
+    with pytest.raises(ip.ImageTooLarge) as caught:
+        ip.oriented(p)
+    assert str(caught.value) == "image is 10000 by 5000 pixels, over the 40-megapixel limit"
+    # The batch queue stores ``repr(exc)``; the Library row must not collapse it.
+    assert "40-megapixel limit" in _sanitize_error_message(repr(caught.value))
 
 
 def test_oriented_when_animated_webp_then_frame_zero_only(tmp_path: Path) -> None:

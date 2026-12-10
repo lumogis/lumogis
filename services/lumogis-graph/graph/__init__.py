@@ -23,7 +23,8 @@ rewritten for an out-of-process world. The big differences:
 
 The router exposed at `router` aggregates the legacy backfill and viz
 routers exactly as Core's plugin did, so `main.py` can `app.include_router(
-graph.router)` and pick up `/graph/backfill` + `/graph/viz/*` without
+graph.router)` and pick up `/graph/backfill` + the graph view routes
+(`/graph/ego`, `/graph/path`, `/graph/search`, `/graph/stats`) without
 restating each one.
 """
 
@@ -118,7 +119,8 @@ def register_scheduled_jobs(scheduler) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Combined router for /graph/backfill + /graph/viz/*
+# Combined router for /graph/backfill + the graph view routes
+# (/graph/ego, /graph/path, /graph/search, /graph/stats)
 # ---------------------------------------------------------------------------
 # Imported lazily in main.py via `from graph import router`. The two child
 # routers below have no module-level side effects beyond defining

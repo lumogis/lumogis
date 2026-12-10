@@ -8,15 +8,11 @@
 
 **Decided by:** as-shipped implementation (retrospective)
 
-**Finalised by:** /record-retro 2026-06-30 (Composer)
+**Finalised by:** retrospective 2026-06-30 (Composer)
 
 **Plan:** none — shipped on `origin/claude/devtools-linear-work-review-eed8kh`
 
-**Exploration:** `.cursor/explorations/lum_126_feature_flag_system_retro.md`
-
-**Draft mirror:** `.cursor/adrs/lum_126_feature_flag_system.md`
-
-**Linear:** [LUM-126](https://linear.app/lumogis/issue/LUM-126/feature-flag-system-env-var-gates-for-experimental-features-admin)
+**Linear:** LUM-126
 
 ## Context
 
@@ -59,3 +55,7 @@ Initial flags (all default off): `CONSOLIDATION_AGENT`, `CONTEXT_COMPACTION`, `G
 | **Run** | `pytest tests/test_features.py` → **17 passed** |
 | **Skipped locally** | Admin API suite — `TestClient(main.app)` lifespan exceeds 120s in this environment (full orchestrator boot); **CI gate** |
 | **Gaps** | None P0 — unit coverage for registry + parsing; admin contract covered in CI |
+
+## Status history
+
+- 2026-12-07: References reworded for the public tree (no change to the decision).

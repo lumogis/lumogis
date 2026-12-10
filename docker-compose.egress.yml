@@ -2,8 +2,8 @@
 # capabilities. Compose this ON TOP of the stack that runs a community capability
 # (e.g. the public RC stack) AND activate the profile:
 #
-#   COMPOSE_FILE=docker-compose.yml:docker-compose.test.yml:\
-#     docker-compose.public-rc-stack.yml:docker-compose.egress.yml \
+#   COMPOSE_FILE=docker-compose.yml:tests/compose/docker-compose.test.yml:\
+#     tests/compose/docker-compose.public-rc-stack.yml:docker-compose.egress.yml \
 #   COMPOSE_PROFILES=community-egress docker compose up
 #
 # What it does:

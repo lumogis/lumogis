@@ -104,26 +104,16 @@ class TestPhase3ValidationCheckpoint:
 
     # -------------------------------------------------------------------
     # Gate 3 — Subjective product checkpoint (manual sign-off)
-    # Release operators: see docs/RELEASE-MANUAL-CHECKLIST.md (MS-### rows).
+    # Release operators: sign off with the other release checks.
     # -------------------------------------------------------------------
     #
-    # The following three criteria require human evaluation:
+    # The following criterion requires human evaluation:
     #
     #   1. Does "What do you know about Sarah Chen?" return a meaningful
     #      dossier with graph context?
     #      → Open LibreChat, ask the question, verify the response includes
     #        graph-sourced relationship context (e.g. "[Graph] Sarah Chen
     #        relates to: ...").
-    #
-    #   2. Does the visualization page load and show a navigable graph?
-    #      → Open http://localhost:8000/graph/viz in a browser, search for
-    #        an entity, verify the Cytoscape.js canvas renders nodes and
-    #        edges, and that clicking a node shows its details.
-    #
-    #   3. Does the self-healing smoke test complete successfully?
-    #      → Run: bash scripts/smoke_test_m2.sh
-    #        This stops FalkorDB, ingests a document, restarts FalkorDB,
-    #        triggers backfill, and verifies the document is projected.
 
     @pytest.mark.manual
     def test_gate3_dossier_query_with_graph_context(self):
@@ -132,20 +122,4 @@ class TestPhase3ValidationCheckpoint:
         pytest.skip(
             "Manual sign-off: verify graph context in dossier query "
             "(see test docstring for procedure)"
-        )
-
-    @pytest.mark.manual
-    def test_gate3_viz_page_navigable(self):
-        """Manual: open /graph/viz and verify Cytoscape.js renders correctly."""
-        pytest.skip(
-            "Manual sign-off: verify visualization page loads and shows "
-            "a navigable graph (see test docstring for procedure)"
-        )
-
-    @pytest.mark.manual
-    def test_gate3_self_healing_smoke_test(self):
-        """Manual: run scripts/smoke_test_m2.sh end to end."""
-        pytest.skip(
-            "Manual sign-off: run scripts/smoke_test_m2.sh and verify "
-            "the self-healing pipeline completes (see test docstring)"
         )

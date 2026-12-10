@@ -3,7 +3,7 @@
 **Status:** Finalised
 **Created:** 2026-07-06
 **Last updated:** 2026-07-06
-**Decided by:** /explore (Opus 4.8); finalised by /verify-plan (Opus 4.8)
+**Decided by:** exploration (Opus 4.8); finalised by verification (Opus 4.8)
 
 ## Context
 
@@ -15,12 +15,10 @@ Sharing a personal document with the household must make its **content** retriev
 
 ## Alternatives Considered
 
-- **Re-embed via scroll** — same shape but re-embeds each chunk; needless embedding cost when the vector is already retrievable. Kept only as a per-chunk fallback when a stored vector is missing. (See exploration.)
+- **Re-embed via scroll** — same shape but re-embeds each chunk; needless embedding cost when the vector is already retrievable. Kept only as a per-chunk fallback when a stored vector is missing.
 - **In-place `set_payload` scope flip** — mutates the owner's canonical personal points and breaks the source/projection `published_from` duality every other resource uses; needs a new port method. Rejected.
 - **Re-chunk + re-embed from the source file** — expensive; risks chunk-boundary drift. Rejected.
 - **Query-time join / separate collection** — impossible (payload-only filter) / against Qdrant single-collection multitenancy guidance. Ruled out.
-
-Full detail: `.cursor/explorations/LUM-157-document-content-projection.md`.
 
 ## Consequences
 
@@ -28,7 +26,7 @@ Full detail: `.cursor/explorations/LUM-157-document-content-projection.md`.
 **Harder / cost:** shared documents cost ≈2× vector storage (duplicated points) — the recommended Qdrant multitenancy pattern, accepted. `scroll_collection` gained a `file_path` filter (adapter-only) for selectivity at scale.
 **Future chunks must know:** shared document chunks are **projection copies** keyed by `published_from` (not in-place scope flips); anything that deletes/re-ingests a document must also reconcile the shared projection (re-ingest re-projects via `reproject_shared_on_reingest`; `purge_document` deletes the shared points). Entity/graph sharing of a shared doc is a separate follow-up.
 
-### As-built notes (verify-plan, 2026-07-06)
+### As-built notes (verification, 2026-07-06)
 
 - **Partial success is first-class.** `_project_file_chunks` returns `(projected, failed)`; a per-chunk upsert failure increments `failed` rather than aborting, so the `share_document` job reports an honest `partial` stage (never a false `shared`). Unit + handler tests pin this.
 - **Concurrency.** `services/share_lock.py` serialises a share/unshare against a concurrent re-ingest re-projection of the same `document_id` via a Postgres advisory lock; it degrades to no-lock (projection is idempotent) if a connection cannot be acquired.
@@ -51,6 +49,7 @@ Full detail: `.cursor/explorations/LUM-157-document-content-projection.md`.
 - If more than the documents resource needs vector reuse → promote `scroll`/`retrieve` into the `VectorStore` Protocol rather than keeping it adapter-only.
 
 ## Status history
-- 2026-07-06: Draft created by /explore (recommendation: reuse vectors via scroll_collection(with_vectors=True); High confidence).
+- 2026-07-06: Draft created in exploration (recommendation: reuse vectors via scroll_collection(with_vectors=True); High confidence).
 - 2026-07-06: **PoC PASSED** against a real Qdrant engine — scroll-with-vectors reuse, member retrieval, unshared-doc isolation, and delete_where(published_from) cleanup all validated. Confidence raised to High; mechanism ready to implement.
-- 2026-07-06: **Finalised by /verify-plan** — implementation confirmed the decision; live two-user retrieval, scoped-delete, and no-orphan-on-purge integration tests pass against real Qdrant + Postgres.
+- 2026-07-06: **Finalised by verification** — implementation confirmed the decision; live two-user retrieval, scoped-delete, and no-orphan-on-purge integration tests pass against real Qdrant + Postgres.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

@@ -2,11 +2,8 @@
 **Status:** Finalised
 **Created:** 2026-11-16
 **Last updated:** 2026-11-16
-**Decided by:** claude-opus-5-5 (`/explore --headless LUM-161`)
-**Finalised by:** /verify-plan 2026-11-16 (claude-opus-5-5)
-**Plan:** `.cursor/plans/LUM-161-what-lumogis-knows-entity-browser.plan.md`
-**Exploration:** `.cursor/explorations/LUM-161-entity_browser.md`
-**Draft mirror:** `.cursor/adrs/LUM-161-entity_browser.md`
+**Decided by:** claude-opus-5-5 (exploration (LUM-161))
+**Finalised by:** verification 2026-11-16 (claude-opus-5-5)
 **Related:** [ADR 015](015-personal-shared-system-memory-scopes.md) (personal / shared / system scopes), [ADR 158](158-graph-aware-entity-sharing-lum586.md) (shared entity projections), [ADR 263](263-lum-964-kg-entity-routes-graph-mode.md) (KG entity routes serve Postgres in every graph mode), [ADR 264](264-lum-938-graph-dedup-scope-filter.md) (dedup's personal-scope ANN filter, which merge's winner point now satisfies)
 
 ## Context
@@ -24,8 +21,6 @@ Serve the list (`GET /api/v1/kg/entities`, with counts by kind) and the mentions
 - Fill `EntityCard.sources` in place — a breaking change to a `List[str]` that cannot carry links.
 - Add an `ENTITY_UPDATED` event so the graph updates at once — correct, deferred until a member page reads names from FalkorDB (LUM-161 Later).
 - Qdrant `set_payload` without re-embedding, or Postgres-only rename — search and the shared copy keep the old name.
-
-Full detail: `.cursor/explorations/LUM-161-entity_browser.md`
 
 ## Consequences
 
@@ -53,6 +48,7 @@ Full detail: `.cursor/explorations/LUM-161-entity_browser.md`
 - `entity_relations` gains a stable document id instead of a file path → simplify the mentions resolver.
 
 ## Status history
-- 2026-11-16: Draft created by /explore
-- 2026-11-16: Revised during /review-plan --arbitrate R1 — collision rule narrowed to new surface forms; alias edits are deltas (extraction merges do not bump `version`); graph staleness via `graph_projected_at = NULL`; consequences now record the extraction/merge payload changes.
-- 2026-11-16: Finalised by /verify-plan — implementation confirmed decision; one additive deviation recorded (extraction merge keeps a lowercase alias the mention matched by)
+- 2026-11-16: Draft created in exploration
+- 2026-11-16: Revised during plan review (round 1) — collision rule narrowed to new surface forms; alias edits are deltas (extraction merges do not bump `version`); graph staleness via `graph_projected_at = NULL`; consequences now record the extraction/merge payload changes.
+- 2026-11-16: Finalised by verification — implementation confirmed decision; one additive deviation recorded (extraction merge keeps a lowercase alias the mention matched by)
+- 2026-12-07: References reworded for the public tree (no change to the decision).

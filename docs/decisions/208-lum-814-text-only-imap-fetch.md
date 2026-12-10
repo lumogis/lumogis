@@ -3,10 +3,8 @@
 **Created:** 2026-08-07
 **Last updated:** 2026-08-07
 **Decided by:** as-shipped implementation (retrospective)
-**Finalised by:** /record-retro 2026-08-07 (composer)
+**Finalised by:** retrospective 2026-08-07 (composer)
 **Plan:** none — shipped before formal plan / verify cycle for this chunk
-**Exploration:** `.cursor/explorations/lum_814_text_only_fetch_retro.md`
-**Draft mirror:** `.cursor/adrs/lum_814_text_only_fetch.md`
 
 ## Context
 
@@ -50,7 +48,7 @@ This is **not** the byte-range partial `BODY.PEEK[]<0.N>` approach rejected in t
 
 ## Linear linkage (Product OS)
 
-- **LUM-814** — closed **Done** 2026-08-07 via `/linear-update` + this retrospective.
+- **LUM-814** — closed **Done** 2026-08-07 via tracker update + this retrospective.
 - No new backlog item required.
 
 ## Testing retrospective
@@ -61,4 +59,5 @@ This is **not** the byte-range partial `BODY.PEEK[]<0.N>` approach rejected in t
 
 ## Status history
 
-- 2026-08-07: Finalised by /record-retro (retrospective). Shipped in `7bf477fff`.
+- 2026-08-07: Finalised by retrospective. Shipped in `7bf477fff`.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

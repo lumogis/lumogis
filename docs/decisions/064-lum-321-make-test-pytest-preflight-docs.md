@@ -3,7 +3,7 @@
 **Status:** Finalised
 **Created:** 2026-05-23
 **Last updated:** 2026-05-30
-**Decided by:** /explore (Composer); confirmed by /verify-plan
+**Decided by:** exploration (Composer); confirmed by verification
 
 ## Context
 
@@ -21,8 +21,6 @@ Add a **`check-pytest`** Makefile phony target that verifies **`$(PYTHON)` can `
 - **`command -v pytest`** — rejected; mismatches `python -m pytest` / `PYTHON` override semantics.
 - **Auto pip install on failure** — rejected; surprising and out of scope.
 - **Do nothing** — rejected; explicitly deferred from LUM-248 to LUM-321.
-
-Full comparison: `.cursor/explorations/archived/LUM-321-make-test-pytest-preflight-docs.md`
 
 ## Consequences
 
@@ -46,10 +44,11 @@ Full comparison: `.cursor/explorations/archived/LUM-321-make-test-pytest-preflig
 
 **Child issue:** **LUM-327** — extend **`check-pytest`** reach without changing the guard implementation.
 
-**As-shipped:** **`lint:`** and **`test-integration:`** depend on **`check-pytest`** (mirror **`test:`**). Recorded by **`/record-retro`**; exploration **`.cursor/explorations/lum_327_check_pytest_preflight_lint_test_integration_retro.md`**.
+**As-shipped:** **`lint:`** and **`test-integration:`** depend on **`check-pytest`** (mirror **`test:`**). Recorded by retrospective.
 
 ## Status history
 
-- 2026-05-23: Draft created by /explore
-- 2026-05-23: Finalised by /verify-plan — implementation confirmed decision
-- 2026-05-30: **LUM-327** — amended consequences; **`lint`** / **`test-integration`** preflight added (`/record-retro`)
+- 2026-05-23: Draft created in exploration
+- 2026-05-23: Finalised by verification — implementation confirmed decision
+- 2026-05-30: **LUM-327** — amended consequences; **`lint`** / **`test-integration`** preflight added (retrospective)
+- 2026-12-07: References reworded for the public tree (no change to the decision).

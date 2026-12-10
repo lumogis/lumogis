@@ -2,7 +2,7 @@
 **Status:** Finalised
 **Created:** 2026-07-24
 **Last updated:** 2026-07-24
-**Decided by:** /explore
+**Decided by:** exploration
 **Finalised copy:** docs/decisions/190-oauth2-provider-connect.md
 
 > **Finalisation note (674b / LUM-687):** implemented with **one scoped deviation
@@ -36,7 +36,6 @@ Recommend **splitting** at plan time: **674a** (provider-agnostic `xoauth2` cred
 - **Client-credentials grant** — tenant-admin app access, not personal mailboxes.
 - **iCloud/Apple OAuth** — no consumer OAuth2 IMAP exists; app-password only.
 - **New secrets vault** — the existing Fernet store already fits the token shape.
-- Full detail: `cursor/explorations/LUM-674-oauth2-provider-connect.md`.
 
 ## Consequences
 **Easier:** unlocks Outlook; reuses the existing encrypted credential store, the single IMAP/SMTP auth branch points, and the `build_allowlist` egress choke point; no shared secret in the binary; deployment-independent (no public callback).
@@ -48,6 +47,7 @@ Recommend **splitting** at plan time: **674a** (provider-agnostic `xoauth2` cred
 - **A provider changes device-flow/scopes** (esp. personal Outlook.com IMAP) → revisit per-provider handling; the PoC is the early-warning.
 
 ## Status history
-- 2026-07-24: Draft created by /explore (LUM-674).
-- 2026-07-24: **674a implemented** (LUM-686) — the provider-agnostic credential/transport/token-refresh wiring (C from the decision) landed and verified (`/verify-plan`), all against fake endpoints. ADR stays **Draft**: the full decision (BYO client A1 + device-flow B1 + providers D) is only half-implemented; it finalises when **674b (LUM-687)** lands the device-authorization flow, the Google/Outlook descriptors, the `email/oauth/*` routes, Outlook promotion, and the web device-code panel (with a live-prove PoC first). Plan: `cursor/plans/archived/LUM-686-oauth2-xoauth2-wiring.plan.md`.
-- 2026-07-24: **Finalised by /verify-plan — 674b implemented (LUM-687)**, completing the decision. Shipped the Device Authorization Grant state machine (`email_oauth` — owner-scoped in-process `_FLOWS` TTL store; device_code + refresh_token never reach the browser), the two `/me/email-sources/oauth/{provider}/device/{start,poll}` routes (live IMAP-verify → credential-first persist, 3-branch soft-save on proxied deployments), the Microsoft provider descriptor + dynamic Outlook gating, and the web device-code panel. **Deviation recorded (see Finalisation note):** Gmail OAuth dropped from v1 (device-flow / restricted-scope incompatibility) → **Outlook is the only v1 OAuth provider**; Gmail OAuth deferred to auth-code + loopback. All mock-tested; live-proof is CI-gated **LUM-688**. Plan: `cursor/plans/archived/LUM-687-oauth2-device-flow-providers-web.plan.md`.
+- 2026-07-24: Draft created in exploration (LUM-674).
+- 2026-07-24: **674a implemented** (LUM-686) — the provider-agnostic credential/transport/token-refresh wiring (C from the decision) landed and verified (verification), all against fake endpoints. ADR stays **Draft**: the full decision (BYO client A1 + device-flow B1 + providers D) is only half-implemented; it finalises when **674b (LUM-687)** lands the device-authorization flow, the Google/Outlook descriptors, the `email/oauth/*` routes, Outlook promotion, and the web device-code panel (with a live-prove PoC first).
+- 2026-07-24: **Finalised by verification — 674b implemented (LUM-687)**, completing the decision. Shipped the Device Authorization Grant state machine (`email_oauth` — owner-scoped in-process `_FLOWS` TTL store; device_code + refresh_token never reach the browser), the two `/me/email-sources/oauth/{provider}/device/{start,poll}` routes (live IMAP-verify → credential-first persist, 3-branch soft-save on proxied deployments), the Microsoft provider descriptor + dynamic Outlook gating, and the web device-code panel. **Deviation recorded (see Finalisation note):** Gmail OAuth dropped from v1 (device-flow / restricted-scope incompatibility) → **Outlook is the only v1 OAuth provider**; Gmail OAuth deferred to auth-code + loopback. All mock-tested; live-proof is CI-gated **LUM-688**.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

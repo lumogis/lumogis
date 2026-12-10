@@ -7,7 +7,7 @@
 - [Core Platform](#core-platform)
 - [Knowledge Graph](#knowledge-graph)
 - [Memory & Entities](#memory--entities)
-- [Capture & Voice](#capture--voice)
+- [Notes & Voice](#notes--voice)
 - [Lumogis Web](#lumogis-web)
 - [Search & Retrieval](#search--retrieval)
 - [Auth / Users / Credentials](#auth--users--credentials)
@@ -62,14 +62,14 @@ Self-hosters configure the stack via `.env` (see `.env.example`), Compose overla
 
 An optional knowledge graph layer relates extracted entities beyond flat search; basic chat and retrieval do not require it.
 
-- The knowledge graph is **AGPL-3.0-only** and ships in this repository (**[ADR 229](decisions/229-lum-855-kg-agpl-relicence.md)**). It runs in **`service`** mode: the `lumogis-graph` HTTP capability service beside Core, enabled with the **`docker-compose.falkordb.yml`** and **`docker-compose.premium.yml`** overlays. Falkor-backed stacks are activated only when operators add those overlays.
+- The knowledge graph is **AGPL-3.0-only** and ships in this repository (**[ADR 229](decisions/229-lum-855-kg-agpl-relicence.md)**). It runs in **`service`** mode: the `lumogis-graph` HTTP capability service beside Core, enabled with the **`docker-compose.falkordb.yml`** and **`docker-compose.graph.yml`** overlays. Falkor-backed stacks are activated only when operators add those overlays.
 - **`GRAPH_MODE`** selects **`disabled`** (fresh default — no graph bootstrap noise), **`inprocess`**, or **`service`** and must be paired with the matching overlays. **`service` is the only mode that works on the standard Core image.** The image copies `orchestrator/` only, so it never contains `services/lumogis-graph/`, and **`GRAPH_MODE=inprocess` needs a Core build that includes it**. Without it the graph plugin fails to load ("Failed to load plugin: graph") and the graph stays off — chat and ingest continue without KG wiring.
 - **Settings → Knowledge graph** (for admins; members see a read-only page once the graph is on) explains what the graph adds and costs (about 2 GB more memory, about 10 GB in total), says whether it is on and whether this machine has enough memory. On an install from the two Release files it has **Turn on** and **Turn off** buttons (the images are published as `ghcr.io/lumogis/lumogis-graph`, and FalkorDB runs from its upstream `falkordb-server` image; the Release `docker-compose.yml` carries both under a `graph` profile that stays off until switched on); below the memory threshold the admin can still turn it on after confirming. On a git checkout it shows the written steps. Admins also see a dismissible offer line in **System status**. Steps: [quickstart § Turn on the knowledge graph](deployment/quickstart.md#turn-on-the-knowledge-graph).
 - In **`service`** mode, Core forwards webhook and context traffic to the graph service; the in-process graph plugin stays inactive so work is not duplicated.
 - The **`query_graph`** tool can be bridged to the out-of-process service; **`GRAPH_WEBHOOK_SECRET`** (or an explicit Core opt-in documented for insecure-missing-secret scenarios) is required for that proxy path when **`GRAPH_MODE=service`**—otherwise the bridge stays closed.
 - Capability manifests may advertise an operator **`management_url`** for a linked management UI where implemented.
 
-Operators enabling **`service`** mode should coordinate `GRAPH_MODE`, KG base URLs (`KG_SERVICE_URL` / `CAPABILITY_SERVICE_URLS`), shared webhook secrets (`GRAPH_WEBHOOK_SECRET`), and capability discovery using the header of `docker-compose.premium.yml` and [`services/lumogis-graph/README.md`](../services/lumogis-graph/README.md).
+Operators enabling **`service`** mode should coordinate `GRAPH_MODE`, KG base URLs (`KG_SERVICE_URL` / `CAPABILITY_SERVICE_URLS`), shared webhook secrets (`GRAPH_WEBHOOK_SECRET`), and capability discovery using the header of `docker-compose.graph.yml` and [`services/lumogis-graph/README.md`](../services/lumogis-graph/README.md).
 
 ---
 
@@ -84,13 +84,16 @@ Structured memory and extracted entities sit alongside search so chat can draw o
 
 ---
 
-## Capture & Voice
+## Notes & Voice
 
-Surfaces for quick capture and optional speech input complement chat and ingest.
+Notes (the **Notes** item in the nav, at `/capture`) and optional speech input complement chat and ingest.
 
-- **`/capture` (QuickCapture)** uses bounded client-side staging (IndexedDB) with explicit sync steps rather than silent server writes from the queue alone.
-- **Capture inbox and archive** — **Inbox** lists pending and failed captures for edit, delete, retry, and commit-to-memory; **Archive** lists indexed captures read-only with provenance (`note_id`, `indexed_at`). Status-filtered **`GET /api/v1/captures`** drives each tab; failed rows include `last_error` for retry UX.
-- **Authenticated capture ledger APIs** under **`/api/v1/captures`** create, list, update, and delete capture rows for the signed-in user; support attachments and capture-linked transcription requests; and expose indexing submission so captures can enter the ingest pipeline. Pending captures stay editable; indexed captures block destructive edits enforced by the API.
+- **`/capture` is your notes**: a grid of cards that show each note's own words, newest edit first, and a **+** button. A note opens as a quick editor with no Save button: it saves itself a moment after you stop typing and when you leave it, and a bar under it adds photos (camera and library) and voice before the note has any words. Each note has a **Use in chat** switch. Everything typed, photographed or recorded is kept on the device first and uploaded from there, so a new note written with the connection off shows **Not synced** and uploads by itself once Lumogis can reach the server while it is open (a note already on the server opens read-only while offline). Nothing uploads while the app is closed.
+- **Checklists, pinning and a notes search box:** **Checklist** turns a note's lines into items with boxes (ticked items fold away and stay part of what chat can recall); a pinned note stays under **Pinned** at the top; a search box above the notes finds part of a word in any note's title, text, link or voice transcript, and offline it searches the notes kept on this device.
+- **Learn from this note:** on request, Lumogis picks out the people, organisations, projects and ideas in a note and adds them to **What Lumogis knows**, in the background, with the local model. **Learn again** after an edit replaces what that note contributed; an entry's **Mentioned in** lists the notes that name it (each member sees only their own). Saving a note learns nothing by itself.
+- **Every capture is a note chat can use as soon as it is saved**, with no separate step. Each save replaces the note's text in chat recall. If the embedding model or the vector store is down, the save still succeeds, chat recalls nothing for that note rather than its old wording, and Lumogis catches up on its own. A per-note **in chat** switch (API) keeps a note out of chat and removes any household copy. Notes that were still waiting in the Inbox before this stay out of chat until the member accepts a one-time offer (API). A voice recording is transcribed automatically when speech-to-text is on, and the transcript joins the note's text; photos add no text.
+- **Notes grid and editor** — the Compose, Inbox, Outbox and Archive tabs are gone. A shared page or text (`/capture?title=&text=&url=`) opens a new note in the editor, filled in; links in the text show as links; tags show as read-only chips; notes that were waiting in the Inbox get a one-time offer to use them in chat; a note can be deleted after a confirmation.
+- **Authenticated capture ledger APIs** under **`/api/v1/captures`** create, list, update and delete the signed-in member's notes, with attachments and transcription on any note. Rows report `in_chat` and `recall_state` (`current` or `catching_up`). Deleting a note removes it from chat recall and household copies, then its row and files.
 - **Semantic search** over captures versus ordinary **`documents`** remains uneven—treat capture-oriented discovery as still catching up to library search.
 - **Push-to-talk** transcription via **`POST /api/v1/voice/transcribe`** accepts short audio uploads and returns plain text for an editable field. **On by default in an install from the Release files** (a local Speaches engine under the `stt` Compose profile; Lumogis installs the speech model itself) and **off** in a source checkout, where you opt in with the STT Compose overlay (`STT_BACKEND`). Dictation shows "Listening…" with a level meter while you speak and says why when it fails (speech-to-text off, model still downloading, engine not answering). Browsers give a page the microphone only over HTTPS or at `localhost`, so phones and other computers need **Settings → Home address**. A lightweight **`fake_stt`** backend supports tests and scaffolding; an in-process engine is not built.
 
@@ -197,14 +200,14 @@ Daily digest and connector-backed notifications remain alternatives where browse
 
 AGPL-3.0-only Tauri 2 overlay at **`clients/lumogis-search/`** — included in the public export. Connects to your household Lumogis server (no local stack in the installer).
 
-**Personas A and B** share the same client-only Search installer (`lumogis-overlay-*`); only the configured server URL differs — localhost for **Persona A** (Docker Compose on the same machine) vs a household URL for **Persona B**. See the [Persona A / B / C distribution matrix](LUMOGIS_REFERENCE_MANUAL.md#persona-a--b--c--distribution-matrix) and [Persona A install steps](../clients/lumogis-search/README.md#persona-a--docker-track-localhost).
+**Personas A and B** share the same client-only Search installer (`lumogis-overlay-*`); only the configured server URL differs — localhost for **Persona A** (Docker Compose on the same machine) vs a household URL for **Persona B**. See the [Persona A / B distribution matrix](LUMOGIS_REFERENCE_MANUAL.md#persona-a--b--distribution-matrix) and [Persona A install steps](../clients/lumogis-search/README.md#persona-a--docker-track-localhost).
 
 - **Memory search:** global hotkey frameless UI calling **`GET /api/v1/memory/search`** with OS keychain session storage — see **[ADR 069](decisions/069-lum-329-tauri-search-overlay.md)** and **`clients/lumogis-search/README.md`**.
 - **System tray:** menu with **Show Lumogis** and **Quit** for summon/recovery when the overlay is hidden (alongside the global hotkey) — see **[ADR 090](decisions/090-lum-457-system-tray-all-personas.md)**.
 - **Settings panel:** persona-aware layout (client-only server URL, library roots, admin ingest paths, push upload, restart-required banner) — see **[ADR 091](decisions/091-lum-463-persona-aware-search-settings.md)** and **[ADR 071](decisions/071-lum-397-tauri-overlay-auth-ingest.md)**.
 - **Build:** **`make search-dev`** / **`make search-build`** (or **`cd clients/lumogis-search && npm run tauri:build`**).
 - **Public release CI:** **`.github/workflows/search-overlay-build.yml`** exports to the AGPL tree; **`search-v*`** tags on **`lumogis/lumogis`** produce installer artefacts — see **[ADR 082](decisions/082-lum-433-search-overlay-public-ci.md)**.
-- **Export boundary:** **Lumogis Search** is the desktop client in the public AGPL tree — see **[ADR 081](decisions/081-lum-434-export-boundary-reconciliation.md)** and **[ADR 100](decisions/100-lum-491-fused-hub-cleanup.md)**.
+- **Export boundary:** **Lumogis Search** is the desktop client in the public AGPL tree — see **[ADR 081](decisions/081-lum-434-export-boundary-reconciliation.md)**.
 
 ---
 
@@ -285,7 +288,7 @@ Lumogis is **AGPL-3.0-only**. **`LICENSE`** is the unmodified GNU AGPLv3 text; *
 
 ### Contributor onboarding
 
-The public export includes **`CONTRIBUTING-BEGINNERS.md`** at the repository root — a gentler entry point than `CONTRIBUTING.md`, with prerequisites, clone/build smoke steps, and a fenced copy-paste prompt for AI-assisted first contributions. Maintainer templates live under `docs/public-export/` and are copied into the AGPL tree by `scripts/create-upstream-export-tree.sh`.
+The public export includes **`CONTRIBUTING-BEGINNERS.md`** at the repository root — a gentler entry point than `CONTRIBUTING.md`, with prerequisites, clone/build smoke steps, and a fenced copy-paste prompt for AI-assisted first contributions. Its template is copied into the AGPL tree at export.
 
 ---
 

@@ -2,11 +2,8 @@
 **Status:** Finalised
 **Created:** 2026-11-08
 **Last updated:** 2026-11-08
-**Decided by:** claude-opus-5-5 (/explore --headless LUM-886), revised in /review-plan arbitration R1
-**Finalised by:** /verify-plan --headless 2026-11-08 (claude-opus-5-5)
-**Plan:** `.cursor/plans/LUM-886-web-signout-client-state.plan.md`
-**Exploration:** `.cursor/explorations/LUM-886-web-signout-client-state.md`
-**Draft mirror:** `.cursor/adrs/LUM-886-web-signout-client-state.md`
+**Decided by:** claude-opus-5-5 (exploration (LUM-886)), revised in plan review arbitration R1
+**Finalised by:** verification 2026-11-08 (claude-opus-5-5)
 **Linear:** LUM-886
 
 ## Context
@@ -41,8 +38,6 @@ Lumogis Web has one **client-state boundary module** (`clients/lumogis-web/src/a
 No hard reload, no `Clear-Site-Data`, no backend change.
 
 ## Alternatives Considered
-
-Full detail: `.cursor/explorations/LUM-886-web-signout-client-state.md`.
 
 - **Hard reload after logout.** sessionStorage survives a same-tab reload, and IndexedDB and push survive any reload, so it fixes only the query cache.
 - **`Clear-Site-Data: "storage"` on logout.** Secure-context only (LAN HTTP installs get nothing). It also unregisters the service worker and destroys offline captures and the password-change flash message.
@@ -82,6 +77,7 @@ Full detail: `.cursor/explorations/LUM-886-web-signout-client-state.md`.
 - Offline capture moves to a native queue (LUM-117) or a sync engine (LUM-219): carry the owner-tag and member-switch rules over.
 
 ## Status history
-- 2026-11-08: Draft created by /explore --headless (LUM-886)
-- 2026-11-08: Revised during /review-plan --arbitrate R1 — cross-tab sign-out moved into the decision (`storage` events); per-tab owner tag added; `ApiClient` refresh identity check and outbox session-liveness guard recorded; absent marker = unknown member made explicit.
-- 2026-11-08: Finalised by /verify-plan — implementation confirmed the decision. Folded in the implementation detail (wipe serialised by mode, post-commit wipe effect, single-flight bounded logout, sign-in waits for a pending wipe, outbox discard owner guard). Verification fixed one gap: a refresh failing across a session change no longer signs out or clears the next member's session, and an in-flight refresh is no longer shared across sessions.
+- 2026-11-08: Draft created in exploration (LUM-886)
+- 2026-11-08: Revised during plan review (round 1) — cross-tab sign-out moved into the decision (`storage` events); per-tab owner tag added; `ApiClient` refresh identity check and outbox session-liveness guard recorded; absent marker = unknown member made explicit.
+- 2026-11-08: Finalised by verification — implementation confirmed the decision. Folded in the implementation detail (wipe serialised by mode, post-commit wipe effect, single-flight bounded logout, sign-in waits for a pending wipe, outbox discard owner guard). Verification fixed one gap: a refresh failing across a session change no longer signs out or clears the next member's session, and an in-flight refresh is no longer shared across sessions.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

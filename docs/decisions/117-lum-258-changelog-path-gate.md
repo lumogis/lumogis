@@ -8,9 +8,9 @@
 
 **Decided by:** as-shipped implementation (retrospective)
 
-**Finalised by:** /record-retro 2026-06-22
+**Finalised by:** retrospective 2026-06-22
 
-**Issue:** [LUM-258](https://linear.app/lumogis/issue/LUM-258)
+**Issue:** LUM-258
 
 **Related:** [ADR-045](045-changelog-ci-enforcement.md) (LUM-193 baseline)
 
@@ -31,4 +31,5 @@ ADR-045 shipped workflow-level changelog enforcement. LUM-258 adds job-level pat
 
 ## Status history
 
-- 2026-06-22: Finalised by `/record-retro` — on `dev` @ `c1d30c1d4`.
+- 2026-06-22: Finalised by retrospective — on `dev` @ `c1d30c1d4`.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

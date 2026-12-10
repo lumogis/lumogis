@@ -2,9 +2,8 @@
 **Status:** Finalised
 **Created:** 2026-11-07
 **Last updated:** 2026-11-07
-**Decided by:** LUM-884 Linear decisions comment (2026-11-07), Basic Memory decision "Family library — shared Family space plus private My documents" (2026-11-07), and the `/create-plan` clarifications recorded in the plan; revised in `/review-plan` arbitration R1
-**Finalised by:** /verify-plan 2026-11-07 (claude-opus-5-5) — implementation confirmed decision; no draft ADR preceded this record
-**Plan:** `.cursor/plans/LUM-884-ingest-and-chat-tool-ownership.plan.md`
+**Decided by:** LUM-884 Linear decisions comment (2026-11-07), Basic Memory decision "Family library — shared Family space plus private My documents" (2026-11-07), and the planning clarifications recorded in the plan; revised in plan review arbitration R1
+**Finalised by:** verification 2026-11-07 (claude-opus-5-5) — implementation confirmed decision; no draft ADR preceded this record
 **Linear:** LUM-884 (child of LUM-883)
 
 ## Context
@@ -51,3 +50,7 @@ A security audit found four ways a logged-in household member could reach anothe
 
 - When LUM-891 introduces a shared Family library, revisit decision 2's owner resolution.
 - If a batch-queue permanent-failure type is added, use it for rejected `ingest_folder` jobs.
+
+## Status history
+
+- 2026-12-07: References reworded for the public tree (no change to the decision).

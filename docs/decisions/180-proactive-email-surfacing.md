@@ -3,7 +3,7 @@
 **Status:** Finalised
 **Created:** 2026-07-21
 **Last updated:** 2026-07-21
-**Decided by:** Opus 4.8 (/explore LUM-648)
+**Decided by:** Opus 4.8 (exploration (LUM-648))
 **Linear:** LUM-648
 
 ## Context
@@ -41,4 +41,5 @@ Deliver via an **in-process periodic APScheduler scan**, mirroring the existing 
 The original draft said needs-you web push uses "a web-push **template**". The shipped chunk instead uses a **dynamic-body** path in v1 (user decision #6 requires meaningful copy — sender + subject). This is a deliberate posture change from `WebPushTemplate`'s "no external string injection" stance; it is safe because (a) the service worker renders **text-only** and **truncates** (120/240 chars), (b) content is E2E-encrypted to the subscription, and (c) `build_safe_push_json_from_dict` remains the single serialization choke point (`{title, body, url}` allowlist only). Fixed templates (ROUTINE_ELEVATION) are untouched. Rejected alternative: a fixed `SIGNAL_NEEDS_YOU` template with a generic body ("An email needs you") — preserves the no-injection posture but loses the meaningful copy the user explicitly required.
 
 ## Status history
-- 2026-07-21: Draft created by /explore (LUM-648); revised during /review-plan R1 (dynamic-body web push) and finalised by /verify-plan — implementation confirmed the decision. Draft lineage: `.cursor/adrs/proactive-email-surfacing.md`.
+- 2026-07-21: Draft created in exploration (LUM-648); revised during plan review R1 (dynamic-body web push) and finalised by verification — implementation confirmed the decision.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

@@ -159,8 +159,9 @@ class OpenAILLM:
         tools: list[dict] | None = None,
         system: str | None = None,
         max_tokens: int = 4096,
+        temperature: float | None = None,
     ) -> LLMResponse:
-        kwargs = self._build_kwargs(messages, tools, system, max_tokens)
+        kwargs = self._build_kwargs(messages, tools, system, max_tokens, temperature=temperature)
         response = self._client.chat.completions.create(**kwargs)
         resp = self._parse_response(response)
         usage = getattr(response, "usage", None)
@@ -335,6 +336,7 @@ class OpenAILLM:
         tools: list[dict] | None,
         system: str | None,
         max_tokens: int,
+        temperature: float | None = None,
     ) -> dict:
         oai_messages: list[dict] = []
         if system:
@@ -355,6 +357,9 @@ class OpenAILLM:
             "max_tokens": max_tokens,
             "messages": oai_messages,
         }
+        if temperature is not None:
+            # Absent means the server's default (LUM-1063); 0.0 is a real value.
+            kwargs["temperature"] = temperature
         if tools:
             kwargs["tools"] = [self._translate_tool(t) for t in tools]
         return kwargs

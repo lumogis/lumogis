@@ -2,11 +2,8 @@
 **Status:** Finalised
 **Created:** 2026-11-08
 **Last updated:** 2026-11-09
-**Decided by:** claude-opus-5-5 (/explore --headless LUM-887), revised at /review-plan arbitration R1
-**Finalised by:** /verify-plan 2026-11-09 (claude-opus-5-5)
-**Plan:** `.cursor/plans/LUM-887-deployment-hardening.plan.md`
-**Exploration:** `.cursor/explorations/LUM-887-deployment-hardening.md`
-**Draft mirror:** `.cursor/adrs/LUM-887-deployment-hardening.md`
+**Decided by:** claude-opus-5-5 (exploration (LUM-887)), revised at plan review arbitration R1
+**Finalised by:** verification 2026-11-09 (claude-opus-5-5)
 **Linear:** LUM-887 (child of LUM-883, security audit #2)
 
 ## Context
@@ -37,7 +34,6 @@ Two constraints shaped the options. First, Caddy reaches the orchestrator over t
 
 ## Alternatives Considered
 
-See `.cursor/explorations/LUM-887-deployment-hardening.md`.
 - `127.0.0.1/32` as Core's trusted proxy: collapses every client onto Caddy's address.
 - Fixed compose subnet + static Caddy IP: collides with side-by-side stacks (`lumogis-test`) and host networks.
 - Trusting the discovered compose subnet: trusts every container and the host.
@@ -65,7 +61,7 @@ See `.cursor/explorations/LUM-887-deployment-hardening.md`.
 ## Implementation notes (as built)
 
 - **Comma check.** `caddy adapt` accepts a comma-separated knob and only builds a bad range; `caddy validate` refuses it. `scripts/check-caddy-config.sh` case 3 and the docs therefore use `validate`.
-- **Hard-link warning.** The ownership repair reports a hard-linked file as skipped only when the repair rule would otherwise have changed it. As first implemented it also reported a person's own hard links on shared trees; this was fixed at /verify-plan.
+- **Hard-link warning.** The ownership repair reports a hard-linked file as skipped only when the repair rule would otherwise have changed it. As first implemented it also reported a person's own hard links on shared trees; this was fixed at verification.
 - **Root-tool tests in CI.** `orchestrator/tests/test_entrypoint_privdrop_root.py` needs root, and the CI pytest runs as a non-root user. `ci.yml` therefore runs it in a root `python:3.12.11-slim` container, the orchestrator's base image, and a static test keeps the two images equal.
 - **Gateway lookup.** `ip route show default` inside the Caddy container (BusyBox) also prints the connected subnet. The gateway is the address after `via` on the `default` line, and the docs say so.
 - **Live proof** on an isolated stack (2026-11-08/09):
@@ -87,6 +83,7 @@ See `.cursor/explorations/LUM-887-deployment-hardening.md`.
 - If a supported runtime (for example rootless Podman) refuses a non-root bind of port 80, move the web container to 8080 and change the Caddyfile and healthcheck together.
 
 ## Status history
-- 2026-11-08: Draft created by /explore
-- 2026-11-08: Revised during /review-plan --arbitrate R1. Critique R1 showed that the broad "anything not owned by the target UID" repair would re-own a person's own and group-shared files (and, under rootless Docker, hand them to a sub-UID), and that the usual checkout UID has no passwd entry. The decision now limits host-visible repair to root-owned entries, skips drop and repair under a user namespace, and adds a passwd entry. The "drop to checkout owner" rule itself is unchanged.
-- 2026-11-09: Finalised by /verify-plan. The implementation confirmed the decision; the as-built notes above record `caddy validate` over `adapt`, the narrowed hard-link warning, the CI root-test step and the gateway wording.
+- 2026-11-08: Draft created in exploration
+- 2026-11-08: Revised during plan review (round 1). Critique R1 showed that the broad "anything not owned by the target UID" repair would re-own a person's own and group-shared files (and, under rootless Docker, hand them to a sub-UID), and that the usual checkout UID has no passwd entry. The decision now limits host-visible repair to root-owned entries, skips drop and repair under a user namespace, and adds a passwd entry. The "drop to checkout owner" rule itself is unchanged.
+- 2026-11-09: Finalised by verification. The implementation confirmed the decision; the as-built notes above record `caddy validate` over `adapt`, the narrowed hard-link warning, the CI root-test step and the gateway wording.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

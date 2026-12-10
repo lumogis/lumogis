@@ -2,7 +2,7 @@
 
 **Status:** Finalised
 **Created:** 2026-05-16
-**Finalised:** 2026-05-16 — `/verify-plan --headless` (implementation confirmed)
+**Finalised:** 2026-05-16 — verification (implementation confirmed)
 
 ## Context
 
@@ -11,7 +11,7 @@ Post-LUM-224, `clients/lumogis-web/Dockerfile` enforces `npm ci` + lockfile + co
 Constraints:
 
 - Must not push to any registry ([ADR 037](037-ghcr-publish-public-repo-only.md)).
-- Must not break docs-only PRs with a pending required check ([LUM-258](https://linear.app/lumogis/issue/LUM-258) posture, sibling of LUM-193).
+- Must not break docs-only PRs with a pending required check (LUM-258 posture, sibling of LUM-193).
 - Workflow token least privilege; fork PRs that match the path contract run untrusted build code on hosted runners.
 
 ## Decision
@@ -33,8 +33,9 @@ Add job **`web-docker-build`** to `.github/workflows/ci.yml` that runs **`docker
 
 ## Status history
 
-- 2026-05-16: Draft in `.cursor/adrs/lum_254_web_docker_build_ci.md` from `/explore` + `/review-plan` R1.
+- 2026-05-16: Draft from exploration + plan review R1.
 - 2026-05-16: Finalised in-repo — CI job + path script + Makefile target shipped; canonical copy this file.
 - 2026-06-08: **LUM-274** — ShellCheck static analysis added on `.github/scripts/web-docker-build-paths.sh` (CI step + `make shellcheck-web-docker-build-paths`); no change to path contract or decision above.
 - 2026-06-08: **LUM-444** — ShellCheck extended to remaining CI **`*-paths.sh`** gates (`web-e2e`, `openapi-check`, `doctor-integration`, `security-audit`, contract-test harness); **`make shellcheck-ci-paths`**; path contracts unchanged.
 - 2026-06-08: **LUM-445** — `web-docker-build` uses `docker/setup-buildx-action` + `docker/bake-action` with `type=gha` cache import/export so repeat CI runs reuse BuildKit layers (same `docker-compose.yml` build definition; still no registry push).
+- 2026-12-07: References reworded for the public tree (no change to the decision).

@@ -2,11 +2,8 @@
 **Status:** Finalised
 **Created:** 2026-04-20
 **Last updated:** 2026-04-21
-**Decided by:** /explore (Claude Opus 4.7)
-**Finalised by:** /verify-plan 2026-04-21 (composer-2, Claude Opus 4.7)
-**Plan:** *(maintainer-local only; not part of the tracked repository)*
-**Exploration:** *(maintainer-local only; not part of the tracked repository)*
-**Draft mirror:** *(maintainer-local only; not part of the tracked repository)*
+**Decided by:** exploration (Claude Opus 4.7)
+**Finalised by:** verification 2026-04-21 (composer-2, Claude Opus 4.7)
 
 ## Context
 
@@ -44,7 +41,7 @@ Adopt **structlog** with **stdlib integration**, configured once at orchestrator
 
 ## Alternatives Considered
 
-- **python-json-logger only** — Simpler but weaker context binding and processor-based redaction; see *(maintainer-local only; not part of the tracked repository)*.
+- **python-json-logger only** — Simpler but weaker context binding and processor-based redaction.
 - **Loguru** — Faster initial setup but poor fit for incremental adoption across a stdlib-logging codebase and multi-worker edge cases; rejected as the primary stack direction.
 - **OpenTelemetry Logs as default** — Experimental Python logs SDK and optional collector complexity; defer as opt-in only.
 - **PostgreSQL trigger-based generic row audit** — Duplicates semantic audit already implemented in Python; rejected.
@@ -64,5 +61,6 @@ Adopt **structlog** with **stdlib integration**, configured once at orchestrator
 
 ## Status history
 
-- 2026-04-20: Draft created by /explore.
-- 2026-04-21: Finalised by /verify-plan — implementation confirmed the decision (structlog + stdlib bridge with `ProcessorFormatter`, `LOG_FORMAT=console|json`, `LOG_LEVEL`, fail-fast bootstrap, recursive deny-list redaction with an explicit allowlist for `user_id` / `mcp_user_id` / `mcp_token_id` / `request_id` / `audit_id`, request-correlation middleware echoing/generating `X-Request-ID` and binding `request_id` + `user_id` + `mcp_token_id` + `mcp_user_id` from `request.state`, uvicorn triad routed through the same handler, `actions/audit.write_audit` mirroring `audit.executed` / `audit.write_failed` without payload bodies). Postgres `audit_log` / `action_log` summary columns remain `TEXT` — JSONB migration explicitly deferred and recorded in "Revisit conditions" above. One in-flight discovery added to the architectural record: a redaction allowlist is required to keep correlation ids visible (deny-list keyword `token` would otherwise eat `mcp_token_id`); the allowlist is exact-match lowercase only, and new entries require a "never carries secret material" guarantee.
+- 2026-04-20: Draft created in exploration.
+- 2026-04-21: Finalised by verification — implementation confirmed the decision (structlog + stdlib bridge with `ProcessorFormatter`, `LOG_FORMAT=console|json`, `LOG_LEVEL`, fail-fast bootstrap, recursive deny-list redaction with an explicit allowlist for `user_id` / `mcp_user_id` / `mcp_token_id` / `request_id` / `audit_id`, request-correlation middleware echoing/generating `X-Request-ID` and binding `request_id` + `user_id` + `mcp_token_id` + `mcp_user_id` from `request.state`, uvicorn triad routed through the same handler, `actions/audit.write_audit` mirroring `audit.executed` / `audit.write_failed` without payload bodies). Postgres `audit_log` / `action_log` summary columns remain `TEXT` — JSONB migration explicitly deferred and recorded in "Revisit conditions" above. One in-flight discovery added to the architectural record: a redaction allowlist is required to keep correlation ids visible (deny-list keyword `token` would otherwise eat `mcp_token_id`); the allowlist is exact-match lowercase only, and new entries require a "never carries secret material" guarantee.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

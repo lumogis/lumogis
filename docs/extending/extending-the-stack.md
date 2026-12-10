@@ -255,7 +255,7 @@ Capability services are separate containers — your own or third-party — that
 - You want to ship a service with its own release cadence
 - You need to run on a separate host or scale independently
 
-In-process plugins (`plugins/<name>/`) are still the right choice for lightweight Python extensions that want to use Core's hooks, ports, and models directly. Capability services trade tight coupling for runtime independence.
+In-process plugins (`plugins/<name>/`) are first-party only: Core refuses to load any other plugin directory, because in-process code has all of Core's privileges. Third-party extensions are capability services.
 
 ### The contract
 
@@ -322,7 +322,7 @@ Restart the orchestrator. Core will:
 3. Probe `/health` immediately, then every 60 seconds
 4. Re-fetch every manifest every 5 minutes (so version bumps on the service container surface without a Core restart)
 
-A registered service appears in `GET /` under `capability_services` and on the dashboard's main panel. Failures to reach a service are logged as warnings — Core boots cleanly even when every declared service is unreachable.
+A registered service appears in `GET /` under `capability_services`, and is counted in **Settings → Diagnostics** (turn on **Show developer tools** first). Failures to reach a service are logged as warnings — Core boots cleanly even when every declared service is unreachable.
 
 ### Add the service to your stack
 
@@ -352,43 +352,37 @@ docker compose up -d my-capability
 
 ### Calling Core back from a capability service
 
-Capability services often need to read from Core (memory, entities, context). Use the MCP server surface at `http://orchestrator:8000/mcp/` rather than the REST API — it is the supported public contract for external consumers and exposes five read-only community tools (`memory.search`, `memory.get_recent`, `entity.lookup`, `entity.search`, `context.build`).
+Capability services often need to read from Core (memory, entities, context). Use the MCP server surface at `http://orchestrator:8000/mcp/` rather than the REST API — it is the supported public contract for external consumers and exposes read tools (such as `memory.search`, `memory.get_recent`, `entity.lookup`, `entity.search`, `context.build` and `recall`) and write tools (such as `add_memory` and `add_entity`). The registrations in `orchestrator/mcp_server.py` are the full list.
 
 Configure your MCP client with:
 
 - URL: `http://orchestrator:8000/mcp/` (note the trailing slash — the canonical, redirect-free path)
-- Bearer token: set `MCP_AUTH_TOKEN` in `.env` and configure the same value on the client; leave both unset for local single-user setups
+- Bearer token: create a per-user token (it starts `lmcp_`) in **Settings → Connected AI apps** and give it the `mcp:read` scope, plus `mcp:write` if the client must write. The older shared `MCP_AUTH_TOKEN` works only when sign-in is off
 
-The MCP server is enabled automatically when the `mcp` Python package is installed (it is in `orchestrator/requirements.txt`). Status visible in the dashboard under **Settings → MCP server**.
+The MCP server is enabled automatically when the `mcp` Python package is installed (it is in `orchestrator/requirements.txt`). **Settings → Diagnostics** (turn on **Show developer tools** first) shows whether it is enabled.
 
 ### Discovering Core's manifest
 
-Core publishes its own `CapabilityManifest` at `GET /capabilities` (no auth, never gated). External tools — Thunderbolt, future capability marketplaces, your own installer — can discover the running Core's tools and version through the same contract that out-of-process services use.
+Core publishes its own `CapabilityManifest` at `GET /capabilities`. It is behind normal sign-in like every other Core route: with sign-in on, send a bearer token. External tools — Thunderbolt, future capability marketplaces, your own installer — can discover the running Core's tools and version through the same contract that out-of-process services use.
 
 ### Shipped examples in this repository
 
-- **Out-of-process graph capability (`GRAPH_MODE=service`)** — [`services/lumogis-graph/`](../../services/lumogis-graph/README.md) (AGPL-3.0-only, [ADR 229](../decisions/229-lum-855-kg-agpl-relicence.md)). Core treats the KG service like any capability service: manifests at `GET /capabilities`, webhook/context bridges, optional `CAPABILITY_SERVICE_URLS` discovery. Compose layout and env: `docker-compose.falkordb.yml` + `docker-compose.premium.yml` (see the overlay header). `service` is the only mode that works on the standard Core image; `inprocess` needs a Core build that includes the graph tree; **[`docs/decisions/002-graph-store-falkordb.md`](../decisions/002-graph-store-falkordb.md)** captures the architectural boundary.
-- **`lumogis-mock-capability`** — Tiny **non-production** second service for contract / discovery smoke tests. Overlay: `docker-compose.mock-capability.yml`. See [`services/lumogis-mock-capability/README.md`](../../services/lumogis-mock-capability/README.md).
+- **Out-of-process graph capability (`GRAPH_MODE=service`)** — [`services/lumogis-graph/`](../../services/lumogis-graph/README.md) (AGPL-3.0-only, [ADR 229](../decisions/229-lum-855-kg-agpl-relicence.md)). Core treats the KG service like any capability service: manifests at `GET /capabilities`, webhook/context bridges, optional `CAPABILITY_SERVICE_URLS` discovery. Compose layout and env: `docker-compose.falkordb.yml` + `docker-compose.graph.yml` (see the overlay header). `service` is the only mode that works on the standard Core image; `inprocess` needs a Core build that includes the graph tree; **[`docs/decisions/002-graph-store-falkordb.md`](../decisions/002-graph-store-falkordb.md)** captures the architectural boundary.
+- **`lumogis-mock-capability`** — Tiny **non-production** second service for contract / discovery smoke tests. Overlay: `tests/compose/docker-compose.mock-capability.yml`. See [`services/lumogis-mock-capability/README.md`](../../services/lumogis-mock-capability/README.md).
 
 ---
 
 ## Code extensions
 
-Stack add-ons add containers. Code extensions add capability to the orchestrator itself. Drop a Python file in the right place and it is discovered automatically at startup.
+Stack add-ons add containers. Code extensions add capability to the orchestrator itself, and are changes to Core that arrive as pull requests. To extend Lumogis without changing Core, use a [capability service](capability-contract-v1.md).
 
-| What you want to add | Where | Protocol |
+| What you want to add | Where | How it is picked up |
 |---|---|---|
-| New file type extractor | `adapters/` | `@extractor(".ext")` on `def extract_…(path: str) -> str` — auto-imported by `get_extractors()`; no Protocol |
-| New vector store | `adapters/` | `VectorStore` in `ports/vector_store.py` |
-| New embedding model | `adapters/` | `Embedder` in `ports/embedder.py` |
-| New LLM provider | `adapters/` | `LLMProvider` in `ports/llm_provider.py` |
-| New signal source | `adapters/` | `SignalSource` in `ports/signal_source.py` |
-| New push notifier | `adapters/` | `Notifier` in `ports/notifier.py` |
-| New action handler | `actions/handlers/` | `ActionHandler` in `ports/action_handler.py` |
-| New optional feature | `plugins/<name>/` | Any hooks, routes, and tools you need |
+| New file type extractor | `adapters/` | `@extractor(".ext")` on a function returning `str`, `list[DocElement]` or `ExtractResult`; discovered by `get_extractors()`. See [extractors](extractors.md) |
+| New storage or model backend | `adapters/` | Implement the Protocol in `ports/` and add a branch to its factory in `config.py` |
+| New chat tool | Core or a first-party plugin | A `ToolSpec` registered with the `TOOL_REGISTERED` hook |
+| New signal source | several places | No recipe yet; open a Discussion first |
+| New action handler | `actions/handlers/` | `register_action(ActionSpec(...))`, with the module imported at start-up in `main.py` |
+| New in-process plugin | `plugins/<name>/` | First-party only: the name must be in `FIRST_PARTY_PLUGINS` |
 
-Every port is a Python `Protocol` in `orchestrator/ports/`. Read the port, implement the interface, register your adapter in `config.py`. **Extractors are the exception** — use `@extractor` in the adapter module; `get_extractors()` imports `adapters/` automatically (no `config.py` factory entry). For plugins, drop a directory into `orchestrator/plugins/` with an `__init__.py` — the loader discovers and mounts it at startup.
-
-The same design principle runs from Docker all the way through the Python architecture: new capability is added by dropping things in, never by modifying the core.
-
-See [CONTRIBUTING.md](../../CONTRIBUTING.md) for worked examples of each type.
+Each of these is described in [Extending Core with code](code-extensions.md).

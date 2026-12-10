@@ -6,17 +6,11 @@
 
 **Last updated:** 2026-06-30
 
-**Decided by:** /explore (claude-opus-4-8-thinking-medium, headless run for LUM-194)
+**Decided by:** exploration (claude-opus-4-8-thinking-medium, headless run for LUM-194)
 
-**Finalised by:** /verify-plan 2026-06-30 (Composer)
+**Finalised by:** verification 2026-06-30 (Composer)
 
-**Plan:** `.cursor/plans/archived/LUM-194-cloud-llm-privacy-mode.plan.md`
-
-**Exploration:** `.cursor/explorations/archived/LUM-194-cloud-llm-privacy-mode.md`
-
-**Draft mirror:** `.cursor/adrs/LUM-194-cloud-llm-privacy-mode.md`
-
-**Linear:** [LUM-194](https://linear.app/lumogis/issue/LUM-194/cloud-llm-privacy-mode-local-only-toggle-hard-enforcement-per-user-and)
+**Linear:** LUM-194
 
 ## Context
 
@@ -57,7 +51,7 @@ allowlist (`tethered`) is recorded as an *optional future defense-in-depth layer
   but alpha maturity / tiny adoption and no per-user-or-instance UX make it unsuitable as the sole
   mechanism — deferred as an opt-in later layer.
 - **Docker `internal` network + Squid/nginx forward-proxy allowlist:** static, no runtime/per-user toggle,
-  breaks opt-in cloud UX, and does not exist for native Core (Persona C). Ruled out.
+  breaks opt-in cloud UX, and does not exist for a native (no-Docker) Core. Ruled out.
 - **LiteLLM-proxy-only enforcement:** LiteLLM is optional and off the default path. Ruled out.
 - **OFFLINE_MODE-style boot env var only:** no per-user/instance hierarchy or runtime toggle. Rejected for v1.
 
@@ -79,6 +73,8 @@ allowlist (`tethered`) is recorded as an *optional future defense-in-depth layer
 
 ## Status history
 
-- 2026-06-30: Draft created by /explore (headless, LUM-194).
-- 2026-06-30: Revised during /review-plan --arbitrate R1 — fail-closed predicate, migration 043 upgrade seeding, frozen audit JSON, unified `lumogis.privacy` shape.
-- 2026-06-30: Finalised by /verify-plan — implementation confirmed on `agent/lum-194`.
+- 2026-06-30: Draft created in exploration (headless, LUM-194).
+- 2026-06-30: Revised during plan review (round 1) — fail-closed predicate, migration 043 upgrade seeding, frozen audit JSON, unified `lumogis.privacy` shape.
+- 2026-06-30: Finalised by verification — implementation confirmed on `agent/lum-194`.
+- 2026-12-07: public-boundary wording (LUM-1065)
+- 2026-12-07: References reworded for the public tree (no change to the decision).

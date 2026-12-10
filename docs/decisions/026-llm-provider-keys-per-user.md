@@ -2,9 +2,8 @@
 
 **Status:** Finalised
 **Created:** 2026-04-21
-**Finalised:** 2026-04-22 by `/verify-plan`
-**Decided by:** composer-2 via `/explore`; implementation verified by Claude Opus 4.7
-**Plan:** *(maintainer-local only; not part of the tracked repository)*
+**Finalised:** 2026-04-22 by verification
+**Decided by:** composer-2 via exploration; implementation verified by Claude Opus 4.7
 **Amended by:** [ADR 241](241-lum-877-task-model-routing.md) (LUM-877, 2026-11-08). The `SIGNAL_LLM_MODEL` boot check now covers every background model task that runs without a user. `SIGNAL_LLM_MODEL` is no longer read.
 
 ## Context
@@ -102,7 +101,7 @@ deferred to ADR `credential_scopes_shared_system`.
 ## Alternatives Considered
 
 - **Per-adapter connector only** — rejected: multiple
-  OpenAI-compatible vendors need distinct secrets (see exploration).
+  OpenAI-compatible vendors need distinct secrets.
 - **LiteLLM / external gateway as primary store** — rejected for
   default Lumogis (optional overlay remains operator choice).
 - **Keep global `app_settings` under `AUTH_ENABLED=true`** — rejected:
@@ -184,7 +183,7 @@ that lands this ADR):
   admin route the migration script could call against the running
   orchestrator over loopback.
 
-## Implementation deviations from draft (recorded by `/verify-plan`)
+## Implementation deviations from draft (recorded by verification)
 
 1. **Listener signature.** Draft listed positional
    `listener(event, user_id, connector)` with `event="put"|"deleted"`.
@@ -209,9 +208,10 @@ that lands this ADR):
 
 ## Status history
 
-- 2026-04-21: Draft created by `/explore`.
-- 2026-04-22: Finalised by `/verify-plan` — implementation verified
+- 2026-04-21: Draft created in exploration.
+- 2026-04-22: Finalised by verification — implementation verified
   against the plan; tests green (1244 passed / 11 skipped / 0 failed);
   three minor deviations recorded above; two passes (3.12 dashboard,
   5.16 integration test) explicitly deferred per the plan's own
   Implementation Log.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

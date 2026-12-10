@@ -3,10 +3,10 @@
 **Status:** Finalised
 **Created:** 2026-07-16
 **Last updated:** 2026-07-17
-**Decided by:** /explore (Opus 4.8); finalised by /verify-plan
+**Decided by:** exploration (Opus 4.8); finalised by verification
 **Finalised copy:** docs/decisions/173-lum-618-container-egress-enforcement.md
 
-> **Implementation note (2026-07-17, /verify-plan):** implemented as decided, with two
+> **Implementation note (2026-07-17, verification):** implemented as decided, with two
 > review-driven refinements: (1) the "containment present" marker is **overlay-provided**
 > — the image default `contained_capabilities.txt` is empty (fail-closed) and the egress
 > overlay supplies the marker via `LUMOGIS_CONTAINED_CAPABILITIES_FILE`, so the marker
@@ -17,7 +17,7 @@
 > `external_endpoints` are deferred (need a separate IP-only allow file for a Squid `dst`
 > ACL). The live Squid peek/splice run remains the implementation PoC (validated in CI).
 >
-> **Ops closure (2026-07-17, LUM-621 /verify-plan):** no ADR change — digest-pinned
+> **Ops closure (2026-07-17, LUM-621 verification):** no ADR change — digest-pinned
 > Squid default, marker mtime-reload + ACL `--check` divergence gate, and Core
 > `egress.denied` tailer (spike outcome **A**) ship as operational closure under this
 > decision. Security residuals (IPv4 `dst`, ECH / domain-fronting, native non-Docker,
@@ -33,12 +33,10 @@ Enforce community-capability egress at the **container-network layer**: each unt
 
 ## Alternatives Considered
 
-- **tinyproxy** (lighter forward proxy) — BRE-regex allowlist is a security footgun and per-capability scoping is clumsier than Squid's typed ACLs. Viable lightweight fallback. See exploration.
+- **tinyproxy** (lighter forward proxy) — BRE-regex allowlist is a security footgun and per-capability scoping is clumsier than Squid's typed ACLs. Viable lightweight fallback.
 - **Envoy** (SNI-native L7 egress) — right capability, too heavy (xDS config, image size) for the self-hoster/NUC persona.
 - **Per-container iptables/nftables** — not hostname-aware; brittle with CDN IP churn; needs `NET_ADMIN`. Possible belt-and-braces layer, not the primary mechanism.
 - **nginx-per-domain / DNS-only filter / Caddy forward_proxy reuse** — don't scale, bypassable, or conflate trust zones.
-
-Full detail: `.cursor/explorations/LUM-618-container-egress-enforcement.md`.
 
 ## Consequences
 
@@ -55,7 +53,8 @@ Full detail: `.cursor/explorations/LUM-618-container-egress-enforcement.md`.
 - **A non-Docker (native/bundled) untrusted-capability path is ever wanted** — this ADR's mechanism cannot cover it; a separate containment story would be needed.
 
 ## Status history
-- 2026-07-16: Draft created by /explore (LUM-618). Recommendation: internal network + Squid SNI-splice egress proxy; High confidence; small PoC (mock capability + containment test) recommended and doubles as the v1 deliverable.
-- 2026-07-16: Revised during /review-plan --arbitrate R1 (Opus 4.8 on Sonnet 5 critique) — added **SNI/Host domain-fronting** as a second, independent Revisit condition alongside ECH (both stem from SNI-only visibility; the plan now names it as a documented residual with a deferred hard mitigation). Core no-route/no-MITM decision unchanged. Also captured (in the plan, not the decision): `enable_ipv6: false` on both networks, the SslBump `bump.pem` custody rule, the CI-verifies-repo-not-runtime marker-drift residual ("only the shipped overlay is supported"), and Pass C proven-fires-on-violation.
-- 2026-07-17: **Finalised by /verify-plan** — implementation confirmed the decision (commits 988c9e7 + ab84f5c on `claude/lum-618-container-egress-enforcement`). Two review-driven refinements recorded in the implementation note above (overlay-provided marker closing the runtime marker-drift; Pass C sole-bridge scoped to community-service external membership). Finalised copy at docs/decisions/173-lum-618-container-egress-enforcement.md.
-- 2026-07-17: **Ops closure LUM-621** (/verify-plan) — ADR decision unchanged; digest pin + marker mtime + ACL divergence check + `egress.denied` (spike A) documented as ops under ADR-173.
+- 2026-07-16: Draft created in exploration (LUM-618). Recommendation: internal network + Squid SNI-splice egress proxy; High confidence; small PoC (mock capability + containment test) recommended and doubles as the v1 deliverable.
+- 2026-07-16: Revised during plan review (round 1) (Opus 4.8 on Sonnet 5 critique) — added **SNI/Host domain-fronting** as a second, independent Revisit condition alongside ECH (both stem from SNI-only visibility; the plan now names it as a documented residual with a deferred hard mitigation). Core no-route/no-MITM decision unchanged. Also captured (in the plan, not the decision): `enable_ipv6: false` on both networks, the SslBump `bump.pem` custody rule, the CI-verifies-repo-not-runtime marker-drift residual ("only the shipped overlay is supported"), and Pass C proven-fires-on-violation.
+- 2026-07-17: **Finalised by verification** — implementation confirmed the decision (commits 988c9e7 + ab84f5c on `claude/lum-618-container-egress-enforcement`). Two review-driven refinements recorded in the implementation note above (overlay-provided marker closing the runtime marker-drift; Pass C sole-bridge scoped to community-service external membership). Finalised copy at docs/decisions/173-lum-618-container-egress-enforcement.md.
+- 2026-07-17: **Ops closure LUM-621** (verification) — ADR decision unchanged; digest pin + marker mtime + ACL divergence check + `egress.denied` (spike A) documented as ops under ADR-173.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

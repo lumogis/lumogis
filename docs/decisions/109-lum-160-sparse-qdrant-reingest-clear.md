@@ -4,11 +4,9 @@
 **Created:** 2026-06-21
 **Last updated:** 2026-06-21
 **Decided by:** as-shipped implementation (retrospective)
-**Finalised by:** /record-retro 2026-06-21 (Composer)
+**Finalised by:** retrospective 2026-06-21 (Composer)
 **Plan:** none — shipped via Cursor agent branch before formal plan / verify for this slice
-**Exploration:** `.cursor/explorations/ingest_sparse_qdrant_reingest_retro.md`
-**Draft mirror:** `.cursor/adrs/ingest_sparse_qdrant_reingest.md`
-**Linear:** [LUM-160](https://linear.app/lumogis/issue/LUM-160/document-library-ui-list-status-delete-and-re-ingest-ingested)
+**Linear:** LUM-160
 
 ## Context
 
@@ -45,7 +43,7 @@ Fix landed on **`dev`** via **`cursor/critical-bug-investigation-3f11`** (commit
 
 ## Linear linkage (Product OS)
 
-- **LUM-160:** parent document-library / ingest programme — post-ship correctness (comment via **`/linear-update`**, not a new issue required).
+- **LUM-160:** parent document-library / ingest programme — post-ship correctness (comment via tracker update, not a new issue required).
 - **New issue needed:** no
 
 ## Testing retrospective
@@ -54,4 +52,5 @@ Fix landed on **`dev`** via **`cursor/critical-bug-investigation-3f11`** (commit
 
 ## Status history
 
-- **2026-06-21:** Finalised by **`/record-retro`** — merge **`52105b303`** on **`dev`**.
+- **2026-06-21:** Finalised by retrospective — merge **`52105b303`** on **`dev`**.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

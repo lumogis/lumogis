@@ -1,11 +1,10 @@
 # ADR-198: Where the send capability lives on a mailbox card
 
 **Status:** Accepted
-**Draft history:** `.cursor/adrs/LUM-769-send-capability-surface.md`
 **Created:** 2026-08-01
 **Last updated:** 2026-08-02 (accepted on verification of LUM-769)
-**Decided by:** `/explore LUM-769` (claude-opus-5)
-**Linear:** [LUM-769](https://linear.app/lumogis/issue/LUM-769/no-ui-can-enable-send-on-an-existing-mailbox-the-opt-in-is-a-one-shot)
+**Decided by:** exploration (LUM-769) (claude-opus-5)
+**Linear:** LUM-769
 **Relates:** ADR 197 (twice amended by LUM-771/772, whose contract this consumes), ADR 197 (LUM-759 SMTP opt-in error contract), ADR 195 (LUM-633 poll health), LUM-650 (the opt-in itself)
 
 ## Context
@@ -103,8 +102,6 @@ This is the answer both earlier designs were groping at: **the server owns the m
 * **Reusing `AttachmentIngestToggle` verbatim** — a pure boolean over a `sources` column, no credential input, no failure vocabulary. Copying it would hide the asymmetry and the eight failure codes.
 * **Auto-enabling send on the app-password path** to match OAuth — LUM-650 made it opt-in deliberately. Consent is the feature, not friction.
 
-Full detail: `.cursor/explorations/LUM-769-send-capability-surface.md`.
-
 ## Consequences
 
 **Easier**
@@ -135,11 +132,12 @@ Full detail: `.cursor/explorations/LUM-769-send-capability-surface.md`.
 
 - 2026-08-01: **Revised again after critique round 2.** Two round-2 critiques led with the same P0: this ADR's Round-1 arbitration claimed *"ADR revised: yes"* and **the ADR was never touched** — it still asserted "web-only chunk, do not add a backend field" and "three outcomes, not two", both superseded by the arbitration being written at the time. That is the LUM-757 claimed-but-unapplied failure mode, reproduced in the log that described it. Decisions 1 and 6 are now actually revised, and **Decision 7 is new**: the server publishes `smtp_host_required` on `GET /sources`, replacing a react-don't-predict design that was itself a correction of a predict design. Both earlier attempts put the question in the wrong place; the server already owns the matcher and can simply say the answer.
 
-- 2026-08-01: **Decision 6 added at `/create-plan`.** Reading `verify_smtp_connection` showed the route answers in three shapes, not two — the third being a *success* response for an opt-in that was saved but never verified, which a naive implementation renders as a plain "on". It also supplied a better interaction than the exploration proposed: the `smtp_auth` failure is exactly the moment to ask for a separate sending password, so the field is revealed by evidence and the common case never sees a form.
+- 2026-08-01: **Decision 6 added at planning.** Reading `verify_smtp_connection` showed the route answers in three shapes, not two — the third being a *success* response for an opt-in that was saved but never verified, which a naive implementation renders as a plain "on". It also supplied a better interaction than the exploration proposed: the `smtp_auth` failure is exactly the moment to ask for a separate sending password, so the field is revealed by evidence and the common case never sees a form.
 
 - 2026-08-01: **Surface choice decided, reversing this ADR's own recommendation before any planning.** It had recommended a four-row capability strip and left the pick to the owner as a scope call. Verifying that each row could state a true value showed Organize cannot — a separate taxonomy query, N+1 per mailbox, and not a boolean even then. One guessed row in a strip whose premise is uniformity is worse than no strip, so the answer is the honest subset: always-visible lines for Send and attachment-filing only. Decision 5 added for the same reason — the intended conditional confirm is not buildable, because the credential wire shape carries no payload.
 
-- 2026-08-01: Draft created by `/explore` LUM-769. Three constraints decided; the surface choice left open. Impact scan found no 🔴/🟡 rework — LUM-760 is 🟡 on *sequencing* only, so no Linear block edges were registered.
+- 2026-08-01: Draft created in exploration LUM-769. Three constraints decided; the surface choice left open. Impact scan found no 🔴/🟡 rework — LUM-760 is 🟡 on *sequencing* only, so no Linear block edges were registered.
+- 2026-12-07: References reworded for the public tree (no change to the decision).
 
 ## Finalisation — accepted on verification of LUM-769 (2026-08-02)
 

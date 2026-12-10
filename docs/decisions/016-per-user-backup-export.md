@@ -3,9 +3,7 @@
 **Status:** Closed (closure pass 2026-04-18 — all originally-recorded deviations either accepted as superseded by direct instruction or addressed in code/tests/docs)
 **Created:** 2026-04-18
 **Last updated:** 2026-04-18
-**Decided by:** /explore (Opus 4.7) + user arbitration 2026-04-18 + /verify-plan (Opus 4.7)
-**Source:** *(maintainer-local only; not part of the tracked repository)*
-**Plan:** *(maintainer-local only; not part of the tracked repository)*
+**Decided by:** exploration (Opus 4.7) + user arbitration 2026-04-18 + verification (Opus 4.7)
 
 ## Context
 
@@ -40,8 +38,6 @@ Add a per-user export and a per-user import surface alongside the existing whole
 - **Per-tenant Postgres logical replication + per-user replicas.** Hosted-multi-tenant pattern; introduces a new Docker service and per-user databases; ruled out by `family_lan_multi_user` D10.
 - **Age-only retention pruning (e.g. delete every archive older than 30 days).** Rejected — a low-frequency user with one annual export would lose their only archive on day 31. Hybrid count-floor (keep newest 3) + age-eligibility (older than 30 days) is the policy.
 - **"201 with skip warning" PK collision contract for every UUID collision (the original arbitration-round-1 input).** Refined during arbitration to the two-tier contract — parent tables refuse the entire import (FK-anchored; silent skip would orphan dependent rows), leaf tables keep `ON CONFLICT DO NOTHING` with skip-count warnings (nothing FKs into them, so silent skip is safe).
-
-Full evaluation, web-search evidence, format design, refinement decisions, and remaining open questions: *(maintainer-local only; not part of the tracked repository)*.
 
 ## Consequences
 
@@ -78,11 +74,11 @@ Full evaluation, web-search evidence, format design, refinement decisions, and r
 
 ## Status history
 
-- 2026-04-18: Draft created by /explore.
+- 2026-04-18: Draft created in exploration.
 - 2026-04-18: User arbitration — refinements R1–R7 baked in (neutral `POST /admin/user-imports` shape; credentials always redacted in v1; legacy `GET /admin/export` byte-for-byte stable for one release; dry-run / preview required; comprehensive audit logging contract; hybrid count+age retention pruning; concentrated-service-module implementation guidance).
-- 2026-04-18: /create-plan refined `scope_filter` from `"personal_only"` to `"authored_by_me"` and admin-on-behalf from `?user_id=X` query param to `target_user_id` body field.
-- 2026-04-18: /review-plan --self surfaced 12 in-place corrections; /review-plan --critique (gpt-5.4) F4 promoted the parent-UUID PK-collision policy to refuse-and-rollback semantics; /review-plan --arbitrate cascaded into a Pass 0 step adding `MetadataStore.transaction()` to the port.
-- 2026-04-18: Finalised by /verify-plan (Opus 4.7). Implementation confirmed every architectural commitment EXCEPT one: the legacy `GET /api/v1/admin/export` was implemented to return `410 Gone` with a successor pointer instead of staying byte-for-byte unchanged with a `DeprecationWarning`. Deviation rationale: the user explicitly directed the implementer to deprecate the endpoint with `410` per the plan during the implementation pass; the "byte-for-byte unchanged" framing in this ADR was treated as superseded by direct user instruction. The successor endpoint (`POST /api/v1/me/export`) is named in the `410` response body so any pre-existing scripts that hit `/admin/export` get an actionable error instead of a successful-but-shrinking NDJSON dump. All other architectural commitments met. Two planned test files (`test_user_export_routes.py`, `tests/integration/test_per_user_export_roundtrip.py`) were not implemented; the production code is correct per code review but the regression net is sparse. Audit-row gap: `__user_import__.refused` is not explicitly emitted at refusal sites (only via the `.failed` catch-all). See *(maintainer-local only; not part of the tracked repository)* "Implementation Log" for the full deviation list and recommended follow-ups.
+- 2026-04-18: planning refined `scope_filter` from `"personal_only"` to `"authored_by_me"` and admin-on-behalf from `?user_id=X` query param to `target_user_id` body field.
+- 2026-04-18: plan self-review surfaced 12 in-place corrections; plan critique (gpt-5.4) F4 promoted the parent-UUID PK-collision policy to refuse-and-rollback semantics; plan arbitration cascaded into a Pass 0 step adding `MetadataStore.transaction()` to the port.
+- 2026-04-18: Finalised by verification (Opus 4.7). Implementation confirmed every architectural commitment EXCEPT one: the legacy `GET /api/v1/admin/export` was implemented to return `410 Gone` with a successor pointer instead of staying byte-for-byte unchanged with a `DeprecationWarning`. Deviation rationale: the user explicitly directed the implementer to deprecate the endpoint with `410` per the plan during the implementation pass; the "byte-for-byte unchanged" framing in this ADR was treated as superseded by direct user instruction. The successor endpoint (`POST /api/v1/me/export`) is named in the `410` response body so any pre-existing scripts that hit `/admin/export` get an actionable error instead of a successful-but-shrinking NDJSON dump. All other architectural commitments met. Two planned test files (`test_user_export_routes.py`, `tests/integration/test_per_user_export_roundtrip.py`) were not implemented; the production code is correct per code review but the regression net is sparse. Audit-row gap: `__user_import__.refused` is not explicitly emitted at refusal sites (only via the `.failed` catch-all).
 - 2026-04-18: **Closure pass (Opus 4.7).** Every recorded deviation other than the intentional legacy-410 one is now addressed:
   - Both planned test files now exist and pass: `orchestrator/tests/test_user_export_routes.py` (19 route-layer + refusal + audit-lifecycle + CSRF/Bearer regression tests) and `orchestrator/tests/integration/test_per_user_export_roundtrip.py` (end-to-end roundtrip through the FastAPI route stack: export → dry-run import → real import → re-import refusal, with personal-vs-other-user leak gates).
   - Audit lifecycle gap closed. `services/user_export.py` now wraps `dry_run_import` and `import_user` in public refusal-catch wrappers that emit a dedicated `__user_import__.refused` row for *every* `ImportRefused` raised at any precondition stage (forbidden_path, archive_too_large, archive_unsafe_entry_names, manifest_invalid, missing_user_record, missing_sections, manifest_section_count_mismatch, unsupported_format_version, email_exists, uuid_collision_on_parent_table, archive_integrity_failed). `__user_import__.failed` is preserved for true post-write exceptions so operators can distinguish "clean rollback" from "investigate partial state" without parsing payload fields.
@@ -91,3 +87,4 @@ Full evaluation, web-search evidence, format design, refinement decisions, and r
   - Bearer-bypass of `csrf.require_same_origin` is now pinned by a regression test (`test_export_route_with_bearer_skips_csrf_intentionally`) plus a counterpart unit test (`test_csrf_dependency_still_enforces_for_non_bearer_writes`) that proves the dep itself still 403s on the cookie/no-Bearer path. The bypass is intentional v1 behaviour and must be revisited when `cross_device_lumogis_web` lands cookie-session auth.
   - Documentation closure: `docs/guides/per-user-export-format.md`, this ADR, and integration tests all describe the implemented reality (410 deviation, refused vs failed audit semantics, 404-on-unknown-target, 201 + Location, dry-run = 200). Stale "byte-for-byte unchanged" framing has been replaced by explicit "intentional deviation per direct instruction" wording in every doc that mentioned it.
   - Test count: 827 passed / 9 skipped (was 807). User-export-specific surface is at 38 passing tests across `test_user_export.py` (19), `test_user_export_routes.py` (19), and `test_per_user_export_roundtrip.py` (1).
+- 2026-12-07: References reworded for the public tree (no change to the decision).

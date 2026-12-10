@@ -3,7 +3,7 @@
 **Status:** Finalised
 **Created:** 2026-07-22
 **Last updated:** 2026-07-22
-**Decided by:** /explore (claude-sonnet-5)
+**Decided by:** exploration (claude-sonnet-5)
 **Finalised copy:** docs/decisions/182-email-setup-v2.md
 
 ## Context
@@ -62,7 +62,7 @@ coming later" note.
   than needed, bought at the cost of **leaking the user's email domain** to
   `autoconfig.thunderbird.net` on every setup and adding an outbound HTTP egress
   dependency that directly fights LUM-625's IMAP-egress containment. Wrong trade for
-  a local-first product. See exploration for detail.
+  a local-first product.
 - **Option 3 — RFC 6186 DNS SRV lookup:** less leaky than HTTP (DNS only) but still an
   external lookup, and **coverage is poor** for our named providers (Gmail publishes
   no usable SRV) so it degrades to manual anyway. Buys little over the static table.
@@ -74,8 +74,6 @@ coming later" note.
 - **Full IMAP autodiscovery cascade (`autoconfig.{domain}` → ISPDB → SRV → guess):**
   Thunderbird-grade discovery, far past the scope's fixed picker, dragging in the
   egress/privacy costs of Options 2–3.
-
-Full comparison: `.cursor/explorations/LUM-644-email_setup_v2.md`.
 
 ## Consequences
 
@@ -123,15 +121,15 @@ Full comparison: `.cursor/explorations/LUM-644-email_setup_v2.md`.
   the live `probe()` handles, revisit the folder→role mapping.
 
 ## Status history
-- 2026-07-22: Draft created by /explore (claude-sonnet-5)
-- 2026-07-22: Revised during /review-plan --arbitrate R1 (Fable-5 critique). Recorded a
+- 2026-07-22: Draft created in exploration (claude-sonnet-5)
+- 2026-07-22: Revised during plan review (round 1) (Fable-5 critique). Recorded a
   v1 scope narrowing: the historical **backfill reads INBOX only** (matching all
   existing polling); the decision-5A "folder = ground truth for already-foldered mail
   (no LLM); classify only unsorted/incoming" is **deferred to LUM-646** (chunked
   cleanup). Also corrected the backfill dedup mechanism to the existing URL-based
   `_is_duplicate` (email `signal_id` is empty; no `ON CONFLICT (signal_id)` dedup
   exists), and pinned the live-cursor/backfill-cursor split with a seed-once guard.
-- 2026-07-22: Revised during /review-plan --arbitrate R2 (Sonnet-5 critique, which
+- 2026-07-22: Revised during plan review (round 2) (Sonnet-5 critique, which
   found two bugs inside R1's fixes). (1) **Backfill completion** is now
   *empty-search-result*, not `backfill_cursor >= backfill_max_uid` — the latter never
   terminated when out-of-window mail sat above the window (the exact chunked-cleanup
@@ -140,9 +138,10 @@ Full comparison: `.cursor/explorations/LUM-644-email_setup_v2.md`.
   Squid allow file is host-regenerated and unreachable from the in-container runtime
   (a discovered pre-existing LUM-625 path defect, filed separately). Max-UID reads use
   `UIDNEXT − 1` (not the MESSAGES count).
-- 2026-07-22: Finalised by /verify-plan — implementation confirmed the decision.
+- 2026-07-22: Finalised by verification — implementation confirmed the decision.
   Implemented as specified across backend (migration 059, provider registry, probe,
   test route, import-scope state machine) + web guided form. One code-review P0 fixed
   during verification: `last_7d`/`last_30d` store `import_since=NULL`, so the driver
   now computes the SINCE window (today−7d/30d) at seed time. Finalised copy at
   docs/decisions/182-email-setup-v2.md.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

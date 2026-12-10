@@ -8,15 +8,11 @@
 
 **Decided by:** as-shipped implementation (retrospective)
 
-**Finalised by:** /record-retro 2026-06-26
+**Finalised by:** retrospective 2026-06-26
 
-**Plan:** none — shipped as LUM-293 verify-plan P2 follow-up without a dedicated plan/verify cycle
+**Plan:** none — shipped as LUM-293 verification P2 follow-up without a dedicated plan/verify cycle
 
-**Exploration:** `.cursor/explorations/lum_544_multi_bank_export_forget_graph_purge_retro.md`
-
-**Draft mirror:** `.cursor/adrs/lum_544_multi_bank_export_forget_graph_purge.md`
-
-**Linear:** [LUM-544](https://linear.app/lumogis/issue/LUM-544) (child of LUM-293)
+**Linear:** LUM-544 (child of LUM-293)
 
 **Extends:** [ADR-138](138-lum-293-bank-isolation.md) (per-bank FalkorDB routing)
 
@@ -66,7 +62,7 @@ ADR-138 (LUM-293) isolated MCP memory and graph **routing** by bank (Qdrant payl
 ## Linear linkage (Product OS)
 
 - **LUM-544** — Done 2026-06-26; evidence commit `744eef3c4`.
-- Parent **LUM-293** — already Done; this child closed the deferred P2 from verify-plan.
+- Parent **LUM-293** — already Done; this child closed the deferred P2 from verification.
 
 ## Testing retrospective
 
@@ -79,4 +75,5 @@ ADR-138 (LUM-293) isolated MCP memory and graph **routing** by bank (Qdrant payl
 
 ## Status history
 
-- 2026-06-26: Finalised by /record-retro (retrospective as-built record for LUM-544).
+- 2026-06-26: Finalised by retrospective (as-built record for LUM-544).
+- 2026-12-07: References reworded for the public tree (no change to the decision).

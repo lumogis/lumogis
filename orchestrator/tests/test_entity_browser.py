@@ -259,11 +259,11 @@ def test_B1_every_mention_arm_carries_relation_id(store):
     """The mover (LUM-965) addresses mentions by ``entity_relations.id``."""
     me = _bob()
     own_sql, _ = entity_browser._mention_arms(me, source_id="s", owner="bob", is_owner_view=True)
-    assert own_sql.count("er.id AS relation_id") == 3  # document + chat + ai_tool
+    assert own_sql.count("er.id AS relation_id") == 4  # document + chat + ai_tool + note
     other_sql, _ = entity_browser._mention_arms(
         me, source_id="s", owner="alice", is_owner_view=False
     )
-    assert other_sql.count("er.id AS relation_id") == 2  # no ai_tool arm for a viewer
+    assert other_sql.count("er.id AS relation_id") == 2  # no ai_tool or note arm for a viewer
 
 
 class _SinceStore(_Store):
@@ -324,3 +324,82 @@ def test_B2_list_mentions_since_is_owner_only_and_store_failure_is_503():
             entity_browser.list_mentions_since(_bob(), EID, after=NOW, exclude_relation_ids=[])
     finally:
         _config._instances.clear()
+
+
+# ── a learned note under "Mentioned in" (LUM-977 step 4) ─────────────────────
+
+
+def _note_row(**kw):
+    row = {
+        "kind": "note",
+        "ref_id": "11111111-2222-3333-4444-555555555555",
+        "display_name": "Falcon kickoff",
+        "file_path": None,
+        "summary": "Met Ada",
+        "mentioned_at": NOW,
+    }
+    row.update(kw)
+    return row
+
+
+def test_mentions_note_arm_owner_only(store):
+    """Another member viewing a shared entry never learns a private note names it."""
+    me = _bob()
+    own_sql, own_params = entity_browser._mention_arms(
+        me, source_id="s", owner="bob", is_owner_view=True
+    )
+    other_sql, _ = entity_browser._mention_arms(
+        me, source_id="s", owner="alice", is_owner_view=False
+    )
+    assert "er.evidence_type = 'NOTE'" in own_sql
+    assert "c.user_id = er.user_id AND c.id::text = er.evidence_id" in own_sql
+    assert own_params[-2:] == ("s", "bob")
+    assert "NOTE" not in other_sql and "captures" not in other_sql
+
+    store.head = {"entity_id": EID, "user_id": "bob", "published_from": None}
+    store.mention_counts = [{"kind": "note", "n": 1}]
+    store.mention_rows = [_note_row()]
+    out = entity_browser.list_mentions(_bob(), EID)
+    assert out.counts.note == 1 and out.total == 1
+    assert [(m.kind, m.ref_id, m.title) for m in out.mentions] == [
+        ("note", "11111111-2222-3333-4444-555555555555", "Falcon kickoff")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("title", "text", "expected"),
+    [
+        ("Falcon kickoff", "body", "Falcon kickoff"),
+        (None, "\n   \n  first words \nsecond", "first words"),
+        ("   ", None, "Note"),
+        (None, "", "Note"),
+        ("x" * 200, None, "x" * 120),
+        (None, "y" * 200, "y" * 120),
+    ],
+)
+def test_mention_title_note(title, text, expected):
+    assert (
+        entity_browser._mention_title("note", {"display_name": title, "summary": text}) == expected
+    )
+
+
+def test_own_mentions_counts_note():
+    """The list's count includes a note only while the note exists."""
+    sql = " ".join(entity_browser.OWN_MENTIONS_SQL.split())
+    assert (
+        "er.evidence_type = 'NOTE' AND EXISTS (SELECT 1 FROM captures c "
+        "WHERE c.user_id = er.user_id AND c.id::text = er.evidence_id)"
+    ) in sql
+    assert sql.count("%s") == 1  # still only the caller's id
+
+
+def test_mentions_since_includes_note():
+    s = _SinceStore(rows=[_note_row(relation_id=9)])
+    s.head = {"entity_id": EID, "user_id": "bob", "published_from": None}
+    _config._instances["metadata_store"] = s
+    try:
+        out = entity_browser.list_mentions_since(_bob(), EID, after=NOW, exclude_relation_ids=[])
+    finally:
+        _config._instances.clear()
+    assert [(m.kind, m.relation_id, m.title) for m in out] == [("note", 9, "Falcon kickoff")]
+    assert "er.evidence_type = 'NOTE'" in s.since_sql

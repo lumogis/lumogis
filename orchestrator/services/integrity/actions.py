@@ -76,34 +76,9 @@ class DownloadTarget:
 # ---------------------------------------------------------------------------
 
 _NOTE_SHARED_ONLY = "Only the shared copy is left; unpublish it from Documents."
-_NOTE_INDEXED = (
-    "This capture is already saved to memory, so its attachments can no longer be changed here."
-)
 
 
-def indexed_capture_ids(findings: list[dict]) -> set[str]:
-    """Capture ids among ``findings`` whose capture is already saved to memory (one query)."""
-    ids = sorted(
-        {
-            str(r["capture_id"])
-            for f in findings
-            if f["kind"] == "file_missing"
-            for r in (f.get("detail") or {}).get("rows", [])
-            if r.get("table") == "capture_attachments" and r.get("capture_id")
-        }
-    )
-    if not ids:
-        return set()
-    rows = config.get_metadata_store().fetch_all(
-        "SELECT id::text AS id FROM captures WHERE id::text = ANY(%s) AND status = 'indexed'",
-        (ids,),
-    )
-    return {str(r["id"]) for r in rows}
-
-
-def available_actions(
-    finding: dict, indexed: set[str] | None = None
-) -> tuple[list[str], str | None]:
+def available_actions(finding: dict) -> tuple[list[str], str | None]:
     """The one predicate for the list DTO and the action route."""
     kind = finding["kind"]
     if kind == "file_untracked":
@@ -117,10 +92,6 @@ def available_actions(
     if kind == "file_missing":
         rows = (finding.get("detail") or {}).get("rows", [])
         if rows and rows[0].get("table") == "capture_attachments":
-            if indexed is None:
-                indexed = indexed_capture_ids([finding])
-            if any(str(r.get("capture_id")) in indexed for r in rows):
-                return [], _NOTE_INDEXED
             return ["remove"], None
         if any(r.get("scope") == "personal" for r in rows):
             return ["remove"], None
@@ -458,6 +429,5 @@ __all__ = [
     "IntegrityActionError",
     "apply_action",
     "available_actions",
-    "indexed_capture_ids",
     "prepare_download",
 ]

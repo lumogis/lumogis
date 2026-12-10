@@ -1,14 +1,14 @@
-# ADR 081: Export boundary reconciliation — Lumogis Search vs bundled appliance (LUM-434)
+# ADR 081: Export boundary reconciliation for Lumogis Search (LUM-434)
 
 **Status:** Finalised
 **Created:** 2026-06-05
 **Last updated:** 2026-06-05
-**Decided by:** LUM-434 (docs reconciliation after **LUM-432** extraction and **LUM-435** Hub de-dup)
+**Decided by:** LUM-434 (docs reconciliation after **LUM-432** extraction and **LUM-435** de-duplication)
 **Finalised by:** LUM-434 implementation on **`dev`**
 
 ## Context
 
-Programme **LUM-430** required a clear split between the **AGPL household search overlay** and the **bundled Persona C appliance** (local Core + supervisor). **LUM-329** chose Tauri 2 overlay behaviour; **LUM-398** added client-only distribution; **LUM-396** added bundled sidecars. An interim single-tree implementation drifted from the settled **LUM-329** intent (public **Lumogis Search**). **LUM-432** extracted **`clients/lumogis-search/`**; **LUM-435** relocated and de-duplicated the bundled appliance onto Search. **ADR 080** records the export-split retrospective.
+Programme **LUM-430** required a clear split between the **AGPL household search overlay** and the maintainer-only components. **LUM-329** chose Tauri 2 overlay behaviour; **LUM-398** added client-only distribution. An interim single-tree implementation drifted from the settled **LUM-329** intent (public **Lumogis Search**). **LUM-432** extracted **`clients/lumogis-search/`**; **ADR 080** records the export-split retrospective.
 
 **LUM-434** reconciles the durable record: canonical product names, paths in the maintainer tree, and public-export self-containment.
 
@@ -19,14 +19,13 @@ Programme **LUM-430** required a clear split between the **AGPL household search
 | Surface | Product | Public AGPL export |
 | --- | --- | --- |
 | Client-only memory-search overlay (Personas A/B) | **Lumogis Search** (`clients/lumogis-search/`) | **Included** |
-| Bundled Persona C appliance (Core + supervisor + built-in Search UI) | **Lumogis Hub** | **Excluded** |
 | Future full native client | **Lumogis Desktop** | N/A (future) |
 
-Maintainer-only path detail lives in maintainer docs (**`docs/private/lumogis-taxonomy-final.md`**, **`AGENTS.md`** maintainer boundary) and is not repeated here.
+Further path detail is not repeated here.
 
 ### Public-export doc rule
 
-Public-shipping ADRs and READMEs describe **Lumogis Search** on its own terms. They do **not** name maintainer-only trees, strip-list mechanics, or “removed/private desktop” framing. Maintainer-only detail lives in private docs (`docs/private/`, **`AGENTS.md`** maintainer boundary, **`docs/LUMOGIS_CONTEXT_PACK.md`**).
+Public-shipping ADRs and READMEs describe **Lumogis Search** on its own terms. They do **not** name maintainer-only trees, strip-list mechanics, or “removed/private desktop” framing.
 
 ### LUM-398 / LUM-329 relationship
 
@@ -40,7 +39,6 @@ The following ADRs remain useful as **behaviour** and **as-shipped** records; th
 
 - **[ADR 069](069-lum-329-tauri-search-overlay.md)** — overlay behaviour → implement at **`clients/lumogis-search/`**
 - **[ADR 072](072-lum-398-client-only-overlay.md)** — Persona B distribution → **`clients/lumogis-search/`**
-- **[ADR 076](076-lum-396-bundled-sidecar-process-manager.md)** — bundled supervisor architecture (maintainer-only; excluded from public export per **ADR 042**)
 
 ## Consequences
 
@@ -51,14 +49,15 @@ The following ADRs remain useful as **behaviour** and **as-shipped** records; th
 
 - 2026-06-05: Finalised by LUM-434 reconciliation on **`dev`**.
 - 2026-11-10: public-boundary wording (LUM-898).
+- 2026-12-07: public-boundary wording (LUM-1065)
+- 2026-12-07: References reworded for the public tree (no change to the decision).
 
 ## Relation to other decisions
 
 - **[ADR 080](080-lum-430-lumogis-search-public-export.md)** — as-shipped export split evidence (**LUM-432**)
 - **[ADR 042](042-kg-public-private-export-boundary.md)** — strip-list export mechanism
-- **`docs/private/lumogis-taxonomy-final.md`** — canonical product names (private)
 
 ## Linear linkage
 
-- **LUM-434** — https://linear.app/lumogis/issue/LUM-434/docs-reconcile-desktop-export-boundary-adrs-and-fix-lum-398-cross
+- **LUM-434**
 - **Parent:** **LUM-430**

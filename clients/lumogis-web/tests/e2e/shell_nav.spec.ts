@@ -45,7 +45,7 @@ test.describe("shell navigation, wide screen", () => {
     const nav = page.getByRole("navigation", { name: "Primary navigation" });
     await expect(nav).toBeVisible();
     await expect(page.locator(".lumogis-shell__header")).toHaveCount(0);
-    for (const name of ["Chat", "Search", "Library", "Capture", "Settings"]) {
+    for (const name of ["Chat", "Search", "Library", "Notes", "Settings"]) {
       await expect(nav.getByRole("link", { name, exact: true })).toBeVisible();
     }
     await expect(nav.getByRole("link", { name: /^Approvals/ })).toHaveCount(0);
@@ -95,7 +95,7 @@ test.describe("shell navigation, phone", () => {
     await mockShell(page, { can_act: true, pending_approvals: 1 });
     await loginWithSmokeCredentials(page);
     const bar = page.getByRole("navigation", { name: "Primary navigation" });
-    await expect(bar.getByRole("link")).toHaveText(["Chat", "Search", "Library", "Capture"]);
+    await expect(bar.getByRole("link")).toHaveText(["Chat", "Search", "Library", "Notes"]);
     await expect(page.getByRole("button", { name: "Collapse sidebar" })).toHaveCount(0);
 
     await bar.getByRole("button", { name: "More, 1 waiting" }).click();
@@ -117,7 +117,7 @@ test.describe("shell navigation, phone", () => {
     await mockShell(page, { can_act: false, pending_approvals: 0 });
     await loginWithSmokeCredentials(page);
     const bar = page.getByRole("navigation", { name: "Primary navigation" });
-    await expect(bar.getByRole("link")).toHaveText(["Chat", "Search", "Library", "Capture", "Settings"]);
+    await expect(bar.getByRole("link")).toHaveText(["Chat", "Search", "Library", "Notes", "Settings"]);
     await expect(bar.getByRole("button", { name: /^More/ })).toHaveCount(0);
     await bar.getByRole("link", { name: "Settings" }).click();
     await expect(page).toHaveURL(/\/settings$/);

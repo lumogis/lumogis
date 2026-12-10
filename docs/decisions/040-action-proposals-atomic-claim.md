@@ -3,8 +3,7 @@
 **Status:** Finalised
 **Created:** 2026-05-14
 **Last updated:** 2026-08-03 (amended by LUM-762 — see Consequences and Status history)
-**Linear:** [LUM-123](https://linear.app/lumogis/issue/LUM-123/action-proposals-add-atomic-claim-to-prevent-double-execution-mailbox)
-**Exploration:** `.cursor/explorations/LUM-123-action_proposals_atomic_claim.md`
+**Linear:** LUM-123
 
 ## Context
 
@@ -16,7 +15,7 @@ Ship a new `action_proposals` table (migration **022**) with `user_id`, `claimed
 
 ## Alternatives considered
 
-See exploration doc — advisory locks only, SERIALIZABLE, Redis, external queue libraries, and in-process locks were rejected for this scope.
+Alternatives: advisory locks only, SERIALIZABLE, Redis, external queue libraries, and in-process locks were rejected for this scope.
 
 ## Consequences
 
@@ -31,6 +30,7 @@ See exploration doc — advisory locks only, SERIALIZABLE, Redis, external queue
 
 ## Status history
 
-- 2026-05-14: Draft created via `/explore` + `/create-plan` / `/review-plan` (revised structlog-only lost-claim; stale **`executing` → `dead`**).
-- 2026-05-15: **Finalised** by `/verify-plan --headless` — implementation confirmed; canonical copy here.
+- 2026-05-14: Draft created via exploration + planning / plan review (revised structlog-only lost-claim; stale **`executing` → `dead`**).
+- 2026-05-15: **Finalised** by verification — implementation confirmed; canonical copy here.
 - 2026-08-03: **Amended by LUM-762** — the drain this ADR anticipated was never built and will not be. `claim_next`, `_CLAIM_NEXT_SQL` and `fail_execution` are deleted; failure is terminal on the first attempt; `dead_letter` is the sole disposal. The **atomic claim survives unchanged** and remains this ADR's live contribution — it is reached on every execution and exists for the household condition this ADR named: one approved proposal, several clients, either can press Execute. See `docs/decisions/201-lum-762-action-proposals-claim-not-queue.md`.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

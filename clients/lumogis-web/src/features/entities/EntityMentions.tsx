@@ -3,8 +3,9 @@
 //
 // "Mentioned in" section on the entry page (LUM-161). The server returns only
 // items the viewer can open (GET /api/v1/kg/entities/{id}/mentions); this
-// component renders them. Documents link to /documents/{ref_id}. Chats and
-// AI-tool additions are labels only: Web has no open-a-chat-by-id route yet.
+// component renders them. Documents link to /documents/{ref_id} and the owner's
+// learned notes to /capture/{ref_id}. Chats and AI-tool additions are labels
+// only: Web has no open-a-chat-by-id route yet.
 /* eslint-disable react-refresh/only-export-components */
 
 import { useInfiniteQuery } from "@tanstack/react-query";
@@ -29,7 +30,7 @@ export function formatMentionDate(iso: string): string {
   return formatDateTime(iso, { withTime: false });
 }
 
-/** "3 documents, 2 chats, 1 AI-tool addition" — only non-zero kinds. */
+/** "3 documents, 2 chats, 1 note, 1 AI-tool addition" — only non-zero kinds. */
 export function mentionCountsSentence(counts: EntityMentionCounts): string {
   const parts: string[] = [];
   if (counts.document > 0) {
@@ -37,6 +38,9 @@ export function mentionCountsSentence(counts: EntityMentionCounts): string {
   }
   if (counts.chat > 0) {
     parts.push(`${counts.chat} ${counts.chat === 1 ? "chat" : "chats"}`);
+  }
+  if (counts.note > 0) {
+    parts.push(`${counts.note} ${counts.note === 1 ? "note" : "notes"}`);
   }
   if (counts.ai_tool > 0) {
     parts.push(
@@ -130,6 +134,17 @@ export function EntityMentions({
                     Chat · {formatMentionDate(m.mentioned_at)}
                   </span>{" "}
                   <span>{m.title}</span>
+                </>
+              )}
+              {m.kind === "note" && (
+                <>
+                  <Link
+                    to={`/capture/${encodeURIComponent(m.ref_id)}`}
+                    className="text-accent-text underline underline-offset-2"
+                  >
+                    {m.title}
+                  </Link>{" "}
+                  <span className="text-muted-foreground">· Note · {formatMentionDate(m.mentioned_at)}</span>
                 </>
               )}
               {m.kind === "ai_tool" && (

@@ -220,7 +220,7 @@ def purge_graph_projections_for_edges(edges: list[dict], *, user_id: str) -> Non
 
     Nodes are matched on ``lumogis_id`` scoped by ``user_id`` (writer contract,
     LUM-566). The edge predicate carries ``r.co_occurrence_count IS NULL``: the
-    premium writer's co-occurrence tracker MERGEs an aggregate ``RELATES_TO`` edge
+    graph writer's co-occurrence tracker MERGEs an aggregate ``RELATES_TO`` edge
     onto the same node pair with a running ``co_occurrence_count``, so purging a
     forgotten memory's typed ``RELATES_TO`` relation must NOT delete that shared
     aggregate edge (which other still-active memories contributed to). The guard

@@ -1,0 +1,18 @@
+# LUM-1012 — the FalkorDB half of tests/compose/docker-compose.backup-roundtrip.yml.
+# Merge after docker-compose.falkordb.yml and tests/compose/docker-compose.backup-roundtrip.yml.
+#
+# It is a file of its own because a compose override that names `falkordb` fails to load
+# ("neither an image nor a build context") when docker-compose.falkordb.yml is not in the
+# COMPOSE_FILE list. The script adds this file exactly when it adds that one.
+# Memory cap: see the note in tests/compose/docker-compose.backup-roundtrip.yml (peak 182 MiB, cap 768m).
+x-backup-roundtrip: &backup-roundtrip
+  labels:
+    org.lumogis.backup-roundtrip: ${LUMOGIS_BACKUP_ROUNDTRIP_OWNER:-local}
+  oom_score_adj: 500
+
+services:
+  falkordb:
+    <<: *backup-roundtrip
+    mem_limit: 768m
+    memswap_limit: 768m
+    ports: !reset []

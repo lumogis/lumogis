@@ -6,9 +6,9 @@
 
 **Last updated:** 2026-05-23
 
-**Decided by:** `/explore --headless` LUM-303 + `/review-plan --arbitrate` R1; finalised by `/verify-plan --headless` 2026-05-23
+**Decided by:** exploration LUM-303 + plan review R1; finalised by verification 2026-05-23
 
-**Issue:** [LUM-303](https://linear.app/lumogis/issue/LUM-303/p3-public-lumogislumogis-ci-parity-for-openapi-check-job)
+**Issue:** LUM-303
 
 **Related:** [ADR 037](037-ghcr-publish-public-repo-only.md) (GHCR publish public-repo-only), [ADR 053-lum-94](053-lum-94-ci-openapi-codegen-check-without-live-orchestrator.md) (offline OpenAPI gate), [ADR 060-lum-302](060-lum-302-openapi-breaking-change-classifier.md) (breaking classifier — coordinates with public export surface).
 
@@ -26,7 +26,7 @@ LUM-94 shipped a path-gated **`openapi-check`** job in **`.github/workflows/ci.y
 
 4. **Non-goal:** this gate does **not** run **`make openapi-check`** on the export checkout; deeper offline execution on the export tree remains **LUM-313** (and related follow-ups).
 
-5. **Do not** add a separate public-only OpenAPI workflow file — rejected as dual source of truth (see draft exploration in **`.cursor/explorations/archived/`** after merge-workflow archive).
+5. **Do not** add a separate public-only OpenAPI workflow file — rejected as dual source of truth.
 
 ## Alternatives Considered
 
@@ -44,6 +44,7 @@ LUM-94 shipped a path-gated **`openapi-check`** job in **`.github/workflows/ci.y
 
 ## Status history
 
-- 2026-05-23: Draft created by `/explore --headless` LUM-303 (`.cursor/adrs/LUM-303-public-ci-parity-openapi-check.md`).
-- 2026-05-23: Revised during `/review-plan --arbitrate` R1 (12-path contract, grep safety, strip-list tests).
-- 2026-05-23: Finalised by `/verify-plan --headless` — implementation confirmed; canonical copy this file.
+- 2026-05-23: Draft created in exploration LUM-303.
+- 2026-05-23: Revised during plan review R1 (12-path contract, grep safety, strip-list tests).
+- 2026-05-23: Finalised by verification — implementation confirmed; canonical copy this file.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

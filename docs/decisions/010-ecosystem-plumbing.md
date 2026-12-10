@@ -130,6 +130,8 @@ Concretely, when that day comes:
 
 A summary of this debt has been added to `docs/decisions/DEBT.md` so it remains discoverable independently of this ADR.
 
+> **2026-12-07 (LUM-1067, ADR 319):** `DEBT.md` has been deleted. This section is now the only record of this debt.
+
 ## Consequences
 
 ### Positive
@@ -152,3 +154,8 @@ A summary of this debt has been added to `docs/decisions/DEBT.md` so it remains 
 - Tests: `orchestrator/tests/test_capability.py`, `test_capability_registry.py`, `test_capability_health.py`, `test_mcp_tools.py`, `test_mcp_server.py`
 - Operator docs: [`ARCHITECTURE.md` § Ecosystem plumbing](../../ARCHITECTURE.md), [`docs/extending/extending-the-stack.md` § Out-of-process capability services](../extending/extending-the-stack.md), `README.md` § Extending the stack
 - Env: `.env.example` (`CAPABILITY_SERVICE_URLS`, `MCP_AUTH_TOKEN`)
+
+## Status history
+
+- 2026-12-07: `docs/decisions/DEBT.md` deleted; the sync/async debt above stays recorded here (verification, LUM-1067, [ADR 319](319-lum-1067-public-repo-dead-files.md)).
+- 2026-12-07: References reworded for the public tree (no change to the decision).

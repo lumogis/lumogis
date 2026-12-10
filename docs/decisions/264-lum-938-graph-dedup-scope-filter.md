@@ -3,11 +3,8 @@
 **Status:** Finalised
 **Created:** 2026-11-16
 **Last updated:** 2026-11-16
-**Decided by:** claude-opus-5-5 (`/explore --headless LUM-938`); cycle-1 scope set by Thomas (2026-11-16, `/portfolio sprint`)
-**Finalised by:** /verify-plan 2026-11-16 (claude-opus-5-5)
-**Plan:** `.cursor/plans/LUM-938-graph-dedup-scope-filter.plan.md`
-**Exploration:** `.cursor/explorations/LUM-938-graph_dedup_scope_filter.md`
-**Draft mirror:** `.cursor/adrs/LUM-938-graph_dedup_scope_filter.md`
+**Decided by:** claude-opus-5-5 (exploration (LUM-938)); cycle-1 scope set by Thomas (2026-11-16, cycle planning)
+**Finalised by:** verification 2026-11-16 (claude-opus-5-5)
 **Related:** [ADR 015](015-personal-shared-system-memory-scopes.md) (personal / shared / system scopes), [ADR 158](158-graph-aware-entity-sharing-lum586.md) (shared entity projections), [ADR 138](138-lum-293-bank-isolation.md) (Qdrant payload tenancy), [ADR 229](229-lum-855-kg-agpl-relicence.md) and [ADR 239](239-lum-855-kg-publication-as-built.md) (the Knowledge Graph is AGPL and public), [ADR 259](259-lum-952-graph-reconcile-correctness.md) (deleted the graph copy of `entity_quality.py`)
 
 ## Context
@@ -29,8 +26,6 @@ A graph-tree unit test (`services/lumogis-graph/tests/test_deduplication_ann_fil
 - **Delete the graph copy's ANN branch, since it is unreachable:** this contradicts FU-1's direction that the graph copy is canonical for dedup, and would drop ANN blocking from Core after convergence.
 - **Rely on the `entity_map` guard:** privacy would hold only by accident, and it does not meet the issue's acceptance.
 
-Full detail: `.cursor/explorations/LUM-938-graph_dedup_scope_filter.md`.
-
 ## Consequences
 
 - **Easier:** the graph copy matches Core on the only behavioural difference FU-1 says to revert. Deduplication convergence can then move the file and its test without deciding anything new.
@@ -51,5 +46,6 @@ Full detail: `.cursor/explorations/LUM-938-graph_dedup_scope_filter.md`.
 
 ## Status history
 
-- 2026-11-16: Draft created by /explore
-- 2026-11-16: Finalised by /verify-plan — implementation confirmed decision
+- 2026-11-16: Draft created in exploration
+- 2026-11-16: Finalised by verification — implementation confirmed decision
+- 2026-12-07: References reworded for the public tree (no change to the decision).

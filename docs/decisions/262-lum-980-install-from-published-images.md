@@ -4,8 +4,7 @@
 **Created:** 2026-11-15
 **Last updated:** 2026-11-15
 **Decided by:** Thomas (install and update from two downloaded files, 2026-11-15); plan reviewed by self-review, Sonnet R1 and Fable R2 with two arbitration rounds
-**Finalised by:** /verify-plan 2026-11-15 (Claude Code)
-**Plan:** `.cursor/plans/LUM-980-install-from-published-images.plan.md`
+**Finalised by:** verification 2026-11-15 (Claude Code)
 **Exploration:** none
 **Amends:** [ADR 036](036-docker-image-ci-ghcr.md) (the overlay is no longer the only pull path); [ADR 059 (LUM-184)](059-lum-184-first-run-quickstart-published-ghcr.md) (the quickstart now leads with the two release files, not the overlay)
 **Related:** [ADR 037](037-ghcr-publish-public-repo-only.md), [ADR 049](049-slsa-artifact-attestations-ghcr.md), [ADR 247](247-lum-853-default-install-first-run.md), [ADR 261](261-ghcr-publish-workflows-travel-with-export.md); LUM-894, LUM-981
@@ -50,4 +49,5 @@ The model Thomas chose: install from two files downloaded from a GitHub Release,
 
 ## Status history
 
-- 2026-11-15: Finalised by /verify-plan — Passes 1–3 implemented and verified (unit, integration, export gates, RC integration, a local two-file install rehearsal); deviations above recorded; the release proof is Pass 4.
+- 2026-11-15: Finalised by verification — Passes 1–3 implemented and verified (unit, integration, export gates, RC integration, a local two-file install rehearsal); deviations above recorded; the release proof is Pass 4.
+- 2026-12-07: References reworded for the public tree (no change to the decision).

@@ -563,7 +563,7 @@ class EgressGuardingLLMProvider:
         self._inner = inner
         self._user_id = user_id
 
-    def chat(self, messages, tools=None, system=None, max_tokens=4096):
+    def chat(self, messages, tools=None, system=None, max_tokens=4096, temperature=None):
         import tethered
 
         allow = list(build_allowlist(user_id=self._user_id, for_ceiling=False))
@@ -573,7 +573,14 @@ class EgressGuardingLLMProvider:
             label="EgressGuardingLLMProvider.chat",
         ):
             try:
-                return self._inner.chat(messages, tools=tools, system=system, max_tokens=max_tokens)
+                return self._inner.chat(
+                    messages,
+                    tools=tools,
+                    system=system,
+                    max_tokens=max_tokens,
+                    # Only when set (LUM-1063), so an inner provider without the keyword works.
+                    **({"temperature": temperature} if temperature is not None else {}),
+                )
             except Exception as exc:
                 _reraise_if_egress_blocked(exc, user_id=self._user_id)
                 raise
