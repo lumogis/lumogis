@@ -9,6 +9,10 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **CSV files can be added to the Library.** Comma-, semicolon- and tab-separated tables become searchable text with column labels. Extraction reads up to 2,000 data rows and logs a warning when the file is truncated.
+
 ## [0.17.0] — 2026-12-10
 
 ### Added
