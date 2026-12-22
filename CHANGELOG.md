@@ -8,6 +8,8 @@ Versions follow [Semantic Versioning](https://semver.org/).
 ---
 
 ## [Unreleased]
+### Added
+- Jupyter notebooks (`.ipynb`) can now be ingested; Markdown and code cells are extracted, outputs are skipped.
 
 ## [0.17.0] — 2026-12-10
 
