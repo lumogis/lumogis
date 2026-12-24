@@ -49,7 +49,10 @@ if ! git rev-parse --verify "$HEAD_SHA^{commit}" >/dev/null 2>&1; then
   exit 1
 fi
 
-mapfile -t CHANGED < <(git diff --name-only "$BASE_SHA" "$HEAD_SHA" || true)
+# A variable first, so that a failing git fails the script. --no-renames lists the old
+# path of a moved file; quotePath=false keeps a non-ASCII name unquoted.
+changed="$(git -c core.quotePath=false diff --no-renames --name-only "$BASE_SHA" "$HEAD_SHA")"
+mapfile -t CHANGED <<<"$changed"
 
 # Reuse the exact include-glob + mock-capability negation semantics from
 # scripts/check-changelog-touched.sh so CI and local `make changelog-check` agree.

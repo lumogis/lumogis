@@ -11,6 +11,9 @@
 # run summary and fails the job unless it is on the reasoned allowlist in
 # clients/lumogis-web/scripts/playwright-skip-summary.mjs.
 #
+# On GitHub's machines (no CI_RUNNER variable) the full suite is split in three, each shard with a
+# stack of its own; the journey set and our own runner take it whole. `e2e-ok` is the one result.
+#
 # The runner host also carries a household stack whose Ollama can load a 5 GB model mid-run
 # (run 46629810259: the kernel OOM-killed the lane and then that Ollama). The Playwright step runs
 # under .github/scripts/run-with-memory-watchdog.sh, which stops the lane itself when host memory
@@ -54,8 +57,6 @@ env:
   # LUM-1025: `journey` on a push, else the dispatch input, else (a PR) `full`. Read by
   # playwright.config.ts.
   LUMOGIS_E2E_SUITE: ${{ github.event_name == 'push' && 'journey' || inputs.suite || 'full' }}
-  # `lumogis-ci-` is reserved for CI: the stale sweep below only ever touches this prefix.
-  COMPOSE_PROJECT_NAME: lumogis-ci-web-e2e-${{ github.run_id }}-${{ github.run_attempt }}
   COMPOSE_FILE: docker-compose.yml:tests/compose/docker-compose.web-e2e-ci.yml:tests/compose/docker-compose.web-e2e-fresh.yml
   LUMOGIS_E2E_COMPOSE_FILES: docker-compose.yml:tests/compose/docker-compose.web-e2e-ci.yml:tests/compose/docker-compose.web-e2e-fresh.yml
   LUMOGIS_E2E_ENV_FILE: config/test.env.example
@@ -68,7 +69,16 @@ env:
 
 jobs:
   web-e2e:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON((vars.CI_RUNNER != '' || github.event_name == 'push' || inputs.suite == 'journey') && '["1/1"]' || '["1/3","2/3","3/3"]') }}
+    env:
+      # `lumogis-ci-` is reserved for CI: the stale sweep below only ever touches this prefix.
+      COMPOSE_PROJECT_NAME: lumogis-ci-web-e2e-${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}
+      # Read by playwright.config.ts.
+      LUMOGIS_E2E_SHARD: ${{ matrix.shard }}
     # Measured: the full suite took 32-36 minutes of Playwright time on one worker in early 2026-12
     # and about 41-44 by 2026-12-05 (LUM-1061 and LUM-1048 specs; run 47466929655 hit a 40-minute
     # limit with four tests left), so the limits are 65 job / 55 Playwright. The journey set takes
@@ -101,7 +111,8 @@ jobs:
           echo 'SKIP_WEB_E2E_PATHS: no paths matched contract'
           exit 0
 
-      - name: Decide stack + Playwright (fork PRs get none)
+      # A fork's code runs only on GitHub's machines. The stack makes its own credentials.
+      - name: Decide stack + Playwright (no fork PRs on our own runner)
         id: gate
         if: steps.paths.outputs.should_run == 'true'
         env:
@@ -110,8 +121,8 @@ jobs:
           THIS_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          if [[ "$EVENT_NAME" == "pull_request" && "$HEAD_REPO" != "$THIS_REPO" ]]; then
-            echo "SKIP_FORK_PR: web e2e skipped for fork PRs"
+          if [[ "$EVENT_NAME" == "pull_request" && "$HEAD_REPO" != "$THIS_REPO" && "$RUNNER_ENVIRONMENT" != "github-hosted" ]]; then
+            echo "SKIP_FORK_PR: web e2e skipped for fork PRs on a self-hosted runner"
             echo "run_stack=false" >>"$GITHUB_OUTPUT"
             exit 0
           fi
@@ -371,14 +382,14 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: failure() && steps.gate.outputs.run_stack == 'true'
         with:
-          name: web-e2e-compose-logs
+          name: web-e2e-compose-logs-${{ strategy.job-index }}
           path: compose-logs/
           retention-days: 7
 
       - uses: actions/upload-artifact@v4
         if: failure() && steps.gate.outputs.run_stack == 'true'
         with:
-          name: web-e2e-playwright-report
+          name: web-e2e-playwright-report-${{ strategy.job-index }}
           path: |
             clients/lumogis-web/playwright-report/
             clients/lumogis-web/test-results/
@@ -389,7 +400,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always() && steps.gate.outputs.run_stack == 'true'
         with:
-          name: web-e2e-results-json
+          name: web-e2e-results-json-${{ strategy.job-index }}
           path: clients/lumogis-web/playwright-report/results.json
           if-no-files-found: ignore
           retention-days: 14
@@ -442,3 +453,17 @@ jobs:
         run: |
           docker compose --env-file config/test.env.example down -v --remove-orphans || true
           bash .github/scripts/sweep-stale-ci-stacks.sh --teardown "$COMPOSE_PROJECT_NAME" --label org.lumogis.web-e2e=ci || true
+
+  # The one result a pull request must have, however many shards ran.
+  e2e-ok:
+    if: always()
+    needs:
+      - web-e2e
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
+    timeout-minutes: 5
+    steps:
+      - name: Every shard passed
+        env:
+          RESULT: ${{ needs.web-e2e.result }}
+        run: |
+          [[ "$RESULT" == success ]] || { echo "::error::web-e2e: $RESULT"; exit 1; }

@@ -57,6 +57,10 @@ matches_path() {
   return 1
 }
 
+# A variable first, so that a failing git fails the script. --no-renames lists the old
+# path of a moved file; quotePath=false keeps a non-ASCII name unquoted.
+changed="$(git -c core.quotePath=false diff --no-renames --name-only "$BASE_SHA" "$HEAD_SHA")"
+
 should=false
 while IFS= read -r file || [[ -n "${file:-}" ]]; do
   [[ -z "${file}" ]] && continue
@@ -64,7 +68,7 @@ while IFS= read -r file || [[ -n "${file:-}" ]]; do
     should=true
     break
   fi
-done < <(git diff --name-only "$BASE_SHA" "$HEAD_SHA")
+done <<<"$changed"
 
 if [[ "$should" == true ]]; then
   echo "should_run=true" >>"$GITHUB_OUTPUT"

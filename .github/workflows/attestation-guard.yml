@@ -2,8 +2,8 @@
 # Copyright (C) 2026 Proptagon Pty Ltd
 #
 # LUM-276 — preventive guard: actionlint + yq structural checks on publish-image.yml.
-# LUM-324 — run on all pull_request events; full guard only when .github/workflows/**
-#           changes; guard-skip reports the required "guard" check otherwise.
+# LUM-324 — run on all pull_request events; the checks only when .github/workflows/**
+#           changes. It is one job, so the required "guard" check is never skipped.
 #
 # SECURITY: Never use pull_request_target in this workflow — it would run untrusted
 # PR head code with elevated token exposure. Fork PRs must stay on pull_request.
@@ -29,43 +29,8 @@ permissions:
   contents: read
 
 jobs:
-  detect-workflow-paths:
-    if: github.repository == 'lumogis/lumogis' && github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    outputs:
-      workflows: ${{ steps.paths.outputs.changed }}
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-        with:
-          fetch-depth: 0
-      - name: Detect .github/workflows path changes
-        id: paths
-        run: |
-          set -euo pipefail
-          base="${{ github.event.pull_request.base.sha }}"
-          head="${{ github.event.pull_request.head.sha }}"
-          if grep -qE '^\.github/workflows/' < <(git diff --name-only "$base" "$head"); then
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-          fi
-
-  guard-skip:
-    name: guard
-    needs: detect-workflow-paths
-    if: github.repository == 'lumogis/lumogis' && github.event_name == 'pull_request' && needs.detect-workflow-paths.outputs.workflows != 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - run: echo "No workflow paths changed — attestation guard skipped."
-
   guard:
-    needs: detect-workflow-paths
-    # always(): detect-workflow-paths is PR-only; without this, push/workflow_run skip guard via needs.
-    if: >-
-      always() &&
-      github.repository == 'lumogis/lumogis' &&
-      (github.event_name != 'pull_request' ||
-       needs.detect-workflow-paths.outputs.workflows == 'true')
+    if: github.repository == 'lumogis/lumogis'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -73,8 +38,26 @@ jobs:
       pull-requests: read
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect .github/workflows path changes
+        id: paths
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          base="${{ github.event.pull_request.base.sha }}"
+          head="${{ github.event.pull_request.head.sha }}"
+          changed="$(git -c core.quotePath=false diff --no-renames --name-only "$base" "$head")"
+          if grep -qE '^\.github/workflows/' <<<"$changed"; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "No workflow paths changed — nothing to guard."
+          fi
 
       - name: Install yq (release binary + sha256)
+        if: github.event_name != 'pull_request' || steps.paths.outputs.changed == 'true'
         env:
           YQ_VERSION: v4.45.4
           YQ_SHA256: b96de04645707e14a12f52c37e6266832e03c29e95b9b139cddcae7314466e69
@@ -85,8 +68,10 @@ jobs:
           sudo install -m755 /tmp/yq /usr/local/bin/yq
 
       - uses: rhysd/actionlint@914e7df21a07ef503a81201c76d2b11c789d3fca # v1.7.12
+        if: github.event_name != 'pull_request' || steps.paths.outputs.changed == 'true'
 
       - name: Structural attestation invariants (publish-image.yml)
+        if: github.event_name != 'pull_request' || steps.paths.outputs.changed == 'true'
         run: |
           set -euo pipefail
           PUBLISH=.github/workflows/publish-image.yml

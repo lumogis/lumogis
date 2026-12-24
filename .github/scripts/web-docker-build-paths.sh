@@ -39,16 +39,18 @@ if ! git rev-parse --verify "$HEAD_SHA^{commit}" >/dev/null 2>&1; then
   exit 1
 fi
 
+# A variable first, so that a failing git fails the script. --no-renames lists the old
+# path of a moved file; quotePath=false keeps a non-ASCII name unquoted.
+changed="$(git -c core.quotePath=false diff --no-renames --name-only "$BASE_SHA" "$HEAD_SHA")"
+
 should=false
-# Use process substitution so a broken pipe from `while read` does not mask
-# `git diff` failure under pipefail.
 while IFS= read -r file || [[ -n "${file:-}" ]]; do
   [[ -z "${file}" ]] && continue
   if [[ "$file" == clients/lumogis-web/* ]] || [[ "$file" == "docker-compose.yml" ]]; then
     should=true
     break
   fi
-done < <(git diff --name-only "$BASE_SHA" "$HEAD_SHA")
+done <<<"$changed"
 
 if [[ "$should" == true ]]; then
   echo "should_build=true" >>"$GITHUB_OUTPUT"

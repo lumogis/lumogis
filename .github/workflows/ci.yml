@@ -32,6 +32,23 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/dev' }}
 
 jobs:
+  # The checks a published tree must pass: licences, listed folders, runner names, links.
+  # Only in a public repository.
+  public-tree:
+    if: github.event.repository.private == false
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - run: pip install "PyYAML>=6,<7"
+
+      - run: python scripts/check_public_tree.py .
+
   lint-and-test:
     # LUM-788 — self-hosted runner on the maintainer's laptop. GitHub bills only
     # hosted runners, so this job costs nothing. It is the single heaviest job in
@@ -40,9 +57,9 @@ jobs:
     #
     # Trade-off: the laptop must be awake when a job fires. If it is not, this job
     # QUEUES rather than fails, and the rest of the workflow still runs on hosted
-    # runners. Revert by restoring `runs-on: ubuntu-latest` — one line, no other
+    # runners. Revert by restoring `runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}` — one line, no other
     # change needed.
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
 
     # LUM-718 — a real Postgres for orchestrator/tests/integration/. Without one
     # every test in that directory skips, and the lane reports green while
@@ -338,7 +355,8 @@ jobs:
         if: github.event_name == 'pull_request'
         run: |
           git fetch origin "${{ github.base_ref }}"
-          if grep -qE '^(clients/lumogis-mcp/|scripts/install-cursor-mcp\.sh|Makefile|tests/fixtures/coding_bank\.json|orchestrator/(mcp_server|auth)\.py|orchestrator/(services|routes)/mcp_tokens\.py)' < <(git diff --name-only "origin/${{ github.base_ref }}"...HEAD); then
+          changed="$(git -c core.quotePath=false diff --no-renames --name-only "origin/${{ github.base_ref }}"...HEAD)"
+          if grep -qE '^(clients/lumogis-mcp/|scripts/install-cursor-mcp\.sh|Makefile|tests/fixtures/coding_bank\.json|orchestrator/(mcp_server|auth)\.py|orchestrator/(services|routes)/mcp_tokens\.py)' <<<"$changed"; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
@@ -392,7 +410,7 @@ jobs:
         run: make exec-bit-check
 
   compose-policy:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
     steps:
       - uses: actions/checkout@v4
 
@@ -444,7 +462,7 @@ jobs:
 
   # LUM-618 — live container-network egress containment proof (Docker + Squid).
   egress-containment:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 20
     concurrency:
       group: egress-containment-${{ github.event.pull_request.number || github.ref }}
@@ -482,7 +500,7 @@ jobs:
   # exact failure shape these lanes exist to catch.
   egress-guard:
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 30
     concurrency:
       group: egress-guard-${{ github.event.pull_request.number || github.ref }}
@@ -546,7 +564,7 @@ jobs:
         run: make egress-imap-test
 
   web-docker-build:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
     permissions:
       contents: read
       actions: write # BuildKit GHA cache export (LUM-445)
@@ -610,7 +628,7 @@ jobs:
           load: true
           set: |
             *.cache-from=type=gha
-            *.cache-to=type=gha,mode=max
+            *.cache-to=type=gha,mode=max,ignore-error=true
 
       - name: Skip web Docker build (path contract)
         if: steps.paths.outputs.should_build != 'true'
@@ -625,7 +643,7 @@ jobs:
   # only Node, and a lint failure should not wait on an image build.
   # `npm run lint` already carries --max-warnings 0 (package.json), so no flag here.
   web-checks:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 20
     concurrency:
       group: web-checks-${{ github.event.pull_request.number || github.ref }}
@@ -697,7 +715,7 @@ jobs:
           echo 'No Lumogis Web paths changed; lint, vitest, build and verify:pwa-dist were not run.' >>"$GITHUB_STEP_SUMMARY"
 
   openapi-check:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 20
     concurrency:
       group: openapi-check-${{ github.event.pull_request.number || github.ref }}
@@ -854,7 +872,7 @@ jobs:
           exit 0
 
   doctor-integration:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 25
     # LUM-1012 follow-up (in-code): this job has the same shape backup-integration had before
     # LUM-1012 (fixed project `lumogis-test`, per-ref concurrency), so a dev and a main run can
@@ -976,7 +994,7 @@ jobs:
           exit 0
 
   backup-integration:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 45
     env:
       # LUM-1012: one compose project per run; `lumogis-ci-` is reserved for CI (stale sweep below).
@@ -1093,7 +1111,7 @@ jobs:
           exit 0
 
   security-audit:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 25
     concurrency:
       group: security-audit-${{ github.event.pull_request.number || github.ref }}
@@ -1204,3 +1222,41 @@ jobs:
         run: |
           echo 'SKIP_SECURITY_AUDIT: no paths matched contract'
           exit 0
+
+  # The one result a pull request must have. It names every other job, so a new job is
+  # added here too (a test compares the two). Only public-tree may be skipped, and only
+  # in a private repository.
+  ci-ok:
+    if: always()
+    needs:
+      - public-tree
+      - lint-and-test
+      - compose-policy
+      - egress-containment
+      - egress-guard
+      - web-docker-build
+      - web-checks
+      - openapi-check
+      - doctor-integration
+      - backup-integration
+      - security-audit
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
+    timeout-minutes: 5
+    steps:
+      - name: Every job passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+
+          bad = []
+          for job, need in json.loads(os.environ["NEEDS"]).items():
+              result = need["result"]
+              private_skip = job == "public-tree" and os.environ["PRIVATE"] == "true"
+              if result != "success" and not (private_skip and result == "skipped"):
+                  bad.append(f"{job}: {result}")
+          if bad:
+              sys.exit("::error::not every job passed: " + ", ".join(bad))
+          PY

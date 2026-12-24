@@ -68,6 +68,15 @@ for (const name of JOURNEY_SPECS) {
 }
 const journeyGlobs = JOURNEY_SPECS.map((name) => `**/${name}.spec.ts`);
 
+// LUM-1153 — LUMOGIS_E2E_SHARD="1/3" runs that third of the suite (CI splits the full suite on
+// GitHub's machines). The setup projects run in every shard. Unset means no split.
+const shardValue = process.env.LUMOGIS_E2E_SHARD;
+const shardMatch = /^([1-9]\d*)\/([1-9]\d*)$/.exec(shardValue ?? "");
+const shard = shardMatch ? { current: Number(shardMatch[1]), total: Number(shardMatch[2]) } : null;
+if (shardValue !== undefined && (!shard || shard.current > shard.total)) {
+  throw new Error(`LUMOGIS_E2E_SHARD must look like "1/3", not ${JSON.stringify(shardValue)}`);
+}
+
 // Specs that sign in as the one smoke user in ways that revoke each other, so they run in one
 // worker on their own project (see the comment on `projects`). Reasons per entry are below.
 const SHARED_USER_SPECS = [
@@ -105,6 +114,7 @@ const SHARED_USER_SPECS = [
 
 export default defineConfig({
   testDir: "./tests/e2e",
+  shard,
   fullyParallel: !proveMode,
   workers: proveMode ? 1 : undefined,
   timeout: proveMode ? 120_000 : 30_000,

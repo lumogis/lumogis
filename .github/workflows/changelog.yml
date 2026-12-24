@@ -63,11 +63,18 @@ jobs:
   changelog:
     # Always runs on pull_request (so the required check always reports). Enforcement is
     # gated on the `changes` job: product paths touched AND no [skip changelog] bypass.
+    # always(): a skipped job counts as passed, so a failed `changes` must not skip this one.
     needs: changes
-    if: github.event_name == 'pull_request'
+    if: always() && github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - name: The path gate ran
+        if: needs.changes.result != 'success'
+        run: |
+          echo '::error::the path gate (job changes) did not succeed'
+          exit 1
+
       - name: No product paths changed (changelog gate not applicable)
         if: needs.changes.outputs.should_run != 'true'
         run: |
