@@ -7,6 +7,11 @@
 // breaks contrast fails here. It covers all four theme states: system light,
 // system dark (the prefers-color-scheme block), and the explicit data-theme
 // light and dark overrides.
+//
+// LUM-1081: the focus ring is drawn solid (guarded by focusRing.test.ts), so the ring pairs
+// below check what is on screen. The theme blocks are also held in step: the two dark blocks
+// declare the same tokens with the same values, and explicit light sets every token a dark
+// block sets (a phone in system dark with Light chosen must not keep a dark value).
 
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -111,6 +116,10 @@ const PAIRS: Array<[string, string, string, number]> = [
   ["field border on card", "--input", "--card", AA_UI],
   ["field border on page", "--input", "--background", AA_UI],
   ["focus ring on page", "--ring", "--background", AA_UI],
+  ["focus ring on card", "--ring", "--card", AA_UI],
+  ["focus ring on muted", "--ring", "--muted", AA_UI],
+  ["focus ring on accent-soft", "--ring", "--lumogis-accent-soft", AA_UI],
+  ["danger text on card", "--destructive", "--card", AA_TEXT],
 ];
 
 function bg(theme: Record<string, string>, spec: string): string {
@@ -137,5 +146,37 @@ describe("token contrast (real tokens.css and ui.css)", () => {
     expect(() => color(t, "--missing")).toThrow(/not defined/);
     // Light grey on white is the kind of pair this suite exists to catch.
     expect(getContrastRatio("#b8aa96", "#ffffff")).toBeLessThan(AA_TEXT);
+  });
+
+  describe("the theme blocks agree (LUM-1081)", () => {
+    const norm = (v: string): string => v.replace(/\s+/g, " ");
+
+    it("the two dark blocks declare the same tokens with the same values", () => {
+      expect(Object.keys(mediaDark).sort()).toEqual(Object.keys(explicitDark).sort());
+      for (const k of Object.keys(mediaDark)) expect(norm(mediaDark[k]), k).toBe(norm(explicitDark[k]));
+    });
+
+    it("explicit light sets every token a dark block sets", () => {
+      const missing = [...new Set([...Object.keys(mediaDark), ...Object.keys(explicitDark)])].filter(
+        (k) => !(k in explicitLight),
+      );
+      expect(missing).toEqual([]);
+    });
+
+    it("explicit light repeats the :root values", () => {
+      for (const k of Object.keys(explicitLight)) expect(norm(explicitLight[k]), k).toBe(norm(root[k] ?? "(not in :root)"));
+    });
+
+    it("the dark scrim is at least 0.5 and the light scrim is unchanged", () => {
+      const alpha = (v: string): number => {
+        const m = /^rgb\(0 0 0 \/ ([\d.]+)\)$/.exec(v.trim());
+        if (!m) throw new Error(`cannot read the scrim "${v}"`);
+        return Number(m[1]);
+      };
+      expect(alpha(mediaDark["--lumogis-scrim"])).toBeGreaterThanOrEqual(0.5);
+      expect(alpha(explicitDark["--lumogis-scrim"])).toBeGreaterThanOrEqual(0.5);
+      expect(alpha(root["--lumogis-scrim"])).toBe(0.1);
+      expect(alpha(explicitLight["--lumogis-scrim"])).toBe(0.1);
+    });
   });
 });

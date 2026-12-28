@@ -187,3 +187,65 @@ def test_spam_post_no_folder_409(env, monkeypatch):
         resp = client.post(f"/me/email-sources/{_SID}/cleanup-spam")
     assert resp.status_code == 409
     assert resp.json()["detail"]["code"] == "no_spam_folder"
+
+
+def test_latest_job_200(env, monkeypatch):
+    _patch(monkeypatch, latest_job=lambda sid, uid: {"job": {"job_id": "j1", "state": "ready"}})
+    with _client() as client:
+        resp = client.get(f"/me/email-sources/{_SID}/cleanup")
+    assert resp.status_code == 200
+    assert resp.json()["job"]["job_id"] == "j1"
+
+
+def test_latest_job_of_someone_elses_mailbox_404(env, monkeypatch):
+    _patch(monkeypatch, latest_job=lambda *a: pytest.fail("must not be read"))
+    with _client() as client:
+        resp = client.get("/me/email-sources/99999999-9999-9999-9999-999999999999/cleanup")
+    assert resp.status_code == 404
+
+
+_OTHER_SID = "99999999-9999-9999-9999-999999999999"
+
+
+def test_items_are_passed_the_line_and_the_page(env, monkeypatch):
+    seen = []
+    _patch(monkeypatch, job_items=lambda *a: seen.append(a) or {"items": [], "total": 0})
+    with _client() as client:
+        resp = client.get(f"/me/email-sources/{_SID}/cleanup/j1/items?category=school&offset=50")
+    assert resp.status_code == 200, resp.text
+    assert seen == [("j1", "default", _SID, "school", 50, 50)]
+
+
+@pytest.mark.parametrize(
+    "query", ["", "?category=a&limit=0", "?category=a&limit=101", "?category=a&offset=-1"]
+)
+def test_items_limits_422(env, query):
+    with _client() as client:
+        resp = client.get(f"/me/email-sources/{_SID}/cleanup/j1/items{query}")
+    assert resp.status_code == 422, resp.text
+
+
+def test_items_of_someone_elses_mailbox_404(env, monkeypatch):
+    _patch(monkeypatch, job_items=lambda *a: pytest.fail("must not be read"))
+    with _client() as client:
+        resp = client.get(f"/me/email-sources/{_OTHER_SID}/cleanup/j1/items?category=school")
+    assert resp.status_code == 404
+
+
+def test_approve_passes_labels_and_remember_and_the_paperless_refusal(env, monkeypatch):
+    from services.email_cleanup import CleanupError
+
+    seen = []
+
+    def _refuse(*a):
+        seen.append(a)
+        raise CleanupError("starve", 422)
+
+    _patch(monkeypatch, approve=_refuse)
+    with _client() as client:
+        resp = client.post(
+            f"/me/email-sources/{_SID}/cleanup/j1/approve",
+            json={"actions": [{"category": "school", "label": True}], "remember": True},
+        )
+    assert resp.status_code == 422, resp.text
+    assert seen[0][3:] == ([{"category": "school", "label": True, "move": False}], False, True)

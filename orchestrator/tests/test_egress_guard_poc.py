@@ -71,8 +71,8 @@ def _cleanup_llm_cache() -> None:
 
 
 def _narrow_allowlist_excluding_offlist(real_build):
-    def _narrow(*, user_id=None, for_ceiling=False):
-        hosts = set(real_build(user_id=user_id, for_ceiling=for_ceiling))
+    def _narrow(**kw):
+        hosts = set(real_build(**kw))
         hosts.discard(_OFF_ALLOWLIST_HOST)
         return frozenset(hosts)
 
@@ -223,9 +223,20 @@ def egress_poc_env(monkeypatch):
     from adapters.openai_llm import OpenAILLM
 
     def _fast_openai_init(
-        self, model, base_url=None, api_key=None, context_budget=None, is_ollama=None
+        self,
+        model,
+        base_url=None,
+        api_key=None,
+        context_budget=None,
+        is_ollama=None,
+        thinking_room=0,
+        tools_reasoning_effort=None,
     ):
         self._model = model
+        self._thinking_room = thinking_room
+        self._tools_reasoning_effort = tools_reasoning_effort
+        self._thinking_off = False
+        self._is_openai = False
         self._is_ollama = (
             is_ollama if is_ollama is not None else "ollama" in (base_url or "").lower()
         )

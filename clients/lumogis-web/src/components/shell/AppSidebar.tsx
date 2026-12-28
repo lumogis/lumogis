@@ -3,13 +3,16 @@
 //
 // The desktop sidebar (LUM-993 Pass 2a). Top: the Lumogis wordmark and the
 // collapse button. Middle: the places (Chat, Search, Library, Capture, then
-// Email and Approvals when they apply). Bottom: Settings and the account menu. Collapsed, it shows icons
-// with tooltips; the choice is kept per browser (sidebarCollapse.ts).
+// Email and Approvals when they apply). Bottom: Settings, the account menu and, for
+// admins, the Lumogis version with its update mark (VersionCorner, LUM-1080).
+// Collapsed, it shows icons with tooltips; the choice is kept per browser (sidebarCollapse.ts).
 
 import { ChevronsUpDown, CircleHelp, Download, LogOut, Palette, PanelLeft, Smartphone, User } from "lucide-react";
 import { useEffect, useState, type MouseEvent } from "react";
 
-import { useAuth, useUser } from "../../auth/AuthProvider";
+import type { UpdateStatusResponse } from "../../api/adminUpdateStatus";
+import { useUser } from "../../auth/AuthProvider";
+import { useRequestSignOut } from "../../features/auth/signOutRequest";
 import { HELP_START_URL } from "../../copy/docLinks";
 import { INSTALL_COPY } from "../../copy/install";
 import { getSidebarCollapsed, setSidebarCollapsed } from "../../design/sidebarCollapse";
@@ -29,7 +32,9 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
 
 import { initialsFor } from "./initials";
 import { useSidebarSlotTarget } from "./SidebarSlot";
+import { VersionCorner } from "./VersionCorner";
 import type { NavItem, NavKey } from "./navItems";
+import { isPlainLeftClick } from "./plainClick";
 import { cn } from "@/lib/utils";
 
 export interface AppSidebarProps {
@@ -42,6 +47,8 @@ export interface AppSidebarProps {
   className?: string;
   /** LUM-1048: shown on the account row instead of the email when set (from `me/shell`). */
   accountLabel?: string | null;
+  /** LUM-1080: an admin's update status; the version corner shows only when set. */
+  updateStatus?: UpdateStatusResponse;
 }
 
 function NavRow({
@@ -67,13 +74,13 @@ function NavRow({
       aria-label={collapsed || showBadge ? label : undefined}
       onClick={(e: MouseEvent<HTMLAnchorElement>) => {
         // Let the browser handle new-tab clicks; everything else stays in the app.
-        if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+        if (!isPlainLeftClick(e)) return;
         e.preventDefault();
         onNavigate(item.href);
       }}
       className={cn(
         "flex h-9 items-center gap-3 rounded-md px-2.5 text-sm font-medium no-underline transition-colors pointer-coarse:min-h-[44px]",
-        "outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+        "outline-none focus-visible:ring-3 focus-visible:ring-ring",
         active
           ? "bg-accent-soft text-accent-text hover:text-accent-text"
           : "text-muted-foreground hover:bg-muted hover:text-foreground",
@@ -111,7 +118,7 @@ function AccountMenu({
   accountLabel?: string | null;
 }): JSX.Element | null {
   const user = useUser();
-  const { logout } = useAuth();
+  const requestSignOut = useRequestSignOut();
   const { platform, canPrompt, promptInstall } = useInstallState();
   if (!user) return null;
   const label = accountLabel ?? user.email;
@@ -121,7 +128,7 @@ function AccountMenu({
         aria-label="Account menu"
         title={user.email}
         className={cn(
-          "flex w-full items-center gap-2.5 rounded-md p-1.5 text-left text-sm outline-none transition-colors hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:min-h-[44px]",
+          "flex w-full items-center gap-2.5 rounded-md p-1.5 text-left text-sm outline-none transition-colors hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring pointer-coarse:min-h-[44px]",
           collapsed && "justify-center",
         )}
       >
@@ -173,7 +180,7 @@ function AccountMenu({
           <span className="sr-only"> (opens in a new tab)</span>
         </DropdownMenuItem>
         <DropdownMenuSeparator />
-        <DropdownMenuItem variant="destructive" onClick={() => void logout()}>
+        <DropdownMenuItem variant="destructive" onClick={() => requestSignOut()}>
           <LogOut aria-hidden="true" />
           Sign out
         </DropdownMenuItem>
@@ -190,6 +197,7 @@ export function AppSidebar({
   pendingApprovals,
   className,
   accountLabel,
+  updateStatus,
 }: AppSidebarProps): JSX.Element {
   const [collapsed, setCollapsed] = useState(() => getSidebarCollapsed());
   const slotTarget = useSidebarSlotTarget();
@@ -241,6 +249,9 @@ export function AppSidebar({
       <div className="flex flex-col gap-0.5 border-t border-border pt-2">{secondary.map(row)}</div>
       <div className="pt-1">
         <AccountMenu collapsed={collapsed} onNavigate={onNavigate} accountLabel={accountLabel} />
+        {updateStatus ? (
+          <VersionCorner status={updateStatus} collapsed={collapsed} onNavigate={onNavigate} />
+        ) : null}
       </div>
     </nav>
   );

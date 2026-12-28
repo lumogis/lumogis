@@ -30,6 +30,9 @@ import config
 _log = logging.getLogger(__name__)
 
 SETTING_KEY = "default_model"
+# LUM-878: chat "Auto" (``services.routing.AUTO_MODEL_ID``) is a valid household default.
+# It is not a configured model, so it is accepted by name, before the model-list checks.
+AUTO_MODEL_ID = "auto"
 AUDIT_ACTION = "household_default_model.changed"
 
 
@@ -53,9 +56,20 @@ def _stored_default() -> str | None:
     return value or None  # an empty stored value is "unset"
 
 
+def _current_name(stored: str | None, all_models: dict) -> str | None:
+    """``stored`` under the name the model has now (a pulled Gemma was renamed)."""
+    if not stored or stored == AUTO_MODEL_ID or stored in all_models:
+        return stored  # no second Ollama listing
+    return config.canonical_model_name(stored)
+
+
 def _safe_is_enabled(name: str) -> bool:
+    # LUM-928: sign-in on → None (household toggle view); sign-in off → the
+    # single user "default", whose keys chat uses.
+    from services.llm_connector_map import household_view_user_id
+
     try:
-        return config.is_model_enabled(name, user_id=None)
+        return config.is_model_enabled(name, user_id=household_view_user_id())
     except Exception:
         return False
 
@@ -74,7 +88,9 @@ def household_default_model(all_models: dict | None = None, *, fallback: bool = 
     """
     if all_models is None:
         all_models = config.get_all_models_config()
-    stored = _stored_default()
+    stored = _current_name(_stored_default(), all_models)
+    if stored == AUTO_MODEL_ID:
+        return stored
     if stored and stored in all_models:
         return stored
     if not fallback:
@@ -93,6 +109,8 @@ def validate_default_model(name: str, *, admin_user_id: str | None) -> str:
     their own chat picker shows.
     """
     cleaned = (name or "").strip()
+    if cleaned == AUTO_MODEL_ID:
+        return cleaned  # Auto: every member can start on it (local first)
     if not cleaned or cleaned not in config.get_all_models_config():
         raise DefaultModelError("unknown_model")
     try:
@@ -105,7 +123,7 @@ def validate_default_model(name: str, *, admin_user_id: str | None) -> str:
     return cleaned
 
 
-def _audit(user_id: str, summary: dict[str, Any]) -> None:
+def audit(user_id: str, summary: dict[str, Any], *, action: str = AUDIT_ACTION) -> None:
     """One ``audit_log`` row; failures are logged, never raised (as ``graph_toggle._audit``)."""
     try:
         from actions.audit import AuditEntry
@@ -113,7 +131,7 @@ def _audit(user_id: str, summary: dict[str, Any]) -> None:
 
         write_audit(
             AuditEntry(
-                action_name=AUDIT_ACTION,
+                action_name=action,
                 connector="admin",
                 mode="system",
                 input_summary=json.dumps(summary, default=str),
@@ -123,7 +141,7 @@ def _audit(user_id: str, summary: dict[str, Any]) -> None:
             )
         )
     except Exception:
-        _log.exception("default_model: audit write failed for %s", AUDIT_ACTION)
+        _log.exception("default_model: audit write failed for %s", action)
 
 
 def set_household_default_model(name: str, *, actor_user_id: str) -> str:
@@ -131,7 +149,7 @@ def set_household_default_model(name: str, *, actor_user_id: str) -> str:
     cleaned = validate_default_model(name, admin_user_id=actor_user_id)
     previous = _stored_default()
     put_settings(config.get_metadata_store(), {SETTING_KEY: cleaned})
-    _audit(actor_user_id, {"model_id": cleaned, "previous": previous})
+    audit(actor_user_id, {"model_id": cleaned, "previous": previous})
     return cleaned
 
 
@@ -145,19 +163,19 @@ def stored_default_names_ollama_model(tag: str, all_models: dict | None = None) 
     stored = _stored_default()
     if not stored:
         return None
-    if _same_tag(stored, tag):
+    if same_tag(stored, tag):
         return stored
     if all_models is None:
         try:
             all_models = config.get_all_models_config()
         except Exception:
             return None
-    cfg = all_models.get(stored) or {}
+    cfg = all_models.get(_current_name(stored, all_models)) or {}
     model = cfg.get("model")
-    return stored if isinstance(model, str) and _same_tag(model, tag) else None
+    return stored if isinstance(model, str) and same_tag(model, tag) else None
 
 
-def _same_tag(a: str, b: str) -> bool:
+def same_tag(a: str, b: str) -> bool:
     """Ollama treats ``mistral`` and ``mistral:latest`` as one model."""
 
     def norm(t: str) -> str:
@@ -171,4 +189,4 @@ def clear_household_default(*, actor_user_id: str, previous: str, reason: str) -
     """Clear the stored default (the model behind it was removed) and audit it."""
     put_settings(config.get_metadata_store(), {SETTING_KEY: ""})
     _log.info("default_model: household default %r cleared (%s)", previous, reason)
-    _audit(actor_user_id, {"model_id": None, "previous": previous, "reason": reason})
+    audit(actor_user_id, {"model_id": None, "previous": previous, "reason": reason})

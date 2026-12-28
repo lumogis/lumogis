@@ -61,6 +61,9 @@ cat <<EOF
 
 Lumogis MCP bridge installed under mcpServers.lumogis in ${MCP_JSON}.
 
+Connected AI apps are off in Lumogis by default. Set LUMOGIS_MCP_ENABLED=true in
+Lumogis's .env and run docker compose up -d, or the bridge cannot connect.
+
 Restart Cursor to pick up the server. Export LUMOGIS_MCP_TOKEN in the environment
 Cursor inherits (Linux desktop launchers may not load your shell profile).
 

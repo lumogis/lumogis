@@ -18,6 +18,7 @@ import socket
 import sys
 import threading
 
+import imapclient.tls  # noqa: F401  (stays loaded when a test fakes `imapclient`)
 import pytest
 from actions.errors import PermanentActionError
 from adapters.email_imap_source import EmailImapSource

@@ -1,24 +1,32 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Proptagon Pty Ltd
 //
-// Your own online-or-local AI choice (a block of Settings → AI models since LUM-1061), on the shared components (LUM-993 plan B
-// Pass 6): the household rule and your effective rule as facts, and one switch
-// to keep your own AI local when the household would allow online.
+// Your own privacy level (Settings → Privacy since LUM-1092): the household's level and
+// yours as facts, and a choice among the levels at or below the household's.
 
 import { notifySaved } from "@/copy/feedback";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 
-import { fetchMePrivacyMode, patchMePrivacyMode } from "../../api/privacyMode";
+import {
+  type InstancePrivacyMode,
+  fetchMePrivacyMode,
+  patchMePrivacyMode,
+} from "../../api/privacyMode";
 import { useAuth } from "../../auth/AuthProvider";
 import { ErrorAlert } from "../../components/page/ErrorAlert";
 import { ErrorState } from "../../components/page/ErrorState";
 import { LoadingPlaceholder, SkeletonText } from "../../components/page/LoadingState";
 import { PageSection, Row } from "../../components/page/PageSection";
 import { Label } from "../../components/ui/label";
-import { Switch } from "../../components/ui/switch";
+import { RadioGroup, RadioGroupItem } from "../../components/ui/radio-group";
 import { describeError } from "../../copy/errors";
-import { privacyWords } from "../admin/privacyWords";
+import {
+  LOCAL_ONLY_SENTENCE,
+  PRIVACY_LEVELS,
+  PRIVACY_NOT_COVERED,
+  privacyWords,
+} from "../admin/privacyWords";
 
 export function MePrivacyModeView(): JSX.Element {
   const { client } = useAuth();
@@ -30,9 +38,11 @@ export function MePrivacyModeView(): JSX.Element {
   });
 
   const mutation = useMutation({
-    mutationFn: (localOnly: boolean) =>
+    // Only the top level means "no limit of my own" (inherit). Any lower level is stored as
+    // an explicit choice, so a later household raise never loosens a member who chose it.
+    mutationFn: (level: InstancePrivacyMode) =>
       patchMePrivacyMode(client, {
-        user_restriction: localOnly ? "local_only" : "inherit",
+        user_restriction: level === "allow_cloud" ? "inherit" : level,
       }),
     onSuccess: () => {
       notifySaved("privacy setting");
@@ -67,39 +77,40 @@ export function MePrivacyModeView(): JSX.Element {
   }
 
   const data = q.data!;
-  const furtherRestrict = data.user_restriction === "local_only";
-  const canToggle =
-    data.instance.privacy_effective === "allow_cloud" && !data.instance.privacy_mode_locked;
+  const levels = PRIVACY_LEVELS.filter((l) => data.choices.includes(l.value));
 
   return (
     <section>
       <PageSection
-        title="Which AI may Lumogis use for you?"
-        description="Your household decides whether online AI services may be used. You can keep your own AI local, but you cannot turn online AI on beyond what the household allows."
+        title="Your privacy level"
+        description="The household's level is the most you can use. You can choose a stricter level for yourself."
       >
         <dl className="m-0">
-          <Row label="Household rule">{privacyWords(data.instance.privacy_effective)}</Row>
+          <Row label="Household level">{privacyWords(data.instance.privacy_effective)}</Row>
           <Row label="For you">{privacyWords(data.privacy_effective)}</Row>
         </dl>
-        {canToggle ? (
-          <div className="mt-4 flex items-start gap-3">
-            <Switch
-              id="me-privacy-local-only"
-              checked={furtherRestrict}
-              disabled={mutation.isPending}
-              onCheckedChange={(c) => mutation.mutate(c)}
-            />
-            <Label htmlFor="me-privacy-local-only" className="font-normal">
-              Keep my AI on this machine (local only)
-            </Label>
-          </div>
+        {data.choices.length > 1 ? (
+          <RadioGroup
+            aria-label="Your privacy level"
+            value={data.privacy_effective}
+            onValueChange={(v) => mutation.mutate(v as InstancePrivacyMode)}
+            disabled={mutation.isPending}
+            className="mt-4 gap-3"
+          >
+            {levels.map((level) => (
+              <div key={level.value} className="flex items-start gap-2">
+                <RadioGroupItem id={`me-privacy-level-${level.value}`} value={level.value} className="mt-1" />
+                <Label htmlFor={`me-privacy-level-${level.value}`} className="flex flex-col items-start gap-0.5 font-normal">
+                  <span>{level.label}</span>
+                  <span className="text-sm text-muted-foreground">{level.description}</span>
+                </Label>
+              </div>
+            ))}
+          </RadioGroup>
         ) : (
-          <p className="m-0 mt-4 text-sm text-muted-foreground">
-            {data.instance.privacy_mode_locked
-              ? "Your household has locked Lumogis to local AI only."
-              : "Your household uses local AI only, so online AI is not available to you."}
-          </p>
+          <p className="m-0 mt-4 text-sm text-muted-foreground">{LOCAL_ONLY_SENTENCE}</p>
         )}
+        <p className="m-0 mt-4 text-sm text-muted-foreground">{PRIVACY_NOT_COVERED}</p>
         <ErrorAlert error={mutation.isError ? saveError : null} className="mt-3" />
       </PageSection>
     </section>

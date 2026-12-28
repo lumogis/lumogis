@@ -1,47 +1,68 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Proptagon Pty Ltd
-"""Unit tests for document scope resolution (LUM-175)."""
+"""Unit tests for the visible-document lookups (LUM-175, LUM-1015, LUM-1030)."""
 
 from __future__ import annotations
 
-import pytest
 from auth import UserContext
-from services.document_scope import DocumentNotFoundError
-from services.document_scope import resolve_document_file_path
 
 
-class _MetaStore:
-    def fetch_one(self, query: str, params: tuple | None = None):
-        q = (query or "").lower()
-        if "allows_shared" in q:
-            return {"allows_shared": True}
-        assert "id = %s" in query
-        assert params is not None
-        assert params[0] == 42
-        assert params[1] == "alice"
-        return {"file_path": "/data/shared/lease.pdf"}
+class _RowsStore:
+    """A metadata store holding ``file_index`` rows; records each query it is asked."""
+
+    def __init__(self, rows):
+        self.rows = rows
+        self.queries: list[tuple[str, tuple]] = []
+
+    def fetch_one(self, query, params=None):
+        return {"allows_shared": True}
+
+    def fetch_all(self, query, params=None):
+        self.queries.append((query, params))
+        wanted = set(params[0])
+        return [r for r in self.rows if r["id"] in wanted]
 
 
-class _EmptyMetaStore:
-    def fetch_one(self, query: str, params: tuple | None = None):
-        return None
+def test_V1_visible_documents_returns_the_fields_for_the_ids_asked(monkeypatch) -> None:
+    from services.document_scope import visible_document_ids
+    from services.document_scope import visible_documents
 
-
-def test_resolve_document_file_path_visible_shared(monkeypatch) -> None:
     import config as cfg
 
-    user = UserContext(user_id="alice")
-    monkeypatch.setattr(cfg, "get_metadata_store", lambda: _MetaStore())
+    row = {
+        "id": 7,
+        "file_path": "/u/alice/lease.pdf",
+        "scope": "shared",
+        "user_id": "bob",
+        "chunk_count": 4,
+        "display_name": None,
+        "file_type": ".pdf",
+    }
+    store = _RowsStore([row, {**row, "id": 8}])
+    monkeypatch.setattr(cfg, "get_metadata_store", lambda: store)
+    alice = UserContext(user_id="alice")
 
-    path = resolve_document_file_path(user, 42)
-    assert path == "/data/shared/lease.pdf"
+    docs = visible_documents(alice, [7, 7, 0, -1, 99])
+    assert list(docs) == [7]
+    doc = docs[7]
+    assert (doc.file_path, doc.scope, doc.owner_user_id, doc.chunk_count) == (
+        "/u/alice/lease.pdf",
+        "shared",
+        "bob",
+        4,
+    )
+    assert doc.display_name is None and doc.file_type == ".pdf"
+    assert len(store.queries) == 1 and store.queries[0][1][0] == [7, 99]
+    assert visible_document_ids(alice, [7, 8]) == {7, 8}
 
 
-def test_resolve_document_file_path_foreign_raises(monkeypatch) -> None:
+def test_V1_visible_documents_with_no_ids_makes_no_query(monkeypatch) -> None:
+    from services.document_scope import visible_documents
+
     import config as cfg
 
-    user = UserContext(user_id="bob")
-    monkeypatch.setattr(cfg, "get_metadata_store", lambda: _EmptyMetaStore())
-
-    with pytest.raises(DocumentNotFoundError):
-        resolve_document_file_path(user, 99)
+    store = _RowsStore([])
+    monkeypatch.setattr(cfg, "get_metadata_store", lambda: store)
+    assert visible_documents(UserContext(user_id="alice"), []) == {}
+    assert visible_documents(UserContext(user_id="alice"), [0, -3]) == {}
+    assert store.queries == []

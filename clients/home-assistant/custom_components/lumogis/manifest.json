@@ -1,0 +1,13 @@
+{
+  "domain": "lumogis",
+  "name": "Lumogis",
+  "version": "0.18.0",
+  "config_flow": true,
+  "dependencies": ["conversation"],
+  "after_dependencies": ["repairs"],
+  "documentation": "https://github.com/lumogis/lumogis/blob/main/docs/guides/home-assistant.md",
+  "issue_tracker": "https://github.com/lumogis/lumogis/issues",
+  "codeowners": [],
+  "iot_class": "local_polling",
+  "requirements": []
+}

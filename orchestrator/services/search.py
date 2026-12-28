@@ -3,12 +3,14 @@
 """Semantic search: embed query, Qdrant retrieval, BGE reranking."""
 
 import logging
+from collections.abc import Collection
 from pathlib import Path
 from typing import Optional
 
 from auth import UserContext
 from models.search import SearchResult
-from visibility import visible_filter
+from services.document_names import find_by_name
+from services.document_names import name_words
 from visibility import visible_qdrant_filter
 
 import config
@@ -44,27 +46,42 @@ def semantic_search(
     user_id: str = "default",
     *,
     scope_filter: Optional[str] = None,
+    candidates: int = 20,
+    file_paths: Optional[Collection[str]] = None,
+    name_fallback: bool = True,
 ) -> list[SearchResult]:
     """Semantic search across the household-visible document corpus.
 
     Visibility resolved via :func:`visibility.visible_qdrant_filter` —
     the household union is the default; ``scope_filter`` narrows.
+
+    ``file_paths`` narrows further, to chunks of those paths (empty: nothing).
+    ``candidates`` is how many chunks are fetched before the cut to ``limit``.
+    ``name_fallback=False`` is for callers that search names themselves (LUM-173).
     """
+    if file_paths is not None and not file_paths:
+        return []  # an empty list must never mean "no filter"
     embedder = config.get_embedder()
     vs = config.get_vector_store()
     reranker = config.get_reranker()
 
+    query_filter = _user_filter(user_id, scope_filter)
+    if file_paths is not None:
+        by_path = {"key": "file_path", "match": {"any": list(file_paths)}}
+        query_filter = {"must": [query_filter, by_path]}
     query_vec = embedder.embed(query)
     raw = vs.search(
         collection="documents",
         vector=query_vec,
-        limit=20,
+        limit=candidates,
         threshold=0.40,
-        filter=_user_filter(user_id, scope_filter),
+        filter=query_filter,
         sparse_query=query,
     )
 
     if not raw:
+        if not name_fallback:
+            return []
         _log.debug("No Qdrant results for '%s', trying filename fallback", query)
         # The old disk walk never touched Postgres; this fallback can fail during
         # a DB outage. Callers then see "no results" and the warning below is the
@@ -77,9 +94,9 @@ def semantic_search(
         return _fuzzy_to_results(hits, limit)
 
     if reranker is not None:
-        candidates = []
+        to_rank = []
         for r in raw:
-            candidates.append(
+            to_rank.append(
                 {
                     "id": r["id"],
                     "text": r["payload"].get("text", ""),
@@ -89,7 +106,7 @@ def semantic_search(
                     "score_space": r.get("score_space", "cosine"),
                 }
             )
-        reranked = reranker.rerank(query, candidates, limit)
+        reranked = reranker.rerank(query, to_rank, limit)
         return [
             SearchResult(
                 file_path=c.get("file_path", c.get("payload", {}).get("file_path", "")),
@@ -124,33 +141,31 @@ def fuzzy_filename_search(
 ) -> list[dict]:
     """Find indexed files by name, under the same visibility rule as search.
 
-    Queries ``file_index`` through :func:`visibility.visible_filter` for the
-    caller (LUM-884); it no longer walks the disk, so it cannot name another
-    member's files. Raises on metadata-store errors; callers degrade.
+    Matches as :mod:`services.document_names` does, through ``file_index`` for the caller
+    (LUM-884); it never walks the disk, so it cannot name another member's files. Raises on
+    metadata-store errors; callers degrade.
     """
-    q = (query or "").strip()
-    if not q:
+    words = name_words(query or "")
+    if not words:
         return []
-    clause, params = visible_filter(_caller_context(user_id), scope_filter)
-    # "!" is the LIKE escape character, so no backslash literal is needed.
-    escaped = q.replace("!", "!!").replace("%", "!%").replace("_", "!_")
-    pattern = "%" + escaped + "%"
-    rows = config.get_metadata_store().fetch_all(
-        "SELECT DISTINCT file_path FROM file_index "
-        f"WHERE {clause} "
-        "AND regexp_replace(file_path, '^.*/', '') ILIKE %s ESCAPE '!' "
-        "ORDER BY file_path LIMIT %s",
-        (*params, pattern, limit),
-    )
+    hits = find_by_name(_caller_context(user_id), words, limit=limit, scope_filter=scope_filter)
+    # Lazy: `documents` imports far more than `search` does (and avoids any cycle).
+    from services.documents import display_name_for
+
     results: list[dict] = []
-    for row in rows:
-        file_path = row["file_path"]
+    seen: set[str] = set()
+    for hit in hits:
+        file_path = hit.file_path
+        if file_path in seen:  # two rows at one path are one file here
+            continue
+        seen.add(file_path)
         p = Path(file_path)
         try:
             size_kb = round(p.stat().st_size / 1024)
         except OSError:
             size_kb = 0
-        results.append({"path": file_path, "name": p.name, "size_kb": size_kb})
+        name = display_name_for({"display_name": hit.display_name, "file_path": file_path})
+        results.append({"path": file_path, "name": name, "size_kb": size_kb})
     return results
 
 

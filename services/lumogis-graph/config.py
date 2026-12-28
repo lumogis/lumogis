@@ -185,13 +185,12 @@ def _resolve_graph_bank(bank: str | None) -> str:
 
 
 def get_vector_store():
-    """Return the VectorStore singleton, or None if not configured.
+    """Return the VectorStore singleton, or None.
 
-    The KG service does NOT pull qdrant-client into its base
-    `requirements.txt`. Operators who want dedup ANN blocking active in
-    KG must explicitly opt in by installing qdrant-client into the image
-    AND setting `VECTOR_STORE_BACKEND=qdrant`. Default is None and dedup
-    falls back to type-block + attr-block only.
+    This service ships no vector-store adapter (its ``adapters/`` holds only the
+    FalkorDB and Postgres stores), so the ``VECTOR_STORE_BACKEND=qdrant`` branch
+    below always falls back to ``None`` here. The duplicate search compares names
+    and needs none. The guarded branch stays for a build that adds the adapter.
     """
     if "vector_store" not in _instances:
         backend = os.environ.get("VECTOR_STORE_BACKEND", "none")
@@ -214,12 +213,10 @@ def get_vector_store():
 
 
 def get_embedder():
-    """Return the Embedder singleton, or None if not configured.
+    """Return the Embedder singleton, or None.
 
-    Same opt-in posture as `get_vector_store`: KG's base image has no
-    embedder. Operators wiring up dedup ANN blocking must install the
-    embedder dep (e.g. `requests` for `OllamaEmbedder`) and set
-    `EMBEDDER_BACKEND` explicitly.
+    Same posture as ``get_vector_store``: this service ships no embedder adapter,
+    so the ``EMBEDDER_BACKEND=ollama`` branch below always falls back to ``None``.
     """
     if "embedder" not in _instances:
         backend = os.environ.get("EMBEDDER_BACKEND", "none")
@@ -413,10 +410,9 @@ def get_context_entity_explicit_bonus() -> float:
 
 
 # ---------------------------------------------------------------------------
-# LUM-124 — memory-as-hint (retrieved context framing + entity confidence)
+# LUM-124 — memory-as-hint (retrieved context framing)
 # ---------------------------------------------------------------------------
 
-_unknown_entity_halflife_types: set[str] = set()
 _correction_placeholder_invalid_warned: bool = False
 
 
@@ -427,37 +423,6 @@ def get_memory_hint_enabled() -> bool:
     if raw is None or str(raw).strip() == "":
         return True
     return str(raw).strip().lower() in ("1", "true", "yes", "on")
-
-
-def get_memory_hint_confidence_threshold() -> float:
-    return _safe_float_env("LUMOGIS_MEMORY_HINT_CONFIDENCE_THRESHOLD", 0.7)
-
-
-def get_memory_hint_stale_days() -> int:
-    return _safe_int_env("LUMOGIS_MEMORY_HINT_STALE_DAYS", 30, minimum=1)
-
-
-def get_entity_half_life_days(entity_type: object) -> int:
-    if entity_type is None or not isinstance(entity_type, str) or not entity_type.strip():
-        return _safe_int_env("LUMOGIS_ENTITY_HALFLIFE_CONCEPT_DAYS", 365, minimum=1)
-    et_key = entity_type.strip().lower()
-    if et_key == "person":
-        return _safe_int_env("LUMOGIS_ENTITY_HALFLIFE_PERSON_DAYS", 90, minimum=1)
-    if et_key == "project":
-        return _safe_int_env("LUMOGIS_ENTITY_HALFLIFE_PROJECT_DAYS", 14, minimum=1)
-    if et_key == "org":
-        return _safe_int_env("LUMOGIS_ENTITY_HALFLIFE_ORG_DAYS", 180, minimum=1)
-    if et_key == "concept":
-        return _safe_int_env("LUMOGIS_ENTITY_HALFLIFE_CONCEPT_DAYS", 365, minimum=1)
-    if et_key == "file":
-        return _safe_int_env("LUMOGIS_ENTITY_HALFLIFE_FILE_DAYS", 30, minimum=1)
-    if et_key not in _unknown_entity_halflife_types:
-        _log.debug(
-            "Unknown entity_type for half-life bucket: %r — using CONCEPT half-life",
-            entity_type,
-        )
-        _unknown_entity_halflife_types.add(et_key)
-    return _safe_int_env("LUMOGIS_ENTITY_HALFLIFE_CONCEPT_DAYS", 365, minimum=1)
 
 
 def get_memory_correction_placeholder_enabled() -> bool:
@@ -490,28 +455,6 @@ def get_graph_max_cooccurrence_pairs() -> int:
         return int(raw)
     except (ValueError, TypeError):
         return 100
-
-
-def get_graph_viz_max_nodes() -> int:
-    raw = _get_setting(
-        "graph_viz_max_nodes",
-        os.environ.get("GRAPH_VIZ_MAX_NODES", "150"),
-    )
-    try:
-        return int(raw)
-    except (ValueError, TypeError):
-        return 150
-
-
-def get_graph_viz_max_edges() -> int:
-    raw = _get_setting(
-        "graph_viz_max_edges",
-        os.environ.get("GRAPH_VIZ_MAX_EDGES", "300"),
-    )
-    try:
-        return int(raw)
-    except (ValueError, TypeError):
-        return 300
 
 
 def get_decay_half_life_relates_to() -> int:
@@ -635,6 +578,26 @@ def get_codegraph_max_file_kb() -> int:
         return int(os.environ.get("LUMOGIS_CODEGRAPH_MAX_FILE_KB", "512"))
     except (TypeError, ValueError):
         return 512
+
+
+def _codegraph_limit(name: str, default: int) -> int:
+    """A per-run ceiling. Zero, negative or unparsable falls back to the default: never off."""
+    return _gc_env_number(name, default, int, minimum=1)
+
+
+def get_codegraph_max_files() -> int:
+    """Refuse a re-index that finds more source files than this (default 20000)."""
+    return _codegraph_limit("LUMOGIS_CODEGRAPH_MAX_FILES", 20_000)
+
+
+def get_codegraph_max_nodes() -> int:
+    """Refuse a re-index that yields more graph nodes than this (default 200000)."""
+    return _codegraph_limit("LUMOGIS_CODEGRAPH_MAX_NODES", 200_000)
+
+
+def get_codegraph_max_edges() -> int:
+    """Refuse a re-index that yields more graph edges than this (default 400000)."""
+    return _codegraph_limit("LUMOGIS_CODEGRAPH_MAX_EDGES", 400_000)
 
 
 def get_codegraph_ignore_dirs() -> list[str]:

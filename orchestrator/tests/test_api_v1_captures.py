@@ -298,6 +298,40 @@ def test_upload_unlisted_audio_type_still_415(client: TestClient):  # R5
     assert r.status_code == 415
 
 
+@pytest.mark.parametrize(
+    ("mime", "limit"), [("image/png", 100), ("audio/webm;codecs=opus", 200), ("audio/ogg", 200)]
+)
+def test_upload_over_the_limit_is_413_before_it_is_read_whole(  # LUM-914
+    client: TestClient,
+    captures_ms: CapturesMemoryMetadataStore,
+    monkeypatch: pytest.MonkeyPatch,
+    mime: str,
+    limit: int,
+):
+    from services import media_storage
+    from services import upload_storage
+
+    monkeypatch.setattr(media_storage, "_IMAGE_MAX_BYTES", 100)
+    monkeypatch.setattr(media_storage, "_AUDIO_MAX_BYTES", 200)
+    asked: list[int] = []
+    real = upload_storage.read_capped
+
+    async def _spy(file, *, max_bytes):
+        asked.append(max_bytes)
+        return await real(file, max_bytes=max_bytes, chunk_bytes=16)
+
+    monkeypatch.setattr(upload_storage, "read_capped", _spy)
+    cap_id = client.post("/api/v1/captures", json={"text": "x"}).json()["capture_id"]
+    url = f"/api/v1/captures/{cap_id}/attachments"
+    over = client.post(url, files={"file": ("f", b"x" * (limit + 1), mime)})
+    assert over.status_code == 413
+    assert over.json()["detail"] == {"error": "file_too_large", "limit_bytes": limit}
+    assert captures_ms.attachments == {}
+    exact = client.post(url, files={"file": ("f", b"x" * limit, mime)})
+    assert exact.status_code == (415 if mime == "audio/ogg" else 201)
+    assert asked == [limit, limit]
+
+
 def test_concurrent_attachment_upload_answers_200_and_leaves_one_file(  # R6
     client: TestClient,
     captures_ms: CapturesMemoryMetadataStore,
@@ -1854,3 +1888,66 @@ def test_publish_guard_refuses_out_of_chat_and_empty_notes(  # E16, E24
 def test_legacy_post_upload_returns_501(client: TestClient):
     resp = client.post("/api/v1/captures/upload")
     _assert_501(resp)
+
+
+# ── LUM-1102: links saved in notes ───────────────────────────────────
+
+
+def test_detail_and_list_carry_the_link_fields_and_never_page_text(client):
+    """The detail has ``links`` and ``links_pending``; the list has the first-link fields."""
+    created = client.post("/api/v1/captures", json={"text": "plain"}).json()
+    detail = client.get(f"/api/v1/captures/{created['capture_id']}").json()
+    assert detail["links"] == [] and detail["links_pending"] is False
+    row = client.get("/api/v1/captures").json()["captures"][0]
+    assert row["link_page_title"] is None and row["link_not_read"] is False
+    assert "page_text" not in repr(detail)
+
+
+def test_links_read_route_answers_404_429_and_503(client, monkeypatch):
+    import routes.api_v1.captures as caps
+    from services.privacy_mode import PrivacyLevelUnreadable
+
+    from services import note_links as nl
+
+    cap, link = str(uuid.uuid4()), str(uuid.uuid4())
+    url = f"/api/v1/captures/{cap}/links/{link}/read"
+    # an unknown note and link are 404s with their own codes
+    r = client.post(url)
+    assert r.status_code == 404 and r.json()["detail"] == {"error": "capture_not_found"}
+
+    monkeypatch.setattr(nl, "request_read", lambda *a, **k: "queued")
+    assert client.post(url).json() == {"status": "queued"}
+    assert client.post(url).status_code == 202
+
+    def unreadable(*a, **k):
+        raise PrivacyLevelUnreadable("RuntimeError")
+
+    monkeypatch.setattr(nl, "request_read", unreadable)
+    r = client.post(url)
+    assert r.status_code == 503 and r.json()["detail"] == {"error": "note_links_unavailable"}
+
+    monkeypatch.setattr(nl, "request_read", lambda *a, **k: "nothing_to_read")
+    caps._link_read_limiter._store.clear()
+    codes = [client.post(url).status_code for _ in range(12)]
+    assert codes[:10] == [202] * 10 and codes[10:] == [429, 429]
+    assert client.post(url).json()["detail"] == {"error": "rate_limited"}
+    caps._link_read_limiter._store.clear()
+
+
+def test_create_and_patch_schedule_but_never_fail_on_a_schedule_error(client, monkeypatch):
+    from services import note_links as nl
+
+    calls = []
+    monkeypatch.setattr(nl, "schedule_link_read", lambda *a, **k: calls.append(k["capture_id"]))
+    created = client.post("/api/v1/captures", json={"text": "a https://example.org/x"})
+    assert created.status_code == 201
+    cap = created.json()["capture_id"]
+    assert client.patch(f"/api/v1/captures/{cap}", json={"text": "b"}).status_code == 200
+    assert calls == [cap, cap]
+
+    def boom(*a, **k):
+        raise RuntimeError("queue down")
+
+    monkeypatch.setattr(nl, "schedule_link_read", boom)
+    assert client.post("/api/v1/captures", json={"text": "c"}).status_code == 201
+    assert client.patch(f"/api/v1/captures/{cap}", json={"text": "d"}).status_code == 200

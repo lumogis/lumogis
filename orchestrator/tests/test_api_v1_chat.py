@@ -15,6 +15,7 @@ from unittest.mock import MagicMock
 import pytest
 from fastapi.testclient import TestClient
 from models.context_injection import ContextInjectionResult
+from models.context_injection import DocumentCitation
 
 
 @pytest.fixture
@@ -66,7 +67,9 @@ def test_models_lists_descriptors(client, fake_models):
     assert resp.status_code == 200
     body = resp.json()
     ids = sorted(m["id"] for m in body["models"])
-    assert ids == ["claude", "ollama-mistral"]
+    # LUM-878: "Auto" is listed first.
+    assert ids == ["auto", "claude", "ollama-mistral"]
+    assert body["models"][0]["id"] == "auto"
     by_id = {m["id"]: m for m in body["models"]}
     assert by_id["claude"]["provider"] == "anthropic"
     assert by_id["ollama-mistral"]["provider"] == "ollama"
@@ -100,7 +103,7 @@ def test_models_report_privacy_mode_reason(client, fake_models, monkeypatch):
     assert by_id["claude"]["enabled"] is False
     assert by_id["claude"]["disabled_reason"] == "privacy_mode"
     assert by_id["ollama-mistral"]["enabled"] is True
-    assert [m["id"] for m in body["models"]] == ["ollama-mistral", "claude"]
+    assert [m["id"] for m in body["models"]] == ["auto", "ollama-mistral", "claude"]
 
 
 def test_models_compute_privacy_once_per_request(client, monkeypatch):
@@ -146,7 +149,8 @@ def test_models_two_users_get_their_own_reason(client, monkeypatch):
 
     def snapshot(user_id):
         snapshot_calls.append(user_id)
-        return {"llm_anthropic"} if user_id == "alice-models" else set()
+        served = {"llm_anthropic"} if user_id == "alice-models" else set()
+        return llm_connector_map.CredentialSnapshot.from_serving(served)
 
     monkeypatch.setenv("AUTH_SECRET", "test-models-reason-secret-do-not-use")
     monkeypatch.setenv("AUTH_ENABLED", "true")
@@ -162,9 +166,17 @@ def test_models_two_users_get_their_own_reason(client, monkeypatch):
         assert resp.status_code == 200
         return {m["id"]: m["disabled_reason"] for m in resp.json()["models"]}
 
-    assert reasons("alice-models") == {"claude": "privacy_mode", "ollama-mistral": None}
+    assert reasons("alice-models") == {
+        "auto": None,
+        "claude": "privacy_mode",
+        "ollama-mistral": None,
+    }
     assert snapshot_calls == ["alice-models"]
-    assert reasons("bob-models") == {"claude": "no_credentials", "ollama-mistral": None}
+    assert reasons("bob-models") == {
+        "auto": None,
+        "claude": "no_credentials",
+        "ollama-mistral": None,
+    }
     assert snapshot_calls == ["alice-models", "bob-models"]
 
 
@@ -186,7 +198,7 @@ def test_models_drop_model_that_vanishes_mid_request(client, fake_models, monkey
     monkeypatch.setattr(_config, "model_disabled_reason", reason)
     resp = client.get("/api/v1/models")
     assert resp.status_code == 200
-    assert [m["id"] for m in resp.json()["models"]] == ["claude"]
+    assert [m["id"] for m in resp.json()["models"]] == ["auto", "claude"]
 
 
 def test_models_other_value_error_is_not_swallowed(fake_models, monkeypatch):
@@ -241,7 +253,7 @@ def test_models_default_id_none_when_store_raises(client, fake_models, monkeypat
     assert resp.status_code == 200
     body = resp.json()
     assert body["default_model_id"] is None
-    assert len(body["models"]) == 2
+    assert len(body["models"]) == 3  # LUM-878: Auto, then the two models
     msgs = [r.getMessage() for r in caplog.records]
     assert any("household default unreadable — RuntimeError" in m for m in msgs)
     assert not any("secret" in m for m in msgs)
@@ -278,7 +290,7 @@ def test_unlabelled_ollama_model_uses_the_friendly_name(client, monkeypatch, fak
         },
     )
     labels = {m["id"]: m["label"] for m in client.get("/api/v1/models").json()["models"]}
-    assert labels == {"qwen3": "Qwen 3 · 4B", "claude": "claude"}
+    assert labels == {"auto": "Auto", "qwen3": "Qwen 3 · 4B", "claude": "claude"}
 
 
 def test_chat_rejects_assistant_last_message(client, fake_models):
@@ -489,8 +501,10 @@ def test_unscoped_chat_streams_injected_history_and_point_ids(client, fake_model
     assert captured["history"] == injected_messages
     # Populated point-id set is passed through verbatim (not collapsed to None).
     assert captured["auto_rag_point_ids"] == {"point-123"}
-    # Unscoped chat surfaces no lumogis context citations.
-    assert all("lumogis" not in p or p["lumogis"] is None for p in payloads)
+    # Unscoped chat surfaces no lumogis context citations; LUM-878: the first chunk carries
+    # only where the answer was made.
+    assert all("context_citations" not in (p.get("lumogis") or {}) for p in payloads)
+    assert payloads[0]["lumogis"]["route"]["path"] in ("local", "cloud")
 
 
 def test_chat_503_when_credential_unavailable(client, fake_models, monkeypatch):
@@ -512,3 +526,79 @@ def test_chat_503_when_credential_unavailable(client, fake_models, monkeypatch):
     )
     assert resp.status_code == 503
     assert resp.json()["detail"]["error"] == "llm_provider_key_missing"
+
+
+def _sample_injection() -> ContextInjectionResult:
+    return ContextInjectionResult(
+        messages=[{"role": "user", "content": "ctx"}, {"role": "user", "content": "hi"}],
+        citations=[
+            DocumentCitation(
+                chunk_index=4, file_path="/data/lease.pdf", score=0.82, score_kind="rerank"
+            )
+        ],
+        auto_rag_point_ids={"pt-1"},
+    )
+
+
+def test_api_v1_chat_unscoped_calls_injection(client, fake_models, monkeypatch):
+    """Unscoped chat calls build_injected_context for auto-RAG (LUM-504).
+
+    No citation DTO returned.
+    """
+    import routes.api_v1.chat as v1_chat
+
+    called = {"inject": False}
+
+    def _inject(*a, **kw):
+        called["inject"] = True
+        return ContextInjectionResult(messages=[], citations=[], auto_rag_point_ids=set())
+
+    monkeypatch.setattr(v1_chat, "build_injected_context", _inject)
+    monkeypatch.setattr(v1_chat, "ask", lambda *a, **kw: "answer")
+
+    resp = client.post(
+        "/api/v1/chat/completions",
+        json={
+            "model": "claude",
+            "stream": False,
+            "messages": [{"role": "user", "content": "hi"}],
+        },
+    )
+    assert resp.status_code == 200
+    assert called["inject"] is True
+    # LUM-878: only the route; no citations, privacy note or saved turn.
+    lumogis = resp.json()["lumogis"]
+    assert lumogis["context_citations"] == [] and lumogis["privacy"] is None
+    assert lumogis["conversation"] is None and lumogis["route"]["model"] == "claude"
+
+
+def test_stream_emits_lumogis_context_citations(client, fake_models, monkeypatch):
+    import routes.api_v1.chat as v1_chat
+    from models.stream import StreamEvent
+
+    monkeypatch.setattr(v1_chat, "build_injected_context", lambda *a, **kw: _sample_injection())
+
+    def _events(*a, **kw):
+        yield StreamEvent(type="text", content="hi")
+
+    monkeypatch.setattr(v1_chat, "ask_stream", _events)
+    import config as _config
+
+    monkeypatch.setattr(_config, "get_llm_provider", lambda *a, **kw: MagicMock())
+
+    resp = client.post(
+        "/api/v1/chat/completions",
+        json={
+            "model": "claude",
+            "stream": True,
+            "messages": [{"role": "user", "content": "hi"}],
+        },
+    )
+    assert resp.status_code == 200
+    first_data = None
+    for line in resp.text.splitlines():
+        if line.startswith("data: ") and line != "data: [DONE]":
+            first_data = json.loads(line.removeprefix("data: "))
+            break
+    assert first_data is not None
+    assert first_data["lumogis"]["context_citations"][0]["chunk_index"] == 4

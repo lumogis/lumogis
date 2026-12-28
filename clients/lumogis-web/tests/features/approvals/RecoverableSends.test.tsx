@@ -375,3 +375,59 @@ describe("RecoverableSends actions", () => {
     expect(screen.getByTestId("recoverable-send")).toBeInTheDocument();
   });
 });
+
+describe("RecoverableSends — a partly sent mail (LUM-1177)", () => {
+  const LINE = "A draft will go only to the addresses that did not get it.";
+
+  it("says who the draft goes to, and that it didn’t reach everyone", async () => {
+    const user = userEvent.setup();
+    const { client } = buildClient([
+      {
+        ...BASE_ITEM,
+        outcome: "partially_sent",
+        delivered_to: ["a@example.com"],
+        refused: ["b@example.com"],
+      },
+    ]);
+    render(<RecoverableSends client={client} />);
+
+    expect(await screen.findByText(LINE)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Dismiss" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent("It didn’t reach everyone");
+    expect(dialog).not.toHaveTextContent("It didn’t send");
+  });
+
+  it("says neither for a mail that did not send", async () => {
+    const user = userEvent.setup();
+    const { client } = buildClient([BASE_ITEM]);
+    render(<RecoverableSends client={client} />);
+    await user.click(await screen.findByRole("button", { name: "Dismiss" }));
+
+    expect(await screen.findByRole("alertdialog")).toHaveTextContent("It didn’t send");
+    expect(screen.queryByText(LINE)).toBeNull();
+  });
+
+  it("does not say a mail didn’t send when that isn’t known", async () => {
+    const user = userEvent.setup();
+    const { client } = buildClient([{ ...BASE_ITEM, outcome: "unknown" }]);
+    render(<RecoverableSends client={client} />);
+    await user.click(await screen.findByRole("button", { name: "Dismiss" }));
+
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent("It may not have been sent");
+    expect(dialog).not.toHaveTextContent("It didn’t");
+  });
+
+  it("says a sent mail was sent, and points at no button that isn’t there", async () => {
+    const user = userEvent.setup();
+    const { client } = buildClient([{ ...BASE_ITEM, outcome: "sent" }]);
+    render(<RecoverableSends client={client} />);
+    await user.click(await screen.findByRole("button", { name: "Dismiss" }));
+
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent("It was sent. Dismissing only removes it from this list");
+    expect(dialog).not.toHaveTextContent("It didn’t");
+    expect(dialog).not.toHaveTextContent("Save to Drafts");
+  });
+});

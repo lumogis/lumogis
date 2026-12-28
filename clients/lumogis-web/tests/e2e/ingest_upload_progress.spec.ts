@@ -3,7 +3,7 @@
 //
 // LUM-511 — Playwright smoke for library upload ingest progress UI.
 // Real smoke login + mocked ingest upload/poll/batch routes (same hybrid pattern
-// as document_chat.spec.ts) so stage labels and the batch counter are asserted
+// as library_attachment.spec.ts) so stage labels and the batch counter are asserted
 // without a live ingest worker, Qdrant, or extractor stack.
 
 import { test, expect, type Page, type Route } from "@playwright/test";
@@ -36,7 +36,7 @@ async function mockIngestUploadProgressRoutes(
   page: Page,
   state: { jobPollCount: number },
 ): Promise<void> {
-  await page.route("**/api/v1/documents", async (route: Route) => {
+  await page.route(/\/api\/v1\/documents(\?.*)?$/, async (route: Route) => {
     if (route.request().method() !== "GET") {
       await route.continue();
       return;

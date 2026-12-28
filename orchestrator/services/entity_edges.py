@@ -36,11 +36,13 @@ def store_edge(
     evidence_id: str | None = None,
     ms=None,
 ) -> str:
-    """UPSERT a typed directed edge. Returns the edge id (existing or new).
+    """Record that ``evidence_id`` states a typed directed edge. Returns the row id.
 
-    Idempotent on ``(user_id, bank, src, dst, relation_type)`` via the UNIQUE
-    index + ``ON CONFLICT DO NOTHING``; on conflict the existing row's id is
-    returned.
+    One row per relation **and evidence** (LUM-1131): each memory that states a
+    relation has its own row, and the relation is active while any row is. So
+    archiving one memory's row never takes the relation from another memory.
+    Idempotent on that key via ``ON CONFLICT DO NOTHING``; on conflict the
+    existing row's id is returned.
     """
     rel = relation_type.strip().upper()
     if rel not in RELATION_TYPES:
@@ -54,7 +56,8 @@ def store_edge(
         "INSERT INTO entity_edges "
         "(id, user_id, bank, src_entity_id, dst_entity_id, relation_type, evidence_id) "
         "VALUES (%s, %s, %s, %s, %s, %s, %s) "
-        "ON CONFLICT (user_id, bank, src_entity_id, dst_entity_id, relation_type) DO NOTHING",
+        "ON CONFLICT (user_id, bank, src_entity_id, dst_entity_id, relation_type, evidence_id) "
+        "DO NOTHING",
         (edge_id, user_id, bank, src_entity_id, dst_entity_id, rel, evidence_id),
     )
 
@@ -62,11 +65,15 @@ def store_edge(
     row = ms.fetch_one(
         # SCOPE-EXEMPT: entity_edges is scope-less (user_id-only); this is a
         # per-user read of the just-written edge, not a cross-user/god-mode read.
-        "SELECT id FROM entity_edges WHERE user_id = %s AND bank = %s "
-        "AND src_entity_id = %s AND dst_entity_id = %s AND relation_type = %s",
-        (user_id, bank, src_entity_id, dst_entity_id, rel),
+        "SELECT id, valid_until FROM entity_edges WHERE user_id = %s AND bank = %s "
+        "AND src_entity_id = %s AND dst_entity_id = %s AND relation_type = %s "
+        "AND evidence_id IS NOT DISTINCT FROM %s",
+        (user_id, bank, src_entity_id, dst_entity_id, rel, evidence_id),
     )
     durable_id = row["id"] if row else edge_id
+    if row and row.get("valid_until") is not None:
+        # An archived row must not come back in the graph only.
+        return durable_id
 
     # Stamp graph_projected_at only when the edge actually attached to BOTH
     # nodes (LUM-580). A first-mention entity's node is MERGE'd asynchronously
@@ -156,6 +163,16 @@ def stamp_edge_projected(edge_id: str, *, ms=None) -> None:
         _log.warning("entity_edges: graph_projected_at stamp failed for %s: %s", edge_id, exc)
 
 
+def _unstamp_edges(edge_ids: list[str], *, user_id: str, ms) -> None:
+    """Hand rows whose graph edge is missing back to the reconcile replay."""
+    ms.execute(
+        # SCOPE-EXEMPT: entity_edges is scope-less (user_id-only); per-user write.
+        "UPDATE entity_edges SET graph_projected_at = NULL, reconcile_attempts = 0 "
+        "WHERE user_id = %s AND id = ANY(%s)",
+        (user_id, edge_ids),
+    )
+
+
 def reset_edge_reconcile_attempts_for_entity(entity_id: str, *, user_id: str, ms=None) -> None:
     """Give an entity's unattached edges a fresh reconcile budget (LUM-599).
 
@@ -212,8 +229,63 @@ def fetch_active_edges_for_memory(memory_id: str, *, user_id: str, ms=None) -> l
     return list(rows or [])
 
 
-def purge_graph_projections_for_edges(edges: list[dict], *, user_id: str) -> None:
+def find_stated_evidence(
+    *,
+    user_id: str,
+    bank: str,
+    src_entity_id: str,
+    dst_entity_id: str,
+    relation_type: str,
+    evidence_prefix: str,
+    ms=None,
+) -> str | None:
+    """Evidence id of the active row an earlier explicit statement wrote, if any.
+
+    ``add_relation`` makes a new evidence id per call; reusing the earlier one keeps
+    a relation that is stated twice by hand stored once (LUM-1131). Rows that only a
+    memory backs do not match: they go away with their memory.
+    """
+    ms = ms or config.get_metadata_store()
+    row = ms.fetch_one(
+        # SCOPE-EXEMPT: entity_edges is scope-less (user_id-only); per-user read.
+        "SELECT evidence_id FROM entity_edges WHERE user_id = %s AND bank = %s "
+        "AND src_entity_id = %s AND dst_entity_id = %s AND relation_type = %s "
+        "AND valid_until IS NULL AND starts_with(evidence_id, %s) "
+        "ORDER BY created_at, id LIMIT 1",
+        (
+            user_id,
+            bank,
+            src_entity_id,
+            dst_entity_id,
+            relation_type.strip().upper(),
+            evidence_prefix,
+        ),
+    )
+    return str(row["evidence_id"]) if row else None
+
+
+def _active_edge_ids(
+    ms, *, user_id: str, bank: str, src_entity_id: str, dst_entity_id: str, rel: str
+) -> list[str]:
+    """Ids of the active rows that state this relation, whatever their evidence."""
+    rows = ms.fetch_all(
+        # SCOPE-EXEMPT: entity_edges is scope-less (user_id-only); per-user read.
+        "SELECT id FROM entity_edges WHERE user_id = %s AND bank = %s "
+        "AND src_entity_id = %s AND dst_entity_id = %s AND relation_type = %s "
+        "AND valid_until IS NULL",
+        (user_id, bank, src_entity_id, dst_entity_id, rel),
+    )
+    return [str(r["id"]) for r in rows or []]
+
+
+def purge_graph_projections_for_edges(edges: list[dict], *, user_id: str, ms=None) -> None:
     """Best-effort DELETE of projected FalkorDB rels for archived edges (LUM-544).
+
+    The graph holds one edge per relation, Postgres one row per evidence, so the
+    edge is deleted only when no active row states the relation any more
+    (LUM-1131). Call it after the rows are archived. A writer commits its row before
+    it touches the graph, so a row that appears around the delete is seen by the
+    second read and its edge is put back.
 
     Postgres remains the system of record; graph purge failures are logged and
     swallowed. ``relation_type`` is allowlist-validated before Cypher interpolation.
@@ -228,6 +300,7 @@ def purge_graph_projections_for_edges(edges: list[dict], *, user_id: str) -> Non
     """
     if not edges:
         return
+    ms = ms or config.get_metadata_store()
     by_bank: dict[str, list[dict]] = {}
     for edge in edges:
         bank = str(edge.get("bank") or "personal")
@@ -244,7 +317,16 @@ def purge_graph_projections_for_edges(edges: list[dict], *, user_id: str) -> Non
             dst = edge.get("dst_entity_id")
             if not src or not dst:
                 continue
+            key = {
+                "user_id": user_id,
+                "bank": bank,
+                "src_entity_id": src,
+                "dst_entity_id": dst,
+                "rel": rel,
+            }
             try:
+                if _active_edge_ids(ms, **key):
+                    continue
                 gs.query(
                     "MATCH (a {lumogis_id: $src, user_id: $user_id})-[r:"
                     f"{rel}"
@@ -253,6 +335,9 @@ def purge_graph_projections_for_edges(edges: list[dict], *, user_id: str) -> Non
                     "DELETE r",
                     {"src": src, "dst": dst, "user_id": user_id},
                 )
+                written_meanwhile = _active_edge_ids(ms, **key)
+                if written_meanwhile and not _project_edge(user_id, src, dst, rel, bank=bank):
+                    _unstamp_edges(written_meanwhile, user_id=user_id, ms=ms)
             except Exception as exc:  # noqa: BLE001
                 _log.warning(
                     "entity_edges: FalkorDB purge of %s-[%s]->%s on bank %s failed: %s",

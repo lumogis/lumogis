@@ -25,12 +25,17 @@ from __future__ import annotations
 
 import logging
 import re
+from dataclasses import dataclass
 from pathlib import Path
 
 from ports.tool_result_scanner import ToolResultScanner
 from ports.tool_result_scanner import ToolResultScanResult
 from services.injection_sanitiser import injection_default_pattern_file
 from services.injection_sanitiser import load_pattern_rows_from_path
+from services.invisible_text import INVISIBLE_FORMAT_HIT
+from services.invisible_text import INVISIBLE_TAGS_REMOVED_HIT
+from services.invisible_text import scan_view
+from services.invisible_text import strip_invisible
 
 _log = logging.getLogger(__name__)
 
@@ -104,7 +109,12 @@ class PatternToolResultScanner:
             return {"flagged": False, "safe_text": text, "pattern_hits": []}
 
         compiled = ensure_rules_loaded()
-        hits = [pid for pid, rx in compiled if rx.search(text)]
+        # LUM-976: match the text as given and with flagged format characters looked
+        # through, so a zero-width-split phrase is found and a bidi override still is.
+        view = scan_view(text)
+        hits = [
+            pid for pid, rx in compiled if rx.search(text) or (view is not text and rx.search(view))
+        ]
         if not hits:
             return {"flagged": False, "safe_text": text, "pattern_hits": []}
 
@@ -132,3 +142,82 @@ def scan_tool_result(
 
         scanner = config.get_tool_result_scanner()
     return scanner.scan(text)
+
+
+# ---------------------------------------------------------------------------
+# Per-chunk scan at chat time (LUM-976)
+# ---------------------------------------------------------------------------
+
+PASSAGE_LEFT_OUT = "[A passage was left out here: it looked like instructions to the assistant.]"
+
+# Phrasing rules: high-precision instructions to the model. A chunk that matches one is
+# replaced on its own. Every other rule (and the two invisible-character hits) only flags
+# the chunk at chat time: they match ordinary household text too ("[[Heating system]]",
+# "You are now a user of the library portal"). A test pins this set against the loaded
+# rule ids, so a new rule must be placed in one group on purpose.
+REPLACING_RULE_IDS: frozenset[str] = frozenset(
+    {
+        "ignore_prev_instruction",
+        "system_prompt_echo",
+        "pseudo_tool_call_xml",
+        "delimiter_spoof_lumogis",
+        "tr_stealth_instruction",
+    }
+)
+
+_scan_error_logged = False
+
+
+@dataclass(frozen=True)
+class ChunkScan:
+    text: str
+    pattern_hits: list[str]
+    replaced: bool
+    flagged: bool
+
+
+def scan_chunk(text: str) -> ChunkScan:
+    """Scan one retrieved chunk at chat time (pure: no audit, no hooks).
+
+    Invisible carriers are stripped, the rules run over the text and its view (through
+    the configured tool-result scanner, so ``TOOL_RESULT_SCANNER_ENABLED=false`` turns
+    off replacement and the rule flags; the two invisible-character hits remain). A hit
+    of a phrasing rule replaces the chunk by :data:`PASSAGE_LEFT_OUT`; any other hit only
+    flags it.
+
+    A future scanner behind the ``INJECTION_SCANNER`` port must be called here as well as
+    at ingest; today only the null scanner ships.
+    """
+
+    cleaned, n_cf, n_tags = strip_invisible(text)
+    r = scan_tool_result(cleaned)
+    hits = list(r["pattern_hits"])
+    replaced = any(h in REPLACING_RULE_IDS for h in hits)
+    if n_cf:
+        hits.append(INVISIBLE_FORMAT_HIT)
+    if n_tags:
+        hits.append(INVISIBLE_TAGS_REMOVED_HIT)
+    return ChunkScan(
+        text=PASSAGE_LEFT_OUT if replaced else cleaned,
+        pattern_hits=hits,
+        replaced=replaced,
+        flagged=bool(hits),
+    )
+
+
+def log_scan_error(exc: BaseException) -> None:
+    """Log a failed chunk scan: ERROR once per process (type only), debug after that."""
+
+    global _scan_error_logged
+    if not _scan_error_logged:
+        _scan_error_logged = True
+        _log.error("context rescan failed (%s); chunk kept, marked flagged", type(exc).__name__)
+    else:
+        _log.debug("context rescan failed (%s)", type(exc).__name__)
+
+
+def reset_scan_error_flag_for_tests() -> None:
+    """Test-only."""
+
+    global _scan_error_logged
+    _scan_error_logged = False

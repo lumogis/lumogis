@@ -2,10 +2,12 @@
 
 **Status:** Finalised
 **Created:** 2026-06-25
-**Last updated:** 2026-06-25
+**Last updated:** 2026-12-22
 **Decided by:** exploration (LUM-301); finalised by verification
 **Linear:** LUM-301
-**Scope:** **AGPL public** (amended 2026-11-07 by [ADR 229](229-lum-855-kg-agpl-relicence.md); was "APP / proprietary") — ships in `services/lumogis-graph/`, which is no longer strip-listed (`CapabilityLicenseMode.COMMUNITY`, off by default). Per ADR-101 / ADR-042, only the `GraphStore` Protocol/port stays AGPL-public.
+**Scope:** **AGPL public** (amended 2026-11-07 by ADR 229; was "APP / proprietary") — ships in `services/lumogis-graph/`, which is no longer strip-listed (`CapabilityLicenseMode.COMMUNITY`, off by default). Per ADR-101 / ADR-042, only the `GraphStore` Protocol/port stays AGPL-public.
+
+ADR 229 is kept outside this repository; [ADR 239](239-lum-855-kg-publication-as-built.md) says what shipped.
 
 ## Context
 
@@ -37,6 +39,15 @@ The implementation matched the core decision (native tree-sitter, no CodeGraph r
 
 **Downstream must know:** adds a `CALLS` token to `RELATION_TYPES` (AGPL core, additive — also auto-expands `add_memory`'s relation-extraction prompt); needs a code-structure `evidence_type="CODE_STRUCTURE"` provenance tag (graph-internal); the graph `ENTITY_TYPE_MAP` sync for `Component`/`Library` (**LUM-533**) keeps projection fidelity; the projector edge path coordinates with **LUM-528**.
 
+## Limitations
+
+Two v1 limitations were closed by LUM-536 (2026-12-22):
+
+- **Deleted and renamed files.** v1 swept earlier rows only for files seen on the current run, so rows of deleted or renamed files stayed. A run that covers every configured root now sweeps by `ingest_run_id` for the bank and user: nodes, edges of calls and imports that are gone, and libraries nothing imports any more. A run over some of the roots, or one where a root is missing or has no source file (a lost mount) or a folder can't be listed, still sweeps only the files it saw. Rows of a file that exists but can't be read, or has grown past `LUMOGIS_CODEGRAPH_MAX_FILE_KB`, are kept as they were; the report lists such files in `skipped` and `oversize_skipped`.
+- **No total ceiling.** A run stops with an error, before any graph write, above `LUMOGIS_CODEGRAPH_MAX_FILES` (20,000), `LUMOGIS_CODEGRAPH_MAX_NODES` (200,000) or `LUMOGIS_CODEGRAPH_MAX_EDGES` (400,000). An error was chosen over a partial index because a graph that silently misses files gives wrong answers; the previous index stays in place.
+
+Still open: roots are per instance, not per user, and cross-file call resolution is deferred.
+
 ## Revisit conditions
 
 - If CodeGraph/CodeGraphContext ships a **stable, offline** Python library that writes into an external graph store with a mappable schema, revisit "build vs adopt."
@@ -46,4 +57,6 @@ The implementation matched the core decision (native tree-sitter, no CodeGraph r
 ## Status history
 - 2026-06-25: Draft created in exploration (LUM-301).
 - 2026-06-25: Finalised by verification — implementation confirmed the decision (native tree-sitter, no CodeGraph runtime); three sub-decisions recorded above (offline grammar wheels, AST traversal, dedicated entity↔entity projector).
+- 2026-12-22: Limitations section added; deleted-file sweep and total ceiling shipped (LUM-536).
 - 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-25: links to ADR 229 became plain text; that record is no longer in this repository (no change to the decision).

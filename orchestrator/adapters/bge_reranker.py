@@ -13,9 +13,9 @@ def _resolve_device(device: str | None) -> str | None:
     """Pick the CrossEncoder device.
 
     Explicit arg or ``RERANKER_DEVICE`` wins. Otherwise force CPU on macOS: the
-    default device selection there is MPS (Apple GPU), which OOMs on the bundled
-    Server (CPU-only appliance, no CUDA). Leave selection to sentence-transformers
-    elsewhere so a CUDA Docker Core still uses the GPU (returns None = auto).
+    default device selection there is MPS (Apple GPU), which runs out of memory
+    there. Leave selection to sentence-transformers elsewhere so a CUDA Docker Core
+    still uses the GPU (returns None = auto).
     """
     device = device or os.environ.get("RERANKER_DEVICE")
     if device is None and sys.platform == "darwin":

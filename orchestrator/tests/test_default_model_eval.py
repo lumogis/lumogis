@@ -303,3 +303,114 @@ def test_summary_extract_row_counts_malformed_first_replies_and_kept_median(dme,
     assert old["malformed replies (n/all)"] == "-"
     assert old["cold (n/runs)"] == "-"
     assert old["kept median"] == "3.0"
+
+
+# ---------------------------------------------------------------------------
+# LUM-975: the structured-output ship-check harness (pure parts, no model)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def ste():
+    import sys
+
+    saved = list(sys.path)
+    sys.path.insert(0, str(EVAL_DIR))
+    try:
+        return _load("structured_tasks_eval")
+    finally:
+        sys.path[:] = saved
+
+
+def test_task_fixtures_load_with_two_inputs_and_an_expected_answer_per_task(ste):
+    fx = ste.load_fixtures()
+    for task in ste.TASKS:
+        assert len(fx[task]) == 2, task
+        assert len({f["id"] for f in fx[task]}) == 2
+    assert all("expected_names" in f or f.get("kind") == "smoke_document" for f in fx["entity"])
+    assert all(f["expected_pairs"] for f in fx["relation"])
+    assert all(len(f["messages"]) >= 4 for f in fx["session"])
+    assert all(
+        re.fullmatch(r"\d{4}-\d{2}-\d{2}", f["expected_date"]) for f in fx["temporal_extract"]
+    )
+    for f in fx["judge"]:
+        assert set(f["expected"]) == {c["edge_uid"] for c in f["candidates"]}
+        assert sorted(f["expected"].values()) == ["not_supersedes", "supersedes"]
+
+
+def test_every_lever_names_a_real_constant(ste):
+    import importlib
+
+    for task, (module_name, constrain, temperature) in ste.LEVERS.items():
+        module = importlib.import_module(module_name)
+        assert hasattr(module, constrain), (task, constrain)
+        if temperature:
+            assert hasattr(module, temperature), (task, temperature)
+    assert set(ste.LEVERS) == set(ste.TASKS) == set(ste.HELPER_TASK)
+
+
+def test_quality_scorers_on_canned_good_and_bad_replies(ste):
+    assert ste.score_entity_names(["Maren Voss", "Port Elowen"], ["Maren Voss", "Gull Rock"]) == 1
+    assert ste.score_entity_names(["Port"], ["Port Elowen"]) == 0  # no partial-word credit
+    assert ste.score_relations([("Ada", "Acme")], [["ada", "acme"], ["x", "y"]]) == 1
+    assert ste.score_signal({"content_summary": "s", "importance_score": 0.4}) == 2
+    assert ste.score_signal({"content_summary": " ", "importance_score": None}) == 0
+    assert ste.score_signal({"content_summary": "s", "importance_score": True}) == 1
+    assert ste.score_session("They paid.", ["fees"]) == 2
+    assert ste.score_session('{"summary": "x"}', []) == 0
+    assert ste.score_session("```json", ["a"]) == 1
+    from datetime import datetime
+    from datetime import timezone
+
+    assert ste.score_date(datetime(2026, 3, 3, tzinfo=timezone.utc), "2026-03-03") == 1
+    assert ste.score_date(None, "2026-03-03") == 0
+
+    class V:
+        def __init__(self, uid, verdict):
+            self.edge_uid, self.verdict = uid, verdict
+
+    expected = {"uid1": "supersedes", "uid2": "not_supersedes"}
+    assert ste.score_judge([V("uid1", "supersedes"), V("uid2", "compatible")], expected) == 2
+    assert ste.score_judge([V("uid1", "supersedes"), V("uid2", "supersedes")], expected) == 1
+    assert ste.score_judge(None, expected) == 0
+
+
+def test_capturing_schema_off_drops_the_keyword_and_on_keeps_it(ste):
+    sent = []
+
+    class Inner:
+        def chat(self, *a, **k):
+            sent.append(k)
+            return SimpleNamespace(text="{}", stop_reason="stop")
+
+    ste.TaskCapture(Inner(), schema="off").chat(messages=[], response_schema={"a": 1})
+    ste.TaskCapture(Inner(), schema="on").chat(messages=[], response_schema={"a": 1})
+    assert "response_schema" not in sent[0] and sent[1]["response_schema"] == {"a": 1}
+
+
+def test_schema_and_task_temperature_arguments(ste):
+    assert ste.parse_schema_arg("on") is True and ste.parse_schema_arg("OFF") is False
+    with pytest.raises(ValueError):
+        ste.parse_schema_arg("maybe")
+    assert ste.parse_task_temperature_arg("none") is None
+    assert ste.parse_task_temperature_arg("0.2") == 0.2
+    with pytest.raises(ValueError):
+        ste.parse_task_temperature_arg("3")
+
+
+def test_task_summary_rows_count_failures_quality_and_p95(ste):
+    recs = [
+        {"label": "a", "task": "entity", "failed": f, "quality": q, "seconds": s, "attempts": 1}
+        for f, q, s in [(False, 3, 1.0), (True, 0, 9.0), (False, 4, 2.0)]
+    ]
+    row = ste.summarize_tasks(recs)[-1]
+    assert "| a | entity | 3 | 1 | 7 | 3 | 2.0 | 9.0 | 1 | 0/3 |" == row
+
+
+def test_levers_context_sets_and_restores_a_task_constant(ste):
+    import services.entities as entities
+
+    before = entities._EXTRACT_CONSTRAIN
+    with ste._Levers("entity", True, None):
+        assert entities._EXTRACT_CONSTRAIN is True
+    assert entities._EXTRACT_CONSTRAIN is before

@@ -30,6 +30,8 @@ class ModelDownloadStatus(BaseModel):
 class SetupStatus(BaseModel):
     needs_setup: bool
     models: ModelDownloadStatus | None = None
+    # True only before setup: the home will start on the small model. No name, no reason.
+    small_model: bool = False
 
 
 class SetupClaimRequest(BaseModel):

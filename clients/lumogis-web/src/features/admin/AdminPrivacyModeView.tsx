@@ -9,7 +9,7 @@ import { ErrorState } from "../../components/page/ErrorState";
 import { LoadingPlaceholder, SkeletonText } from "../../components/page/LoadingState";
 import { PrivacyModePanel } from "./PrivacyModePanel";
 
-export function AdminPrivacyModeView(): JSX.Element {
+export function AdminPrivacyModeView({ turnOnlineAiOn = false }: { turnOnlineAiOn?: boolean }): JSX.Element {
   const { client } = useAuth();
   const q = useQuery({
     queryKey: ["admin", "settings", "privacy"],
@@ -33,10 +33,13 @@ export function AdminPrivacyModeView(): JSX.Element {
   return (
     <section>
       <PrivacyModePanel
+        turnOnlineAiOn={turnOnlineAiOn}
         initial={{
           privacy_mode: data.privacy_mode ?? "local_only",
-          privacy_mode_locked: Boolean(data.privacy_mode_locked),
           privacy_effective: data.privacy_effective ?? data.privacy_mode ?? "local_only",
+          privacy_choices: data.privacy_choices,
+          privacy_cleaned_offer: data.privacy_cleaned_offer,
+          privacy_text_cleaner: data.privacy_text_cleaner,
         }}
       />
     </section>

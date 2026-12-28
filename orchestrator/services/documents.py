@@ -17,6 +17,8 @@ from models.api_v1 import DocumentEntityLink
 from models.api_v1 import DocumentStatus
 from models.api_v1 import DocumentSummary
 from models.api_v1 import ReingestQueuedResponse
+from services.document_names import list_name_sql
+from services.document_names import name_words
 from services.document_purge import DocumentNotFoundError
 from services.document_purge import purge_document
 from services.entities import resolve_relation_source_id
@@ -25,11 +27,16 @@ from visibility import visible_filter
 
 import config
 from services import external_document_index as ext_index
+from services import family_folder
 from services import users as users_service
 
 _log = logging.getLogger(__name__)
 
 _PATH_PREFIX_RE = re.compile(r"^(/home/|/data/|/app/)")
+
+
+class DocumentListUnavailable(Exception):
+    """The documents could not be read; an empty page would look like the end of the list."""
 
 
 class SourceUnavailableError(Exception):
@@ -123,12 +130,12 @@ def _fetch_shared_source_ids(user_id: str) -> set[int]:
     return {int(r["published_from"]) for r in rows if r.get("published_from") is not None}
 
 
-def _fetch_inflight_share_jobs(user_id: str) -> dict[int, dict[str, Any]]:
+def _fetch_inflight_share_jobs(user_id: str, *, strict: bool = False) -> dict[int, dict[str, Any]]:
     """Map ``document_id`` → in-flight share/unshare job for the caller (LUM-157).
 
     A single in-flight share/unshare job per document is expected (the enqueue
     path is idempotent — see :func:`share_document`); if more than one is found
-    the most recent wins.
+    the most recent wins. A failed look-up reads as no jobs, unless ``strict``.
     """
     ms = config.get_metadata_store()
     try:
@@ -144,6 +151,8 @@ def _fetch_inflight_share_jobs(user_id: str) -> dict[int, dict[str, Any]]:
             (user_id,),
         )
     except Exception as exc:
+        if strict:
+            raise
         _log.warning("list_documents: in-flight share job query failed — %s", exc)
         return {}
     by_doc: dict[int, dict[str, Any]] = {}
@@ -264,6 +273,7 @@ def _row_to_summary(
     caller_user_id: str,
     shared_source_ids: set[int],
     inflight_share: dict[int, dict[str, Any]],
+    layout: family_folder.Layout | None = None,
 ) -> DocumentSummary:
     status, error_message = _derive_status(
         file_path=row["file_path"],
@@ -291,7 +301,52 @@ def _row_to_summary(
         share_status=share_status,  # type: ignore[arg-type]
         in_flight_share_job_id=in_flight_share_job_id,
         is_owner=is_owner,
+        in_family_folder=_in_family_folder(layout, row["file_path"], share_status),
     )
+
+
+def _family_layout() -> family_folder.Layout | None:
+    """The family folder setting for a label; a failed read only drops the label."""
+    try:
+        return family_folder.load_layout()
+    except Exception:  # noqa: BLE001
+        _log.warning("documents: family folder setting could not be read", exc_info=True)
+        return None
+
+
+def _in_family_folder(
+    layout: family_folder.Layout | None, file_path: str, share_status: str
+) -> bool:
+    if share_status not in ("shared", "partial"):
+        return False  # not shared yet, or its file is gone
+    place = layout.placement_for(str(file_path)) if layout else None
+    return place is not None and place.shared
+
+
+UPLOAD_ID_PREFIX = re.compile(r"[0-9a-f]{32}_(?=.)")
+
+
+def upload_leaf_name(file_path: str) -> str:
+    """The file name of a path, without the storage id when it is a member upload.
+
+    An upload is stored as ``<uploads>/<user_id>/<32 hex>_<name>`` (``upload_storage``);
+    the id is plumbing, so a name shown to a person drops it (LUM-1082). Only that exact
+    shape is stripped: a watched-folder file whose own name starts with 32 hex characters
+    keeps it. Uses ``config.resolve_uploads_path()`` (pure, no mkdir) because this runs on
+    a read path. A path stored before ``LUMOGIS_UPLOADS_PATH`` changed keeps today's name.
+    A name must never break search or the Library, so any failure keeps the plain leaf.
+    """
+    leaf = Path(str(file_path)).name
+    m = UPLOAD_ID_PREFIX.match(leaf)
+    if m is None:
+        return leaf
+    try:
+        rel = Path(str(file_path)).relative_to(config.resolve_uploads_path())
+    except Exception:  # noqa: BLE001 - elsewhere on disk, or an unreadable setting
+        return leaf
+    if len(rel.parts) != 2:  # not <user_id>/<leaf>
+        return leaf
+    return leaf[m.end() :]
 
 
 def display_name_for_path(user_id: str, file_path: str) -> str:
@@ -306,7 +361,7 @@ def display_name_for_path(user_id: str, file_path: str) -> str:
     from services import external_document_index as ext_index
 
     if not ext_index.is_external_path(file_path):
-        return Path(str(file_path)).name
+        return upload_leaf_name(file_path)
 
     try:
         ms = config.get_metadata_store()
@@ -324,7 +379,7 @@ def display_name_for_path(user_id: str, file_path: str) -> str:
     # Better a readable fallback than a bare integer, even with no row.
     if file_path.startswith(ext_index.PAPERLESS_SCHEME):
         return f"Paperless document {Path(str(file_path)).name}"
-    return Path(str(file_path)).name
+    return upload_leaf_name(file_path)
 
 
 def display_name_for(row) -> str:
@@ -337,7 +392,8 @@ def display_name_for(row) -> str:
     point of LUM-724.
 
     `display_name` is NULL for every uploaded file, so they keep the old
-    behaviour exactly and no backfill is needed for correctness.
+    behaviour exactly and no backfill is needed for correctness. Uploads lose
+    their storage id through `upload_leaf_name` (LUM-1082), the one place that derives it.
 
     One function because this derivation was fixed **three times, once per
     review round** — the list, then the detail page, then memory search — each
@@ -347,13 +403,49 @@ def display_name_for(row) -> str:
     stored = (row.get("display_name") or "").strip() if hasattr(row, "get") else ""
     if stored:
         return stored
-    return Path(str(row["file_path"] if hasattr(row, "__getitem__") else row)).name
+    return upload_leaf_name(str(row["file_path"] if hasattr(row, "__getitem__") else row))
 
 
-def list_documents(user: UserContext, *, limit: int = 50) -> list[DocumentSummary]:
-    """List ingested documents visible to the caller (household union default)."""
+def list_documents(
+    user: UserContext, *, limit: int = 50, q: str | None = None
+) -> list[DocumentSummary]:
+    """The first page of :func:`list_document_page`, cut to ``limit``; ``[]`` if it fails."""
+    try:
+        rows, _ = list_document_page(user, limit=limit, q=q)
+    except DocumentListUnavailable:
+        return []
+    return rows[:limit]
+
+
+def list_document_page(
+    user: UserContext,
+    *,
+    limit: int,
+    offset: int = 0,
+    q: str | None = None,
+    shared_only: bool = False,
+) -> tuple[list[DocumentSummary], bool]:
+    """A page of the documents visible to the caller, newest first, and whether more follow.
+
+    ``q`` (LUM-1040, the Library picker) keeps only documents whose name has every word of
+    it; ``shared_only`` those the household can see. Jobs still being read are listed only on
+    the unfiltered first page, on top and not counted against ``limit`` (cutting them off
+    would drop rows and break paging).
+    """
     ms = config.get_metadata_store()
     vis_clause, vis_params = visible_filter(user)
+    name_filter = (q or "").strip()
+    filter_sql = ""
+    filter_params: tuple = ()
+    if name_filter:
+        condition, values = list_name_sql("fi", name_words(name_filter))
+        filter_sql = f"AND {condition}"
+        filter_params = tuple(values)
+    if shared_only:
+        filter_sql += (
+            " AND (fi.scope = 'shared' OR EXISTS (SELECT 1 FROM file_index s "
+            "WHERE s.published_from = fi.id AND s.scope = 'shared'))"
+        )
 
     try:
         rows = ms.fetch_all(
@@ -363,6 +455,8 @@ def list_documents(user: UserContext, *, limit: int = 50) -> list[DocumentSummar
                    (
                      SELECT COUNT(*)::int
                      FROM entity_relations er
+                     -- only what the detail view lists
+                     JOIN entities e ON e.entity_id = er.source_id AND e.user_id = er.user_id
                      WHERE er.evidence_type = 'DOCUMENT'
                        AND er.evidence_id = fi.file_path
                        AND er.user_id = CASE
@@ -382,21 +476,30 @@ def list_documents(user: UserContext, *, limit: int = 50) -> list[DocumentSummar
               -- 'shared'). A projection carries the publisher's user_id, so
               -- other members' shared rows (user_id != caller) are kept.
               AND NOT (fi.published_from IS NOT NULL AND fi.user_id = %s)
-            ORDER BY fi.updated_at DESC
-            LIMIT %s
+              {filter_sql}
+            ORDER BY fi.updated_at DESC, fi.id DESC
+            LIMIT %s OFFSET %s
             """,
-            (*vis_params, user.user_id, limit),
+            (*vis_params, user.user_id, *filter_params, limit + 1, offset),
         )
     except Exception as exc:
-        _log.warning("list_documents: DB query failed — %s", exc)
-        return []
+        _log.warning("list_documents: DB query failed — %s", type(exc).__name__)
+        raise DocumentListUnavailable from exc
 
+    has_more = len(rows) > limit
+    rows = rows[:limit]
     inflight = _fetch_inflight_jobs(user.user_id)
     inflight_paths = {j["path"] for j in inflight}
     indexed_paths = {r["file_path"] for r in rows}
+    if offset or name_filter or shared_only:
+        inflight = []  # still needed above, for each row's status
+    elif has_more and inflight:
+        # A file being read again may have its row on a later page: not listed twice.
+        indexed_paths |= _own_indexed_paths(user.user_id, inflight_paths)
     dead_by_path = _fetch_dead_jobs_by_path(user.user_id)
     shared_source_ids = _fetch_shared_source_ids(user.user_id)
     inflight_share = _fetch_inflight_share_jobs(user.user_id)
+    layout = _family_layout() if rows else None
 
     summaries = [
         _row_to_summary(
@@ -406,6 +509,7 @@ def list_documents(user: UserContext, *, limit: int = 50) -> list[DocumentSummar
             caller_user_id=user.user_id,
             shared_source_ids=shared_source_ids,
             inflight_share=inflight_share,
+            layout=layout,
         )
         for r in rows
     ]
@@ -433,7 +537,20 @@ def list_documents(user: UserContext, *, limit: int = 50) -> list[DocumentSummar
         key=lambda s: (s.indexed_at is None, s.indexed_at),
         reverse=True,
     )
-    return summaries[:limit]
+    return summaries, has_more
+
+
+def _own_indexed_paths(user_id: str, paths: set[str]) -> set[str]:
+    try:
+        rows = config.get_metadata_store().fetch_all(
+            # SCOPE-EXEMPT: the caller's own rows at the paths of their own jobs
+            "SELECT file_path FROM file_index WHERE user_id = %s AND file_path = ANY(%s)",
+            (user_id, sorted(paths)),
+        )
+    except Exception as exc:  # noqa: BLE001 - at worst a row shows twice
+        _log.warning("list_documents: job paths not checked — %s", type(exc).__name__)
+        return set()
+    return {r["file_path"] for r in rows or []}
 
 
 def get_document(user: UserContext, document_id: int) -> DocumentDetail:
@@ -448,6 +565,8 @@ def get_document(user: UserContext, document_id: int) -> DocumentDetail:
                (
                  SELECT COUNT(*)::int
                  FROM entity_relations er
+                 -- only what the list below returns
+                 JOIN entities e ON e.entity_id = er.source_id AND e.user_id = er.user_id
                  WHERE er.evidence_type = 'DOCUMENT'
                    AND er.evidence_id = fi.file_path
                    AND er.user_id = CASE
@@ -533,10 +652,14 @@ def get_document(user: UserContext, document_id: int) -> DocumentDetail:
         in_flight_share_job_id=in_flight_share_job_id,
         is_owner=is_owner,
         shared_by=shared_by,
+        in_family_folder=_in_family_folder(_family_layout(), file_path, share_status),
     )
 
 
 def delete_document(user_id: str, document_id: int) -> PurgeResult:
+    row = _fetch_personal_source(user_id, document_id)
+    if row is not None:
+        family_folder.refuse_delete(str(row.get("file_path") or ""))
     return purge_document(user_id=user_id, document_id=document_id)
 
 
@@ -577,13 +700,14 @@ def reingest_document(
                 "file_id": uuid.uuid4().hex,
                 "original_filename": Path(file_path).name,
                 "force": force,
+                "document_id": document_id,
             },
         )
     else:
         job_id = enqueue(
             user_id=user_id,
             kind="ingest_watch_file",
-            payload={"path": file_path, "force": force},
+            payload={"path": file_path, "force": force, "document_id": document_id},
         )
 
     from services import ingest_progress as ip
@@ -654,6 +778,16 @@ def _enqueue_share_job(user_id: str, document_id: int, *, kind: str, share_statu
     return ShareQueuedResponse(document_id=document_id, job_id=job_id, share_status=share_status)
 
 
+def outdate_share_in_flight(user_id: str, document_id: int) -> None:
+    """Queue an un-share behind a share job in flight, so that job stands down.
+
+    For the paths that un-share at once and so leave no job of their own.
+    """
+    job = _fetch_inflight_share_jobs(user_id, strict=True).get(document_id)
+    if job is not None and job["kind"] == "share_document":
+        _enqueue_share_job(user_id, document_id, kind="unshare_document", share_status="unsharing")
+
+
 def share_document(user_id: str, document_id: int):
     """Queue a share job for the caller's own personal document (LUM-157).
 
@@ -668,13 +802,16 @@ def share_document(user_id: str, document_id: int):
     # `external_document_index.refuse_share_if_external` for the other two, which
     # do not pass through here at all.
     ext_index.refuse_share_if_external(str(row.get("file_path") or ""))
+    family_folder.refuse_only_me(str(row.get("file_path") or ""))
     return _enqueue_share_job(user_id, document_id, kind="share_document", share_status="sharing")
 
 
 def unshare_document(user_id: str, document_id: int):
     """Queue an unshare job for the caller's own shared document (LUM-157)."""
-    if _fetch_personal_source(user_id, document_id) is None:
+    row = _fetch_personal_source(user_id, document_id)
+    if row is None:
         raise DocumentNotFoundError(document_id)
+    family_folder.refuse_unshare(str(row.get("file_path") or ""))
     if not _document_is_shared(user_id, document_id):
         raise DocumentNotSharedError(document_id)
     return _enqueue_share_job(

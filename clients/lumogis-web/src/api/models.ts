@@ -28,6 +28,12 @@ export interface ModelDescriptor {
   accepts_images: boolean;
   /** `null` iff enabled. Optional: older servers and test mocks omit it. */
   disabled_reason?: ModelDisabledReason | null;
+  /**
+   * LUM-1047: reached through a subscription plan (`models.yaml` `subscription: true`); the chat
+   * picker groups it under "Subscription", and the cleaned path says that the subscription's program
+   * adds text of its own. It never changes availability. Optional: older servers and mocks omit it.
+   */
+  subscription?: boolean;
 }
 
 export interface ModelsResponse {
@@ -38,6 +44,29 @@ export interface ModelsResponse {
    * older servers and test mocks omit it. Apply it with `pickStartModel`.
    */
   default_model_id?: string | null;
+  /**
+   * LUM-878: "Ask online" can be offered under a local Auto answer (cloud allowed for this
+   * person and an online model usable). Optional: older servers and test mocks omit it.
+   */
+  auto_can_go_online?: boolean;
+  /**
+   * LUM-1127: online models this person can ask with names and numbers hidden, after reading the
+   * text. Optional: older servers and test mocks omit it.
+   */
+  cleaned_models?: string[];
+  /**
+   * LUM-1085: "small" (everyone): the home runs on the small model. "slow" (admins only): this
+   * computer no longer has what the standard model needs. Optional: older servers omit it.
+   */
+  model_notice?: "small" | "slow" | null;
+}
+
+/** LUM-878: the id of chat "Auto" (Core picks the path and the model per question). */
+export const AUTO_MODEL_ID = "auto";
+
+/** LUM-878: the "Auto" descriptor (`provider: "lumogis"`); it is never a local or online model. */
+export function isAutoModel(m: Pick<ModelDescriptor, "id" | "provider">): boolean {
+  return m.provider === "lumogis" && m.id === AUTO_MODEL_ID;
 }
 
 /** React Query key for `GET /api/v1/models` (shared with `AnswerRatingsCard`). */

@@ -13,24 +13,51 @@ import logging
 import os
 import re
 import uuid
+from typing import TYPE_CHECKING
 from typing import Any
+from typing import Literal
 from typing import Optional
 
 from auth import UserContext
 from models.memory import ContextHit
 from models.memory import SessionSummary
+from models.structured_tasks import SessionSummaryReply
 from services.context_budget import truncate_messages
 from services.context_budget import truncate_text
+from services.house import connection as house_connection
+from services.house import now as house_now
 from services.llm_json import strip_code_fence
 from services.point_ids import session_conversation_point_id
 from visibility import visible_filter
 from visibility import visible_qdrant_filter
 
 import config
-from services import llm_truncation
+from services import embed_text
+from services import structured_output
 from services import task_models
 
+if TYPE_CHECKING:  # no import cycle: services.projects imports nothing from here
+    from services.projects import RecallBoundary
+
 _log = logging.getLogger(__name__)
+
+# Structured-output levers for the session summary (LUM-975). Each ships at today's behaviour
+# and changes only from recorded live numbers, with the line above it replaced by
+# ``# measured: ...``.
+# unmeasured: switch on only from Pass 4 numbers
+_SUMMARY_CONSTRAIN = False
+# unmeasured: switch on only from Pass 4 numbers
+_SUMMARY_TEMPERATURE: float | None = None
+# unmeasured: switch on only from Pass 4 numbers
+_SUMMARY_RETRY: Literal["none", "resample", "reask"] = "none"
+
+
+class SessionSummaryFailed(RuntimeError):
+    """The summary model call failed (timeout, unavailable, error). Carries no content.
+
+    Raised, not turned into an empty summary: storing ``""`` would overwrite a stored
+    summary on the legacy ``session_end`` path.
+    """
 
 
 def _rc_session_end_stub_enabled() -> bool:
@@ -126,12 +153,14 @@ def summarize_session(
         return SessionSummary(session_id=sid, summary="")
 
     budget = get_budget(job_model)
-    trimmed = truncate_messages(messages, max_tokens=budget - 500)
+    # Headroom for a reask turn, only while that is the retry mode (LUM-975).
+    reserve = structured_output.REASK_RESERVE_TOKENS if _SUMMARY_RETRY == "reask" else 0
+    trimmed = truncate_messages(messages, max_tokens=budget - 500 - reserve)
 
     conversation_text = "\n".join(
         f"{m.get('role', 'user')}: {m.get('content', '')}" for m in trimmed
     )
-    conversation_text = truncate_text(conversation_text, max_tokens=budget - 300)
+    conversation_text = truncate_text(conversation_text, max_tokens=budget - 300 - reserve)
 
     summarise_prompt_body = (
         (_COMPACTION_TRUST_PREFIX + _SUMMARIZE_PROMPT)
@@ -140,11 +169,6 @@ def summarize_session(
     )
     try:
         provider = config.get_llm_provider(job_model, user_id=user_id)
-        response = provider.chat(
-            messages=[{"role": "user", "content": summarise_prompt_body + conversation_text}],
-            system="You are a precise summarizer. Respond only with valid JSON.",
-            max_tokens=512,
-        )
     except ConnectorNotConfigured as exc:
         _log.warning(
             "summarize_session: missing per-user credential (user=%s): %s",
@@ -160,26 +184,45 @@ def summarize_session(
         )
         return SessionSummary(session_id=sid, summary="")
 
-    # Small local models often fence their JSON (```json … ```). Without the strip
-    # the parse failed and the fallback stored the fenced JSON as the summary, so
-    # History titles read "``` { \"summary\": …".
-    text = strip_code_fence(response.text)
-    try:
-        data = json.loads(text)
-        if not isinstance(data, dict):
-            raise ValueError("summary JSON is not an object")
+    result = structured_output.structured_call(
+        "session_summary",
+        SessionSummaryReply,
+        provider=provider,
+        model=job_model,
+        messages=[{"role": "user", "content": summarise_prompt_body + conversation_text}],
+        system="You are a precise summarizer. Respond only with valid JSON.",
+        max_tokens=512,
+        temperature=_SUMMARY_TEMPERATURE,
+        constrain=_SUMMARY_CONSTRAIN,
+        parse_cut_off=True,
+        retry=_SUMMARY_RETRY,
+    )
+    if result.ok:
         return SessionSummary(
             session_id=sid,
-            summary=data.get("summary", text),
-            topics=data.get("topics", []),
-            entities=data.get("entities", []),
+            summary=result.value.summary,
+            topics=result.value.topics,
+            entities=result.value.entities,
         )
-    except (json.JSONDecodeError, KeyError, ValueError):
-        if llm_truncation.is_cut_off(response):
-            return _summary_from_cut_off(text, sid)
-        _log.warning("LLM returned non-JSON summary, using raw text")
-        return SessionSummary(session_id=sid, summary=text)
+    # Small local models often fence their JSON (```json … ```). Without the strip the old
+    # fallback stored the fenced JSON as the summary, so History titles read "``` { \"summary\"…".
+    text = strip_code_fence(result.text)
+    if result.reason == "truncated":
+        return _summary_from_cut_off(text, sid)
+    if result.reason in ("invalid_json", "schema_mismatch"):
+        if text.strip() and not _JSON_SHAPED.match(text):
+            # A prose answer: stored as the summary, as before.
+            _log.warning("LLM returned non-JSON summary, using raw text")
+            return SessionSummary(session_id=sid, summary=text)
+        # JSON-shaped but not a usable summary. Storing it raw made the History title a
+        # blob of JSON (LUM-974's bug class); an empty summary lets chat_summary retry.
+        return SessionSummary(session_id=sid, summary="")
+    raise SessionSummaryFailed("session summary: model call failed")
 
+
+# What a JSON reply starts with. A prose summary may start with a bracket ("[Summary] They
+# agreed ..."), so a bare "{" or "[" is not enough.
+_JSON_SHAPED = re.compile(r'\s*(\{\s*["}]|\[\s*(["\[{\]]|-?\d|true\b|false\b|null\b))')
 
 _CUT_OFF_SUMMARY = re.compile(r'^\s*\{\s*"summary"\s*:\s*("(?:[^"\\]|\\.)*")')
 
@@ -237,6 +280,15 @@ def conversation_payload(
     }
 
 
+#: Appended to both ``sessions`` upserts (LUM-1139): the row is updated only when it is the
+#: caller's own personal summary. Postgres is the race-free last word for ``sessions`` rows;
+#: tests match the SQL on this constant.
+_SESSIONS_OWNER_GUARD = "WHERE sessions.user_id = EXCLUDED.user_id AND sessions.scope = 'personal'"
+
+#: Sentinel: the guarded upsert did not run to an answer (it raised and was swallowed).
+_NOT_RUN = object()
+
+
 def store_session(
     summary: SessionSummary,
     user_id: str = "default",
@@ -249,7 +301,13 @@ def store_session(
 
     strict: re-raise a Postgres upsert failure after the warning log instead of
     swallowing it (LUM-994: the ``chat_summary`` handler must retry, not mark the
-    chat summarised). Default callers keep the best-effort behaviour.
+    chat summarised). Default callers keep the best-effort behaviour. It also covers the
+    owner refusal below: under ``strict`` a refused id raises ``ConversationNotFoundError``.
+
+    Owner rule (LUM-1139): a summary is saved only under a chat id the caller may write
+    (``conversations.assert_writable_conversation_id``). Another member's chat or summary,
+    or a shared copy, is refused before any search-index work, and the Postgres upsert
+    carries an owner guard as the race-free second line.
 
     entity_ids: resolved entity UUIDs from store_entities().  Persisted in
     Postgres so reconciliation can replay DISCUSSED_IN edges via UUID lookup
@@ -270,13 +328,28 @@ def store_session(
         )
         return
 
+    # Imported here, not at the top: conversations imports memory, and tests patch
+    # ``services.conversations.assert_writable_conversation_id``. Not inside a ``try``: a
+    # database error or a non-UUID id raises, as the purge check above does.
+    from services.conversations import ConversationNotFoundError
+    from services.conversations import assert_writable_conversation_id
+
+    try:
+        assert_writable_conversation_id(user_id, summary.session_id)
+    except ConversationNotFoundError:
+        _log.info("store_session skipped: chat id not writable session_id=%s", summary.session_id)
+        if strict:
+            raise
+        return
+
     ms = config.get_metadata_store()
 
     if _rc_session_end_stub_enabled():
         # Postgres-only path for slim web-e2e / RC stacks without Ollama (LUM-414).
+        landed: object = _NOT_RUN
         try:
-            ms.execute(
-                """
+            landed = ms.fetch_one(
+                f"""
                 INSERT INTO sessions
                     (session_id, summary, topics, entities, entity_ids, user_id, scope)
                 VALUES (%s, %s, %s, %s, %s, %s, %s)
@@ -286,6 +359,8 @@ def store_session(
                       entities  = EXCLUDED.entities,
                       entity_ids = EXCLUDED.entity_ids,
                       updated_at = NOW()
+                  {_SESSIONS_OWNER_GUARD}
+                RETURNING session_id
                 """,
                 (
                     summary.session_id,
@@ -304,16 +379,34 @@ def store_session(
             )
             if strict:
                 raise
+        if landed is None:
+            _log.warning(
+                "store_session: upsert skipped, chat id not the caller's session_id=%s",
+                summary.session_id,
+            )
+            if strict:
+                raise ConversationNotFoundError(summary.session_id)
         return
 
     # ---- Qdrant (semantic projection) ----
     embedder = config.get_embedder()
     vs = config.get_vector_store()
 
-    embed_text = f"{summary.summary} Topics: {', '.join(summary.topics)}"
-    vector = embedder.embed(embed_text)
+    vector = embedder.embed(embed_text.session(summary.summary, summary.topics))
 
     point_id = session_conversation_point_id(user_id, summary.session_id)
+    # An older summary of this chat may sit under another id: one made before sign-in
+    # existed keeps the ``default`` user's (LUM-31).
+    vs.delete_where(
+        "conversations",
+        {
+            "must": [
+                {"key": "session_id", "match": {"value": summary.session_id}},
+                {"key": "user_id", "match": {"value": user_id}},
+                {"key": "scope", "match": {"value": "personal"}},
+            ]
+        },
+    )
     vs.upsert(
         collection="conversations",
         id=point_id,
@@ -329,9 +422,10 @@ def store_session(
     )
 
     # ---- Postgres (canonical record + entity_ids for reconciliation) ----
+    landed: object = _NOT_RUN
     try:
-        ms.execute(
-            """
+        landed = ms.fetch_one(
+            f"""
             INSERT INTO sessions (session_id, summary, topics, entities, entity_ids, user_id, scope)
             VALUES (%s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT (session_id) DO UPDATE
@@ -340,6 +434,8 @@ def store_session(
                   entities  = EXCLUDED.entities,
                   entity_ids = EXCLUDED.entity_ids,
                   updated_at = NOW()
+              {_SESSIONS_OWNER_GUARD}
+            RETURNING session_id
             """,
             (
                 summary.session_id,
@@ -358,6 +454,28 @@ def store_session(
         )
         if strict:
             raise
+
+    if landed is None:
+        # The statement ran and the guard skipped the update: another member's row took this
+        # id between the probe and the write. Remove the point just written, in the caller's
+        # own namespace.
+        vs.delete_where(
+            "conversations",
+            {
+                "must": [
+                    {"key": "session_id", "match": {"value": summary.session_id}},
+                    {"key": "user_id", "match": {"value": user_id}},
+                    {"key": "scope", "match": {"value": "personal"}},
+                ]
+            },
+        )
+        _log.warning(
+            "store_session: upsert skipped, chat id not the caller's session_id=%s",
+            summary.session_id,
+        )
+        if strict:
+            raise ConversationNotFoundError(summary.session_id)
+        return
 
     _log.info(
         "Stored session %s: %d topics, %d entities, %d entity_ids",
@@ -424,32 +542,159 @@ def recent_sessions(
     ]
 
 
+def _boundary_filter(visible: dict, boundary: "RecallBoundary") -> dict | None:
+    """``visible`` narrowed by a project boundary (LUM-1040); ``None`` means no search at all.
+
+    A chat summary's ``session_id`` is the chat id; a shared copy carries the source chat id
+    in ``published_from``. Both keys are matched so a member's shared summary of a chat in
+    the project counts as that chat. The boundary is AND-merged under a parent ``must``,
+    never beside ``visible``'s own ``should`` (the ``visible_qdrant_filter`` docstring rule).
+    """
+    if boundary.mode == "project":
+        if not boundary.ids:
+            return None
+        ids = list(boundary.ids)
+        return {
+            "must": [
+                visible,
+                {
+                    "should": [
+                        {"key": "session_id", "match": {"any": ids}},
+                        {"key": "published_from", "match": {"any": ids}},
+                    ]
+                },
+            ]
+        }
+    if boundary.mode == "outside" and boundary.ids:
+        ids = list(boundary.ids)
+        return {
+            "must": [visible],
+            "must_not": [
+                {"key": "session_id", "match": {"any": ids}},
+                {"key": "published_from", "match": {"any": ids}},
+            ],
+        }
+    return visible
+
+
 def retrieve_context(
     query: str,
     limit: int = 3,
     user_id: str = "default",
     *,
     scope_filter: Optional[str] = None,
+    boundary: "RecallBoundary | None" = None,
+    query_vector: list[float] | None = None,
 ) -> list[ContextHit]:
     """Search past session summaries visible to ``user_id``.
+
+    **Never returns a saved page** (LUM-1102): points of kind ``note_link`` are
+    always excluded, with no flag to turn that off, so MCP, the legacy
+    OpenAI-compatible route and chat memory can never carry page text. Pages are
+    read only by :func:`retrieve_note_pages`. ``query_vector`` skips the embed
+    when the caller already holds the question's vector.
 
     Visibility resolved via :func:`visibility.visible_qdrant_filter` —
     default returns the household union (personal-mine + shared + system).
     Set ``scope_filter`` to narrow to a single arm.
+
+    ``boundary`` (LUM-1040) is the project memory boundary: ``None`` / ``unbounded`` is
+    project-blind (MCP, on purpose), ``project`` admits only chats in the project,
+    ``outside`` excludes every chat in a visible project, ``closed`` (the lookup failed)
+    returns nothing, without embedding or searching.
+
+    A chat summary comes back without what it says about the state of the home ("the front door
+    is locked"): that was true then and must never answer a question about now (LUM-908).
     """
+    if boundary is not None and boundary.mode == "closed":
+        return []
+    visible = visible_qdrant_filter(UserContext(user_id=user_id), scope_filter)
+    flt = _boundary_filter(visible, boundary) if boundary is not None else visible
+    if flt is None:
+        return []
+    # AND-merged under a parent ``must`` (never beside ``visible``'s own ``should``).
+    flt = {"must": [flt], "must_not": [{"key": "kind", "match": {"value": NOTE_LINK_KIND}}]}
+
     embedder = config.get_embedder()
     vs = config.get_vector_store()
 
-    query_vec = embedder.embed(query)
-    user = UserContext(user_id=user_id)
+    query_vec = query_vector if query_vector is not None else embedder.embed(query)
     raw = vs.search(
         collection="conversations",
         vector=query_vec,
         limit=limit,
         threshold=0.40,
-        filter=visible_qdrant_filter(user, scope_filter),
+        filter=flt,
     )
 
+    hits: list[ContextHit] = []
+    for r in raw:
+        hit = _context_hit(r)
+        if hit.summary and _is_chat_summary(r.get("payload") or {}):
+            hit = hit.model_copy(update={"summary": without_home_states(hit.summary)})
+            if not hit.summary:
+                continue  # it told only how the house was then
+        hits.append(hit)
+    return hits
+
+
+def without_home_states(summary: str) -> str:
+    """A chat summary without what it says about the state of the home, as every model gets it.
+    A home that never connected Home Assistant keeps its summaries as they are."""
+    if not summary or not house_connection.house_set_up():
+        return summary
+    return house_now.without_states(summary)
+
+
+def _is_chat_summary(payload: dict) -> bool:
+    """Written by a model about a chat. Notes, voice memos and saved pages are a person's own
+    words and stay as they are."""
+    return not (payload.get("note_id") or payload.get("audio_id") or payload.get("kind"))
+
+
+#: Payload ``kind`` of a page read from a link saved in a note (LUM-1102).
+NOTE_LINK_KIND = "note_link"
+#: A saved page reaches a chat turn only when it clears this similarity, at most
+#: ``NOTE_PAGE_RECALL_LIMIT`` per turn: a turn holding page text runs without tools
+#: (ADR 359), so a page must be clearly about the question. Measured 2026-12-21 on
+#: nomic-embed-text (tests/integration/test_note_page_threshold.py): lowest on-topic 0.588,
+#: highest negative 0.494 over 36 negative pairs, midpoint rounded down 0.54. Held-out
+#: questions: on-topic 0.570-0.724; everyday 0.356-0.543 (the 0.543 was "what did the
+#: plumber quote" against a heat-pump page). Re-measure when the embedder changes.
+NOTE_PAGE_RECALL_LIMIT = 2
+NOTE_PAGE_RECALL_THRESHOLD = 0.54
+
+
+def retrieve_note_pages(
+    query: str,
+    *,
+    user_id: str,
+    boundary: "RecallBoundary | None" = None,
+    query_vector: list[float] | None = None,
+    limit: int = NOTE_PAGE_RECALL_LIMIT,
+    threshold: float = NOTE_PAGE_RECALL_THRESHOLD,
+) -> list[ContextHit]:
+    """Search the member's saved pages (points of kind ``note_link``) only.
+
+    Personal arm only: a page is never shared. The caller must treat every hit as
+    **web text** (untrusted, the turn runs without tools); the one caller is
+    ``build_injected_context(note_pages=True)``, which puts it in the web bundle.
+    """
+    if boundary is not None and boundary.mode == "closed":
+        return []
+    visible = visible_qdrant_filter(UserContext(user_id=user_id), "personal")
+    flt = _boundary_filter(visible, boundary) if boundary is not None else visible
+    if flt is None:
+        return []
+    flt = {"must": [flt, {"key": "kind", "match": {"value": NOTE_LINK_KIND}}]}
+    query_vec = query_vector if query_vector is not None else config.get_embedder().embed(query)
+    raw = config.get_vector_store().search(
+        collection="conversations",
+        vector=query_vec,
+        limit=limit,
+        threshold=threshold,
+        filter=flt,
+    )
     return [_context_hit(r) for r in raw]
 
 
@@ -470,4 +715,6 @@ def _context_hit(r: dict) -> ContextHit:
         summary=summary,
         score=r["score"],
         scope=payload.get("scope", "personal"),
+        kind=payload.get("kind"),
+        host=payload.get("link_host"),
     )

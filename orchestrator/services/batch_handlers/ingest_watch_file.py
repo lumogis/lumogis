@@ -4,23 +4,27 @@
 
 from __future__ import annotations
 
+import os
+
 from pydantic import BaseModel
 from pydantic import Field
 from services.batch_queue import register_batch_handler
 from services.ingest import ingest_file
 
+import config
 from services import ollama_model_install
 
 
 class IngestWatchFilePayload(BaseModel):
     path: str = Field(..., min_length=1, max_length=4096)
     force: bool = False
+    document_id: int | None = None  # "Read again": the document, which may be deleted by now
 
 
 @register_batch_handler(
     "ingest_watch_file", IngestWatchFilePayload, ready=ollama_model_install.jobs_may_run
 )
-def handle(*, user_id: str, payload: IngestWatchFilePayload, job_id: int) -> None:
+def handle(*, user_id: str, payload: IngestWatchFilePayload, job_id: int) -> str | None:
     from services import ingest_progress as ip
 
     def on_progress(stage: str, pct: int | None, msg: str | None) -> None:
@@ -32,10 +36,18 @@ def handle(*, user_id: str, payload: IngestWatchFilePayload, job_id: int) -> Non
             status_message=msg,
         )
 
+    if _too_large(payload.path):
+        return ip.TOO_LARGE_MESSAGE
+
+    if not _may_read(user_id, payload.path):
+        ip.update_ingest_job_progress(job_id=job_id, user_id=user_id, stage="done")
+        return
+
     result = ingest_file(
         payload.path,
         user_id=user_id,
         force=payload.force,
+        known_id=payload.document_id,
         on_progress=on_progress,
     )
 
@@ -48,3 +60,36 @@ def handle(*, user_id: str, payload: IngestWatchFilePayload, job_id: int) -> Non
             result.file_path,
             removed_entity_ids=result.removed_document_entity_ids,
         )
+
+
+def _too_large(path: str) -> bool:
+    try:
+        return os.path.getsize(path) > config.get_inbox_max_file_bytes()
+    except OSError:
+        return False
+
+
+def _may_read(user_id: str, path: str) -> bool:
+    """LUM-891: once decided, only "Read again" of the owner's own library document.
+
+    A job the older watcher left behind has no document yet and is dropped: the mirror
+    reads new files, and it knows which folders are "only me".
+    """
+    from services import family_folder
+
+    layout = family_folder.load_layout()
+    place = layout.placement_for(path) if layout else None
+    if place is None:
+        return True
+    if place.owner_user_id != user_id or layout.must_wait(path):
+        return False
+    # Forget the file's time and size, so the mirror checks the household's copy even if
+    # this job stops halfway.
+    return bool(
+        config.get_metadata_store().fetch_one(
+            # SCOPE-EXEMPT: the job user's own personal row.
+            "UPDATE file_index SET source_mtime_ns = NULL, source_size = NULL "
+            "WHERE user_id = %s AND file_path = %s AND scope = 'personal' RETURNING id",
+            (user_id, path),
+        )
+    )

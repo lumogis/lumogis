@@ -256,9 +256,12 @@ _ALLOWED_PROJECT = {
     "models.llm",
     "models.api_v1",
     "services.llm_json",
+    "services.structured_output",  # LUM-975: the parse layer; it imports no store
+    "models.structured_tasks",
     "services.local_llm_task",
     "services.privacy_mode",
     "services.chat_followups",
+    "services.cleaned_question",  # LUM-1126: no follow-ups online under a cleaned answer
     "rate_limit",
     "authz",
     "auth",
@@ -441,10 +444,44 @@ def test_slow_model_asks_the_ollama_that_serves_the_model(ollama_ps):
 
 
 def test_post_processing_failure_is_empty_not_raised(monkeypatch):
-    def _boom(text):
+    def _boom(*_a, **_k):
         raise RecursionError("nested")
 
-    monkeypatch.setattr(svc, "parse_json_list", _boom)
+    monkeypatch.setattr(svc.structured_output, "parse_structured", _boom)
     result = _run(FakeProvider([_text('["Fine?"]'), _end()]))
     assert result.suggestions == []
     assert result.outcome == "error" and result.error == "RecursionError"
+
+
+# -- LUM-975: the reply is read by the structured-output parse layer --------------------------
+
+
+def test_an_object_reply_with_questions_gives_suggestions():
+    result = _run(FakeProvider([_text('{"questions": ["One?", "Two?"]}'), _end()]))
+    assert result.suggestions == ["One?", "Two?"]
+
+
+def test_a_bare_array_reply_still_gives_suggestions():
+    result = _run(FakeProvider([_text('Sure: ["One?", "Two?"]'), _end()]))
+    assert result.suggestions == ["One?", "Two?"]
+
+
+def test_garbage_is_bad_json_and_a_cut_off_garbage_is_cut_off():
+    assert _run(FakeProvider([_text("no json here"), _end()])).outcome == "bad_json"
+    assert _run(FakeProvider([_text('["One?", "Tw'), _end("length")])).outcome == "cut_off"
+
+
+def test_the_outcome_is_counted_under_the_followups_task_and_the_model():
+    from services import structured_output as so
+
+    so.reset_counts()
+    svc.suggest(
+        FakeProvider([_text('["One?"]'), _end()]),
+        "q",
+        "a",
+        deadline_s=5,
+        cancel=threading.Event(),
+        model="llama",
+    )
+    assert so.snapshot()[("chat_followups", "llama", "ok")]["count"] == 1
+    so.reset_counts()

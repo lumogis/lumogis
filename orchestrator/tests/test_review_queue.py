@@ -263,6 +263,39 @@ class TestPriorityOrdering:
         assert priorities == sorted(priorities, reverse=True)
 
 
+def _many(make, count):
+    return [make() for _ in range(count)]
+
+
+class TestPlacesAreShared:
+    def _items(self, client, *sources):
+        ms = _ms_returning(*sources)
+        with patch("routes.admin.config.get_metadata_store", return_value=ms):
+            return client.get("/review-queue?source=all").json()["items"]
+
+    def test_waiting_duplicates_do_not_hide_the_other_kinds(self, client):
+        items = self._items(
+            client,
+            _many(_rq_row, 30),
+            _many(_vio_row, 6),
+            _many(_staged_row, 12),
+            _many(_orphan_row, 3),
+        )
+        counts = {}
+        for item in items:
+            counts[item["item_type"]] = counts.get(item["item_type"], 0) + 1
+        assert len(items) == 20
+        assert counts["staged_entity"] >= 5
+        assert counts["constraint_violation"] >= 5
+        assert counts["orphan_entity"] == 3
+        priorities = [i["priority"] for i in items]
+        assert priorities == sorted(priorities, reverse=True)
+
+    def test_one_kind_alone_takes_every_place(self, client):
+        items = self._items(client, _many(_rq_row, 30), [], [], [])
+        assert [i["item_type"] for i in items] == ["ambiguous_entity"] * 20
+
+
 # ---------------------------------------------------------------------------
 # 5. Empty corpus
 # ---------------------------------------------------------------------------

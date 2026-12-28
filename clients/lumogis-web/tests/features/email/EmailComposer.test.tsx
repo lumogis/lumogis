@@ -1,12 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Proptagon Pty Ltd
 
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import { EmailComposer, type ComposerApi } from "../../../src/features/email/EmailComposer";
+import { ApiError } from "../../../src/api/client";
 import { installMockMediaRecorder } from "../../helpers/mockMediaRecorder";
+
+vi.mock("../../../src/api/emailAttachments", async (original) => ({
+  ...(await original<object>()),
+  stageAttachment: vi.fn(async () => ({
+    id: "file-1",
+    filename: "menu.pdf",
+    mime_type: "application/pdf",
+    size_bytes: 4,
+  })),
+}));
 
 function makeApi(overrides: Partial<ComposerApi> = {}): ComposerApi {
   return {
@@ -803,5 +814,243 @@ describe("EmailComposer — forwarding the original's attachments", () => {
 
     expect(list).not.toHaveBeenCalled();
     expect(screen.queryByTestId("forward-attachments")).toBeNull();
+  });
+});
+
+describe("EmailComposer — files after Back and a failed save (LUM-1177)", () => {
+  async function review(user: ReturnType<typeof userEvent.setup>) {
+    await user.type(await screen.findByLabelText("Message"), "sure");
+    await user.click(screen.getByRole("button", { name: "Review" }));
+  }
+
+  async function attachAndReview(user: ReturnType<typeof userEvent.setup>) {
+    await user.upload(
+      document.querySelector<HTMLInputElement>('input[type="file"]')!,
+      new File(["%PDF"], "menu.pdf", { type: "application/pdf" }),
+    );
+    await screen.findByText(/menu\.pdf/);
+    await review(user);
+    await screen.findByRole("button", { name: "Send" });
+  }
+
+  it("sends the same attachment ids again after Back and a new Review", async () => {
+    const user = userEvent.setup();
+    const api = makeApi({ attachmentClient: {} });
+    renderReply(api);
+    await attachAndReview(user);
+
+    await user.click(screen.getByRole("button", { name: "Back" }));
+    await user.click(screen.getByRole("button", { name: "Review" }));
+
+    await waitFor(() => expect(api.createProposal).toHaveBeenCalledTimes(2));
+    for (const [, payload] of vi.mocked(api.createProposal).mock.calls) {
+      expect(payload.attachment_ids).toEqual(["file-1"]);
+    }
+  });
+
+  it.each([
+    ["is refused", vi.fn(async () => ({ success: false, error: "no", code: "x" }))],
+    [
+      "errors",
+      vi.fn(async () => {
+        throw new Error("network");
+      }),
+    ],
+  ])("cancels the waiting send proposal when Save to Drafts %s", async (_how, execute) => {
+    const user = userEvent.setup();
+    // Two ids: the send's, then the draft's.
+    const createProposal = vi
+      .fn()
+      .mockResolvedValueOnce({ proposal_id: 1, first_contact: false })
+      .mockResolvedValueOnce({ proposal_id: 2, first_contact: false });
+    const api = makeApi({ executeProposal: execute, createProposal });
+    renderReply(api);
+    await review(user);
+    await user.click(await screen.findByRole("button", { name: "Save to Drafts" }));
+
+    await waitFor(() => expect(api.cancelProposal).toHaveBeenCalledWith(1));
+    expect(api.cancelProposal).not.toHaveBeenCalledWith(2);
+  });
+
+  it("only forgets the id after a failed send", async () => {
+    const user = userEvent.setup();
+    const api = makeApi({
+      executeProposal: vi.fn(async () => ({ success: false, error: "no", code: "x" })),
+    });
+    renderReply(api);
+    await review(user);
+    await user.click(await screen.findByRole("button", { name: "Send" }));
+    await screen.findByRole("button", { name: "Retry" });
+
+    expect(api.cancelProposal).not.toHaveBeenCalled();
+  });
+});
+
+describe("EmailComposer — reply address and a partly sent mail (LUM-1177)", () => {
+  it("says where the reply goes when the sender asked for another address", async () => {
+    const user = userEvent.setup();
+    renderReply(makeApi(), {
+      replyRecipient: "billing@example.com",
+      replyToSender: "noreply@example.com",
+    });
+
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent(
+      "Your reply goes to billing@example.com. The sender, noreply@example.com, asked for replies there.",
+    );
+    expect(dialog).not.toHaveTextContent("In reply to");
+    await user.type(screen.getByLabelText("Message"), "sure");
+    await user.click(screen.getByRole("button", { name: "Review" }));
+    expect(await screen.findByRole("group", { name: "Confirm send" })).toHaveTextContent(
+      "Send this to billing@example.com",
+    );
+  });
+
+  async function partlySend(error: string) {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    const api = makeApi({
+      executeProposal: vi.fn(async () => ({ success: false, error, code: "partly_refused" })),
+    });
+    renderReply(api, { onClose });
+    await user.type(await screen.findByLabelText("Message"), "sure");
+    await user.click(screen.getByRole("button", { name: "Review" }));
+    await user.click(await screen.findByRole("button", { name: "Send" }));
+    await screen.findByText(/mail server refused/);
+    return { user, onClose, card: screen.getByRole("group", { name: "Confirm send" }) };
+  }
+
+  it("names the refused address and offers only Close", async () => {
+    const { user, onClose, card } = await partlySend("recipients refused: x@example.com");
+
+    expect(card).toHaveTextContent(
+      "Sent, but the mail server refused x@example.com. Everyone else got it. " +
+        "You find the text under Approvals, where you can save a draft for the missing address.",
+    );
+    expect(card).not.toHaveTextContent("Couldn’t send");
+    for (const name of ["Send", "Retry", "Save to Drafts", "Back"]) {
+      expect(screen.queryByRole("button", { name })).toBeNull();
+    }
+    await user.click(within(card).getByRole("button", { name: "Close" }));
+    expect(onClose).toHaveBeenCalled();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  it("says 'some addresses' when the server names none", async () => {
+    const { card } = await partlySend("");
+    expect(card).toHaveTextContent("refused some addresses.");
+  });
+});
+
+describe("EmailComposer when no clear answer comes back", () => {
+  const MAYBE_SENT =
+    "No answer came back, so this email may have been sent. Look in your Sent folder before you try again.";
+  const OLD = "Couldn’t send: Send failed. Please try again.";
+
+  async function send(overrides: Partial<ComposerApi>, button = "Send") {
+    const user = userEvent.setup();
+    renderReply(makeApi(overrides));
+    await user.type(await screen.findByLabelText("Message"), "hi");
+    await user.click(screen.getByRole("button", { name: "Review" }));
+    await user.click(await screen.findByRole("button", { name: button }));
+    return screen.findByRole("alert");
+  }
+
+  function throws(err: Error) {
+    return vi.fn(async (): Promise<never> => {
+      throw err;
+    });
+  }
+
+  it.each([
+    ["a network error", new TypeError("Failed to fetch")],
+    ["a status 0 error", new ApiError(0, "network")],
+    ["a 502", new ApiError(502, "bad gateway")],
+  ])("says the mail may have been sent after %s on execute", async (_what, err) => {
+    const alert = await send({ executeProposal: throws(err) });
+    expect(alert.textContent).toBe(MAYBE_SENT);
+  });
+
+  const noAnswer = () =>
+    vi.fn(async () => ({
+      success: false,
+      output: "",
+      error: "no answer from the mail server, so the message may have been sent",
+      reverse_token: null,
+      code: "no_answer",
+    }));
+
+  it("says the mail may have been sent when the mail server gave no answer", async () => {
+    const alert = await send({ executeProposal: noAnswer() });
+    expect(alert.textContent).toBe(MAYBE_SENT);
+  });
+
+  it.each([
+    ["no answer to execute", () => throws(new ApiError(502, "bad gateway"))],
+    ["no answer from the mail server", noAnswer],
+  ])("still says it may have been sent after %s and then a failure", async (_what, first) => {
+    const failed = {
+      success: false,
+      output: "",
+      error: "SMTP submission failed",
+      reverse_token: null,
+      code: "smtp_connect",
+    };
+    const execute = vi.fn().mockImplementationOnce(first()).mockResolvedValue(failed);
+    await send({ executeProposal: execute });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(execute).toHaveBeenCalledTimes(2));
+    const card = await screen.findByText(/SMTP submission failed/);
+    const alert = card.closest('[role="alert"]');
+    expect(alert).toHaveTextContent("Couldn’t send: SMTP submission failed");
+    expect(alert).toHaveTextContent(MAYBE_SENT);
+    await user.keyboard("{Escape}");
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog.textContent).toContain("It may have been sent");
+  });
+
+  it("says it once when the Retry gets no answer either", async () => {
+    const execute = noAnswer();
+    await send({ executeProposal: execute });
+    await userEvent.setup().click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(execute).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(MAYBE_SENT));
+  });
+
+  it("keeps today's text for that code on Save to Drafts", async () => {
+    const alert = await send({ executeProposal: noAnswer() }, "Save to Drafts");
+    expect(alert.textContent).not.toBe(MAYBE_SENT);
+  });
+
+  it("does not say it hasn't been sent when asking to discard it", async () => {
+    await send({ executeProposal: throws(new ApiError(502, "bad gateway")) });
+    await userEvent.setup().keyboard("{Escape}");
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog.textContent).toContain("It may have been sent");
+    expect(dialog.textContent).not.toContain("hasn’t been sent");
+  });
+
+  it("keeps the old text for a 429 on execute", async () => {
+    const alert = await send({ executeProposal: throws(new ApiError(429, "slow down")) });
+    expect(alert.textContent).toBe(OLD);
+  });
+
+  it("keeps the old text when approving fails", async () => {
+    const execute = vi.fn();
+    const alert = await send({
+      approveProposal: throws(new ApiError(502, "bad gateway")),
+      executeProposal: execute,
+    });
+    expect(alert.textContent).toBe(OLD);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("keeps the old text for Save to Drafts", async () => {
+    const alert = await send(
+      { executeProposal: throws(new ApiError(502, "bad gateway")) },
+      "Save to Drafts",
+    );
+    expect(alert.textContent).toBe(OLD);
   });
 });

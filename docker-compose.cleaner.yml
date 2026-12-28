@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Proptagon Pty Ltd
+#
+# Text cleaner (optional, off by default): finds names, numbers and addresses in a text, so that
+# Core can hide them before anything goes to an online AI model. It has no internet access: its
+# only network is `cleaner` (`internal: true` in docker-compose.yml), shared with Core alone.
+#   * Release install: Settings -> Text cleaner -> Turn on (adds the `cleaner` profile).
+#   * Git checkout: add this file to COMPOSE_FILE (docker-compose.yml:docker-compose.cleaner.yml)
+#     and set TEXT_CLEANER_URL=http://lumogis-cleaner:8002.
+# It needs a computer with 14 GB of memory or more.
+services:
+  lumogis-cleaner:
+    image: lumogis-cleaner:dev
+    build:
+      context: ./services/lumogis-cleaner
+    # No env_file, no ports and no volumes: it knows no secret and keeps nothing.
+    networks:
+      - cleaner
+    # The network has no way out, but Docker's own name server on it can still ask the host's.
+    # This closes that path. Core finds the service by name through Docker, without it.
+    dns:
+      - 127.0.0.1
+    user: "1001:1001"
+    mem_limit: ${TEXT_CLEANER_MEM_LIMIT:-5g}
+    pids_limit: 256
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    logging:
+      driver: json-file
+      options:
+        max-size: "1m"
+        max-file: "2"
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request as u; u.urlopen('http://127.0.0.1:8002/health', timeout=4)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 180s

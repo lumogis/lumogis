@@ -1,5 +1,5 @@
 # ADR-286: Default local chat model: keep llama3.2:3b, 8B stays opt-in
-**Status:** Finalised
+**Status:** Superseded by ADR 435 (2026-12-25)
 **Created:** 2026-11-23
 **Last updated:** 2026-12-03
 **Decided by:** claude-opus-5-5 (exploration (LUM-1008)) as a recommendation; Thomas chose keep (exploration Option A, 2026-11-20); finalised by verification

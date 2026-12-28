@@ -10,10 +10,15 @@
 // inventory. A sign-out unmounts the chat page, and the unmount step below aborts uploads
 // in flight, stops polling and revokes previews. Rows Core holds for chips that were never
 // sent are swept after 24 hours.
+//
+// A Library chip (LUM-1030, `addLibrary`) is a document already in the Library, attached by
+// id: it holds no file and no preview, and is ready as soon as Core answers.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
+  attachLibraryDocument,
+  attachmentErrorCode,
   deleteChatAttachment,
   getChatAttachment,
   messageForAttachmentError,
@@ -31,7 +36,10 @@ export type ChipPhase = "uploading" | "reading" | "ready" | "failed";
 
 export interface AttachmentChip {
   localId: string;
-  file: File;
+  /** The picked file; a Library chip has none. */
+  file?: File;
+  /** The Library document a Library chip stands for (`file_index.id`). */
+  documentId?: number;
   name: string;
   size: number;
   isImage: boolean;
@@ -65,10 +73,14 @@ function isImageFile(file: File, limits: IngestLimits | null | undefined): boole
   return limits?.image_extensions.includes(suffixOf(file.name)) ?? false;
 }
 
+function tooManyFiles(max: number): string {
+  return `You can attach up to ${max} files to a message.`;
+}
+
 /** Why the browser turns a file away before uploading it, or null. Without limits, only Core decides. */
 function refusal(file: File, kept: number, limits: IngestLimits | null | undefined): string | null {
   const max = limits?.max_attachments_per_message ?? DEFAULT_MAX_FILES;
-  if (kept >= max) return `You can attach up to ${max} files to a message.`;
+  if (kept >= max) return tooManyFiles(max);
   if (limits === null || limits === undefined) return null;
   const image = isImageFile(file, limits);
   const known =
@@ -98,6 +110,8 @@ function isAbort(err: unknown): boolean {
 export interface ChatAttachmentsApi {
   chips: AttachmentChip[];
   add(files: File[]): void;
+  /** Attach a document that is already in the Library (no upload; ready when Core answers). */
+  addLibrary(documentId: number): void;
   remove(localId: string): void;
   retry(localId: string): void;
   /** Core's ids of the chips that are ready, in order. */
@@ -176,6 +190,51 @@ export function useChatAttachments(client: ApiClient, limits: IngestLimits | nul
     [client, patch],
   );
 
+  const postLibrary = useCallback(
+    (localId: string, documentId: number): void => {
+      patch(localId, { phase: "uploading", pct: 0, error: undefined, retryable: false });
+      attachLibraryDocument(client, documentId)
+        .then((info) =>
+          patch(localId, { ...fromInfo(info), name: info.filename, isImage: info.kind === "image" }),
+        )
+        .catch((err: unknown) => {
+          // A Retry can only help when Core was unreachable or failed, or the document is still
+          // being read; not found, a duplicate and a full queue will answer the same again.
+          const code = err instanceof ApiError ? attachmentErrorCode(err) : null;
+          const retryable =
+            !(err instanceof ApiError) ||
+            err.status === 0 ||
+            err.status >= 500 ||
+            (err.status === 409 && code === "document_not_indexed");
+          patch(localId, { phase: "failed", error: messageForAttachmentError(err, limitsRef.current), retryable });
+        });
+    },
+    [client, patch],
+  );
+
+  const addLibrary = useCallback(
+    (documentId: number): void => {
+      const cur = chipsRef.current;
+      if (cur.some((c) => c.documentId === documentId)) return;
+      const max = limitsRef.current?.max_attachments_per_message ?? DEFAULT_MAX_FILES;
+      const kept = cur.filter((c) => c.refused !== true).length;
+      const chip: AttachmentChip = {
+        localId: randomUuid(),
+        documentId,
+        name: "Library document",
+        size: 0,
+        isImage: false,
+        phase: kept >= max ? "failed" : "uploading",
+        pct: 0,
+        retryable: false,
+        ...(kept >= max ? { error: tooManyFiles(max), refused: true } : {}),
+      };
+      commit([...cur, chip]);
+      if (kept < max) postLibrary(chip.localId, documentId);
+    },
+    [commit, postLibrary],
+  );
+
   const add = useCallback(
     (files: File[]): void => {
       if (files.length === 0) return;
@@ -206,7 +265,7 @@ export function useChatAttachments(client: ApiClient, limits: IngestLimits | nul
         }
       }
       commit(next);
-      for (const chip of toUpload) startUpload(chip.localId, chip.file);
+      for (const chip of toUpload) startUpload(chip.localId, chip.file!);
     },
     [commit, startUpload],
   );
@@ -230,7 +289,8 @@ export function useChatAttachments(client: ApiClient, limits: IngestLimits | nul
       const chip = chipsRef.current.find((c) => c.localId === localId);
       if (!chip || chip.phase !== "failed" || !chip.retryable) return;
       if (chip.attachmentId === undefined) {
-        startUpload(localId, chip.file);
+        if (chip.documentId !== undefined) postLibrary(localId, chip.documentId);
+        else if (chip.file) startUpload(localId, chip.file);
         return;
       }
       patch(localId, { phase: "reading", error: undefined, retryable: false });
@@ -240,7 +300,7 @@ export function useChatAttachments(client: ApiClient, limits: IngestLimits | nul
           patch(localId, { phase: "failed", error: messageForAttachmentError(err, limitsRef.current), retryable: true });
         });
     },
-    [client, patch, startUpload],
+    [client, patch, postLibrary, startUpload],
   );
 
   const markReading = useCallback(
@@ -307,6 +367,7 @@ export function useChatAttachments(client: ApiClient, limits: IngestLimits | nul
     () => ({
       chips,
       add,
+      addLibrary,
       remove,
       retry,
       readyIds: () => chipsRef.current.filter((c) => c.phase === "ready" && c.attachmentId).map((c) => c.attachmentId!),
@@ -317,8 +378,9 @@ export function useChatAttachments(client: ApiClient, limits: IngestLimits | nul
             attachment_id: c.attachmentId!,
             filename: c.info?.filename ?? c.name,
             kind: c.info?.kind ?? (c.isImage ? "image" : "document"),
-            document_id: null,
-            library: "filing" as const,
+            ...(c.documentId !== undefined
+              ? { document_id: c.documentId, library: "kept" as const, source: "library" as const }
+              : { document_id: null, library: "filing" as const, source: "upload" as const }),
           })),
       pending: () => chipsRef.current.filter((c) => c.phase === "uploading" || c.phase === "reading").map((c) => c.name),
       failed: () => chipsRef.current.filter((c) => c.phase === "failed").map((c) => c.name),
@@ -336,6 +398,6 @@ export function useChatAttachments(client: ApiClient, limits: IngestLimits | nul
       release: revoke,
       markReading,
     }),
-    [chips, add, remove, retry, commit, revoke, markReading],
+    [chips, add, addLibrary, remove, retry, commit, revoke, markReading],
   );
 }

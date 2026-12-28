@@ -627,3 +627,20 @@ def test_a_reconcile_that_failed_after_reading_an_active_row_keeps_its_job(env, 
             fm.reconcile_source_schedule(sid, env.store.sources[sid]["user_id"], stop_on_error=True)
         assert f"signal_poll_{sid}" in env.sched.jobs
         del client
+
+
+@pytest.mark.parametrize("monitor", ["feed_monitor", "page_monitor"])
+@pytest.mark.parametrize(
+    ("stored", "used"),
+    [
+        ("http://paperless.lan:8000#before-sign-in-0a1b2c3d", "http://paperless.lan:8000"),
+        ("https://a.example/page#news", "https://a.example/page#news"),
+    ],
+)
+def test_a_set_aside_connection_is_checked_at_its_plain_address(monitor, stored, used):
+    """LUM-31: compared with the Paperless key's address, and shown on a page's items."""
+    import importlib
+
+    row = {"id": "s", "name": "n", "source_type": "paperless", "url": stored, "active": True}
+    source = importlib.import_module(f"signals.{monitor}")._row_to_source(row)
+    assert source.url == used

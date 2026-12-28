@@ -13,16 +13,20 @@
 
 import {
   Bell,
+  Cloud,
   Download,
+  Eraser,
   EyeOff,
   Flag,
   FlaskConical,
   FolderOpen,
   Globe,
+  House,
   HeartPulse,
   History,
   KeyRound,
   LayoutGrid,
+  Lock,
   Mail,
   MessageSquareText,
   Network,
@@ -34,6 +38,7 @@ import {
   ShieldCheck,
   Smartphone,
   Sparkles,
+  Speaker,
   Stethoscope,
   User,
   Users,
@@ -51,11 +56,16 @@ import { AdminConnectorPermissionsView } from "../admin/AdminConnectorPermission
 import { AdminDiagnosticsView } from "../admin/AdminDiagnosticsView";
 import { AdminFeatureFlagsView } from "../admin/AdminFeatureFlagsView";
 import { AdminMcpTokensView } from "../admin/AdminMcpTokensView";
+import { AdminOnlineActivityView } from "../admin/AdminOnlineActivityView";
 import { AdminSafetyPlaygroundView } from "../admin/AdminSafetyPlaygroundView";
 import { AdminSecureAddressView } from "../admin/AdminSecureAddressView";
+import { AdminHouseView } from "../admin/AdminHouseView";
+import { AdminWebSearchView } from "../admin/AdminWebSearchView";
 import { AdminSharedItemsView } from "../admin/AdminSharedItemsView";
+import { AdminStopPhrasesView } from "../admin/AdminStopPhrasesView";
 import { AdminSystemMailView } from "../admin/AdminSystemMailView";
 import { AdminSystemStatusView } from "../admin/AdminSystemStatusView";
+import { AdminTextCleanerView } from "../admin/AdminTextCleanerView";
 import { AdminUsersView } from "../admin/AdminUsersView";
 import { AuditLogView } from "../audit/AuditLogView";
 import { PhoneAppView } from "../install/PhoneAppView";
@@ -67,19 +77,22 @@ import { MeMcpTokensView } from "../me/MeMcpTokensView";
 import { MeNotificationsView } from "../me/MeNotificationsView";
 import { MePermissionsView } from "../me/MePermissionsView";
 import { MeProfileView } from "../me/MeProfileView";
+import { MeSpeakersView } from "../speaker/MeSpeakersView";
 import { MeSharedItemsView } from "../me/MeSharedItemsView";
 import { MeToolsCapabilitiesView } from "../me/MeToolsCapabilitiesView";
+import { MeOnlineActivityView } from "../me/MeOnlineActivityView";
 import { MeWontLearnView } from "../me/MeWontLearnView";
 import { FeedsView, PaperlessView } from "../me/SourcesView";
 import { KnowledgeGraphPage } from "../me/KnowledgeGraphPage";
 import { EmailSettingsView } from "../email/EmailSettingsView";
 import { ModelsView } from "../models/ModelsView";
+import { PrivacyView } from "../privacy/PrivacyView";
 
 export type GroupId = "you" | "models" | "data" | "apps" | "household" | "developers";
 export type Audience = "everyone" | "admin" | "developer";
 export type HelpPage = keyof typeof help;
 /** A `GET /api/v1/me/shell` flag that says an optional part is set up for this person. */
-export type ShellFlag = "email_connected" | "feeds_on" | "paperless_on" | "knowledge_graph_on";
+export type ShellFlag = "email_connected" | "feeds_on" | "paperless_on" | "knowledge_graph_on" | "speaker_linked" | "connected_apps_on";
 
 export interface SettingsGroup {
   id: GroupId;
@@ -138,13 +151,16 @@ export const SETTINGS: ReadonlyArray<SettingsEntry> = [
   { group: "you", slug: "appearance", title: "Look and feel", icon: Palette, helpKey: "appearance", audience: "everyone", Component: C(MeAppearanceView), redirectsFrom: ["/me/appearance"] },
   { group: "you", slug: "notifications", title: "Notifications", icon: Bell, helpKey: "notifications", audience: "everyone", Component: C(MeNotificationsView), redirectsFrom: ["/me/notifications"] },
   { group: "you", slug: "phone", title: "Phone app", icon: Smartphone, helpKey: "phone", audience: "everyone", Component: C(PhoneAppView), redirectsFrom: [] },
+  { group: "you", slug: "speakers", title: "Speakers", icon: Speaker, helpKey: "speakers", audience: "everyone", Component: C(MeSpeakersView), requires: "speaker_linked", redirectsFrom: [] },
   // AI models
-  { group: "models", slug: "models", title: "AI models", icon: Sparkles, helpKey: "models", audience: "everyone", Component: C(ModelsView), redirectsFrom: ["/me/llm-providers", "/me/privacy-mode", "/admin/privacy-mode", "/admin/search-settings", "/settings/ai-services", "/settings/privacy", "/settings/search-ranking"] },
+  { group: "models", slug: "models", title: "AI models", icon: Sparkles, helpKey: "models", audience: "everyone", Component: C(ModelsView), redirectsFrom: ["/me/llm-providers", "/admin/search-settings", "/settings/ai-services", "/settings/search-ranking"] },
   // Privacy and data
+  { group: "data", slug: "privacy", title: "Privacy", icon: Lock, helpKey: "privacy", audience: "everyone", Component: C(PrivacyView), redirectsFrom: ["/me/privacy-mode", "/admin/privacy-mode"] },
   { group: "data", slug: "permissions", title: "What Lumogis may do", icon: ShieldCheck, helpKey: "permissions", audience: "everyone", scope: { mine: C(MePermissionsView), household: C(AdminConnectorPermissionsView) }, redirectsFrom: ["/me/permissions", "/admin/connector-permissions"] },
   { group: "data", slug: "shared", title: "Shared with the household", icon: Share2, helpKey: "shared", audience: "everyone", scope: { mine: C(MeSharedItemsView), household: C(AdminSharedItemsView) }, redirectsFrom: ["/me/shared-items", "/admin/shared-items"] },
-  { group: "data", slug: "wont-learn", title: "Names Lumogis won't learn", icon: EyeOff, helpKey: "wontLearn", audience: "everyone", Component: C(MeWontLearnView), redirectsFrom: ["/me/wont-learn"] },
+  { group: "data", slug: "wont-learn", title: "Names Lumogis won't learn", icon: EyeOff, helpKey: "wontLearn", audience: "everyone", scope: { mine: C(MeWontLearnView), household: C(AdminStopPhrasesView) }, redirectsFrom: ["/me/wont-learn"] },
   { group: "data", slug: "activity", title: "Activity", icon: History, helpKey: "activity", audience: "everyone", scope: { mine: C(AuditLogView), household: C(AdminAuditView) }, redirectsFrom: ["/audit", "/admin/audit"] },
+  { group: "data", slug: "online", title: "What went online", icon: Cloud, helpKey: "online", audience: "everyone", scope: { mine: C(MeOnlineActivityView), household: C(AdminOnlineActivityView) }, redirectsFrom: [] },
   { group: "data", slug: "export", title: "Download my data", icon: Download, helpKey: "export", audience: "everyone", Component: C(MeExportView), redirectsFrom: ["/me/export"] },
   // Apps
   { group: "apps", slug: "apps", title: "Apps", icon: LayoutGrid, helpKey: "apps", audience: "admin", Component: C(AdminAppsView), redirectsFrom: [] },
@@ -152,8 +168,11 @@ export const SETTINGS: ReadonlyArray<SettingsEntry> = [
   { group: "apps", slug: "feeds", title: "Feeds and web pages", icon: Rss, helpKey: "feeds", audience: "everyone", Component: FeedsView, requires: "feeds_on", addLabel: "Feeds and web pages · Add", redirectsFrom: ["/me/sources", "/settings/sources"] },
   { group: "apps", slug: "paperless", title: "Paperless", icon: FolderOpen, helpKey: "paperless", audience: "everyone", Component: PaperlessView, requires: "paperless_on", redirectsFrom: [] },
   { group: "apps", slug: "connections", title: "Connected services", icon: Plug, helpKey: "connections", audience: "everyone", scope: { mine: C(MeConnectorsView), household: C(AdminConnectorCredentialsView) }, redirectsFrom: ["/me/connectors", "/admin/connector-credentials"] },
-  { group: "apps", slug: "connected-apps", title: "Connected AI apps", icon: KeyRound, helpKey: "connectedApps", audience: "everyone", scope: { mine: C(MeMcpTokensView), household: C(AdminMcpTokensView) }, redirectsFrom: ["/me/mcp-tokens", "/admin/mcp-tokens"] },
+  { group: "apps", slug: "connected-apps", title: "Connected AI apps", icon: KeyRound, helpKey: "connectedApps", audience: "everyone", scope: { mine: C(MeMcpTokensView), household: C(AdminMcpTokensView) }, requires: "connected_apps_on", redirectsFrom: ["/me/mcp-tokens", "/admin/mcp-tokens"] },
   { group: "apps", slug: "knowledge-graph", title: "Knowledge graph", icon: Network, helpKey: "knowledgeGraph", audience: "everyone", Component: C(KnowledgeGraphPage), requires: "knowledge_graph_on", redirectsFrom: ["/admin/knowledge-graph"] },
+  { group: "apps", slug: "web-search", title: "Web search", icon: Globe, helpKey: "webSearch", audience: "admin", Component: C(AdminWebSearchView), redirectsFrom: [] },
+  { group: "apps", slug: "home-assistant", title: "Home Assistant", icon: House, helpKey: "homeAssistant", audience: "admin", Component: C(AdminHouseView), redirectsFrom: [] },
+  { group: "apps", slug: "text-cleaner", title: "Text cleaner", icon: Eraser, helpKey: "textCleaner", audience: "admin", Component: C(AdminTextCleanerView), redirectsFrom: [] },
   // Household (admin)
   { group: "household", slug: "members", title: "Members and invites", icon: Users, helpKey: "members", audience: "admin", Component: C(AdminUsersView), redirectsFrom: ["/admin/users"] },
   { group: "household", slug: "health", title: "Health and backups", icon: HeartPulse, helpKey: "health", audience: "admin", Component: C(AdminSystemStatusView), redirectsFrom: ["/admin/system-status", { from: "/admin/integrity", hash: "data-check" }, { from: "/settings/data-check", hash: "data-check" }] },

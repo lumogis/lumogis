@@ -86,3 +86,7 @@ Every applied `set_env_key` leaves a `.env.bak-<ts>` (referenced in the repair r
 - A safelist key proves unsafe to auto-add in operator reports → remove it from the manifest before expanding.
 - Demand for **modifying** existing values (not just adding missing ones) → requires a further ADR amendment; append-only is a hard boundary here.
 - `.env.local` / multi-file resolution becomes necessary → separate design, not this slice.
+
+### Correction (2026-12-25, LUM-1175)
+
+The safelist holds only the values Lumogis ships with: `EMBEDDING_MODEL=nomic-embed-text`, `GRAPH_MODE=disabled`, `RERANKER_BACKEND=none`, `ORCHESTRATOR_HOST_PORT=8000`. Three of the earlier defaults were not the shipped ones, and one (`GRAPH_MODE=off`) was not a valid value. `LUMOGIS_DEFAULT_LLM` left the list, because nothing in the product reads it. A test compares the three copies with each other and with `.env.example`.

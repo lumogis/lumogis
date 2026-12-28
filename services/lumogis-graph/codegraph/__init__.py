@@ -7,7 +7,7 @@ nodes and ``CALLS`` / ``DEPENDS_ON`` / ``IMPLEMENTS`` edges, projected into the
 coding bank's FalkorDB graph.
 
 Part of the knowledge-graph service (``services/lumogis-graph/``), AGPL-3.0-only
-like the rest of it (ADR 229). Enabled only when the graph is configured and
+like the rest of it (ADR 239). Enabled only when the graph is configured and
 ``LUMOGIS_CODEGRAPH_ENABLED=true`` (off by default). Design: ADR 134.
 """
 

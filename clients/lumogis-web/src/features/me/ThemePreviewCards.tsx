@@ -52,7 +52,7 @@ export function ThemePreviewCards(): JSX.Element {
           key={c.mode}
           value={c.mode}
           aria-label={c.label}
-          className="group flex min-h-[44px] flex-col items-stretch gap-2 rounded-xl border border-border bg-card p-2 text-left outline-none transition-colors hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 data-checked:border-primary data-checked:ring-2 data-checked:ring-primary/40"
+          className="group flex min-h-[44px] flex-col items-stretch gap-2 rounded-xl border border-border bg-card p-2 text-left outline-none transition-colors hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring data-checked:border-primary data-checked:ring-2 data-checked:ring-primary/40"
         >
           <span
             aria-hidden="true"

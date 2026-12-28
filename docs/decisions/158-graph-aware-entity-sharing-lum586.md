@@ -40,7 +40,7 @@ Adopt **Option A** (as explored): on document share, cascade each document-extra
 - **Purge ordering:** `_postgres_arm` plans retraction before deleting `entity_relations`; shared-row deletes use `published_from = ANY(%s::uuid[])` (text[] params from the adapter require explicit cast).
 - **Admin unshare:** no direct edit to `admin_unshare.py`; file teardown routes through `sharing_registry` → `unproject_file`, which now resolves `file_path` from `RETURNING` and calls `retract_document_entities`.
 - **Re-ingest:** `reproject_shared_on_reingest` diff-retracts removed doc-origin shared entities (LUM-604) then re-runs the entity cascade for survivors; relation prune happens during ingest entity storage.
-- **Large-doc batching (LUM-605):** PoC on lumogis-test stack — 200-entity cascade ~7.4 s (embed-dominated); **defer** UNWIND/batch-embed implementation; evidence in `orchestrator/tests/premium/lum605-cascade-poc-report.json`.
+- **Large-doc batching (LUM-605):** PoC on lumogis-test stack — 200-entity cascade ~7.4 s (embed-dominated); **defer** UNWIND/batch-embed implementation; evidence in `orchestrator/tests/graph/lum605-cascade-poc-report.json`.
 - **Grouped-under-doc UI:** deferred to LUM-583 amendment.
 
 ## Status history
@@ -48,5 +48,5 @@ Adopt **Option A** (as explored): on document share, cascade each document-extra
 - 2026-07-08: Draft created in exploration (LUM-586).
 - 2026-07-08: Revised during plan review (R1/R2) — sweep fix, reconcile scope filter, purge ordering, `share_origin` defaults, service-mode-only v1.
 - 2026-07-08: Finalised by verification — implementation confirmed; live FalkorDB merge gate + live Postgres/Qdrant refcount integration green on test stack.
-- 2026-07-09: **LUM-603** — formalised `GRAPH_MODE=service` as the v1 hard requirement for shared FalkorDB projection (no in-process parity); CI guards in `orchestrator/tests/premium/test_lum586_graph_mode_service_requirement.py`.
+- 2026-07-09: **LUM-603** — formalised `GRAPH_MODE=service` as the v1 hard requirement for shared FalkorDB projection (no in-process parity); CI guards in `orchestrator/tests/graph/test_lum586_graph_mode_service_requirement.py`.
 - 2026-12-07: References reworded for the public tree (no change to the decision).

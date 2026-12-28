@@ -53,3 +53,4 @@ ADR-101 is amended in-repo to record tombstone, entity GC, and test posture.
 
 - 2026-06-18: Finalised by retrospective.
 - 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-25: Extended by [ADR 414](414-lum-1170-removed-sources-are-forgotten.md): a background job finishes open tombstones, and shared search points of entries are part of the retry.

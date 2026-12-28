@@ -236,7 +236,12 @@ def core_app(monkeypatch):
     monkeypatch.setattr(
         mw,
         "add_memory",
-        lambda **k: {"memory_id": "stdio-int-mem", "entity_ids": [], "relation_ids": []},
+        lambda **k: {
+            "memory_id": "stdio-int-mem",
+            "entity_ids": [],
+            "relation_ids": [],
+            "entities_skipped": False,
+        },
     )
 
     token = _mint_token(store, scopes=["mcp:read", "mcp:write"])

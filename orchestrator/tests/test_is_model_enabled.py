@@ -6,6 +6,7 @@ from unittest.mock import MagicMock
 from unittest.mock import patch
 
 import pytest
+from services.llm_connector_map import CredentialSnapshot
 
 import config
 
@@ -70,7 +71,10 @@ class TestIsModelEnabled:
         ):
             assert config.is_model_enabled("claude") is False
 
-    def test_non_optional_cloud_model_enabled_from_stored_key(self, monkeypatch):
+    def test_a_key_only_in_app_settings_does_not_enable_the_model(self, monkeypatch):
+        """LUM-928: ``app_settings`` is not a key source. The chat-time resolver never
+        read it, so a model whose only key sat there was "on" and then failed.
+        Core now moves such keys into the system tier at start-up."""
         models = {"claude": {"adapter": "anthropic", "api_key_env": "ANTHROPIC_API_KEY"}}
         store = _fake_store({"ANTHROPIC_API_KEY": "sk-stored"})
         monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
@@ -78,7 +82,7 @@ class TestIsModelEnabled:
             patch.object(config, "_models_config", models),
             patch.object(config, "get_metadata_store", return_value=store),
         ):
-            assert config.is_model_enabled("claude") is True
+            assert config.is_model_enabled("claude") is False
 
     # --- Optional model ---
 
@@ -98,8 +102,8 @@ class TestIsModelEnabled:
         models = {
             "chatgpt": {"adapter": "openai", "optional": True, "api_key_env": "OPENAI_API_KEY"}
         }
-        store = _fake_store({"optional_chatgpt": "true", "OPENAI_API_KEY": "sk-stored"})
-        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+        store = _fake_store({"optional_chatgpt": "true"})
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-env")
         with (
             patch.object(config, "_models_config", models),
             patch.object(config, "get_metadata_store", return_value=store),
@@ -146,7 +150,7 @@ class TestIsModelEnabledAuthOn:
         models = {"claude": {"adapter": "anthropic", "api_key_env": "ANTHROPIC_API_KEY"}}
         with (
             patch.object(config, "_models_config", models),
-            patch("services.llm_connector_map.has_credential", return_value=False),
+            patch("services.llm_connector_map._stored_tier", return_value="none"),
         ):
             assert config.is_model_enabled("claude", user_id="alice") is False
 
@@ -155,7 +159,7 @@ class TestIsModelEnabledAuthOn:
         models = {"claude": {"adapter": "anthropic", "api_key_env": "ANTHROPIC_API_KEY"}}
         with (
             patch.object(config, "_models_config", models),
-            patch("services.llm_connector_map.has_credential", return_value=True),
+            patch("services.llm_connector_map._stored_tier", return_value="user"),
         ):
             assert config.is_model_enabled("claude", user_id="alice") is True
 
@@ -169,7 +173,7 @@ class TestIsModelEnabledAuthOn:
         with (
             patch.object(config, "_models_config", models),
             patch.object(config, "get_metadata_store", return_value=store),
-            patch("services.llm_connector_map.has_credential", return_value=True),
+            patch("services.llm_connector_map._stored_tier", return_value="user"),
         ):
             assert config.is_model_enabled("chatgpt", user_id="alice") is False
 
@@ -182,7 +186,7 @@ class TestIsModelEnabledAuthOn:
         with (
             patch.object(config, "_models_config", models),
             patch.object(config, "get_metadata_store", return_value=store),
-            patch("services.llm_connector_map.has_credential", return_value=True),
+            patch("services.llm_connector_map._stored_tier", return_value="user"),
         ):
             assert config.is_model_enabled("chatgpt", user_id="alice") is True
 
@@ -193,15 +197,15 @@ class TestIsModelEnabledAuthOn:
         with (
             patch.object(config, "_models_config", models),
             patch(
-                "services.llm_connector_map.has_credential",
-                side_effect=AssertionError("must not call has_credential when hint provided"),
+                "services.llm_connector_map._stored_tier",
+                side_effect=AssertionError("must not read records when a hint is provided"),
             ),
         ):
             assert (
                 config.is_model_enabled(
                     "claude",
                     user_id="alice",
-                    _credentials_present={"llm_anthropic"},
+                    _credentials_present=CredentialSnapshot.from_serving({"llm_anthropic"}),
                 )
                 is True
             )
@@ -209,7 +213,7 @@ class TestIsModelEnabledAuthOn:
                 config.is_model_enabled(
                     "claude",
                     user_id="alice",
-                    _credentials_present=set(),
+                    _credentials_present=CredentialSnapshot(),
                 )
                 is False
             )
@@ -237,7 +241,15 @@ _CHAR_MODELS = {
     "remote": {"adapter": "openai", "base_url": "http://remote-llm:8080/v1"},
     "claude": {"adapter": "anthropic", "api_key_env": "ANTHROPIC_API_KEY"},
     "chatgpt": {"adapter": "openai", "optional": True, "api_key_env": "OPENAI_API_KEY"},
+    # LUM-928: a vendor with no registered ``llm_*`` connector (env only).
+    "custom": {
+        "adapter": "openai",
+        "base_url": "https://custom.example/v1",
+        "api_key_env": "CUSTOM_API_KEY",
+    },
 }
+
+_CHAR_ENV_VARS = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CUSTOM_API_KEY")
 
 
 class _CharStore:
@@ -273,18 +285,23 @@ def _row(
     toggle=None,
     snap=None,
     restrict=None,
+    tier=None,
 ):
     """One truth-table row; only the inputs that differ from the defaults are named.
 
     hint:     None (the real ``blocks_remote_models`` runs) | True | False
     privacy:  instance ``privacy_mode`` in the fake store
     auth:     AUTH_ENABLED
-    env:      key present (env var under auth off; ``has_credential`` under auth on
-              when no ``snap`` is given)
-    stored:   ``app_settings["ANTHROPIC_API_KEY"]`` set
+    env:      key present (env var under auth off; a stored ``"user"`` tier under
+              auth on for a user when no ``snap`` and no ``tier`` is given)
+    stored:   ``app_settings["ANTHROPIC_API_KEY"]`` / ``["CUSTOM_API_KEY"]`` set
+              (LUM-928: never a key source)
     toggle:   ``app_settings["optional_chatgpt"]``
-    snap:     ``_credentials_present`` set, or None for "no hint"
+    snap:     ``_credentials_present`` — a set (served from the user tier), a dict
+              of tiers, or None for "no hint"
     restrict: this user's ``privacy_user_settings`` row
+    tier:     what the stored-tier walk (``llm_connector_map._stored_tier``) returns
+              when no ``snap`` is used; None keeps the default above
     expected: hard-coded literal, never computed
     """
     return (
@@ -299,6 +316,7 @@ def _row(
         toggle,
         snap,
         restrict,
+        tier,
         expected,
     )
 
@@ -314,6 +332,8 @@ _CHAR_ROWS = [
     _row("remote-hint-true", "remote", False, hint=True),
     _row("remote-hint-false", "remote", True, hint=False),
     _row("remote-real-local-only", "remote", False, privacy="local_only"),
+    _row("remote-real-allow-lookups", "remote", False, privacy="allow_lookups"),
+    _row("local-real-allow-lookups", "qwen", True, privacy="allow_lookups"),
     _row("remote-real-allow", "remote", True),
     _row("remote-auth-on-no-user-hint-false", "remote", True, hint=False, auth=True),
     _row("claude-off-env-hint-false", "claude", True, hint=False, env=True),
@@ -322,7 +342,8 @@ _CHAR_ROWS = [
     _row("claude-off-env-real-allow", "claude", True, env=True),
     _row("claude-off-nokey-hint-false", "claude", False, hint=False),
     _row("claude-off-nokey-hint-true", "claude", False, hint=True),
-    _row("claude-off-stored-hint-false", "claude", True, hint=False, stored=True),
+    # LUM-928: was True — app_settings is not a key source (the resolver never read it).
+    _row("claude-off-stored-hint-false", "claude", False, hint=False, stored=True),
     _row("claude-off-stored-hint-true", "claude", False, hint=True, stored=True),
     _row(
         "claude-on-snapshot-hint-false",
@@ -451,6 +472,40 @@ _CHAR_ROWS = [
         toggle="true",
         snap={"llm_openai"},
     ),
+    # --- LUM-928: the availability rule is the resolver's walk ---
+    _row(
+        "claude-off-user-disabled-env-snap",
+        "claude",
+        False,
+        hint=False,
+        user="default",
+        env=True,
+        snap={"llm_anthropic": "disabled"},
+    ),
+    _row(
+        "claude-off-user-disabled-env-nohint",
+        "claude",
+        False,
+        hint=False,
+        user="default",
+        env=True,
+        tier="disabled",
+    ),
+    _row(
+        "claude-off-user-absent-env-snap",
+        "claude",
+        True,
+        hint=False,
+        user="default",
+        env=True,
+        snap=set(),
+    ),
+    _row("claude-off-no-user-system", "claude", True, hint=False, tier="system"),
+    _row("claude-off-no-user-household", "claude", True, hint=False, tier="household"),
+    _row("claude-on-no-user-system", "claude", False, hint=False, auth=True, tier="system"),
+    _row("custom-off-env", "custom", True, hint=False, env=True),
+    _row("custom-off-stored-only", "custom", False, hint=False, stored=True),
+    _row("custom-on-env", "custom", False, hint=False, auth=True, user="alice", env=True),
 ]
 
 
@@ -473,19 +528,21 @@ class TestIsModelEnabledCharacterization:
             toggle,
             snapshot,
             user_restriction,
+            stored_tier,
             expected,
         ) = case
 
         monkeypatch.setenv("AUTH_ENABLED", "true" if auth_on else "false")
-        for var in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
+        for var in _CHAR_ENV_VARS:
             monkeypatch.delenv(var, raising=False)
         if env_key and not auth_on:
-            monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-env")
-            monkeypatch.setenv("OPENAI_API_KEY", "sk-env")
+            for var in _CHAR_ENV_VARS:
+                monkeypatch.setenv(var, "sk-env")
 
         settings = {"privacy_mode": instance_privacy}
         if stored_key:
             settings["ANTHROPIC_API_KEY"] = "sk-stored"
+            settings["CUSTOM_API_KEY"] = "sk-stored"
         if toggle is not None:
             settings["optional_chatgpt"] = toggle
         privacy_user = {user_id: user_restriction} if user_restriction else {}
@@ -495,15 +552,21 @@ class TestIsModelEnabledCharacterization:
             patch.object(config, "_models_config", _CHAR_MODELS),
             patch.object(config, "get_metadata_store", return_value=store),
             patch(
-                "services.llm_connector_map.has_credential",
-                return_value=bool(env_key),
+                "services.llm_connector_map._stored_tier",
+                side_effect=lambda uid, connector: (
+                    stored_tier
+                    if stored_tier is not None
+                    else ("user" if env_key and auth_on and uid else "none")
+                ),
             ),
         ):
             kwargs = {"user_id": user_id}
             if hint is not None:
                 kwargs["_privacy_blocks_remote"] = hint
-            if snapshot is not None:
-                kwargs["_credentials_present"] = snapshot
+            if isinstance(snapshot, dict):
+                kwargs["_credentials_present"] = CredentialSnapshot(snapshot)
+            elif snapshot is not None:
+                kwargs["_credentials_present"] = CredentialSnapshot.from_serving(snapshot)
             assert config.is_model_enabled(model, **kwargs) is expected
 
 
@@ -569,7 +632,7 @@ class TestModelDisabledReason:
 
     def test_reason_auth_on_uses_credentials_snapshot(self, reason_env, monkeypatch):
         monkeypatch.setenv("AUTH_ENABLED", "true")
-        have = {"llm_anthropic"}
+        have = CredentialSnapshot.from_serving({"llm_anthropic"})
         assert (
             config.model_disabled_reason(
                 "claude", user_id="alice", _credentials_present=have, _privacy_blocks_remote=False
@@ -586,7 +649,7 @@ class TestModelDisabledReason:
             config.model_disabled_reason(
                 "claude",
                 user_id="alice",
-                _credentials_present=set(),
+                _credentials_present=CredentialSnapshot(),
                 _privacy_blocks_remote=True,
             )
             == "no_credentials"
@@ -596,7 +659,9 @@ class TestModelDisabledReason:
         monkeypatch.setenv("AUTH_ENABLED", "true")
         assert (
             config.model_disabled_reason(
-                "claude", user_id=None, _credentials_present={"llm_anthropic"}
+                "claude",
+                user_id=None,
+                _credentials_present=CredentialSnapshot.from_serving({"llm_anthropic"}),
             )
             == "no_credentials"
         )
@@ -638,7 +703,11 @@ class TestModelDisabledReason:
         if has_key and not auth_on:
             monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-env")
             monkeypatch.setenv("OPENAI_API_KEY", "sk-env")
-        snapshot = {"llm_anthropic", "llm_openai"} if has_key else set()
+        snapshot = (
+            CredentialSnapshot.from_serving({"llm_anthropic", "llm_openai"})
+            if has_key
+            else CredentialSnapshot()
+        )
         kwargs = dict(user_id="alice", _credentials_present=snapshot, _privacy_blocks_remote=blocks)
         assert config.is_model_enabled(model, **kwargs) == (
             config.model_disabled_reason(model, **kwargs) is None
@@ -656,7 +725,7 @@ def test_model_disabled_reason_cfg_hint_is_transparent(monkeypatch):
     }
     dyn = {"qwen": {"adapter": "openai", "base_url": "http://ollama:11434/v1", "tools": False}}
     monkeypatch.setenv("AUTH_ENABLED", "true")
-    monkeypatch.setattr("services.llm_connector_map.has_credential", lambda uid, env: False)
+    monkeypatch.setattr("services.llm_connector_map._stored_tier", lambda uid, connector: "none")
     with (
         patch.object(config, "_models_config", models),
         patch.object(config, "_dynamic_ollama_models", lambda: dict(dyn)),

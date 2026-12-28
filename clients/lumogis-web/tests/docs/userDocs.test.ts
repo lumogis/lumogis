@@ -29,7 +29,6 @@ import {
   menuPathFindings,
   oldAddressRule,
   relativeLinks,
-  resolveRepoPath,
   type Finding,
   type NavShape,
 } from "./userDocsCheck";
@@ -49,6 +48,8 @@ const HOUSEHOLD_DOCS = [
   "docs/guides/connector-credentials.md",
   "docs/guides/what-lumogis-knows.md",
   "docs/guides/gpu-setup.md",
+  "docs/guides/home-assistant.md",
+  "docs/guides/share-to-lumogis.md",
 ];
 /** Also checked for menu paths, the developer-tools note and "Admin →" (D5); it may name LibreChat, the dashboard and old routes. Its relative links are not checked (the link check is household docs only). */
 const MENU_ONLY_DOCS = ["docs/LUMOGIS_REFERENCE_MANUAL.md"];
@@ -67,22 +68,6 @@ const DEV_GROUP_TITLE = GROUPS.find((g) => g.id === "developers")!.title;
 const readDoc = (rel: string): string => readFileSync(path.join(REPO, rel), "utf8");
 const isFile = (rel: string): boolean => existsSync(path.join(REPO, rel)) && statSync(path.join(REPO, rel)).isFile();
 const exists = (rel: string): boolean => existsSync(path.join(REPO, rel));
-/**
- * Paths the public export leaves out, read from its list when this checkout has one; without it
- * there is nothing extra to leave out. A household doc that links into such a path has a dead
- * link on GitHub, though the file is here: 0.15.0's README linked docs/release/, and only the
- * public CI saw it.
- */
-const STRIP_LIST = "scripts/public-export-strip-list.txt";
-const STRIPPED: string[] = exists(STRIP_LIST)
-  ? readDoc(STRIP_LIST)
-      .split("\n")
-      .map((l) => l.replace(/#.*/, "").trim())
-      .filter(Boolean)
-  : [];
-const existsInExport = (rel: string): boolean =>
-  !STRIPPED.some((s) => rel === s || rel.startsWith(`${s}/`)) && exists(rel);
-
 describe("checker", () => {
   it("githubSlug: simple", () => expect(githubSlug("Sign-in")).toBe("sign-in"));
   it("githubSlug: colon and spaces", () =>
@@ -156,12 +141,6 @@ describe("checker", () => {
     expect(links.map((l) => l.target)).toEqual(["../x.md#y"]);
   });
 
-  it("resolveRepoPath: export-provided", () => {
-    const known = (p: string) => p === "docs/public-export/EVALUATION.md";
-    expect(resolveRepoPath("EVALUATION.md", known)).toBe("docs/public-export/EVALUATION.md");
-    expect(resolveRepoPath("NOPE.md", known)).toBeNull();
-  });
-
   const inApp = (files: Array<{ path: string; text: string }>, exp: Record<string, unknown> = {}) =>
     inAppLinkFindings(files, exp, DOCS_BASE);
   it("inAppLinks: literal outside module", () => {
@@ -181,7 +160,7 @@ describe("checker", () => {
     const text = stripComments(readFileSync(path.join(SRC_DIR, "copy/docLinks.ts"), "utf8"));
     const r = inApp([{ path: "src/copy/docLinks.ts", text }]);
     expect(r.findings).toEqual([]);
-    expect(r.links).toHaveLength(5);
+    expect(r.links).toHaveLength(12);
   });
   it("inAppLinks: base itself is not a link", () => {
     const r = inApp([], { DOCS_BASE, X: `${DOCS_BASE}docs/a.md` });
@@ -267,8 +246,8 @@ describe("household docs and in-app links", () => {
       expect(links.length).toBeGreaterThanOrEqual(5);
       const problems: string[] = [];
       for (const l of links) {
-        const real = resolveRepoPath(l.path, isFile);
-        if (!real) {
+        const real = l.path;
+        if (!isFile(real)) {
           problems.push(`${l.from}: ${l.path} is not a file in this repo`);
         } else if (l.anchor) {
           const anchors = anchorsOf(readDoc(real));
@@ -294,8 +273,8 @@ describe("household docs and in-app links", () => {
         const [rawFile, rawAnchor] = target.split("#");
         const file = rawFile.split("?")[0];
         const repoRel = file === "" ? doc : path.posix.normalize(path.posix.join(dir, decodeURIComponent(file))).replace(/\/$/, "");
-        const real = resolveRepoPath(repoRel, existsInExport);
-        if (!real) {
+        const real = repoRel;
+        if (!exists(real)) {
           problems.push(`${doc}:${line} — ${target} does not exist in the public tree`);
           continue;
         }
@@ -319,10 +298,17 @@ describe("household docs and in-app links", () => {
       "a-mailbox-doesnt-sync",
       "windows-docker-desktop-or-wsl-problems",
       "advanced",
+      "lumogis-did-not-start-a-data-folder-does-not-look-right",
     ];
-    // LUM-970 adds this page and its section together; assert the section whenever the page exists.
-    if (SETTINGS.some((e) => e.slug === "data-check")) expected.push("lumogis-did-not-start-a-data-folder-does-not-look-right");
     expect(expected.filter((a) => !anchors.has(a))).toEqual([]);
+  });
+
+  it("help.md links every troubleshooting section", () => {
+    const trouble = text.get("docs/guides/troubleshooting.md") ?? "";
+    const slugs = [...trouble.matchAll(/^## (.+)$/gm)].map((m) => githubSlug(m[1]!)).filter((slug) => slug !== "advanced");
+    expect(slugs.length).toBeGreaterThan(5);
+    const help = text.get("docs/help.md") ?? "";
+    expect(slugs.filter((slug) => !help.includes(`guides/troubleshooting.md#${slug}`))).toEqual([]);
   });
 
   it("help.md has the five sections", () => {

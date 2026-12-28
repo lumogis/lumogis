@@ -4,8 +4,9 @@
 // "Mentioned in" section on the entry page (LUM-161). The server returns only
 // items the viewer can open (GET /api/v1/kg/entities/{id}/mentions); this
 // component renders them. Documents link to /documents/{ref_id} and the owner's
-// learned notes to /capture/{ref_id}. Chats and AI-tool additions are labels
-// only: Web has no open-a-chat-by-id route yet.
+// learned notes to /capture/{ref_id}, chats to /chat/{ref_id} (the saved-chat
+// route opens the viewer's own copy or the household copy). AI-tool additions
+// are labels only: there is nothing to open.
 /* eslint-disable react-refresh/only-export-components */
 
 import { useInfiniteQuery } from "@tanstack/react-query";
@@ -130,10 +131,15 @@ export function EntityMentions({
               )}
               {m.kind === "chat" && (
                 <>
+                  <Link
+                    to={`/chat/${encodeURIComponent(m.ref_id)}`}
+                    className="text-accent-text underline underline-offset-2"
+                  >
+                    {m.title}
+                  </Link>{" "}
                   <span className="text-muted-foreground">
-                    Chat · {formatMentionDate(m.mentioned_at)}
-                  </span>{" "}
-                  <span>{m.title}</span>
+                    · Chat · {formatMentionDate(m.mentioned_at)}
+                  </span>
                 </>
               )}
               {m.kind === "note" && (

@@ -2,7 +2,7 @@
 # Copyright (C) 2026 Proptagon Pty Ltd
 """Optional KG tooling: HTTP ``query_graph`` proxy ToolSpec (GRAPH_MODE=service).
 
-Part of the optional knowledge-graph component (AGPL-3.0-only, ADR 229). Kept in
+Part of the optional knowledge-graph component (AGPL-3.0-only, ADR 239). Kept in
 its own module so Core's :kmod:`services.capability_http` surface stays generic,
 and Core degrades cleanly when the module is absent (LUM-242).
 """
@@ -40,10 +40,12 @@ def _build_query_graph_spec(handler) -> ToolSpec:
         definition={
             "name": "query_graph",
             "description": (
-                "Query the knowledge graph for connections, relationships, and sources. "
-                "Use mode='ego' to find what entities are connected to a given entity. "
-                "Use mode='path' to find how two entities are related. "
+                "Query the knowledge graph for connections and sources. "
+                "Use mode='ego' to find what entities appear in the same sources as a given "
+                "entity (strength = in how many). "
+                "Use mode='path' to find what links two entities. "
                 "Use mode='mentions' to find which documents or sessions mention an entity. "
+                "A connection does not say how two entities are related. "
                 "Returns structured results and a concise summary. "
                 "If the graph is not configured, returns an explanatory message."
             ),

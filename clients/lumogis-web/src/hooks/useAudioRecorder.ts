@@ -22,6 +22,9 @@ export function pickAudioMimeType(): string {
   return "";
 }
 
+/** The one refusal line: dictation and voice mode (LUM-1042) both show it. */
+export const MIC_REFUSED_MSG = "Microphone permission denied or recording failed.";
+
 const UNSUPPORTED_MSG =
   "Recording is not supported in this browser. Use an audio file instead.";
 
@@ -135,7 +138,7 @@ export function useAudioRecorder(
       setStatus("recording");
     } catch {
       if (generation !== generationRef.current) return; // cancelled or superseded: not this start's error
-      fail("Microphone permission denied or recording failed.");
+      fail(MIC_REFUSED_MSG);
     }
   }, [fail]);
 

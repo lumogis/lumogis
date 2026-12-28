@@ -408,7 +408,7 @@ CREATE INDEX IF NOT EXISTS idx_feedback_item ON feedback_log (item_type, item_id
 -- Audit log for action executions. Distinct from action_log (permission checks).
 -- reverse_token: UUID returned in ActionResult; used by POST /audit/{token}/reverse.
 -- reverse_action: JSONB descriptor for undo — {action_name, input}.
--- reversed_at: set when reversal completes successfully.
+-- reversed_at: set when a reversal is claimed; cleared again if it fails.
 CREATE TABLE IF NOT EXISTS audit_log (
     id              SERIAL PRIMARY KEY,
     user_id         TEXT NOT NULL DEFAULT 'default',
@@ -420,7 +420,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
     reverse_token   UUID,                   -- NULL if not reversible
     reverse_action  JSONB,                  -- NULL if not reversible
     executed_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    reversed_at     TIMESTAMPTZ,            -- set on successful reversal
+    reversed_at     TIMESTAMPTZ,            -- set while reversing and once reversed
     -- Memory-scopes (migration 013): forward-compat scaffolding (see review_queue note).
     scope           TEXT NOT NULL DEFAULT 'personal'
                     CHECK (scope IN ('personal','shared','system'))
@@ -457,7 +457,10 @@ CREATE TABLE IF NOT EXISTS app_settings (
 CREATE TABLE IF NOT EXISTS privacy_user_settings (
     user_id      TEXT NOT NULL DEFAULT 'default',
     restriction  TEXT NOT NULL DEFAULT 'inherit'
-                 CHECK (restriction IN ('inherit', 'local_only')),
+                 CONSTRAINT privacy_user_settings_restriction_check
+                 CHECK (restriction IN ('inherit', 'allow_cleaned', 'allow_lookups', 'local_only')),
+    -- LUM-1126 (migration 117): health text may go online as cleaned text.
+    health_online BOOLEAN NOT NULL DEFAULT FALSE,
     updated_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     PRIMARY KEY (user_id)
 );
@@ -574,7 +577,7 @@ CREATE TABLE IF NOT EXISTS review_decisions (
 CREATE INDEX IF NOT EXISTS idx_review_decisions_user_time
     ON review_decisions (user_id, created_at DESC);
 
--- Pass 4b: lifecycle record for each automated Splink deduplication job
+-- Pass 4b: lifecycle record for each duplicate search
 CREATE TABLE IF NOT EXISTS deduplication_runs (
     run_id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id             TEXT NOT NULL DEFAULT 'default',
@@ -587,7 +590,8 @@ CREATE TABLE IF NOT EXISTS deduplication_runs (
     error_message       TEXT
 );
 
--- Pass 4b: Splink-scored candidate pairs; rows >= 0.50 enter review_queue for human decision
+-- Pass 4b: scored pairs of the old duplicate search. Nothing writes here any more; kept for
+-- exports and backups made before.
 CREATE TABLE IF NOT EXISTS dedup_candidates (
     id                  BIGSERIAL PRIMARY KEY,
     run_id              UUID NOT NULL REFERENCES deduplication_runs(run_id) ON DELETE CASCADE,

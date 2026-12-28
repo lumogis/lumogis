@@ -13,20 +13,15 @@ from services import email_classifier as ec
 
 def test_taxonomy_is_the_fixed_set():
     assert ec.EMAIL_CATEGORIES == (
+        "family_personal",
+        "admin",
+        "updates",
+        "promotional_bulk",
         "school",
         "insurance_renewal",
         "bills_finance",
-        "family_personal",
-        "promotional_bulk",
         "other",
     )
-
-
-def test_coerce_category_maps_unknown_to_other():
-    assert ec.coerce_category("SCHOOL") == "school"
-    assert ec.coerce_category("nonsense") == "other"
-    assert ec.coerce_category(None) == "other"
-    assert ec.coerce_category(123) == "other"
 
 
 def test_rules_promotional_from_list_unsubscribe():
@@ -70,10 +65,9 @@ def test_rules_keyword_hints():
 
 def test_finalize_bulk_deflates_importance():
     r = ec.finalize(
+        category="promotional_bulk",
         llm_data={"importance_score": 0.9},
-        title="Sale",
         headers={"List-Unsubscribe": "<x>"},
-        sender="promo@shop.com",
         known_contact=False,
         threshold=0.4,
     )
@@ -84,28 +78,14 @@ def test_finalize_bulk_deflates_importance():
 
 def test_finalize_known_contact_boosts_importance():
     r = ec.finalize(
+        category="family_personal",
         llm_data={},
-        title="dinner?",
         headers={},
-        sender="mum@family.com",
         known_contact=True,
         threshold=0.4,
     )
-    assert r.category == "family_personal"
     assert r.importance_score >= 0.6
     assert r.is_important is True
-
-
-def test_finalize_uses_llm_category_when_no_rule(monkeypatch):
-    r = ec.finalize(
-        llm_data={"category": "school", "importance_score": 0.5},
-        title="a note",
-        headers={},
-        sender="x@y.com",
-        known_contact=False,
-        threshold=0.4,
-    )
-    assert r.category == "school"
 
 
 # --- The hard privacy boundary: on-box-local model guard --------------------
@@ -194,40 +174,17 @@ def test_builtin_hint_skipped_when_category_disabled():
     )
 
 
-def test_coerce_against_custom_taxonomy():
-    tax = frozenset({"receipts", "other"})
-    assert ec.coerce_category("receipts", tax) == "receipts"
-    assert ec.coerce_category("school", tax) == "other"
-
-
 def test_importance_cap_decoupled_from_slug():
-    tax = frozenset({"newsletters", "promotional_bulk", "other"})
-    rules = ({"category": "newsletters", "match": {"subject_contains": ["deal"]}},)
     r = ec.finalize(
+        category="newsletters",
         llm_data={"importance_score": 0.9},
-        title="Big deal inside",
         headers={"List-Unsubscribe": "<mailto:x>"},
-        sender="promo@shop.com",
         known_contact=False,
         threshold=0.5,
-        taxonomy=tax,
-        user_rules=rules,
     )
     assert r.category == "newsletters"
     assert r.importance_score <= 0.15
     assert r.is_important is False
-
-
-def test_finalize_defaults_preserve_lum170_behaviour():
-    r = ec.finalize(
-        llm_data={"importance_score": 0.7, "category": "school"},
-        title="PTA meeting",
-        headers={},
-        sender="teacher@school.edu",
-        known_contact=False,
-        threshold=0.5,
-    )
-    assert r.category == "school"
 
 
 def test_classify_rules_body_keyword():

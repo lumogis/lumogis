@@ -16,7 +16,7 @@ afterEach(() => cleanup());
 function shell(on: boolean) {
   return {
     email_connected: false, can_act: false, pending_approvals: 0, voice_available: false,
-    online_ai_allowed: false, knowledge_graph_on: on, feeds_on: false, paperless_on: false,
+    online_ai_allowed: false, knowledge_graph_on: on, web_search_available: false, feeds_on: false, paperless_on: false,
   };
 }
 
@@ -30,5 +30,7 @@ describe("KnowledgeGraphPage (member)", () => {
     expect(await screen.findByText(sentence)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Turn (on|off)/ })).toBeNull();
     expect(calls.some((c) => c.url.includes("/api/v1/admin/"))).toBe(false);
+    // LUM-960: the household tools are the admin page's; a member's page makes no such call.
+    expect(calls.some((c) => c.url.includes("/kg/") || c.url.includes("/review-queue"))).toBe(false);
   });
 });

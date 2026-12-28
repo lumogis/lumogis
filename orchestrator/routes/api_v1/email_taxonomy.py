@@ -13,13 +13,17 @@ from __future__ import annotations
 
 from auth import UserContext
 from authz import require_user
+from csrf import require_same_origin
 from fastapi import APIRouter
 from fastapi import Depends
+from fastapi import HTTPException
 from models.email_taxonomy import ReclassifyResponse
 from models.email_taxonomy import RulesPatch
 from models.email_taxonomy import RulesResponse
+from models.email_taxonomy import RuleSwitch
 from models.email_taxonomy import TaxonomyPatch
 from models.email_taxonomy import TaxonomyResponse
+from routes.api_v1.email_moves import limited
 
 from services import email_taxonomy
 
@@ -44,6 +48,17 @@ def get_email_rules(user: UserContext = Depends(require_user)):
 @router.put("/email-classification-rules", response_model=RulesResponse)
 def put_email_rules(body: RulesPatch, user: UserContext = Depends(require_user)):
     return RulesResponse(rules=email_taxonomy.put_rules(user.user_id, body.rules))
+
+
+@router.patch(
+    "/email-classification-rules/{rule_id}",
+    response_model=RulesResponse,
+    dependencies=[Depends(require_same_origin)],
+)
+def switch_email_rule(rule_id: str, body: RuleSwitch, user: UserContext = Depends(limited)):
+    if not email_taxonomy.switch_rule(user.user_id, rule_id, body.enabled):
+        raise HTTPException(status_code=404, detail={"code": "not_found"})
+    return RulesResponse(rules=email_taxonomy.list_rules(user.user_id))
 
 
 @router.post("/email-taxonomy/{slug}/reclassify", response_model=ReclassifyResponse)

@@ -5,7 +5,7 @@
 Same contract, narrowed to the backends the KG service actually owns:
 
 * :func:`visible_cypher_fragment` — primary surface for FalkorDB reads
-  in ``graph/query.py`` and ``graph/viz_routes.py``.
+  in ``graph/query.py``.
 * :func:`visible_filter` — Postgres surface needed by the deterministic
   entity-resolution path (``graph/query.py::resolve_entity_by_name``)
   which queries the canonical ``entities`` table directly via the KG
@@ -13,7 +13,7 @@ Same contract, narrowed to the backends the KG service actually owns:
   ``orchestrator.visibility.visible_filter`` exactly.
 * :func:`visible_qdrant_filter` — Qdrant payload filter for semantic entity
   search in ``graph/query.py`` (LUM-210); mirrors Core's contract.
-* :func:`admin_unfiltered_cypher_fragment` — for the ``/mgm`` admin
+* :func:`admin_unfiltered_cypher_fragment` — for admin
   surfaces.
 
 Qdrant helpers are mirrored for **``visible_qdrant_filter``** only (entity
@@ -51,7 +51,7 @@ def _get_allows_shared_from_db(user_id: str) -> bool:
 
     The KG service has no users service module but shares the household
     Postgres; when ``UserContext.allows_shared`` is unset we read the row
-    here so CONTEXT_BUILDING and viz routes honour personal-only members.
+    here so CONTEXT_BUILDING honours personal-only members.
     """
     import config
 

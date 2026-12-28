@@ -326,21 +326,19 @@ def available_attachments(proposal_id: int, *, user_id: str) -> list[StagedAttac
     ]
 
 
-def discard_for_proposal(proposal_id: int) -> int:
-    """Delete every staged file bound to ``proposal_id``.
+def release_for_proposal(proposal_id: int) -> None:
+    """Unbind every staged file from ``proposal_id``; the files stay.
 
-    Hooked from ``action_proposals.cancel_proposal``: a user who backs out of a
-    send gets their disk back immediately rather than waiting for the sweep.
+    Hooked from ``action_proposals.cancel_proposal``: "Back" on the send card cancels
+    the proposal while the composer still holds the same ids for the next "Review".
+    ``created_at`` starts again, so a file attached long ago is not swept under an
+    open composer; one nobody takes again ages out as unreferenced (see :func:`sweep`).
     """
-    ms = config.get_metadata_store()
-    rows = (
-        ms.fetch_all(
-            "SELECT id, storage_key FROM email_attachment_staged WHERE proposal_id = %s",
-            (int(proposal_id),),
-        )
-        or []
+    config.get_metadata_store().execute(
+        "UPDATE email_attachment_staged SET proposal_id = NULL, created_at = NOW() "
+        "WHERE proposal_id = %s",
+        (int(proposal_id),),
     )
-    return _delete_rows(ms, rows)
 
 
 def mark_consumed(staged_ids: Iterable[str]) -> None:
@@ -492,6 +490,25 @@ def _unconsumed_bytes(user_id: str) -> int:
         (user_id,),
     )
     return int((row or {}).get("total") or 0)
+
+
+def unlink_staged_files(storage_keys: Iterable[str]) -> int:
+    """Delete the files behind ``storage_keys``; return how many could not be deleted.
+
+    For an erased account (LUM-188), whose rows are already gone. A missing file counts
+    as deleted.
+    """
+    failed = 0
+    for key in storage_keys:
+        try:
+            path = _resolve_storage_key(key)
+            path.unlink(missing_ok=True)
+            if path.parent != _staging_root().resolve() and path.parent.is_dir():
+                path.parent.rmdir()
+        except (OSError, ValueError):
+            _log.warning("email staging: could not delete a staged file", exc_info=True)
+            failed += 1
+    return failed
 
 
 def _resolve_storage_key(storage_key: str) -> Path:

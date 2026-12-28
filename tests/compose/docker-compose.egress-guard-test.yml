@@ -101,10 +101,6 @@ services:
       QDRANT_URL: http://qdrant:6333
       OLLAMA_URL: http://ollama:11434
       LUMOGIS_FF_EGRESS_GUARD: "true"
-      # Not an auth test; docker-entrypoint.sh hard-exits without real secrets when
-      # this is true, and config/test.env.example (the obvious thing to copy) sets
-      # it true — so it is pinned false deliberately rather than inherited.
-      AUTH_ENABLED: "false"
     depends_on:
       postgres: {condition: service_healthy}
       qdrant: {condition: service_healthy}

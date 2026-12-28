@@ -19,6 +19,7 @@ from typing import Literal
 from pydantic import BaseModel
 from pydantic import EmailStr
 from pydantic import Field
+from pydantic import StrictBool
 
 
 class AckOk(BaseModel):
@@ -102,6 +103,9 @@ class InternalUser(BaseModel):
 class LoginRequest(BaseModel):
     email: EmailStr
     password: str = Field(min_length=12, max_length=256)
+    keep_signed_in: StrictBool = Field(
+        default=True, description="False: the sign-in ends when the browser closes."
+    )
 
 
 class LoginResponse(BaseModel):

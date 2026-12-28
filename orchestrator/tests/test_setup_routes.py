@@ -95,13 +95,13 @@ def _claim(client, body=None, **headers):
 def test_r1_status_true_when_open(open_setup, client):
     r = client.get("/api/v1/setup/status")
     assert r.status_code == 200
-    assert r.json() == {"needs_setup": True, "models": None}
+    assert r.json() == {"needs_setup": True, "models": None, "small_model": False}
     assert r.headers["cache-control"] == "no-store"
 
 
 def test_r2_status_false_when_closed(users_store, auth_env, client):
     r = client.get("/api/v1/setup/status")
-    assert r.json() == {"needs_setup": False, "models": None}
+    assert r.json() == {"needs_setup": False, "models": None, "small_model": False}
     assert r.headers["cache-control"] == "no-store"
 
 
@@ -152,13 +152,17 @@ def test_status_survives_public_status_error(open_setup, client, monkeypatch):
     monkeypatch.setattr(setup_routes.ollama_model_install, "public_status", boom)
     r = client.get("/api/v1/setup/status")
     assert r.status_code == 200
-    assert r.json() == {"needs_setup": True, "models": None}
+    assert r.json() == {"needs_setup": True, "models": None, "small_model": False}
     assert "secret-family-model" not in r.text
 
 
 def test_r3_status_false_with_sign_in_off(users_store, dev_env, client):
     setup._reset_for_tests(BootState.OPEN)
-    assert client.get("/api/v1/setup/status").json() == {"needs_setup": False, "models": None}
+    assert client.get("/api/v1/setup/status").json() == {
+        "needs_setup": False,
+        "models": None,
+        "small_model": False,
+    }
 
 
 # --- claim: success and refusals --------------------------------------------
@@ -172,6 +176,7 @@ def test_r4_claim_creates_admin_signs_in_and_cleans_up(open_setup, client, remap
     assert body["user"]["email"] == EMAIL
     assert body["access_token"]
     assert "lumogis_refresh" in r.headers.get("set-cookie", "")
+    assert "Max-Age=" in r.headers["set-cookie"]  # LUM-1215: kept signed in
     assert len(open_setup.auth_sessions) == 1  # a session row was inserted
     remap.assert_called_once_with()  # background task ran after the response
     scheduler.remove_job.assert_called_once_with("setup_claim_reminder")
@@ -343,3 +348,17 @@ def test_c11_foreign_origin_on_an_allowed_host_is_403_origin_mismatch(open_setup
     assert r.status_code == 403
     assert r.json() == {"detail": "origin mismatch"}
     assert open_setup.rows == {}
+
+
+@pytest.mark.parametrize("source", ["first_run", "operator", "existing", "admin"])
+@pytest.mark.parametrize("is_open", [True, False])
+def test_small_model_is_told_only_before_setup(client, monkeypatch, source, is_open):
+    """A yes or no, never a model name, and only while the first account can be made."""
+    from tests._standard_model_support import set_choice
+
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    monkeypatch.setattr("services.instance_setup.is_open", lambda: is_open)
+    set_choice(monkeypatch, "llama", source, False)
+    body = client.get("/api/v1/setup/status").json()
+    assert body["small_model"] is (is_open and source in ("first_run", "operator"))
+    assert "llama" not in str(body)

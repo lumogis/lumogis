@@ -4,12 +4,16 @@
 // Vitest unit — the pure rules for sending a turn in a saved chat (LUM-994):
 // which message id the next send is "after", and which messages go on the wire.
 
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
 import { describe, expect, it } from "vitest";
 
 import type { ConversationDetail, ConversationMessage } from "../../../src/api/conversations";
 import {
   MAX_WIRE_MESSAGES,
   afterMessageIdFor,
+  answerSearchedWeb,
   buildChatTurnBody,
   buildTemporaryTurnBody,
   buildWireMessages,
@@ -299,5 +303,37 @@ describe("LUM-1014", () => {
       { role: "user", content: "q2c" },
     ]);
     expect(afterMessageIdFor(d, null)).toBe("m6"); // the newest on the shown path
+  });
+});
+
+describe("web search in the turn body (LUM-56)", () => {
+  const base = { model: "m", messages: [], conversationId: "c", userMessageId: "u", afterMessageId: "a" };
+
+  it("web_search is sent only when true", () => {
+    expect(buildChatTurnBody({ ...base, webSearch: true }).web_search).toBe(true);
+    expect(buildChatTurnBody({ ...base, webSearch: false })).not.toHaveProperty("web_search");
+    expect(buildChatTurnBody(base)).not.toHaveProperty("web_search");
+  });
+
+  it("the default body keys equal the pinned fixture", () => {
+    const fixture = JSON.parse(readFileSync(resolve(__dirname, "../../fixtures/chat-turn-body.json"), "utf8")) as Record<string, unknown>;
+    const body = buildChatTurnBody({ ...base, model: "x" });
+    expect(Object.keys(body).sort()).toEqual(Object.keys(fixture).sort());
+  });
+
+  it("answerSearchedWeb: the answer after the question has a web step", () => {
+    const q = msg(1, "user", "q");
+    const searched = { ...msg(2, "assistant", "a"), steps: [{ kind: "web" as const, label: "Searched the web", query: "x", count: 2 }] };
+    const plain = { ...msg(2, "assistant", "a"), steps: [{ kind: "documents" as const, label: "Searched your documents", count: 1 }] };
+    expect(answerSearchedWeb(detail([q, searched]), q)).toBe(true);
+    expect(answerSearchedWeb(detail([q, plain]), q)).toBe(false);
+    expect(answerSearchedWeb(detail([q, msg(2, "assistant", "a")]), q)).toBe(false);
+    expect(answerSearchedWeb(detail([q]), q)).toBe(false);
+    // LUM-1102: the saved-pages step is web text, not a search: Regenerate must not search.
+    const pages = {
+      ...msg(2, "assistant", "a"),
+      steps: [{ kind: "web" as const, label: "Used pages saved in your notes", ran: true, count: 1 }],
+    };
+    expect(answerSearchedWeb(detail([q, pages]), q)).toBe(false);
   });
 });

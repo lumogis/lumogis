@@ -11,10 +11,10 @@ shrinks toward empty instead of asking the same question every month.
 mirrors in shape. That table answers *"what to do with the message"* (v1: hide);
 this one answers *"what to do with its attachments"*. One table would make the
 hide+file contradiction **live** — two rows, both consulted, no defined
-precedence. Split, hide simply wins by construction: a suppressed message never
-gets a ``signals`` row (``signal_processor`` writes attachment rows *after*
-``_persist``), so it never produces an attachment row for a file rule to match.
-The file rule is inert, not contradictory.
+precedence. Split, hide simply wins: a hidden message keeps its attachment rows,
+but the candidates query (``email_attachment_ingest._CANDIDATES_SQL``) leaves out
+``signals.sender_hidden``, so a file rule never sees them. The file rule is inert
+while the sender is hidden, not contradictory, and applies again once they are not.
 
 **Category rules key on the taxonomy slug, never the label.** LUM-629 made the
 taxonomy user-editable; keying on a label would silently detach every rule the
@@ -85,6 +85,9 @@ def _rules_for(user_id: str) -> list[dict]:
 def matches(user_id: str, source_id: str, *, from_addr: str, category: str) -> Optional[dict]:
     """The rule that fires for this message, or ``None``.
 
+    A rule on a category also covers the mail in its labels, but not the mail
+    nobody is sure about (``other``).
+
     **A sender rule beats a category rule** when both match: naming a sender is
     the more specific statement, and a user who wrote both meant the narrower one
     to win.
@@ -109,9 +112,22 @@ def matches(user_id: str, source_id: str, *, from_addr: str, category: str) -> O
             continue
         if r["match_type"] == "sender" and sender and r["match_value"] == sender:
             sender_hit = r
-        elif r["match_type"] == "category" and slug and r["match_value"] == slug:
-            category_hit = r
+        elif r["match_type"] == "category" and slug:
+            if r["match_value"] == slug:
+                category_hit = r
+            elif category_hit is None and slug in _members(user_id, r["match_value"]):
+                category_hit = r
     return sender_hit or category_hit
+
+
+def _members(user_id: str, category: str) -> frozenset[str]:
+    from services import email_taxonomy
+
+    try:
+        return email_taxonomy.members(user_id, category)
+    except Exception:  # noqa: BLE001 - fail closed, as above
+        _log.warning("attachment_rules: taxonomy unavailable; category rule not matched")
+        return frozenset()
 
 
 def list_rules(user_id: str, source_id: str) -> list[dict]:

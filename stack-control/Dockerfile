@@ -27,6 +27,12 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY main.py .
+# In-app update: the updater runs from this image as a separate container
+# (stack-control POST /update/start). The scripts come from the named build
+# context `update` (docker-compose.yml additional_contexts, publish-image.yml
+# build-contexts).
+COPY --from=update common.sh release-update.sh /opt/lumogis/update/
+RUN chmod 0755 /opt/lumogis/update/*.sh
 COPY entrypoint.sh /entrypoint.sh
 RUN sed -i 's/\r$//' /entrypoint.sh && chmod +x /entrypoint.sh
 

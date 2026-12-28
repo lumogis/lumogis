@@ -90,3 +90,5 @@ LUM-1047 (part A of LUM-1035, Thomas 2026-11-29) makes Lumogis Web feel like an 
 - 2026-12-01: Revised during plan review (round 2). Decision 6 now pins month and weekday names to `en-GB`, the house format, instead of the browser locale (critique R2-11): the UI is English, and documents and admin already print "17 Nov 2026". Days are counted as calendar days. No other decision changed.
 - 2026-12-01: Finalised by verification — implementation confirmed the decision (implementation notes above). Delivered in four passes; Pass 0 (iPhone probe) stays Thomas's manual closure check.
 - 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-11: Amended by [ADR 334](334-lum-1035-mobile-chat-ux.md): on a phone the composer is one row at rest and two rows while open, the one-row range starts at a 264 px content box, and the model chip is no longer capped at 96 px.
+- 2026-12-11: Amended by [ADR 335](335-lum-1047-follow-up-hold-and-model-picker.md): the model chip shows the model's name with a house or cloud icon (no "Local ·" / "· online"), and the picker lists only usable models, grouped.

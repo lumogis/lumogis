@@ -4,8 +4,7 @@
 // Entity card — parent plan §"Phase 1 Pass 1.3 item 10".
 //
 // EntityCardPanel fetches the full entity record (GET /api/v1/kg/entities/{id})
-// and its first-degree relations (GET /api/v1/kg/entities/{id}/related) when
-// an entity is selected in SearchPage. The `initialCard` prop (the lightweight
+// when an entity is selected in SearchPage. The `initialCard` prop (the lightweight
 // EntityCard from the search response) renders immediately so there is no
 // flicker between selection and full-detail load.
 /* eslint-disable react-refresh/only-export-components */
@@ -19,12 +18,11 @@ import { LoadingPlaceholder, Skeleton, SkeletonText } from "../../components/pag
 import { buildAskAboutQuery, navigateToChatWithPrefill } from "../wow/askAboutEntity";
 import {
   getEntity,
-  getRelatedEntities,
   hideEntity,
   unhideEntity,
   type EntityCard,
   type EntityDeleteResponse,
-  type RelatedEntity,
+  type EntitySplitResponse,
 } from "../../api/search";
 import { Alert, AlertDescription } from "../../components/ui/alert";
 import { Badge } from "../../components/ui/badge";
@@ -39,13 +37,13 @@ import { EntityDeleteDialog } from "../entities/EntityDeleteDialog";
 import { EntityEditDialog } from "../entities/EntityEditDialog";
 import { EntityKindDialog, kindNoun, withArticle } from "../entities/EntityKindDialog";
 import { EntityMergeDialog } from "../entities/EntityMergeDialog";
+import { EntitySplitDialog } from "../entities/EntitySplitDialog";
 import { EntityShareToggle } from "./EntityShareToggle";
 
 // ── Hook ──────────────────────────────────────────────────────────────────
 
 export interface EntityCardState {
   card: EntityCard | null;
-  related: RelatedEntity[];
   loading: boolean;
   error: string | null;
   reload: () => void;
@@ -56,7 +54,6 @@ export function useEntityCard(
   entityId: string | null,
 ): EntityCardState {
   const [card, setCard] = useState<EntityCard | null>(null);
-  const [related, setRelated] = useState<RelatedEntity[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
@@ -65,7 +62,6 @@ export function useEntityCard(
   useEffect(() => {
     if (!entityId) {
       setCard(null);
-      setRelated([]);
       setError(null);
       setLoading(false);
       return;
@@ -78,34 +74,26 @@ export function useEntityCard(
     setLoading(true);
     setError(null);
 
-    Promise.allSettled([
-      getEntity(client, entityId, ctrl.signal),
-      getRelatedEntities(client, entityId, 20, ctrl.signal),
-    ]).then(([cardRes, relRes]) => {
-      if (ctrl.signal.aborted) return;
-
-      if (cardRes.status === "fulfilled") {
-        setCard(cardRes.value);
-      } else {
+    getEntity(client, entityId, ctrl.signal).then(
+      (value) => {
+        if (ctrl.signal.aborted) return;
+        setCard(value);
+        setLoading(false);
+      },
+      () => {
+        if (ctrl.signal.aborted) return;
         setError("That entry isn't there or can't be shown.");
         setCard(null);
-      }
-
-      if (relRes.status === "fulfilled") {
-        setRelated(relRes.value.related);
-      } else {
-        setRelated([]);
-      }
-
-      setLoading(false);
-    });
+        setLoading(false);
+      },
+    );
 
     return () => {
       ctrl.abort();
     };
   }, [client, entityId, reloadKey]);
 
-  return { card, related, loading, error, reload: () => setReloadKey((k) => k + 1) };
+  return { card, loading, error, reload: () => setReloadKey((k) => k + 1) };
 }
 
 // ── Component ─────────────────────────────────────────────────────────────
@@ -132,6 +120,12 @@ export interface EntityCardPanelProps {
    * moves on (the detail page goes back to the list with a notice).
    */
   onDeleted?: (response: EntityDeleteResponse) => void;
+  /**
+   * LUM-968 — called after the owner split the entry, with the server's answer (the new
+   * entry's card). The card refreshes first; the caller says what happened, because a
+   * refresh of the page remounts this panel.
+   */
+  onSplit?: (response: EntitySplitResponse) => void;
 }
 
 export function EntityCardPanel({
@@ -143,12 +137,14 @@ export function EntityCardPanel({
   onEdited,
   onCardLoaded,
   onDeleted,
+  onSplit,
 }: EntityCardPanelProps): JSX.Element {
   const navigate = useNavigate();
-  const { card, related, loading, error, reload } = useEntityCard(client, entityId);
+  const { card, loading, error, reload } = useEntityCard(client, entityId);
   const [editing, setEditing] = useState(false);
   const [changingKind, setChangingKind] = useState(false);
   const [merging, setMerging] = useState(false);
+  const [splitting, setSplitting] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [hideBusy, setHideBusy] = useState(false);
   const [hideError, setHideError] = useState(false);
@@ -282,6 +278,9 @@ export function EntityCardPanel({
                   <DropdownMenuItem onClick={() => setMerging(true)}>
                     It&apos;s the same as…
                   </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => setSplitting(true)}>
+                    These are two different…
+                  </DropdownMenuItem>
                   <DropdownMenuItem variant="destructive" onClick={() => setDeleting(true)}>
                     Delete…
                   </DropdownMenuItem>
@@ -346,23 +345,6 @@ export function EntityCardPanel({
             </section>
           )}
 
-          {related.length > 0 && (
-            <section className="space-y-1">
-              <h4 className="m-0 text-sm font-medium">Related</h4>
-              <ul className="m-0 list-none space-y-0.5 p-0 text-sm" role="list">
-                {related.map((r) => (
-                  <li key={r.entity_id} className="flex flex-wrap items-baseline gap-2">
-                    <span>{r.name}</span>
-                    <span className="text-muted-foreground">{r.relation}</span>
-                    {r.weight !== null && r.weight !== undefined && (
-                      <span className="text-xs text-muted-foreground">{r.weight.toFixed(2)}</span>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )}
-
           {loading && (
             <div className="text-xs text-muted-foreground" aria-live="polite">
               Refreshing…
@@ -404,6 +386,25 @@ export function EntityCardPanel({
               onMerged={() => {
                 setMerging(false);
                 reload();
+                onEdited?.();
+              }}
+            />
+          )}
+
+          {splitting && canEdit && card && (
+            <EntitySplitDialog
+              entry={card}
+              client={client}
+              onClose={() => setSplitting(false)}
+              onReload={() => {
+                setSplitting(false);
+                reload();
+                onEdited?.();
+              }}
+              onSplit={(res) => {
+                setSplitting(false);
+                reload();
+                onSplit?.(res);
                 onEdited?.();
               }}
             />

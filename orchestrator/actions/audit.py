@@ -110,6 +110,7 @@ def _audit_filter_conditions(
     event_type: Optional[str] = None,
     after: Optional[datetime] = None,
     before: Optional[datetime] = None,
+    exclude_actions: tuple[str, ...] = (),
 ) -> tuple[list[str], list]:
     conditions = ["user_id = %s"]
     params: list = [user_id]
@@ -131,6 +132,10 @@ def _audit_filter_conditions(
     if before is not None:
         conditions.append("executed_at <= %s")
         params.append(before)
+    if exclude_actions:
+        # Placeholders only; the names are bound values (LUM-1038).
+        conditions.append(f"action_name NOT IN ({', '.join(['%s'] * len(exclude_actions))})")
+        params.extend(exclude_actions)
 
     return conditions, params
 
@@ -145,6 +150,7 @@ def get_audit(
     user_id: str,
     limit: int = 50,
     offset: int = 0,
+    exclude_actions: tuple[str, ...] = (),
 ) -> list[dict]:
     """Fetch recent audit log entries with optional filters and pagination.
 
@@ -162,6 +168,7 @@ def get_audit(
         event_type=event_type,
         after=after,
         before=before,
+        exclude_actions=exclude_actions,
     )
     if event_type and not conditions:
         return []
@@ -192,6 +199,7 @@ def get_audit_after_id(
     user_id: str,
     after_id: int = 0,
     limit: int = 50,
+    exclude_actions: tuple[str, ...] = (),
 ) -> list[dict]:
     """Fetch audit rows with ``id > after_id``, ascending, for live-tail polling."""
     if not isinstance(user_id, str) or not user_id:
@@ -204,6 +212,7 @@ def get_audit_after_id(
         event_type=event_type,
         after=after,
         before=before,
+        exclude_actions=exclude_actions,
     )
     if event_type and not conditions:
         return []
@@ -234,6 +243,7 @@ def count_audit(
     before: Optional[datetime] = None,
     *,
     user_id: str,
+    exclude_actions: tuple[str, ...] = (),
 ) -> int:
     """Count audit rows matching the same filters as :func:`get_audit`."""
     if not isinstance(user_id, str) or not user_id:
@@ -246,6 +256,7 @@ def count_audit(
         event_type=event_type,
         after=after,
         before=before,
+        exclude_actions=exclude_actions,
     )
     if event_type and not conditions:
         return 0
@@ -261,15 +272,33 @@ def count_audit(
         return 0
 
 
-def mark_reversed(reverse_token: str) -> bool:
-    """Mark an audit entry as reversed (sets reversed_at timestamp)."""
+def claim_reversal(reverse_token: str, *, user_id: str) -> datetime | None:
+    """Atomically claim the one reversal of the caller's audit entry.
+
+    Sets ``reversed_at`` and returns it, or returns ``None`` when another request
+    already holds or finished the reversal. Database errors propagate: a caller
+    that cannot claim must not run the reverse action.
+    """
+    row = config.get_metadata_store().fetch_one(
+        "UPDATE audit_log SET reversed_at = clock_timestamp() "
+        "WHERE reverse_token = %s AND user_id = %s AND reversed_at IS NULL "
+        "RETURNING reversed_at",
+        (reverse_token, user_id),
+    )
+    return row["reversed_at"] if row else None
+
+
+def release_reversal(reverse_token: str, *, user_id: str, claimed_at: datetime) -> None:
+    """Give back a claim whose reverse action failed, so the user can try again.
+
+    Matches on ``claimed_at`` so it can only undo its own claim. Never raises: the
+    caller is already reporting the reverse action's failure.
+    """
     try:
-        ms = config.get_metadata_store()
-        ms.execute(
-            "UPDATE audit_log SET reversed_at = NOW() WHERE reverse_token = %s",
-            (reverse_token,),
+        config.get_metadata_store().execute(
+            "UPDATE audit_log SET reversed_at = NULL "
+            "WHERE reverse_token = %s AND user_id = %s AND reversed_at = %s",
+            (reverse_token, user_id, claimed_at),
         )
-        return True
     except Exception as exc:
-        _log.error("mark_reversed error: %s", exc)
-        return False
+        _log.error("release_reversal error: %s", exc)

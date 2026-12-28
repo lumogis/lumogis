@@ -318,3 +318,35 @@ def test_cancel_pending_session_end_jobs_marks_matching_pending_dead(_fake_batch
     assert n == 1
     assert _fake_batch_store.rows[j1]["status"] == "dead"
     assert _fake_batch_store.rows[j2]["status"] == "pending"
+
+
+@pytest.mark.parametrize(
+    ("kind", "returned"),
+    [
+        ("ingest_upload", "a sentence for the member"),
+        ("ingest_upload", None),
+        ("rec", "a sentence for the member"),
+    ],
+)
+def test_run_one_tick_passes_ingest_handler_sentence_to_done(
+    monkeypatch, _fake_batch_store, kind: str, returned: str | None
+) -> None:
+    marked: list[dict] = []
+    monkeypatch.setattr(
+        "services.ingest_progress.mark_ingest_job_done", lambda **kw: marked.append(kw)
+    )
+
+    class P(BaseModel):
+        pass
+
+    @batch_queue.register_batch_handler(kind, P)
+    def _h(*, user_id: str, payload: P, job_id: int) -> str | None:
+        return returned
+
+    jid = batch_queue.enqueue(user_id="alice", kind=kind, payload={})
+    assert batch_queue._run_one_tick("worker-x") is True
+    assert _fake_batch_store.rows[jid]["status"] == "done"
+    if kind == "ingest_upload":
+        assert marked == [{"job_id": jid, "user_id": "alice", "status_message": returned}]
+    else:
+        assert marked == []

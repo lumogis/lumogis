@@ -9,12 +9,16 @@
 // What the thread holds after each event is the table in the plan (LUM-1014 § Temporary chat
 // turn model). In short: a failed or stopped *replace* puts the earlier turns back exactly; a
 // failed *new* question stays on screen as "not sent" with Retry; text already streamed is kept.
+// A new question the model itself failed on stays as "error": it did reach the model (LUM-1188).
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { MessageStep } from "../../api/chat";
+import { sendCleaned, type ApprovedText } from "../../api/cleanedChat";
 import type { ApiClient } from "../../api/client";
 import { describeError } from "../../copy/errors";
+import { answerRanWrite } from "./answerMeta";
+import { sendRefusedCopy } from "./cleaned/cleanedWords";
 import { consumeChatStream } from "./ChatStream";
 import {
   EMPTY_ANSWER_COPY,
@@ -46,7 +50,10 @@ export interface TemporaryChat {
   turns: InFlightTurn[];
   streaming: boolean;
   streamStatus: string | null;
-  send(question: string): Promise<void>;
+  /** One id for the whole chat, so that a person keeps the same label (LUM-1127). */
+  chatId: string;
+  /** `cleaned`: send the text the member approved instead (LUM-1127). */
+  send(question: string, cleaned?: ApprovedText): Promise<void>;
   regenerate(): Promise<void>;
   edit(userMessageId: string, question: string): Promise<void>;
   retry(): Promise<void>;
@@ -60,6 +67,7 @@ export function useTemporaryChat(args: UseTemporaryChatArgs): TemporaryChat {
   const { client } = args;
   const [turns, setTurnsState] = useState<InFlightTurn[]>([]);
   const turnsRef = useRef<InFlightTurn[]>([]);
+  const [chatId, setChatId] = useState(() => randomUuid());
   const [streaming, setStreaming] = useState(false);
   const streamingRef = useRef(false);
   const [streamStatus, setStreamStatus] = useState<string | null>(null);
@@ -92,13 +100,13 @@ export function useTemporaryChat(args: UseTemporaryChatArgs): TemporaryChat {
    * a regenerate, a retry): they come back untouched if nothing arrives.
    */
   const run = useCallback(
-    async (question: string, base: InFlightTurn[], replaced: InFlightTurn[], editOf?: string): Promise<void> => {
+    async (question: string, base: InFlightTurn[], replaced: InFlightTurn[], editOf?: string, cleaned?: ApprovedText): Promise<void> => {
       if (streamingRef.current) return;
       const a = argsRef.current;
       const replacing = replaced.length > 0;
       const userMessageId = randomUuid();
       const body = buildTemporaryTurnBody({
-        model: a.model,
+        model: cleaned?.model ?? a.model,
         messages: [...wireHistory(base), { role: "user", content: question }],
       });
       const turn: InFlightTurn = {
@@ -128,42 +136,62 @@ export function useTemporaryChat(args: UseTemporaryChatArgs): TemporaryChat {
       const idled = (): boolean => controller.signal.reason instanceof ChatIdleTimeout;
       let sawDelta = false;
 
-      /** Nothing came: a replace puts the earlier turns back, a new question stays as "not sent". */
-      const failBeforeAnswer = (copy: string | null): void => {
-        if (discarded()) return;
-        if (copy !== null) argsRef.current.onError(copy);
-        if (replacing) {
-          setTurns([...base, ...replaced]);
-          if (editOf !== undefined) argsRef.current.onReopenEdit(editOf, question);
-        } else {
-          patch(userMessageId, { state: "unsent", errorDetail: copy ?? undefined });
-        }
-      };
-      /** Text came, then the stream broke: keep what was written, with Retry. */
-      const failAfterText = (copy: string): void => {
+      /** A write action that ran stays on screen, or the member may run it twice. */
+      const ranWrite = (): boolean =>
+        answerRanWrite(turnsRef.current.find((t) => t.userMessageId === userMessageId) ?? {});
+
+      /** Keep the new turn as failed, with Retry: text came, or there is something to show. */
+      const failKeepingTurn = (copy: string): void => {
         if (discarded()) return;
         argsRef.current.onError(copy);
         patch(userMessageId, { state: "error", errorDetail: copy });
       };
+      /** No answer text came: a replace puts the earlier turns back, a new question stays as "not sent". */
+      const failBeforeAnswer = (copy: string): void => {
+        if (discarded()) return;
+        if (ranWrite()) {
+          failKeepingTurn(copy);
+          return;
+        }
+        argsRef.current.onError(copy);
+        if (replacing) {
+          setTurns([...base, ...replaced]);
+          if (editOf !== undefined) argsRef.current.onReopenEdit(editOf, question);
+        } else if (cleaned !== undefined) {
+          // Its Retry would ask at home: the question goes back to the box instead (LUM-1127).
+          setTurns(base);
+          argsRef.current.onRestoreComposer(question);
+        } else {
+          patch(userMessageId, { state: "unsent", errorDetail: copy });
+        }
+      };
 
       try {
-        const res = await client.fetch("/api/v1/chat/completions", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
-          body: JSON.stringify(body),
-          signal: controller.signal,
-        });
+        const res =
+          cleaned !== undefined
+            ? await sendCleaned(client, cleaned, {}, controller.signal)
+            : await client.fetch("/api/v1/chat/completions", {
+                method: "POST",
+                headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+                body: JSON.stringify(body),
+                signal: controller.signal,
+              });
         watchdog.headers();
         if (!res.ok) {
-          failBeforeAnswer(humaniseChatError(res.status, await readErrorDetail(res)));
+          const detail = await readErrorDetail(res);
+          const refused = cleaned !== undefined ? sendRefusedCopy(res.status, detail) : null;
+          failBeforeAnswer(refused ?? humaniseChatError(res.status, detail));
           return;
         }
         let streamError: string | null = null;
+        let modelError: string | null = null;
         await consumeChatStream(res.body, {
           onActivity: () => watchdog.activity(),
           onContextCitations: (citations) => patch(userMessageId, { sources: sourceItems(citations) }),
           onStatus: (status) => setStreamStatus(status.message),
           onModel: (m: string) => patch(userMessageId, { model: m }),
+          // LUM-878: where the answer is made (the house or cloud under it).
+          onRoute: (route) => patch(userMessageId, { route }),
           onThinking: (delta: string) => {
             watchdog.token();
             const cur = turnsRef.current.find((t) => t.userMessageId === userMessageId);
@@ -174,7 +202,9 @@ export function useTemporaryChat(args: UseTemporaryChatArgs): TemporaryChat {
             patch(userMessageId, { steps: [...(cur?.steps ?? []), step] });
           },
           onDelta: (delta: string) => {
-            if (!sawDelta) {
+            // A blank piece is not an answer: Core sends one after every tool round (LUM-1188).
+            // Nor are zero characters, which `trim` keeps.
+            if (!sawDelta && delta.replaceAll("\0", "").trim() !== "") {
               // The answer has begun: what it replaces is gone for good.
               sawDelta = true;
               setStreamStatus(null);
@@ -182,6 +212,10 @@ export function useTemporaryChat(args: UseTemporaryChatArgs): TemporaryChat {
             watchdog.token();
             const cur = turnsRef.current.find((t) => t.userMessageId === userMessageId);
             patch(userMessageId, { text: (cur?.text ?? "") + delta });
+          },
+          onModelError: (text: string) => {
+            watchdog.token();
+            modelError = text;
           },
           onFinish: (reason) => {
             if (reason === "length") patch(userMessageId, { cutOff: true });
@@ -192,7 +226,7 @@ export function useTemporaryChat(args: UseTemporaryChatArgs): TemporaryChat {
         });
 
         if (idled()) {
-          if (sawDelta) failAfterText(IDLE_TIMEOUT_COPY);
+          if (sawDelta) failKeepingTurn(IDLE_TIMEOUT_COPY);
           else failBeforeAnswer(IDLE_TIMEOUT_COPY);
           return;
         }
@@ -200,9 +234,15 @@ export function useTemporaryChat(args: UseTemporaryChatArgs): TemporaryChat {
           stopped(sawDelta);
           return;
         }
+        if (modelError !== null) {
+          // The sentence is never the turn's text, so it is never sent back as history.
+          if (sawDelta || (!replacing && cleaned === undefined)) failKeepingTurn(modelError);
+          else failBeforeAnswer(modelError);
+          return;
+        }
         if (streamError !== null) {
           const copy = humaniseStreamError(streamError);
-          if (sawDelta) failAfterText(copy);
+          if (sawDelta) failKeepingTurn(copy);
           else failBeforeAnswer(copy);
           return;
         }
@@ -214,13 +254,13 @@ export function useTemporaryChat(args: UseTemporaryChatArgs): TemporaryChat {
         argsRef.current.onAnnounce?.("Lumogis answered");
       } catch (err) {
         if (idled()) {
-          if (sawDelta) failAfterText(IDLE_TIMEOUT_COPY);
+          if (sawDelta) failKeepingTurn(IDLE_TIMEOUT_COPY);
           else failBeforeAnswer(IDLE_TIMEOUT_COPY);
         } else if (controller.signal.aborted) {
           stopped(sawDelta);
         } else {
           const copy = describeError(err, { action: "send your message" }).message;
-          if (sawDelta) failAfterText(copy);
+          if (sawDelta) failKeepingTurn(copy);
           else failBeforeAnswer(copy);
         }
       } finally {
@@ -231,11 +271,11 @@ export function useTemporaryChat(args: UseTemporaryChatArgs): TemporaryChat {
         setStreamStatus(null);
       }
 
-      /** Stop: after text the partial answer stays ("stopped"); before it, nothing changed. */
+      /** Stop: after text or a write action the turn stays ("stopped"); otherwise nothing changed. */
       function stopped(hadText: boolean): void {
         if (discarded()) return;
         argsRef.current.onAnnounce?.("Answer stopped");
-        if (hadText) {
+        if (hadText || ranWrite()) {
           patch(userMessageId, { state: "aborted" });
           return;
         }
@@ -253,11 +293,13 @@ export function useTemporaryChat(args: UseTemporaryChatArgs): TemporaryChat {
 
   // A question that was never sent is dropped by the next send, as in a saved chat.
   const send = useCallback(
-    (question: string) =>
+    (question: string, cleaned?: ApprovedText) =>
       run(
         question,
         turnsRef.current.filter((t) => t.state !== "unsent"),
         [],
+        undefined,
+        cleaned,
       ),
     [run],
   );
@@ -283,8 +325,9 @@ export function useTemporaryChat(args: UseTemporaryChatArgs): TemporaryChat {
   const reset = useCallback((): void => {
     epochRef.current += 1;
     abortRef.current?.abort();
+    setChatId(randomUuid());
     setTurns([]);
   }, [setTurns]);
 
-  return { turns, streaming, streamStatus, send, regenerate, edit, retry, stop, reset };
+  return { chatId, turns, streaming, streamStatus, send, regenerate, edit, retry, stop, reset };
 }

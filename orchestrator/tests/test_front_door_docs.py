@@ -28,10 +28,7 @@ from models.tool_spec import ToolSpec
 from ports.vector_store import VectorStore
 from signals.feed_monitor import SourceConfig
 from tests._public_tree import REPO
-from tests._public_tree import is_dropped
 from tests._public_tree import shipped_markdown
-from tests._public_tree import strip_entries
-from tests._public_tree import template
 
 import config
 
@@ -152,7 +149,7 @@ def _example_files() -> list[Path]:
     return [
         *sorted((REPO / "docs" / "extending").glob("*.md")),
         REPO / "ARCHITECTURE.md",
-        template("CONTRIBUTING-BEGINNERS.md"),
+        REPO / "CONTRIBUTING-BEGINNERS.md",
     ]
 
 
@@ -437,7 +434,6 @@ def test_moved_anchors_resolve():
 
 
 def test_new_pages_ship():
-    entries = strip_entries()
     for rel in (
         "docs/extending/extractors.md",
         "docs/extending/code-extensions.md",
@@ -446,7 +442,6 @@ def test_new_pages_ship():
         ".github/ISSUE_TEMPLATE/config.yml",
     ):
         assert (REPO / rel).is_file(), rel
-        assert not is_dropped(rel, entries), rel
 
 
 def public_make_targets() -> set[str]:
@@ -478,9 +473,9 @@ def test_contributor_docs_cite_real_make_targets():
     files = [
         REPO / "CONTRIBUTING.md",
         REPO / "docs" / "development" / "testing.md",
-        template("AGENTS.md"),
-        template("CONTRIBUTING-BEGINNERS.md"),
-        template("EVALUATION.md"),
+        REPO / "AGENTS.md",
+        REPO / "CONTRIBUTING-BEGINNERS.md",
+        REPO / "EVALUATION.md",
     ]
     assert any(cited_make_targets(_read(p)) for p in files)
     assert [(p.name, x) for p in files for x in make_target_problems(_read(p))] == []
@@ -499,7 +494,7 @@ def chat_retention_problems(guide: str) -> list[str]:
         "Deleting or un-sharing a document later does not change answers already saved",
         "Every earlier version of a message is kept",
         "removes its messages, its summary",
-        "Deleting a member does not yet remove their chats",
+        "Deleting a member deletes their chats",
     )
     return [f"missing: {fact}" for fact in facts if fact not in section]
 
@@ -507,6 +502,206 @@ def chat_retention_problems(guide: str) -> list[str]:
 def test_chat_retention_facts_kept():
     assert chat_retention_problems(_read(CHATS_GUIDE)) == []
     assert "docs/guides/what-lumogis-knows.md#your-chats" in _read(REPO / "SECURITY.md")
+
+
+# ---------------------------------------------------------------- file types
+
+
+def extractor_extensions() -> set[str]:
+    """Every ``@extractor`` extension, read from source so an adapter whose library is
+    missing here, or one switched off by config, still counts."""
+    found: set[str] = set()
+    for path in (REPO / "orchestrator" / "adapters").glob("*.py"):
+        for node in ast.walk(ast.parse(_read(path))):
+            if isinstance(node, ast.Call) and _name_of(node.func) == "extractor":
+                found.update(a.value for a in node.args if isinstance(a, ast.Constant))
+    return found
+
+
+def file_type_problems(readme: str) -> list[str]:
+    row = re.search(r"^\| Documents \| (.*)$", readme, re.M)
+    if row is None:
+        return ["no Documents row"]
+    listed = set(re.findall(r"`(\.[a-z0-9]+)`", row.group(1)))
+    supported = extractor_extensions()
+    return [f"README does not list {x}" for x in sorted(supported - listed)] + [
+        f"README lists {x}, which no extractor reads" for x in sorted(listed - supported)
+    ]
+
+
+def test_readme_lists_every_supported_file_type():
+    assert ".pdf" in extractor_extensions()
+    assert file_type_problems(_read(REPO / "README.md")) == []
+
+
+# ---------------------------------------------------------------- README pictures
+
+README_PICTURES = tuple(f"branding/screenshots/{n}.png" for n in ("chat", "library", "phone"))
+PICTURE_MAX_BYTES = 500_000
+
+
+def markdown_images(markdown: str) -> list[tuple[str, str]]:
+    """``(alt, source)`` of every Markdown image and ``<img>``."""
+    text = _prose(markdown)
+    found = re.findall(r"!\[([^\]]*)\]\(\s*([^)\s]+)[^)]*\)", text)
+    for tag in re.findall(r"<img\b[^>]*>", text, re.I):
+        attrs = dict(re.findall(r'(\w+)\s*=\s*"([^"]*)"', tag))
+        found.append((attrs.get("alt", ""), attrs.get("src", "")))
+    return found
+
+
+def readme_picture_problems(readme: str) -> list[str]:
+    images = markdown_images(readme)
+    sources = {source for _, source in images}
+    problems = [f"README does not show {p}" for p in README_PICTURES if p not in sources]
+    for alt, source in images:
+        if re.match(r"[a-z]+:", source):
+            continue
+        path = REPO / source
+        if not alt.strip():
+            problems.append(f"{source}: no alt text")
+        if source.lower().endswith(".gif"):
+            problems.append(f"{source}: no GIFs")
+        if not path.is_file():
+            problems.append(f"{source}: no such file")
+        elif path.stat().st_size > PICTURE_MAX_BYTES:
+            problems.append(f"{source}: larger than {PICTURE_MAX_BYTES} bytes")
+    return problems
+
+
+def test_readme_pictures():
+    assert readme_picture_problems(_read(REPO / "README.md")) == []
+
+
+# ---------------------------------------------------------------- install commands
+
+# Pages with commands a reader copies; the first two hold the household install commands,
+# the last two the contributor's copy of ``.env.example``.
+INSTALL_PAGES = (
+    "README.md",
+    "docs/deployment/quickstart.md",
+    "docs/deployment/upgrading.md",
+    "CONTRIBUTING.md",
+    "CONTRIBUTING-BEGINNERS.md",
+)
+_ENV_FILE = r"""["']?(?:\./)?\.env["']?(?![\w./-])"""
+# ``curl``, ``wget``, ``cp`` or ``>`` writing ``.env``; reading ``example.env``, appending
+# or ``diff .env -`` doesn't match.
+WRITES_ENV = re.compile(
+    r"(?:\bcurl\b.*?(?:\s-[A-Za-z]*o\s*|--output[ =])"
+    r"|\bwget\b.*?(?:\s-[A-Za-z]*O\s*|--output-document[ =])"
+    r"|(?<![>\d])>(?!>)\s*)" + _ENV_FILE + r"|\bcp\b[^&|;]*\s" + _ENV_FILE + r"\s*(?=$|[&|;#])"
+)
+INSTALL_FOLDER = "mkdir -p ~/lumogis && cd ~/lumogis"
+MAKES_LUMOGIS_FOLDER = re.compile(r"""\bmkdir\s+(?:-p\s+)?["']?(?:\./|~/)?lumogis\b(?![-/])""")
+
+
+def fenced_lines(markdown: str) -> list[str]:
+    fence = re.compile(r"^([ \t]*)```[^\n]*\n(.*?)^\1```", re.M | re.S)
+    return [
+        line.strip() for match in fence.finditer(markdown) for line in match.group(2).split("\n")
+    ]
+
+
+def env_writing_lines(markdown: str) -> list[str]:
+    return [line for line in fenced_lines(markdown) if WRITES_ENV.search(line)]
+
+
+def env_overwrite_problems(markdown: str) -> list[str]:
+    """``.env`` holds the key for saved passwords: a second run must not replace it."""
+    return [
+        f"can overwrite .env: {line}"
+        for line in env_writing_lines(markdown)
+        if not line.startswith("[ -f .env ] ||")
+    ]
+
+
+def install_folder_problems(markdown: str) -> list[str]:
+    """Pasted twice, a relative ``mkdir`` leaves the reader in the parent folder."""
+    return [
+        f"install folder without a fixed place: {line}"
+        for line in fenced_lines(markdown)
+        if MAKES_LUMOGIS_FOLDER.search(line) and line != INSTALL_FOLDER
+    ]
+
+
+def windows_install_problems(markdown: str) -> list[str]:
+    """Lumogis can't start from a Windows folder, so Windows readers are sent to WSL."""
+    return [] if "`wsl --install`" in markdown else ["does not name `wsl --install`"]
+
+
+@pytest.mark.parametrize("page", INSTALL_PAGES)
+def test_install_never_overwrites_env(page):
+    text = _read(REPO / page)
+    if page != "docs/deployment/upgrading.md":
+        assert env_writing_lines(text)
+    assert env_overwrite_problems(text) == []
+
+
+@pytest.mark.parametrize("page", INSTALL_PAGES)
+def test_install_folder_has_a_fixed_place(page):
+    text = _read(REPO / page)
+    if page in INSTALL_PAGES[:2]:
+        assert INSTALL_FOLDER in fenced_lines(text)
+    assert install_folder_problems(text) == []
+
+
+@pytest.mark.parametrize("page", INSTALL_PAGES[:2])
+def test_windows_readers_are_sent_to_wsl(page):
+    assert windows_install_problems(_read(REPO / page)) == []
+
+
+# ---------------------------------------------------------------- font licences
+
+FONT_LICENCES = {"syne": "OFL-Syne.txt", "martian-mono": "OFL-Martian-Mono.txt"}
+NOT_SOURCE = {"node_modules", "dist", "test-results", "target"}
+
+
+def font_licence_problems(folder: Path) -> list[str]:
+    problems = []
+    for font in sorted(folder.glob("*.woff2")):
+        family = next((f for f in FONT_LICENCES if font.name.startswith(f"{f}-")), None)
+        if family is None:
+            problems.append(f"{font.name}: unknown font family, add its licence")
+            continue
+        licence = folder / FONT_LICENCES[family]
+        if not licence.is_file() or "SIL OPEN FONT LICENSE Version 1.1" not in _read(licence):
+            problems.append(f"{font.name}: no {licence.name} beside it")
+    return problems
+
+
+def test_font_folders_carry_their_licence():
+    folders = {
+        p.parent
+        for p in (REPO / "clients").rglob("*.woff2")
+        if not NOT_SOURCE & set(p.relative_to(REPO).parts)
+    }
+    assert folders
+    assert [x for folder in sorted(folders) for x in font_licence_problems(folder)] == []
+
+
+@pytest.mark.parametrize(
+    ("files", "problem"),
+    [
+        ({"syne-latin-600-normal.woff2": ""}, "no OFL-Syne.txt"),
+        ({"syne-a.woff2": "", "OFL-Syne.txt": "Apache"}, "no OFL-Syne.txt"),
+        ({"comic-a.woff2": ""}, "unknown font family"),
+    ],
+)
+def test_font_licence_check_catches_planted_drift(tmp_path, files, problem):
+    for name, text in files.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    assert any(problem in x for x in font_licence_problems(tmp_path))
+
+
+# ---------------------------------------------------------------- where to ask
+
+DISCUSSIONS = "](https://github.com/lumogis/lumogis/discussions)"
+
+
+@pytest.mark.parametrize("page", ["README.md", "docs/help.md"])
+def test_readme_says_where_to_ask(page):
+    assert DISCUSSIONS in _read(REPO / page)
 
 
 # ---------------------------------------------------------------- planted drift
@@ -571,12 +766,37 @@ def _anchor_case(source: str) -> list[str]:
             "[x](CONTRIBUTING.md#how-to-write-a-new-extractor)",
             "no heading for CONTRIBUTING.md#how-to-write-a-new-extractor",
         ),
-        (make_target_problems, "Run `make adr-check`.", "make adr-check is not in the Makefile"),
+        (file_type_problems, "| Documents | PDF (`.pdf`) |", "README does not list .docx"),
+        (file_type_problems, "| Documents | `.xyz` |", "README lists .xyz"),
+        (
+            make_target_problems,
+            "Run `make no-such-target`.",
+            "make no-such-target is not in the Makefile",
+        ),
         (
             chat_retention_problems,
             "x\n## Your chats\n\nTemporary chat, version.\n",
             "missing: Deleting or un-sharing",
         ),
+        (readme_picture_problems, "![a](branding/demo.gif)", "no GIFs"),
+        (readme_picture_problems, "![](branding/readme-banner.svg)", "no alt text"),
+        (readme_picture_problems, '<img src="branding/none.png" alt="x">', "no such file"),
+        (readme_picture_problems, "nothing", "does not show branding/screenshots/chat.png"),
+        (env_overwrite_problems, "```bash\ncurl -fsSL -o .env https://x/example.env\n```", "can"),
+        (env_overwrite_problems, "  ```bash\n  curl -fsSLo .env https://x\n  ```", "can"),
+        (env_overwrite_problems, "```bash\ncurl https://x/example.env > .env\n```", "can"),
+        (env_overwrite_problems, "```bash\nwget -O .env https://x/example.env\n```", "can"),
+        (env_overwrite_problems, "```bash\nwget -qO ./.env https://x\n```", "can"),
+        (env_overwrite_problems, "```bash\ncp .env.example .env\n```", "can"),
+        (
+            env_overwrite_problems,
+            '```bash\ncp .env.example "./.env" && docker compose up -d\n```',
+            "can",
+        ),
+        (env_overwrite_problems, "```bash\ncurl -fsSL -o './.env' https://x\n```", "can"),
+        (install_folder_problems, "```bash\nmkdir lumogis && cd lumogis\n```", "fixed place"),
+        (install_folder_problems, "```bash\nmkdir -p ./lumogis\n```", "fixed place"),
+        (windows_install_problems, "Use PowerShell.", "does not name"),
     ],
 )
 def test_checks_catch_planted_drift(check, bad, problem):

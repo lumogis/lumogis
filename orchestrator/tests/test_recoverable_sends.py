@@ -135,6 +135,14 @@ def _auth_disabled(monkeypatch):
     )
 
 
+@pytest.fixture(autouse=True)
+def _empty_approvals_limiter():
+    """The bucket is per process, so other files' calls would count here."""
+    from routes.api_v1.approvals import _approval_calls
+
+    _approval_calls.clear()
+
+
 @pytest.fixture
 def store():
     s = RecoveryStore()
@@ -528,3 +536,168 @@ def test_listing_omits_another_users_rows(store, client):
     mine = store.add_dead_send(user_id="default")
     items = client.get("/api/v1/approvals/recoverable-sends").json()["items"]
     assert [i["proposal_id"] for i in items] == [mine]
+
+
+# --------------------------------------------------------------------------- #
+# A partly sent mail: the draft is only for those who did not get it.
+
+
+@pytest.fixture
+def mailbox(monkeypatch):
+    """The signal behind a reply or forward, and the mailbox's own address."""
+    from types import SimpleNamespace
+
+    from actions.handlers import smtp_send
+    from routes.api_v1 import email_send
+
+    from services import email_credentials
+
+    own = {"address": "me@example.com"}
+    owned = email_send.OwnedSignal(SimpleNamespace(id="src-1"), 100, 7)
+    monkeypatch.setattr(email_send, "_assert_owned_signal", lambda sid, uid: owned)
+    monkeypatch.setattr(
+        smtp_send,
+        "_signal_row",
+        lambda sid: {
+            "from_addr": "noreply@example.com",
+            "reply_to": own["reply_to"],
+            "title": "Hi",
+        },
+    )
+    monkeypatch.setattr(
+        email_credentials, "mailbox_account_address", lambda uid, *, instance: own["address"]
+    )
+    own["reply_to"] = ["billing@example.com"]
+    return own
+
+
+def _partly_sent(store, payload, refused, delivered, action="email_compose"):
+    pid = store.add_dead_send(
+        action_name=action, payload=payload, error=f"recipients refused: {', '.join(refused)}"
+    )
+    store.sent_log.append(
+        {
+            "proposal_id": pid,
+            "user_id": "default",
+            "to_addrs": delivered,
+            "cc_addrs": [],
+            "bcc_addrs": [],
+            "sent_at": NOW,
+        }
+    )
+    return pid
+
+
+def _draft(client, saved, pid):
+    r = client.post(f"/api/v1/approvals/recoverable-sends/{pid}/save-draft")
+    assert r.status_code == 200, r.text
+    return saved[0]["payload"]
+
+
+_SEND = {"source_id": "src-1", "subject": "Dinner", "body": "hi"}
+_A, _B, _C = "a@example.com", "b@example.com", "c@example.com"
+
+
+def test_draft_of_a_partly_sent_mail_keeps_each_refused_address_in_its_field(store, client, saved):
+    pid = _partly_sent(
+        store,
+        {
+            **_SEND,
+            "to": [_A, "B@Example.com"],
+            "cc": [_C, "d@example.com"],
+            "bcc": ["e@example.org"],
+        },
+        refused=[_B, _C, "e@example.org"],
+        delivered=[_A, "d@example.com"],
+    )
+    draft = _draft(client, saved, pid)
+    assert (draft["to"], draft["cc"], draft["bcc"]) == (["B@Example.com"], [_C], ["e@example.org"])
+
+
+def test_refused_cc_addresses_move_to_to(store, client, saved):
+    pid = _partly_sent(store, {**_SEND, "to": [_A], "cc": [_C]}, refused=[_C], delivered=[_A])
+    draft = _draft(client, saved, pid)
+    assert (draft["to"], draft["cc"], draft["bcc"]) == ([_C], [], [])
+
+
+def test_refused_bcc_addresses_never_see_each_other(store, client, saved, mailbox):
+    pid = _partly_sent(store, {**_SEND, "to": [_A], "bcc": [_B, _C]}, [_B, _C], [_A])
+    draft = _draft(client, saved, pid)
+    assert (draft["to"], draft["cc"], draft["bcc"]) == (["me@example.com"], [], [_B, _C])
+
+
+def test_bcc_only_without_an_own_address_cannot_be_saved(store, client, saved, mailbox):
+    mailbox["address"] = None
+    pid = _partly_sent(store, {**_SEND, "to": [_A], "bcc": [_B]}, [_B], [_A])
+    r = client.post(f"/api/v1/approvals/recoverable-sends/{pid}/save-draft")
+    assert r.status_code == 422
+    assert r.json()["detail"]["error"] == "unsaveable_payload"
+    assert saved == []
+
+
+def test_draft_of_a_partly_sent_reply_is_a_new_mail_to_the_missing(store, client, saved, mailbox):
+    mailbox["reply_to"] = ["billing@example.com", "help@example.com"]
+    pid = _partly_sent(
+        store,
+        {"signal_id": "sig-9", "body": "ok", "cc": [_C]},
+        refused=["help@example.com"],
+        delivered=["billing@example.com", _C],
+        action="email_reply",
+    )
+    draft = _draft(client, saved, pid)
+    assert "signal_id" not in draft
+    assert draft["source_id"] == "src-1"
+    assert draft["subject"] == "Re: Hi"
+    assert (draft["to"], draft["cc"], draft["bcc"]) == (["help@example.com"], [], [])
+
+
+def test_draft_of_a_partly_sent_forward_stays_a_forward(store, client, saved, mailbox):
+    pid = _partly_sent(
+        store,
+        {"signal_id": "sig-9", "body": "fyi", "to": [_A, _B], "forward_part_indexes": [2]},
+        refused=[_B],
+        delivered=[_A],
+        action="email_forward",
+    )
+    draft = _draft(client, saved, pid)
+    assert draft["signal_id"] == "sig-9"
+    assert draft["forward_part_indexes"] == [2]
+    assert draft["to"] == [_B]
+
+
+def _partly_sent_without_log(store, payload, refused, action="email_compose"):
+    return store.add_dead_send(
+        action_name=action, payload=payload, error=f"recipients refused: {', '.join(refused)}"
+    )
+
+
+def test_without_a_log_row_the_draft_is_only_for_the_refused(store, client, saved):
+    pid = _partly_sent_without_log(
+        store,
+        {
+            **_SEND,
+            "to": [_A, "B@Example.com"],
+            "cc": [_C, "d@example.com"],
+            "bcc": ["e@example.org", "f@example.org"],
+        },
+        refused=[_B, _C, "e@example.org"],
+    )
+    draft = _draft(client, saved, pid)
+    assert (draft["to"], draft["cc"], draft["bcc"]) == (["B@Example.com"], [_C], ["e@example.org"])
+
+
+def test_without_a_log_row_a_reply_draft_is_only_for_the_refused(store, client, saved, mailbox):
+    pid = _partly_sent_without_log(
+        store,
+        {"signal_id": "sig-9", "body": "ok", "cc": [_C]},
+        refused=[_C],
+        action="email_reply",
+    )
+    draft = _draft(client, saved, pid)
+    assert (draft["to"], draft["cc"], draft["bcc"]) == ([_C], [], [])
+
+
+def test_a_partly_sent_mail_without_a_subject_can_be_saved(store, client, saved):
+    pid = _partly_sent(store, {**_SEND, "subject": "", "to": [_A, _B]}, [_B], [_A])
+    draft = _draft(client, saved, pid)
+    assert (draft["to"], draft["subject"]) == ([_B], "")

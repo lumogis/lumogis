@@ -12,6 +12,7 @@ import { useState } from "react";
 
 import {
   applyIntegrityAction,
+  downloadIntegrityExport,
   downloadIntegrityFile,
   FINDING_KINDS,
   getIntegritySummary,
@@ -65,7 +66,15 @@ const CONFIRM: Record<RowAction, { title: string; confirm: string }> = {
   remove: { title: "Remove this?", confirm: "Remove" },
 };
 
+/** Shared text an earlier un-share left in search; the document itself is fine. */
+function isSharedCopy(f: IntegrityFinding): boolean {
+  return f.detail["shared_copy"] === true;
+}
+
 function removeText(f: IntegrityFinding): string {
+  if (isSharedCopy(f)) {
+    return "The shared text is removed from search. The document itself stays with its owner.";
+  }
   switch (f.kind) {
     case "file_untracked":
       return "The file is moved to integrity-removed in the workspace and stays in backups until you delete that folder. Nothing is deleted.";
@@ -82,6 +91,9 @@ function describe(f: IntegrityFinding): string {
   const reason = f.detail["reason"];
   if (f.kind === "file_untracked" && reason === "ingest_failed") {
     return "This file was uploaded but could not be indexed.";
+  }
+  if (isSharedCopy(f)) {
+    return "This document is no longer shared, but the household can still find its text.";
   }
   return KIND_SENTENCE[f.kind];
 }
@@ -145,6 +157,18 @@ export function AdminIntegrityView(): JSX.Element {
     },
   });
 
+  const exportCsv = useMutation({
+    mutationFn: () => downloadIntegrityExport(client, { kind }),
+    onSuccess: ({ truncatedAt }) => {
+      setMessage(
+        truncatedAt === null
+          ? null
+          : { tone: "ok", text: `The file holds the newest ${truncatedAt.toLocaleString()} items.` },
+      );
+    },
+    onError: (e) => setMessage({ tone: "error", text: integrityErrorText(e) }),
+  });
+
   const download = useMutation({
     mutationFn: (f: IntegrityFinding) => downloadIntegrityFile(client, f.id, fileName(f.path)),
     onError: (e) => setMessage({ tone: "error", text: integrityErrorText(e) }),
@@ -164,6 +188,7 @@ export function AdminIntegrityView(): JSX.Element {
   const s = summary.data;
   const shown: IntegrityFinding[] = findings.data?.pages.flatMap((p) => p.findings) ?? [];
   const total = FINDING_KINDS.reduce((n, k) => n + (s.open_counts[k] ?? 0), 0);
+  const shownCount = kind ? (s.open_counts[kind] ?? 0) : total;
   const deletedFiles = s.last_run?.counts.stats.deleted_document_files ?? 0;
   const last = s.last_run;
 
@@ -238,6 +263,17 @@ export function AdminIntegrityView(): JSX.Element {
               {`${KIND_LABEL[k]} (${s.open_counts[k] ?? 0})`}
             </Button>
           ))}
+        </div>
+        <div className="mb-3">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={exportCsv.isPending || shownCount === 0}
+            onClick={() => exportCsv.mutate()}
+          >
+            Download CSV
+          </Button>
         </div>
 
         {findings.isPending ? (

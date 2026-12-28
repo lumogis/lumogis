@@ -6,7 +6,7 @@
 // for drafts and the outbox; only the network and the push objects are stubbed.
 
 import { StrictMode, useEffect, type ReactNode } from "react";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, useMutation, useQueryClient } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiClient } from "../../src/api/client";
 import { INVITE_ONBOARDING_STORAGE_KEY } from "../../src/api/invites";
+import { SIGN_OUT_PENDING_KEY } from "../../src/api/pendingSignOut";
 import { AccessTokenStore } from "../../src/api/tokens";
 import { AuthProvider, RequireAuth, useAuth, type AuthValue } from "../../src/auth/AuthProvider";
 import {
@@ -34,9 +35,12 @@ import {
 import { randomUuid } from "../../src/util/uuid";
 import * as draftsModule from "../../src/pwa/drafts";
 import { getDraft, makeCaptureDraftKey, makeChatDraftKey, setDraft } from "../../src/pwa/drafts";
+import { hideAndReload } from "../../src/auth/reloadPage";
 import { jsonResponse } from "../helpers/jsonResponse";
-import { installServiceWorker, removeServiceWorker } from "../helpers/serviceWorkerStub";
+import { allowNotifications, installServiceWorker, removeServiceWorker } from "../helpers/serviceWorkerStub";
 import { seedSignedInDevice } from "../helpers/signedInDevice";
+
+vi.mock("../../src/auth/reloadPage", () => ({ hideAndReload: vi.fn() }));
 
 const A = { id: "u-a", email: "a@home.lan", role: "user" as const };
 const B = { id: "u-b", email: "b@home.lan", role: "user" as const };
@@ -214,6 +218,7 @@ function loginFormVisible(): boolean {
 beforeEach(async () => {
   originalFetch = globalThis.fetch;
   await clearIdb();
+  vi.mocked(hideAndReload).mockClear();
 });
 
 afterEach(() => {
@@ -259,7 +264,7 @@ describe("sign-out hands the next member a clean device", () => {
     expect((await listDeviceNotes(A.id)).map((m) => m.local_capture_id).sort()).toEqual([...outboxIds].sort());
   });
 
-  it("logout order: push subscribe → DELETE → unsubscribe → /auth/logout", async () => {
+  it("logout order: push DELETE by endpoint → unsubscribe → /auth/logout", async () => {
     const order: string[] = [];
     const push = installServiceWorker();
     push.unsubscribe.mockImplementation(async () => {
@@ -269,8 +274,7 @@ describe("sign-out hands the next member a clean device", () => {
     const net = makeNet();
     net.other = (c) => {
       order.push(`${c.method} ${c.path}`);
-      if (c.path === "/api/v1/notifications/subscribe") return jsonResponse(200, { id: 9, already_existed: true });
-      return new Response(null, { status: 204 });
+      return jsonResponse(200, { id: 9, notify_on_signals: false, notify_on_shared_scope: true });
     };
     net.logout = () => {
       order.push("POST /api/v1/auth/logout");
@@ -282,20 +286,18 @@ describe("sign-out hands the next member a clean device", () => {
     await signOut(env);
 
     expect(order).toEqual([
-      "POST /api/v1/notifications/subscribe",
-      "DELETE /api/v1/notifications/subscriptions/9",
+      "DELETE /api/v1/notifications/subscriptions",
       "unsubscribe",
       "POST /api/v1/auth/logout",
     ]);
   });
 
   it.each([
-    ["the subscribe call rejects", (n: Net) => (n.other = () => Promise.reject(new TypeError("network")))],
+    ["the DELETE call rejects", (n: Net) => (n.other = () => Promise.reject(new TypeError("network")))],
     [
       "DELETE answers 500",
       (n: Net) =>
-        (n.other = (c) =>
-          c.method === "DELETE" ? jsonResponse(500, {}) : jsonResponse(200, { id: 1, already_existed: true })),
+        (n.other = () => jsonResponse(500, {})),
     ],
     ["unsubscribe throws", (_n: Net, push: ReturnType<typeof installServiceWorker>) => push.unsubscribe.mockRejectedValue(new Error("x"))],
   ])("each failing push step still lets logout finish: %s", async (_name, arrange) => {
@@ -347,7 +349,11 @@ describe("sign-out hands the next member a clean device", () => {
     const env = mount({ net, startAs: A });
     await screen.findByTestId("child");
     await setDraft(makeChatDraftKey("t-a"), "draft");
+    let probed = false;
     net.logout = async () => {
+      // The second POST is the one the refresh below sends first (LUM-933): it just answers.
+      if (probed) return jsonResponse(200, {});
+      probed = true;
       // The session is already revoked: an authenticated call 401s, refresh fails.
       await env.client.fetch("/api/v1/auth/me", { headers: { Authorization: "Bearer stale" } });
       return jsonResponse(200, {});
@@ -397,10 +403,7 @@ describe("sign-out hands the next member a clean device", () => {
   it("a double-tap on Sign out runs one teardown and one /auth/logout", async () => {
     installServiceWorker();
     const net = makeNet();
-    net.other = (c) =>
-      c.path === "/api/v1/notifications/subscribe"
-        ? jsonResponse(200, { id: 3, already_existed: true })
-        : new Response(null, { status: 204 });
+    net.other = () => jsonResponse(200, { id: 3, notify_on_signals: false, notify_on_shared_scope: true });
     const env = mount({ net, startAs: A });
     await screen.findByTestId("child");
 
@@ -410,7 +413,7 @@ describe("sign-out hands the next member a clean device", () => {
     await waitFor(() => expect(loginFormVisible()).toBe(true));
     await Promise.all([p1, p2]);
 
-    expect(net.calls.filter((c) => c.path === "/api/v1/notifications/subscribe")).toHaveLength(1);
+    expect(net.calls.filter((c) => c.path === "/api/v1/notifications/subscriptions")).toHaveLength(1);
     expect(net.calls.filter((c) => c.path === "/api/v1/auth/logout")).toHaveLength(1);
   });
 
@@ -433,10 +436,10 @@ describe("sign-out hands the next member a clean device", () => {
       }
       if (c.path === "/api/v1/me/privacy-mode") {
         return jsonResponse(200, {
-          instance: { privacy_mode: "local_only", privacy_mode_locked: false, privacy_effective: "local_only" },
+          instance: { privacy_mode: "local_only", privacy_effective: "local_only" },
           user_restriction: "inherit",
           privacy_effective: "local_only",
-          can_allow_cloud: false,
+          choices: ["local_only"],
         });
       }
       return jsonResponse(404, {});
@@ -992,5 +995,251 @@ describe("a previous member's in-flight mutation cannot write into the next memb
       await new Promise((r) => setTimeout(r, 0));
     });
     expect(env.qc.current!.getQueryData(PREFS_KEY)).toEqual({ quiet_hours: "B's quiet hours" });
+  });
+});
+
+describe("a tab that comes back after its session ended (LUM-933)", () => {
+  function comeBack(persisted: boolean): void {
+    const ev = new Event("pageshow");
+    Object.defineProperty(ev, "persisted", { value: persisted });
+    act(() => {
+      window.dispatchEvent(ev);
+    });
+  }
+
+  it.each([
+    ["another member signed in", () => localStorage.setItem(LAST_SIGNED_IN_USER_KEY, B.id)],
+    ["the member signed out elsewhere", () => localStorage.setItem(SIGNED_OUT_PING_KEY, "a-new-nonce")],
+  ])("restored from the back/forward cache after %s: drops the session and reloads at once", async (_name, change) => {
+    const env = mount({ startAs: A });
+    await screen.findByTestId("child");
+    change(); // written by another page; a cached page gets no `storage` event
+    comeBack(true);
+    // Synchronous: before the browser paints the restored page again.
+    expect(hideAndReload).toHaveBeenCalledTimes(1);
+    expect(env.tokens.get()).toBeNull();
+    expect(env.client.getSessionUserId()).toBeNull();
+    comeBack(true);
+    expect(hideAndReload).toHaveBeenCalledTimes(1);
+  });
+
+  it("a frozen tab is checked when it becomes visible", async () => {
+    mount({ startAs: A });
+    await screen.findByTestId("child");
+    localStorage.setItem(LAST_SIGNED_IN_USER_KEY, B.id);
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(hideAndReload).toHaveBeenCalledTimes(1);
+  });
+
+  it("does nothing for the same member, on a first load, or on the sign-in form", async () => {
+    const env = mount({ startAs: A });
+    await screen.findByTestId("child");
+    comeBack(true);
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    localStorage.setItem(LAST_SIGNED_IN_USER_KEY, B.id);
+    comeBack(false);
+    localStorage.setItem(LAST_SIGNED_IN_USER_KEY, A.id);
+    await signOut(env);
+    comeBack(true);
+    expect(hideAndReload).not.toHaveBeenCalled();
+  });
+});
+
+describe("the reload of a returning tab (LUM-933)", () => {
+  function comeBack(): void {
+    const ev = new Event("pageshow");
+    Object.defineProperty(ev, "persisted", { value: true });
+    act(() => {
+      window.dispatchEvent(ev);
+    });
+  }
+
+  /** A's tab, then what other pages did meanwhile, then the reload it asks for, as B. */
+  async function returnAndBootAsB(meanwhile: () => void): Promise<{ unsubscribe: ReturnType<typeof vi.fn> }> {
+    const push = installServiceWorker();
+    const net = makeNet();
+    mount({ net, startAs: A });
+    await screen.findByTestId("child");
+    sessionStorage.setItem(THREADS_KEY, JSON.stringify({ v: 1, threads: [{ id: "t-a" }] }));
+    await setDraft(makeChatDraftKey("t-b"), "unsent");
+    meanwhile();
+    comeBack();
+    expect(hideAndReload).toHaveBeenCalledTimes(1);
+
+    cleanup(); // the reload: storage stays, memory goes
+    net.refresh = () => jsonResponse(200, loginBody(B));
+    mount({ net, startAs: null, skipRefreshOnMount: false });
+    expect(await screen.findByTestId("child")).toHaveTextContent(B.email);
+    expect(sessionStorage.getItem(THREADS_KEY)).toBeNull();
+    return push;
+  }
+
+  it("leaves the present member's drafts and push alone", async () => {
+    const push = await returnAndBootAsB(() => localStorage.setItem(LAST_SIGNED_IN_USER_KEY, B.id));
+    expect(await getDraft(makeChatDraftKey("t-b"))).toBe("unsent");
+    expect(push.unsubscribe).not.toHaveBeenCalled();
+  });
+
+  it("still wipes when this browser's marker is not the member who is signed in now", async () => {
+    // A signed out elsewhere and nobody has finished signing in: the marker still says A.
+    const push = await returnAndBootAsB(() => localStorage.setItem(SIGNED_OUT_PING_KEY, "a-new-nonce"));
+    expect(await getDraft(makeChatDraftKey("t-b"))).toBeUndefined();
+    expect(push.unsubscribe).toHaveBeenCalled();
+  });
+});
+
+describe("push comes back for the member who had it on (LUM-933)", () => {
+  it("A logs out, B signs in and gets nothing, A signs in and is subscribed again", async () => {
+    installServiceWorker();
+    allowNotifications();
+    const net = makeNet();
+    const subscribes: Array<{ auth: string | null; body: unknown }> = [];
+    net.other = (c, init) => {
+      if (c.path.endsWith("/vapid-public-key")) return jsonResponse(200, { public_key: "AQI" });
+      if (c.path.endsWith("/notifications/subscribe")) {
+        subscribes.push({ auth: c.auth, body: JSON.parse(String(init?.body)) });
+        return jsonResponse(201, { id: 2, already_existed: false });
+      }
+      // Only A has a row in this browser.
+      return c.auth === "Bearer tok-a"
+        ? jsonResponse(200, { id: 1, notify_on_signals: true, notify_on_shared_scope: true })
+        : jsonResponse(404, {});
+    };
+    const env = mount({ net, startAs: A });
+    await screen.findByTestId("child");
+    await signOut(env);
+
+    await signIn(env, "b@home.lan");
+    await signOut(env);
+    expect(subscribes).toEqual([]);
+
+    await signIn(env, "a@home.lan");
+    await waitFor(() => expect(subscribes).toHaveLength(1));
+    expect(subscribes[0]).toMatchObject({ auth: "Bearer tok-a", body: { notify_on_signals: true } });
+  });
+});
+
+describe("a sign-out Core never received is sent before any session is restored (LUM-933)", () => {
+  /** The HttpOnly refresh cookie survives until `/logout` answers. */
+  function cookieNet(logoutAnswer: () => Response): { net: Net; core: { down: boolean } } {
+    const net = makeNet();
+    const core = { down: true };
+    let cookie = true;
+    net.refresh = () => (cookie ? jsonResponse(200, loginBody(A)) : jsonResponse(401, { detail: "no session" }));
+    net.logout = () => {
+      if (core.down) return logoutAnswer();
+      cookie = false;
+      return jsonResponse(200, {});
+    };
+    net.other = (c) =>
+      c.path === "/api/v1/setup/status" ? jsonResponse(200, { needs_setup: false }) : jsonResponse(404, {});
+    return { net, core };
+  }
+
+  function loadAgain(net: Net): Env {
+    cleanup();
+    net.calls.length = 0;
+    return mount({ net, startAs: null, skipRefreshOnMount: false });
+  }
+
+  const paths = (net: Net): string[] => net.calls.map((c) => c.path);
+
+  it.each([
+    [
+      "no connection",
+      (): Response => {
+        throw new TypeError("Failed to fetch");
+      },
+    ],
+    ["a 503", (): Response => jsonResponse(503, {})],
+  ])("%s at sign-out: later loads never restore the session, and send the sign-out first", async (_name, answer) => {
+    const { net, core } = cookieNet(answer);
+    await signOut(mount({ net, startAs: A }));
+
+    loadAgain(net); // Core still cannot take the sign-out
+    await waitFor(() => expect(loginFormVisible()).toBe(true));
+    expect(paths(net)).toContain("/api/v1/auth/logout");
+    expect(paths(net)).not.toContain("/api/v1/auth/refresh");
+
+    core.down = false;
+    loadAgain(net);
+    await waitFor(() => expect(loginFormVisible()).toBe(true));
+    expect(paths(net).slice(0, 2)).toEqual(["/api/v1/auth/logout", "/api/v1/auth/refresh"]);
+
+    loadAgain(net); // sent once: nothing is left to send
+    await waitFor(() => expect(loginFormVisible()).toBe(true));
+    expect(paths(net)).not.toContain("/api/v1/auth/logout");
+  });
+
+  it("a tab closed during the push teardown still leaves the sign-out to be sent", async () => {
+    installServiceWorker();
+    const { net, core } = cookieNet(() => jsonResponse(503, {}));
+    net.other = () => new Promise<Response>(() => {}); // the push DELETE never answers
+    const env = mount({ net, startAs: A });
+    await screen.findByTestId("child");
+    act(() => {
+      void env.auth.current!.logout();
+    });
+    await waitFor(() => expect(paths(net)).toContain("/api/v1/notifications/subscriptions"));
+    expect(paths(net)).not.toContain("/api/v1/auth/logout");
+
+    core.down = false;
+    net.other = () => jsonResponse(200, { needs_setup: false });
+    loadAgain(net);
+    await waitFor(() => expect(loginFormVisible()).toBe(true));
+    expect(paths(net).slice(0, 2)).toEqual(["/api/v1/auth/logout", "/api/v1/auth/refresh"]);
+  });
+
+  it("an expired access token is still renewed to remove this browser's push row", async () => {
+    installServiceWorker();
+    const { net } = cookieNet(() => jsonResponse(503, {}));
+    let deletes = 0;
+    net.other = () => (++deletes === 1 ? jsonResponse(401, {}) : jsonResponse(200, { id: 9 }));
+    const env = mount({ net, startAs: A });
+    await screen.findByTestId("child");
+
+    await signOut(env);
+
+    expect(paths(net).filter((p) => p.startsWith("/api/v1/"))).toEqual(
+      expect.arrayContaining(["/api/v1/auth/refresh"]),
+    );
+    expect(deletes).toBe(2);
+  });
+
+  it("a session adopted from an invite or first setup drops the pending sign-out", async () => {
+    const { net } = cookieNet(() => jsonResponse(503, {}));
+    const env = mount({ net, startAs: A });
+    await signOut(env);
+    expect(localStorage.getItem(SIGN_OUT_PENDING_KEY)).not.toBeNull();
+
+    act(() => env.auth.current!.adoptSession(loginBody(B)));
+
+    await waitFor(() => expect(env.auth.current!.user?.id).toBe(B.id));
+    expect(localStorage.getItem(SIGN_OUT_PENDING_KEY)).toBeNull();
+  });
+
+  it("a deliberate new sign-in drops the pending sign-out", async () => {
+    const { net } = cookieNet(() => jsonResponse(503, {}));
+    const env = mount({ net, startAs: A });
+    await signOut(env);
+    await signIn(env, "b@home.lan");
+
+    net.refresh = () => jsonResponse(200, loginBody(B));
+    loadAgain(net);
+    expect(await screen.findByTestId("child")).toHaveTextContent(B.email);
+    expect(paths(net)).not.toContain("/api/v1/auth/logout");
+  });
+
+  it("a 401 answer counts as signed out", async () => {
+    const { net } = cookieNet(() => jsonResponse(401, {}));
+    await signOut(mount({ net, startAs: A }));
+    net.refresh = () => jsonResponse(401, {});
+    loadAgain(net);
+    await waitFor(() => expect(loginFormVisible()).toBe(true));
+    expect(paths(net)).not.toContain("/api/v1/auth/logout");
   });
 });

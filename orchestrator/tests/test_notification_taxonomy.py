@@ -29,3 +29,17 @@ def test_every_notification_type_has_a_tier():
     # NotificationType — a missing entry KeyErrors the whole prefs endpoint.
     for ntype in NotificationType:
         assert ntype in TYPE_TO_TIER
+
+
+def test_privacy_weekly_is_informational():
+    assert TYPE_TO_TIER[NotificationType.PRIVACY_WEEKLY] == NotificationTier.INFORMATIONAL
+
+
+def test_privacy_weekly_excludes_ntfy_only():
+    from models.notifications import ChannelId
+    from services.notifications.taxonomy import channel_allowed_for_type
+
+    assert channel_allowed_for_type(NotificationType.PRIVACY_WEEKLY, ChannelId.NTFY) is False
+    assert channel_allowed_for_type(NotificationType.PRIVACY_WEEKLY, ChannelId.WEB_PUSH) is True
+    assert channel_allowed_for_type(NotificationType.PRIVACY_WEEKLY, ChannelId.IN_APP) is True
+    assert channel_allowed_for_type(NotificationType.SIGNAL_MORNING_BRIEF, ChannelId.NTFY) is True

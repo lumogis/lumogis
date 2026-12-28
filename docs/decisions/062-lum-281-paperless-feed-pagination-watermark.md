@@ -2,7 +2,7 @@
 
 **Status:** Finalised
 **Created:** 2026-05-23
-**Last updated:** 2026-05-23
+**Last updated:** 2026-12-24
 **Decided by:** as-shipped implementation (retrospective)
 **Finalised by:** retrospective 2026-05-23 (Composer)
 **Plan:** none — shipped via Cursor agent branch before formal plan / verify for this slice
@@ -21,6 +21,18 @@ In **`orchestrator/signals/feed_monitor.py::_poll_paperless_source`**:
 3. **Do not** update in-memory **`source.poll_cursor`** between pages based on per-document ingest results; **`ingest_external_document`** continues to persist **`sources.poll_cursor`** in Postgres per document.
 
 Add regression test **`orchestrator/tests/test_paperless_feed_pagination.py::test_paperless_poll_freezes_since_cursor_across_pages`**.
+
+### Amendment 2026-12-24: when a poll ends
+
+`fetch_since` still stays the same for the whole poll. New is what ends the walk:
+
+1. **Only paperless's `next` link says whether there are more pages.** Until now a page that gave no documents ended the walk. Documents without text are left out before that check, so a full page of them ended every poll at the same place, and nothing after it was ever taken in.
+2. **A page whose `count` is smaller than on the page before ends the poll before anything from it is taken in.** Pages are cut by position. After a deletion in paperless, documents move back to a page that was already read, and taking in a later one would move the stored cursor past them. The next poll starts again from the stored cursor.
+3. **The chunk cap only ends a poll that has already taken something in.** A single document above the cap ended every poll before it.
+
+The stop on a blocked document (ADR 067) is unchanged.
+
+Known limits: if a poll ends between two documents with exactly the same `added`, the strict filter leaves out the second one. New documents that arrive between two page requests can hide a deletion from the `count` check.
 
 ## Alternatives considered
 
@@ -52,3 +64,4 @@ Add regression test **`orchestrator/tests/test_paperless_feed_pagination.py::tes
 
 - **2026-05-23:** Finalised by retrospective — product merge **`59476cd31`** on **`dev`**.
 - 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-24: Amended (LUM-752): what ends a poll. Tests: `orchestrator/tests/test_paperless_feed_pagination.py`, and against a live paperless-ngx in `orchestrator/tests/integration/test_paperless_live_pipeline.py`.

@@ -295,7 +295,7 @@ def test_auto_rag_respects_max_tokens(monkeypatch) -> None:
 
 
 def test_search_files_skips_point_ids_in_shared_set(monkeypatch) -> None:
-    def fake_semantic_search(_q, limit=5, user_id="default", scope_filter=None):
+    def fake_semantic_search(_q, limit=5, user_id="default", scope_filter=None, **_kw):
         del scope_filter
         return [
             SearchResult(
@@ -457,6 +457,40 @@ def test_auto_rag_file_path_filter_merged(monkeypatch) -> None:
     assert "should" in base
     path_clause = filt["must"][1]
     assert path_clause == {"key": "file_path", "match": {"value": "/pinned.pdf"}}
+
+
+def test_A1_auto_rag_owner_filter_joins_the_file_path_under_one_must(monkeypatch) -> None:
+    """LUM-1030: a shared document and its source share ``file_path`` and ``user_id``; the
+    scope filter picks the copy and ``owner_user_id`` the member whose copy it is."""
+    import config as cfg
+
+    captured: list = []
+
+    def _search(**kw):
+        captured.append(kw.get("filter"))
+        return []
+
+    monkeypatch.setattr(cfg, "get_document_chat_top_k_pre", lambda: 40)
+    monkeypatch.setattr(cfg, "get_document_chat_top_k_post", lambda: 12)
+    monkeypatch.setattr(cfg, "get_auto_rag_min_rerank_score", lambda: 0.0)
+    monkeypatch.setattr(cfg, "get_auto_rag_min_bi_encoder_score", lambda: 0.55)
+    monkeypatch.setattr(cfg, "get_auto_rag_max_tokens", lambda: 512)
+    monkeypatch.setattr(cfg, "get_embedder", lambda: MagicMock(embed=lambda _q: [0.0]))
+    monkeypatch.setattr(cfg, "get_vector_store", lambda: MagicMock(search=_search))
+    monkeypatch.setattr(cfg, "get_reranker", lambda: None)
+
+    retrieve_document_context(
+        "q", "alice", file_path="p", scoped=True, scope_filter="shared", owner_user_id="bob"
+    )
+    retrieve_document_context("q", "alice", file_path="p", scoped=True, scope_filter="shared")
+
+    with_owner, without_owner = captured
+    assert with_owner["must"][1] == {"key": "file_path", "match": {"value": "p"}}
+    assert with_owner["must"][2] == {"key": "user_id", "match": {"value": "bob"}}
+    assert len(with_owner["must"]) == 3
+    # The scope condition sits in the visibility part of the same ``must``.
+    assert "shared" in str(with_owner["must"][0])
+    assert len(without_owner["must"]) == 2  # the old shape
 
 
 def test_auto_rag_scoped_raises_on_infra_failure(monkeypatch) -> None:

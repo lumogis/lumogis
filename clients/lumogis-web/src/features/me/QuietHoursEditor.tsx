@@ -45,7 +45,8 @@ function listTimezones(): string[] {
   try {
     const supported = (Intl as unknown as { supportedValuesOf?: (key: string) => string[] })
       .supportedValuesOf;
-    if (supported) return supported("timeZone");
+    // The browser's list has no "UTC".
+    if (supported) return ["UTC", ...supported("timeZone").filter((z) => z !== "UTC")];
   } catch {
     // fall through to the curated list
   }
@@ -125,10 +126,10 @@ export function QuietHoursEditor({ client, prefs }: Props): JSX.Element {
             }}
           >
             <SelectTrigger id="quiet-hours-timezone" aria-label="Timezone" className="min-w-56">
-              <SelectValue>{(v: string | null) => (v == null || v === NO_ZONE ? "Not set (UTC)" : v)}</SelectValue>
+              <SelectValue>{(v: string | null) => (v == null || v === NO_ZONE ? "Not set" : v)}</SelectValue>
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value={NO_ZONE}>Not set (UTC)</SelectItem>
+              <SelectItem value={NO_ZONE}>Not set</SelectItem>
               {zones.map((z) => (
                 <SelectItem key={z} value={z}>
                   {z}

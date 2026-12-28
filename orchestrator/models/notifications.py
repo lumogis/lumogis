@@ -34,6 +34,21 @@ class NotificationType(str, Enum):
     # routine action just trains reflexive approval. Widening only; a removal
     # narrows the surface and needs no notice.
     EGRESS_ALLOWLIST_WIDENED = "egress_allowlist_widened"
+    # LUM-1038: the Monday line on which of a member's chat questions went to an online
+    # AI model. Counts only in the body; never carried by ntfy (see taxonomy).
+    PRIVACY_WEEKLY = "privacy_weekly"
+    # LUM-907: a Home Assistant speaker asked an admin to approve a house command.
+    # Fixed Core text only (no utterance or device name); never carried by ntfy.
+    SPEAKER_REQUEST = "speaker_request"
+    # LUM-1111: a speaker answered a member it identified ("Not you?"). Fixed Core text and the
+    # speaker's label only; never carried by ntfy.
+    SPEAKER_ANSWERED_YOU = "speaker_answered_you"
+    # LUM-1111: a live speaker took someone for another person, and personal answers went off
+    # (admins). One fixed Core sentence; never carried by ntfy.
+    SPEAKER_WRONG_PERSON = "speaker_wrong_person"
+    # LUM-1149: a speaker token ended because its maker stopped being an admin (admins). One
+    # fixed Core sentence that names nobody and gives no reason, so ntfy may carry it.
+    SPEAKER_TOKEN_ENDED = "speaker_token_ended"
 
 
 class NotificationTier(str, Enum):

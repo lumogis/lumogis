@@ -105,8 +105,8 @@ class FakeProvider:
         self.replies = list(replies)
         self.calls: list[dict] = []
 
-    def chat(self, messages, tools=None, system=None, max_tokens=4096):
-        self.calls.append({"messages": messages, "system": system})
+    def chat(self, messages, tools=None, system=None, max_tokens=4096, **kw):
+        self.calls.append({"messages": messages, "system": system, **kw})
         reply = self.replies.pop(0) if self.replies else "{}"
         if isinstance(reply, Exception):
             raise reply
@@ -213,9 +213,9 @@ def _seed_happy_path(gs, ms, *, tier="personal"):
         [{"entity_id": "e1", "name": "Thomas"}, {"entity_id": "e2", "name": "Marcus"}],
     )
     ms.seed_all("FROM memories", [{"id": "mem1", "content": "Thomas works with Marcus"}])
-    ms.seed_one(
-        "HAVING count(DISTINCT source_id) = 2",
-        {"evidence_id": "note-0", "evidence_type": "NOTE"},
+    ms.seed_all(
+        "SELECT DISTINCT ON (p.a_id, p.b_id)",
+        [{"a_id": "e1", "b_id": "e2", "evidence_id": "note-0", "evidence_type": "NOTE"}],
     )
     scope_key = "a.scope = 'personal'" if tier == "personal" else "a.scope = 'shared'"
     gs.seed(
@@ -389,6 +389,34 @@ def test_candidates_without_fact_text_dropped(monkeypatch, gs, ms, provider_spy)
     result = _run(monkeypatch, gs, ms)
     assert result.candidates == 0
     assert len(provider_spy["provider"].calls) == 1  # extraction only, no judge
+
+
+def test_a_relation_stated_by_two_memories_is_named_once_and_first(gs, ms):
+    """One row per evidence (LUM-1131): the judge's prompt cuts a candidate's facts, and
+    a verdict archives every relation of the pair, so all relations come before the texts."""
+    _seed_happy_path(gs, ms)
+    row = {"src_entity_id": "e1", "dst_entity_id": "e2", "relation_type": "WORKS_WITH"}
+    edges = [
+        {**row, "evidence_id": "mem1"},
+        {**row, "evidence_id": "mem2"},
+        {**row, "relation_type": "PART_OF", "evidence_id": "mem2"},
+    ]
+    memories = [
+        {"id": "mem1", "content": "Thomas works with Marcus"},
+        {"id": "mem2", "content": "Thomas joined the team of Marcus"},
+    ]
+    fresh = {"FROM entity_edges": edges, "FROM memories": memories}
+    ms._all = [(key, fresh.get(key, rows)) for key, rows in ms._all]
+    (candidate,) = tp.select_candidates(
+        gs, ms, entity_ids=["e1", "e2"], user_id="u1", bank="personal"
+    )
+    assert candidate["fact_texts"] == [
+        "Thomas WORKS_WITH Marcus",
+        "Thomas PART_OF Marcus",
+        "Thomas works with Marcus",
+        "Thomas joined the team of Marcus",
+    ]
+    assert candidate["relation_types"] == [("e1", "e2", "WORKS_WITH"), ("e1", "e2", "PART_OF")]
 
 
 def test_confidence_floor(monkeypatch, gs, ms, provider_spy):
@@ -735,11 +763,11 @@ def test_relates_to_stamp_pass_derives_pairs_from_entity_relations(
     pair_stamps = [
         (c, p)
         for c, p in gs.queries
-        if "MATCH (a)-[r:RELATES_TO]->(b)" in c and "a_id" in p and "RETURN id(r)" in c
+        if "MATCH (a)-[r:RELATES_TO]->(b)" in c and "a_ids" in p and "RETURN id(r)" in c
     ]
     assert pair_stamps, "expected a RELATES_TO pair stamp read"
     _, params = pair_stamps[0]
-    assert params["a_id"] == "e1" and params["b_id"] == "e2"
+    assert params["a_ids"] == ["e1"] and params["b_ids"] == ["e2"]
 
 
 def test_sweep_orders_candidates_newest_first(monkeypatch, gs, ms):
@@ -974,3 +1002,101 @@ def test_note_reference_time_is_note_date(
         evidence_id=_CAPTURE_ID, evidence_type="NOTE", user_id="u1", reference_time=passed
     )
     assert seen == [captured_at or _WRITTEN]
+
+
+# ---------------------------------------------------------------------------
+# LUM-975: the structured-output helper at both temporal call sites
+# ---------------------------------------------------------------------------
+
+_CANDS = [
+    {"edge_uid": "uid1", "fact_texts": ["Thomas works with Marcus"]},
+    {"edge_uid": "uid2", "fact_texts": ["Anna lives in Porto"]},
+]
+
+
+def _judge(provider_spy, replies, **kw):
+    provider_spy["provider"].replies = list(replies)
+    return tp.judge_contradictions("episode", _CANDS, "u1", REF, model="llama", **kw)
+
+
+def _verdict(uid="uid1", verdict="supersedes", confidence=0.9, **extra):
+    return {"edge_uid": uid, "reason": "r", "verdict": verdict, "confidence": confidence, **extra}
+
+
+def test_extract_valid_at_reads_a_date_and_ignores_a_trailing_note(provider_spy):
+    provider_spy["provider"].replies = [
+        '{"valid_at": "2026-03-03T00:00:00Z"}\nNote: I used {"valid_at": null} for no signal.'
+    ]
+    when, status = tp.extract_valid_at("On 3 March Anna moved.", REF, "u1")
+    assert status == "ok" and when == datetime(2026, 3, 3, tzinfo=timezone.utc)
+    assert len(provider_spy["provider"].calls) == 1
+
+
+def test_extract_invalid_gives_the_ingestion_default_after_one_call(provider_spy):
+    provider_spy["provider"].replies = ["no json", "no json"]
+    assert tp.extract_valid_at("text", REF, "u1") == (REF, "extract_failed")
+    assert len(provider_spy["provider"].calls) == 1  # _VALID_AT_RETRY is "none"
+
+
+def test_extract_sends_no_temperature_and_no_grammar_by_default(provider_spy):
+    provider_spy["provider"].replies = ['{"valid_at": null}']
+    tp.extract_valid_at("text", REF, "u1")
+    sent = provider_spy["provider"].calls[0]
+    assert "temperature" not in sent and "response_schema" not in sent
+
+
+def test_extract_sends_its_temperature_only_when_set(monkeypatch, provider_spy):
+    monkeypatch.setattr(tp, "_VALID_AT_TEMPERATURE", 0.2)
+    provider_spy["provider"].replies = ['{"valid_at": null}']
+    tp.extract_valid_at("text", REF, "u1")
+    assert provider_spy["provider"].calls[0]["temperature"] == 0.2
+
+
+def test_judge_reads_a_bare_array_and_an_envelope_with_the_new_field_order(provider_spy):
+    assert [v.edge_uid for v in _judge(provider_spy, [json.dumps([_verdict()])])] == ["uid1"]
+    out = _judge(provider_spy, [json.dumps({"verdicts": [_verdict("uid2", "compatible")]})])
+    assert [(v.edge_uid, v.verdict) for v in out] == [("uid2", "compatible")]
+
+
+def test_judge_unknown_uid_or_one_invalid_item_is_none(provider_spy):
+    assert _judge(provider_spy, [json.dumps([_verdict("nope")])]) is None
+    bad = json.dumps([_verdict(), _verdict("uid2", confidence=1.7)])
+    assert _judge(provider_spy, [bad]) is None
+
+
+def test_judge_sends_the_uid_enum_and_the_candidate_count_when_constrained(
+    monkeypatch, provider_spy
+):
+    monkeypatch.setattr(tp, "_JUDGE_CONSTRAIN", True)
+    _judge(provider_spy, ['{"verdicts": []}'])
+    sent = provider_spy["provider"].calls[0]
+    schema = sent["response_schema"]["properties"]["verdicts"]
+    assert schema["maxItems"] == len(_CANDS)
+    assert schema["items"]["properties"]["edge_uid"]["enum"] == ["uid1", "uid2"]
+    assert "temperature" not in sent  # the judge never gets one
+    assert sent["system"] == tp._JUDGE_SYSTEM_ENVELOPE
+    assert sent["messages"][0]["content"].endswith("JSON object:")
+
+
+def test_judge_default_prompt_is_todays_bare_array_prompt_and_sends_no_grammar(provider_spy):
+    _judge(provider_spy, ["[]"])
+    sent = provider_spy["provider"].calls[0]
+    assert sent["system"] == tp._JUDGE_SYSTEM and "response_schema" not in sent
+    assert sent["messages"][0]["content"].endswith("JSON array:")
+
+
+def test_judge_applies_a_repeated_uid_once_keeping_the_first_verdict(provider_spy):
+    out = _judge(
+        provider_spy,
+        [json.dumps([_verdict("uid1", "supersedes"), _verdict("uid1", "compatible")])],
+    )
+    assert [(v.edge_uid, v.verdict) for v in out] == [("uid1", "supersedes")]
+
+
+def test_judge_failure_is_one_call_never_a_second(provider_spy):
+    assert _judge(provider_spy, ["garbage", "garbage"]) is None
+    assert len(provider_spy["provider"].calls) == 1
+
+
+def test_the_first_copy_of_the_temporal_parser_is_gone():
+    assert not hasattr(tp, "_parse_llm_json")

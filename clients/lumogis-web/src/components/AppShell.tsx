@@ -11,6 +11,7 @@ import type { ReactNode } from "react";
 
 import { useLocation } from "react-router-dom";
 
+import { hasUpdate, type UpdateStatusResponse } from "../api/adminUpdateStatus";
 import { KeyboardProxy } from "../features/capture/plusFocus";
 import { useVisualViewportHeight } from "../hooks/useVisualViewportHeight";
 import { IosInstallSheet } from "./IosInstallSheet";
@@ -33,9 +34,11 @@ export interface AppShellProps {
   accountLabel?: string | null;
   /** LUM-1072: the page column the current page sits in (`pathToPageWidth`); defaults to "column". */
   pageWidth?: PageWidth;
+  /** LUM-1080: an admin's update status (undefined for members, while loading and on error). */
+  updateStatus?: UpdateStatusResponse;
 }
 
-export function AppShell({ children, nav, activeKey, onNavigate, accountLabel, pageWidth = "column" }: AppShellProps): JSX.Element {
+export function AppShell({ children, nav, activeKey, onNavigate, accountLabel, pageWidth = "column", updateStatus }: AppShellProps): JSX.Element {
   // LUM-1047: on a phone the shell follows the visible viewport (keyboard, pan).
   useVisualViewportHeight();
   // LUM-977: a note fills the phone screen, so the tab bar is not rendered on the editor routes.
@@ -56,6 +59,7 @@ export function AppShell({ children, nav, activeKey, onNavigate, accountLabel, p
               onNavigate={onNavigate}
               pendingApprovals={nav.pendingApprovals}
               accountLabel={accountLabel}
+              updateStatus={updateStatus}
             />
           </div>
           <main className="lumogis-shell__main" id="lumogis-main">
@@ -81,6 +85,7 @@ export function AppShell({ children, nav, activeKey, onNavigate, accountLabel, p
               activeKey={activeKey}
               onNavigate={onNavigate}
               pendingApprovals={nav.pendingApprovals}
+              updateAvailable={hasUpdate(updateStatus)}
             />
           </div>
         )}

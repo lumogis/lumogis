@@ -17,10 +17,36 @@ _TYPE_TO_TEMPLATE: dict[NotificationType, WebPushTemplate] = {
 }
 
 # LUM-648: these types carry a dynamic (runtime) title/body and deep-link /email;
-# they use webpush.send_dynamic_to_user (gated on notify_on_signals) rather than a
-# fixed template. Serialization still funnels through build_safe_push_json_from_dict.
+# they use webpush.send_dynamic_to_user (gated on notify_on_signals unless listed in
+# _UNGATED_DYNAMIC_TYPES) rather than a fixed template. Serialization still funnels
+# through build_safe_push_json_from_dict.
 _DYNAMIC_BODY_TYPES: frozenset[NotificationType] = frozenset(
-    {NotificationType.SIGNAL_NEEDS_YOU, NotificationType.SIGNAL_MORNING_BRIEF}
+    {
+        NotificationType.SIGNAL_NEEDS_YOU,
+        NotificationType.SIGNAL_MORNING_BRIEF,
+        NotificationType.PRIVACY_WEEKLY,
+        NotificationType.SPEAKER_REQUEST,
+        NotificationType.SPEAKER_ANSWERED_YOU,
+        NotificationType.SPEAKER_WRONG_PERSON,
+        NotificationType.SPEAKER_TOKEN_ENDED,
+    }
+)
+
+# LUM-1038: dynamic types sent to every subscription of the member, not only those that
+# opted in to the email "needs me" pushes. A type joins ONLY if its body can never carry
+# email or chat text (privacy_weekly: two counts). Every other dynamic type is gated on
+# notify_on_signals by default, so a future type fails closed.
+# LUM-907: speaker_request joins too: its title and body are two fixed Core sentences.
+# LUM-1111: so do speaker_answered_you (a fixed sentence with the admin's name for the speaker)
+# and speaker_wrong_person (one fixed sentence), and speaker_token_ended (one fixed sentence).
+_UNGATED_DYNAMIC_TYPES: frozenset[NotificationType] = frozenset(
+    {
+        NotificationType.PRIVACY_WEEKLY,
+        NotificationType.SPEAKER_REQUEST,
+        NotificationType.SPEAKER_ANSWERED_YOU,
+        NotificationType.SPEAKER_WRONG_PERSON,
+        NotificationType.SPEAKER_TOKEN_ENDED,
+    }
 )
 
 
@@ -64,6 +90,9 @@ class WebPushChannel:
                 notification.title,
                 notification.body,
                 url,
+                require_notify_on_signals=(
+                    notification.notification_type not in _UNGATED_DYNAMIC_TYPES
+                ),
                 async_send=True,
             )
             return _result_from_send(result)

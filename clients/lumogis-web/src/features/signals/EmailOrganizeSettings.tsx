@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Proptagon Pty Ltd
-// LUM-645 — per-mailbox opt-in organization settings: label + folder-sort, with
-// the non-Gmail "labels may be invisible" steer, an apply-to-existing option, and
-// a bulk undo. Both opt-ins default off and are reversible.
-import { useMutation, useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+// LUM-645 / LUM-1146 — per-mailbox opt-in organization settings: one "file without
+// asking" box per category, labels in the mailbox with the non-Gmail "may be
+// invisible" steer, an apply-to-existing option, the folders, and a bulk undo.
+// Everything defaults off and is reversible.
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 import { useAuth } from "../../auth/AuthProvider";
 import { ApiError } from "../../api/client";
-import { getTaxonomy, type CategoryItem } from "../../api/meEmailLabels";
+import { getTaxonomy } from "../../api/meEmailLabels";
 import {
+  getEmailOrganize,
   getEmailOrganizeLog,
+  FILED_AT_ONCE,
+  PEOPLE_CATEGORY,
   setEmailOrganize,
   undoEmailOrganize,
   type UndoScope,
@@ -25,6 +29,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { EmailFolders } from "./EmailFolders";
 import { starvationWarning, type StarvationWarning } from "./externalConsumerWarning";
 
 const UNDO_SCOPES: { value: UndoScope; label: string }[] = [
@@ -45,8 +50,10 @@ export function EmailOrganizeSettings({
 }: EmailOrganizeSettingsProps): JSX.Element {
   const { client } = useAuth();
   const [labelOn, setLabelOn] = useState(false);
-  const [folderOn, setFolderOn] = useState(false);
+  // "admin/*" is a whole category, a plain slug only that category or label.
   const [folderCats, setFolderCats] = useState<string[]>([]);
+  // null = every category is labelled.
+  const [labelCats, setLabelCats] = useState<string[] | null>(null);
   const [applyExisting, setApplyExisting] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   // LUM-729. Held as state rather than derived from the mutation error so that
@@ -60,13 +67,51 @@ export function EmailOrganizeSettings({
     queryKey: ["email-labels", "taxonomy"],
     queryFn: () => getTaxonomy(client),
   });
-  // Folder-sort is per-category and never sorts the protected catch-all ('other').
-  const sortable: CategoryItem[] = (taxQ.data?.categories ?? []).filter(
-    (c) => c.enabled && !c.is_protected,
-  );
+  const items = taxQ.data?.categories ?? [];
+  const sortable = items.filter((c) => c.enabled && !c.is_protected);
+  const categories = items.filter((c) => !c.parent && c.enabled);
+  /** The category of a choice; People mail is never moved. */
+  const categoryOf = (choice: string) => {
+    const slug = choice.replace(/\/\*$/, "");
+    if (slug === "other") return PEOPLE_CATEGORY;
+    return items.find((c) => c.slug === slug)?.parent || slug;
+  };
+  const folders = folderCats.filter((c) => categoryOf(c) !== PEOPLE_CATEGORY);
+
+  // Start from what is on, so that Save does not switch it off unseen.
+  const qc = useQueryClient();
+  const choicesKey = ["email-organize", sourceId];
+  const choicesQ = useQuery({
+    queryKey: choicesKey,
+    queryFn: () => getEmailOrganize(client, sourceId),
+  });
+  const saved = choicesQ.data;
+  // Only the choices: the count of old-folder mails changing must not undo edits.
+  const savedChoices =
+    saved &&
+    JSON.stringify([
+      saved.organize_label,
+      saved.organize_label_categories,
+      saved.organize_folder,
+      saved.organize_folder_categories,
+    ]);
+  useEffect(() => {
+    if (!savedChoices) return;
+    const [label, labels, folder, folderList] = JSON.parse(savedChoices) as [
+      boolean,
+      string[] | null,
+      boolean,
+      string[],
+    ];
+    setLabelOn(label);
+    setLabelCats(labels);
+    setFolderCats(folder ? folderList : []);
+    setStarvation(null);
+  }, [savedChoices]);
+  const refreshChoices = () => void qc.invalidateQueries({ queryKey: choicesKey });
 
   const onErr = (e: unknown) =>
-    setMsg(e instanceof ApiError ? "Could not save — try again." : "Failed");
+    setMsg(e instanceof ApiError ? "Could not save. Try again." : "Failed");
 
   const saveM = useMutation({
     // `acknowledged` is a parameter, not state read at call time: the first
@@ -76,14 +121,14 @@ export function EmailOrganizeSettings({
     mutationFn: (acknowledged: boolean = false) =>
       setEmailOrganize(client, sourceId, {
         organize_label: labelOn,
-        organize_folder: folderOn,
-        // Only send categories when folder-sort is on — otherwise the backend
-        // validator 422s (categories require organize_folder=true).
-        organize_folder_categories: folderOn ? folderCats : [],
+        organize_folder: folders.length > 0,
+        organize_folder_categories: folders,
+        organize_label_categories: labelOn ? labelCats : null,
         apply_to_existing: applyExisting,
         ...(acknowledged ? { acknowledge_external_consumer: true } : {}),
       }),
     onSuccess: (r) => {
+      refreshChoices();
       setStarvation(null);
       setMsg(
         r.apply_to_existing
@@ -104,14 +149,16 @@ export function EmailOrganizeSettings({
 
   const undoM = useMutation({
     mutationFn: (scope: UndoScope) => undoEmailOrganize(client, sourceId, scope),
-    onSuccess: (r) =>
+    onSuccess: (r) => {
+      refreshChoices();
       setMsg(
         r.scope === "folder"
-          ? "Undo started — Lumogis is moving mail back to your inbox."
+          ? "Undo started. Lumogis is moving mail back to your inbox."
           : r.scope === "label"
-            ? "Undo started — Lumogis is removing its labels."
-            : "Undo started — Lumogis is removing its labels and un-sorting mail.",
-      ),
+            ? "Undo started. Lumogis is removing its labels."
+            : "Undo started. Lumogis is removing its labels and moving mail back.",
+      );
+    },
     onError: onErr,
   });
 
@@ -127,7 +174,6 @@ export function EmailOrganizeSettings({
    *  agree to before agreeing to it. */
   const useLabelsInstead = () => {
     setStarvation(null);
-    setFolderOn(false);
     setLabelOn(true);
     setFolderCats([]);
     setApplyExisting(false);
@@ -147,6 +193,47 @@ export function EmailOrganizeSettings({
     );
   };
 
+  /** One category's box, and under it the narrower choices that are on. */
+  const categoryChoice = (slug: string, name: string) => {
+    if (slug === PEOPLE_CATEGORY) {
+      return (
+        <p key={slug} className="m-0 text-sm">
+          {name}: <span className="text-muted-foreground">stays in your inbox</span>
+        </p>
+      );
+    }
+    const all = `${slug}/*`;
+    const whole = folderCats.includes(all);
+    // Also the saved ones, so that a box just cleared can be ticked again.
+    const narrow = [...new Set([...(saved?.organize_folder_categories ?? []), ...folderCats])].filter(
+      (c) => !c.endsWith("/*") && categoryOf(c) === slug,
+    );
+    return (
+      <div key={slug} className="grid gap-2">
+        <Label className="items-start">
+          <Checkbox checked={whole} onCheckedChange={() => toggleCat(all)} />
+          <span className="grid gap-0.5">
+            {name}
+            <span className="font-normal text-muted-foreground">
+              {FILED_AT_ONCE.has(slug)
+                ? "goes straight to its folder"
+                : "filed when you mark it Done"}
+            </span>
+          </span>
+        </Label>
+        {!whole &&
+          narrow.map((c) => (
+            <Label key={c} className="ml-6 items-start">
+              <Checkbox checked={folderCats.includes(c)} onCheckedChange={() => toggleCat(c)} />
+              {c === slug
+                ? `Only ${name} mail without a label`
+                : `Only ${items.find((i) => i.slug === c)?.label ?? c}`}
+            </Label>
+          ))}
+      </div>
+    );
+  };
+
   return (
     <section aria-labelledby="organize-heading" className="grid gap-4">
       <div>
@@ -159,6 +246,17 @@ export function EmailOrganizeSettings({
         </p>
       </div>
 
+      {/* A question holds mail back, so it comes before the settings. */}
+      <EmailFolders sourceId={sourceId} show="questions" />
+
+      <fieldset data-testid="folder-categories" className="m-0 grid gap-3 rounded-lg border p-3">
+        <legend className="px-1 text-sm font-medium">File without asking</legend>
+        <p className="m-0 text-sm text-muted-foreground">
+          Tick a category and Lumogis moves its mail into a folder in your mailbox.
+        </p>
+        {categories.map((c) => categoryChoice(c.slug, c.label))}
+      </fieldset>
+
       <Label className="items-start">
         <Checkbox
           checked={labelOn}
@@ -167,41 +265,34 @@ export function EmailOrganizeSettings({
             setLabelOn(on);
           }}
         />
-        Label my emails so they can be sorted
+        Also show Lumogis's labels in my mailbox
       </Label>
-      {labelOn && !labelVisible && (
-        <p role="note" data-testid="label-caveat" className="m-0 text-sm text-muted-foreground">
-          Heads up: your provider may not <em>show</em> these labels in its own app.
-          To see the organization visibly, turn on “Sort into folders” below.
-        </p>
-      )}
-
-      <Label className="items-start">
-        <Checkbox
-          checked={folderOn}
-          onCheckedChange={(on: boolean) => {
-            clearWarning();
-            setFolderOn(on);
-          }}
-        />
-        Sort my emails into folders (moves mail)
-      </Label>
-      {folderOn && (
-        <fieldset data-testid="folder-categories" className="m-0 grid gap-2 rounded-lg border p-3">
-          <legend className="px-1 text-sm font-medium">Which categories to sort into folders</legend>
+      {labelOn && labelCats && (
+        <fieldset data-testid="label-categories" className="m-0 grid gap-2 rounded-lg border p-3">
+          <legend className="px-1 text-sm font-medium">Which labels to show</legend>
           {sortable.map((c) => (
             <Label key={c.slug} className="items-start">
               <Checkbox
-                checked={folderCats.includes(c.slug)}
-                onCheckedChange={() => toggleCat(c.slug)}
+                checked={labelCats.includes(c.slug)}
+                onCheckedChange={() => {
+                  clearWarning();
+                  setLabelCats((cur) =>
+                    cur?.includes(c.slug)
+                      ? cur.filter((s) => s !== c.slug)
+                      : [...(cur ?? []), c.slug],
+                  );
+                }}
               />
-              {c.label}
+              {sortable.some((l) => l.parent === c.slug) ? `${c.label} mail without a label` : c.label}
             </Label>
           ))}
-          <p className="m-0 text-sm text-muted-foreground">
-            “Other” is never moved — unsorted mail stays in your inbox.
-          </p>
         </fieldset>
+      )}
+      {labelOn && !labelVisible && (
+        <p role="note" data-testid="label-caveat" className="m-0 text-sm text-muted-foreground">
+          Your mail provider may not <em>show</em> these labels in its own app. To see the
+          sorting there, tick a category under “File without asking”.
+        </p>
       )}
 
       <Label className="items-start">
@@ -247,7 +338,7 @@ export function EmailOrganizeSettings({
                 onClick={() => saveM.mutate(true)}
                 disabled={saveM.isPending}
               >
-                I understand — sort into folders anyway
+                I understand, sort into folders anyway
               </Button>
               <Button type="button" variant="ghost" onClick={clearWarning}>
                 Cancel
@@ -257,11 +348,26 @@ export function EmailOrganizeSettings({
         </Alert>
       )}
 
+      {choicesQ.isError && !saved && (
+        <div role="alert" className="flex flex-wrap items-center gap-3 text-sm">
+          <span>Could not load your current choices.</span>
+          <Button type="button" variant="outline" onClick={() => void choicesQ.refetch()}>
+            Try again
+          </Button>
+        </div>
+      )}
+
       <div className="flex flex-wrap items-end gap-3">
-        <Button type="button" onClick={() => saveM.mutate(false)} disabled={saveM.isPending}>
+        <Button
+          type="button"
+          onClick={() => saveM.mutate(false)}
+          disabled={saveM.isPending || !saved}
+        >
           Save
         </Button>
       </div>
+
+      <EmailFolders sourceId={sourceId} show="folders" />
 
       {/* LUM-729: the scope was hardcoded to "all", so the folder-only put-back
           — the recovery path for exactly the user this feature warns — was
@@ -315,7 +421,7 @@ export function EmailOrganizeSettings({
         <Alert variant="destructive" data-testid="undo-gave-up">
           <AlertDescription>
             Lumogis stopped trying to undo {logQ.data.undo_unreversed ?? 0} message
-            {(logQ.data.undo_unreversed ?? 0) === 1 ? "" : "s"} — they could not be moved
+            {(logQ.data.undo_unreversed ?? 0) === 1 ? "" : "s"}. They could not be moved
             back, most likely because they were deleted or moved in your mail app.
             They stay where Lumogis put them. Organizing has resumed.
           </AlertDescription>

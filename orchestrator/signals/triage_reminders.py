@@ -25,7 +25,8 @@ a session lock mid-sweep, as ``digest.py`` risks). The scan/brief SQL itself run
 normal store; Postgres advisory locks are cluster-wide keyed, so cross-connection mutual
 exclusion still holds. Closing the checkout connection auto-releases the session lock even
 if the explicit unlock is skipped. Grep the repo for ``pg_advisory`` before picking a new
-key pair; ``8420607/40`` and ``/41`` are reserved here (digest is ``/39``).
+key pair; ``8420607/40`` and ``/41`` are reserved here (digest is ``/39``); ``/42`` is
+``signals/privacy_weekly.py``, which imports :func:`_sweep_lock` (it takes ``key2``).
 """
 
 from __future__ import annotations
@@ -109,6 +110,11 @@ def _sweep_lock(key2: int):
     Yields ``True`` when the lock was acquired (this worker owns the tick), ``False``
     when another worker holds it (no-op tick). The connection closes on exit —
     auto-releasing the session lock as defense-in-depth even if unlock is skipped.
+
+    Other jobs on key1 ``8420607`` import this helper (``signals/privacy_weekly.py``, key2
+    ``42``) rather than copy it. ``signals/digest.py`` still holds an inline copy of the
+    pattern; if a fourth job needs it, move this helper into a shared ``signals/`` module
+    and point ``digest.py`` at it.
     """
     ms = config.get_metadata_store()
     with ms.checkout_connection() as conn:

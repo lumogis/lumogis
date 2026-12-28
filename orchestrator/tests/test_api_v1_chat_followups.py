@@ -318,6 +318,57 @@ def test_privacy_fallback_model_is_used(client, fake_models, monkeypatch):
     assert [m for m, _ in seen] == ["llama"]
 
 
+@pytest.fixture(params=["temporary chat", "saved chat, also after a restart"])
+def cleaned_answer(request, monkeypatch):
+    """``BODY``'s answer was made from a question with names and numbers hidden (LUM-1126)."""
+    from services import cleaned_question as cq
+    from services import conversations
+
+    saved = [BODY["answer"]] if request.param.startswith("saved") else []
+    chat = cq._Temporary(expires=float("inf"))
+    chat.answers.add(cq._fingerprint(BODY["answer"]))
+    temporary = {} if saved else {("alice", "t1"): chat}
+    monkeypatch.setattr(cq, "_temporary", temporary)
+    monkeypatch.setattr(
+        conversations, "recent_cleaned_answers", lambda user_id: saved if user_id == "alice" else []
+    )
+
+
+def test_nothing_goes_online_under_an_answer_with_names_hidden(
+    client, fake_models, cleaned_answer, monkeypatch, caplog
+):
+    """The answer holds the real names again. "Online AI allowed" would let the model be asked."""
+    online = _Reply()
+    seen = _use(monkeypatch, online)
+    alice = _auth(monkeypatch, "alice")
+    with caplog.at_level(logging.INFO):
+        r = client.post(URL, json=BODY, headers=alice)
+    assert r.json() == {"suggestions": [], "skipped": None}
+    assert (seen, online.calls) == ([], 0)
+    assert "outcome=cleaned_answer" in caplog.text
+    # A model at home may read it, and any other answer goes to the online model as before.
+    client.post(URL, json={**BODY, "model": "llama"}, headers=alice)
+    client.post(URL, json={**BODY, "answer": "It renews in May."}, headers=alice)
+    assert [m for m, _ in seen] == ["llama", "claude"]
+
+
+@pytest.mark.parametrize("level,online_asked", [("allow_cleaned", False), ("allow_cloud", True)])
+def test_the_cleaned_level_writes_follow_ups_at_home(client, monkeypatch, level, online_asked):
+    """The level alone decides here; "Online AI allowed" shows that the test can tell."""
+    import services.privacy_mode as privacy_mode
+    from models.privacy_mode import InstancePrivacyMode
+
+    import config as _config
+
+    monkeypatch.setattr(
+        privacy_mode, "_load_instance_mode", lambda store: InstancePrivacyMode(level)
+    )
+    monkeypatch.setattr(_config, "is_model_enabled", lambda model, **kw: True)
+    seen = _use(monkeypatch, _Reply())
+    client.post(URL, json=BODY)
+    assert ("claude" in [m for m, _ in seen]) is online_asked
+
+
 def test_rate_limited(client, fake_models, monkeypatch):
     monkeypatch.setattr(route, "_limiter", RequestRateLimiter(max_requests=1, window_seconds=60))
     provider = _Reply()

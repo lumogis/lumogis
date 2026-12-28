@@ -8,7 +8,7 @@
 #   - a household doc that tests/docs/userDocs.test.ts reads (LUM-1010): README.md,
 #     TELEMETRY.md, docs/help.md, docs/LUMOGIS_REFERENCE_MANUAL.md, docs/deployment/*,
 #     docs/guides/* — keep in step with HOUSEHOLD_DOCS in that test. Link targets
-#     outside these paths (docs/decisions, docs/operators, docs/public-export) are
+#     outside these paths (docs/decisions, docs/operators) are
 #     not matched, so a PR that only renames one of them is checked on push.
 # On push the lane always runs: the push gate is the one place a toolchain
 # regression on `dev` would otherwise go unseen.
@@ -42,6 +42,10 @@ if ! git rev-parse --verify "$HEAD_SHA^{commit}" >/dev/null 2>&1; then
   exit 1
 fi
 
+# A variable first, so that a failing git fails the script. --no-renames lists the old
+# path of a moved file; quotePath=false keeps a non-ASCII name unquoted.
+changed="$(git -c core.quotePath=false diff --no-renames --name-only "$BASE_SHA" "$HEAD_SHA")"
+
 should=false
 while IFS= read -r file || [[ -n "${file:-}" ]]; do
   [[ -z "${file}" ]] && continue
@@ -57,7 +61,7 @@ while IFS= read -r file || [[ -n "${file:-}" ]]; do
     should=true
     break
   fi
-done < <(git diff --name-only "$BASE_SHA" "$HEAD_SHA")
+done <<<"$changed"
 
 if [[ "$should" == true ]]; then
   echo "should_run=true" >>"$GITHUB_OUTPUT"

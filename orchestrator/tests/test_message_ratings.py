@@ -8,7 +8,9 @@ the status codes, the FK cascade and the upsert are the real ones.
 
 from __future__ import annotations
 
+import json
 import uuid
+import zipfile
 
 import pytest
 from tests._chat_attachments_db import scratch_attachments_db
@@ -355,9 +357,7 @@ def test_import_counts_are_added():
     kept, dropped = user_export._filter_ratings_for_import(Meta(), "n", rows + rows)
     assert kept == [] and dropped == 2
     ok = {"message_id": str(uuid.uuid4()), "user_id": "n", "rating": 1}
-    _ins, skipped = user_export._insert_rows_for_table(
-        Meta(), "web_message_ratings", [ok], on_conflict=True
-    )
+    _ins, skipped = user_export._insert_rows_for_table(Meta(), "web_message_ratings", [ok])
     assert dropped + skipped == 3
 
 
@@ -384,7 +384,26 @@ def _export_and_import(env, tmp_path, monkeypatch, *, delete_source_chat: str | 
     if delete_source_chat is not None:
         r = env.client.delete(f"/api/v1/conversations/{delete_source_chat}", headers=_h(env))
         assert r.status_code == 200, r.text
+    else:
+        # A chat still here refuses the import, so the archive's chat takes a new id: the
+        # message ids stay the living member's.
+        _rekey_chats(path)
     return user_export.import_user(path, "newmember@example.com", "correct-horse-battery-1")
+
+
+def _rekey_chats(path) -> None:
+    with zipfile.ZipFile(path) as src:
+        entries = {name: src.read(name) for name in src.namelist()}
+    new_ids: dict[str, str] = {}
+    for name in ("postgres/web_conversations.json", "postgres/web_messages.json"):
+        rows = json.loads(entries[name])
+        for row in rows:
+            old = row["conversation_id"]
+            row["conversation_id"] = new_ids.setdefault(old, str(uuid.uuid4()))
+        entries[name] = json.dumps(rows)
+    with zipfile.ZipFile(path, "w") as dst:
+        for name, data in entries.items():
+            dst.writestr(name, data)
 
 
 def test_export_import_round_trip_keeps_ratings(env, tmp_path, monkeypatch):

@@ -36,6 +36,7 @@ import { clear } from "idb-keyval";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { Route, Routes, useLocation } from "react-router-dom";
+import { REST_DELAY_MS } from "../../../src/components/ChatComposer";
 
 import { ApiClient } from "../../../src/api/client";
 import { AccessTokenStore } from "../../../src/api/tokens";
@@ -56,7 +57,7 @@ import { seedSignedInDevice } from "../../helpers/signedInDevice";
 import { FakeChatCore, savedMessage } from "../../helpers/fakeChatCore";
 import type { ConversationMessage } from "../../../src/api/conversations";
 import type { ModelDownload } from "../../../src/api/setup";
-import { CHAT_MODEL_DOWNLOADING_COPY } from "../../../src/features/chat/chatErrors";
+import { CHAT_MODEL_DOWNLOADING_COPY, EMPTY_ANSWER_COPY } from "../../../src/features/chat/chatErrors";
 
 // LUM-1009 D15a: the page reads the start-up model download; a test sets what it should say.
 const modelDownload = { value: null as ModelDownload | null };
@@ -177,11 +178,17 @@ interface RouterCfg {
   privacy?: () => Response;
   /** `GET /api/v1/me/instructions` (LUM-1018); off by default. */
   instructions?: () => Response;
+  /** `GET /api/v1/projects` (LUM-1040): the member's projects; none by default. */
+  projects?: Array<Record<string, unknown>>;
   chat?: (init?: RequestInit) => Response | Promise<Response>;
   /** Core's saved-chat routes (list, detail, summarise, continue, the chat turn). */
   core?: FakeChatCore;
   /** `POST /api/v1/chat/followups` (LUM-1041); empty by default. */
   followups?: (init?: RequestInit) => Response | Promise<Response>;
+  /** `GET /api/v1/me/online-activity` (LUM-1038); a request without it fails, as before. */
+  online?: () => Response;
+  /** `GET /api/v1/conversations/search` (LUM-1049); no matches by default. */
+  search?: (url: URL) => Response;
 }
 
 function buildClientWithSpy(cfg: RouterCfg = {}): {
@@ -202,10 +209,10 @@ function buildClientWithSpy(cfg: RouterCfg = {}): {
         cfg.privacy ??
         (() =>
           jsonResponse(200, {
-            instance: { privacy_mode: "local_only", privacy_mode_locked: false, privacy_effective: "local_only" },
+            instance: { privacy_mode: "local_only", privacy_effective: "local_only" },
             user_restriction: "inherit",
             privacy_effective: "local_only",
-            can_allow_cloud: false,
+            choices: ["local_only"],
           }))
       )();
     if (url.includes("/api/v1/me/instructions"))
@@ -222,14 +229,19 @@ function buildClientWithSpy(cfg: RouterCfg = {}): {
           }))
       )();
     if (url.includes("/api/v1/me/wow-state")) return (cfg.wow ?? wowStateResponse)();
+    if (url.includes("/api/v1/me/online-activity") && cfg.online !== undefined) return cfg.online();
     if (url.endsWith("/api/v1/chat/followups"))
       return (cfg.followups ?? (() => jsonResponse(200, { suggestions: [], skipped: null })))(init);
+    if (new URL(url, "http://x").pathname === "/api/v1/conversations/search")
+      return (cfg.search ?? (() => jsonResponse(200, { results: [], next_cursor: null })))(new URL(url, "http://x"));
     // The chat list reads Core on mount; an empty list keeps the sidebar out of its error state.
     const core = cfg.core;
     if (core !== undefined && !(cfg.chat !== undefined && url.endsWith("/api/v1/chat/completions"))) {
       const answered = core.handle(new URL(url, "http://x"), init);
       if (answered !== undefined) return answered;
     }
+    if (new URL(url, "http://x").pathname === "/api/v1/projects")
+      return jsonResponse(200, { projects: cfg.projects ?? [] });
     if (new URL(url, "http://x").pathname === "/api/v1/conversations") return jsonResponse(200, { conversations: [] });
     if (url.endsWith("/api/v1/chat/completions"))
       return (cfg.chat ?? (() => sseResponse(sseStreamFrom([sseChunk("ok", "stop"), "data: [DONE]\n\n"]))))(init);
@@ -305,6 +317,7 @@ describe("humaniseChatError", () => {
 });
 
 const CHAT_ID = "11111111-1111-4111-8111-111111111111";
+const CORE_NOW_ISO = "2026-11-23T10:00:00Z";
 const OTHER_ID = "22222222-2222-4222-8222-222222222222";
 
 async function sendText(user: ReturnType<typeof userEvent.setup>, text: string): Promise<void> {
@@ -519,7 +532,29 @@ describe("ChatPage — render + send", () => {
     });
     expect(screen.getByRole("button", { name: /retry/i })).toBeInTheDocument();
     // Sanity: the rest of the chat surface is still visible.
-    expect(screen.getByLabelText(/^message$/i)).toBeInTheDocument();
+    const box = screen.getByLabelText(/^message$/i);
+    expect(box).toBeInTheDocument();
+    // LUM-1047 fix pass: the error keeps the phone composer open, so it shows without a tap.
+    // The page focuses the box on load; take focus away and wait past the close delay.
+    act(() => box.blur());
+    await act(() => new Promise((r) => setTimeout(r, REST_DELAY_MS + 50)));
+    expect(box).not.toHaveFocus();
+    expect(box.closest("form")).toHaveAttribute("data-state", "open");
+  });
+
+  it("LUM-1047 fix pass (E1): the composer keeps its node and its focus across the first send", async () => {
+    const user = userEvent.setup();
+    renderChat(buildClient({ core: new FakeChatCore() }));
+    await screen.findByTestId("chat-home");
+    await waitFor(() => expect(screen.getByLabelText(/model$/i)).toBeInTheDocument());
+    const box = screen.getByLabelText(/^message$/i);
+    box.focus();
+    await sendText(user, "Hello");
+    await screen.findByLabelText(/user message/i);
+    expect(screen.queryByTestId("chat-home")).toBeNull();
+    // Same DOM node (one mount), so the phone keyboard would stay up.
+    expect(screen.getByLabelText(/^message$/i)).toBe(box);
+    expect(document.activeElement).toBe(box);
   });
 
   it("Phase 3C: does not overwrite the composer if the user types while a draft hydrate is still in flight", async () => {
@@ -903,6 +938,83 @@ describe("ChatPage — saved chats (LUM-994): Stop and stream errors", () => {
     expect(bubble).toHaveAttribute("data-status", "error");
   });
 
+  it("LUM-1188: a model error shows once as a failed answer with Retry, is announced as itself, and asks for no follow-ups", async () => {
+    const user = userEvent.setup();
+    const core = new FakeChatCore();
+    const sentence = "The model could not answer.";
+    core.answer = { chunks: [], modelError: sentence };
+    const { client, fetchImpl } = buildClientWithSpy({ core });
+    renderChat(client);
+    await waitFor(() => screen.getByLabelText(/model$/i));
+    const announced: string[] = [];
+    const announcer = screen.getByTestId("chat-announcer");
+    const obs = new MutationObserver(() => announced.push(announcer.textContent ?? ""));
+    obs.observe(announcer, { childList: true, characterData: true, subtree: true });
+
+    await sendText(user, "Will it answer?");
+
+    await waitFor(() => expect(announcer).toHaveTextContent(sentence));
+    const bubble = screen.getByLabelText(/assistant message/i);
+    expect(bubble).toHaveAttribute("data-status", "error");
+    expect(within(bubble).getAllByText(sentence)).toHaveLength(1);
+    // Retry waits for the refetch after the stream.
+    expect(await within(bubble).findByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(announced.join(" ")).not.toContain("Lumogis answered");
+    expect(fetchImpl.mock.calls.some(([u]) => String(u).endsWith("/chat/followups"))).toBe(false);
+    obs.disconnect();
+  });
+
+  it("LUM-1188: a model error after some answer text keeps the text in a failed answer", async () => {
+    const user = userEvent.setup();
+    const core = new FakeChatCore();
+    core.answer = { chunks: ["Half an answer."], modelError: " The model could not answer." };
+    renderChat(buildClient({ core }));
+    await waitFor(() => screen.getByLabelText(/model$/i));
+
+    await sendText(user, "Will it finish?");
+
+    await waitFor(() => expect(screen.getByLabelText(/assistant message/i)).toHaveAttribute("data-status", "error"));
+    await waitFor(() => expect(screen.queryByRole("button", { name: /stop/i })).not.toBeInTheDocument());
+    expect(screen.getByLabelText(/assistant message/i)).toHaveTextContent(
+      "Half an answer. The model could not answer.",
+    );
+  });
+
+  it("LUM-1188: Stop after a model error has arrived wins: the answer is stopped, not failed", async () => {
+    const user = userEvent.setup();
+    const core = new FakeChatCore();
+    const sentence = "The model could not answer.";
+    core.answer = { chunks: [], modelError: sentence, mode: "hold" };
+    renderChat(buildClient({ core }));
+    await waitFor(() => screen.getByLabelText(/model$/i));
+    await sendText(user, "Will it answer?");
+    await waitFor(() => expect(screen.getByLabelText(/assistant message/i)).toHaveTextContent(sentence));
+
+    await user.click(await screen.findByRole("button", { name: /stop/i }));
+
+    await waitFor(() => expect(screen.getByTestId("chat-announcer")).toHaveTextContent("Answer stopped"));
+    expect(screen.getByLabelText(/assistant message/i)).toHaveAttribute("data-status", "stopped");
+  });
+
+  it("LUM-1188: a blank piece after a tool round and no text is an empty answer, not an answer", async () => {
+    const user = userEvent.setup();
+    const core = new FakeChatCore();
+    core.answer = { chunks: ["\n\n"], steps: [{ kind: "tool", label: "Searched your files", ran: true }] };
+    renderChat(buildClient({ core }));
+    await waitFor(() => screen.getByLabelText(/model$/i));
+    const announced: string[] = [];
+    const announcer = screen.getByTestId("chat-announcer");
+    const obs = new MutationObserver(() => announced.push(announcer.textContent ?? ""));
+    obs.observe(announcer, { childList: true, characterData: true, subtree: true });
+
+    await sendText(user, "Look it up");
+
+    await waitFor(() => expect(announcer).toHaveTextContent(EMPTY_ANSWER_COPY));
+    expect(announced.join(" ")).not.toContain("Lumogis answered");
+    obs.disconnect();
+  });
+
   it("a request that fails before Core's first chunk keeps the question as Not sent, with Retry; the composer stays empty", async () => {
     const user = userEvent.setup();
     renderChat(
@@ -1158,7 +1270,8 @@ describe("ChatPage — saved chats (LUM-994): which chat is open", () => {
     renderChat(buildClient({ core }), undefined, { path: `/chat/${CHAT_ID}` });
     await screen.findByText("Roof A");
 
-    await user.click(await screen.findByRole("button", { name: "Delete Roof" }));
+    await user.click(await screen.findByRole("button", { name: "Actions for Roof" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Delete chat" }));
     await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Delete chat" }));
 
     await waitFor(() => expect(here()).toBe("/chat"));
@@ -1282,7 +1395,7 @@ describe("ChatPage — saved chats (LUM-994): old tabs, summary-only and shared 
 });
 
 
-describe("ChatPage — model picker explains why a model is off (LUM-881)", () => {
+describe("ChatPage — model picker leaves off models out; the privacy hint still explains (LUM-881, LUM-1047 fix pass 2)", () => {
   const catalog = (claude: Record<string, unknown>) => () =>
     jsonResponse(200, {
       models: [
@@ -1290,38 +1403,39 @@ describe("ChatPage — model picker explains why a model is off (LUM-881)", () =
         { id: "claude", label: "Claude", is_local: false, enabled: false, provider: "anthropic", ...claude },
       ],
     });
-  const claudeOption = async () => {
-    await screen.findByLabelText(/model$/i);
-    return screen.findByRole("option", { name: /^Claude/ });
+  /** Positive control first: the list loaded and the usable model is offered. */
+  const expectClaudeLeftOut = async () => {
+    expect(await screen.findByRole("option", { name: "Ollama (mistral)" })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: /^Claude/ })).toBeNull();
   };
 
-  it("(a) privacy_mode: suffix says so and the hint is shown", async () => {
+  it("(a) privacy_mode: not offered, and the hint under the box says why", async () => {
     renderChat(buildClient({ models: catalog({ disabled_reason: "privacy_mode" }) }));
-    expect(await claudeOption()).toHaveTextContent("Claude — off (privacy mode)");
+    await expectClaudeLeftOut();
     expect(await screen.findByTestId("privacy-blocked-hint")).toBeInTheDocument();
   });
 
-  it("(b) no_credentials: 'no API key' and no hint", async () => {
+  it("(b) no_credentials: not offered, no hint", async () => {
     renderChat(buildClient({ models: catalog({ disabled_reason: "no_credentials" }) }));
-    expect(await claudeOption()).toHaveTextContent("Claude — no API key");
+    await expectClaudeLeftOut();
     expect(screen.queryByTestId("privacy-blocked-hint")).not.toBeInTheDocument();
   });
 
-  it("(c) optional_disabled: 'not turned on' and no hint", async () => {
+  it("(c) optional_disabled: not offered, no hint", async () => {
     renderChat(buildClient({ models: catalog({ disabled_reason: "optional_disabled" }) }));
-    expect(await claudeOption()).toHaveTextContent("Claude — not turned on");
+    await expectClaudeLeftOut();
     expect(screen.queryByTestId("privacy-blocked-hint")).not.toBeInTheDocument();
   });
 
-  it("(d) old server without the field: 'unavailable' and no hint", async () => {
+  it("(d) old server without the field: not offered, no hint", async () => {
     renderChat(buildClient({ models: catalog({}) }));
-    expect(await claudeOption()).toHaveTextContent("Claude — unavailable");
+    await expectClaudeLeftOut();
     expect(screen.queryByTestId("privacy-blocked-hint")).not.toBeInTheDocument();
   });
 
-  it("an unknown future reason reads like an omitted one", async () => {
+  it("(e) an unknown future reason: not offered, no hint", async () => {
     renderChat(buildClient({ models: catalog({ disabled_reason: "breaker_open" }) }));
-    expect(await claudeOption()).toHaveTextContent("Claude — unavailable");
+    await expectClaudeLeftOut();
     expect(screen.queryByTestId("privacy-blocked-hint")).not.toBeInTheDocument();
   });
 });
@@ -1330,7 +1444,8 @@ describe("ChatPage — model picker explains why a model is off (LUM-881)", () =
 // LUM-853 — chat empty-library state
 // ---------------------------------------------------------------------------
 
-const EMPTY_TITLE = "No documents in your library yet";
+// LUM-1047 fix pass (E2): a one-line note replaces the card and its heading.
+const EMPTY_NOTE = "No documents yet.";
 
 function wowReadyResponse(): Response {
   return jsonResponse(200, {
@@ -1435,9 +1550,26 @@ describe("ChatPage — first chat starts on a usable model (LUM-310)", () => {
     await waitFor(async () => expect((await picker()).value).toBe("llama"));
   });
 
+  it("a saved chat on a missing model goes to a local one, not to an online default", async () => {
+    const claude = { ...claudeNoKey, enabled: true, disabled_reason: null };
+    const core = new FakeChatCore();
+    core.addChat(CHAT_ID, { model: "gone", messages: [savedMessage(1, "user", "Q"), savedMessage(2, "assistant", "A")] });
+    renderChat(
+      buildClient({ core, models: () => jsonResponse(200, { models: [claude, llama], default_model_id: "claude" }) }),
+      undefined,
+      { path: `/chat/${CHAT_ID}` },
+    );
+    await screen.findByText("A");
+    await waitFor(async () => expect((await picker()).value).toBe("llama"));
+  });
+
   it("with no usable model it keeps the current one rather than guessing", async () => {
+    // LUM-1047 fix pass 2: with nothing usable the chip is a link to Settings → AI models; the
+    // kept model is no longer visible here (pickStartModel's own tests cover the choice).
     renderChat(buildClient({ models: () => jsonResponse(200, { models: [claudeNoKey] }) }));
-    await waitFor(async () => expect((await picker()).value).toBe("claude"));
+    const link = await screen.findByRole("link", { name: /No model available/ });
+    expect(link).toHaveAttribute("href", "/settings/models");
+    expect(screen.queryByRole("combobox", { name: "Model" })).toBeNull();
   });
 });
 
@@ -1453,14 +1585,16 @@ describe("ChatPage — empty library (LUM-853)", () => {
       wow: wowReadyResponse,
     });
     renderChat(client);
-    const heading = await screen.findByRole("heading", { name: EMPTY_TITLE });
-    expect(screen.getByRole("link", { name: "Add a feed or web page" })).toHaveAttribute("href", "/settings/feeds");
-    expect(screen.getByRole("link", { name: "Upload a file" })).toHaveAttribute("href", "/documents");
+    await screen.findByText(EMPTY_NOTE);
+    const note = screen.getByTestId("chat-library-note");
+    expect(within(note).getByRole("link", { name: "Add a feed" })).toHaveAttribute("href", "/settings/feeds");
+    expect(within(note).getByRole("link", { name: "Upload a file" })).toHaveAttribute("href", "/documents");
+    expect(screen.queryByRole("heading", { name: /No documents/ })).toBeNull();
 
     const log = screen.getByRole("region", { name: /conversation transcript/i });
-    expect(within(log).queryByRole("heading", { name: EMPTY_TITLE })).toBeNull();
+    expect(log.contains(note)).toBe(false);
     // After the transcript in document order.
-    expect(log.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(log.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     // LUM-993: one history line (not the three old "ephemeral" sentences), outside the transcript.
     const line = screen.getAllByText(help.chat.history);
     expect(line).toHaveLength(1);
@@ -1468,26 +1602,26 @@ describe("ChatPage — empty library (LUM-853)", () => {
     expect(screen.queryByText(/ephemeral/i)).toBeNull();
 
     // LUM-1009 D15: the starter chips show too (general ones: there are no documents),
-    // chips first, then the library card; only the documents stream is open.
+    // chips first, then the library note; only the documents stream is open.
     await waitFor(() => expect(openEventStreams(streams.spy)).toBe(1));
     const gate = await screen.findByTestId("wow-gate");
     expect(within(gate).getByRole("button", { name: "Plan five easy dinners for this week." })).toBeInTheDocument();
-    expect(gate.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(gate.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it("2 keeps today's chat when the library has documents", async () => {
     renderChat(buildClient({ documents: () => documentsResponse([oneDoc]), wow: wowReadyResponse }));
     await screen.findByRole("combobox", { name: "Model" });
     await screen.findByTestId("wow-gate");
-    expect(screen.queryByRole("heading", { name: EMPTY_TITLE })).toBeNull();
-    expect(screen.queryByRole("link", { name: "Add a feed or web page" })).toBeNull();
+    expect(screen.queryByText(EMPTY_NOTE)).toBeNull();
+    expect(screen.queryByRole("link", { name: "Add a feed" })).toBeNull();
     expect(screen.getByText(help.chat.history)).toBeInTheDocument();
   });
 
   it("3 shows nothing new while the documents list is loading", async () => {
     renderChat(buildClient({ documents: () => new Promise<Response>(() => undefined) }));
     await screen.findByRole("combobox", { name: "Model" });
-    expect(screen.queryByRole("heading", { name: EMPTY_TITLE })).toBeNull();
+    expect(screen.queryByText(EMPTY_NOTE)).toBeNull();
     expect(screen.getByText(help.chat.history)).toBeInTheDocument();
   });
 
@@ -1496,8 +1630,8 @@ describe("ChatPage — empty library (LUM-853)", () => {
     renderChat(client);
     await screen.findByRole("combobox", { name: "Model" });
     await waitFor(() => expect(documentsCalls(fetchImpl)).toBeGreaterThan(0));
-    expect(screen.queryByRole("heading", { name: EMPTY_TITLE })).toBeNull();
-    expect(screen.queryByRole("link", { name: "Add a feed or web page" })).toBeNull();
+    expect(screen.queryByText(EMPTY_NOTE)).toBeNull();
+    expect(screen.queryByRole("link", { name: "Add a feed" })).toBeNull();
   });
 
   it("5 flips to normal chat when a document lands (SSE path)", async () => {
@@ -1510,7 +1644,7 @@ describe("ChatPage — empty library (LUM-853)", () => {
       wow: wowReadyResponse,
     });
     renderChat(client);
-    await screen.findByRole("heading", { name: EMPTY_TITLE });
+    await screen.findByText(EMPTY_NOTE);
     await waitFor(() => expect(openEventStreams(streams.spy)).toBe(1));
     expect(documentsCalls(fetchImpl)).toBe(1);
 
@@ -1524,25 +1658,24 @@ describe("ChatPage — empty library (LUM-853)", () => {
         }
       }
     });
-    await waitFor(() => expect(screen.queryByRole("heading", { name: EMPTY_TITLE })).toBeNull());
+    await waitFor(() => expect(screen.queryByText(EMPTY_NOTE)).toBeNull());
     expect(documentsCalls(fetchImpl)).toBe(2);
   });
 
   it("6 does not show the empty-library state on a non-empty thread", async () => {
     const user = userEvent.setup();
     renderChat(buildClient({ documents: () => documentsResponse([]), wow: wowReadyResponse }));
-    await screen.findByRole("heading", { name: EMPTY_TITLE });
+    await screen.findByText(EMPTY_NOTE);
     await user.type(screen.getByLabelText(/^message$/i), "Hi");
     await user.click(screen.getByRole("button", { name: /send/i }));
     await waitFor(() => expect(screen.getAllByLabelText(/assistant message/i)[0]).toHaveTextContent("ok"));
-    expect(screen.queryByRole("heading", { name: EMPTY_TITLE })).toBeNull();
+    expect(screen.queryByText(EMPTY_NOTE)).toBeNull();
   });
 
   it("7 copy names documents and avoids member-facing scope words", async () => {
     renderChat(buildClient({ documents: () => documentsResponse([]), wow: wowReadyResponse }));
-    const heading = await screen.findByRole("heading", { name: EMPTY_TITLE });
-    const block = heading.parentElement!;
-    const text = block.textContent ?? "";
+    await screen.findByText(EMPTY_NOTE);
+    const text = screen.getByTestId("chat-library-note").textContent ?? "";
     expect(text).toMatch(/documents/i);
     expect(text).not.toMatch(/\b(personal|shared|system)\b/i);
     // Never claim the account (or Lumogis) is empty: it names the missing category only.
@@ -1556,7 +1689,7 @@ describe("ChatPage — empty library (LUM-853)", () => {
       }),
     );
     await screen.findByRole("combobox", { name: "Model" });
-    expect(screen.queryByRole("heading", { name: EMPTY_TITLE })).toBeNull();
+    expect(screen.queryByText(EMPTY_NOTE)).toBeNull();
   });
 
   it("9 does not open the documents stream on a populated library", async () => {
@@ -1578,8 +1711,8 @@ describe("ChatPage — empty library (LUM-853)", () => {
         }),
     });
     renderChat(client);
-    await screen.findByRole("heading", { name: EMPTY_TITLE });
-    expect(screen.getByRole("link", { name: "Add a feed or web page" })).toBeInTheDocument();
+    await screen.findByText(EMPTY_NOTE);
+    expect(screen.getByRole("link", { name: "Add a feed" })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Sign in" })).toBeNull();
   });
 });
@@ -1922,10 +2055,73 @@ describe("ChatPage — controls (LUM-1015)", () => {
       ],
     });
     renderChat(buildClient({ core }), undefined, { path: `/chat/${CHAT_ID}` });
-    await userEvent.setup().click(await screen.findByRole("button", { name: /a\.pdf/ }));
+    const user = userEvent.setup();
+    // LUM-1037: the sources sit inside the answer line, folded until it is tapped.
+    await user.click(await screen.findByRole("button", { name: /looked at 3 files/i }));
+    await user.click(await screen.findByRole("button", { name: /a\.pdf/ }));
     expect(await screen.findByText("opening words")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /open document/i })).toHaveAttribute("href", "/documents/7");
     expect(screen.getAllByText(/No longer in your Library/)).toHaveLength(1); // not on the legacy ref
+  });
+
+  it("W12: the answer line replaces the header icon, sits between the text and the actions, and links a name (LUM-1037)", async () => {
+    const core = new FakeChatCore();
+    core.addChat(CHAT_ID, {
+      messages: [
+        savedMessage(1, "user", "q"),
+        savedMessage(2, "assistant", "Dr. Meier will call.", {
+          route: { path: "local", auto: true, model: "llama", reasons: [], kept_local_sent: false },
+          source_refs: [
+            { file_path: "/lib/mine.pdf", document_id: 7, whose: "yours" },
+            { file_path: "/lib/house.pdf", document_id: 8, whose: "household" },
+          ],
+          entity_refs: [{ entity_id: "11111111-1111-4111-9111-111111111111", text: "Dr. Meier" }],
+        }),
+      ],
+    });
+    renderChat(buildClient({ core }), undefined, { path: `/chat/${CHAT_ID}` });
+    const line = await screen.findByTestId("answer-line");
+    expect(line).toHaveTextContent("At home · used 1 household item and 1 of yours");
+    expect(screen.queryByTestId("route-icon")).toBeNull();
+    const bubble = screen.getAllByLabelText(/assistant message/i)[0]!;
+    const link = within(bubble).getByTestId("answer-entry-link");
+    expect(link).toHaveAttribute("href", "/entities/11111111-1111-4111-9111-111111111111");
+    const actions = within(bubble).getByRole("button", { name: "More actions" });
+    expect(link.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(line.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("W12b: a failed answer that went online keeps the where part and the warning, no counts or sources", async () => {
+    const core = new FakeChatCore();
+    core.addChat(CHAT_ID, {
+      messages: [
+        savedMessage(1, "user", "q"),
+        savedMessage(2, "assistant", "Partial", {
+          status: "error",
+          route: { path: "cloud", auto: false, model: "claude", reasons: [], kept_local_sent: true },
+          source_refs: [{ file_path: "/lib/mine.pdf", document_id: 7, whose: "yours" }],
+        }),
+      ],
+    });
+    renderChat(buildClient({ core }), undefined, { path: `/chat/${CHAT_ID}` });
+    const line = await screen.findByTestId("answer-line");
+    expect(line).toHaveAttribute("data-warning", "true");
+    expect(line).toHaveTextContent(/online/i);
+    expect(line).not.toHaveTextContent(/used|looked at/);
+    expect(line.tagName).not.toBe("BUTTON");
+  });
+
+  it("W12c: while an answer streams there is no line and no link", async () => {
+    const user = userEvent.setup();
+    const core = new FakeChatCore();
+    core.answer = { chunks: ["Dr. Meier "], mode: "hold" };
+    renderChat(buildClient({ core }));
+    await waitFor(() => screen.getByLabelText(/model$/i));
+    await sendText(user, "Who?");
+    await screen.findByRole("button", { name: /stop/i });
+    await waitFor(() => expect(screen.getByLabelText(/assistant message/i)).toHaveTextContent("Dr. Meier"));
+    expect(screen.queryByTestId("answer-line")).toBeNull();
+    expect(screen.queryByTestId("answer-entry-link")).toBeNull();
   });
 
   it("a stream that goes quiet for 45 s reads as a timeout with Retry, not as Stopped (Web 23, 40)", async () => {
@@ -2583,6 +2779,28 @@ describe("ChatPage — temporary chat (LUM-1014)", () => {
     expect(core.chatBodies).toHaveLength(0);
     expect(setDraftSpy).not.toHaveBeenCalled();
     expect(await getDraft(makeChatDraftKey("c1"))).toBeUndefined();
+  });
+
+  it("LUM-1188: a model error shows its sentence once under the question, with Retry", async () => {
+    const user = userEvent.setup();
+    const sentence = "The model could not answer.";
+    const flagged = `data: ${JSON.stringify({
+      choices: [{ index: 0, delta: { content: sentence }, finish_reason: null }],
+      lumogis: { error: true },
+    })}\n\n`;
+    const { client } = buildClientWithSpy({
+      chat: () => sseResponse(sseStreamFrom([flagged, "data: [DONE]\n\n"])),
+    });
+    renderChat(client, undefined, { path: "/chat/temporary" });
+    await screen.findByTestId("temporary-chat-banner");
+
+    await sendText(user, "Hello");
+
+    const bubble = await screen.findByLabelText(/assistant message/i);
+    await waitFor(() => expect(bubble).toHaveAttribute("data-status", "error"));
+    expect(within(bubble).getAllByText(sentence)).toHaveLength(1);
+    expect(within(bubble).getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(screen.queryByText("Not sent")).not.toBeInTheDocument();
   });
 
   it("has no paperclip, says attachments are off, and offers no Fork or Pin", async () => {
@@ -3259,6 +3477,55 @@ describe("ChatPage — suggested follow-ups (LUM-1041)", () => {
     expect(screen.getAllByLabelText(/assistant message/i)[0]).not.toContainElement(followUpsGroup());
   });
 
+  // LUM-1047 fix pass 2: press and hold a suggestion to put it in the box (the message
+  // long-press pattern: fake timers that still advance, then the release; the click after it
+  // lands on the transcript because the group is gone).
+  describe("hold to edit", () => {
+    afterEach(() => vi.useRealTimers());
+    const composer = () => screen.getByLabelText(/^message$/i) as HTMLTextAreaElement;
+    async function hold(name: string, pointerType: "touch" | "mouse") {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const btn = screen.getByRole("button", { name });
+      fireEvent.pointerDown(btn, { pointerType, button: 0 });
+      await act(async () => {
+        vi.advanceTimersByTime(550);
+      });
+      fireEvent.pointerUp(btn, { pointerType, button: 0 });
+      if (pointerType === "touch") fireEvent.touchEnd(btn);
+      else fireEvent.click(btn);
+      fireEvent.click(screen.getByRole("region", { name: /conversation transcript/i }));
+    }
+
+    it("a hold puts the suggestion after the draft on a new line, sends nothing and clears the suggestions", async () => {
+      const { user, core } = await answeredOnce();
+      await user.type(composer(), "my draft");
+      act(() => composer().blur()); // a phone: the hold must not bring the keyboard back
+      await hold("When is it due?", "touch");
+      expect(composer().value).toBe("my draft\nWhen is it due?");
+      expect(core.chatBodies).toHaveLength(1);
+      expect(followUpsGroup()).toBeNull();
+      expect(screen.getByRole("button", { name: "Send" })).toBeEnabled();
+      expect(document.activeElement).not.toBe(composer());
+      await act(async () => new Promise((r) => setTimeout(r, 50)));
+      expect(core.chatBodies).toHaveLength(1);
+    });
+
+    it("on an empty box the suggestion alone goes in", async () => {
+      await answeredOnce();
+      await hold("What does it cover?", "touch");
+      expect(composer().value).toBe("What does it cover?");
+    });
+
+    it("a mouse hold also focuses the box with the caret at the end", async () => {
+      const { core } = await answeredOnce();
+      await hold("When is it due?", "mouse");
+      expect(composer().value).toBe("When is it due?");
+      await waitFor(() => expect(document.activeElement).toBe(composer()));
+      expect(composer().selectionStart).toBe("When is it due?".length);
+      expect(core.chatBodies).toHaveLength(1);
+    });
+  });
+
   it("keyboard activation moves focus to the composer; a click (also detail 0) does not", async () => {
     const { core } = await answeredOnce();
     const composer = screen.getByLabelText(/^message$/i);
@@ -3343,5 +3610,289 @@ describe("ChatPage — suggested follow-ups (LUM-1041)", () => {
     await act(async () => new Promise((r) => setTimeout(r, 50)));
     expect(followUpsGroup()).toBeNull();
     expect(fetchImpl.mock.calls.some(([u]) => String(u).endsWith("/chat/followups"))).toBe(false);
+  });
+});
+
+
+describe("ChatPage — the weekly online line (LUM-1038, D10)", () => {
+  const ONLINE = () =>
+    jsonResponse(200, {
+      week: 1,
+      week_start: "2026-12-06T23:00:00Z",
+      week_end: "2026-12-13T23:00:00Z",
+      timezone: "Europe/Berlin",
+      timezone_source: "saved",
+      online_questions: 2,
+      local_questions: 3,
+      by_model: [{ model: "claude", questions: 2 }],
+      kinds: [],
+      chats: [],
+      more_chats: 0,
+      other_online: 0,
+      recorded_since: null,
+      lookup_models: [],
+      connected_app_last_used_at: null,
+      background_online: [],
+      checks_failed: [],
+    });
+
+  beforeEach(() => {
+    stubEventStreams();
+    globalThis.localStorage.removeItem("lumogis:online-week-seen");
+  });
+
+  it("shows on the start screen of an empty chat", async () => {
+    renderChat(buildClient({ online: ONLINE }));
+    const line = await screen.findByTestId("weekly-online-line");
+    expect(line).toHaveTextContent("Last week 2 of your questions went to Claude (online).");
+  });
+
+  it("also shows when /chat reopens a chat that has messages", async () => {
+    const core = new FakeChatCore();
+    core.addChat(CHAT_ID, { model: "claude", messages: [savedMessage(1, "user", "Q"), savedMessage(2, "assistant", "A")] });
+    renderChat(buildClient({ core, online: ONLINE }), undefined, { path: `/chat/${CHAT_ID}` });
+    await screen.findByText("A");
+    expect(await screen.findByTestId("weekly-online-line")).toBeInTheDocument();
+  });
+
+  it("never shows in a temporary chat that has messages, and asks nothing there", async () => {
+    const { client, fetchImpl } = buildClientWithSpy({ online: ONLINE });
+    const user = userEvent.setup();
+    renderChat(client, undefined, { path: "/chat/temporary" });
+    await screen.findByLabelText(/^message$/i);
+    await sendText(user, "a question");
+    await screen.findByText("ok");
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByTestId("weekly-online-line")).toBeNull();
+    expect(fetchImpl.mock.calls.some(([u]) => String(u).includes("/api/v1/me/online-activity"))).toBe(false);
+  });
+
+  it("never shows in an empty temporary chat, and asks nothing there", async () => {
+    const { client, fetchImpl } = buildClientWithSpy({ online: ONLINE });
+    renderChat(client, undefined, { path: "/chat/temporary" });
+    await screen.findByLabelText(/^message$/i);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByTestId("weekly-online-line")).toBeNull();
+    expect(fetchImpl.mock.calls.some(([u]) => String(u).includes("/api/v1/me/online-activity"))).toBe(false);
+  });
+});
+
+// LUM-1049: a search result opens its chat at the matching message; `/chat?search=` opens the
+// list's search. The search itself is Core's (pytest) and the result list has its own tests.
+describe("ChatPage chat search (LUM-1049)", () => {
+  const mid = (seq: number): string => `00000000-0000-4000-8000-${String(seq).padStart(12, "0")}`;
+  let scrolled: Element[];
+
+  beforeEach(async () => {
+    // Let the previous test's second-frame scroll fire before this one starts counting.
+    await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
+    scrolled = [];
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolled.push(this);
+    };
+  });
+  afterEach(() => {
+    // @ts-expect-error the stub is removed again
+    delete Element.prototype.scrollIntoView;
+    setLastOpenConversationId(null);
+  });
+
+  function twoTurnChat(): FakeChatCore {
+    const core = new FakeChatCore();
+    core.addChat(CHAT_ID, {
+      model: "claude",
+      messages: [savedMessage(1, "user", "Q one"), savedMessage(2, "assistant", "A one"), savedMessage(3, "user", "Q two"), savedMessage(4, "assistant", "A two")],
+    });
+    return core;
+  }
+
+  it("W10 every saved bubble carries its id; ?m= scrolls to the match, marks it, and leaves the URL", async () => {
+    renderChat(buildClient({ core: twoTurnChat() }), undefined, { path: `/chat/${CHAT_ID}?m=${mid(2)}` });
+    await screen.findByText("A one");
+    await waitFor(() => expect(scrolled.length).toBeGreaterThan(0));
+    const ids = Array.from(document.querySelectorAll("[data-message-id]")).map((e) => e.getAttribute("data-message-id"));
+    expect(ids).toEqual([mid(1), mid(2), mid(3), mid(4)]);
+    expect(scrolled[0]!.getAttribute("data-message-id")).toBe(mid(2));
+    expect(document.querySelector('[data-found="true"]')?.getAttribute("data-message-id")).toBe(mid(2));
+    await waitFor(() => expect(here()).toBe(`/chat/${CHAT_ID}`));
+  });
+
+  it("W10 a match that is not on the shown path says so and offers Show that version", async () => {
+    renderChat(buildClient({ core: twoTurnChat() }), undefined, { path: `/chat/${CHAT_ID}?m=${mid(9)}` });
+    await screen.findByText("A one");
+    const line = await screen.findByTestId("other-version-line");
+    expect(line).toHaveTextContent("The match is in another version of this message.");
+    expect(within(line).getByRole("button", { name: "Show that version" })).toBeInTheDocument();
+    expect(here()).toContain("m="); // stays until the version is shown
+    // The line itself is brought into view; no message is scrolled to.
+    expect(scrolled.filter((e) => e.hasAttribute("data-message-id"))).toHaveLength(0);
+    expect(scrolled).toContain(line);
+  });
+
+  it("W11 /chat?search= with no last open chat stays on /chat, opens the list search filled, and drops the param", async () => {
+    renderChat(buildClient({ core: new FakeChatCore() }), undefined, { path: "/chat?search=roof" });
+    const field = await screen.findByRole("searchbox", { name: "Words to find in your chats" });
+    expect(field).toHaveValue("roof");
+    await waitFor(() => expect(here()).toBe("/chat"));
+  });
+
+  it("W11 with a last open chat it lands on that chat, the search open", async () => {
+    setLastOpenConversationId(CHAT_ID);
+    renderChat(buildClient({ core: twoTurnChat() }), undefined, { path: "/chat?search=roof" });
+    expect(await screen.findByRole("searchbox", { name: "Words to find in your chats" })).toHaveValue("roof");
+    await waitFor(() => expect(here()).toBe(`/chat/${CHAT_ID}`));
+  });
+
+  it("W9 choosing a result in another chat opens that chat at the message; the search stays open", async () => {
+    const OTHER_ID = "22222222-2222-4222-8222-222222222222";
+    const core = twoTurnChat();
+    core.addChat(OTHER_ID, { title: "Roof quote", messages: [savedMessage(1, "user", "Q"), savedMessage(2, "assistant", "the roofer said")] });
+    const search = (): Response =>
+      jsonResponse(200, {
+        results: [
+          {
+            conversation_id: OTHER_ID, title: "Roof quote", summary: "", ended_at: CORE_NOW_ISO, scope: "personal",
+            is_owner: true, share_status: "personal",
+            match: { field: "message", message_id: mid(2), role: "assistant", snippet: "the roofer said", highlights: [], in_other_version: false },
+          },
+        ],
+        next_cursor: null,
+      });
+    const user = userEvent.setup();
+    renderChat(buildClient({ core, search }), undefined, { path: `/chat/${CHAT_ID}` });
+    await screen.findByText("A one");
+    await user.click(screen.getByRole("button", { name: "Search chats" }));
+    await user.type(await screen.findByRole("searchbox", { name: "Words to find in your chats" }), "roofer");
+    await user.click(await screen.findByRole("button", { name: /Roof quote/ }));
+    await waitFor(() => expect(here()).toMatch(new RegExp(`^/chat/${OTHER_ID}`)));
+    expect(screen.getByRole("searchbox", { name: "Words to find in your chats" })).toHaveValue("roofer");
+    expect(await within(screen.getByLabelText(/conversation transcript/i)).findByText("the roofer said")).toBeInTheDocument();
+  });
+});
+
+// LUM-1040: a new chat started in a project carries the project's id on its first turn only.
+describe("ChatPage — projects (LUM-1040)", () => {
+  const PROJECT_ID = "99999999-9999-4999-8999-999999999999";
+  const project = {
+    project_id: PROJECT_ID,
+    name: "Bathroom",
+    instructions: "",
+    scope: "personal",
+    is_owner: true,
+    chat_count: 0,
+    file_count: 0,
+    created_at: CORE_NOW_ISO,
+    updated_at: CORE_NOW_ISO,
+  };
+  const withChat = (): FakeChatCore => {
+    const core = new FakeChatCore();
+    core.addChat(CHAT_ID, { title: "Roof", messages: [savedMessage(1, "user", "Roof Q"), savedMessage(2, "assistant", "Roof A")] });
+    return core;
+  };
+
+  it("New chat in this project stays on a new chat (no redirect) and the first send carries project_id, later sends do not", async () => {
+    const user = userEvent.setup();
+    setLastOpenConversationId(CHAT_ID);
+    const core = withChat();
+    renderChat(buildClient({ core, projects: [project] }), undefined, {
+      state: { newChat: true, projectId: PROJECT_ID },
+    });
+    await screen.findByTestId("chat-home");
+    expect(here()).toBe("/chat");
+    expect(await screen.findByTestId("chat-project-label")).toHaveTextContent("Bathroom");
+
+    await sendText(user, "First question");
+    await waitFor(() => expect(core.chatBodies).toHaveLength(1));
+    expect(core.chatBodies[0]!.project_id).toBe(PROJECT_ID);
+
+    // The chat now has an id: the header comes from the saved chat and the next turn sends none.
+    await waitFor(() => expect(here()).toMatch(/^\/chat\/[0-9a-f-]{36}$/));
+    await sendText(user, "Second question");
+    await waitFor(() => expect(core.chatBodies).toHaveLength(2));
+    expect(core.chatBodies[1]!.project_id).toBeUndefined();
+  });
+
+  // VERIFY-PLAN: the plan's "Continue in a new chat from a project chat" case, which had no test.
+  it("a new chat started with a summary of a project chat stays in the project", async () => {
+    const user = userEvent.setup();
+    const core = new FakeChatCore();
+    core.addChat(CHAT_ID, {
+      title: "Roof",
+      projectId: PROJECT_ID,
+      messages: [savedMessage(1, "user", "Roof Q"), savedMessage(2, "assistant", "Roof A")],
+    });
+    core.answer = { chunks: ["more"], context: { history_dropped: 3, history_share: 1.4 } };
+    core.summariseStatus = "up_to_date";
+    core.continueSeed = [{ role: "user", content: "[Prior conversation context]\nSummary: two roof quotes" }];
+    renderChat(buildClient({ core, projects: [project] }), undefined, { path: `/chat/${CHAT_ID}` });
+    await screen.findByText("Roof A");
+    await sendText(user, "Another question");
+    const notice = await screen.findByTestId("long-chat-notice");
+    expect(core.chatBodies[0]!.project_id).toBeUndefined(); // a saved chat keeps its own project
+
+    await user.click(within(notice).getByRole("button", { name: "Start a new chat with a summary" }));
+    await waitFor(() => expect(here()).toBe("/chat"));
+    expect(await screen.findByTestId("chat-project-label")).toHaveTextContent("Bathroom");
+    core.answer = { chunks: ["fresh"] };
+    await sendText(user, "What now?");
+    await waitFor(() => expect(core.chatBodies).toHaveLength(2));
+    expect(core.chatBodies[1]!.conversation_id).not.toBe(CHAT_ID);
+    expect(core.chatBodies[1]!.project_id).toBe(PROJECT_ID);
+  });
+
+  it("a first send that fails and is retried still carries project_id", async () => {
+    const user = userEvent.setup();
+    const bodies: Array<Record<string, unknown>> = [];
+    const chat = (init?: RequestInit): Response => {
+      bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      if (bodies.length === 1) return jsonResponse(503, { detail: { error: "llm_provider_unavailable" } });
+      return sseResponse(sseStreamFrom([sseChunk("ok", "stop"), "data: [DONE]\n\n"]));
+    };
+    renderChat(buildClient({ chat, projects: [project] }), undefined, {
+      state: { newChat: true, projectId: PROJECT_ID },
+    });
+    await screen.findByTestId("chat-home");
+    await sendText(user, "Hello");
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    await user.click(await screen.findByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(bodies).toHaveLength(2));
+    expect(bodies[0]!.project_id).toBe(PROJECT_ID);
+    expect(bodies[1]!.project_id).toBe(PROJECT_ID);
+  });
+
+  it("a plain New chat sends no project_id", async () => {
+    const user = userEvent.setup();
+    const core = withChat();
+    renderChat(buildClient({ core, projects: [project] }), undefined, { state: { newChat: true } });
+    await screen.findByTestId("chat-home");
+    expect(screen.queryByTestId("chat-project-label")).toBeNull();
+    await sendText(user, "Hello");
+    await waitFor(() => expect(core.chatBodies).toHaveLength(1));
+    expect(core.chatBodies[0]!.project_id).toBeUndefined();
+  });
+
+  it("the header shows no label, and no id, when the projects list does not hold the project", async () => {
+    const core = withChat();
+    renderChat(buildClient({ core, projects: [] }), undefined, {
+      state: { newChat: true, projectId: PROJECT_ID },
+    });
+    await screen.findByTestId("chat-home");
+    await new Promise((r) => setTimeout(r, 30));
+    expect(screen.queryByTestId("chat-project-label")).toBeNull();
+    expect(screen.queryByText(PROJECT_ID)).toBeNull();
+  });
+
+  it("a project chat's Library pick (the attach effect rewrites the router state) still sends project_id", async () => {
+    const user = userEvent.setup();
+    const core = withChat();
+    renderChat(buildClient({ core, projects: [project] }), undefined, {
+      state: { newChat: true, projectId: PROJECT_ID, prefill: "About the quote" },
+    });
+    await waitFor(() => expect((screen.getByLabelText(/^message$/i) as HTMLTextAreaElement).value).toBe("About the quote"));
+    // The prefill effect replaced the router state; the project travelled with it.
+    await waitFor(() => expect(hereState()).toEqual({ newChat: true, projectId: PROJECT_ID }));
+    await user.click(screen.getByRole("button", { name: /send/i }));
+    await waitFor(() => expect(core.chatBodies).toHaveLength(1));
+    expect(core.chatBodies[0]!.project_id).toBe(PROJECT_ID);
   });
 });

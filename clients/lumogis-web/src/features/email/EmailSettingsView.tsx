@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Proptagon Pty Ltd
 //
-// Settings → Email (LUM-1061): one page in three sections — Mailboxes, Labels and
-// rules, What matters to you. Sections, not tabs: tabs would hide two of the three
+// Settings → Email (LUM-1061): one page in three sections — Mailboxes, Categories
+// and labels, What matters to you. Sections, not tabs: tabs would hide two of the three
 // on a phone. Each section has an id so an old address lands on it
-// (`/me/email-labels` → `#labels`). Labels and What matters need a mailbox, so
+// (`/me/email-labels` → `#labels`). Categories and What matters need a mailbox, so
 // they show once one is connected.
 
 import type { ReactNode } from "react";
@@ -17,7 +17,7 @@ import { EmailSignalsView } from "../signals/EmailSignalsView";
 
 const EMAIL_SECTIONS = [
   { id: "mailboxes", title: "Mailboxes" },
-  { id: "labels", title: "Labels and rules" },
+  { id: "labels", title: "Categories and labels" },
   { id: "what-matters", title: "What matters to you" },
 ] as const;
 

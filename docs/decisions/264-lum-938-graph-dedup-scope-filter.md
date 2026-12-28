@@ -5,7 +5,10 @@
 **Last updated:** 2026-11-16
 **Decided by:** claude-opus-5-5 (exploration (LUM-938)); cycle-1 scope set by Thomas (2026-11-16, cycle planning)
 **Finalised by:** verification 2026-11-16 (claude-opus-5-5)
-**Related:** [ADR 015](015-personal-shared-system-memory-scopes.md) (personal / shared / system scopes), [ADR 158](158-graph-aware-entity-sharing-lum586.md) (shared entity projections), [ADR 138](138-lum-293-bank-isolation.md) (Qdrant payload tenancy), [ADR 229](229-lum-855-kg-agpl-relicence.md) and [ADR 239](239-lum-855-kg-publication-as-built.md) (the Knowledge Graph is AGPL and public), [ADR 259](259-lum-952-graph-reconcile-correctness.md) (deleted the graph copy of `entity_quality.py`)
+**Amended by:** [ADR 420](420-lum-1181-duplicate-search.md) (2026-12-25): the vector search this filter belonged to is gone; the duplicate search reads one member's personal entries from Postgres
+**Related:** [ADR 015](015-personal-shared-system-memory-scopes.md) (personal / shared / system scopes), [ADR 158](158-graph-aware-entity-sharing-lum586.md) (shared entity projections), [ADR 138](138-lum-293-bank-isolation.md) (Qdrant payload tenancy), ADR 229 and [ADR 239](239-lum-855-kg-publication-as-built.md) (the Knowledge Graph is AGPL and public), [ADR 259](259-lum-952-graph-reconcile-correctness.md) (deleted the graph copy of `entity_quality.py`)
+
+ADR 229 is kept outside this repository; [ADR 239](239-lum-855-kg-publication-as-built.md) says what shipped.
 
 ## Context
 
@@ -49,3 +52,5 @@ A graph-tree unit test (`services/lumogis-graph/tests/test_deduplication_ann_fil
 - 2026-11-16: Draft created in exploration
 - 2026-11-16: Finalised by verification — implementation confirmed decision
 - 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-25: Amended by ADR 420 (the vector search is gone).
+- 2026-12-25: links to ADR 229 became plain text; that record is no longer in this repository (no change to the decision).

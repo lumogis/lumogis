@@ -158,3 +158,11 @@ def test_entity_extraction_stays_local_only():
         "LUM-1063: entity extraction sends a temperature some cloud models reject; "
         "see services/entities.py"
     )
+
+
+def test_every_task_that_may_send_a_temperature_stays_local_only():
+    # LUM-975: these tasks may be given a temperature by their measured ship check
+    # (`_SUMMARY_TEMPERATURE`, `_VALID_AT_TEMPERATURE`, `_EMAIL_TEMPERATURE`). It is safe to
+    # send only while a cloud reasoning model can never serve the task.
+    for name in ("session_summary", "temporal_extract", "email_classify"):
+        assert task_models.TASKS[name].local_only is True, name

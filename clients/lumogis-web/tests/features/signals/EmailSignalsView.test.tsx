@@ -304,6 +304,98 @@ describe("EmailSignalsView", () => {
     expect(String(deleteSpy.mock.calls[0][0])).toContain("/sources/src-1");
   });
 
+  // Hidden mail of a removed mailbox (LUM-824). The fake server keeps state, so
+  // the page is tested against what it would really get back.
+  function hiddenMailServer(opts: { mailbox?: boolean; count?: number; fail?: boolean } = {}) {
+    let connected = opts.mailbox ?? true;
+    let count = opts.count ?? 3;
+    const calls: string[] = [];
+    const base = mockFetch();
+    const fetchImpl = (async (input: RequestInfo, init?: RequestInit) => {
+      const u = String(input);
+      const method = init?.method ?? "GET";
+      if (u.includes("/hidden-mail/show")) {
+        calls.push(`${method} show ${String(init?.body)}`);
+        if (opts.fail) return jsonResponse(500, { detail: "boom" });
+        count = 0;
+        return jsonResponse(200, { shown: 3 });
+      }
+      if (u.includes("/hidden-mail")) {
+        const mailboxes =
+          count > 0 ? [{ source_id: "src-1", name: "Personal", count, removed: !connected }] : [];
+        return jsonResponse(200, { mailboxes });
+      }
+      if (u.includes("/sources/src-1") && method === "DELETE") {
+        calls.push(`DELETE ${u.slice(u.indexOf("/sources"))}`);
+        connected = false;
+        if (u.includes("show_hidden_mail=true")) count = 0;
+        return jsonResponse(200, { status: "deleted", source_id: "src-1" });
+      }
+      if (u.includes("/sources") && !connected) return jsonResponse(200, { sources: [], total: 0 });
+      return base(input, init);
+    }) as unknown as typeof fetch;
+    return { fetchImpl, calls, hide: (n: number) => (count = n) };
+  }
+
+  it("keeps hidden mail hidden by default, then offers it back with no mailbox left", async () => {
+    const { fetchImpl, calls } = hiddenMailServer();
+    renderView(fetchImpl);
+    const dialog = await openRemoveDialog();
+    const choice = await within(dialog).findByRole("radiogroup", {
+      name: "3 messages from senders you hid",
+    });
+    expect(within(choice).getByRole("radio", { name: /Keep it hidden/ })).toBeChecked();
+    expect(screen.queryByText("Hidden mail from removed mailboxes")).toBeNull();
+
+    await userEvent.click(within(dialog).getByRole("button", { name: "Remove mailbox" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Show again Personal" }));
+
+    await waitFor(() => expect(screen.queryByText("Hidden mail from removed mailboxes")).toBeNull());
+    expect(calls).toEqual(["DELETE /sources/src-1", 'POST show {"source_id":"src-1"}']);
+  });
+
+  it("shows hidden mail again when that is chosen", async () => {
+    const { fetchImpl, calls } = hiddenMailServer({ count: 1 });
+    renderView(fetchImpl);
+    const dialog = await openRemoveDialog();
+    expect(await within(dialog).findByText("1 message from senders you hid")).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("radio", { name: /Show it again/ }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Remove mailbox" }));
+    await waitFor(() => expect(calls).toEqual(["DELETE /sources/src-1?show_hidden_mail=true"]));
+  });
+
+  it("starts at keep again after a cancelled choice", async () => {
+    renderView(hiddenMailServer().fetchImpl);
+    let dialog = await openRemoveDialog();
+    await userEvent.click(await within(dialog).findByRole("radio", { name: /Show it again/ }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    dialog = await openRemoveDialog();
+    expect(within(dialog).getByRole("radio", { name: /Keep it hidden/ })).toBeChecked();
+  });
+
+  it("asks nothing when the mailbox has no hidden mail", async () => {
+    renderView(hiddenMailServer({ count: 0 }).fetchImpl);
+    const dialog = await openRemoveDialog();
+    expect(within(dialog).queryByRole("radiogroup")).toBeNull();
+  });
+
+  it("asks about mail hidden after the page was loaded", async () => {
+    const { fetchImpl, hide } = hiddenMailServer({ count: 0 });
+    renderView(fetchImpl);
+    await screen.findByText("Personal");
+    hide(2);
+    const dialog = await openRemoveDialog();
+    expect(await within(dialog).findByText("2 messages from senders you hid")).toBeInTheDocument();
+  });
+
+  it("says so and keeps the row when hidden mail could not be shown", async () => {
+    renderView(hiddenMailServer({ mailbox: false, fail: true }).fetchImpl);
+    await userEvent.click(await screen.findByRole("button", { name: "Show again Personal" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/show that mail again/);
+    expect(screen.getByRole("button", { name: "Show again Personal" })).toBeInTheDocument();
+  });
+
   it("does not remove a mailbox when the dialog is cancelled", async () => {
     const deleteSpy = vi.fn();
     renderView(mockFetch(undefined, SOURCES, deleteSpy));

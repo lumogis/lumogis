@@ -294,7 +294,7 @@ describe("AdminDiagnosticsView", () => {
     });
     expect(screen.getByText(/not on this network/)).toBeInTheDocument();
     expect(screen.getByText(/no key/)).toBeInTheDocument();
-    expect(screen.getByText(/blocked by privacy mode/)).toBeInTheDocument();
+    expect(screen.getByText(/blocked by privacy level/)).toBeInTheDocument();
     expect(screen.getByText("On-box only")).toBeInTheDocument();
   });
 
@@ -346,6 +346,6 @@ describe("AdminDiagnosticsView", () => {
     expect(screen.getByRole("columnheader", { name: "Uses now (for you)" })).toBeInTheDocument();
     expect(screen.getByText(/This is not a health check/)).toBeInTheDocument();
     expect(screen.getByText("First entry only")).toBeInTheDocument();
-    expect(screen.getByText("claude — blocked by privacy mode")).toBeInTheDocument();
+    expect(screen.getByText("claude — blocked by privacy level")).toBeInTheDocument();
   });
 });

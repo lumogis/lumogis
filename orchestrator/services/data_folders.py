@@ -500,6 +500,9 @@ def _failure_detail(status: str, n: int = 0, m: int = 0) -> str:
 
 def _evaluate(folder: DataFolder, mark: dict | None, reset: bool) -> _Plan:  # noqa: C901
     """Phase 1 for one folder: the status and the write it would need. Writes nothing."""
+    # Mirrored for the backup container in scripts/backup/lib/marks.sh (LUM-1058).
+    # A changed branch here needs a case in tests/unit/fixtures/marker_rule_cases.json;
+    # that table runs through this function and through marks.sh.
 
     def result(status: FolderStatus, detail: str = "") -> FolderResult:
         return FolderResult(folder, status, detail)
@@ -869,8 +872,34 @@ def library_root_populated(root: Path) -> bool:
         return False
 
 
+def _has_indexed_files(ms, folder: Path) -> bool:
+    row = ms.fetch_one(
+        "SELECT 1 AS one FROM file_index WHERE file_path LIKE %s ESCAPE '\\' LIMIT 1",
+        (like_prefix(folder),),
+    )
+    return row is not None
+
+
+def _away_family_folder(ms, empty: list[str]) -> str | None:
+    """The family folder, if it is away, has indexed files and ``empty`` does not cover it."""
+    try:
+        from services import family_folder
+        from services import family_sync
+
+        layout = family_folder.load_layout()
+        if not family_sync.family_folder_away(layout):
+            return None
+        path = layout.settings.path
+        if any(family_folder.is_within(path, e) for e in empty):
+            return None
+        return path if _has_indexed_files(ms, Path(path)) else None
+    except Exception as exc:  # noqa: BLE001 - must not hide a library folder's warning
+        _log.warning("data_folders: family folder check failed (%s)", exc.__class__.__name__)
+        return None
+
+
 def library_folder_warnings() -> list[AdminDiagnosticsWarning]:
-    """Warn-only: a library root with indexed files that is absent or empty.
+    """Warn-only: a library or family folder with indexed files that is not there.
 
     The library (``FILESYSTEM_ROOT`` → ``/data``, ``INGEST_PATHS``) is read-only and
     the household's own, so it gets no marker and never refuses a start.
@@ -879,26 +908,24 @@ def library_folder_warnings() -> list[AdminDiagnosticsWarning]:
         ms = config.get_metadata_store()
         empty: list[str] = []
         for root in library_roots():
-            row = ms.fetch_one(
-                "SELECT 1 AS one FROM file_index WHERE file_path LIKE %s ESCAPE '\\' LIMIT 1",
-                (like_prefix(root),),
-            )
-            if row is None:
-                continue
-            if not library_root_populated(root):
+            if _has_indexed_files(ms, root) and not library_root_populated(root):
                 empty.append(str(root))
+        family = _away_family_folder(ms, empty)
+        if family:
+            empty.append(family)
         if not empty:
             return []
-        return [
-            AdminDiagnosticsWarning(
-                code="library_folder_missing",
-                message=(
-                    f"Your library folder {', '.join(empty)} is empty or not mounted, but "
-                    "Lumogis has indexed files from it. Check FILESYSTEM_ROOT / INGEST_PATHS "
-                    "in .env and that the folder is mounted."
-                ),
+        message = (
+            f"Your library folder {', '.join(empty)} is empty or not mounted, but Lumogis "
+            "has indexed files from it. Check that its disk is connected, and "
+            "FILESYSTEM_ROOT / INGEST_PATHS in .env."
+        )
+        if family:
+            message += (
+                " If the family folder was renamed, choose it under its new name. If you "
+                "made a new one in its place, put a file in it."
             )
-        ]
+        return [AdminDiagnosticsWarning(code="library_folder_missing", message=message)]
     except Exception as exc:  # noqa: BLE001 - advisory
         _log.warning("data_folders: library check failed (%s)", exc.__class__.__name__)
         return []

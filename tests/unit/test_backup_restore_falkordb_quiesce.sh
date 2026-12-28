@@ -53,7 +53,7 @@ mock_redis up
 check allow "snapshot skipped FalkorDB" "$(manifest "$skipped")"
 check allow "snapshot has no FalkorDB entry" "$(manifest "$no_falkor")"
 if [[ ! -d /falkordb-data ]]; then
-  FALKORDB_DATA_DIR="$work/absent" check allow "no data dir mounted (GRAPH import fallback needs FalkorDB up)" "$(manifest "$with_dump")"
+  FALKORDB_DATA_DIR="$work/absent" check allow "no data dir mounted (the graph is not restored)" "$(manifest "$with_dump")"
 fi
 
 msg="$(restore_falkordb_violation "$(manifest "$with_dump")" 2>&1 || true)"

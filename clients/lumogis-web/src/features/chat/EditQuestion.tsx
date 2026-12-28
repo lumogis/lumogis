@@ -57,7 +57,7 @@ export function EditQuestion({
         value={text}
         rows={3}
         onChange={(e) => setText(e.target.value)}
-        className="w-full resize-y rounded-lg border border-input bg-background px-2.5 py-2 text-sm text-foreground outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
+        className="w-full resize-y rounded-lg border border-input bg-background px-2.5 py-2 text-sm text-foreground outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring"
       />
       {showWarning ? (
         <p className="m-0 text-xs text-muted-foreground" role="note">

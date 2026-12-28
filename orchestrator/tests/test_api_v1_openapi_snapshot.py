@@ -40,7 +40,6 @@ REQUIRED_V1_PATHS = frozenset(
         "/api/v1/memory/search",
         "/api/v1/memory/recent",
         "/api/v1/kg/entities/{entity_id}",
-        "/api/v1/kg/entities/{entity_id}/related",
         "/api/v1/kg/search",
         "/api/v1/approvals/pending",
         "/api/v1/approvals/connector/{connector}/mode",
@@ -84,6 +83,8 @@ REQUIRED_V1_PATHS = frozenset(
         "/api/v1/admin/ollama/delete",
         # Speech-to-text foundation (STT-1)
         "/api/v1/voice/transcribe",
+        # One search (LUM-173)
+        "/api/v1/documents/search",
         # Personal instructions (LUM-1018)
         "/api/v1/me/instructions",
     }

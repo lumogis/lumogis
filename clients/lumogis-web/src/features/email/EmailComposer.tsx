@@ -14,7 +14,7 @@
 // The proposal/draft API calls are injected (ComposerApi) so the flow is unit-
 // testable without a live client; EmailInboxView supplies the real bindings.
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import {
   AlertDialog,
@@ -38,9 +38,14 @@ import { VoiceDictationButton } from "../../components/VoiceDictationButton";
 import { AttachmentPicker } from "./AttachmentPicker";
 import { RecipientInput } from "./RecipientInput";
 import { SendConfirmCard, type SendStatus } from "./SendConfirmCard";
+import { ApiError } from "../../api/client";
 import { formatBytes } from "../../api/emailAttachments";
 import type { AttachmentRow, StagedAttachment } from "../../api/emailAttachments";
 import type { RecipientSuggestion } from "../../api/emailRecipients";
+
+// No clear answer to a send, from the server or from the mail server.
+const MAY_HAVE_BEEN_SENT =
+  "No answer came back, so this email may have been sent. Look in your Sent folder before you try again.";
 
 /** No client wired: behave exactly as before autocomplete existed. */
 const _noSuggestions = async (): Promise<RecipientSuggestion[]> => [];
@@ -117,7 +122,9 @@ export interface EmailComposerProps {
   mode: "reply" | "compose" | "forward";
   /** Reply context. */
   signalId?: string;
-  replyRecipient?: string; // the original sender = the reply recipient
+  replyRecipient?: string; // who the reply goes to; in forward mode the original sender
+  /** The sender, passed only when the reply goes elsewhere (their Reply-To). */
+  replyToSender?: string;
   originalSubject?: string;
   /** LUM-705: Cc addresses to pre-fill (reply-all). Non-empty ALSO expands the
    *  Cc/Bcc disclosure — a pre-filled field the user cannot see is how this
@@ -147,6 +154,8 @@ export interface EmailComposerProps {
   /** LUM-831: the addresses could not be loaded and there is more than one
    * mailbox to choose between, so the picker is back to bare labels. */
   addressesDegraded?: boolean;
+  /** Notes about this message, shown inside the window (reply-all). */
+  notice?: ReactNode;
   api: ComposerApi;
   onClose: () => void;
 }
@@ -274,6 +283,8 @@ export function EmailComposer(props: EmailComposerProps): JSX.Element | null {
   const [sendProposalId, setSendProposalId] = useState<number | null>(null);
   const [failureCode, setFailureCode] = useState<string | null>(null);
   const [failureMessage, setFailureMessage] = useState<string | null>(null);
+  // Stays true once a send got no clear answer: a later failure says nothing about it.
+  const [maybeSent, setMaybeSent] = useState(false);
 
   // LUM-698: fetch the quoted original. EAGER in forward mode (the disclosure is
   // open by default and the quoted content is the message); LAZY in reply mode —
@@ -624,6 +635,7 @@ export function EmailComposer(props: EmailComposerProps): JSX.Element | null {
     setSendStatus("sending");
     setFailureCode(null);
     setFailureMessage(null);
+    let executing = false;
     try {
       let id = reuseId;
       if (id == null) {
@@ -631,6 +643,7 @@ export function EmailComposer(props: EmailComposerProps): JSX.Element | null {
         id = created.proposal_id;
       }
       await api.approveProposal(id);
+      executing = true;
       const result = await api.executeProposal(id);
       if (result.success) {
         // Save-to-Drafts consumed its own proposal; abandon the review-created send
@@ -640,16 +653,36 @@ export function EmailComposer(props: EmailComposerProps): JSX.Element | null {
         setSendStatus("sent");
         window.setTimeout(() => props.onClose(), 900);
       } else {
-        setSendStatus("failed");
+        // The mail server took the text, or may have, and gave no answer.
+        const unknown = kind === "sent" && result.code === "no_answer";
+        if (unknown) setMaybeSent(true);
+        // The others have the mail, so there is nothing to retry.
+        setSendStatus(result.code === "partly_refused" ? "partial" : "failed");
         setFailureCode(result.code);
-        setFailureMessage(result.error);
-        setSendProposalId(null); // the row is dead — Retry must build a fresh one
+        setFailureMessage(unknown ? MAY_HAVE_BEEN_SENT : result.error);
+        forgetProposal(kind);
       }
-    } catch {
+    } catch (err) {
+      // A lost or 5xx answer to execute says nothing about whether the mail left.
+      const status = err instanceof ApiError ? err.status : 0;
+      const unknown = executing && kind === "sent" && (status === 0 || status >= 500);
       setSendStatus("failed");
-      setFailureMessage("Send failed. Please try again.");
-      setSendProposalId(null);
+      setFailureCode(unknown ? "no_answer" : null);
+      if (unknown) setMaybeSent(true);
+      setFailureMessage(
+        unknown
+          ? MAY_HAVE_BEEN_SENT
+          : "Send failed. Please try again.",
+      );
+      forgetProposal(kind);
     }
+  }
+
+  // After a failed send the row is dead, so Retry must build a fresh one. After a
+  // failed Save to Drafts the unsent send proposal is still waiting: cancel it.
+  function forgetProposal(kind: "sent" | "saved") {
+    if (kind === "saved") cancelPendingSend();
+    else setSendProposalId(null);
   }
 
   // Send: on first attempt reuse the review-created proposal; on Retry (previous
@@ -692,8 +725,17 @@ export function EmailComposer(props: EmailComposerProps): JSX.Element | null {
         </DialogTitle>
         {mode === "reply" && replyRecipient ? (
           <DialogDescription>
-            In reply to: <strong>{replyRecipient}</strong>
-            {originalSubject ? ` — ${originalSubject}` : ""}
+            {props.replyToSender ? (
+              <>
+                Your reply goes to <strong>{replyRecipient}</strong>. The sender,{" "}
+                {props.replyToSender}, asked for replies there.
+              </>
+            ) : (
+              <>
+                In reply to: <strong>{replyRecipient}</strong>
+                {originalSubject ? ` — ${originalSubject}` : ""}
+              </>
+            )}
           </DialogDescription>
         ) : null}
         {mode === "forward" ? (
@@ -702,6 +744,7 @@ export function EmailComposer(props: EmailComposerProps): JSX.Element | null {
             {replyRecipient ? ` — from ${replyRecipient}` : ""}
           </DialogDescription>
         ) : null}
+        {props.notice}
       {phase === "compose" ? (
         <div className="flex flex-col gap-3">
           {/* LUM-830 — which mailbox this leaves from, named before it is sent.
@@ -1055,8 +1098,12 @@ export function EmailComposer(props: EmailComposerProps): JSX.Element | null {
           savedDraft={successKind === "saved"}
           failureCode={failureCode}
           failureMessage={failureMessage}
+          earlierWarning={
+            maybeSent && failureMessage !== MAY_HAVE_BEEN_SENT ? MAY_HAVE_BEEN_SENT : null
+          }
           onSend={onSend}
           onSaveDraft={onSaveDraft}
+          onClose={requestClose}
           onBack={() => {
             cancelPendingSend(); // returning to compose abandons the Ask
             setPhase("compose");
@@ -1069,8 +1116,8 @@ export function EmailComposer(props: EmailComposerProps): JSX.Element | null {
             <AlertDialogHeader>
               <AlertDialogTitle>Discard this message?</AlertDialogTitle>
               <AlertDialogDescription>
-                It hasn’t been sent, and closing will lose what you wrote. Use Save to Drafts if
-                you want to keep it.
+                {maybeSent ? "It may have been sent" : "It hasn’t been sent"}, and closing will
+                lose what you wrote. Use Save to Drafts if you want to keep it.
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>

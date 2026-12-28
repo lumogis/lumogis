@@ -12,8 +12,8 @@ PYTHON ?= python3
 ARGS ?=
 
 # LUM-808 — GPU overlay selection for `make dev`.
-# The README lists `docker-compose.gpu.yml` under "Composition: required vs
-# optional" as an ADD-ON, but `make dev` used to include it unconditionally, so a
+# docs/extending/extending-the-stack.md lists `docker-compose.gpu.yml` under
+# "Overlays in this repository" as an ADD-ON, but `make dev` used to include it unconditionally, so a
 # host without the NVIDIA container runtime failed the whole `up` with
 #     Error response from daemon: could not select device driver "nvidia" ...
 # — a raw daemon error naming a device driver rather than a missing prerequisite.
@@ -28,7 +28,7 @@ SHELL := /bin/bash
 
 .PHONY: dev build test bench-recall check-pytest test-integration test-integration-full e2e-ingest-restart e2e-ingest-live lint ingest health logs doctor doctor-fix doctor-fix-dry doctor-fix-apply \
         compose-test-paperless check-integration-hermeticity \
-        test-env-unit test-env-build test-env-test test-env-integration \
+        test-env-unit test-env-build test-env-test test-env-integration test-env-home-assistant \
         search-dev search-build search-build-client \
         lumogis-cursor-install test-lumogis-mcp test-cursor-integration test-cursor-integration-full \
         seed-cursor-integration-fixture prove-cursor-integration-full \
@@ -37,7 +37,7 @@ SHELL := /bin/bash
         graph-relates-to-merge-policy-check \
         compose-test-backup backup backup-prune backup-verify restore \
         migrate-dry-run update rollback \
-        test-backup-retention test-backup-files rescue-captures rescue-stop-entities \
+        test-backup-retention test-backup-disk-estimate test-backup-files test-backup-marks rescue-captures rescue-stop-entities \
         compose-policy-check compose-policy-check-baseline compose-policy-check-adversarial \
         compose-policy-check-adversarial-envfile compose-policy-check-community \
         compose-policy-check-egress compose-policy-check-name-squat egress-containment-test \
@@ -45,16 +45,17 @@ SHELL := /bin/bash
         check-egress-acl-divergence \
         check-no-tethered-lum613 \
         mock-capability-test \
+        test-cleaner test-cleaner-image \
         sync-vendored test-kg test-kg-image compose-test-kg compose-test-kg-integration \
         test-graph-parity \
         demo-seed demo-test demo-ready \
         web-install web-codegen web-codegen-check openapi-check openapi-breaking-check web-dockerfile-check shellcheck-web-docker-build-paths shellcheck-ci-paths web-docker-build web-test web-lint web-build web-dev web-e2e \
         test-web-e2e \
-        web-e2e-prove web-e2e-ollama-prove web-demo web-screenshots overlay-e2e overlay-e2e-smoke web-caddy-headers web-caddy-headers-prove caddy-client-ip-prove caddy-config-check \
+        web-e2e-prove web-e2e-ollama-prove web-demo web-screenshots web-readme-pictures overlay-e2e overlay-e2e-smoke web-caddy-headers web-caddy-headers-prove caddy-client-ip-prove caddy-config-check \
         verify-email-live \
         m1-compat-with-retry \
         auth-sessions-grep-guard \
-        changelog-check exec-bit-check check-home-dns-registration \
+        changelog-check exec-bit-check adr-check check-home-dns-registration \
         verify-no-telemetry \
         debug test-list
 
@@ -77,7 +78,7 @@ rescue-stop-entities: ## Copy an edited stop-entities list out of the orchestrat
 	bash scripts/update/rescue-stop-entities.sh
 
 health:
-	curl -s http://localhost:8000/health | python3 -m json.tool
+	curl -s http://localhost:8000/healthz | python3 -m json.tool
 
 logs:
 	docker compose logs orchestrator -f --tail 50
@@ -135,11 +136,14 @@ check-integration-hermeticity: check-pytest
 	@cd "$(CURDIR)/orchestrator" && \
 	  env -u FALKORDB_URL -u LUMOGIS_INTEGRATION_POSTGRES_DSN \
 	      -u LUMOGIS_REQUIRE_INTEGRATION_DB -u LUMOGIS_REQUIRE_PAPERLESS_FIXTURE \
+	      -u LUMOGIS_REQUIRE_HA_FIXTURE -u LUMOGIS_TEST_HA_TOKEN -u LUMOGIS_TEST_HA_USER_TOKEN \
+	      -u LUMOGIS_TEST_HA_TZ \
 	    AUTH_ENABLED=false \
 	    LUMOGIS_ASSERT_NO_HERMETIC_INTEGRATION=1 \
 	    POSTGRES_HOST=127.0.0.1 POSTGRES_PORT=1 \
 	    QDRANT_URL=http://127.0.0.1:1 \
 	    PAPERLESS_BASE_URL=http://127.0.0.1:1 \
+	    LUMOGIS_TEST_HA_URL=http://127.0.0.1:1 LUMOGIS_TEST_FRIGATE_URL=http://127.0.0.1:1 \
 	    $(PYTHON) -m pytest tests/integration -q --tb=no -p no:cacheprovider
 
 # LUM-309 — live paperless-ngx fixture. Brings up a throwaway paperless (plus
@@ -194,10 +198,9 @@ compose-test-paperless: check-pytest
 	  $(PYTHON) -m pytest tests/integration -v --tb=short -m paperless_live
 
 # Admin-only Rescan of the configured library folders (LUM-884); no folder argument.
-# Works as-is on an AUTH_ENABLED=false dev stack; with auth on, use the dashboard
-# or add an admin Bearer header.
+# Needs an admin access token: make ingest LUMOGIS_TOKEN=<token>. Or press Rescan in Settings.
 ingest:
-	curl -s -X POST http://localhost:8000/ingest | python3 -m json.tool
+	@curl -s -X POST -H "Authorization: Bearer $(LUMOGIS_TOKEN)" http://localhost:8000/ingest | python3 -m json.tool
 
 # LUM-43 — compose policy (host Python + PyYAML + Docker Compose CLI).
 # LUM-620 — every first-party compose file is passed as --core-file; only core files
@@ -352,6 +355,11 @@ check-home-dns-registration:
 exec-bit-check:
 	@bash scripts/check-exec-bits.sh
 
+# No new duplicate numbers in docs/decisions/. The duplicates that are already there are
+# listed in scripts/adr-duplicate-baseline.txt.
+adr-check:
+	@bash scripts/check-adr-numbering.sh
+
 verify-no-telemetry:
 	grep -r "posthog\|mixpanel\|amplitude" orchestrator/ && echo "FAIL: analytics library found" && exit 1 || echo "OK: no analytics libraries found"
 
@@ -411,7 +419,8 @@ m1-compat-with-retry: ## Live FalkorDB compat gate — e.g. FALKORDB_URL=redis:/
 # (e.g. test_secret_sentinels.py, test_default_registration_disabled.py)
 # can find docker-compose.yml + .env.example at the repo root.
 # Force AUTH_ENABLED=false so host .env (e.g. local smoke / family-LAN) does not
-# leak into TestClient runs — most suites assume dev-mode auth unless they monkeypatch.
+# leak into TestClient runs — most suites run as the synthetic `default` user, through
+# a test-only seam in auth.py (LUM-31), unless they monkeypatch.
 # Orchestrator depends on Qdrant; avoid host port clash when dev stack already publishes Qdrant on 6334.
 # These targets pip install into the image, so they keep root (LUM-887).
 compose-test:
@@ -504,12 +513,18 @@ test-backup-bgsave-wait:
 test-backup-restore-falkordb: ## LUM-999 — restore refuses while FalkorDB runs
 	bash tests/unit/test_backup_restore_falkordb_quiesce.sh
 
+test-backup-disk-estimate:
+	bash tests/unit/test_backup_disk_estimate.sh
+
 test-backup-restore-reset-schema: ## LUM-1021 — Going back resets only after restore's checks pass
 	bash tests/unit/test_backup_restore_reset_schema.sh
 
 # LUM-892 — needs rsync + sha256sum on the host (apt install rsync)
 test-backup-files:
 	bash tests/unit/test_backup_files.sh
+
+test-backup-marks: ## LUM-1058 — backups refuse when a data folder's marker is wrong
+	bash tests/unit/test_backup_marks.sh
 
 # Phase 5 dev-only second capability (not part of default compose); see services/lumogis-mock-capability/README.md
 mock-capability-test:
@@ -561,14 +576,16 @@ check-pytest:
 
 # Requires local venv — see CONTRIBUTING.md (orchestrator + stack-control requirements-dev.txt).
 # Orchestrator route tests use unauthenticated TestClient with the synthetic `default`
-# user when `require_user` no-ops — that requires AUTH_ENABLED=false unless every test
-# supplies a bearer token. Host shells often export AUTH_ENABLED=true from compose.
+# user when `require_user` no-ops — that needs AUTH_ENABLED=false plus the test-only seam
+# conftest sets (LUM-31); the product always requires sign-in. Host shells often export AUTH_ENABLED=true from compose.
 test: check-pytest
 	$(MAKE) test-backup-retention
 	$(MAKE) test-backup-files
+	$(MAKE) test-backup-marks
 	$(MAKE) test-backup-bgsave-wait
 	$(MAKE) test-backup-restore-falkordb
 	$(MAKE) test-backup-restore-reset-schema
+	$(MAKE) test-backup-disk-estimate
 	$(MAKE) test-env-unit
 	cd orchestrator && AUTH_ENABLED=false $(PYTHON) -m pytest -x -q
 	cd stack-control && $(PYTHON) -m pytest test_main.py -q
@@ -590,6 +607,11 @@ test-env-test:
 # LUMOGIS_REQUIRE_INTEGRATION_DB=1 (modules using the LUM-718 guard fail rather than skip).
 test-env-integration:
 	scripts/test-env.sh run --tier 2 -- bash -c 'cd orchestrator && python -m pytest tests/integration -q -rs'
+
+# LUM-1100: the Home Assistant fixture (demo house, last night, Frigate stub) and its smoke test;
+# LUM-908: the house tools read it through Core's own service.
+test-env-home-assistant:
+	scripts/test-env.sh run --with home-assistant -- bash -c 'cd orchestrator && python -m pytest tests/integration/test_home_assistant_fixture_live.py tests/integration/test_house_live.py tests/integration/test_house_control_live.py tests/integration/test_ha_component_live.py -q -rs'
 
 # LUM-542: recall latency at bank scale (1k/5k/10k synthetic memories) against
 # throwaway tier-2 Postgres + Qdrant; no network model. Not part of `make test`.
@@ -687,25 +709,18 @@ dev:
 
 # ─── lumogis-graph (out-of-process KG service) ────────────────────────────────
 
-# Re-vendor Core's canonical models/webhook.py into the KG service tree.
-# The KG service must NEVER drift from Core's wire contract; this target is the
-# single supported way to update the vendored copy. Run after editing the
-# canonical orchestrator/models/webhook.py and commit both files together.
-# Adds the standard "VENDORED FROM ... DO NOT EDIT BY HAND" header so the
-# provenance is obvious to anyone opening the KG copy.
+# Re-vendor Core's canonical files into the KG service tree (LUM-985):
+#   orchestrator/models/{webhook,capability}.py -> services/lumogis-graph/models/
+#   orchestrator/services/{entity_constraints,edge_quality,deduplication}.py
+#     -> services/lumogis-graph/quality/ (with the one fixed import rewrite
+#     services.{entity_constraints,deduplication} -> quality.*; see
+#     scripts/sync_vendored.py)
+# The KG service must NEVER drift from Core; this target is the single supported
+# way to update the vendored copies. Run after editing a canonical Core file and
+# commit both files together. Each copy gets a "VENDORED FROM ... DO NOT EDIT BY
+# HAND" header. `python3 scripts/sync_vendored.py --check` reports stale copies.
 sync-vendored:
-	@for name in webhook capability; do \
-	  src=orchestrator/models/$$name.py; \
-	  dst=services/lumogis-graph/models/$$name.py; \
-	  test -f $$src || { echo "ERROR: $$src not found"; exit 1; }; \
-	  { \
-	    head -n 2 $$src; \
-	    echo "# VENDORED FROM orchestrator/models/$$name.py — DO NOT EDIT BY HAND."; \
-	    echo '# Run `make sync-vendored` after changing the canonical Core copy.'; \
-	    tail -n +3 $$src; \
-	  } > $$dst.tmp && mv $$dst.tmp $$dst; \
-	  echo "sync-vendored: re-vendored $$src → $$dst"; \
-	done
+	$(PYTHON) scripts/sync_vendored.py
 
 # Run KG service unit tests inside a dedicated lumogis-graph:test image
 # (the `test` stage of services/lumogis-graph/Dockerfile). The test stage
@@ -731,7 +746,8 @@ compose-test-kg: test-kg-image
 	  -e LOG_LEVEL=ERROR \
 	  lumogis-graph:test python -m pytest tests -x -q -m "not integration"
 
-# LUM-567 — FalkorDB-backed temporal integration (requires lumogis-test network).
+# The graph service's tests marked `integration`, on a real FalkorDB (requires the
+# lumogis-test network). CI runs the same selection in "Test lumogis-graph".
 compose-test-kg-integration: test-kg-image
 	docker run --rm --network $${COMPOSE_PROJECT_NAME:-lumogis-test}_default \
 	  -e KG_INTEGRATION_FALKORDB=1 \
@@ -745,7 +761,7 @@ compose-test-kg-integration: test-kg-image
 	  -e KG_ALLOW_INSECURE_WEBHOOKS=true \
 	  -e KG_SCHEDULER_ENABLED=false \
 	  -e LOG_LEVEL=ERROR \
-	  lumogis-graph:test python -m pytest tests/test_temporal_integration.py -v --tb=short -m integration
+	  lumogis-graph:test python -m pytest tests -v --tb=short -m integration
 
 # LUM-567 — full P1 slice: KG unit + FalkorDB integration + graph temporal + live eval.
 compose-test-temporal-lum567: compose-test-kg compose-test-kg-integration compose-test-temporal-compose
@@ -763,6 +779,16 @@ compose-test-temporal-eval:
 	  -e GRAPH_MODE=inprocess \
 	  orchestrator \
 	  -c "pip install -q -r /project/orchestrator/requirements.txt && pip install -q -r /project/orchestrator/requirements-dev.txt && cd /project/orchestrator && PYTHONPATH=/project/services/lumogis-graph:/project/orchestrator python -m pytest tests/graph/temporal_eval/test_contradiction_eval.py::test_contradiction_eval_runs_and_emits_report tests/graph/test_temporal_pipeline.py -q --tb=short"
+
+# LUM-1124 — text cleaner. The unit tests need no models: pydantic, regex, starlette,
+# uvicorn, httpx and pytest are enough.
+test-cleaner:
+	cd services/lumogis-cleaner && $(PYTHON) -m pytest -q tests
+
+# The same tests in the packages the image ships.
+test-cleaner-image:
+	docker build --target test -t lumogis-cleaner:test services/lumogis-cleaner
+	docker run --rm lumogis-cleaner:test
 
 # Local-venv variant for contributors with a KG-side venv set up.
 test-kg:
@@ -789,7 +815,7 @@ test-graph-parity:
 
 # ─── Lumogis Web (clients/lumogis-web/) ──────────────────────────────────────
 # Phase 1 Pass 1.1 introduced the React + TypeScript SPA. These targets run
-# everything locally (npm + node ≥ 20). CI mirrors them in clients/lumogis-web/.
+# everything locally (npm + node 22.22.2+ or 24.15+). CI mirrors them in clients/lumogis-web/.
 
 # LUM-252 — lockfile-pinned install (parity with lumogis-web Dockerfile / CI npm ci).
 web-install:
@@ -899,7 +925,7 @@ prove-cursor-integration-full: seed-cursor-integration-fixture
 	@set -a && . ai-workspace/mcp/cursor-integration-full.env && set +a && \
 	  $(MAKE) test-cursor-integration-full
 
-# Optional maintainer extension makefiles (`Makefile.<name>.mk` at the repo root), when present.
+# Optional extension makefiles (`Makefile.<name>.mk` at the repo root), when present.
 -include $(sort $(wildcard Makefile.*.mk))
 
 # Playwright e2e (Phase 1 Pass 1.5; FP-046 me/admin shell spec included). Requires stack
@@ -922,7 +948,7 @@ web-e2e-prove:
 	cd clients/lumogis-web && npm run e2e:prove
 
 # Record the launch demo GIF (LUM-181): scripted two-user household-KB flow
-# (admin upload -> share -> member search + document-chat) -> .webm -> GIF.
+# (admin upload -> share -> member search + asking about a document in chat) -> .webm -> GIF.
 # Requires a running stack + admin creds (LUMOGIS_WEB_SMOKE_EMAIL/_PASSWORD) and
 # member creds (DEMO_MEMBER_EMAIL/DEMO_MEMBER_PASSWORD), plus ffmpeg for the GIF.
 # NOT part of CI. Runbook: clients/lumogis-web/tests/e2e/demo/README.md
@@ -930,9 +956,14 @@ web-demo:
 	cd clients/lumogis-web && npx playwright test -c playwright.demo.config.ts
 	cd clients/lumogis-web && ./scripts/demo-to-gif.sh test-results/demo/video docs/assets/demo.gif
 
-# Labelled PNGs of main Lumogis Web screens → branding/screenshots/
+# Labelled PNGs of main Lumogis Web screens → clients/lumogis-web/test-results/main-screens/
 web-screenshots:
 	cd clients/lumogis-web && npx playwright test -c playwright.screenshots.config.ts
+
+# The three README pictures → branding/screenshots/. Needs a running Lumogis on a fresh install
+# with a chat model, and smoke creds whose address ends in @example.com.
+web-readme-pictures:
+	cd clients/lumogis-web && E2E_REQUIRE_CREDS=1 README_PICTURES=1 npx playwright test -c playwright.screenshots.config.ts readme-pictures
 
 # Opt-in Ollama mutation Playwright (LUM-450). Requires full stack (docker compose up -d
 # including ollama), smoke creds, LUMOGIS_E2E_EXPECT_ADMIN=1 and LUMOGIS_E2E_EXPECT_OLLAMA=1.
@@ -946,7 +977,7 @@ web-e2e-ollama-prove:
 
 # LUM-402 — overlay GUI E2E (WebdriverIO + tauri-driver) for the Lumogis Search Tauri
 # overlay. Linux + xvfb only (WebKitGTK WebDriver); needs webkit2gtk-driver + Rust + Node.
-# overlay-e2e: 5 MVP scenarios with `invoke` mocked (no Docker). See ADR-110.
+# overlay-e2e: 5 MVP scenarios with `invoke` mocked (no Docker). See ADR-114.
 # overlay-e2e-smoke: one live login+search round-trip — requires the RC compose Core up
 # and OVERLAY_E2E_SMOKE_EMAIL / OVERLAY_E2E_SMOKE_PASSWORD in the environment.
 overlay-e2e:

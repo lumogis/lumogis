@@ -137,6 +137,18 @@ def classify_inbound_mime(mime_type: str) -> tuple[Literal["image", "audio"], st
     raise MimeNotAllowedError(mime_type)
 
 
+def max_upload_bytes(mime_type: str | None) -> int:
+    """The most a route may read for a declared type, before the type is judged.
+
+    A missing or unsupported type gets the larger limit; validation refuses it later.
+    """
+    try:
+        kind, _ = classify_inbound_mime(mime_type or "")
+    except MimeNotAllowedError:
+        return max(_IMAGE_MAX_BYTES, _AUDIO_MAX_BYTES)
+    return _IMAGE_MAX_BYTES if kind == "image" else _AUDIO_MAX_BYTES
+
+
 _MIME_LEAF: dict[str, str] = {
     "image/jpeg": "blob.jpg",
     "image/png": "blob.png",

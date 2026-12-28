@@ -44,7 +44,7 @@ class _ShareStore:
             # list_documents main query: emulate the visible household union
             # (personal rows for the caller + any shared rows) AND the collapse
             # of the caller's own projection rows.
-            caller = p[-2]
+            caller = p[-3]
             out = []
             for r in self.file_rows:
                 if r.get("published_from") is not None and r.get("user_id") == caller:

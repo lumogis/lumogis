@@ -1,10 +1,15 @@
 # ADR: Lumogis Graph Service Extraction (`lumogis-graph`)
 
-> **Amended 2026-11-07 by [ADR 229](229-lum-855-kg-agpl-relicence.md).** The commercial/community
+> **Amended 2026-11-07 by ADR 229.** The commercial/community
 > reasoning in §Context 2, §Decision, §Consequences and §Alternatives is **superseded**: the knowledge
 > graph is now AGPL-3.0-only and ships in the public export. ADR-229 **restores this ADR's own posture** —
 > the 2026-04-30 status-history note below, recording that the source ships in the public `lumogis/lumogis`
 > repo, is accurate again and is deliberately left intact.
+>
+> **Amended 2026-12-25 by [ADR 420](420-lum-1181-duplicate-search.md).** Splink and DuckDB are no longer dependencies of the graph service; the
+> duplicate search uses a plain name rule.
+
+ADR 229 is kept outside this repository; [ADR 239](239-lum-855-kg-publication-as-built.md) says what shipped.
 
 ## Status
 
@@ -16,6 +21,7 @@ Finalised by verification on 2026-04-17 — implementation matches the architect
 - 2026-04-17: Finalised by verification — implementation confirmed every recorded decision (Core ↔ KG boundary, webhook contract, mode switch, premium tier).
 - 2026-04-30: Docs Librarian — corrected §Decision text that implied `services/lumogis-graph/` exists only in a private fork; source ships in the public `lumogis/lumogis` repo; commercial **packaging** may still omit or replace the image (see `services/lumogis-graph/README.md`).
 - 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-25: Amended by ADR 420 (Splink and DuckDB removed).
 
 ## Context
 
@@ -24,7 +30,7 @@ Up to 0.3.0rc1, all knowledge-graph functionality (entity projection into Falkor
 This in-process posture became a constraint as the graph layer grew:
 
 1. **Independent release cadence.** The graph quality pipeline (Splink, DuckDB, edge scoring, deduplication) evolves on a different timeline from Core's chat/ingest path. Pinning Splink versions inside Core forces operators to upgrade graph code every time they upgrade Core, and vice versa.
-2. **Commercial / community boundary.** *(Superseded by [ADR 229](229-lum-855-kg-agpl-relicence.md): the graph is AGPL-3.0-only and ships publicly. The reasoning below is kept as the record of why the boundary was drawn here in April 2026.)* Lumogis Core is AGPL-3.0; the graph quality pipeline is a candidate for a commercial premium tier. A package that lives inside the public `lumogis/lumogis` repo cannot be commercial.
+2. **Commercial / community boundary.** *(Superseded by ADR 229: the graph is AGPL-3.0-only and ships publicly. The reasoning below is kept as the record of why the boundary was drawn here in April 2026.)* Lumogis Core is AGPL-3.0; the graph quality pipeline is a candidate for a commercial premium tier. A package that lives inside the public `lumogis/lumogis` repo cannot be commercial.
 3. **Resource isolation.** Splink quality jobs can balloon to ~1–2 GB on a 50k-entity corpus; an in-process job can OOM the orchestrator process and take chat/ingest down with it.
 4. **Heavy / conflicting dependencies.** `splink>=4.0,<5` and `duckdb>=1.0,<2` are large, GPU-irrelevant, and have no business in the chat-path container image.
 

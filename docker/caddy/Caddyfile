@@ -10,7 +10,7 @@
 #   /api/*    -> orchestrator:8000  (REST API + auth)
 #   /events   -> orchestrator:8000  (Server-Sent Events)
 #   /v1/*     -> orchestrator:8000  (legacy chat compatibility)
-#   /mcp/*    -> orchestrator:8000  (MCP-over-HTTP)
+#   /mcp*     -> orchestrator:8000  (MCP-over-HTTP)
 #   /health, legacy admin HTML, etc. -> orchestrator:8000  (see handle blocks)
 #   /         -> lumogis-web:80     (SPA static bundle, with SPA fallback)
 #
@@ -111,7 +111,8 @@
 		import to_orchestrator
 	}
 
-	handle /mcp/* {
+	# Also `/mcp` itself: without it the web app answered there (LUM-1192).
+	handle /mcp* {
 		import to_orchestrator
 	}
 
@@ -150,7 +151,10 @@
 	handle /sources* {
 		import to_orchestrator
 	}
-	handle /me/email-sources {
+	handle /me/email-sources* {
+		import to_orchestrator
+	}
+	handle /profile/learned {
 		import to_orchestrator
 	}
 	handle /feedback {

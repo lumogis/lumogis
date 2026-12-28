@@ -5,7 +5,7 @@
 // pick a model.
 //
 // `/api/v1/models` and `/api/v1/chat/completions` are MOCKED (the stream body shape is copied
-// from document_chat.spec.ts). The model list, privacy gating and the reply itself are computed
+// from library_attachment.spec.ts). The model list, privacy gating and the reply itself are computed
 // on the server and are not claimed here. ChatPage.test.tsx already covers the picker and Stop in
 // jsdom; what only a browser can show, and what this spec adds, is real Chromium streaming and
 // abort over `fetch`, the request body the browser actually sends, and the 390 px layout.

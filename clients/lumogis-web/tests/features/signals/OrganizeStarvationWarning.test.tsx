@@ -53,6 +53,13 @@ const TAX = {
   ],
 };
 
+const OFF = {
+  organize_label: false,
+  organize_label_categories: null,
+  organize_folder: false,
+  organize_folder_categories: [],
+};
+
 const REFUSAL = {
   code: STARVATION_CODE,
   message:
@@ -96,6 +103,7 @@ function gatingFetch() {
       }
       return jsonResponse(202, { updated: true, apply_to_existing: !!body.apply_to_existing });
     }
+    if (u.endsWith("/organize")) return jsonResponse(200, OFF);
     if (u.includes("/auth/me")) return jsonResponse(200, { id: "u1", email: "u@home.lan", role: "user" });
     if (u.includes("/email-taxonomy")) return jsonResponse(200, TAX);
     return jsonResponse(404, {});
@@ -103,7 +111,8 @@ function gatingFetch() {
 }
 
 async function armFolderSortAndSave() {
-  fireEvent.click(await screen.findByRole("checkbox", { name: /Sort my emails into folders/i }));
+  await waitFor(() => expect(screen.getByRole("button", { name: /^Save$/ })).toBeEnabled());
+  fireEvent.click(screen.getByRole("checkbox", { name: /^Bills & finance/ }));
   fireEvent.click(screen.getByRole("button", { name: /^Save$/ }));
 }
 
@@ -214,8 +223,8 @@ describe("the starvation warning", () => {
     await armFolderSortAndSave();
     fireEvent.click(await screen.findByRole("button", { name: /Use labels instead/i }));
 
-    expect(screen.getByRole("checkbox", { name: /Sort my emails into folders/i })).not.toBeChecked();
-    expect(screen.getByRole("checkbox", { name: /Label my emails/i })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: /^Bills & finance/ })).not.toBeChecked();
+    expect(screen.getByRole("checkbox", { name: /labels in my mailbox/i })).toBeChecked();
     // Still one PATCH: the user sees what they are about to agree to first.
     expect(patches).toHaveLength(1);
   });
@@ -293,16 +302,19 @@ describe("the cleanup approval", () => {
   let approvals: Array<Record<string, unknown>>;
 
   const READY_JOB = {
+    job_id: "job-1",
+    undoable: true,
     state: "ready",
     kind: "window",
     progress: 1,
     counts: { scanned: 40, classified: 40, labeled: 40, executed: 0 },
     proposals: [
-      { category: "bills_finance", label: "Bills & finance", count: 3, label_visible: true, can_move: true },
+      { category: "bills_finance", label: "Bills & finance", count: 3, label_visible: true, can_label: true, can_move: true },
     ],
   };
 
   function cleanupFetch() {
+    let started = false;
     return vi.fn(async (input: RequestInfo, init?: RequestInit) => {
       const u = String(input);
       const method = init?.method ?? "GET";
@@ -314,8 +326,11 @@ describe("the cleanup approval", () => {
         if (!body.acknowledge_external_consumer) return jsonResponse(422, { detail: REFUSAL });
         return jsonResponse(202, { approved: 1 });
       }
-      if (/\/cleanup\/[^/]+$/.test(u) && method === "GET") return jsonResponse(200, READY_JOB);
-      if (u.endsWith("/cleanup") && method === "POST") return jsonResponse(202, { job_id: "job-1", state: "backfilling" });
+      if (u.endsWith("/cleanup") && method === "GET") return jsonResponse(200, { job: started ? READY_JOB : null });
+      if (u.endsWith("/cleanup") && method === "POST") {
+        started = true;
+        return jsonResponse(202, { job_id: "job-1", state: "backfilling" });
+      }
       return jsonResponse(404, {});
     }) as unknown as typeof fetch;
   }
@@ -329,8 +344,8 @@ describe("the cleanup approval", () => {
       </AuthProvider>,
     );
     fireEvent.click(screen.getByText("Start cleanup"));
-    fireEvent.click(await screen.findByRole("checkbox", { name: /Bills/ }));
-    fireEvent.click(screen.getByText("File selected into folders"));
+    fireEvent.click(await screen.findByRole("checkbox", { name: /Move to folder: Bills/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
   }
 
   beforeEach(() => {
@@ -363,7 +378,20 @@ describe("the cleanup approval", () => {
 
     await waitFor(() => expect(approvals).toHaveLength(2));
     expect(approvals[1].acknowledge_external_consumer).toBe(true);
-    expect(approvals[1].actions).toEqual([{ category: "bills_finance", move: true }]);
+    expect(approvals[1].actions).toEqual([{ category: "bills_finance", label: false, move: true }]);
+  });
+
+  it("repeats the same choices and says they also count for new mail", async () => {
+    await approveBills(cleanupFetch());
+    await screen.findByTestId("cleanup-starvation-warning");
+    fireEvent.click(screen.getByRole("checkbox", { name: "Do the same with new mail from now on" }));
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+
+    const dialog = await screen.findByTestId("cleanup-starvation-warning");
+    expect(dialog.textContent).toContain("This also counts for new mail from now on.");
+    fireEvent.click(screen.getByTestId("cleanup-starvation-continue"));
+    await waitFor(() => expect(approvals).toHaveLength(3));
+    expect(approvals[2]).toMatchObject({ remember: true, actions: approvals[1]!.actions });
   });
 
   it("changing the selection clears the warning", async () => {
@@ -371,7 +399,7 @@ describe("the cleanup approval", () => {
     await approveBills(cleanupFetch());
     await screen.findByTestId("cleanup-starvation-warning");
 
-    fireEvent.click(screen.getByRole("checkbox", { name: /Bills/ }));
+    fireEvent.click(screen.getByRole("checkbox", { name: /Move to folder: Bills/ }));
 
     expect(screen.queryByTestId("cleanup-starvation-warning")).toBeNull();
   });

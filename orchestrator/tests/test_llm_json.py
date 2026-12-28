@@ -73,3 +73,46 @@ def test_parse_json_list_returns_none_when_there_is_no_array(text):
 )
 def test_salvage_json_array_items_keeps_each_well_formed_object(text, expected):
     assert salvage_json_array_items(text) == expected
+
+
+# -- LUM-975: json_values (S23, S29, S30) ------------------------------------------------
+
+from services.llm_json import json_values  # noqa: E402
+
+
+def test_json_values_returns_top_level_values_in_text_order():
+    text = 'Sure! {"a": 1} then [2, 3] and finally {"b": {"c": 4}} done'
+    assert json_values(text) == [{"a": 1}, [2, 3], {"b": {"c": 4}}]
+
+
+def test_json_values_forgives_trailing_commas_and_resumes_after_the_value():
+    assert json_values('{"a": [1, 2,], "b": 3,} {"c": 1}') == [{"a": [1, 2], "b": 3}, {"c": 1}]
+
+
+def test_json_values_never_yields_a_nested_value_on_its_own():
+    assert json_values('{"entities":[{"name":"Ada","aliases":["A"]}]}') == [
+        {"entities": [{"name": "Ada", "aliases": ["A"]}]}
+    ]
+
+
+def test_json_values_does_not_raise_on_a_very_deep_nest():
+    assert json_values("[" * 10_000) == []
+    assert json_values("{" * 10_000) == []
+
+
+def test_json_values_stops_after_max_starts_on_unmatched_openers():
+    import time
+
+    t0 = time.monotonic()
+    assert json_values("{" * 10_000 + ' {"ok": 1}') == []  # the value is past the 256th opener
+    assert time.monotonic() - t0 < 2
+
+
+def test_json_values_reads_only_the_tail_of_a_huge_reply():
+    text = '{"early": 1} ' + "x" * 70_000 + ' {"late": 2}'
+    assert json_values(text) == [{"late": 2}]
+
+
+def test_json_values_handles_quotes_and_an_odd_quote_in_prose():
+    assert json_values('He said "hi {"a": "x\\"y"} ok') == [{"a": 'x"y'}]
+    assert json_values('Note: it\'s a 5" board. {"a": 1}') == [{"a": 1}]

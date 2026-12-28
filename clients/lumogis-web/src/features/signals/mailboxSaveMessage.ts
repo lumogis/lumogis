@@ -21,6 +21,32 @@
 import { ApiError } from "../../api/client";
 
 /**
+ * Why the connection test failed (LUM-914). The test answers 200 with a code, so
+ * it never reaches `describeMailboxSaveFailure`. Same rule: a closed set, and an
+ * unknown value is never shown.
+ */
+export function describeMailboxTestFailure(code: string | null | undefined): string {
+  switch (code) {
+    case "imap_login_failed":
+      return (
+        "The mail server didn't accept this email address and password. Many " +
+        "providers need an app password here, not your normal one."
+      );
+    case "mailbox_unreachable":
+      return "Lumogis couldn't connect to that mail server. Check the server address, then try again.";
+    case "egress_blocked":
+      return (
+        "Lumogis isn't allowed to connect to that mail server. Ask your Lumogis " +
+        "operator to allow it."
+      );
+    case "imap_settings_invalid":
+      return "These connection settings can't be used. Check the server address and the encryption setting.";
+    default:
+      return "Couldn't connect to this mailbox.";
+  }
+}
+
+/**
  * Why the mailbox couldn't be saved.
  *
  * Keyed on `ApiError.code` against a closed set. Anything unrecognised — and

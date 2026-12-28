@@ -92,10 +92,10 @@ class Harness:
         mp.setattr("services.ingest._emit_document_ingested_and_entities", lambda **k: [])
 
     def file_index_writes(self):
-        """(sql, params) of every INSERT/UPDATE on file_index."""
+        """(sql, params) of every INSERT/UPDATE on file_index, also those that return the id."""
         out = []
-        for call in self.ms.execute.call_args_list:
+        for call in self.ms.execute.call_args_list + self.ms.fetch_one.call_args_list:
             sql = " ".join(str(call.args[0]).split()).lower()
-            if "file_index" in sql:
+            if "file_index" in sql and sql.startswith(("insert", "update")):
                 out.append((sql, call.args[1] if len(call.args) > 1 else ()))
         return out

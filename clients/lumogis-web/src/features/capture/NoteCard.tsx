@@ -11,7 +11,8 @@ import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { parseChecklist, type ChecklistItem } from "./noteChecklist";
 import { findLinks, linkHost } from "./noteLinks";
-import { MARK_LABEL, noteMarks, type NoteSummary } from "./noteSummary";
+import { CARD_LINK_MARK } from "./noteLinkWords";
+import { MARK_LABEL, NOTE_SURFACE_CLASS, noteLabel, noteMarks, type NoteSummary } from "./noteSummary";
 
 /** A card shows this many open items; the rest are inside the note. */
 const CARD_ITEMS = 8;
@@ -37,17 +38,11 @@ function ChecklistPreview({ items }: { items: ChecklistItem[] }): JSX.Element {
   );
 }
 
-function firstLine(text: string): string {
-  const line = text.split("\n").find((l) => l.trim().length > 0);
-  return (line ?? "").trim().slice(0, 80);
-}
-
 export function NoteCard({ note, onOpen }: { note: NoteSummary; onOpen: (note: NoteSummary) => void }): JSX.Element {
   const marks = noteMarks(note);
   const empty = note.title.trim() === "" && note.text.trim() === "" && !note.url;
   const items = parseChecklist(note.text);
-  const words = items ? ((items.find((i) => !i.checked) ?? items[0])?.text.slice(0, 80) ?? "") : firstLine(note.text);
-  const label = note.title.trim() || words || (note.url ? linkHost(note.url) : "Empty note");
+  const label = noteLabel(note);
   const accessibleName = [label, ...(note.pinned ? ["pinned"] : []), ...marks.map((m) => MARK_LABEL[m].toLowerCase())].join(
     ", ",
   );
@@ -60,7 +55,7 @@ export function NoteCard({ note, onOpen }: { note: NoteSummary; onOpen: (note: N
       data-testid="note-card"
       aria-label={accessibleName}
       onClick={() => onOpen(note)}
-      className="mb-3 block h-auto w-full break-inside-avoid whitespace-normal rounded-lg border bg-card p-3 text-left font-normal text-card-foreground shadow-xs hover:bg-accent/40"
+      className={`${NOTE_SURFACE_CLASS} mb-3 block h-auto w-full break-inside-avoid whitespace-normal p-3 text-left font-normal hover:bg-accent/40`}
     >
       {empty ? (
         <p className="m-0 text-sm text-muted-foreground">Empty note</p>
@@ -82,7 +77,17 @@ export function NoteCard({ note, onOpen }: { note: NoteSummary; onOpen: (note: N
             {note.attachmentCount}
           </span>
         ) : null}
+        {note.linkPageTitle ? (
+          <span className="max-w-full truncate" data-testid="note-link-page-title">
+            {note.linkPageTitle}
+          </span>
+        ) : null}
         {link ? <span className="truncate">{linkHost(link)}</span> : null}
+        {note.linkNotRead ? (
+          <Badge variant="outline" data-testid="note-mark-link">
+            {CARD_LINK_MARK}
+          </Badge>
+        ) : null}
         {note.tags.map((t) => (
           <Badge key={t} variant="secondary">
             {t}

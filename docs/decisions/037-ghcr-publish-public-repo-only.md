@@ -67,3 +67,4 @@ Both are required for the full trusted-publish story.
 - 2026-05-23: Cross-reference added by verification LUM-303 — **ADR 061** documents the OpenAPI CI export presence contract enforced in `check-public-export.sh` (see **Relationship to ADR 061**).
 - 2026-12-07: References reworded for the public tree (no change to the decision).
 - 2026-12-08: References reworded for the public tree (no change to the decision).
+- 2026-12-24: Amended (LUM-1153): `latest` no longer follows public `main`. A push to `main` publishes `main` only; `release-assets.yml` moves `latest` with `release` and `X.Y`, after the release smoke. So `latest` under **Consequences** is the newest published release.

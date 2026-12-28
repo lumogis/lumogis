@@ -23,33 +23,40 @@ import { AuthProvider, RequireAuth, useAuth, useUser } from "./auth/AuthProvider
 import { listSources } from "./api/emailSources";
 import { EmailAttachmentsPage } from "./features/email/EmailAttachmentsPage";
 import { EmailInboxView } from "./features/email/EmailInboxView";
+import { RecentlySortedPage } from "./features/email/RecentlySortedPage";
 import { isEmailActivated, readCachedEmailActivated, writeCachedEmailActivated } from "./features/email/activation";
 import { AppShell, type ShellNav } from "./components/AppShell";
 import { AppErrorBoundary } from "./components/AppErrorBoundary";
 import { buildShellNav, pathToNavKey } from "./components/shell/navItems";
 import { pathToPageWidth } from "./components/shell/pageWidth";
+import { useAdminUpdateStatus } from "./api/adminUpdateStatus";
 import { useShellState } from "./api/meShell";
+import { ProjectPage } from "./features/projects/ProjectPage";
 import { ChatPage } from "./features/chat/ChatPage";
 import { SearchPage } from "./features/memory/SearchPage";
 import { ApprovalsPage } from "./features/approvals/ApprovalsPage";
 import { CapturePage } from "./features/capture/CapturePage";
 import { NoteEditorPage } from "./features/capture/NoteEditorPage";
+import { useReceiveShares } from "./pwa/receiveShares";
 import { useCaptureOutboxAutoSync } from "./pwa/useCaptureOutboxAutoSync";
-import { DocumentChatPage } from "./features/document-chat/DocumentChatPage";
+import { DocumentChatRedirect } from "./features/documents/DocumentChatRedirect";
 import { DocumentsPage } from "./features/documents/DocumentsPage";
 import { DocumentDetailView } from "./features/documents/DocumentDetailView";
 import { EntityDetailPage } from "./features/entities/EntityDetailPage";
 import { EntityListPage } from "./features/entities/EntityListPage";
+import { SignOutGuard } from "./features/auth/SignOutGuard";
 import { InviteRedemptionPage } from "./features/invite/InviteRedemptionPage";
 import { ForgotPasswordPage } from "./features/auth/ForgotPasswordPage";
 import { ResetPasswordPage } from "./features/auth/ResetPasswordPage";
 import { SetupPage } from "./features/setup/SetupPage";
 import { OnboardingGate } from "./features/onboarding/OnboardingGate";
 import { RouteFlash } from "./components/RouteFlash";
+import { SpeakerRequestPage } from "./features/speaker/SpeakerRequestPage";
 import { LegacyRedirect } from "./features/settings/LegacyRedirect";
 import { SettingsIndex } from "./features/settings/SettingsHome";
 import { SettingsLayout } from "./features/settings/SettingsLayout";
 import { SettingsPage } from "./features/settings/SettingsPage";
+import { useSaveBrowserTimezone } from "./features/me/useSaveBrowserTimezone";
 import { legacyRedirectMap } from "./features/settings/settingsNav";
 
 const LEGACY_REDIRECTS = legacyRedirectMap();
@@ -74,7 +81,9 @@ export function App(): JSX.Element {
             element={
               <RequireAuth>
                 <AuthAdminRouteRefetch />
-                <ShellRoutes />
+                <SignOutGuard>
+                  <ShellRoutes />
+                </SignOutGuard>
               </RequireAuth>
             }
           />
@@ -113,6 +122,8 @@ function ShellRoutes(): JSX.Element {
   // LUM-993 Decision 16: Approvals appears only once something that can act is
   // connected (or an item is waiting); hidden until /api/v1/me/shell answers.
   const shell = useShellState();
+  // LUM-1080: admins see the version (and a red mark for a newer release) in the shell.
+  const updateStatus = useAdminUpdateStatus();
   const canAct = shell?.can_act === true;
   const pendingApprovals = shell?.pending_approvals;
 
@@ -126,6 +137,8 @@ function ShellRoutes(): JSX.Element {
 
   // LUM-977: waiting notes upload while Lumogis is open, on any page of the signed-in shell.
   useCaptureOutboxAutoSync();
+  useReceiveShares();
+  useSaveBrowserTimezone(client);
 
   return (
     // Outer boundary: last-resort net for crashes in the shell/nav itself.
@@ -134,7 +147,7 @@ function ShellRoutes(): JSX.Element {
       <OnboardingGate />
       <RouteFlash />
       <Toaster position="top-center" />
-      <AppShell activeKey={activeKey} onNavigate={handleNavigate} nav={nav} accountLabel={shell?.account_label} pageWidth={pageWidth}>
+      <AppShell activeKey={activeKey} onNavigate={handleNavigate} nav={nav} accountLabel={shell?.account_label} pageWidth={pageWidth} updateStatus={updateStatus.data}>
         <AppErrorBoundary>
         <Routes>
           <Route path="/" element={<Navigate to="/chat" replace />} />
@@ -142,14 +155,20 @@ function ShellRoutes(): JSX.Element {
               thread, a pending chat id) into the other. A future route that renders ChatPage must
               pick a key deliberately: a shared key is shared state. */}
           <Route path="/chat/temporary" element={<ChatPage key="temporary" temporary />} />
+          {/* LUM-1040: a project's own page. Not ChatPage, so no pending chat state can cross; both
+              routes are declared before `/chat/:conversationId?`, which would read "projects" as a
+              chat id. */}
+          <Route path="/chat/projects/:projectId" element={<ProjectPage />} />
+          <Route path="/chat/projects" element={<Navigate to="/chat" replace />} />
           <Route path="/chat/:conversationId?" element={<ChatPage key="saved" />} />
-          <Route path="/documents/:documentId/chat" element={<DocumentChatPage />} />
+          <Route path="/documents/:documentId/chat" element={<DocumentChatRedirect />} />
           <Route path="/search" element={<SearchPage />} />
           <Route path="/email" element={<EmailInboxView />} />
           {/* LUM-742: nested under /email so no sixth top-level nav item is
               needed — `pathToNavKey` already matches on startsWith("/email"),
               so the Email item stays highlighted here. */}
           <Route path="/email/attachments" element={<EmailAttachmentsPage />} />
+          <Route path="/email/sorted" element={<RecentlySortedPage />} />
           <Route path="/capture" element={<CapturePage />} />
           {/* LUM-977: the note editor. `new` and `device` are matched before `:captureId`; the same
               element in all three keeps the open editor alive across its own URL changes. */}
@@ -157,6 +176,8 @@ function ShellRoutes(): JSX.Element {
           <Route path="/capture/device/:localId" element={<NoteEditorPage />} />
           <Route path="/capture/:captureId" element={<NoteEditorPage />} />
           <Route path="/approvals" element={<ApprovalsPage />} />
+          {/* LUM-907: what a Home Assistant speaker handed to this member's phone. */}
+          <Route path="/speaker/:requestId" element={<SpeakerRequestPage />} />
           <Route path="/documents" element={<DocumentsPage />} />
           <Route path="/documents/:documentId" element={<DocumentDetailView />} />
           {/* LUM-161: nested under Search (LUM-742 rule) so no new top-level nav

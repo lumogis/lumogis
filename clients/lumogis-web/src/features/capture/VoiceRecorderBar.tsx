@@ -135,7 +135,7 @@ export const VoiceRecorderBar = forwardRef<VoiceRecorderHandle, VoiceRecorderBar
   return (
     <div
       data-testid="note-bar"
-      className="flex flex-wrap items-center gap-2 border-t bg-background py-2"
+      className="flex flex-wrap items-center gap-2 border-t py-2"
       aria-label="Add to this note"
       role="group"
     >

@@ -6,11 +6,13 @@
 **Finalised by:** retrospective 2026-11-07
 **Plan:** LUM-855 (the work was planned; this records what implementation found outside it)
 **Linear:** LUM-855
-**Corrects:** [ADR 229](229-lum-855-kg-agpl-relicence.md) §Context and §Provenance (the first-publication commit and date)
+**Corrects:** ADR 229 §Context and §Provenance (the first-publication commit and date)
+
+ADR 229 is kept outside this repository. This record says what shipped.
 
 ## Context
 
-[ADR 229](229-lum-855-kg-agpl-relicence.md) decided that the knowledge graph is AGPL-3.0-only and
+ADR 229 decided that the knowledge graph is AGPL-3.0-only and
 ships in the public tree. Implementing it found facts that ADR 229 and its plan did not have.
 The most important is that ADR 229 dates the graph's first public publication one day late.
 Finalised ADRs are not edited, so this record carries the correction and the other as-built
@@ -35,8 +37,7 @@ Only `orchestrator/services/kg_premium_core.py` and `orchestrator/tests/premium/
 for the first time. Anything that cites the first publication cites `787429b` / 2026-05-02.
 
 **2. What that history proves.** The committer's machine sets commit dates; the repository does
-not certify them. The May 2026 window is evidence because those snapshots were public and their
-content predates later events. The 0.12.0 GitHub Release object carries a server-side timestamp,
+not certify them. The 0.12.0 GitHub Release object carries a server-side timestamp,
 so it is the release's dated record, not the tag or the commit.
 
 **3. Nothing in a published file claims a commercial tier.**
@@ -57,14 +58,7 @@ so it is the release's dated record, not the tag or the commit.
 advertise unreleased features. Site regeneration belongs to the publish step, from the release
 line.
 
-**6. The entitlement issuer can mint nothing.** The issuer is outside this repository:
-- No entitlement is issuable, and no Stripe price maps to one. A checkout for a former graph
-  price is recorded as a failure and issues nothing.
-- Licences issued earlier still verify and can be revoked; the issuer's tests pin both.
-- The test of repeat-customer `instance_id` stability cannot be reached while nothing is
-  issuable. It returns with the first real SKU.
-
-**7. Private-path citations.** Two docstrings in `services/lumogis-graph/` (`projection.py`,
+**6. Private-path citations.** Two docstrings in `services/lumogis-graph/` (`projection.py`,
 `visibility.py`) cite maintainer paths that public readers cannot open, as Core files already
 do. They are dead links, not disclosures, and are left as they are.
 
@@ -74,8 +68,6 @@ do. They are dead links, not disclosures, and are left as they are.
   and this ADR corrects it.
 - **Regenerate the site from the integration branch now.** Not chosen: it would publish
   features that are not released.
-- **Rewrite the issuer's validate and revoke tests to expect rejection.** Not chosen: that would
-  drop coverage of licences issued earlier, which must keep working.
 
 ## Consequences
 
@@ -86,9 +78,6 @@ do. They are dead links, not disclosures, and are left as they are.
 
 ## Revisit conditions
 
-- A legal review changes which evidence is cited: revise this ADR's Decision 1–2 together with
-  ADR 229's Provenance section.
-- The first real SKU is made issuable: restore the repeat-customer test in the issuer.
 - The `premium` filenames are renamed: drop the "historical filename" notes in the module and
   overlay headers.
 
@@ -109,11 +98,10 @@ do. They are dead links, not disclosures, and are left as they are.
 - **Orchestrator:** 6024 passed. The one failure is environment-only, and the test passes from a
   checkout outside the worktree tree.
 - **Export gates:** 23/23.
-- **Issuer:** 59 tests and the typecheck pass. Making the retired entitlements issuable again
-  turns three tests red.
 - **Not yet run:** `make verify-public-rc-full`, which runs with the release.
 
 ## Status history
 
 - 2026-11-07: Finalised by retrospective.
 - 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-25: links to ADR 229 became plain text; that record is no longer in this repository. The parts about a component outside this repository were taken out (no change to what was published).

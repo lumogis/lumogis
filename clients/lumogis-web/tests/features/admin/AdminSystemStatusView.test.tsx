@@ -173,10 +173,17 @@ function standardAdminHandler(
     discovery?: ReturnType<typeof discoveryFixture>;
     updateStatus?: ReturnType<typeof updateStatusPayload>;
     settings?: Record<string, unknown>;
+    /** LUM-1088: the in-app update route's answer (404 when omitted, like an older Core). */
+    appUpdate?: Record<string, unknown>;
+    appRun?: Record<string, unknown> | null;
   } = {},
 ): FetchHandler {
   return async (input) => {
     const u = String(input);
+    if (u.endsWith("/api/v1/admin/update") && overrides.appUpdate) return jsonResponse(200, overrides.appUpdate);
+    if (u.endsWith("/api/v1/admin/update/run") && overrides.appUpdate) {
+      return jsonResponse(200, { run: overrides.appRun ?? null });
+    }
     if (u.includes("/api/v1/auth/me")) return jsonResponse(200, adminUser);
     if (u.includes("/api/v1/admin/diagnostics/stack-status")) {
       return jsonResponse(200, overrides.stack ?? stackPayload());
@@ -404,7 +411,128 @@ describe("AdminSystemStatusView", () => {
     expect(screen.getByRole("link", { name: "Release notes" }).getAttribute("href")).toBe(
       "https://github.com/lumogis/lumogis/releases/tag/0.8.0",
     );
+    // No answer from the update route (an older Core): the host command stays, as before.
     expect(screen.getByText(/make update/i)).toBeTruthy();
+    expect(screen.getByText(/Ask whoever runs the server to update it/)).toBeTruthy();
+  });
+
+  it("WEB-004: a javascript: release address is never a link", async () => {
+    const fetchImpl = makeFetchImpl(
+      standardAdminHandler({
+        updateStatus: updateStatusPayload({
+          checked: true,
+          update_available: true,
+          current_version: "0.7.0",
+          latest_version: "0.8.0",
+          release_url: "javascript:alert(1)",
+        }),
+      }),
+    );
+    globalThis.fetch = fetchImpl;
+    renderView(fetchImpl);
+
+    expect((await screen.findByRole("alert")).textContent).toMatch(/0\.8\.0/);
+    expect(screen.queryByRole("link", { name: "Release notes" })).toBeNull();
+  });
+
+  // ── LUM-1088: in-app update inside the Software updates card ───────────────
+
+  describe("in-app update", () => {
+    const available = updateStatusPayload({
+      checked: true,
+      update_available: true,
+      current_version: "0.7.0",
+      latest_version: "0.8.0",
+      release_url: "https://github.com/lumogis/lumogis/releases/tag/0.8.0",
+    });
+    const canUpdate = {
+      current_version: "0.7.0",
+      latest_version: "0.8.0",
+      release_url: "https://github.com/lumogis/lumogis/releases/tag/0.8.0",
+      notes_markdown: "Better things.",
+      notes_truncated: false,
+      can_update: true,
+      refusal: null,
+      run: null,
+    };
+    const run = {
+      run_id: "9f2c4e1a7b3d5f60",
+      phase: "downloading",
+      result: null,
+      code: null,
+      target_version: "0.8.0",
+      started_at: "2026-12-16T21:45:00Z",
+      derived: false,
+    };
+
+    beforeEach(() => {
+      localStorage.clear();
+      seedSignedInDevice("admin1");
+    });
+
+    it("a Release install shows notes and Update now, and no host command", async () => {
+      const fetchImpl = makeFetchImpl(standardAdminHandler({ updateStatus: available, appUpdate: canUpdate }));
+      globalThis.fetch = fetchImpl;
+      renderView(fetchImpl);
+      expect(await screen.findByRole("button", { name: "Update now" })).toBeTruthy();
+      expect(screen.getByText("Better things.")).toBeTruthy();
+      expect(screen.queryByText(/make update/i)).toBeNull();
+      expect(screen.queryByText(/Ask whoever runs the server to update it/)).toBeNull();
+    });
+
+    it("a source checkout keeps the host command and gets the refusal copy", async () => {
+      const fetchImpl = makeFetchImpl(
+        standardAdminHandler({
+          updateStatus: available,
+          appUpdate: { ...canUpdate, can_update: false, refusal: { code: "checkout", manual_steps: [] } },
+        }),
+      );
+      globalThis.fetch = fetchImpl;
+      renderView(fetchImpl);
+      expect(await screen.findByTestId("app-update-refusal")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Update now" })).toBeNull();
+      expect(screen.getByText(/Update on the host with/)).toBeTruthy();
+    });
+
+    it("dismissing the notice never hides Update now", async () => {
+      const fetchImpl = makeFetchImpl(standardAdminHandler({ updateStatus: available, appUpdate: canUpdate }));
+      globalThis.fetch = fetchImpl;
+      const user = userEvent.setup();
+      renderView(fetchImpl);
+      await user.click(
+        await screen.findByRole("button", { name: "Dismiss update notification for version 0.8.0" }),
+      );
+      expect(screen.queryByRole("link", { name: "Release notes" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Update now" })).toBeTruthy();
+    });
+
+    it("a run in progress shows even when the check says up to date", async () => {
+      const fetchImpl = makeFetchImpl(
+        standardAdminHandler({
+          updateStatus: updateStatusPayload({ current_version: "0.8.0", latest_version: "0.8.0" }),
+          appUpdate: { ...canUpdate, current_version: "0.8.0", can_update: false, run },
+          appRun: run,
+        }),
+      );
+      globalThis.fetch = fetchImpl;
+      renderView(fetchImpl);
+      expect((await screen.findByTestId("app-update-progress")).textContent).toContain("Updating to 0.8.0");
+      expect(screen.getByText(/Running the latest release/)).toBeTruthy();
+    });
+
+    it("a finished run is still shown after the check says up to date", async () => {
+      const done = { ...run, phase: "done", result: "succeeded" };
+      const fetchImpl = makeFetchImpl(
+        standardAdminHandler({
+          updateStatus: updateStatusPayload({ current_version: "0.8.0", latest_version: "0.8.0" }),
+          appUpdate: { ...canUpdate, current_version: "0.8.0", can_update: false, run: done },
+          appRun: done,
+        }),
+      );
+      globalThis.fetch = fetchImpl;
+      renderView(fetchImpl);
+      expect(await screen.findByText("Updated to 0.8.0.")).toBeTruthy();
+    });
   });
 
   it("shows up to date informational state", async () => {
@@ -553,6 +681,28 @@ describe("AdminSystemStatusView", () => {
     expect(await screen.findByText("Software update status unavailable.")).toBeTruthy();
   });
 
+  it("LUM-1080: asks for update status without waiting for stack-status; no card while stack-status failed", async () => {
+    const fetchImpl = makeFetchImpl(async (input) => {
+      const u = String(input);
+      if (u.includes("/api/v1/auth/me")) return jsonResponse(200, adminUser);
+      if (u.includes("/api/v1/admin/diagnostics/stack-status")) return jsonResponse(500, { detail: "server error" });
+      if (u.includes("/api/v1/admin/diagnostics/update-status")) {
+        return jsonResponse(200, updateStatusPayload({ latest_version: "0.9.0", update_available: true }));
+      }
+      return jsonResponse(404, { detail: "not found" });
+    });
+    globalThis.fetch = fetchImpl;
+    renderView(fetchImpl);
+
+    expect(await screen.findByText(/couldn't load the system status|server error/i)).toBeTruthy();
+    const updateCalls = () =>
+      (fetchImpl as unknown as ReturnType<typeof vi.fn>).mock.calls.filter((c) =>
+        String(c[0]).includes("/api/v1/admin/diagnostics/update-status"),
+      );
+    await vi.waitFor(() => expect(updateCalls()).toHaveLength(1));
+    expect(screen.queryByText("Software updates")).toBeNull();
+  });
+
   it("version comparison error is informational", async () => {
     const compareError = "could not compare versions (non-PEP440 tag)";
     const fetchImpl = makeFetchImpl(
@@ -698,4 +848,20 @@ describe("AdminSystemStatusView", () => {
     expect(await screen.findByRole("button", { name: /try again/i })).toBeTruthy();
   });
 
+  it("shows the search index line in plain words, and leaves other warnings in Details", async () => {
+    const stack = stackPayload();
+    stack.warnings = [
+      { code: "search_index_waiting", message: "The search index will be renewed once the update or model download has finished." },
+      { code: "ollama_unreachable", message: "Ollama did not answer." },
+    ] as never;
+    const fetchImpl = makeFetchImpl(standardAdminHandler({ stack }));
+    globalThis.fetch = fetchImpl;
+    renderView(fetchImpl);
+
+    const line = await screen.findByText("The search index will be renewed once the update or model download has finished.");
+    expect(line.closest("[data-slot=collapsible-content]")).toBeNull();
+    expect(screen.queryByText("search_index_waiting")).toBeNull();
+    expect(screen.getByText("ollama_unreachable").closest("[data-slot=collapsible-content]")).toBeTruthy();
+    expect(screen.getAllByText(/search index will be renewed/)).toHaveLength(1);
+  });
 });

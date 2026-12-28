@@ -6,7 +6,9 @@
 **Decided by:** exploration (claude-opus-5-5, headless run for LUM-937)
 **Finalised by:** verification 2026-11-16 (claude-opus-5-5)
 **Linear:** LUM-937
-**Extends:** [ADR 227](227-lum-881-privacy-question-where-blocked.md) (meets its revisit condition "LUM-855 ships and `GRAPH_MODE` becomes readable at runtime by the Web"), [ADR 229](229-lum-855-kg-agpl-relicence.md) / [ADR 239](239-lum-855-kg-publication-as-built.md) (graph is AGPL and optional), [ADR 247](247-lum-853-default-install-first-run.md) (first run on single-user installs is in-page)
+**Extends:** [ADR 227](227-lum-881-privacy-question-where-blocked.md) (meets its revisit condition "LUM-855 ships and `GRAPH_MODE` becomes readable at runtime by the Web"), ADR 229 / [ADR 239](239-lum-855-kg-publication-as-built.md) (graph is AGPL and optional), [ADR 247](247-lum-853-default-install-first-run.md) (first run on single-user installs is in-page)
+
+ADR 229 is kept outside this repository; [ADR 239](239-lum-855-kg-publication-as-built.md) says what shipped.
 
 ## Context
 
@@ -62,3 +64,4 @@ The knowledge graph has been AGPL and in the public export since 0.12.0, so ther
 - 2026-11-16: Finalised by verification — implementation confirmed decision (`agent/lum-937`; `make test` 7151 passed, `make web-test` 1617 passed, OpenAPI snapshot in sync)
 - 2026-12-07: public-boundary wording (LUM-1065)
 - 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-25: links to ADR 229 became plain text; that record is no longer in this repository (no change to the decision).

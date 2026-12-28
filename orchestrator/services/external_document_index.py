@@ -33,6 +33,9 @@ _log = logging.getLogger(__name__)
 PAPERLESS_SCHEME = "paperless://"
 EMAIL_ATTACHMENT_SCHEME = "email-attachment://"
 _EXTERNAL_SCHEMES = (PAPERLESS_SCHEME, EMAIL_ATTACHMENT_SCHEME)
+#: A document from disk that came in with a member import: its file was never on this
+#: machine. Not an external document, so it can be shared and counts as an upload.
+IMPORTED_SCHEME = "imported://"
 
 
 def is_external_path(file_path: str) -> bool:
@@ -186,7 +189,7 @@ def record(
 def remove(*, user_id: str, logical_path: str) -> bool:
     """Delete the `file_index` row for one external document.
 
-    Called by undo (LUM-721), by purge, and by source teardown. Idempotent: a
+    Called by undo (LUM-721) and by purge. Idempotent: a
     missing row returns ``False`` rather than raising, because every caller
     reaches here on paths that may already have run.
     """
@@ -207,19 +210,3 @@ def remove(*, user_id: str, logical_path: str) -> bool:
         )
         return False
     return row is not None
-
-
-def remove_for_source(*, user_id: str, logical_paths: list[str]) -> int:
-    """Bulk removal for source teardown (D8). Returns rows removed.
-
-    Exists because `purge_source_vectors` was written when neither external path
-    wrote a `file_index` row — its docstring said so — and this change falsifies
-    that premise. Without this, deleting a mailbox or paperless connector would
-    leave **phantom library rows pointing at deleted vectors**: the exact inverse
-    of the bug that function was added to fix.
-    """
-    removed = 0
-    for path in logical_paths:
-        if remove(user_id=user_id, logical_path=path):
-            removed += 1
-    return removed

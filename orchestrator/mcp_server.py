@@ -41,7 +41,11 @@ Tool ↔ service mapping
                          services.memory.retrieve_context +
                          services.context_budget.truncate_text
 
-Tools are thin wrappers — no business logic lives here.
+Tools are thin wrappers — no business logic lives here. ``services.mcp_tool_runner``
+runs them off the event loop, checks results and words the errors.
+
+Protocol: SDK 1.x, MCP spec revisions up to 2025-11-25. The 2026-07-28 revision
+needs SDK 2.x.
 """
 
 from __future__ import annotations
@@ -57,6 +61,24 @@ from models.capability import CapabilityManifest
 from models.capability import CapabilityMaturity
 from models.capability import CapabilityTool
 from models.capability import CapabilityTransport
+from models.mcp_read import ContextResult
+from models.mcp_read import EntityLookupResult
+from models.mcp_read import EntitySearchResult
+from models.mcp_read import McpRecentSessions
+from models.mcp_read import RecallResult
+from models.mcp_read import SessionHits
+from models.mcp_write import AddEntityResult
+from models.mcp_write import AddMemoryResult
+from models.mcp_write import AddRelationResult
+from models.mcp_write import CheckpointResult
+from models.mcp_write import ForgetResult
+from models.mcp_write import UpdateObservationResult
+from services.mcp_tool_runner import NoMcpMemberError
+from services.mcp_tool_runner import ToolInputError
+from services.mcp_tool_runner import ToolRunner
+
+import config
+from services import graph_guide
 
 _log = logging.getLogger(__name__)
 
@@ -104,8 +126,8 @@ def _resolve_user_id() -> str:
        multi-user path that does not use a per-user MCP token.
     3. ``MCP_DEFAULT_USER_ID`` env var — legacy single-user / shared
        ``MCP_AUTH_TOKEN`` fallback.
-    4. Otherwise raise ``RuntimeError`` so tools fail loudly instead of
-       silently writing into a ``"default"`` bucket.
+    4. Otherwise raise ``NoMcpMemberError`` (a ``RuntimeError``) so tools fail
+       loudly instead of silently writing into a ``"default"`` bucket.
     """
     cached_user_id = _current_mcp_user_id.get()
     if cached_user_id:
@@ -126,7 +148,7 @@ def _resolve_user_id() -> str:
     if fallback:
         return fallback
 
-    raise RuntimeError(
+    raise NoMcpMemberError(
         "MCP tool called without a resolvable user_id. Set MCP_DEFAULT_USER_ID "
         "(self-hosted single-user) or ensure clients present a Lumogis JWT."
     )
@@ -196,12 +218,8 @@ def _resolve_scopes() -> list[str] | None:
     return _current_mcp_scopes.get()
 
 
-class McpScopeError(Exception):
-    """Raised by a write tool when the inbound token lacks the required scope.
-
-    FastMCP maps a raised exception to a JSON-RPC tool error, so this surfaces
-    to the client as a structured error rather than a silent success.
-    """
+class McpScopeError(ToolInputError):
+    """Raised by a write tool when the inbound token lacks the required scope."""
 
 
 def _require_scope(scope: str) -> None:
@@ -217,6 +235,7 @@ def _require_scope(scope: str) -> None:
 
 try:
     from mcp.server.fastmcp import FastMCP as _FastMCP
+    from mcp.server.transport_security import TransportSecuritySettings
     from mcp.types import ToolAnnotations as _ToolAnnotations
 except ImportError:
     _FastMCP = None
@@ -295,16 +314,29 @@ _RECALLED_MEMORY_SCHEMA: dict[str, Any] = {
     "required": ["id", "content", "valid_from", "score", "source_strategies"],
 }
 
+# Bounds for the read tools (LUM-914, AI-003). The SDK does not enforce the
+# manifest's minimum/maximum, so the handlers clamp to the same values. Clamped
+# rather than refused, as `recall` already does. MAX_LIMIT matches `recall`'s.
+MAX_LIMIT = 100
+MIN_CONTEXT_TOKENS = 100
+MAX_CONTEXT_TOKENS = 16_000
+
+
+def _clamp(value: int, low: int, high: int) -> int:
+    return max(low, min(int(value), high))
+
+
 MCP_TOOLS_FOR_MANIFEST: list[CapabilityTool] = [
     CapabilityTool(
         name="memory.search",
         description="Semantic search across past Lumogis session summaries.",
         license_mode=CapabilityLicenseMode.COMMUNITY,
+        is_write=False,
         input_schema={
             "type": "object",
             "properties": {
                 "query": {"type": "string"},
-                "limit": {"type": "integer", "minimum": 1, "default": 5},
+                "limit": {"type": "integer", "minimum": 1, "maximum": MAX_LIMIT, "default": 5},
             },
             "required": ["query"],
         },
@@ -320,10 +352,11 @@ MCP_TOOLS_FOR_MANIFEST: list[CapabilityTool] = [
         name="memory.get_recent",
         description="Return the most recent Lumogis session summaries (chronological).",
         license_mode=CapabilityLicenseMode.COMMUNITY,
+        is_write=False,
         input_schema={
             "type": "object",
             "properties": {
-                "limit": {"type": "integer", "minimum": 1, "default": 10},
+                "limit": {"type": "integer", "minimum": 1, "maximum": MAX_LIMIT, "default": 10},
             },
         },
         output_schema={
@@ -338,6 +371,7 @@ MCP_TOOLS_FOR_MANIFEST: list[CapabilityTool] = [
         name="entity.lookup",
         description="Find an entity by exact name (case-insensitive).",
         license_mode=CapabilityLicenseMode.COMMUNITY,
+        is_write=False,
         input_schema={
             "type": "object",
             "properties": {"name": {"type": "string"}},
@@ -357,11 +391,12 @@ MCP_TOOLS_FOR_MANIFEST: list[CapabilityTool] = [
         name="entity.search",
         description="Search entities by partial name (substring, case-insensitive).",
         license_mode=CapabilityLicenseMode.COMMUNITY,
+        is_write=False,
         input_schema={
             "type": "object",
             "properties": {
                 "query": {"type": "string"},
-                "limit": {"type": "integer", "minimum": 1, "default": 10},
+                "limit": {"type": "integer", "minimum": 1, "maximum": MAX_LIMIT, "default": 10},
             },
             "required": ["query"],
         },
@@ -380,11 +415,17 @@ MCP_TOOLS_FOR_MANIFEST: list[CapabilityTool] = [
             "document search and past session memory, capped at max_tokens."
         ),
         license_mode=CapabilityLicenseMode.COMMUNITY,
+        is_write=False,
         input_schema={
             "type": "object",
             "properties": {
                 "query": {"type": "string"},
-                "max_tokens": {"type": "integer", "minimum": 100, "default": 2000},
+                "max_tokens": {
+                    "type": "integer",
+                    "minimum": MIN_CONTEXT_TOKENS,
+                    "maximum": MAX_CONTEXT_TOKENS,
+                    "default": 2000,
+                },
             },
             "required": ["query"],
         },
@@ -404,6 +445,7 @@ MCP_TOOLS_FOR_MANIFEST: list[CapabilityTool] = [
             "Lumogis memory store, with optional cross-encoder rerank."
         ),
         license_mode=CapabilityLicenseMode.COMMUNITY,
+        is_write=False,
         input_schema={
             "type": "object",
             "properties": {
@@ -442,6 +484,11 @@ MCP_TOOLS_FOR_MANIFEST: list[CapabilityTool] = [
 ]
 
 
+def is_serving() -> bool:
+    """Whether AI apps can connect: the SDK is installed and the setting is on."""
+    return mcp is not None and config.is_mcp_enabled()
+
+
 def build_core_manifest() -> CapabilityManifest:
     """Return the CapabilityManifest describing Lumogis Core itself.
 
@@ -453,6 +500,10 @@ def build_core_manifest() -> CapabilityManifest:
     purely for external discovery (Thunderbolt, MCP clients, future
     capability marketplaces).
     """
+    enabled = config.is_mcp_enabled()
+    description = "Lumogis Core — open-source self-hosted personal AI control plane."
+    if enabled:
+        description += " Exposes community-tier memory, entity, and context tools over MCP."
     return CapabilityManifest(
         name="lumogis-core",
         id="lumogis.core",
@@ -461,12 +512,8 @@ def build_core_manifest() -> CapabilityManifest:
         transport=CapabilityTransport.MCP,
         license_mode=CapabilityLicenseMode.COMMUNITY,
         maturity=CapabilityMaturity.PREVIEW,
-        description=(
-            "Lumogis Core — open-source self-hosted personal AI control "
-            "plane. Exposes community-tier memory, entity, and context "
-            "tools over MCP."
-        ),
-        tools=list(MCP_TOOLS_FOR_MANIFEST),
+        description=description,
+        tools=list(MCP_TOOLS_FOR_MANIFEST) if enabled else [],
         health_endpoint="/health",
         capabilities_endpoint="/capabilities",
         permissions_required=[],
@@ -488,7 +535,12 @@ def memory_search(query: str, limit: int = 5) -> dict:
     """MCP tool: memory.search — semantic search across past sessions."""
     from services.memory import retrieve_context
 
-    hits = retrieve_context(query=query, limit=limit, user_id=_resolve_user_id())
+    # Project-blind on purpose (LUM-1040 ADR): MCP is not a chat, like the "All projects"
+    # search. Legacy note points that carry ``note_id`` instead of ``session_id`` (the
+    # ``_context_hit`` fallback) are a known gap for a future note boundary.
+    hits = retrieve_context(
+        query=query, limit=_clamp(limit, 1, MAX_LIMIT), user_id=_resolve_user_id()
+    )
     return {
         "results": [
             {
@@ -505,13 +557,14 @@ def memory_search(query: str, limit: int = 5) -> dict:
 def memory_get_recent(limit: int = 10) -> dict:
     """MCP tool: memory.get_recent — most recent session summaries."""
     from services.memory import recent_sessions
+    from services.memory import without_home_states
 
-    sessions = recent_sessions(limit=limit, user_id=_resolve_user_id())
+    sessions = recent_sessions(limit=_clamp(limit, 1, MAX_LIMIT), user_id=_resolve_user_id())
     return {
         "sessions": [
             {
                 "session_id": s.session_id,
-                "summary": s.summary,
+                "summary": without_home_states(s.summary),
                 "topics": s.topics,
                 "entities": s.entities,
                 "scope": getattr(s, "scope", "personal"),
@@ -533,7 +586,9 @@ def entity_search(query: str, limit: int = 10) -> dict:
     from services.entities import search_by_name
 
     return {
-        "entities": search_by_name(query=query, limit=limit, user_id=_resolve_user_id()),
+        "entities": search_by_name(
+            query=query, limit=_clamp(limit, 1, MAX_LIMIT), user_id=_resolve_user_id()
+        ),
     }
 
 
@@ -557,6 +612,7 @@ def context_build(query: str, max_tokens: int = 2000) -> dict:
         _log.warning("context.build: semantic_search failed — %s", exc)
         doc_hits = []
     try:
+        # Project-blind on purpose (LUM-1040 ADR): MCP is not a chat.
         mem_hits = retrieve_context(query=query, limit=3, user_id=user_id)
     except Exception as exc:
         _log.warning("context.build: retrieve_context failed — %s", exc)
@@ -585,7 +641,9 @@ def context_build(query: str, max_tokens: int = 2000) -> dict:
 
     joined = "\n\n".join(chunks)
     return {
-        "context": truncate_text(joined, max_tokens=max_tokens),
+        "context": truncate_text(
+            joined, max_tokens=_clamp(max_tokens, MIN_CONTEXT_TOKENS, MAX_CONTEXT_TOKENS)
+        ),
         "sources": sources,
     }
 
@@ -607,17 +665,33 @@ def recall_tool(
     from datetime import datetime
     from datetime import timezone
 
+    from services.recall import _VALID_STRATEGIES
     from services.recall import recall as recall_service
+
+    from services import banks
+
+    # The service answers these with nothing found, which the model would believe.
+    try:
+        banks.validate_bank_for_recall(bank)
+    except ValueError:
+        known = ", ".join(sorted(banks.KNOWN_BANKS))
+        raise ToolInputError(
+            f"bank: {bank[:80]!r} is not a bank. Use one of {known}, or * for all."
+        ) from None
+    if retrieval_strategies and not set(retrieval_strategies) & set(_VALID_STRATEGIES):
+        raise ToolInputError(
+            "retrieval_strategies: none of these is a strategy. "
+            f"Use {', '.join(_VALID_STRATEGIES)}."
+        )
 
     parsed_as_of: datetime | None = None
     if as_of:
         try:
             parsed_as_of = datetime.fromisoformat(as_of)
         except ValueError as exc:
-            # Read tool: surface a clear client-facing error rather than an
-            # opaque traceback (VERIFY-PLAN: P2 — guard malformed as_of).
-            raise ValueError(
-                f"recall: invalid as_of timestamp {as_of!r}; expected ISO-8601"
+            raise ToolInputError(
+                f"as_of: {as_of[:80]!r} is not a time. Use ISO 8601, "
+                "for example 2026-03-01T09:00:00Z."
             ) from exc
         if parsed_as_of.tzinfo is None:
             # memories.valid_until is TIMESTAMPTZ; a naive datetime would be
@@ -629,7 +703,7 @@ def recall_tool(
         bank=bank,
         query=query,
         limit=limit,
-        retrieval_strategies=retrieval_strategies or ["semantic", "bm25", "graph", "temporal"],
+        retrieval_strategies=retrieval_strategies or list(_VALID_STRATEGIES),
         as_of=parsed_as_of,
         rerank=rerank,
     )
@@ -817,6 +891,16 @@ def checkpoint_tool(summary: str, bank: str | None = None) -> dict:
     )
 
 
+def _transport_security() -> Any:
+    """Loopback only, with or without a port (``http://localhost/`` through Caddy)."""
+    hosts = [h + port for h in ("localhost", "127.0.0.1", "[::1]") for port in ("", ":*")]
+    return TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=hosts,
+        allowed_origins=[f"{scheme}://{h}" for scheme in ("http", "https") for h in hosts],
+    )
+
+
 def build_fastmcp() -> Any:
     """Construct a fresh FastMCP server with community read + write tools.
 
@@ -828,52 +912,61 @@ def build_fastmcp() -> Any:
     if _FastMCP is None:
         return None
 
+    guide_part = graph_guide.part("mcp")
     fresh = _FastMCP(
         name="lumogis-core",
+        # Some clients cut instructions at 2,048 characters (test_graph_guide.py).
         instructions=(
             "Lumogis community memory and entity tools. Read tools "
             "(memory.*, entity.*, context.build) plus write tools "
             "(add_memory, add_entity, add_relation, forget, update_observation, "
             "checkpoint) that require an mcp:write-scoped token. forget is a "
-            "reversible soft archive, not a hard delete. Stateless; single-user "
-            "local by default."
+            "reversible soft archive, not a hard delete. Stateless; "
+            "local by default." + (f"\n\n{guide_part}" if guide_part else "")
         ),
         stateless_http=True,
         json_response=True,
+        transport_security=_transport_security(),
     )
     # Make the public path exactly /mcp when mounted at /mcp in main.py.
     # Without this override the Starlette sub-app keeps its default /mcp
     # internal route, producing /mcp/mcp and a 307→404 redirect chain.
     fresh.settings.streamable_http_path = "/"
+    runner = ToolRunner(member=_resolve_user_id)
 
     fresh.tool(
         name="memory.search",
         description="Semantic search across past Lumogis session summaries.",
+        title="Search memory",
         annotations=_read_only_annotations("Search memory"),
-    )(memory_search)
+    )(runner.wrap(memory_search, result=SessionHits, writes=False))
     fresh.tool(
         name="memory.get_recent",
         description="Return the most recent Lumogis session summaries (chronological).",
+        title="Recent sessions",
         annotations=_read_only_annotations("Recent sessions"),
-    )(memory_get_recent)
+    )(runner.wrap(memory_get_recent, result=McpRecentSessions, writes=False))
     fresh.tool(
         name="entity.lookup",
         description="Find an entity by exact name (case-insensitive).",
+        title="Look up entity",
         annotations=_read_only_annotations("Look up entity"),
-    )(entity_lookup)
+    )(runner.wrap(entity_lookup, result=EntityLookupResult, writes=False))
     fresh.tool(
         name="entity.search",
         description="Search entities by partial name (substring, case-insensitive).",
+        title="Search entities",
         annotations=_read_only_annotations("Search entities"),
-    )(entity_search)
+    )(runner.wrap(entity_search, result=EntitySearchResult, writes=False))
     fresh.tool(
         name="context.build",
         description=(
             "Assemble relevant context for a query by combining semantic "
             "document search and past session memory, capped at max_tokens."
         ),
+        title="Build context",
         annotations=_read_only_annotations("Build context"),
-    )(context_build)
+    )(runner.wrap(context_build, result=ContextResult, writes=False))
     fresh.tool(
         name="recall",
         description=(
@@ -881,26 +974,32 @@ def build_fastmcp() -> Any:
             "optional cross-encoder rerank. Returns memories valid at as_of "
             "(default now); archived/superseded memories are excluded."
         ),
+        title="Recall memories",
         annotations=_read_only_annotations("Recall memories"),
-    )(recall_tool)
+    )(runner.wrap(recall_tool, result=RecallResult, writes=False))
     fresh.tool(
         name="add_memory",
         description=(
             "Persist a memory into the Lumogis knowledge graph (extracts "
             "entities + relations). Requires an mcp:write-scoped token."
         ),
+        title="Add memory",
         annotations=_write_annotations("Add memory"),
-    )(add_memory_tool)
+    )(runner.wrap(add_memory_tool, result=AddMemoryResult, writes=True))
     fresh.tool(
         name="add_entity",
         description=(
-            "Create a single explicit entity. entity_type must be one of the "
-            "registered types: PERSON, ORG, PROJECT, CONCEPT, or the coding "
-            "types CODING_DECISION, CODING_CONVENTION, COMPONENT, FAILURE, "
-            "SESSION, TASK, LIBRARY. Requires an mcp:write-scoped token."
+            "Create a single explicit entity, or add to your entry that already "
+            "has this name or other name (its kind is kept). entity_type must be "
+            "one of the registered types: PERSON, ORG, PROJECT, CONCEPT, or the "
+            "coding types CODING_DECISION, CODING_CONVENTION, COMPONENT, FAILURE, "
+            "SESSION, TASK, LIBRARY. Returns the entry's id, kind and stored name, "
+            "and whether you already had it. "
+            "Requires an mcp:write-scoped token."
         ),
+        title="Add entity",
         annotations=_write_annotations("Add entity"),
-    )(add_entity_tool)
+    )(runner.wrap(add_entity_tool, result=AddEntityResult, writes=True))
     fresh.tool(
         name="add_relation",
         description=(
@@ -908,10 +1007,11 @@ def build_fastmcp() -> Any:
             "relation_type must be one of the registered types: DEPENDS_ON, "
             "PART_OF, DECIDED, RELATES_TO, SUPERSEDES, DECIDED_BY, IMPLEMENTS, "
             "REPLACES, CAUSED_BY, DISCUSSED_IN_SESSION, BLOCKED_BY, "
-            "REFERENCES_ISSUE. Requires an mcp:write-scoped token."
+            "REFERENCES_ISSUE, CALLS. Requires an mcp:write-scoped token."
         ),
+        title="Add relation",
         annotations=_write_annotations("Add relation", idempotent=True),
-    )(add_relation_tool)
+    )(runner.wrap(add_relation_tool, result=AddRelationResult, writes=True))
     # LUM-526 — supersede/archive surface. forget is a reversible soft archive
     # (not a hard delete); all require mcp:write.
     fresh.tool(
@@ -920,24 +1020,41 @@ def build_fastmcp() -> Any:
             "Archive a memory by id (reversible soft archive — sets it inactive; "
             "not a hard delete). Requires an mcp:write-scoped token."
         ),
+        title="Forget memory",
         annotations=_write_annotations("Forget memory", idempotent=True),
-    )(forget_tool)
+    )(runner.wrap(forget_tool, result=ForgetResult, writes=True))
     fresh.tool(
         name="update_observation",
         description=(
             "Supersede a memory: archive the old one and store new content in its "
             "place (history retained). Requires an mcp:write-scoped token."
         ),
+        title="Update observation",
         annotations=_write_annotations("Update observation"),
-    )(update_observation_tool)
+    )(runner.wrap(update_observation_tool, result=UpdateObservationResult, writes=True))
     fresh.tool(
         name="checkpoint",
         description=(
             "Record a session-boundary checkpoint: a memory holding a summary, "
             "marked with metadata.kind=checkpoint. Requires an mcp:write-scoped token."
         ),
+        title="Checkpoint",
         annotations=_write_annotations("Checkpoint"),
-    )(checkpoint_tool)
+    )(runner.wrap(checkpoint_tool, result=CheckpointResult, writes=True))
+    guide = graph_guide.full_text()
+    if guide is not None:
+        from mcp.server.fastmcp.resources import TextResource
+
+        fresh.add_resource(
+            TextResource(
+                uri=graph_guide.RESOURCE_URI,
+                name="graph-guide",
+                title="Lumogis graph guide",
+                description="What Lumogis's knowledge graph holds and how to read and add to it.",
+                mime_type="text/markdown",
+                text=guide,
+            )
+        )
     return fresh
 
 

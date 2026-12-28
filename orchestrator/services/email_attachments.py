@@ -32,10 +32,11 @@ import logging
 import os
 import re
 from dataclasses import dataclass
-from email.header import decode_header
 from email.message import Message
 from typing import Iterator
 from typing import Optional
+
+from services.text_safety import decode_words
 
 _log = logging.getLogger(__name__)
 
@@ -234,7 +235,7 @@ def sanitise_filename(raw: Optional[str], *, index: int = 0) -> str:
     uses a server-controlled leaf — but it is sanitised as though it were,
     because header injection and traversal are the same class of trust error.
     """
-    text = _decode_encoded_words(raw or "")
+    text = decode_words(raw or "")
     text = _CONTROL_CHARS.sub("", text)
     # Take the last segment of BOTH separator conventions: a Windows client can
     # send `C:\Users\x\evil.dll`, a POSIX one `../../etc/passwd`.
@@ -243,21 +244,6 @@ def sanitise_filename(raw: Optional[str], *, index: int = 0) -> str:
     if not text or text in (".", ".."):
         return f"attachment-{index}"
     return _cap_length(text)
-
-
-def _decode_encoded_words(raw: str) -> str:
-    """Decode RFC 2047 ``=?charset?enc?...?=`` words; return ``raw`` on any failure."""
-    try:
-        parts = decode_header(raw)
-    except Exception:  # noqa: BLE001 - a hostile header must not raise here
-        return raw
-    out: list[str] = []
-    for chunk, charset in parts:
-        if isinstance(chunk, bytes):
-            out.append(chunk.decode(charset or "utf-8", "replace"))
-        else:
-            out.append(chunk)
-    return "".join(out)
 
 
 def _cap_length(name: str) -> str:

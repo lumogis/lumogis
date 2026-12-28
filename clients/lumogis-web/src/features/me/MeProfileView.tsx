@@ -15,7 +15,8 @@ import { Input } from "@/components/ui/input";
 import { describeError, type DescribedError } from "@/copy/errors";
 import { help } from "@/copy/help";
 import { Label } from "@/components/ui/label";
-import { selfPasswordConsequence } from "./mcpTokenDisplay";
+import { isPhoneKey, selfPasswordConsequence } from "./mcpTokenDisplay";
+import { DeleteAccountSection } from "./DeleteAccountSection";
 import { SignOutEverywhereSection } from "./SignOutEverywhereSection";
 
 /** A mistake caught in this form before anything is sent; its message is this page's own sentence. */
@@ -39,7 +40,8 @@ export function MeProfileView(): JSX.Element {
     queryFn: () => client.getJson<McpTokenRow[]>("/api/v1/me/mcp-tokens"),
     enabled: formOpen,
   });
-  const activeTokens = tokensQ.isSuccess ? tokensQ.data.length : null;
+  const activeTokens = tokensQ.isSuccess ? tokensQ.data.filter((t) => !isPhoneKey(t)).length : null;
+  const phoneKeys = tokensQ.data?.filter(isPhoneKey).length ?? 0;
 
   const pwMut = useMutation({
     mutationFn: async () => {
@@ -169,7 +171,7 @@ export function MeProfileView(): JSX.Element {
               />
             </div>
             <p className="m-0 text-sm text-muted-foreground" data-testid="password-change-consequence">
-              {selfPasswordConsequence(activeTokens)}
+              {selfPasswordConsequence(activeTokens, phoneKeys)}
             </p>
             <ErrorAlert error={localError} />
             <div className="flex flex-wrap gap-2">
@@ -185,6 +187,7 @@ export function MeProfileView(): JSX.Element {
       </PageSection>
 
       <SignOutEverywhereSection />
+      <DeleteAccountSection />
     </section>
   );
 }

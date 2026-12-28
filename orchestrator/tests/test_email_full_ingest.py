@@ -8,9 +8,11 @@ IMAP cursor is written by ``_persist_poll_cursor``.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime
 from datetime import timezone
 
+import pytest
 from models.signals import Signal
 from models.signals import SourceConfig
 from signals import feed_monitor as fm
@@ -117,3 +119,47 @@ def test_full_ingest_attaches_body_for_classification(monkeypatch):
 
     assert seen["imap://src-1/100/6"] == "body of 6"
     assert seen["imap://src-1/100/7"] == "body of 7"
+
+
+def _titles_filed(monkeypatch, subject: str) -> list[str]:
+    """Run one check on two mails with ``subject``; return the names handed on."""
+    titles: list[str] = []
+
+    class _Adapter(_FakeAdapter):
+        def poll(self, *, since=None):
+            return [replace(_sig(uid), title=subject) for uid in (6, 7)]
+
+    monkeypatch.setattr("adapters.email_imap_source.EmailImapSource", _Adapter)
+    monkeypatch.setattr(
+        "services.ingest.ingest_external_document", lambda **k: titles.append(k["title"])
+    )
+    monkeypatch.setattr(fm, "process_signal", lambda raw, user_id=None: None)
+    monkeypatch.setattr(fm, "_is_duplicate", lambda url, user_id: False)
+    monkeypatch.setattr(fm, "_fetch_poll_cursor", lambda sid: "100:5")
+    monkeypatch.setattr(fm, "_update_poll_timestamp", lambda s: None)
+    monkeypatch.setattr(fm, "_persist_poll_cursor", lambda sid, cur: None)
+
+    fm._poll_email_ingest_source(_source())
+    return titles
+
+
+@pytest.mark.parametrize(
+    "subject,name",
+    [
+        ("School trip on Friday", "School trip on Friday"),
+        ("=?utf-8?B?R3LDvMOfZQ==?=", "Grüße"),
+        ("=?iso-8859-1?Q?Caf=E9?= menu", "Café menu"),
+        ("a long\r\n folded\r\n\tone", "a long folded one"),
+        ("=?utf-8?Q?two?=\r\n =?utf-8?Q?_words?=", "two words"),
+        ("=?utf-8?Q?a=00b=0D=0Ac?=", "ab c"),
+        ("=?utf-7?Q?x+2AA-?=", "x\ufffd"),  # a lone surrogate
+        ("=?no-such-charset?Q?hi?=", "hi"),
+        ("=?no-such-charset?Q?=FF?=", "=?no-such-charset?Q?=FF?="),
+        ("(no subject)", "(no subject)"),
+        ("=?utf-8?Q?_?=", "(no subject)"),
+        ("", "(no subject)"),
+    ],
+)
+def test_full_ingest_files_a_mail_under_its_subject(monkeypatch, subject, name):
+    # Both mails, so that no subject stops the check.
+    assert _titles_filed(monkeypatch, subject) == [name, name]

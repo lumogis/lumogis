@@ -19,7 +19,7 @@ import {
   type ImportPlan,
   type ImportReceipt,
 } from "../../api/adminUserImports";
-import { MIN_PASSWORD_LENGTH, adminSetUserPassword } from "../../api/passwordManagement";
+import { MIN_PASSWORD_LENGTH, adminSetUserPassword, type ErasureReceipt } from "../../api/passwordManagement";
 import {
   absoluteInviteUrl,
   isLoopbackHost,
@@ -70,7 +70,7 @@ import { usePhoneAddress } from "../../pwa/install/usePhoneAddress";
 import { formatDateTime } from "../../util/formatTimestamp";
 import type { UserRow } from "../_shared/UserPicker";
 import { downloadBlob } from "../../lib/downloadBlob";
-import { adminResetConsequence } from "../me/mcpTokenDisplay";
+import { adminResetConsequence, isPhoneKey } from "../me/mcpTokenDisplay";
 import { formatLastActive, roleLabel } from "./adminUsersDisplay";
 
 interface UserAdminView extends UserRow {
@@ -127,6 +127,35 @@ function safeExportedUserSummary(plan: ImportPlan): { email?: string; role?: str
 function pluralCount(n: number, noun: string): string {
   return `${n} ${noun}${n === 1 ? "" : "s"}`;
 }
+
+/** "Not imported: 3 items (signals 2, memories 1)." or null when nothing was left out. */
+function notImportedLine(counts: Record<string, number> | undefined): string | null {
+  const parts = Object.entries(counts ?? {}).filter(([, n]) => n > 0);
+  if (parts.length === 0) return null;
+  const total = parts.reduce((sum, [, n]) => sum + n, 0);
+  const list = parts.map(([table, n]) => `${table.replace(/_/g, " ")} ${n}`).join(", ");
+  return `Not imported: ${pluralCount(total, "item")} (${list}).`;
+}
+
+/** The import warnings an admin can act on, in plain words; any other code is shown as it is. */
+function importWarningLine(warning: string): string {
+  const [, code, count] = /^(memories_not_searchable|passages_not_imported|document_files_not_restored):(\d+)$/.exec(warning) ?? [];
+  const n = Number(count);
+  if (code === "memories_not_searchable") {
+    return `${n} ${n === 1 ? "memory" : "memories"} can only be found by ${n === 1 ? "its" : "their"} exact words for now.`;
+  }
+  if (code === "passages_not_imported") {
+    const them = n === 1 ? "it" : "them";
+    return `${pluralCount(n, "piece")} of text from documents or chats ${n === 1 ? "was" : "were"} not saved, so search won't find ${them}. If it's many, delete this account and its shared items, then import the ZIP again.`;
+  }
+  if (code === "document_files_not_restored") {
+    return `${pluralCount(n, "original file")} ${n === 1 ? "is" : "are"} in the ZIP but ${n === 1 ? "was" : "were"} not put back.`;
+  }
+  return warning;
+}
+
+const OWNS_WATCHED_FOLDERS =
+  "This account owns the household's watched folders, so it can't be deleted yet. In the .env file on the computer that runs Lumogis, set INBOX_OWNER_USER_ID and INGEST_PATHS_OWNER_USER_ID to another member's user ID (Copy user ID, in the menu beside a member), then restart Lumogis. The value default means the first admin.";
 
 const ROLE_LABELS: Record<Role, string> = { user: "Member", admin: "Admin" };
 
@@ -234,8 +263,9 @@ export function AdminUsersView(): JSX.Element {
     enabled: Boolean(resetFor),
   });
   const resetActiveTokens = resetTokensQ.isSuccess
-    ? resetTokensQ.data.filter((t) => t.revoked_at == null).length
+    ? resetTokensQ.data.filter((t) => t.revoked_at == null && !isPhoneKey(t)).length
     : null;
+  const resetPhoneKeys = resetTokensQ.data?.filter((t) => t.revoked_at == null && isPhoneKey(t)).length ?? 0;
 
   const activeAdmins = useMemo(
     () => listQ.data?.filter((u) => u.role === "admin" && !u.disabled) ?? [],
@@ -323,16 +353,24 @@ export function AdminUsersView(): JSX.Element {
   });
 
   const delM = useMutation({
-    mutationFn: (id: string) => client.delete(`/api/v1/admin/users/${encodeURIComponent(id)}`),
-    onSuccess: (_data, id) => {
-      notifyDone("User deleted.");
+    mutationFn: (id: string) =>
+      client.delete<{ receipt?: ErasureReceipt }>(`/api/v1/admin/users/${encodeURIComponent(id)}`),
+    onSuccess: (data, id) => {
+      notifyDone(
+        data?.receipt?.status === "partial"
+          ? "Member deleted. Part of their data could not be reached just now; Lumogis keeps trying."
+          : "Member and their data deleted.",
+      );
+      void qc.invalidateQueries({ queryKey: ["admin", "shared-items"] });
       void qc.invalidateQueries({ queryKey: ["admin", "users"] });
       // Deleting revokes the user's MCP tokens and cancels the invites they sent (LUM-885).
       void qc.invalidateQueries({ queryKey: ["mcp", "admin", id] });
       void qc.invalidateQueries({ queryKey: ["admin", "invites"] });
     },
     onError: (e) => {
-      setPageErr(describeFormError(e, "delete that member"));
+      setPageErr(describeFormError(e, "delete that member", { 409: OWNS_WATCHED_FOLDERS }));
+      // The answer may have been lost after the deletion: show who is really still there.
+      void qc.invalidateQueries({ queryKey: ["admin", "users"] });
     },
   });
 
@@ -383,6 +421,17 @@ export function AdminUsersView(): JSX.Element {
       notifyDone("Invite link copied to clipboard.");
     } catch {
       setFormErr(plainError("Could not copy automatically — select and copy the link below."));
+    }
+  }
+
+  async function copyUserId(u: UserAdminView): Promise<void> {
+    setPageErr(null);
+    try {
+      await navigator.clipboard.writeText(u.id);
+      notifyDone(`User ID of ${u.email} copied.`);
+    } catch {
+      // Browsers allow copying only on https and localhost.
+      setPageErr(plainError(`Could not copy automatically. The user ID of ${u.email} is ${u.id}`));
     }
   }
 
@@ -505,6 +554,11 @@ export function AdminUsersView(): JSX.Element {
   // guard: the server still refuses the last admin and self changes.
   const confirmCopy = (() => {
     if (!confirm) return null;
+    // Demoting, turning off or deleting an admin ends the speaker tokens they made (LUM-1149).
+    const speakers =
+      confirm.kind !== "revokeInvite" && confirm.user.role === "admin"
+        ? " If they made a speaker token, those speakers stop answering until you make a new one."
+        : "";
     if (confirm.kind === "role") {
       const email = confirm.user.email;
       return confirm.toAdmin
@@ -517,7 +571,7 @@ export function AdminUsersView(): JSX.Element {
           }
         : {
             title: `Change ${email} to Member?`,
-            body: "They will lose admin access to household management. They will be signed out on every device, their keys for connected AI apps revoked and any invites they sent cancelled.",
+            body: "They will lose admin access to household management. They will be signed out on every device, their keys for connected AI apps revoked and any invites they sent cancelled." + speakers,
             action: "Make Member",
             destructive: true,
             run: () => patchM.mutate({ id: confirm.user.id, body: { role: "user" } }),
@@ -526,7 +580,7 @@ export function AdminUsersView(): JSX.Element {
     if (confirm.kind === "disable") {
       return {
         title: `Turn off ${confirm.user.email}?`,
-        body: "They will not be able to use Lumogis until you turn their account back on.",
+        body: "They will not be able to use Lumogis until you turn their account back on." + speakers,
         action: "Turn off",
         destructive: true,
         run: () => patchM.mutate({ id: confirm.user.id, body: { disabled: true } }),
@@ -535,7 +589,7 @@ export function AdminUsersView(): JSX.Element {
     if (confirm.kind === "delete") {
       return {
         title: `Delete ${confirm.user.email}?`,
-        body: "They will be signed out on every device, their keys for connected AI apps revoked and any invites they sent cancelled.",
+        body: "Their account and everything Lumogis holds for them is deleted: documents, chats, notes, mail, entries and connections. They are signed out on every device, their keys for connected AI apps revoked and any invites they sent cancelled. This cannot be undone, so offer them a download first (Export backup). What they shared with the household stays, without their name; you can delete it under Settings → Shared with the household." + speakers,
         action: "Delete",
         destructive: true,
         run: () => delM.mutate(confirm.user.id),
@@ -588,6 +642,7 @@ export function AdminUsersView(): JSX.Element {
         disabled: exportingId === u.id,
         onSelect: () => void runExportBackup(u),
       },
+      { label: "Copy user ID", onSelect: () => void copyUserId(u) },
       {
         label: u.disabled ? "Turn on" : "Turn off",
         destructive: !u.disabled,
@@ -618,7 +673,7 @@ export function AdminUsersView(): JSX.Element {
    * stays consistent with the error the API would return if the action went through. */
   function guardNote(u: UserAdminView): string | null {
     if (isLastActiveAdmin(u)) return "The only active admin, so this account can't be changed, turned off or deleted.";
-    if (isSelf(u)) return "This is you. You can't turn off or delete your own account — ask another admin.";
+    if (isSelf(u)) return "This is you. Another admin can turn your account off. To delete it, go to Settings → Profile.";
     return null;
   }
 
@@ -850,7 +905,7 @@ export function AdminUsersView(): JSX.Element {
             <DialogHeader>
               <DialogTitle>Reset password — {resetFor?.email}</DialogTitle>
               <DialogDescription data-testid="admin-reset-consequence">
-                {resetFor ? adminResetConsequence(resetFor.email, resetActiveTokens) : null}
+                {resetFor ? adminResetConsequence(resetFor.email, resetActiveTokens, resetPhoneKeys) : null}
               </DialogDescription>
             </DialogHeader>
             <ErrorAlert error={formErr} />
@@ -1172,12 +1227,15 @@ export function AdminUsersView(): JSX.Element {
             {lastReceipt && (
               <div role="region" aria-label="Import result" className="flex flex-col gap-1 text-sm">
                 <p className="m-0">Parts imported: {lastReceipt.sections_imported.length}.</p>
+                {notImportedLine(lastReceipt.leaf_pk_collisions_per_table) && (
+                  <p className="m-0">{notImportedLine(lastReceipt.leaf_pk_collisions_per_table)}</p>
+                )}
                 {(lastReceipt.warnings?.length ?? 0) > 0 && (
                   <div>
                     <strong>Warnings</strong>
                     <ul className="m-0 pl-5">
                       {lastReceipt.warnings!.map((w) => (
-                        <li key={w}>{w}</li>
+                        <li key={w}>{importWarningLine(w)}</li>
                       ))}
                     </ul>
                   </div>

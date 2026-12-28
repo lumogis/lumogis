@@ -23,7 +23,9 @@ from typing import Literal
 from typing import Optional
 
 from models.signals import SourceConfig
+from services.signal_processor import mailbox_removed
 from services.signal_processor import process_signal
+from services.text_safety import header_text
 
 import config
 
@@ -254,11 +256,13 @@ def enqueue_sync_now(
 
 
 def _poll_source(source: SourceConfig) -> None:
-    """Dispatcher: paperless REST ingest vs email vs RSS-style signal adapters."""
+    """Dispatcher: paperless REST ingest, email, calendar, or RSS-style signal adapters."""
     if source.source_type == "paperless":
         _poll_paperless_source(source)
     elif source.source_type == "imap":
         _poll_email_dispatch(source)
+    elif source.source_type == "caldav":
+        _poll_calendar_source(source)
     else:
         _poll_signal_source(source)
 
@@ -281,6 +285,10 @@ _email_poll_inflight_lock = threading.Lock()
 def _poll_email_dispatch(source: SourceConfig) -> None:
     """Route imap polls to metadata or full-ingest, guarded against overlap.
 
+    The first check of a new mailbox on full messages goes the metadata way: only that
+    way sets where to start. From then on the full way reads new mail and takes the
+    import along.
+
     A scheduled poll and a manual "Sync now" run as different APScheduler jobs
     in the same scheduler process, so ``max_instances=1`` (per job id) does not
     stop them overlapping. A lightweight in-process in-flight set keyed by
@@ -300,8 +308,16 @@ def _poll_email_dispatch(source: SourceConfig) -> None:
             return
         _email_poll_inflight.add(source.id)
     try:
-        if source.extraction_method == "imap_full_ingest" and _email_full_ingest_enabled():
-            _poll_email_ingest_source(source)
+        full = source.extraction_method == "imap_full_ingest" and _email_full_ingest_enabled()
+        if full:
+            try:
+                imp = _fetch_import_row(source.id)
+            except Exception as exc:
+                _log_unread_position(source.id, exc)
+                return
+            full = imp.get("import_state") != "pending"
+        if full:
+            _poll_email_ingest_source(source, imp)
         else:
             _poll_email_source(source)
     finally:
@@ -321,8 +337,12 @@ def _poll_email_source(source: SourceConfig) -> None:
     _log.info("Polling email source: %s (%s)", source.name, source.id)
     from adapters.email_imap_source import EmailImapSource
 
-    cursor = _fetch_poll_cursor(source.id)
-    imp = _fetch_import_row(source.id)
+    try:
+        cursor = _fetch_poll_cursor(source.id)
+        imp = _fetch_import_row(source.id)
+    except Exception as exc:
+        _log_unread_position(source.id, exc)
+        return
     try:
         adapter = EmailImapSource(source)
     except Exception as exc:
@@ -382,25 +402,26 @@ def _poll_email_source(source: SourceConfig) -> None:
                 backfill_uidvalidity=uidvalidity,
             )
 
-    # (2) Live poll ALWAYS runs (never starved by backfill). Scope-bearing sources
-    # re-seed on a UIDVALIDITY change instead of re-draining full history.
-    scope_bearing = import_state is not None
+    # (2) Live poll ALWAYS runs (never starved by backfill).
     try:
-        raw_signals = adapter.poll(since=cursor, reseed_on_uidvalidity_change=scope_bearing)
+        raw_signals = adapter.poll(since=cursor)
         _record_connect_outcome(source.id, None)
-        _, last_uid = _parse_email_poll_cursor(cursor)
-        safe_uid = last_uid
+        uids = [_email_uid_from_url(raw.url) for raw in raw_signals]
+        safe_uid = _poll_start_uid(adapter.result_cursor, [u for u in uids if u is not None])
         new_count = 0
         for raw in raw_signals:
             uid = _email_uid_from_url(raw.url)
             if uid is None:
                 continue
+            if mailbox_removed(source.id):
+                break
             if _is_duplicate(raw.url, source.user_id):
                 safe_uid = max(safe_uid, uid)
                 continue
             try:
-                process_signal(raw, user_id=source.user_id)
-                new_count += 1
+                if not _came_back(source, adapter, raw):
+                    process_signal(raw, user_id=source.user_id)
+                    new_count += 1
                 safe_uid = max(safe_uid, uid)
             except Exception as exc:
                 _log.error(
@@ -435,13 +456,16 @@ def _poll_email_source(source: SourceConfig) -> None:
         _run_backfill_slice(source, adapter, imp)
 
     # (4) LUM-645 organize sweep — one bounded tick for an opt-in source: undo if a
-    # reversal is pending, else the standing reconcile sweep (a genuine retry net for
-    # transiently-failed go-forward writes). Best-effort; never breaks the poll.
+    # reversal is pending, else the standing reconcile sweep, which files new mail.
+    # Best-effort; never breaks the poll.
     _run_organize_tick(source)
 
     # (5) LUM-646 inbox-cleanup sweep — advance the source's active cleanup job by one
     # bounded step. Idle sources early-return after one indexed read. Best-effort.
     _run_cleanup_tick(source)
+
+    # (6) Which topic a few unsorted mails are about, for suggested labels. Best-effort.
+    _run_label_ideas_tick(source)
 
     _update_poll_timestamp(source)
 
@@ -465,6 +489,14 @@ def _parse_email_poll_cursor(cursor: str | None) -> tuple[int | None, int]:
         return (None, 0)
 
 
+def _poll_start_uid(result_cursor: str | None, uids: list[int]) -> int:
+    """The number this check really started after, which after a renumbering is not the
+    stored one. No mail lies between it and the lowest number fetched."""
+    if uids:
+        return min(uids) - 1
+    return _parse_email_poll_cursor(result_cursor)[1]
+
+
 def _email_poll_cursor_for_uid(result_cursor: str | None, last_uid: int) -> str | None:
     """Build the poll cursor to persist after processing up to ``last_uid``."""
     if not result_cursor:
@@ -476,7 +508,113 @@ def _email_poll_cursor_for_uid(result_cursor: str | None, last_uid: int) -> str 
         return None
 
 
-def _poll_email_ingest_source(source: SourceConfig) -> None:
+def _stored_as_hidden(user_id: str, url: str, signal) -> bool:
+    """The mark as saved, which can differ from the cached answer on ``signal``."""
+    row = config.get_metadata_store().fetch_one(
+        "SELECT sender_hidden FROM signals WHERE user_id = %s AND url = %s", (user_id, url)
+    )
+    if row is None:  # not saved: go by what was decided on arrival
+        return bool(getattr(signal, "sender_hidden", False))
+    return bool(row.get("sender_hidden"))
+
+
+def _read_bodies(
+    source_id: str, adapter, uids: list[int]
+) -> tuple[dict, int | None, Exception | None]:
+    """Text of the mails in ``uids``, read in groups and in order.
+
+    Returns ``(read, stop, error)``. The check handles only the mail below ``stop``
+    (``None``: all of it), and ``error`` is why it stopped. A mail that can't be read
+    even alone is held until a later one can be read, then fetched once more. If that
+    fails too it is given up, passed on without text: then the trouble is that mail
+    and not the connection.
+    """
+    from adapters import email_imap_source as eis
+    from services.egress_guard import EgressBlockedError
+
+    from services import email_credentials
+
+    no_connection = (
+        eis.ImapConnectError,
+        EgressBlockedError,
+        email_credentials.ImapHostBlockedError,
+        email_credentials.ImapHostUnresolvedError,
+    )
+    fetch = getattr(adapter, "fetch_bodies_and_attachments", None)
+    if not callable(fetch):
+        fetch = adapter.fetch_bodies
+    uids = sorted(uids)
+    read: dict = {}
+    held: list[int] = []  # failed alone, with nothing read after them yet
+    failed_in_a_row = 0
+    error: Exception | None = None
+
+    def _log_failure(uid: int, exc: Exception) -> None:
+        _log.error(
+            "email_body_fetch_error source_id=%s uid=%s type=%s msg=%s",
+            source_id,
+            uid,
+            type(exc).__name__,
+            str(exc)[:200],
+        )
+
+    def _retry_held() -> tuple[int, Exception] | None:
+        """Once more each, now that another mail was read. The number to stop before
+        and why, when the connection is gone."""
+        failed = None  # the first that failed again, to stop there and not lose it
+        while held:
+            try:
+                read.update(fetch([held[0]]) or {})
+            except no_connection as exc:
+                _log_failure(held[0], exc)
+                return failed or held[0], exc
+            except Exception as exc:
+                _log_failure(held[0], exc)
+                failed = failed or held[0]
+            held.pop(0)
+        return None
+
+    size = eis._MAX_EMAIL_BODIES_PER_TICK
+    for start in range(0, len(uids), size):
+        group = uids[start : start + size]
+        try:
+            read.update(fetch(group) or {})
+            if stopped := _retry_held():
+                return read, *stopped
+            failed_in_a_row = 0
+            continue
+        except no_connection as exc:
+            _log_failure(group[0], exc)
+            return read, held[0] if held else group[0], exc
+        except Exception as exc:
+            _log_failure(group[0], exc)
+        for uid in group:
+            try:
+                read.update(fetch([uid]) or {})
+                if stopped := _retry_held():
+                    return read, *stopped
+                failed_in_a_row = 0
+            except no_connection as exc:
+                _log_failure(uid, exc)
+                return read, held[0] if held else uid, exc
+            except Exception as exc:
+                _log_failure(uid, exc)
+                held.append(uid)
+                error = exc
+                failed_in_a_row += 1
+                if failed_in_a_row == 3:
+                    return read, held[0], exc
+    if held:
+        return read, held[0], error
+    return read, None, None
+
+
+def _mail_name(subject: str) -> str:
+    """The subject as the mail's name in the Library: decoded, on one line."""
+    return header_text(subject) or "(no subject)"
+
+
+def _poll_email_ingest_source(source: SourceConfig, imp: dict | None = None) -> None:
     """IMAP full-ingest (LUM-170, opt-in via EMAIL_FULL_INGEST_ENABLED).
 
     Metadata + classification exactly as ``_poll_email_source`` (writes a signal
@@ -486,12 +624,20 @@ def _poll_email_ingest_source(source: SourceConfig) -> None:
     through that function's lexical watermark comparison (which is ISO-timestamp
     shaped) — we pass ``stored_source_poll_cursor=None`` to disable its skew
     skip, and this function's own ``_persist_poll_cursor`` write is authoritative.
+
+    While ``imp`` says the import is still running, the check also takes one slice of
+    it, by sender and subject.
     """
     _log.info("Polling email (full-ingest) source: %s (%s)", source.name, source.id)
+    from adapters.email_imap_source import _MAX_EMAIL_MSGS_PER_TICK
     from adapters.email_imap_source import EmailImapSource
     from services.ingest import ingest_external_document
 
-    cursor = _fetch_poll_cursor(source.id)
+    try:
+        cursor = _fetch_poll_cursor(source.id)
+    except Exception as exc:
+        _log_unread_position(source.id, exc)
+        return
     try:
         adapter = EmailImapSource(source)
     except Exception as exc:
@@ -535,33 +681,49 @@ def _poll_email_ingest_source(source: SourceConfig) -> None:
     bodies: dict[int, str] = {}
     attachments_by_uid: dict[int, list] = {}
     dsn_by_uid: dict[int, object] = {}
-    try:
-        fetch_both = getattr(adapter, "fetch_bodies_and_attachments", None)
-        if callable(fetch_both):
-            for uid, both in (fetch_both(list(by_uid.keys())) or {}).items():
-                bodies[uid] = both.text
-                attachments_by_uid[uid] = list(both.attachments)
-                if getattr(both, "dsn", None) is not None:
-                    dsn_by_uid[uid] = both.dsn
-        else:
-            bodies = adapter.fetch_bodies(list(by_uid.keys()))
-        _record_connect_outcome(source.id, None)
-    except Exception as exc:
-        _record_connect_outcome(source.id, exc)
-        _log.error(
-            "email_body_fetch_error source_id=%s type=%s msg=%s",
-            source.id,
-            type(exc).__name__,
-            str(exc)[:200],
+    read, stop_uid, read_error = _read_bodies(source.id, adapter, list(by_uid))
+    for uid, both in read.items():
+        if isinstance(both, str):
+            bodies[uid] = both
+            continue
+        bodies[uid] = both.text
+        attachments_by_uid[uid] = list(both.attachments)
+        if getattr(both, "dsn", None) is not None:
+            dsn_by_uid[uid] = both.dsn
+
+    def _record_unreadable() -> None:
+        # A fetch that drops after the login is no connect failure, but the mail
+        # waits, so the mailbox has to show a fault.
+        _record_poll_health(
+            source.id, ok=False, error_code=_classify_connect_failure(read_error) or "network"
         )
 
-    _, last_uid = _parse_email_poll_cursor(cursor)
-    safe_uid = last_uid
+    if stop_uid is None:
+        _record_connect_outcome(source.id, None)
+    else:
+        _record_unreadable()
+
+    safe_uid = _poll_start_uid(adapter.result_cursor, list(by_uid))
     new_count = 0
+    all_handled = False  # no mail is left: each was fetched and handled, with its text
     for uid, raw in sorted(by_uid.items()):
+        if mailbox_removed(source.id) or (stop_uid is not None and uid >= stop_uid):
+            break
         if _is_duplicate(raw.url, source.user_id):
             safe_uid = max(safe_uid, uid)
             continue
+        try:
+            if _came_back(source, adapter, raw):
+                safe_uid = max(safe_uid, uid)
+                continue
+        except Exception as exc:
+            _log.warning(
+                "email_came_back_error source_id=%s uid=%s type=%s",
+                source.id,
+                uid,
+                type(exc).__name__,
+            )
+            break
         # LUM-820 — a delivery-status notification is not correspondence. It is
         # recorded against the send it reports on and does NOT become a signal,
         # so it cannot sit unread in a triage lane while the audit row still
@@ -590,22 +752,24 @@ def _poll_email_ingest_source(source: SourceConfig) -> None:
         body = bodies.get(uid, "")
         raw.raw_content = body
         # Transient, like `headers`: process_signal writes these to
-        # `email_attachment` after the LUM-697 suppression return (LUM-695).
+        # `email_attachment` once the message itself is stored (LUM-695).
         raw.attachments = attachments_by_uid.get(uid, [])
         if not body:
-            # Full-ingest source but no body this tick (fetch capped at
-            # _MAX_EMAIL_BODIES_PER_TICK, fetch error, or HTML-only mail):
+            # Full-ingest source but no body (the mail can't be read or has no
+            # text):
             # body-keyword rules (LUM-630) cannot fire on this signal and it is
             # deduped by URL, so the miss is permanent. Diagnosable, not fatal.
             _log.debug("email_body_absent_on_full_ingest source_id=%s uid=%s", source.id, uid)
         try:
-            process_signal(raw, user_id=source.user_id)
+            signal = process_signal(raw, user_id=source.user_id)
             new_count += 1
         except Exception as exc:
             _log.error("signal_processor error for email uid %s: %s", uid, str(exc)[:200])
             break
 
-        if body:
+        # LUM-824: hidden mail is neither embedded nor read by a model, so its body
+        # stays out of document search. Email search still finds it.
+        if body and not _stored_as_hidden(source.user_id, raw.url, signal):
             # UIDVALIDITY is the middle url segment: imap://{source_id}/{uidvalidity}/{uid}
             parts = raw.url.split("/")
             uidvalidity = parts[-2] if len(parts) >= 2 else "0"
@@ -620,6 +784,7 @@ def _poll_email_ingest_source(source: SourceConfig) -> None:
                     # guard is disabled by stored=None; our _persist_poll_cursor wins.
                     poll_watermark=f"{uidvalidity}:{uid}",
                     stored_source_poll_cursor=None,
+                    title=_mail_name(raw.title),
                 )
             except Exception as exc:
                 _log.error(
@@ -631,10 +796,26 @@ def _poll_email_ingest_source(source: SourceConfig) -> None:
                 break
 
         safe_uid = max(safe_uid, uid)
+    else:
+        # A mail that can't be read ends the loop with a break too. A full check
+        # may have left mail waiting.
+        all_handled = len(raw_signals) < _MAX_EMAIL_MSGS_PER_TICK
 
     safe_cursor = _email_poll_cursor_for_uid(adapter.result_cursor, safe_uid)
     if safe_cursor:
         _persist_poll_cursor(source.id, safe_cursor)
+
+    if imp and imp.get("import_state") == "backfilling":
+        _run_backfill_slice(source, adapter, imp)
+        if stop_uid is not None:
+            _record_unreadable()  # again: the slice's good connection clears it
+
+    # Same sweeps as _poll_email_source: this poll is the only thing that runs
+    # them for a full-ingest mailbox.
+    _run_organize_tick(source)
+    _run_cleanup_tick(source, may_store=all_handled)
+    _run_label_ideas_tick(source)
+
     _update_poll_timestamp(source)
     _log.info(
         "Polled email full-ingest %s: %d new signals (of %d fetched)",
@@ -644,8 +825,27 @@ def _poll_email_ingest_source(source: SourceConfig) -> None:
     )
 
 
+def _poll_calendar_source(source: SourceConfig) -> None:
+    """CalDAV path: events move and go away, so they are synced, not only added."""
+    from adapters.calendar_adapter import CalendarAdapter
+
+    from services import calendar_events
+
+    _log.info("Polling calendar source: %s", source.id)
+    try:
+        result = calendar_events.sync(CalendarAdapter(source), source.user_id)
+    except Exception as exc:  # noqa: BLE001 - the job must survive to the next tick
+        _log.error("Poll error for source %s: type=%s", source.id, type(exc).__name__)
+        _record_poll_health(source.id, ok=False, error_code="poll_failed")
+    else:
+        if result is None:  # the poll that is running records its own outcome
+            return
+        _record_poll_health(source.id, ok=result.error_code is None, error_code=result.error_code)
+    _update_poll_timestamp(source)
+
+
 def _poll_signal_source(source: SourceConfig) -> None:
-    """RSS/page/playwright/caldav path: adapter poll → dedup → process_signal."""
+    """RSS/page/playwright path: adapter poll → dedup → process_signal."""
     _log.info("Polling source: %s (%s)", source.name, source.source_type)
 
     adapter = _build_adapter(source)
@@ -706,17 +906,34 @@ _MAX_PAPERLESS_CHUNKS_PER_TICK = 2000
 
 
 def _fetch_poll_cursor(source_id: str) -> str | None:
-    try:
-        ms = config.get_metadata_store()
-        row = ms.fetch_one("SELECT poll_cursor FROM sources WHERE id = %s", (source_id,))
-    except Exception:
-        return None
+    """The saved position, ``None`` when there is none. A database error is raised:
+    for a mailbox ``None`` means "new", which reads it from its first mail."""
+    ms = config.get_metadata_store()
+    row = ms.fetch_one("SELECT poll_cursor FROM sources WHERE id = %s", (source_id,))
     if not row:
         return None
     v = row.get("poll_cursor")
     if v is None or v == "":
         return None
     return str(v)
+
+
+def _log_unread_position(source_id: str, exc: Exception) -> None:
+    _log.error(
+        "email_cursor_read_error source_id=%s type=%s msg=%s",
+        source_id,
+        type(exc).__name__,
+        str(exc)[:200],
+    )
+
+
+def _paperless_cursor(source_id: str) -> str | None:
+    """:func:`_fetch_poll_cursor` for paperless, which takes an error as no position:
+    a document read twice is recognised."""
+    try:
+        return _fetch_poll_cursor(source_id)
+    except Exception:
+        return None
 
 
 def _poll_paperless_source(source: SourceConfig) -> None:
@@ -728,7 +945,7 @@ def _poll_paperless_source(source: SourceConfig) -> None:
 
     from services import paperless_credentials as pwc
 
-    cursor = _fetch_poll_cursor(source.id)
+    cursor = _paperless_cursor(source.id)
     source = replace(source, poll_cursor=cursor)
     # Paperless uses ``added__gt=<since_cursor>`` for incremental fetch. That
     # filter is **strict** on ``added``. If we advance ``since_cursor`` between
@@ -774,25 +991,31 @@ def _poll_paperless_source(source: SourceConfig) -> None:
     chunks_used = 0
     page = 1
     auth_failed = False
+    total: int | None = None
 
     while docs_done < _MAX_PAPERLESS_DOCS_PER_TICK and chunks_used < _MAX_PAPERLESS_CHUNKS_PER_TICK:
-        docs, auth_fail = poller.fetch_documents_page(since_cursor=fetch_since, page=page)
-        if auth_fail:
+        result_page = poller.fetch_documents_page(since_cursor=fetch_since, page=page)
+        if result_page.auth_failed:
             _log.warning("paperless_auth_failure source_id=%s", source.id)
             auth_failed = True
             break
-        if not docs:
+
+        # Pages are cut by position: after a deletion, documents move back to pages
+        # already read, and taking in a later one would move the cursor past them.
+        previous_total, total = total, result_page.total
+        if previous_total is not None and total is not None and total < previous_total:
+            _log.info("paperless_library_shrank source_id=%s page=%s", source.id, page)
             break
 
         hard_stop = False
-        for doc in docs:
+        for doc in result_page.documents:
             at_doc_cap = docs_done >= _MAX_PAPERLESS_DOCS_PER_TICK
             at_chunk_cap = chunks_used >= _MAX_PAPERLESS_CHUNKS_PER_TICK
             if at_doc_cap or at_chunk_cap:
                 hard_stop = True
                 break
 
-            stored = _fetch_poll_cursor(source.id)
+            stored = _paperless_cursor(source.id)
             if stored and doc.added < stored:
                 _log.warning(
                     "paperless_added_before_cursor source_id=%s doc_added=%r stored=%r",
@@ -808,7 +1031,9 @@ def _poll_paperless_source(source: SourceConfig) -> None:
                 est_chunks = len(chunk_text(doc.content))
             except Exception:
                 est_chunks = 1
-            if chunks_used + est_chunks > _MAX_PAPERLESS_CHUNKS_PER_TICK:
+            # The first document is always taken in: one above the cap would
+            # otherwise end every poll before it.
+            if chunks_used and chunks_used + est_chunks > _MAX_PAPERLESS_CHUNKS_PER_TICK:
                 hard_stop = True
                 break
 
@@ -847,7 +1072,9 @@ def _poll_paperless_source(source: SourceConfig) -> None:
 
             docs_done += 1
 
-        if hard_stop:
+        # Only paperless's `next` link ends the walk. An empty page does not: it
+        # can be a page of documents without text, with more pages after it.
+        if hard_stop or not result_page.has_more:
             break
         page += 1
 
@@ -855,6 +1082,14 @@ def _poll_paperless_source(source: SourceConfig) -> None:
     # other way this source can be permanently dead while looking polled.
     _record_poll_health(source.id, ok=not auth_failed, error_code="auth" if auth_failed else None)
     _update_poll_timestamp(source)
+    if not auth_failed:
+        # LUM-733: documents deleted in paperless. The poll above never sees a deletion.
+        try:
+            from services import paperless_reconcile
+
+            paperless_reconcile.sweep_source(source, conn)
+        except Exception:  # noqa: BLE001 - the poll itself has succeeded
+            _log.exception("paperless_reconcile_failed source_id=%s", source.id)
     _log.info(
         "paperless_poll_done source_id=%s docs_touched=%s chunks_est=%s",
         source.id,
@@ -878,10 +1113,6 @@ def _build_adapter(source: SourceConfig):
             from adapters.playwright_fetcher import PlaywrightFetcher
 
             return PlaywrightFetcher(source)
-        if source.source_type == "caldav":
-            from adapters.calendar_adapter import CalendarAdapter
-
-            return CalendarAdapter(source)
         _log.warning("Unknown source_type %r for source %s", source.source_type, source.id)
     except Exception as exc:
         _log.error("Adapter init error for source %s: %s", source.id, exc)
@@ -901,6 +1132,29 @@ def _is_duplicate(url: str, user_id: str) -> bool:
         return row is not None
     except Exception:
         return False
+
+
+def _came_back(source: SourceConfig, adapter, raw) -> bool:
+    """A mail that had left the inbox, back under a new number: not a new one.
+    Raises if the mailbox can't be asked, so that the check stops at this mail."""
+    from services.signal_processor import _extract_message_id
+    from services.signal_processor import _extract_sender
+
+    from services import email_organize
+
+    message_id = _extract_message_id(raw.headers)
+    if not message_id:
+        return False
+    ms = config.get_metadata_store()
+    return email_organize.came_back(
+        ms,
+        adapter,
+        str(source.id),
+        source.user_id,
+        raw.url,
+        message_id,
+        _extract_sender(raw.headers),
+    )
 
 
 def _persist_poll_cursor(source_id: str, cursor: str) -> None:
@@ -932,16 +1186,13 @@ _IMPORT_COLS = (
 def _fetch_import_row(source_id: str) -> dict:
     """Per-tick read of a source's import/backfill columns (LUM-644).
 
-    Returns ``{}`` for a legacy source (all NULL) or on error — the driver then
-    skips seeding/backfill and the existing NULL-cursor behaviour is unchanged.
+    A legacy source has all of them NULL. A database error is raised: taken for "no
+    import", a new mailbox would be read from its first mail.
     """
-    try:
-        ms = config.get_metadata_store()
-        # SCOPE-EXEMPT: this SELECT is keyed by the source's own primary-key id
-        # (not a user_id filter); the caller already owns the source row.
-        row = ms.fetch_one(f"SELECT {_IMPORT_COLS} FROM sources WHERE id = %s", (source_id,))
-    except Exception:
-        return {}
+    ms = config.get_metadata_store()
+    # SCOPE-EXEMPT: this SELECT is keyed by the source's own primary-key id
+    # (not a user_id filter); the caller already owns the source row.
+    row = ms.fetch_one(f"SELECT {_IMPORT_COLS} FROM sources WHERE id = %s", (source_id,))
     return dict(row) if row else {}
 
 
@@ -981,38 +1232,52 @@ def _start_backfill(source_id: str, *, since, max_uid: int, uidvalidity: int) ->
         _log.debug("Could not start backfill for %s: %s", source_id, exc)
 
 
-def _run_cleanup_tick(source) -> None:
+def _run_cleanup_tick(source, *, may_store: bool = True) -> None:
     """LUM-646: advance the source's active inbox-cleanup job by one bounded step
     (backfill / auto-label / execute / spam-walk / undo). Early-returns when no job is
     active. Never raises — a failure here must not break the poll loop."""
     try:
         from services import email_cleanup
 
-        email_cleanup.run_cleanup_tick(source)
+        email_cleanup.run_cleanup_tick(source, may_store=may_store)
     except Exception as exc:  # noqa: BLE001 - best-effort; never break the poll
         _log.warning("email_cleanup_tick_error source_id=%s type=%s", source.id, type(exc).__name__)
 
 
+def _run_label_ideas_tick(source) -> None:
+    """Look at a few unsorted mails for missing labels. Never raises."""
+    try:
+        from services import email_label_ideas
+
+        email_label_ideas.ideas_tick(source)
+    except Exception as exc:  # noqa: BLE001 - asked again at the next check
+        _log.warning("email_label_ideas_error source_id=%s type=%s", source.id, type(exc).__name__)
+
+
 def _run_organize_tick(source) -> None:
     """LUM-645: one bounded organize tick for an opt-in email source. Undo takes
-    priority when a reversal is pending, else the standing reconcile sweep runs.
-    Never raises — a failure here must not break the poll loop."""
+    priority when a reversal is pending, else a requested move out of the old folders and
+    the standing reconcile sweep run. Never raises — a failure here must not break the poll loop."""
     try:
         from services import email_organize
 
         # Poll loop runs in a separate process from the API worker — opt-in cache
         # invalidation from PATCH/undo routes does not reach us; always read DB here.
-        label_on, folder_on, _slugs, since = email_organize._opt_in_for(
-            source.id,
-            bypass_cache=True,
-        )
-        if since is None:
-            return  # never opted in — no organize/undo work possible (cached, zero DB)
+        opt = email_organize._opt_in_for(source.id, bypass_cache=True)
+        # Also without standing choices: a clean-up's mail can be undone here too.
         undo = email_organize.undo_tick(source_id=source.id, user_id=source.user_id)
         if undo.get("remaining") or undo.get("reversed") or undo.get("failed"):
-            return  # an undo sweep is in progress; skip reconcile this tick
-        if label_on or folder_on:
+            return  # an undo sweep is in progress; skip the rest this tick
+        from services import email_moves
+
+        # Also without standing choices: what the user moved.
+        email_moves.steps_tick(source)
+        # Also without standing choices: a clean-up alone filled the old folders too.
+        email_organize.rehome_tick(source_id=source.id, user_id=source.user_id)
+        if opt.since is not None and (opt.label_on or opt.folder_on):
             email_organize.reconcile_tick(source_id=source.id, user_id=source.user_id)
+        # Last: a move of Lumogis's own that broke off has its ledger row by now.
+        email_moves.noticed_tick(source)
     except Exception as exc:  # noqa: BLE001 - best-effort; never break the poll
         _log.warning(
             "email_organize_tick_error source_id=%s type=%s", source.id, type(exc).__name__
@@ -1093,13 +1358,14 @@ def _run_backfill_slice(source: SourceConfig, adapter, imp: dict) -> None:
         uid = _email_uid_from_url(raw.url)
         if uid is None:
             continue
+        if mailbox_removed(source.id):
+            return
         if _is_duplicate(raw.url, source.user_id):
             safe = max(safe, uid)  # advance over duplicates (re-run progresses)
             continue
         try:
-            # LUM-645: backfill mail must NOT fire the go-forward organize hook —
-            # the standing reconcile sweep owns history (avoids flooding the pool).
-            process_signal(raw, user_id=source.user_id, from_backfill=True)
+            if not _came_back(source, adapter, raw):
+                process_signal(raw, user_id=source.user_id)
             safe = max(safe, uid)
         except Exception as exc:
             _log.error(
@@ -1236,11 +1502,13 @@ def _row_to_source(row: dict) -> SourceConfig:
     pc = row.get("poll_cursor")
     if pc == "":
         pc = None
+    from db_default_user_remap import real_address
+
     return SourceConfig(
         id=str(row["id"]),
         name=row["name"],
         source_type=row["source_type"],
-        url=row["url"],
+        url=real_address(row["url"]),
         category=row.get("category", ""),
         active=row["active"],
         poll_interval=row.get("poll_interval", 3600),

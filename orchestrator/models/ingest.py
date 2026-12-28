@@ -75,6 +75,8 @@ class IngestResult(BaseModel):
     chunk_count: int
     ocr_used: bool = False
     skipped: bool = False
+    # No text was found and the file has no document.
+    no_text: bool = False
     # LUM-281: paperless poller advances ``sources.poll_cursor`` only when True.
     advance_external_poll_cursor: bool = False
     # LUM-604: personal entity ids whose DOCUMENT relation was pruned on this

@@ -38,6 +38,8 @@ if TYPE_CHECKING:  # annotations only — config must not import models.api_v1 a
     from models.api_v1 import ModelDisabledReason
     from models.ingest import DocElement
     from models.ingest import ExtractResult
+    from services.llm_connector_map import CredentialSnapshot
+    from services.online_call_lock import ApprovedText
 
 _log = logging.getLogger(__name__)
 _instances: dict[str, object] = {}
@@ -314,7 +316,12 @@ def _load_models_yaml() -> dict:
     if _models_config is None:
         config_path = _models_yaml_path()
         with open(config_path) as f:
-            _models_config = yaml.safe_load(f).get("models", {})
+            models = yaml.safe_load(f).get("models", {})
+        # The bundled Ollama address follows OLLAMA_URL; any other stays as written.
+        for entry in models.values():
+            if str(entry.get("base_url", "")).rstrip("/") == "http://ollama:11434/v1":
+                entry["base_url"] = _OLLAMA_BASE_URL
+        _models_config = models
     return _models_config
 
 
@@ -437,6 +444,26 @@ def is_ollama_config(cfg: dict) -> bool:
     return "ollama" in base or _is_configured_ollama_url(base)
 
 
+def is_ollama_online(cfg: dict) -> bool:
+    """True when Ollama answers with its online service instead of this computer.
+
+    Ollama marks such a model with the tag ``cloud`` or ``…-cloud`` and lists it with a
+    ``remote_host``; ``ollama.com`` is that service itself.
+    """
+    if cfg.get("ollama_remote"):
+        return True
+    tag = str(cfg.get("model") or "").lower().rpartition(":")[2]
+    if tag == "cloud" or tag.endswith("-cloud"):
+        return True
+    host = (urlparse(str(cfg.get("base_url") or "").strip().lower()).hostname or "").rstrip(".")
+    return host == "ollama.com" or host.endswith(".ollama.com")
+
+
+def is_local_config(cfg: dict) -> bool:
+    """True when the model of this config entry runs on this household's Ollama."""
+    return is_ollama_config(cfg) and not is_ollama_online(cfg)
+
+
 def log_ollama_context_length() -> None:
     """One boot line naming the context Ollama runs with and the one Core plans within."""
     _log.info(
@@ -446,6 +473,11 @@ def log_ollama_context_length() -> None:
         get_ollama_context_length(),
         get_ollama_planning_ceiling(),
     )
+
+
+# The names the last Ollama listing would have given the standard Gemma tag had it not
+# been a models.yaml entry: {old name: "gemma-standard"}. Saved defaults and chats hold them.
+_old_model_names: dict[str, str] = {}
 
 
 def _dynamic_ollama_models() -> dict:
@@ -469,17 +501,53 @@ def _dynamic_ollama_models() -> dict:
             yaml_ollama_names.add(cfg.get("model", ""))
 
     embedding_model = os.environ.get("EMBEDDING_MODEL", "nomic-embed-text")
+    standard_tag = yaml_models.get("gemma-standard", {}).get("model")
     dynamic: dict = {}
-    for m in local:
+    old_names: dict[str, str] = {}
+
+    def _remote(m: dict) -> bool:
+        return bool(m.get("remote_host") or m.get("remote_model"))
+
+    def _rank(m: dict) -> int:
+        if m.get("name") == standard_tag:
+            return 1
+        return 2 if is_ollama_online({"model": m.get("name"), "ollama_remote": _remote(m)}) else 0
+
+    # A listing without the tag says nothing about it (a failed listing is empty too).
+    listed_standard = next(
+        (m for m in local if standard_tag and m.get("name") == standard_tag), None
+    )
+    if listed_standard is not None:
+        if _remote(listed_standard):
+            yaml_models["gemma-standard"]["ollama_remote"] = True
+        else:
+            yaml_models["gemma-standard"].pop("ollama_remote", None)
+
+    # Within the standard's family: local models are named first, then the standard tag,
+    # then online ones. So a plain ``gemma4`` never moves to an online model, and other
+    # gemma4 models keep their names whether or not the standard is installed.
+    ordered = list(local)
+    if standard_tag:
+        family = standard_tag.split(":")[0]
+        slots = [i for i, m in enumerate(local) if m.get("name", "").split(":")[0] == family]
+        for i, m in zip(slots, sorted((local[i] for i in slots), key=_rank)):
+            ordered[i] = m
+    for m in ordered:
         full_name = m.get("name", "")
         base_name = full_name.split(":")[0]
-        if full_name in yaml_ollama_names or base_name in yaml_ollama_names:
+        is_standard_tag = bool(standard_tag) and full_name == standard_tag
+        if not is_standard_tag and (
+            full_name in yaml_ollama_names or base_name in yaml_ollama_names
+        ):
             continue
         if base_name == embedding_model or full_name == embedding_model:
             continue
         alias = base_name
-        if alias in yaml_models or alias in dynamic:
+        if alias in yaml_models or alias in dynamic or alias in old_names:
             alias = full_name.replace(":", "-")
+        if is_standard_tag:
+            old_names[alias] = "gemma-standard"
+            continue
         dynamic[alias] = {
             "adapter": "openai",
             "model": full_name,
@@ -489,14 +557,105 @@ def _dynamic_ollama_models() -> dict:
             # LUM-974: pulled models run at the context Ollama is started with.
             "context_budget": get_ollama_context_length(),
         }
+        if _remote(m):
+            dynamic[alias]["ollama_remote"] = True
+    global _old_model_names
+    _old_model_names = old_names
     return dynamic
 
 
 def get_all_models_config() -> dict:
-    """Return models from YAML merged with dynamically pulled Ollama models."""
+    """Return models from YAML merged with dynamically pulled Ollama models.
+
+    The home's standard local model comes first of the two bundled ones, so "the first
+    enabled local model" picks it. Only the order changes.
+    """
+    from services import standard_model
+
     merged = dict(_load_models_yaml())
     merged.update(_dynamic_ollama_models())
-    return merged
+    gemma, small = standard_model.GEMMA, standard_model.SMALL
+    if standard_model.current() != gemma or small not in merged:
+        return merged
+    ordered: dict = {}
+    for name, cfg in merged.items():
+        if name == small:
+            ordered[gemma] = merged[gemma]
+        if name != gemma:
+            ordered[name] = cfg
+    return ordered
+
+
+def listed_model_name(name: str) -> str:
+    """``name`` as the last Ollama listing would call it now. No I/O."""
+    return _old_model_names.get(name, name)
+
+
+def canonical_model_names(names) -> dict[str, str]:
+    """``{old name: current name}`` for those of ``names`` that stand for the standard Gemma.
+
+    One Ollama listing at most, and none unless a name outside models.yaml starts like
+    the standard's tag.
+    """
+    yaml_models = _load_models_yaml()
+    family = yaml_models.get("gemma-standard", {}).get("model", "").split(":")[0]
+    if not family:
+        return {}
+    unknown = [n for n in names if n and n not in yaml_models and n.startswith(family)]
+    if not unknown:
+        return {}
+    dynamic = _dynamic_ollama_models()
+    return {n: _old_model_names[n] for n in unknown if n not in dynamic and n in _old_model_names}
+
+
+def canonical_model_name(name: str) -> str:
+    return canonical_model_names([name]).get(name, name)
+
+
+def offered_models(all_models: dict | None = None) -> dict:
+    """The models a model list shows.
+
+    Of the two bundled local models, the one that is not the standard is left out when
+    Ollama says it is not installed and it is not the household default.
+    """
+    from services.default_model import household_default_model
+
+    from services import standard_model
+
+    models = dict(get_all_models_config() if all_models is None else all_models)
+    other = standard_model.GEMMA
+    if standard_model.current() == standard_model.GEMMA:
+        other = standard_model.SMALL
+    if other in models and household_default_model(models, fallback=False) != other:
+        import ollama_client
+
+        try:
+            installed = ollama_client.model_present(models[other]["model"])
+        except Exception:  # noqa: BLE001 - Ollama down: keep it
+            # A web page moves a saved chat off a model that is missing from the list.
+            installed = True
+        if not installed:
+            del models[other]
+    return models
+
+
+def is_agent_tested(name: str) -> bool:
+    """True when the model is marked good enough for multi-step tasks."""
+    try:
+        return get_model_config(name).get("agent_tested") is True
+    except UnknownModelError:
+        return False
+
+
+def get_graphics_card() -> bool:
+    """True when the graphics card compose file is on (it alone sets the variable)."""
+    return os.environ.get("LUMOGIS_GRAPHICS_CARD", "").strip().lower() == "nvidia"
+
+
+def is_bundled_ollama() -> bool:
+    """True when ``OLLAMA_URL`` is the ``ollama`` service of this stack."""
+    target = _url_host_port(os.environ.get("OLLAMA_URL", "http://ollama:11434"))
+    return target is not None and target[0] == "ollama"
 
 
 class UnknownModelError(ValueError):
@@ -516,6 +675,9 @@ def get_model_config(model_name: str) -> dict:
     dynamic = _dynamic_ollama_models()
     if model_name in dynamic:
         return dynamic[model_name]
+    listed = listed_model_name(model_name)
+    if listed in models:
+        return models[listed]
     raise UnknownModelError(f"Unknown model '{model_name}'. Available: {list(models.keys())}")
 
 
@@ -571,7 +733,9 @@ def invalidate_llm_cache() -> None:
 
     Under ``AUTH_ENABLED=true`` the connector change-listener typically
     calls :func:`invalidate_llm_cache_for_user`; admin settings flush
-    may still invoke this helper in auth-off mode.
+    may still invoke this helper in auth-off mode. Household and system
+    ``llm_*`` key writes in :mod:`services.credential_tiers` call it too
+    (LUM-928): a shared key sits in every user's cache slot.
     """
     to_drop = [k for k in _instances if k.startswith("llm_") or k.startswith("llm:")]
     for k in to_drop:
@@ -608,10 +772,13 @@ def invalidate_llm_cache_for_user(user_id: str | None) -> None:
 def is_local_model(model_name: str) -> bool:
     """True if the model runs locally on Ollama (see ``is_ollama_config``).
 
+    A model that Ollama only passes on to its own online service is not local, although
+    Core reaches it through the local Ollama (LUM-1125).
+
     Privacy mode, the egress guard and the model list all read this.
     """
     try:
-        return is_ollama_config(get_model_config(model_name))
+        return is_local_config(get_model_config(model_name))
     except ValueError:
         return False
 
@@ -620,7 +787,7 @@ def is_model_enabled(
     model_name: str,
     *,
     user_id: str | None = None,
-    _credentials_present: set[str] | None = None,
+    _credentials_present: "CredentialSnapshot | None" = None,
     _privacy_blocks_remote: bool | None = None,
 ) -> bool:
     """True if the model is available for use.
@@ -643,19 +810,19 @@ def is_model_enabled(
       household toggle is checked first under both auth modes; if
       off, the function returns False without consulting per-user
       rows / env.
-    - Non-optional cloud models (``api_key_env`` set):
-        * Under ``AUTH_ENABLED=false``: enabled iff the caller has a key
-          in the credential tiers (user → household → system, as saved by
-          Lumogis Web; LUM-889), or the legacy ``app_settings`` key is
-          non-empty (with env-var fallback). ``user_id is None`` skips the
-          tiers and reads only the legacy path.
-        * Under ``AUTH_ENABLED=true``: enabled iff the per-user row
-          exists. ``user_id is None`` ⇒ False (no user → no key →
-          not enabled). Never raises — admin/dashboard callers like
-          ``_safe_is_enabled`` poll without a user context.
+    - Cloud models (``api_key_env`` set): enabled iff
+      :func:`services.llm_connector_map.key_tier` returns a serving tier — the
+      chat-time resolver's own walk (LUM-928): user → household → system → env,
+      the env tier only under ``AUTH_ENABLED=false``, a switched-off user row
+      stops the walk, and ``user_id is None`` skips the user tier (under
+      ``AUTH_ENABLED=true`` a caller with no user is always off, because
+      ``get_llm_provider`` refuses it). ``app_settings`` is not read. Never
+      raises — admin/dashboard callers like ``_safe_is_enabled`` poll without
+      a request user.
 
     The ``_credentials_present`` hint, when supplied, replaces the
-    per-call ``has_credential`` lookup with a set-membership check.
+    per-call record reads with a
+    :class:`~services.llm_connector_map.CredentialSnapshot` lookup.
     Pass ``llm_connector_map.get_user_credentials_snapshot(user_id)``
     once per request and reuse for every model.
     """
@@ -701,7 +868,7 @@ def _model_availability_reason(
     cfg: dict,
     *,
     user_id: str | None,
-    _credentials_present: set[str] | None,
+    _credentials_present: "CredentialSnapshot | None",
 ) -> "ModelDisabledReason | None":
     """Why a configured model is unusable *apart from privacy mode*, or ``None``.
 
@@ -712,8 +879,6 @@ def _model_availability_reason(
     if not api_key_env:
         return None
 
-    from auth import auth_enabled
-
     # Household optional toggle is checked first in both auth modes.
     if cfg.get("optional"):
         from settings_store import get_setting
@@ -723,54 +888,24 @@ def _model_availability_reason(
         if not (toggled and toggled.lower() in ("true", "1", "yes")):
             return "optional_disabled"
 
-    if auth_enabled():
-        if not user_id:
-            return "no_credentials"
-        present = _tier_key_present(user_id, api_key_env, _credentials_present)
-        return None if present else "no_credentials"
+    # LUM-928: the resolver's own walk, for both auth modes and for callers with
+    # or without a user — user → household → system → env (env only with sign-in
+    # off; a switched-off user row stops it). ``app_settings`` is not a key
+    # source: Core moves legacy dashboard keys into the system tier at start-up
+    # (``services.llm_key_migration``). Imported at call time so tests can patch
+    # the module attribute.
+    from services.credential_tiers import SERVING_TIERS
+    from services.llm_connector_map import key_tier
 
-    # Auth-off, LUM-889: Lumogis Web saves keys to the credential tiers
-    # (``user_connector_credentials`` under the single ``"default"`` user, or
-    # the household/system tier), and the chat-time resolver
-    # (``llm_connector_map.effective_api_key``) walks those tiers first. Reading
-    # only app_settings + env here left a web-saved key resolvable but its model
-    # reported off. No user (dashboard, LibreChat config) keeps the legacy path.
-    # A switched-off web row with an env key still reads enabled here while the
-    # resolver refuses it — pre-existing auth-off gap, see LUM-889 "Later".
-    if user_id and _tier_key_present(user_id, api_key_env, _credentials_present):
-        return None
-
-    # Auth-off: legacy global app_settings + env path.
-    from settings_store import get_setting
-
-    store = get_metadata_store()
-    stored_key = get_setting(api_key_env, store)
-    effective_key = (stored_key or os.environ.get(api_key_env, "") or "").strip()
-    return None if effective_key else "no_credentials"
-
-
-def _tier_key_present(
-    user_id: str, api_key_env: str, _credentials_present: set[str] | None
-) -> bool:
-    """True if ``user_id`` can use a stored ``llm_*`` key (user → household → system).
-
-    Uses the ``/v1/models`` snapshot hint when given, else one ``has_credential``
-    walk. Shared by both auth modes of :func:`_model_availability_reason`.
-    """
-    from services.llm_connector_map import connector_for_api_key_env
-    from services.llm_connector_map import has_credential
-
-    if _credentials_present is not None:
-        connector = connector_for_api_key_env(api_key_env)
-        return connector is not None and connector in _credentials_present
-    return has_credential(user_id, api_key_env)
+    tier = key_tier(user_id, api_key_env, snapshot=_credentials_present)
+    return None if tier in SERVING_TIERS else "no_credentials"
 
 
 def model_disabled_reason(
     model_name: str,
     *,
     user_id: str | None = None,
-    _credentials_present: set[str] | None = None,
+    _credentials_present: "CredentialSnapshot | None" = None,
     _privacy_blocks_remote: bool | None = None,
     _cfg: dict | None = None,
 ) -> "ModelDisabledReason | None":
@@ -814,8 +949,14 @@ def get_llm_provider(
     model_name: str,
     *,
     user_id: str | None = None,
+    approval: "ApprovedText | None" = None,
 ) -> LLMProvider:
     """Return a cached LLMProvider adapter for the given model name.
+
+    An online model comes inside a fresh ``services.online_call_lock.OnlineCallLock``
+    (LUM-1125), which looks at the privacy level again on every call. ``approval`` is the
+    text the member approved: with it, the provider can be had at "Online AI, cleaned", and
+    sends that text only.
 
     Plan ``llm_provider_keys_per_user_migration`` Pass 2.5: cache
     keys are now per-user for cloud models and shared for local
@@ -830,7 +971,8 @@ def get_llm_provider(
     * Local (no ``api_key_env``):
       ``"llm:_local:<model_name>"``. Single shared adapter
       regardless of caller — local models hold no per-user secret
-      material.
+      material. An online model without a key is kept per user, because
+      the egress guard inside it asks for that user's privacy level.
 
     Credential resolution for cloud models is delegated to
     :func:`services.llm_connector_map.effective_api_key`, which
@@ -839,15 +981,25 @@ def get_llm_provider(
     HTTP 503) on the documented failure shapes. ``get_llm_provider``
     propagates both unchanged.
     """
-    from services.privacy_mode import PrivacyModeBlocked
+    from models.privacy_mode import OutboundUse
+    from services.online_call_lock import OnlineCallLock
     from services.privacy_mode import assert_remote_allowed
+    from services.privacy_mode import assert_use_allowed
 
-    try:
-        assert_remote_allowed(model_name, user_id)
-    except PrivacyModeBlocked:
-        raise
-
+    use = OutboundUse.ONLINE_AI if approval is None else OutboundUse.ONLINE_AI_CLEANED
+    assert_remote_allowed(model_name, user_id, use=use)
+    # Everything below follows from this one entry. A name can stand for another model the
+    # next time Ollama is asked, so the check above does not answer for ``cfg``.
     cfg = get_model_config(model_name)
+    remote = not is_local_config(cfg)
+    if remote:
+        assert_use_allowed(model_name, user_id, use=use)
+
+    def locked(provider):
+        if not remote:
+            return provider
+        return OnlineCallLock(provider, model_name=model_name, user_id=user_id, approval=approval)
+
     api_key_env = cfg.get("api_key_env", "")
 
     from auth import auth_enabled
@@ -858,12 +1010,13 @@ def get_llm_provider(
                 "get_llm_provider: user_id (keyword-only) is required for "
                 f"cloud model '{model_name}' when AUTH_ENABLED=true"
             )
+    if api_key_env or remote:
         cache_key = f"llm:{user_id or '_global'}:{model_name}"
     else:
         cache_key = f"llm:_local:{model_name}"
 
     if cache_key in _instances:
-        return _instances[cache_key]  # type: ignore[return-value]
+        return locked(_instances[cache_key])
 
     proxy = cfg.get("proxy_url")
     adapter_type = cfg["adapter"]
@@ -896,6 +1049,10 @@ def get_llm_provider(
             # An Ollama at an IP address counts; Ollama behind a LiteLLM proxy_url does not
             # (the adapter then talks to the proxy). One predicate for config and adapter.
             is_ollama=is_ollama_config(cfg) and not proxy,
+            thinking_room=cfg.get("thinking_room", 0),
+            tools_reasoning_effort=cfg.get("tools_reasoning_effort"),
+            # Only when set, so a stand-in adapter without the keyword still works.
+            **({"thinking_off": True} if cfg.get("thinking") == "off" else {}),
         )
     else:
         raise ValueError(f"Unknown adapter type '{adapter_type}' for model '{model_name}'")
@@ -904,7 +1061,7 @@ def get_llm_provider(
     from services.circuit_breaker import wrap_llm_provider
     from services.egress_guard import wrap_llm_provider_egress
 
-    adapter = wrap_llm_provider_egress(adapter, user_id=user_id)
+    adapter = wrap_llm_provider_egress(adapter, user_id=user_id, online=remote)
     # LUM-125: fail fast on repeated upstream failures instead of paying to
     # retry a dead model on every request. Keyed per user+model; kill-switch
     # via LUMOGIS_LLM_CIRCUIT_ENABLED=false.
@@ -917,7 +1074,7 @@ def get_llm_provider(
         cfg["model"],
         cache_key,
     )
-    return _instances[cache_key]  # type: ignore[return-value]
+    return locked(_instances[cache_key])
 
 
 def _check_background_model_defaults() -> None:
@@ -962,13 +1119,20 @@ def get_metadata_store() -> MetadataStore:
         if backend == "postgres":
             from adapters.postgres_store import PostgresStore
 
-            _instances["metadata_store"] = PostgresStore(
+            store = PostgresStore(
                 host=os.environ.get("POSTGRES_HOST", "postgres"),
                 port=int(os.environ.get("POSTGRES_PORT", "5432")),
                 user=os.environ.get("POSTGRES_USER", "lumogis"),
                 password=os.environ.get("POSTGRES_PASSWORD", "lumogis-dev"),
                 dbname=os.environ.get("POSTGRES_DB", "lumogis"),
             )
+            # Another thread may have put a store in place while this one was
+            # connecting. Keep that one: replacing it would leave its users on a
+            # store nobody closes (LUM-1148).
+            kept = _instances.setdefault("metadata_store", store)
+            if kept is not store:
+                store.close()
+            return kept  # type: ignore[return-value]
         else:
             raise ValueError(f"Unknown metadata store backend: {backend}")
     return _instances["metadata_store"]  # type: ignore[return-value]
@@ -1320,8 +1484,35 @@ def get_notification_channels():
     return _instances["notification_channels"]
 
 
+def is_mcp_enabled() -> bool:
+    """Connected AI apps: the ``/mcp`` endpoint and the keys for it (LUM-1192).
+
+    Off unless someone turns it on; an unknown value is off.
+    """
+    return os.environ.get("LUMOGIS_MCP_ENABLED", "false").strip().lower() in (
+        "true",
+        "1",
+        "yes",
+        "on",
+    )
+
+
 def is_injection_sanitiser_enabled() -> bool:
     return os.environ.get("INJECTION_SANITISER_ENABLED", "true").strip().lower() in (
+        "true",
+        "1",
+        "yes",
+        "on",
+    )
+
+
+def get_injection_context_rescan() -> bool:
+    """Per-passage re-scan of looked-up context at chat time (LUM-976), default on.
+
+    ``INJECTION_CONTEXT_RESCAN=false`` stops only this re-scan; the checks at ingest and on
+    tool results stay on.
+    """
+    return os.environ.get("INJECTION_CONTEXT_RESCAN", "true").strip().lower() in (
         "true",
         "1",
         "yes",
@@ -1641,7 +1832,7 @@ def get_edge_quality_threshold() -> float:
 
 
 def get_cooccurrence_threshold() -> int:
-    """Minimum co-occurrence count before RELATES_TO edges are visible in queries/viz.
+    """Minimum co-occurrence count before RELATES_TO edges are visible in queries.
 
     DB key: graph_cooccurrence_threshold. Env fallback: GRAPH_COOCCURRENCE_THRESHOLD (3).
     """
@@ -1710,6 +1901,15 @@ def _env_bool(var: str, default: bool) -> bool:
     if raw is None or str(raw).strip() == "":
         return default
     return str(raw).strip().lower() in ("1", "true", "yes", "on")
+
+
+def get_note_link_reads_enabled() -> bool:
+    """Whether Core reads the page behind a link saved in a note (LUM-1102).
+
+    ``LUMOGIS_NOTE_LINK_READS=false`` stops every link read for the whole install,
+    whatever the privacy levels say. Default on. Not cached.
+    """
+    return _env_bool("LUMOGIS_NOTE_LINK_READS", True)
 
 
 def get_context_entity_budget() -> int:
@@ -1794,12 +1994,18 @@ def get_auto_rag_max_tokens() -> int:
 
 
 def get_document_chat_top_k_pre() -> int:
-    """Scoped document-chat Qdrant candidate fetch before rerank (LUM-175)."""
+    """Scoped retrieval of one attached document: candidates fetched before rerank.
+
+    The name is kept from the retired document chat (LUM-175, LUM-1030).
+    """
     return _safe_int_env("LUMOGIS_DOCUMENT_CHAT_TOP_K_PRE", 40, minimum=1)
 
 
 def get_document_chat_top_k_post() -> int:
-    """Max chunks after rerank in scoped document chat (LUM-175)."""
+    """Scoped retrieval of one attached document: chunks kept after rerank.
+
+    The name is kept from the retired document chat (LUM-175, LUM-1030).
+    """
     return _safe_int_env("LUMOGIS_DOCUMENT_CHAT_TOP_K_POST", 12, minimum=1)
 
 
@@ -1960,8 +2166,8 @@ def get_effective_ingest_paths_host() -> list[str]:
 
 def get_ingest_paths_owner_user_id() -> str:
     """User that owns files ingested from configured ingest paths."""
-    explicit = os.environ.get("INGEST_PATHS_OWNER_USER_ID", "").strip()
-    if explicit:
+    explicit = _owner_from_env("INGEST_PATHS_OWNER_USER_ID")
+    if explicit is not None:
         return explicit
     return get_inbox_owner_user_id()
 
@@ -1970,6 +2176,22 @@ def get_ingest_paths_watch_mode() -> str:
     """``event`` (watchdog) or ``off`` — see ``INGEST_PATHS_WATCH_MODE``."""
     raw = os.environ.get("INGEST_PATHS_WATCH_MODE", "event").strip().lower()
     return raw if raw in ("event", "off") else "event"
+
+
+def get_library_watch_mode() -> str:
+    """``event``, ``poll`` or ``off``, once an admin has decided about the family folder.
+
+    ``poll`` compares the folder with its last listing, for mounts that send no file
+    events (SMB, Docker Desktop). Before that decision ``INGEST_PATHS_WATCH_MODE=poll``
+    is an unknown value and :func:`get_ingest_paths_watch_mode` reads it as ``event``.
+    """
+    raw = os.environ.get("INGEST_PATHS_WATCH_MODE", "event").strip().lower()
+    return raw if raw in ("event", "poll", "off") else "event"
+
+
+def get_ingest_paths_poll_interval_s() -> int:
+    """Seconds between two folder comparisons in ``poll`` mode (at least 10)."""
+    return _safe_int_env("INGEST_PATHS_POLL_INTERVAL_S", 60, minimum=10)
 
 
 def get_ingest_paths_watch_enabled() -> bool:
@@ -2183,7 +2405,26 @@ def get_inbox_max_file_bytes() -> int:
 
 
 def get_inbox_owner_user_id() -> str:
-    return os.environ.get("INBOX_OWNER_USER_ID", "").strip()
+    return _owner_from_env("INBOX_OWNER_USER_ID") or ""
+
+
+def _owner_from_env(name: str) -> str | None:
+    """The owner user id in env var ``name``, or ``None`` when it is not set.
+
+    ``default`` was the only user of an install without sign-in. Nobody can sign
+    in as it any more (LUM-31), so documents filed under it would be invisible:
+    it stands for the first admin, or for no owner (``""``) before one exists.
+    """
+    explicit = os.environ.get(name, "").strip()
+    if not explicit:
+        return None
+    from auth import auth_enabled
+
+    if explicit != "default" or not auth_enabled():
+        return explicit
+    from services.users import first_admin_id
+
+    return first_admin_id() or ""
 
 
 def ensure_inbox_directory() -> bool:
@@ -2198,10 +2439,9 @@ def ensure_inbox_directory() -> bool:
 
 
 # ---------------------------------------------------------------------------
-# LUM-124 — memory-as-hint (retrieved context framing + entity confidence)
+# LUM-124 — memory-as-hint (retrieved context framing)
 # ---------------------------------------------------------------------------
 
-_unknown_entity_halflife_types: set[str] = set()
 _correction_placeholder_invalid_warned: bool = False
 
 
@@ -2212,40 +2452,6 @@ def get_memory_hint_enabled() -> bool:
     if raw is None or str(raw).strip() == "":
         return True
     return str(raw).strip().lower() in ("1", "true", "yes", "on")
-
-
-def get_memory_hint_confidence_threshold() -> float:
-    """Diagnostic threshold for future clause-level hedging (default 0.7)."""
-    return _safe_float_env("LUMOGIS_MEMORY_HINT_CONFIDENCE_THRESHOLD", 0.7)
-
-
-def get_memory_hint_stale_days() -> int:
-    """Stale-day horizon for optional diagnostics (default 30)."""
-    return _safe_int_env("LUMOGIS_MEMORY_HINT_STALE_DAYS", 30, minimum=1)
-
-
-def get_entity_half_life_days(entity_type: object) -> int:
-    """Half-life in days for exponential confidence decay by entity_type bucket."""
-    if entity_type is None or not isinstance(entity_type, str) or not entity_type.strip():
-        return _safe_int_env("LUMOGIS_ENTITY_HALFLIFE_CONCEPT_DAYS", 365, minimum=1)
-    et_key = entity_type.strip().lower()
-    if et_key == "person":
-        return _safe_int_env("LUMOGIS_ENTITY_HALFLIFE_PERSON_DAYS", 90, minimum=1)
-    if et_key == "project":
-        return _safe_int_env("LUMOGIS_ENTITY_HALFLIFE_PROJECT_DAYS", 14, minimum=1)
-    if et_key == "org":
-        return _safe_int_env("LUMOGIS_ENTITY_HALFLIFE_ORG_DAYS", 180, minimum=1)
-    if et_key == "concept":
-        return _safe_int_env("LUMOGIS_ENTITY_HALFLIFE_CONCEPT_DAYS", 365, minimum=1)
-    if et_key == "file":
-        return _safe_int_env("LUMOGIS_ENTITY_HALFLIFE_FILE_DAYS", 30, minimum=1)
-    if et_key not in _unknown_entity_halflife_types:
-        _log.debug(
-            "Unknown entity_type for half-life bucket: %r — using CONCEPT half-life",
-            entity_type,
-        )
-        _unknown_entity_halflife_types.add(et_key)
-    return _safe_int_env("LUMOGIS_ENTITY_HALFLIFE_CONCEPT_DAYS", 365, minimum=1)
 
 
 def get_memory_correction_placeholder_enabled() -> bool:
@@ -2321,36 +2527,6 @@ def get_gc_max_orphan_ratio() -> float:
 def get_gc_min_orphans_for_ratio() -> int:
     """The ratio rule applies only from this many personal orphans (default 25)."""
     return _gc_env_number("GRAPH_GC_MIN_ORPHANS_FOR_RATIO", 25, int, minimum=0)
-
-
-def get_graph_viz_max_nodes() -> int:
-    """Hard node cap for visualization API responses.
-
-    DB key: graph_viz_max_nodes. Env fallback: GRAPH_VIZ_MAX_NODES (150).
-    """
-    raw = _get_setting(
-        "graph_viz_max_nodes",
-        os.environ.get("GRAPH_VIZ_MAX_NODES", "150"),
-    )
-    try:
-        return int(raw)
-    except (ValueError, TypeError):
-        return 150
-
-
-def get_graph_viz_max_edges() -> int:
-    """Hard edge cap for visualization API responses.
-
-    DB key: graph_viz_max_edges. Env fallback: GRAPH_VIZ_MAX_EDGES (300).
-    """
-    raw = _get_setting(
-        "graph_viz_max_edges",
-        os.environ.get("GRAPH_VIZ_MAX_EDGES", "300"),
-    )
-    try:
-        return int(raw)
-    except (ValueError, TypeError):
-        return 300
 
 
 def get_decay_half_life_relates_to() -> int:
@@ -2520,6 +2696,75 @@ def get_stt_sidecar_ping_timeout_sec() -> int:
     return _stt_optional_nonnegative_int_env("STT_SIDECAR_PING_TIMEOUT_SEC", "3")
 
 
+# ── Web search (LUM-56) ─────────────────────────────────────────────────────
+# Optional and off by default: ``WEB_SEARCH_SEARXNG_URL`` is written only by the
+# admin's turn-on in Settings → Web search (or by an operator in ``.env``).
+
+
+def get_web_search_provider():
+    """Return the SearXNG web search adapter, or ``None`` when web search is off.
+
+    ``None`` when ``WEB_SEARCH_SEARXNG_URL`` is unset or blank, or when it fails the
+    outbound URL check (one warning). Cached per URL.
+    """
+
+    def make(url: str):
+        from adapters.searxng_web_search import SearxngWebSearch
+
+        return SearxngWebSearch(url)
+
+    return _optional_part("web_search", "WEB_SEARCH_SEARXNG_URL", "web search", make)
+
+
+def get_text_cleaner():
+    """Return the text cleaner (LUM-1124), or ``None`` when it is off.
+
+    ``None`` when ``TEXT_CLEANER_URL`` is unset, blank or fails the outbound URL check (one
+    warning). Cached per URL.
+    """
+
+    def make(url: str):
+        from adapters.lumogis_cleaner import LumogisCleaner
+
+        return LumogisCleaner(url)
+
+    return _optional_part("text_cleaner", "TEXT_CLEANER_URL", "the text cleaner", make)
+
+
+def _optional_part(name: str, env_var: str, label: str, make):
+    """The adapter of an optional container whose address Turn on writes to ``env_var``."""
+    url = os.environ.get(env_var, "").strip()
+    if not url:
+        return None
+    key = f"{name}:{url}"
+    if key in _instances:
+        return _instances[key]
+    from services.outbound_http_url import validate_outbound_connector_base_url
+
+    try:
+        validate_outbound_connector_base_url(url)
+    except ValueError as exc:
+        warned = f"{name}_bad_url:{url}"
+        if warned not in _instances:
+            _instances[warned] = True
+            _log.warning("%s is not usable (%s); %s stays off", env_var, exc, label)
+        return None
+    for stale in [k for k in _instances if k.startswith(f"{name}:")]:
+        del _instances[stale]
+    _instances[key] = make(url)
+    return _instances[key]
+
+
+def get_web_search_max_results() -> int:
+    """``WEB_SEARCH_MAX_RESULTS`` — results kept per search (default 6, clamp 1..8)."""
+    return _clamped_int_env("WEB_SEARCH_MAX_RESULTS", 6, 1, 8)
+
+
+def get_web_search_per_member_per_minute() -> int:
+    """``WEB_SEARCH_PER_MEMBER_PER_MINUTE`` — searches a member may start per minute (1..60)."""
+    return _clamped_int_env("WEB_SEARCH_PER_MEMBER_PER_MINUTE", 10, 1, 60)
+
+
 # ── Ollama models downloaded after Core starts (LUM-1009) ─────────────────
 # Before LUM-1009 the container entrypoint pulled these before uvicorn bound, so a first
 # ``docker compose up -d`` showed nothing for minutes. Core now downloads them in the
@@ -2534,29 +2779,56 @@ def ollama_skip_wait() -> bool:
     return os.environ.get("OLLAMA_SKIP_WAIT", "") == "true"
 
 
-def get_ollama_startup_models() -> list[tuple[Literal["search", "chat"], str]]:
-    """Models Core makes sure Ollama has, in download order: the embedder (role
-    ``search``) first, then each ``OLLAMA_EXTRA_MODELS`` entry (role ``chat``).
-
-    ``OLLAMA_EXTRA_MODELS`` unset means the default model; set but empty means none
-    (the entrypoint's ``${VAR-default}`` semantics). Blank entries and a repeat of an
-    earlier model are dropped.
-    """
-    embedder = os.environ.get("EMBEDDING_MODEL", "").strip() or DEFAULT_EMBEDDING_MODEL
-    out: list[tuple[Literal["search", "chat"], str]] = [("search", embedder)]
+def get_ollama_extra_models() -> list[str] | None:
+    """The names in ``OLLAMA_EXTRA_MODELS``; ``None`` when the variable is unset."""
     raw = os.environ.get("OLLAMA_EXTRA_MODELS")
     if raw is None:
-        raw = DEFAULT_OLLAMA_EXTRA_MODELS
+        return None
+    return [part.strip() for part in raw.split(",") if part.strip()]
+
+
+def get_ollama_startup_models() -> list[tuple[Literal["search", "chat"], str]]:
+    """Models Core makes sure Ollama has, in download order: the embedder (role
+    ``search``) first, then the chat models (role ``chat``).
+
+    ``OLLAMA_EXTRA_MODELS`` unset: the standard model. Set but empty: no chat model.
+    Set: that list, plus the standard model unless the home already existed (an old
+    ``.env`` names only the small model, and backups hold no models). Repeats are dropped.
+    """
+    import features
+
+    from services import standard_model
+
+    embedder = os.environ.get("EMBEDDING_MODEL", "").strip() or DEFAULT_EMBEDDING_MODEL
+    standard = DEFAULT_OLLAMA_EXTRA_MODELS
+    if standard_model.current() == standard_model.GEMMA:
+        standard = _load_models_yaml()[standard_model.GEMMA]["model"]
+    extra = get_ollama_extra_models()
+    if extra is None:
+        chat = [standard]
+    else:
+        chat = list(extra)
+        choice = standard_model.choice()
+        if chat and choice is not None and choice.source != "existing":
+            chat.append(standard)
+    # The temporal judge stays on the small model (ADR 151).
+    if (
+        chat
+        and standard_model.current() == standard_model.GEMMA
+        and features.is_enabled("TEMPORAL_KG")
+    ):
+        chat.append(DEFAULT_OLLAMA_EXTRA_MODELS)
+
+    out: list[tuple[Literal["search", "chat"], str]] = [("search", embedder)]
     seen = {embedder}
-    for part in raw.split(","):
-        name = part.strip()
-        if name and name not in seen:
+    for name in chat:
+        if name not in seen:
             seen.add(name)
             out.append(("chat", name))
     return out
 
 
-STT_DEFAULT_MODEL = "Systran/faster-whisper-base.en"
+STT_DEFAULT_MODEL = "Systran/faster-whisper-small.en"
 
 
 def get_stt_model() -> str:
@@ -2619,7 +2891,19 @@ def get_stt_sidecar_transcribe_path() -> str:
     )
 
 
-def _stt_sidecar_host_allowed(host: str, *, allow_remote: bool) -> bool:
+def _stt_sidecar_host_allowed(
+    host: str,
+    *,
+    allow_remote: bool,
+    env_name: str = "STT_SIDECAR_URL",
+    allow_remote_env: str | None = "STT_SIDECAR_ALLOW_REMOTE",
+) -> bool:
+    """Lexical host policy for a speech sidecar URL.
+
+    ``allow_remote_env=None`` means the caller has no override (text-to-speech): the
+    helper then logs nothing itself, the caller reports through its own once-only logger
+    (``_tts_config_error_once``) and never writes the value.
+    """
     hn = host.strip().lower()
     if allow_remote:
         return True
@@ -2635,61 +2919,101 @@ def _stt_sidecar_host_allowed(host: str, *, allow_remote: bool) -> bool:
             addr = embedded
         if addr.is_loopback or addr.is_private or addr.is_link_local:
             return True
-        _log.error(
-            "Rejected STT_SIDECAR_URL host=%r — public IPs require STT_SIDECAR_ALLOW_REMOTE",
-            host,
-        )
+        if allow_remote_env is not None:
+            _log.error(
+                "Rejected %s host=%r — public IPs require %s",
+                env_name,
+                host,
+                allow_remote_env,
+            )
         return False
     except ValueError:
         pass
     if "." not in hn and _SINGLE_LABEL_HOST.match(host):
         return True
-    _log.error(
-        "Rejected STT_SIDECAR_URL hostname=%r — multi-label DNS hosts require "
-        "STT_SIDECAR_ALLOW_REMOTE",
-        host,
-    )
+    if allow_remote_env is not None:
+        _log.error(
+            "Rejected %s hostname=%r — multi-label DNS hosts require %s",
+            env_name,
+            host,
+            allow_remote_env,
+        )
     return False
 
 
-def normalize_stt_sidecar_base_url(raw: str) -> str:
-    """Validate ``STT_SIDECAR_URL`` — base origin only; return URL with no trailing slash."""
+def _normalize_sidecar_base_url(
+    raw: str,
+    *,
+    env_name: str,
+    allow_remote: bool,
+    allow_remote_env: str | None,
+    path_hint: str,
+) -> str:
+    """Validate a speech sidecar base URL — origin only; no trailing slash.
+
+    The ERROR lines name the variable, the reason and the host only: never *raw*, which
+    can carry a password. With ``allow_remote_env=None`` (text-to-speech) the helper logs
+    nothing; ``RuntimeError`` messages then start with the variable name.
+    """
+    quiet = allow_remote_env is None
+
+    def _fail(reason: str, msg: str) -> RuntimeError:
+        if not quiet:
+            _log.error("Invalid %s (%s)", env_name, reason)
+        return RuntimeError(msg)
+
     v = raw.strip()
     if not v:
-        raise RuntimeError("STT_SIDECAR_URL is required when STT_BACKEND=whisper_sidecar")
+        raise RuntimeError(f"{env_name} is required")
     parsed = urlparse(v)
     if parsed.scheme not in ("http", "https"):
-        _log.error("Invalid STT_SIDECAR_URL scheme in %r", raw)
-        raise RuntimeError("STT_SIDECAR_URL must use http:// or https://") from None
+        raise _fail("scheme", f"{env_name} must use http:// or https://") from None
     if parsed.username is not None or parsed.password is not None:
-        _log.error("Invalid STT_SIDECAR_URL (credentials forbidden) — %r", raw)
-        raise RuntimeError("STT_SIDECAR_URL must not include credentials") from None
+        raise _fail("credentials forbidden", f"{env_name} must not include credentials") from None
     if parsed.params or parsed.query or parsed.fragment:
-        _log.error("Invalid STT_SIDECAR_URL (query/fragment/params forbidden) — %r", raw)
-        raise RuntimeError("STT_SIDECAR_URL must not contain query or fragment") from None
+        raise _fail(
+            "query/fragment/params forbidden", f"{env_name} must not contain query or fragment"
+        ) from None
     hostport = parsed.netloc.strip()
     if not hostport:
-        raise RuntimeError("STT_SIDECAR_URL must include host")
+        raise RuntimeError(f"{env_name} must include host")
     hostname = parsed.hostname or ""
     if not hostname:
-        raise RuntimeError("STT_SIDECAR_URL must include host")
+        raise RuntimeError(f"{env_name} must include host")
     raw_path = parsed.path or ""
     if raw_path not in ("", "/"):
-        _log.error("Invalid STT_SIDECAR_URL — base URL path must be empty (%r)", raw)
-        raise RuntimeError(
-            "STT_SIDECAR_URL must not contain a base path segment — use "
-            "STT_SIDECAR_HEALTH_PATH and STT_SIDECAR_TRANSCRIBE_PATH",
+        raise _fail(
+            "base URL path must be empty",
+            f"{env_name} must not contain a base path segment{path_hint}",
         ) from None
 
-    allowed = _stt_sidecar_host_allowed(hostname, allow_remote=get_stt_sidecar_allow_remote())
+    allowed = _stt_sidecar_host_allowed(
+        hostname,
+        allow_remote=allow_remote,
+        env_name=env_name,
+        allow_remote_env=allow_remote_env,
+    )
     if not allowed:
-        raise RuntimeError(
-            "STT_SIDECAR_URL host denied under STT_SIDECAR_ALLOW_REMOTE setting",
-        )
+        if quiet:
+            raise RuntimeError(f"{env_name}: remote hosts are not allowed for text-to-speech")
+        raise RuntimeError(f"{env_name} host denied under {allow_remote_env} setting")
 
     # Canonicalize: preserve scheme, hostname, netloc (with port).
     canon = urlunparse((parsed.scheme, parsed.netloc, "", "", "", ""))
     return canon.rstrip("/")
+
+
+def normalize_stt_sidecar_base_url(raw: str) -> str:
+    """Validate ``STT_SIDECAR_URL`` — base origin only; return URL with no trailing slash."""
+    if not raw.strip():
+        raise RuntimeError("STT_SIDECAR_URL is required when STT_BACKEND=whisper_sidecar")
+    return _normalize_sidecar_base_url(
+        raw,
+        env_name="STT_SIDECAR_URL",
+        allow_remote=get_stt_sidecar_allow_remote(),
+        allow_remote_env="STT_SIDECAR_ALLOW_REMOTE",
+        path_hint=" — use STT_SIDECAR_HEALTH_PATH and STT_SIDECAR_TRANSCRIBE_PATH",
+    )
 
 
 def get_stt_sidecar_api_key() -> str | None:
@@ -2804,6 +3128,152 @@ def get_speech_to_text():
         return _instances[key]  # type: ignore[no-any-return]
 
     raise RuntimeError(f"Internal STT wiring error for backend={bk!r}")
+
+
+# ---------------------------------------------------------------------------
+# Text-to-speech (LUM-1042 — spoken answers; the same Speaches container as STT)
+# ---------------------------------------------------------------------------
+
+TTS_DEFAULT_MODEL = "speaches-ai/Kokoro-82M-v1.0-ONNX"
+_TTS_DEFAULT_VOICE = "af_heart"
+_TTS_VOICE_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+_TTS_MAX_CHARS_CAP = 4000
+
+# Every TTS getter raises ``RuntimeError`` whose message starts with the variable name and
+# carries no value, and logs nothing. The one logger is ``_tts_config_error_once``: a bad
+# ``TTS_*`` setting switches the home voice off (one ERROR per process per variable), it
+# does not stop Core (LUM-1042 D-F).
+_tts_config_errors_logged: set[str] = set()
+_tts_config_errors_lock = threading.Lock()
+
+
+def _tts_config_error_once(env_name: str) -> None:
+    """Log ``event=tts_config_invalid env=<NAME>`` once per process per variable."""
+    with _tts_config_errors_lock:
+        if env_name in _tts_config_errors_logged:
+            return
+        _tts_config_errors_logged.add(env_name)
+    _log.error("event=tts_config_invalid env=%s", env_name)
+
+
+def tts_config_error_env(exc: BaseException) -> str:
+    """The variable name a TTS getter's ``RuntimeError`` leads with."""
+    # The first variable-looking word ("Invalid STT_SIDECAR_HEALTH_PATH: …" leads with "Invalid").
+    m = re.search(r"\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b", str(exc.args[0]) if exc.args else "")
+    return m.group(0) if m else "TTS_BACKEND"
+
+
+def _reset_for_tests() -> None:
+    """Clear module memos tests must not share (the once-only TTS config log)."""
+    with _tts_config_errors_lock:
+        _tts_config_errors_logged.clear()
+    _old_model_names.clear()
+
+
+def get_tts_backend() -> Literal["none", "fake_tts", "speaches"]:
+    """Exact (case-sensitive) ``TTS_BACKEND``; unset ⇒ ``none``. Invalid ⇒ ``RuntimeError``."""
+    raw = os.environ.get("TTS_BACKEND")
+    val = raw.strip() if isinstance(raw, str) else ""
+    if val in ("", "none"):
+        return "none"
+    if val == "fake_tts":
+        return "fake_tts"
+    if val == "speaches":
+        return "speaches"
+    raise RuntimeError("TTS_BACKEND: invalid")
+
+
+def get_tts_model() -> str:
+    raw = os.environ.get("TTS_MODEL", "").strip()
+    return raw if raw else TTS_DEFAULT_MODEL
+
+
+def get_tts_voice() -> str:
+    raw = os.environ.get("TTS_VOICE", "").strip()
+    val = raw if raw else _TTS_DEFAULT_VOICE
+    if not _TTS_VOICE_RE.match(val):
+        raise RuntimeError("TTS_VOICE: invalid")
+    return val
+
+
+def _tts_positive_int(var: str, default: str) -> int:
+    raw = os.environ.get(var, "").strip() or default
+    try:
+        n = int(raw)
+    except (TypeError, ValueError):
+        raise RuntimeError(f"{var}: positive integer required") from None
+    if n <= 0:
+        raise RuntimeError(f"{var}: must be > 0")
+    return n
+
+
+def get_tts_max_chars() -> int:
+    return min(_tts_positive_int("TTS_MAX_CHARS", "600"), _TTS_MAX_CHARS_CAP)
+
+
+def get_tts_timeout_sec() -> int:
+    return _tts_positive_int("TTS_TIMEOUT_SEC", "30")
+
+
+def get_tts_sidecar_base_url() -> str:
+    """``TTS_SIDECAR_URL``, else ``STT_SIDECAR_URL`` (the same container).
+
+    LAN hosts only, with **no** remote override: a public host is refused even when
+    ``STT_SIDECAR_ALLOW_REMOTE=true`` (the policy is lexical; see the ADR).
+    """
+    raw = os.environ.get("TTS_SIDECAR_URL", "").strip()
+    env_name = "TTS_SIDECAR_URL"
+    if not raw:
+        raw = os.environ.get("STT_SIDECAR_URL", "").strip()
+    if not raw:
+        raise RuntimeError("TTS_SIDECAR_URL is required when TTS_BACKEND=speaches")
+    return _normalize_sidecar_base_url(
+        raw,
+        env_name=env_name,
+        allow_remote=False,
+        allow_remote_env=None,
+        path_hint="",
+    )
+
+
+def get_text_to_speech():
+    """Return wired TTS adapter or ``None`` when ``TTS_BACKEND=none``.
+
+    Lazy-loads adapters only for active backends — ``services`` callers use this
+    accessor and never import ``adapters`` directly.
+    """
+    bk = get_tts_backend()
+    if bk == "none":
+        return None
+
+    key = f"text_to_speech:{bk}"
+    if key in _instances:
+        return _instances[key]  # type: ignore[no-any-return]
+
+    if bk == "fake_tts":
+        from adapters.fake_tts import FakeTextToSpeechAdapter
+
+        _instances[key] = FakeTextToSpeechAdapter()
+        _log.info("TextToSpeech adapter resolved: FakeTextToSpeechAdapter (fake_tts)")
+        return _instances[key]  # type: ignore[no-any-return]
+
+    if bk == "speaches":
+        from adapters.speaches_tts import SpeachesTextToSpeechAdapter
+
+        _instances[key] = SpeachesTextToSpeechAdapter(
+            base_url=get_tts_sidecar_base_url(),
+            health_path=get_stt_sidecar_health_path(),
+            model=get_tts_model(),
+            voice=get_tts_voice(),
+            timeout_sec=get_tts_timeout_sec(),
+            ping_timeout_sec=get_stt_sidecar_ping_timeout_sec(),
+            api_key=get_stt_sidecar_api_key(),
+            install_timeout_sec=get_stt_model_install_timeout_sec(),
+        )
+        _log.info("TextToSpeech adapter resolved: SpeachesTextToSpeechAdapter")
+        return _instances[key]  # type: ignore[no-any-return]
+
+    raise RuntimeError(f"Internal TTS wiring error for backend={bk!r}")
 
 
 def get_capability_bearer_for_service(service_id: str) -> str | None:

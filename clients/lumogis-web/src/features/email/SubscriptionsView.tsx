@@ -18,6 +18,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { useConfirm } from "@/components/page/ConfirmDialog";
 import type { ApiClient } from "../../api/client";
 import {
   clearSenderRule,
@@ -56,6 +57,7 @@ export function SubscriptionsView({ client, sourceId }: SubscriptionsViewProps):
   // Bumped after an approval is created, to restart the poll loop without
   // waiting for the next mount.
   const [pollEpoch, setPollEpoch] = useState(0);
+  const { confirm, dialog } = useConfirm();
 
   const load = useCallback(
     (abort?: AbortSignal) => {
@@ -141,11 +143,45 @@ export function SubscriptionsView({ client, sourceId }: SubscriptionsViewProps):
       .catch(() => setStatus("Couldn’t create the approval. Try again."));
   };
 
-  const toggleHide = (row: SubscriptionRow) => {
-    const op = row.suppressed_as
-      ? clearSenderRule(client, sourceId, row.from_addr)
-      : setSenderRule(client, sourceId, row.from_addr);
-    op.then(() => load()).catch(() => setStatus("Couldn’t update the rule."));
+  // Hidden mail is stored but only search shows it. Say so before the button is
+  // pressed: an empty lane months later explains nothing.
+  const hide = async (row: SubscriptionRow) => {
+    const name = row.from_display || row.from_addr;
+    const ok = await confirm({
+      title: `Hide future mail from ${name}?`,
+      description: (
+        <div className="grid gap-2">
+          <p className="m-0">
+            New mail from {row.from_addr} stays out of your email lists, briefs and alerts. Search
+            still finds it, and nothing changes in your mailbox.
+          </p>
+          <p className="m-0">If you stop hiding this sender, that mail comes back.</p>
+        </div>
+      ),
+      confirmLabel: "Hide future mail",
+      destructive: false,
+    });
+    if (!ok) return;
+    try {
+      await setSenderRule(client, sourceId, row.from_addr);
+      setStatus("");
+      load();
+    } catch {
+      setStatus("Couldn’t update the rule.");
+    }
+  };
+
+  const stopHiding = async (row: SubscriptionRow) => {
+    try {
+      await clearSenderRule(client, sourceId, row.from_addr);
+      setStatus(
+        `Mail from ${row.from_display || row.from_addr} shows up again, ` +
+          "including mail Lumogis kept while they were hidden.",
+      );
+      load();
+    } catch {
+      setStatus("Couldn’t update the rule.");
+    }
   };
 
   if (loaded && rows.length === 0) {
@@ -228,11 +264,17 @@ export function SubscriptionsView({ client, sourceId }: SubscriptionsViewProps):
               </a>
             ) : null}
 
-            <Button type="button" variant="ghost" size="sm" onClick={() => toggleHide(row)}>
-              {/* "Stop hiding", never "restore": clearing a rule is go-forward
-                  only — nothing already hidden can be resurfaced. */}
+            <Button type="button" variant="ghost" size="sm" onClick={() => void (row.suppressed_as ? stopHiding(row) : hide(row))}>
+              {/* "Stop hiding", never "restore": mail hidden before Lumogis
+                  started keeping it was never stored, so it can't come back. */}
               {row.suppressed_as ? "Stop hiding" : "Hide future mail"}
             </Button>
+
+            {row.suppressed_as ? (
+              <p className="m-0 basis-full text-muted-foreground" data-testid="hidden-sender-note">
+                Hidden: new mail from this sender stays out of sight. Search still finds it.
+              </p>
+            ) : null}
           </li>
         ))}
       </ul>
@@ -242,6 +284,8 @@ export function SubscriptionsView({ client, sourceId }: SubscriptionsViewProps):
           Showing the busiest senders only.
         </p>
       ) : null}
+
+      {dialog}
     </section>
   );
 }

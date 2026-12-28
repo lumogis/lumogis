@@ -54,3 +54,18 @@ def test_reindex_503_when_graph_store_absent(monkeypatch):
     monkeypatch.setattr(config, "get_graph_store", lambda: None)
     resp = _client().post("/codegraph/reindex", json={})
     assert resp.status_code == 503
+
+
+def test_reindex_over_a_total_limit_returns_422(monkeypatch, tmp_path):
+    monkeypatch.delenv("GRAPH_ADMIN_TOKEN", raising=False)
+    monkeypatch.setenv("LUMOGIS_CODEGRAPH_ENABLED", "true")
+    monkeypatch.setenv("LUMOGIS_CODEGRAPH_ROOTS", str(tmp_path))
+    monkeypatch.setenv("LUMOGIS_CODEGRAPH_MAX_FILES", "1")
+    for name in ("a.py", "b.py"):
+        (tmp_path / name).write_bytes(b"x = 1\n")
+    import config
+
+    monkeypatch.setattr(config, "get_graph_store", lambda bank=None: object())
+    resp = _client().post("/codegraph/reindex", json={})
+    assert resp.status_code == 422
+    assert "LUMOGIS_CODEGRAPH_MAX_FILES" in resp.json()["detail"]

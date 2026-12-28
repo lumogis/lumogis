@@ -41,6 +41,9 @@ describe("ModelsView — admin", () => {
     expect(screen.getByRole("region", { name: "How answers were rated" })).toBeInTheDocument();
     expect(screen.getAllByText("Better search ranking").length).toBeGreaterThan(0);
     expect(screen.getByRole("heading", { name: "Online AI", level: 2 })).toBeInTheDocument();
+    // The level is not on this page any more: no radio group, a link to Settings → Privacy.
+    expect(screen.queryByRole("radiogroup")).toBeNull();
+    expect(screen.getByRole("link", { name: "Settings → Privacy" })).toHaveAttribute("href", "/settings/privacy");
   });
 
   it("names no technical model words (the discovery fixture includes nomic-embed-text)", async () => {
@@ -57,13 +60,17 @@ describe("ModelsView — admin", () => {
     );
     renderInApp(<ModelsView />, fetchImpl);
     const user = userEvent.setup();
+    const discoveryReads = () => calls.filter((c) => c.url.includes("/ollama/discovery")).length;
     await user.click(await screen.findByRole("combobox", { name: "New chats start with" }));
+    const readsBefore = discoveryReads();
     // Only models the admin can use are offered: Claude (no key) is not.
     expect(screen.queryByRole("option", { name: "Claude" })).toBeNull();
     await user.click(await screen.findByRole("option", { name: "Qwen 3 · 4B" }));
     await waitFor(() => expect(calls.find((c) => c.method === "PUT")?.body).toEqual({ model_id: "qwen3" }));
     await waitFor(() => expect(feedback.done).toHaveBeenCalledWith("New chats now start with Qwen 3 · 4B."));
     await waitFor(() => expect(calls.filter((c) => c.url.endsWith("/api/v1/models")).length).toBeGreaterThan(1));
+    // The standard model block on the same page depends on this choice too.
+    await waitFor(() => expect(discoveryReads()).toBeGreaterThan(readsBefore));
   });
 
   it("words a refused default by its code", async () => {
@@ -97,6 +104,15 @@ describe("ModelsView — admin", () => {
     const online = makeWorld("admin", () => null, "allow_cloud");
     renderInApp(<ModelsView />, online.fetchImpl);
     expect(await screen.findByText("Your AI services")).toBeInTheDocument();
+    cleanup();
+    // The cleaned level needs a key too (LUM-1125).
+    renderInApp(<ModelsView />, makeWorld("admin", () => null, "allow_cleaned").fetchImpl);
+    expect(await screen.findByText("Your AI services")).toBeInTheDocument();
+    cleanup();
+    const lookups = makeWorld("admin", () => null, "allow_lookups");
+    renderInApp(<ModelsView />, lookups.fetchImpl);
+    await waitFor(() => expect(lookups.calls.some((c) => c.url.includes("/me/privacy-mode"))).toBe(true));
+    expect(screen.queryByText("Your AI services")).toBeNull();
   });
 });
 
@@ -127,19 +143,25 @@ describe("ModelsView — member", () => {
     ).toBeInTheDocument();
   });
 
-  it("a local-only household gets exactly one sentence and no key form", async () => {
-    const { fetchImpl } = makeWorld("user");
-    renderInApp(<ModelsView />, fetchImpl);
-    expect(await screen.findByText("Your household uses AI on this computer only.")).toBeInTheDocument();
-    expect(screen.queryByText("Your AI services")).toBeNull();
-    expect(screen.queryByRole("switch")).toBeNull();
+  it("a household below Online AI allowed gets the link to Privacy and no key form", async () => {
+    for (const level of ["local_only", "allow_lookups"] as const) {
+      const { fetchImpl, calls } = makeWorld("user", () => null, level);
+      renderInApp(<ModelsView />, fetchImpl);
+      const link = await screen.findByRole("link", { name: "Settings → Privacy" });
+      expect(link).toHaveAttribute("href", "/settings/privacy");
+      await waitFor(() => expect(calls.some((c) => c.url.includes("/me/privacy-mode"))).toBe(true));
+      expect(screen.queryByText("Your AI services")).toBeNull();
+      expect(screen.queryByRole("switch")).toBeNull();
+      expect(screen.queryByRole("radiogroup")).toBeNull();
+      cleanup();
+    }
   });
 
-  it("with online AI allowed, shows their own choice and their own keys", async () => {
+  it("with online AI allowed, shows their own keys and no level controls", async () => {
     const { fetchImpl } = makeWorld("user", () => null, "allow_cloud");
     renderInApp(<ModelsView />, fetchImpl);
     expect(await screen.findByText("Your AI services")).toBeInTheDocument();
-    expect(screen.queryByText("Your household uses AI on this computer only.")).toBeNull();
+    expect(screen.queryByRole("radiogroup")).toBeNull();
   });
 
   it("a stray ?view=household on the page shows no notice and no switch", async () => {
@@ -154,7 +176,7 @@ describe("ModelsView — member", () => {
       "/settings/models?view=household",
     );
     expect(await screen.findByRole("heading", { name: "AI models", level: 1 })).toBeInTheDocument();
-    expect(await screen.findByText("Your household uses AI on this computer only.")).toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: "Settings → Privacy" })).toBeInTheDocument();
     expect(feedback.info).not.toHaveBeenCalled();
     expect(screen.queryByRole("radiogroup")).toBeNull();
   });

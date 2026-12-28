@@ -146,7 +146,7 @@ export function ChatTopBar({
                 setEditing(false);
               }
             }}
-            className={cn(ROUND, "h-8 w-full max-w-sm px-3 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50")}
+            className={cn(ROUND, "h-8 w-full max-w-sm px-3 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring")}
           />
         ) : savedOwn ? (
           <Button

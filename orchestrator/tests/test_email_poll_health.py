@@ -77,7 +77,7 @@ class _OkAdapter:
     def inbox_seed(self):
         return (100, 0)
 
-    def poll(self, *, since=None, reseed_on_uidvalidity_change=False):
+    def poll(self, *, since=None):
         return []
 
 
@@ -167,7 +167,7 @@ def test_full_ingest_mid_poll_failure_does_not_mark_credential_unhealthy(monkeyp
     store = _store(monkeypatch)
 
     class _PollRaisingAdapter(_OkAdapter):
-        def poll(self, *, since=None, reseed_on_uidvalidity_change=False):
+        def poll(self, *, since=None):
             raise RuntimeError("transient fetch error")
 
     monkeypatch.setattr("adapters.email_imap_source.EmailImapSource", _PollRaisingAdapter)
@@ -210,7 +210,7 @@ class _ConnectFailingAdapter:
     def inbox_seed(self):
         raise type(self).exc
 
-    def poll(self, *, since=None, reseed_on_uidvalidity_change=False):
+    def poll(self, *, since=None):
         raise type(self).exc
 
 

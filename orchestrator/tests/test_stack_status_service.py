@@ -208,3 +208,26 @@ def test_stack_status_single_flight_one_fetch(monkeypatch: pytest.MonkeyPatch) -
     t1.join()
     t2.join()
     assert barrier["n"] >= 1
+
+
+@pytest.mark.parametrize(
+    "state, overall",
+    [("wrong_size", "degraded"), ("running", "ok"), ("waiting", "ok"), ("failed_some", "ok")],
+)
+def test_a_search_index_of_another_size_degrades_overall(
+    monkeypatch: pytest.MonkeyPatch, state: str, overall: str
+) -> None:
+    healthy = [
+        StackStatusServiceItem(id=i, display_name=i, state="healthy")
+        for i in ("postgres", "orchestrator", "qdrant")
+    ]
+    monkeypatch.setattr(svc, "_get_stack_control_payload", lambda: (None, False, None))
+    monkeypatch.setattr(svc, "_build_store_pings", lambda: {})
+    monkeypatch.setattr(svc, "_build_services", lambda *_: healthy)
+    monkeypatch.setattr(svc, "_local_storage_rows", lambda _df: [])
+    monkeypatch.setattr(svc, "_ollama_read_only_block", lambda: ([], []))
+    monkeypatch.setattr(
+        svc.search_refresh, "status", lambda: svc.search_refresh.Status(state=state)
+    )
+
+    assert svc.build_stack_status_response().meta.overall_status == overall

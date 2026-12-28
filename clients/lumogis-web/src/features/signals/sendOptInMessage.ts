@@ -110,6 +110,13 @@ export function describeSendOptInFailure(err: unknown, prefix = SEND_OPT_IN_PREF
         "This mailbox's provider isn't one Lumogis knows, so it needs the " +
         "sending server's address and port."
       );
+    // LUM-914: the server refuses addresses such as cloud metadata outright.
+    case "smtp_host_not_allowed":
+      return (
+        prefix +
+        "Lumogis isn't allowed to connect to that sending server's address. " +
+        "Check the address, or ask your Lumogis operator."
+      );
     case "app_password_required":
       return prefix + "A sending password is needed, and none was entered.";
     case "rate_limited":

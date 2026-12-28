@@ -47,6 +47,7 @@ from starlette.concurrency import run_in_threadpool
 
 import config
 from services import chat_followups as chat_followups_service
+from services import cleaned_question
 from services import local_llm_task
 from services import privacy_mode
 
@@ -121,12 +122,19 @@ def _run_worker(
     answer: str,
     deadline_s: float,
     local: bool,
+    model: str,
 ) -> chat_followups_service.FollowUpResult:
     """Runs on ``local_llm_task``'s executor. The route releases the slot from the future's
     done-callback, i.e. after ``submit_bounded`` gave the permits back, so a newer call that
     wins the slot also finds the permit."""
     return chat_followups_service.suggest(
-        provider, question, answer, deadline_s=deadline_s, cancel=slot.cancel, local=local
+        provider,
+        question,
+        answer,
+        deadline_s=deadline_s,
+        cancel=slot.cancel,
+        local=local,
+        model=model,
     )
 
 
@@ -163,7 +171,9 @@ def _base_url_host(model: str) -> str:
     return (urlparse(base).hostname or "").lower()
 
 
-def _check_model(requested: str, user_id: str) -> tuple[str, Any, bool, str | None, str | None]:
+def _check_model(
+    requested: str, user_id: str, answer: str = ""
+) -> tuple[str, Any, bool, str | None, str | None]:
     """(effective model, provider, local?, outcome when skipped, exception class name).
 
     Runs in the thread pool: ``config.get_model_config`` (behind ``is_local_model``) may ask
@@ -179,6 +189,9 @@ def _check_model(requested: str, user_id: str) -> tuple[str, Any, bool, str | No
         return effective, None, False, "model_disabled", None
     if _base_url_host(effective) in _SEARCH_GROUNDED_HOSTS:
         return effective, None, False, "search_model", None
+    # LUM-1126: an answer made from cleaned text holds the real names again.
+    if not config.is_local_model(effective) and cleaned_question.is_cleaned_answer(user_id, answer):
+        return effective, None, False, "cleaned_answer", None
     try:
         provider = config.get_llm_provider(effective, user_id=user_id)
     except Exception as exc:  # noqa: BLE001 — every pre-flight failure is "no suggestions"
@@ -214,7 +227,7 @@ async def chat_followups(body: ChatFollowUpsRequest, request: Request) -> ChatFo
 
         try:
             effective, provider, local, skip, error = await run_in_threadpool(
-                _check_model, body.model, user_id
+                _check_model, body.model, user_id, body.answer
             )
         except Exception as exc:  # noqa: BLE001 — still 200 with no suggestions
             outcome, error = "error", type(exc).__name__
@@ -263,6 +276,7 @@ async def chat_followups(body: ChatFollowUpsRequest, request: Request) -> ChatFo
                 body.answer,
                 deadline,
                 local,
+                effective,
             ),
             opportunistic=True,
         )

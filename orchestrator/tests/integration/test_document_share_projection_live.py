@@ -208,43 +208,54 @@ def test_share_projects_and_second_member_can_retrieve(live_stores):
         _cleanup(ms, vs, owner, file_path)
 
 
-def test_second_member_document_chat_http_returns_shared_citations(live_stores, monkeypatch):
-    """LUM-157 P1 (second gap) — the **HTTP** ``POST /api/v1/chat/completions``
-    round-trip *as a second household member* returns citations grounded in the
-    **owner's shared document**.
+def test_second_member_library_attachment_reads_shared_document(live_stores):
+    """LUM-1030 I1 — a Library document attached by id is read live, per reader.
 
-    The other live tests prove sharing at the ``vs.search`` retrieval layer; this
-    one drives the real chat route (``resolve_document_file_path`` +
-    ``build_injected_context`` → ``retrieve_document_context`` → live Qdrant) as a
-    *different* member, so document-scoped chat honours shared visibility end to
-    end over HTTP — not just in the projection engine.
+    Replaces the document-chat HTTP round trip of LUM-157 (that chat is gone): the same
+    seeding (the owner's personal chunk, ``project_file_with_status`` to a shared row), and
+    the same property, that a *second household member* reaches the owner's shared document
+    over the real stores. Sharing is about retrieval, so only Qdrant and Postgres are real.
 
-    Sharing is about *retrieval*, not the generated answer, and cloud models are
-    privacy-mode-blocked in the local stack, so only the LLM (``ask``) and the
-    privacy/model gate are stubbed. The reranker is disabled so the deterministic
-    bi-encoder floor path is used (querying the exact stored sentence ≈ cosine 1.0).
+    (a) the member attaches the shared id and the turn context holds its text once;
+    (b) the owner, who has a personal and a shared copy under one path, reads it once;
+    (c) the real unshare path makes the document invisible, and the next read drops the row;
+    (d) the HTTP route answers 201 for the member;
+    (e) a 150-chunk document is read in two ``chunk_index`` windows on a real server.
     """
-    import routes.api_v1.chat as v1_chat
-    import services.privacy_mode as privacy_mode
+    import routes.api_v1.chat_attachments as att_routes
     from authz import require_user
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
+    from services.document_scope import visible_documents
+
+    from services import chat_attachments as svc
 
     ms, vs = live_stores
     owner = f"itest-owner-{uuid.uuid4().hex[:8]}"
     member = f"itest-member-{uuid.uuid4().hex[:8]}"
-    file_path = f"/uploads/{owner}/lum157-chat-{uuid.uuid4().hex[:8]}.md"
+    file_path = f"/uploads/{owner}/lum1030-{uuid.uuid4().hex[:8]}.md"
+    long_path = f"/uploads/{owner}/lum1030-long-{uuid.uuid4().hex[:8]}.md"
     actor = UserContext(user_id=owner, is_authenticated=True)
+    owner_ctx = actor
     member_ctx = UserContext(user_id=member, is_authenticated=True)
-
-    # A distinctive sentence: querying it back embeds to (near) the stored vector,
-    # so real retrieval deterministically surfaces the single shared chunk.
     marker = uuid.uuid4().hex
-    sentence = f"The household budget code word is {marker}; sphinx of black quartz, judge my vow."
+    sentence = f"The household budget code word is {marker}; sphinx of black quartz."
+
+    def _context_text(user_ctx, attachment_id: str) -> list[str]:
+        current = svc.load_for_turn(
+            user_id=user_ctx.user_id, ids=[attachment_id], conversation_id=str(uuid.uuid4())
+        )
+        got = svc.context_attachments(
+            user_id=user_ctx.user_id,
+            conversation_id=str(uuid.uuid4()),
+            current=current,
+            path_message_ids=[],
+            max_chars=svc.TEXT_MAX_CHARS,
+            reader=user_ctx,
+        )
+        return [a.text or "" for a in got]
 
     try:
-        embedder = config.get_embedder()
-        # Personal source: one real-embedded chunk owned by A.
         row = ms.fetch_one(
             """
             INSERT INTO file_index (file_path, file_hash, file_type, chunk_count, user_id, scope)
@@ -254,10 +265,11 @@ def test_second_member_document_chat_http_returns_shared_citations(live_stores, 
             (file_path, "hash-" + uuid.uuid4().hex, ".md", 1, owner),
         )
         doc_id = int(row["id"])
+        dim = _vector_dim()
         vs.upsert(
             collection=COLLECTION,
             id=str(uuid.uuid4()),
-            vector=embedder.embed(sentence),
+            vector=[1.0] + [0.0] * (dim - 1),
             payload={
                 "user_id": owner,
                 "file_path": file_path,
@@ -266,8 +278,6 @@ def test_second_member_document_chat_http_returns_shared_citations(live_stores, 
                 "scope": "personal",
             },
         )
-
-        # A publishes → shared projection (reuse-vectors, no re-embed).
         _row, projected, failed = projection.project_file_with_status(
             {
                 "id": doc_id,
@@ -281,52 +291,70 @@ def test_second_member_document_chat_http_returns_shared_citations(live_stores, 
             actor=actor,
         )
         assert projected == 1 and failed == 0
-
-        shared_row = ms.fetch_one(
-            "SELECT id FROM file_index WHERE published_from = %s AND scope = 'shared'",
-            (doc_id,),
-        )
-        assert shared_row, "shared projection file_index row missing"
-        shared_id = int(shared_row["id"])
-
-        # --- HTTP round-trip AS MEMBER B --------------------------------------
-        monkeypatch.setattr(config, "get_reranker", lambda: None)
-        monkeypatch.setattr(v1_chat, "get_user", lambda request: member_ctx)
-        monkeypatch.setattr(v1_chat, "ask", lambda *a, **kw: "ANSWER")
-        monkeypatch.setattr(privacy_mode, "blocks_remote_models", lambda user_id: False)
-        monkeypatch.setattr(
-            privacy_mode, "resolve_model_for_request", lambda model, user_id: (model, None)
-        )
-        monkeypatch.setattr(
-            config,
-            "is_model_enabled",
-            lambda model, *, user_id=None, _privacy_blocks_remote=False: True,
+        shared_id = int(
+            ms.fetch_one(
+                "SELECT id FROM file_index WHERE published_from = %s AND scope = 'shared'",
+                (doc_id,),
+            )["id"]
         )
 
+        # (a) the second member attaches the owner's shared document.
+        member_row = svc.create_from_library(user=member_ctx, document_id=shared_id)
+        texts = _context_text(member_ctx, member_row.id)
+        assert len(texts) == 1 and texts[0].count(marker) == 1
+
+        # (b) the owner has a personal and a shared copy under one path: one read, one copy.
+        owner_row = svc.create_from_library(user=owner_ctx, document_id=doc_id)
+        owner_texts = _context_text(owner_ctx, owner_row.id)
+        assert len(owner_texts) == 1 and owner_texts[0].count(marker) == 1
+        shared_for_owner = svc.create_from_library(user=owner_ctx, document_id=shared_id)
+        both = _context_text(owner_ctx, shared_for_owner.id)
+        assert len(both) == 1 and both[0].count(marker) == 1
+
+        # (d) the real route, as the member.
         app = FastAPI()
         app.dependency_overrides[require_user] = lambda: member_ctx
-        app.include_router(v1_chat.router)
-        client = TestClient(app)
+        app.include_router(att_routes.router)
+        resp = TestClient(app).post(
+            "/api/v1/chat/attachments/library", json={"document_id": shared_id}
+        )
+        assert resp.status_code == 201, resp.text[:400]
+        assert resp.json()["source"] == "library" and resp.json()["has_text"] is True
 
-        resp = client.post(
-            "/api/v1/chat/completions",
-            json={
-                "model": "claude",
-                "stream": False,
-                "document_id": shared_id,
-                "messages": [{"role": "user", "content": sentence}],
-            },
+        # (c) the real unshare path: the member no longer sees it, and the row is dropped.
+        assert projection.unproject_file(doc_id, target_scope="shared") == 1
+        assert visible_documents(member_ctx, [shared_id]) == {}
+        assert _context_text(member_ctx, member_row.id) == []
+
+        # (e) two windows on a real server: 150 chunks, indexes 0-149, no embedder needed.
+        long_row = ms.fetch_one(
+            """
+            INSERT INTO file_index (file_path, file_hash, file_type, chunk_count, user_id, scope)
+            VALUES (%s, %s, %s, %s, %s, 'personal')
+            RETURNING id
+            """,
+            (long_path, "hash-" + uuid.uuid4().hex, ".md", 150, owner),
         )
-        assert resp.status_code == 200, resp.text[:800]
-        body = resp.json()
-        lumogis = body.get("lumogis")
-        assert lumogis, f"member chat must carry the lumogis extension block: {body}"
-        citations = lumogis.get("context_citations") or []
-        assert citations, "member scoped chat returned no document citations"
-        assert any((c.get("file_path") or "") == file_path for c in citations), (
-            f"member citations did not reference the owner's shared document: {citations}"
-        )
+        for i in range(150):
+            vs.upsert(
+                collection=COLLECTION,
+                id=str(uuid.uuid4()),
+                vector=[1.0] + [0.0] * (dim - 1),
+                payload={
+                    "user_id": owner,
+                    "file_path": long_path,
+                    "chunk_index": i,
+                    "text": f"t{i}",
+                    "scope": "personal",
+                },
+            )
+        doc = visible_documents(owner_ctx, [int(long_row["id"])])[int(long_row["id"])]
+        text, truncated = svc.library_text(doc, max_chars=svc.TEXT_MAX_CHARS)
+        assert truncated is False
+        assert text == "\n\n".join(f"t{i}" for i in range(150))
     finally:
+        ms.execute("DELETE FROM chat_attachments WHERE user_id IN (%s, %s)", (owner, member))
+        _cleanup(ms, vs, owner, long_path)
         _cleanup(ms, vs, owner, file_path)
 
 

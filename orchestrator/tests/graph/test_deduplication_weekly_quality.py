@@ -6,6 +6,20 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _one_member():
+    """The weekly job's member list and run ledger, without a database."""
+    with (
+        patch("services.deduplication.entity_members", return_value=["default"]),
+        patch("services.edge_quality._scoring_members", return_value=["default"]),
+        patch("services.deduplication.start_dedup_runs", return_value=["r0"]),
+        patch("services.deduplication.close_unfinished_runs"),
+    ):
+        yield
+
 
 class TestWeeklyJobIntegration:
     def test_dedup_runs_as_final_step(self):
@@ -21,7 +35,7 @@ class TestWeeklyJobIntegration:
                 "duration_ms": 10,
             }
 
-        def mock_dedup_job(user_id="default"):
+        def mock_dedup_job(user_id="default", run_id=None):
             call_order.append("dedup")
             return {
                 "run_id": "r1",
@@ -79,7 +93,7 @@ class TestWeeklyJobIntegration:
             alias_called.append(True)
             return 0
 
-        def mock_dedup_job_raises(user_id="default"):
+        def mock_dedup_job_raises(user_id="default", run_id=None):
             raise RuntimeError("dedup exploded")
 
         with (
@@ -113,7 +127,7 @@ class TestWeeklyJobIntegration:
                 "duration_ms": 100,
             }
 
-        def mock_dedup_job(user_id="default"):
+        def mock_dedup_job(user_id="default", run_id=None):
             return {
                 "run_id": "r1",
                 "candidate_count": 3,
@@ -160,3 +174,46 @@ class TestWeeklyJobIntegration:
 
         assert result["auto_merged"] == 0
         assert result["queued_for_review"] == 0
+
+
+class TestWeeklyJobPerMember:
+    def test_dedup_is_the_final_step_for_each_member_after_all_edge_scoring(self):
+        order: list[str] = []
+
+        def edge(user_id="default"):
+            order.append(f"edge:{user_id}")
+            return {"pairs_computed": 0, "pairs_upserted": 0, "falkordb_updated": 0}
+
+        def dedup(user_id="default", run_id=None):
+            order.append(f"dedup:{user_id}")
+            return {}
+
+        with (
+            patch("services.deduplication.entity_members", return_value=["alice", "bob"]),
+            patch("services.deduplication.start_dedup_runs", return_value=["r1", "r2"]),
+            patch("services.edge_quality._scoring_members", return_value=["alice", "bob"]),
+            patch("services.edge_quality.run_edge_quality_job", side_effect=edge),
+            patch(
+                "services.entity_constraints.check_orphan_entities",
+                side_effect=lambda user_id: order.append(f"orphan:{user_id}") or 0,
+            ),
+            patch(
+                "services.entity_constraints.check_alias_uniqueness",
+                side_effect=lambda user_id: order.append(f"alias:{user_id}") or 0,
+            ),
+            patch("services.deduplication.run_deduplication_job", side_effect=dedup),
+        ):
+            from services.edge_quality import run_weekly_quality_job
+
+            run_weekly_quality_job()
+
+        assert order == [
+            "edge:alice",
+            "edge:bob",
+            "orphan:alice",
+            "alias:alice",
+            "dedup:alice",
+            "orphan:bob",
+            "alias:bob",
+            "dedup:bob",
+        ]

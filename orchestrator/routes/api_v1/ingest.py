@@ -7,12 +7,15 @@ from __future__ import annotations
 import logging
 import uuid
 from pathlib import Path
+from typing import Literal
 
 from auth import UserContext
+from authz import require_family_access
 from authz import require_user
 from fastapi import APIRouter
 from fastapi import Depends
 from fastapi import File
+from fastapi import Form
 from fastapi import Header
 from fastapi import HTTPException
 from fastapi import UploadFile
@@ -22,6 +25,7 @@ from models.api_v1 import IngestJobProgressResponse
 from models.api_v1 import IngestLimitsResponse
 from models.api_v1 import IngestUploadQueuedResponse
 from services.upload_storage import UploadTooLarge
+from services.upload_storage import safe_stored_basename
 from services.upload_storage import sanitize_upload_basename
 from services.upload_storage import stored_upload_path
 from services.upload_storage import stream_to_path
@@ -48,6 +52,7 @@ _stored_upload_path = stored_upload_path
     response_model=IngestUploadQueuedResponse,
     responses={
         401: {"description": "Unauthenticated"},
+        403: {"description": "`destination` is `family` and the caller has no Family access"},
         413: {"description": "Payload too large"},
         415: {"description": "Unsupported extension"},
         422: {"description": "Missing file"},
@@ -59,8 +64,15 @@ async def upload_ingest_file(
     file: UploadFile = File(...),
     user: UserContext = Depends(require_user),
     batch_id_header: str | None = Header(None, alias="X-Lumogis-Batch-Id"),
+    destination: Literal["personal", "family"] = Form("personal"),
 ) -> IngestUploadQueuedResponse:
-    """Stream upload to persistent storage and enqueue ``ingest_upload`` batch work."""
+    """Stream upload to persistent storage and enqueue ``ingest_upload`` batch work.
+
+    ``destination=family`` shares the document with the household once it has been read;
+    the default keeps it in the caller's own documents.
+    """
+    if destination == "family":
+        require_family_access(user)  # before anything is stored
     if file.filename is None and file.size in (None, 0):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -76,7 +88,7 @@ async def upload_ingest_file(
         )
 
     file_id = uuid.uuid4().hex
-    basename = sanitize_upload_basename(file.filename)
+    basename = safe_stored_basename(file.filename)
     dest = stored_upload_path(user_id=user.user_id, file_id=file_id, basename=basename)
     max_bytes = config.get_inbox_max_file_bytes()
 
@@ -121,10 +133,13 @@ async def upload_ingest_file(
         payload: dict[str, object] = {
             "stored_path": str(dest),
             "file_id": file_id,
-            "original_filename": file.filename,
+            # Postgres takes no NUL characters in the queued payload.
+            "original_filename": (file.filename or "").replace("\x00", "")[:512],
         }
         if batch_id is not None:
             payload["batch_id"] = batch_id
+        if destination == "family":
+            payload["share_with_family"] = True
 
         job_id = enqueue(
             user_id=user.user_id,

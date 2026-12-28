@@ -339,7 +339,9 @@ def check_alias_uniqueness(user_id: str) -> int:
     """Corpus-level check: two distinct entities sharing the same alias value.
 
     Returns count of new violations inserted (one per involved entity per duplicate alias).
-    Never raises.
+    A pair made by splitting an entry shares its other names by design, so it is reported
+    here too; considered, not filed: the rule is a WARNING for the admin and the pair is in
+    ``known_distinct_entity_pairs`` (LUM-968). Never raises.
     """
     rule = "alias_uniqueness"
     ms = config.get_metadata_store()

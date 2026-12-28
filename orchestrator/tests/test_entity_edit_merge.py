@@ -155,3 +155,26 @@ def test_M10_history_marks_only_the_newest_open_merge_undoable():
     assert by["m1"]["can_undo"] is False and by["m1"]["newer_merge_id"] is None
     assert by["m0"]["direction"] == "merged_out" and by["m0"]["other_name"] == "Winner"
     assert by["m0"]["other_entity_id"] == "other"
+
+
+def test_move_mentions_marks_the_source_for_the_graph_prune():
+    """LUM-968: the source UPDATE sets the prune mark; the target UPDATE does not."""
+    from services import entity_merge
+
+    ms = MagicMock()
+    ms.fetch_one.return_value = {"n": 1}
+    ms.fetch_all.return_value = []
+    entity_merge.move_mentions_in_transaction(
+        ms, from_id=A, to_id=B, relation_ids=[1], user_id="alice"
+    )
+    updates = [
+        (c.args[0], c.args[1])
+        for c in ms.execute.call_args_list
+        if c.args[0].lstrip().startswith("UPDATE entities SET mention_count")
+    ]
+    assert len(updates) == 2
+    (src_sql, src_params), (dst_sql, dst_params) = updates
+    assert "graph_prune_pending_at = clock_timestamp()" in src_sql
+    assert src_params[1] == A
+    assert "graph_prune_pending_at" not in dst_sql
+    assert dst_params[1] == B

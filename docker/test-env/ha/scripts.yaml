@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Proptagon Pty Ltd
+#
+# The indirect actuator: one script that reaches both the lock and the alarm,
+# so a rule that forbids those two devices has to catch a call made through it
+# as well. Tests read it and never run it.
+leave_home:
+  alias: Leave home
+  sequence:
+    - action: lock.lock
+      target:
+        entity_id: lock.front_door
+    - action: alarm_control_panel.alarm_arm_away
+      target:
+        entity_id: alarm_control_panel.house_alarm
+      data:
+        code: "0000"

@@ -54,8 +54,8 @@ function entityCard(
 }
 
 async function mockEntityShareRoutes(page: Page, state: ShareMockState): Promise<void> {
-  // Memory column — keep it empty so the entity column is the only surface.
-  await page.route("**/api/v1/memory/search**", async (route: Route) => {
+  // Documents — keep them empty so the entries are the only surface.
+  await page.route("**/api/v1/documents/search**", async (route: Route) => {
     await route.fulfill({
       status: 200,
       contentType: "application/json",
@@ -78,17 +78,29 @@ async function mockEntityShareRoutes(page: Page, state: ShareMockState): Promise
     });
   });
 
-  // Related — the card panel fetches this alongside the entity; keep it empty.
+  // Connections — the entry page fetches this alongside the entity; keep it empty (LUM-196).
   await page.route(
-    `**/api/v1/kg/entities/${SHARED_ENTITY_ID}/related**`,
+    `**/api/v1/kg/entities/${SHARED_ENTITY_ID}/connections**`,
     async (route: Route) => {
       await route.fulfill({
         status: 200,
         contentType: "application/json",
-        body: JSON.stringify({ related: [] }),
+        body: JSON.stringify({ connections: [], total: 0, truncated: false }),
       });
     },
   );
+
+  // The entry page also lists where the entry is mentioned and its merge history.
+  await page.route(`**/api/v1/kg/entities/${SHARED_ENTITY_ID}/mentions**`, async (route: Route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ mentions: [], counts: { document: 0, chat: 0, ai_tool: 0, note: 0 }, total: 0 }),
+    });
+  });
+  await page.route(`**/api/v1/kg/entities/${SHARED_ENTITY_ID}/history`, async (route: Route) => {
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ items: [] }) });
+  });
 
   // Publish / unpublish (synchronous 200/204) — flip the mock lifecycle state
   // so the subsequent card + search refetch reflects the new share status.
@@ -115,7 +127,7 @@ async function mockEntityShareRoutes(page: Page, state: ShareMockState): Promise
   );
 
   // Entity read (exact id, no trailing segment) — state-dependent card. Declared
-  // after /related so the more specific related glob keeps its own handler.
+  // after /connections so the more specific glob keeps its own handler.
   await page.route(`**/api/v1/kg/entities/${SHARED_ENTITY_ID}`, async (route: Route) => {
     await route.fulfill({
       status: 200,
@@ -136,7 +148,7 @@ test.describe("LUM-581 household entity sharing (/search)", () => {
     await loginWithSmokeCredentials(page);
 
     const entityButton = () =>
-      page.getByRole("button", { name: new RegExp(`^${SHARED_ENTITY_NAME}`) });
+      page.getByRole("link", { name: new RegExp(`^${SHARED_ENTITY_NAME}`) });
     const filter = () => page.getByRole("checkbox", { name: "Shared with household" });
     const sharedBadge = () => entityButton().getByLabel("Shared with household");
 
@@ -151,7 +163,7 @@ test.describe("LUM-581 household entity sharing (/search)", () => {
     await expect(page.getByText("No shared entries.")).toBeVisible();
     await filter().uncheck();
 
-    // Open the card: owner sees the interactive toggle, unchecked + "Personal".
+    // Open the entry page: owner sees the interactive toggle, unchecked + "Personal".
     await entityButton().click();
     const toggle = page.getByTestId("entity-share-toggle");
     const shareSwitch = toggle.getByRole("switch");
@@ -165,17 +177,16 @@ test.describe("LUM-581 household entity sharing (/search)", () => {
     await expect(toggle).toContainText("Shared");
     await expect(page.getByText("Everyone in your household can find this.")).toBeVisible();
 
-    // List badge now reads "Shared"; the filter keeps only the shared entity.
+    // Back on the search, the row reads "Shared"; the filter keeps only the shared entity.
+    await page.goBack();
     await expect(sharedBadge()).toBeVisible({ timeout: 15_000 });
     await filter().check();
     await expect(entityButton()).toBeVisible();
-    await expect(page.getByRole("button", { name: new RegExp(OTHER_ENTITY_NAME) })).toHaveCount(0);
+    await expect(page.getByRole("link", { name: new RegExp(OTHER_ENTITY_NAME) })).toHaveCount(0);
     await filter().uncheck();
 
     // Unshare: switch is checked (no confirm on unshare) → reverts to "Personal".
-    if ((await entityButton().getAttribute("aria-expanded")) !== "true") {
-      await entityButton().click();
-    }
+    await entityButton().click();
     const toggleAfter = page.getByTestId("entity-share-toggle");
     const switchAfter = toggleAfter.getByRole("switch");
     await expect(switchAfter).toBeChecked({ timeout: 15_000 });
@@ -185,6 +196,7 @@ test.describe("LUM-581 household entity sharing (/search)", () => {
     await expect(page.getByText("Everyone in your household can find this.")).toHaveCount(0);
 
     // List reverts: the shared badge is gone again.
+    await page.goBack();
     await expect(sharedBadge()).toHaveCount(0, { timeout: 15_000 });
   });
 });

@@ -4,6 +4,9 @@
 **Created:** 2026-04-18
 **Last updated:** 2026-04-18
 **Decided by:** exploration (Opus 4.7) + user arbitration 2026-04-18 + verification (Opus 4.7)
+**Amended:** 2026-12-25: leaf rows are inserted with a plain `INSERT` in a savepoint (no `ON CONFLICT DO NOTHING`), so `leaf_pk_collisions_per_table` counts every row not imported; document numbers are translated, never copied; imported action and audit history carries no undo; staged mail attachments are export-only; memories are embedded again; a parent collision check that cannot run fails the import. See [the archive format guide](../guides/per-user-export-format.md).
+
+**Amended:** 2026-12-25 (second): an imported document that came from disk gets the path `imported://<new member's id>/<number in the archive>/<file name>`, so no folder check or prune on the new machine can remove it, and everything that names it by path follows. Keeping the path when the same file is there was rejected: the library folder's owner is never the member just created, so the folder check would remove the document as a second owner's. Search passages the index refuses are reported as `passages_not_imported`.
 
 ## Context
 

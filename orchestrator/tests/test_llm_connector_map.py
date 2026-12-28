@@ -11,7 +11,7 @@ Covers:
   (:data:`LLM_CONNECTOR_BY_ENV`) and its drift guard against
   ``config/models.yaml``.
 * :func:`vendor_label_for_connector` — known + fallback.
-* :func:`has_credential` — registry-strict existence (no decrypt).
+* :func:`key_tier` — the one key walk, on metadata (no decrypt); LUM-928.
 * :func:`get_user_credentials_snapshot` — one query per tier, exact
   ``llm_`` prefix match.
 * :func:`effective_api_key` — every branch in the exception contract:
@@ -50,7 +50,7 @@ class _FakeStore:
       ``connector_credentials.resolve``).
     * ``SELECT user_id, connector, … FROM user_connector_credentials
       WHERE user_id = %s AND connector = %s`` (used by
-      ``connector_credentials.get_record`` via ``has_credential``).
+      ``connector_credentials.get_record`` via ``key_tier``).
     * ``SELECT user_id, connector, … FROM user_connector_credentials
       WHERE user_id = %s ORDER BY connector ASC, instance ASC`` (used by
       ``connector_credentials.list_records`` via
@@ -227,35 +227,178 @@ def test_vendor_label_known_and_fallback():
 
 
 # ---------------------------------------------------------------------------
-# has_credential
+# key_tier — the one key walk (LUM-928). The tier readers are replaced by
+# lookups; the real substrate is exercised by the agreement tests in
+# ``test_credential_tier_runtime_wiring.py``.
 # ---------------------------------------------------------------------------
 
 
-def test_has_credential_true_when_row_present(store):
-    from services.llm_connector_map import has_credential
-
-    _seed_payload(store, user_id="alice", connector="llm_anthropic", payload={"api_key": "sk-x"})
-    assert has_credential("alice", "ANTHROPIC_API_KEY") is True
+class _Rec:
+    def __init__(self, enabled: bool = True) -> None:
+        self.enabled = enabled
 
 
-def test_has_credential_false_when_row_missing(store):
-    from services.llm_connector_map import has_credential
+@pytest.fixture
+def tiers(monkeypatch):
+    """Swap the three record readers for dicts the test fills in."""
+    from services import llm_connector_map as m
 
-    assert has_credential("alice", "ANTHROPIC_API_KEY") is False
+    state: dict[str, dict] = {"user": {}, "household": {}, "system": {}}
+    monkeypatch.setattr(m.ccs, "get_record", lambda uid, c: state["user"].get((uid, c)))
+    monkeypatch.setattr(m.ct, "household_get_record", lambda c: state["household"].get(c))
+    monkeypatch.setattr(m.ct, "system_get_record", lambda c: state["system"].get(c))
+    for var in ("ANTHROPIC_API_KEY", "CUSTOM_API_KEY"):
+        monkeypatch.delenv(var, raising=False)
+    return state
 
 
-def test_has_credential_false_for_unmapped_env(store):
-    from services.llm_connector_map import has_credential
-
-    _seed_payload(store, user_id="alice", connector="llm_anthropic", payload={"api_key": "sk-x"})
-    assert has_credential("alice", "FUTURE_VENDOR_KEY") is False
+def _auth(monkeypatch, on: bool) -> None:
+    monkeypatch.setenv("AUTH_ENABLED", "true" if on else "false")
 
 
-def test_has_credential_false_when_user_id_none(store):
-    from services.llm_connector_map import has_credential
+@pytest.mark.parametrize(
+    ("auth_on", "env", "expected"),
+    [(False, "sk-c", "env"), (False, None, "none"), (True, "sk-c", "none")],
+)
+def test_key_tier_unmapped_env_reads_the_environment_only(
+    tiers, monkeypatch, auth_on, env, expected
+):
+    """K1 — mirrors ``effective_api_key``'s unmapped branch; ``app_settings`` is never read."""
+    from services.llm_connector_map import key_tier
 
-    _seed_payload(store, user_id="alice", connector="llm_anthropic", payload={"api_key": "sk-x"})
-    assert has_credential(None, "ANTHROPIC_API_KEY") is False
+    _auth(monkeypatch, auth_on)
+    if env:
+        monkeypatch.setenv("CUSTOM_API_KEY", env)
+    assert key_tier("default", "CUSTOM_API_KEY") == expected
+
+
+def test_key_tier_no_user_under_auth_on_is_none_even_with_a_shared_key(tiers, monkeypatch):
+    """K2 — ``get_llm_provider`` refuses this caller before the resolver runs."""
+    from services.llm_connector_map import key_tier
+
+    _auth(monkeypatch, True)
+    tiers["household"]["llm_anthropic"] = object()
+    assert key_tier(None, "ANTHROPIC_API_KEY") == "none"
+
+
+@pytest.mark.parametrize(
+    ("household", "system", "env", "expected"),
+    [
+        (True, True, True, "household"),
+        (False, True, True, "system"),
+        (False, False, True, "env"),
+        (False, False, False, "none"),
+    ],
+)
+def test_key_tier_no_user_under_auth_off_walks_the_shared_tiers_then_env(
+    tiers, monkeypatch, household, system, env, expected
+):
+    """K3 — the ``effective_api_key(None, …)`` walk; the user tier is not read."""
+    from services import llm_connector_map as m
+
+    _auth(monkeypatch, False)
+    if household:
+        tiers["household"]["llm_anthropic"] = object()
+    if system:
+        tiers["system"]["llm_anthropic"] = object()
+    if env:
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-env")
+    monkeypatch.setattr(
+        m.ccs, "get_record", lambda *a: (_ for _ in ()).throw(AssertionError("user tier read"))
+    )
+    assert m.key_tier(None, "ANTHROPIC_API_KEY") == expected
+
+
+@pytest.mark.parametrize(
+    ("user_row", "system", "expected"),
+    [
+        ("disabled", False, "disabled"),
+        ("disabled", True, "disabled"),
+        (None, False, "env"),
+        ("enabled", False, "user"),
+        (None, True, "system"),
+    ],
+)
+def test_key_tier_user_under_auth_off(tiers, monkeypatch, user_row, system, expected):
+    """K4 — a switched-off row stops the walk even with an env key (LUM-928 gap 1)."""
+    from services.llm_connector_map import key_tier
+
+    _auth(monkeypatch, False)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-env")
+    if user_row:
+        tiers["user"][("default", "llm_anthropic")] = _Rec(enabled=user_row == "enabled")
+    if system:
+        tiers["system"]["llm_anthropic"] = object()
+    assert key_tier("default", "ANTHROPIC_API_KEY") == expected
+
+
+def test_key_tier_auth_on_never_counts_the_environment(tiers, monkeypatch):
+    """K5."""
+    from services.llm_connector_map import key_tier
+
+    _auth(monkeypatch, True)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-env")
+    assert key_tier("alice", "ANTHROPIC_API_KEY") == "none"
+
+
+def test_key_tier_uses_the_snapshot_without_reading_records(tiers, monkeypatch):
+    """K6 — and a disabled tier in the snapshot still stops an env key."""
+    from services import llm_connector_map as m
+
+    _auth(monkeypatch, False)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-env")
+    monkeypatch.setattr(
+        m, "_stored_tier", lambda *a: (_ for _ in ()).throw(AssertionError("records read"))
+    )
+    snap = m.CredentialSnapshot({"llm_anthropic": "disabled"})
+    assert m.key_tier("default", "ANTHROPIC_API_KEY", snapshot=snap) == "disabled"
+    assert m.key_tier("default", "ANTHROPIC_API_KEY", snapshot=m.CredentialSnapshot()) == "env"
+
+
+def test_key_tier_ignores_a_snapshot_for_no_user(tiers, monkeypatch):
+    """K7 — a snapshot is one user's view; the no-user walk reads the shared tiers."""
+    from services import llm_connector_map as m
+
+    _auth(monkeypatch, False)
+    tiers["system"]["llm_anthropic"] = object()
+    snap = m.CredentialSnapshot({"llm_anthropic": "disabled"})
+    assert m.key_tier(None, "ANTHROPIC_API_KEY", snapshot=snap) == "system"
+
+
+def test_key_tier_blank_env_value_does_not_count(tiers, monkeypatch):
+    """K8 — ``effective_api_key`` raises on a value that is blank after strip."""
+    from services.llm_connector_map import key_tier
+
+    _auth(monkeypatch, False)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "   ")
+    assert key_tier("default", "ANTHROPIC_API_KEY") == "none"
+
+
+def test_key_tier_record_error_reads_none_and_logs(tiers, monkeypatch, caplog):
+    """K9 — the one deliberate difference from the resolver: a DB error degrades
+    to "none" (then env under sign-in off) instead of raising."""
+    from services import llm_connector_map as m
+
+    def boom(*_a):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(m.ccs, "get_record", boom)
+    _auth(monkeypatch, True)
+    assert m.key_tier("alice", "ANTHROPIC_API_KEY") == "none"
+    assert "unexpected error reading records" in caplog.text
+    _auth(monkeypatch, False)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-env")
+    assert m.key_tier("alice", "ANTHROPIC_API_KEY") == "env"
+
+
+def test_household_view_user_id(monkeypatch):
+    """K10."""
+    from services.llm_connector_map import household_view_user_id
+
+    _auth(monkeypatch, True)
+    assert household_view_user_id() is None
+    _auth(monkeypatch, False)
+    assert household_view_user_id() == "default"
 
 
 # ---------------------------------------------------------------------------
@@ -278,19 +421,22 @@ def test_snapshot_returns_set_of_llm_connectors(store):
     _seed_payload(store, user_id="alice", connector="llmbroker", payload={"api_key": "z"})
 
     snap = get_user_credentials_snapshot("alice")
-    assert snap == {"llm_anthropic", "llm_openai"}
+    assert dict(snap.tiers) == {"llm_anthropic": "user", "llm_openai": "user"}
+    assert "llm_anthropic" in snap and "ntfy" not in snap and "llmbroker" not in snap
 
 
 def test_snapshot_empty_for_unknown_user(store):
+    from services.llm_connector_map import CredentialSnapshot
     from services.llm_connector_map import get_user_credentials_snapshot
 
-    assert get_user_credentials_snapshot("nobody") == set()
+    assert get_user_credentials_snapshot("nobody") == CredentialSnapshot()
 
 
 def test_snapshot_empty_for_none_user(store):
+    from services.llm_connector_map import CredentialSnapshot
     from services.llm_connector_map import get_user_credentials_snapshot
 
-    assert get_user_credentials_snapshot(None) == set()
+    assert get_user_credentials_snapshot(None) == CredentialSnapshot()
 
 
 def test_snapshot_uses_single_query(store):
@@ -312,7 +458,7 @@ def test_snapshot_uses_single_query(store):
     for connector in ("llm_anthropic", "llm_openai", "llm_mistral"):
         _seed_payload(store, user_id="alice", connector=connector, payload={"api_key": "x"})
 
-    assert len(get_user_credentials_snapshot("alice")) == 3
+    assert len(get_user_credentials_snapshot("alice").tiers) == 3
     assert len(store.fetch_all_calls) == 3
     sql, params = store.fetch_all_calls[0]
     # LUM-850: the per-user tier is `ccs.list_records` (whole records, so

@@ -61,3 +61,4 @@ After an answer streams to completion, and only when the per-browser switch "Sug
 - 2026-12-02: Revised during plan review (round 2) — the shared-cap wording now says requested work keeps a permit, not Ollama time (critique R2 D7-1), and the slow-model rule's triggers gained requested-work delay and a usefulness bound; one running worker per member is stated; the breaker sharing and the Continue-turn exclusion are recorded as consequences.
 - 2026-12-02: Finalised by verification — implementation confirmed the decision; Pass 0 turned the slow-model rule on. Finalised copy at `docs/decisions/303-lum-1041-chat-followups.md` (with implementation notes).
 - 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-11: Amended by [ADR 335](335-lum-1047-follow-up-hold-and-model-picker.md): a tap still sends; press and hold puts the suggestion in the typing box to edit and sends nothing.

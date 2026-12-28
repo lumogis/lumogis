@@ -49,10 +49,8 @@ ALLOCATE = {
     "response": 600,
 }
 SCENARIOS = {
-    "plain_sanitiser_on": (False, True),
-    "plain_sanitiser_off": (False, False),
-    "scoped_sanitiser_on": (True, True),
-    "scoped_sanitiser_off": (True, False),
+    "plain_sanitiser_on": True,
+    "plain_sanitiser_off": False,
 }
 
 _HEX32 = re.compile(r"\b[0-9a-f]{32}\b")
@@ -90,14 +88,13 @@ def fixed_retrieval(monkeypatch):
     monkeypatch.setattr(config, "get_memory_hint_enabled", lambda: True)
 
 
-def _build(monkeypatch, *, scoped: bool, sanitiser: bool) -> dict:
+def _build(monkeypatch, *, sanitiser: bool) -> dict:
     monkeypatch.setenv("INJECTION_SANITISER_ENABLED", "true" if sanitiser else "false")
     result = build_injected_context(
         "When does the warranty run out?",
         list(HISTORY),
         "m",
         "u",
-        scoped_file_path=BOILER_PATH if scoped else None,
         attachments=(),
     )
     messages = [{**m, "content": _normalise(m["content"])} for m in result.messages]
@@ -112,7 +109,6 @@ def _build(monkeypatch, *, scoped: bool, sanitiser: bool) -> dict:
 def test_build_injected_context_when_no_attachments_then_output_equals_pre_lum1017_golden(
     fixed_retrieval, monkeypatch, name
 ):
-    scoped, sanitiser = SCENARIOS[name]
-    got = _build(monkeypatch, scoped=scoped, sanitiser=sanitiser)
+    got = _build(monkeypatch, sanitiser=SCENARIOS[name])
     golden = json.loads(GOLDEN.read_text(encoding="utf-8"))
     assert got == golden[name]

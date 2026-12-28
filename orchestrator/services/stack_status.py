@@ -28,6 +28,7 @@ from services.admin_diagnostics import _graph_store_row
 from services.admin_diagnostics import _store_row
 
 import config
+from services import search_refresh
 from services import stack_control
 
 _log = logging.getLogger(__name__)
@@ -527,8 +528,11 @@ def build_stack_status_response() -> StackStatusResponse:
     storage = _local_storage_rows(system_df)
     ollama, ollama_warnings = _ollama_read_only_block()
     warnings.extend(ollama_warnings)
+    warnings.extend(search_refresh.warnings())
 
     overall = _compute_overall(services, storage)
+    if overall == "ok" and search_refresh.status().state == "wrong_size":
+        overall = "degraded"  # search and saving don't work
 
     return StackStatusResponse(
         meta=StackStatusMeta(

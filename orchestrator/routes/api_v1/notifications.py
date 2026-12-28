@@ -36,6 +36,7 @@ from fastapi import Response
 from fastapi import status
 from models.api_v1 import VapidPublicKeyResponse
 from models.api_v1 import WebPushSubscriptionCreated
+from models.api_v1 import WebPushSubscriptionEndpoint
 from models.api_v1 import WebPushSubscriptionInput
 from models.api_v1 import WebPushSubscriptionPrefsPatch
 from models.api_v1 import WebPushSubscriptionRedacted
@@ -242,6 +243,33 @@ def subscribe(
     )
     response.status_code = status.HTTP_201_CREATED
     return WebPushSubscriptionCreated(id=int(row["id"]), already_existed=False)
+
+
+@router.delete("/subscriptions", response_model=WebPushSubscriptionRedacted)
+def unsubscribe_by_endpoint(
+    body: WebPushSubscriptionEndpoint, request: Request
+) -> WebPushSubscriptionRedacted:
+    """Delete the caller's row for one browser endpoint (sign-out, LUM-933).
+
+    Returns the removed row without secrets, so the browser can put the same
+    choices back when this member signs in again. Works while push is not
+    configured: removing a row needs no VAPID key.
+    """
+    user_id = get_user(request).user_id
+    ms = config.get_metadata_store()
+    # SCOPE-EXEMPT: webpush_subscriptions per-user device handle.
+    row = ms.fetch_one(
+        "DELETE FROM webpush_subscriptions WHERE user_id = %s AND endpoint = %s RETURNING "
+        "id, endpoint, created_at, last_seen_at, last_error, "
+        "user_agent, notify_on_signals, notify_on_shared_scope",
+        (user_id, str(body.endpoint)),
+    )
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"error": "subscription_not_found"},
+        )
+    return _row_to_redacted(dict(row))
 
 
 @router.delete("/subscriptions/{subscription_id}", status_code=status.HTTP_204_NO_CONTENT)

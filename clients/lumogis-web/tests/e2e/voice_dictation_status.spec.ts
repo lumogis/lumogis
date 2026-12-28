@@ -48,6 +48,7 @@ async function openChat(page: Page): Promise<void> {
         pending_approvals: 0,
         online_ai_allowed: false,
         knowledge_graph_on: false,
+        web_search_available: false,
         ...real,
         voice_available: true,
       }),

@@ -71,6 +71,7 @@ def test_read_when_owner_and_job_pending_then_chip_says_filing(env):
         "kind": "document",
         "document_id": None,
         "library": "filing",
+        "source": "upload",
     }
 
 

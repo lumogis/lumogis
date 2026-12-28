@@ -4,7 +4,7 @@
 # The container is fronted by Caddy (docker-compose.yml); nginx here
 # only serves /usr/share/nginx/html. Same-origin routing happens at Caddy.
 
-FROM node:20-alpine AS build
+FROM node:24-alpine AS build
 WORKDIR /app
 
 COPY package.json package-lock.json ./
@@ -20,6 +20,9 @@ COPY src ./src
 RUN npm run codegen
 
 RUN npm run build
+
+# WEB-005: source maps stay out of the served image.
+RUN find dist -name '*.map' -delete
 
 # Runs as uid 101 (LUM-887). `listen 80` is kept: Docker sets
 # net.ipv4.ip_unprivileged_port_start=0 inside the container (verified on Docker

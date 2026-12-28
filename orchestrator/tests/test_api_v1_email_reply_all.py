@@ -39,9 +39,11 @@ class _Source:
 
 
 class _Store:
+    reply_to: list[str] = []
+
     def fetch_one(self, sql, params=None):
         if "from_addr" in sql:
-            return {"from_addr": SENDER}
+            return {"from_addr": SENDER, "reply_to": self.reply_to}
         return None
 
     def fetch_all(self, sql, params=None):
@@ -88,6 +90,17 @@ def test_returns_to_and_cc_for_the_callers_own_signal(client, monkeypatch):
     assert "head@school.edu" in body["cc"]
     # BARE, not the display form — see test_every_returned_address_is_accepted_by_the_send_path.
     assert "jane@example.com" in body["cc"]
+
+
+def test_crafted_addresses_are_in_neither_to_nor_cc(client, monkeypatch):
+    crafted = "=?utf-8?q?=74=68=69=65=66=40=65=76=69=6c=2c?=billing@bank.example.com"
+    monkeypatch.setattr(_Store, "reply_to", [crafted])
+    _wire_headers(monkeypatch, {**_HEADERS, "Cc": f"{crafted}, teacher@school.edu"})
+
+    body = client.post("/api/v1/email/reply-all", json={"signal_id": SIGNAL}).json()
+
+    assert body["to"] == [SENDER]
+    assert body["cc"] == ["jane@example.com", "teacher@school.edu"]
 
 
 def test_the_users_own_address_is_filtered_out(client, monkeypatch):
@@ -295,3 +308,16 @@ def test_reply_all_still_drops_self_after_narrowing(monkeypatch):
         "resolve — reading a username must not depend on DNS"
     )
     assert ME not in body["cc"]
+
+
+@pytest.mark.parametrize("headers", [_HEADERS, None], ids=["normal", "degraded"])
+def test_reply_all_answers_the_reply_address_and_not_the_sender(client, monkeypatch, headers):
+    monkeypatch.setattr(_Store, "reply_to", ["billing@example.com"])
+    if headers:
+        headers = {**headers, "Cc": f"{SENDER}, billing@example.com, teacher@school.edu"}
+    _wire_headers(monkeypatch, headers)
+
+    body = client.post("/api/v1/email/reply-all", json={"signal_id": SIGNAL}).json()
+
+    assert body["to"] == ["billing@example.com"]
+    assert body["cc"] == (["jane@example.com", "teacher@school.edu"] if headers else [])

@@ -3,6 +3,7 @@
 **Status:** Accepted
 **Date:** 2026-08-20
 **Ticket:** LUM-838
+**Amended by:** [ADR 388](388-lum-914-core-api-hardening.md) (a site on the internet may not lead to a private address; the fetch connects to the checked address)
 **Relates to:** ADR-174 (IMAP host validation), ADR-178 (Squid CONNECT tunnel), LUM-281 (connector base-URL validation)
 
 ## Context

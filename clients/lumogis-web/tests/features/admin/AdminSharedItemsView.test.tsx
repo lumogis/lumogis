@@ -21,7 +21,7 @@ const ITEMS = [
   { resource_type: "notes", resource_id: "n-1", source_owner_id: "bob", label: "grocery list" },
 ];
 
-function setup(opts: { me: typeof ADMIN | typeof MEMBER; deleteStatus?: number }) {
+function setup(opts: { me: typeof ADMIN | typeof MEMBER; deleteStatus?: number; items?: unknown[]; transferStatus?: number; deleteDetail?: object }) {
   const deleteStatus = opts.deleteStatus ?? 200;
   const fetchImpl = vi.fn(async (input: RequestInfo, init?: RequestInit) => {
     const url = String(input);
@@ -29,7 +29,7 @@ function setup(opts: { me: typeof ADMIN | typeof MEMBER; deleteStatus?: number }
     if (url.includes("/api/v1/admin/shared-items") && init?.method === "DELETE") {
       if (deleteStatus >= 400) {
         return jsonResponse(deleteStatus, {
-          detail: {
+          detail: opts.deleteDetail ?? {
             error: "unshare_incomplete",
             message: "Couldn't fully unshare — please retry.",
           },
@@ -42,7 +42,15 @@ function setup(opts: { me: typeof ADMIN | typeof MEMBER; deleteStatus?: number }
         unshared: true,
       });
     }
-    if (url.includes("/api/v1/admin/shared-items")) return jsonResponse(200, { items: ITEMS });
+    if (url.endsWith("/transfer")) {
+      return opts.transferStatus
+        ? jsonResponse(opts.transferStatus, {
+            detail: { error: "transfer_incomplete", message: "The transfer stopped half way." },
+          })
+        : jsonResponse(200, {});
+    }
+    if (url.includes("/api/v1/admin/users")) return jsonResponse(200, [{ ...MEMBER, disabled: false }]);
+    if (url.includes("/api/v1/admin/shared-items")) return jsonResponse(200, { items: opts.items ?? ITEMS });
     return jsonResponse(404, { detail: "not found" });
   });
   const tokens = new AccessTokenStore();
@@ -139,6 +147,31 @@ describe("AdminSharedItemsView", () => {
     expect(await screen.findByText(/unshare_incomplete/)).toBeInTheDocument();
   });
 
+  it("on a 409 says the list was outdated and fetches it again", async () => {
+    const sentence =
+      "The member who shared this has been deleted, so nothing was removed. Check the list again.";
+    const { client, tokens, fetchImpl } = setup({
+      me: ADMIN,
+      deleteStatus: 409,
+      deleteDetail: { error: "shared_item_changed", message: sentence },
+    });
+    const ev = userEvent.setup();
+    renderView(client, tokens);
+    const listGets = () =>
+      fetchImpl.mock.calls.filter(
+        (c) => String(c[0]).endsWith("/api/v1/admin/shared-items") && (c[1] as RequestInit)?.method === "GET",
+      ).length;
+
+    await screen.findByText("insurance.pdf");
+    expect(listGets()).toBe(1);
+    await ev.click(screen.getByRole("button", { name: "More actions for insurance.pdf" }));
+    await ev.click(await screen.findByRole("menuitem", { name: "Stop sharing" }));
+    await ev.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Stop sharing" }));
+
+    await waitFor(() => expect(listGets()).toBe(2));
+    expect(screen.getByRole("alert")).toHaveTextContent(sentence);
+  });
+
   it("Cancel in the confirm dialog retracts nothing", async () => {
     const { client, tokens, fetchImpl } = setup({ me: ADMIN });
     const ev = userEvent.setup();
@@ -153,5 +186,69 @@ describe("AdminSharedItemsView", () => {
     expect(
       fetchImpl.mock.calls.filter((c) => (c[1] as RequestInit)?.method === "DELETE"),
     ).toHaveLength(0);
+  });
+
+  it("offers to delete, not to stop sharing, what a former member left (LUM-188)", async () => {
+    const { client, tokens, fetchImpl } = setup({
+      me: ADMIN,
+      items: [{ ...ITEMS[0], source_owner_id: "gone", owner_deleted: true }],
+    });
+    const ev = userEvent.setup();
+    renderView(client, tokens);
+    expect(await screen.findByText("a former member")).toBeInTheDocument();
+    await ev.click(screen.getByRole("button", { name: "More actions for insurance.pdf" }));
+    await ev.click(await screen.findByRole("menuitem", { name: "Delete" }));
+    const confirm = await screen.findByRole("alertdialog");
+    expect(confirm).toHaveTextContent("Delete a former member's document?");
+    expect(confirm).toHaveTextContent("there is no other copy");
+    await ev.click(within(confirm).getByRole("button", { name: "Delete" }));
+    await waitFor(() =>
+      expect(fetchImpl.mock.calls.some((c) => (c[1] as RequestInit | undefined)?.method === "DELETE")).toBe(true),
+    );
+  });
+
+  it("says why a former member's library document cannot be given away", async () => {
+    const { client, tokens } = setup({
+      me: ADMIN,
+      items: [
+        { ...ITEMS[0], owner_deleted: true, can_transfer: false },
+        { ...ITEMS[1], owner_deleted: true, can_transfer: false },
+      ],
+    });
+    renderView(client, tokens);
+    expect(await screen.findAllByText(/follows its file in a library folder/)).toHaveLength(1);
+  });
+
+  it.each([
+    [undefined, null],
+    [500, "The transfer stopped half way."],
+  ])("gives a former member's item to a chosen member (answer %s)", async (transferStatus, error) => {
+    const { client, tokens, fetchImpl } = setup({
+      me: ADMIN,
+      transferStatus,
+      items: [
+        { ...ITEMS[0], owner_deleted: true, can_transfer: true },
+        { ...ITEMS[1], owner_deleted: true, can_transfer: false },
+      ],
+    });
+    const ev = userEvent.setup();
+    renderView(client, tokens);
+    await ev.click(await screen.findByRole("button", { name: "More actions for grocery list" }));
+    await screen.findByRole("menuitem", { name: "Delete" });
+    expect(screen.queryByRole("menuitem", { name: "Give to someone…" })).toBeNull();
+    await ev.keyboard("{Escape}");
+
+    await ev.click(screen.getByRole("button", { name: "More actions for insurance.pdf" }));
+    await ev.click(await screen.findByRole("menuitem", { name: "Give to someone…" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByRole("button", { name: "Give" })).toBeDisabled();
+    await ev.click(await within(dialog).findByRole("combobox", { name: "User" }));
+    await ev.click(await screen.findByRole("option", { name: /bob@home.lan/ }));
+    await ev.click(within(dialog).getByRole("button", { name: "Give" }));
+
+    if (error) expect(await within(dialog).findByRole("alert")).toHaveTextContent(error);
+    else await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const sent = fetchImpl.mock.calls.find((c) => String(c[0]).endsWith("/files/42/transfer"));
+    expect(JSON.parse(String((sent?.[1] as RequestInit).body))).toEqual({ user_id: "bob" });
   });
 });

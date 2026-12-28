@@ -25,8 +25,8 @@ The compose files in this folder are for testing, CI and release checks. The fil
 | `tests/compose/docker-compose.test.yml` | Pins Core to the test environment, publishes Postgres for host tests | release-candidate targets, `scripts/integration-public-rc.sh`, seed scripts |
 | `tests/compose/docker-compose.public-rc-stack.yml` | Full release-candidate stack; merge after the test file | same as above, `make compose-policy-check-egress` |
 | `tests/compose/docker-compose.test-doctor.yml` | Stack for the doctor check | `make compose-test-doctor`, `ci.yml` |
-| `tests/compose/docker-compose.web-e2e-ci.yml` | Slim browser-test stack, no Ollama | `web-e2e.yml` |
-| `tests/compose/docker-compose.web-e2e-fresh.yml` | Makes the browser-test stack fresh and isolated; merge after the slim file | `web-e2e.yml` |
+| `tests/compose/docker-compose.web-e2e-ci.yml` | Slim browser-test stack, no Ollama | `web-e2e.yml` (through `.github/scripts/web-e2e-stack.sh`) |
+| `tests/compose/docker-compose.web-e2e-fresh.yml` | Makes the browser-test stack fresh and isolated, and adds an invented web push service (`fake_push_service.py`); merge after the slim file | `web-e2e.yml` (through `.github/scripts/web-e2e-stack.sh`) |
 | `tests/compose/docker-compose.web-e2e-ollama-ci.yml` | Browser-test stack with Ollama | `web-e2e-ollama.yml` |
 | `tests/compose/docker-compose.backup-roundtrip.yml` | Backup and restore round trip | `scripts/integration-backup-roundtrip.sh`, `ci.yml` |
 | `tests/compose/docker-compose.backup-roundtrip.falkordb.yml` | The FalkorDB half of the round trip | same as above |

@@ -13,7 +13,7 @@ import { type ReactNode } from "react";
 import { render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 const mocks = vi.hoisted(() => ({
   listSources: vi.fn(),
@@ -247,14 +247,22 @@ describe("what the page reports about its own limits", () => {
 });
 
 describe("the route with nothing to show", () => {
-  it("redirects away when the household has no mailbox at all", async () => {
+  it("goes to the Email page, which offers to connect a mailbox, when there is none", async () => {
     mocks.listSources.mockResolvedValue({ sources: [], total: 0 });
 
-    render(<EmailAttachmentsPage />, { wrapper });
-
-    // Nothing to activate, so the panel must not render either.
-    await waitFor(() =>
-      expect(screen.queryByTestId("attachment-activation")).toBeNull(),
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter initialEntries={["/email/attachments"]}>
+          <Routes>
+            <Route path="/email/attachments" element={<EmailAttachmentsPage />} />
+            <Route path="/email" element={<p>the email page</p>} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
     );
+
+    await screen.findByText("the email page");
+    // Nothing to activate, so the panel must not render either.
+    expect(screen.queryByTestId("attachment-activation")).toBeNull();
   });
 });

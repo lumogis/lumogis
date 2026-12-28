@@ -116,17 +116,20 @@ def persist_tool_audit_envelope(
 # ---------------------------------------------------------------------------
 
 
-def _default_permission(connector: str, action_type: str, is_write: bool, user_id: str) -> bool:
+def _default_permission(
+    connector: str, action_type: str, is_write: bool, user_id: str, force_ask: bool = False
+) -> bool:
     from permissions import check_permission
 
-    return check_permission(connector, action_type, is_write, user_id=user_id)
+    return check_permission(connector, action_type, is_write, user_id=user_id, force_ask=force_ask)
 
 
 @dataclass(frozen=True)
 class PermissionCheck:
     """Thin wrapper; inject a stub in unit tests to avoid DB."""
 
-    check: Callable[[str, str, bool, str], bool] = _default_permission
+    # May get a fifth positional argument (``force_ask``) under LUM-976.
+    check: Callable[..., bool] = _default_permission
 
     def may_execute(
         self,
@@ -135,9 +138,18 @@ class PermissionCheck:
         action_type: str,
         is_write: bool,
         user_id: str,
+        force_ask: bool = False,
     ) -> bool:
         if not connector or not action_type or not user_id:
             return False
+        if force_ask:
+            # LUM-976: a forced call is checked as a write (the check writes its
+            # ``action_log`` row and denies unless approved). Any error denies.
+            try:
+                return bool(self.check(connector, action_type, True, user_id, True))
+            except Exception as exc:  # noqa: BLE001 - a stub with the old four-parameter shape
+                _log.warning("forced permission check failed: %s", type(exc).__name__)
+                return False
         return self.check(connector, action_type, is_write, user_id)
 
 
@@ -250,8 +262,13 @@ class ToolExecutor:
         invoke_method: str = "POST",
         output_schema: dict[str, Any] | None = None,
         unavailable_message: str = "capability: service unavailable",
+        force_ask: bool = False,
     ) -> ToolExecutionResult:
         """POST to a capability tool endpoint; requires explicit connector/permission.
+
+        ``force_ask`` (LUM-976): the chat taint check escalated this call to Ask. It is
+        denied whatever the permission check answers (the check still runs, for its
+        ``action_log`` row), and the audit envelope says ``forced_ask``.
 
         If connector/action are unknown, pass values that do not map to a real
         permission (callers can fail earlier); a missing/empty ``connector`` is
@@ -276,12 +293,14 @@ class ToolExecutor:
                 output=unavailable_message,
                 denied=False,
             )
-        if not self.permission.may_execute(
+        allowed = self.permission.may_execute(
             connector=connector,
             action_type=action_type,
             is_write=is_write,
             user_id=user_id,
-        ):
+            **({"force_ask": True} if force_ask else {}),
+        )
+        if force_ask or not allowed:
             self.emit_audit(
                 ToolAuditEnvelope(
                     user_id=user_id,
@@ -289,7 +308,7 @@ class ToolExecutor:
                     request_id=request_id,
                     capability_id=capability_id,
                     status="denied",
-                    failure_reason="permission",
+                    failure_reason="forced_ask" if force_ask else "permission",
                     connector=connector,
                     action_type=action_type,
                     is_write=is_write,

@@ -42,6 +42,7 @@ CREATE TABLE signals (
     user_id      TEXT NOT NULL DEFAULT 'default',
     from_addr    TEXT NOT NULL DEFAULT '',
     from_display TEXT NOT NULL DEFAULT '',
+    sender_hidden BOOLEAN NOT NULL DEFAULT FALSE,
     created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE TABLE email_sent_log (

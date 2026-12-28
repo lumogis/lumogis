@@ -9,21 +9,34 @@ executes the handler. Plugins register tools by firing
 Event.TOOL_REGISTERED with a ToolSpec object.
 """
 
+import ast
 import json
 import logging
-import os
 from datetime import datetime
 from datetime import timezone
+from typing import TYPE_CHECKING
 
 import hooks
 from events import Event
 from models.tool_spec import ToolSpec
 from services.injection_sanitiser import ResolvedOrigin
 from services.injection_sanitiser import redact_for_log
-from services.injection_sanitiser import sanitise_at_ingest
 from services.injection_sanitiser import sanitize_attribute_source_token
 from services.injection_sanitiser import wrap_retrieved_chunk
+from services.invisible_text import strip_invisible
+from services.speaker import is_speaker
+from services.text_safety import open_text
+from services.text_safety import storable
 from services.tool_result_guard import guard_tool_result
+from services.tool_result_scanner import log_scan_error
+from services.tool_result_scanner import scan_chunk
+from services.turn_taint import ToolSafety
+from services.turn_taint import is_needs_approval_result
+from services.turn_taint import needs_approval_result
+
+if TYPE_CHECKING:
+    from services.routing import ToolRouteGuard
+    from services.unified_tools import OopCapabilityToolRoute
 
 import config
 
@@ -65,51 +78,126 @@ def _origin_from_search_metadata(metadata: dict | None) -> ResolvedOrigin:
     }
 
 
-def _tool_body_from_chunk(chunk_text: str, metadata: dict | None, *, user_id: str) -> str:
-    """Truncate plaintext before escaping/wrapping + optional context rescan."""
+def _tool_body_from_chunk(
+    chunk_text: str, metadata: dict | None, *, user_id: str, max_chars: int = 500
+) -> str:
+    """Truncate plaintext before escaping/wrapping + per-chunk context rescan (LUM-976).
 
-    body_plain = chunk_text[:500]
+    Hits only ever come from this chunk: a chunk with a phrasing-rule hit is replaced by a
+    marker on its own, any other hit only flags it (``flagged='true'``, text kept). The
+    result is JSON-encoded with ``ensure_ascii`` by the caller, which hides invisible
+    characters from the whole-result guard, so they are stripped here, per chunk.
+    """
+
+    body_plain = chunk_text[:max_chars]
 
     if not config.is_injection_sanitiser_enabled():
         return body_plain
 
-    rescan = os.environ.get("INJECTION_CONTEXT_RESCAN", "false").strip().lower() in (
-        "true",
-        "1",
-        "yes",
-        "on",
-    )
-
-    if rescan:
-        import config as _cfg
-
-        outcome = sanitise_at_ingest(
-            body_plain,
-            scanner=_cfg.get_injection_scanner(),
-            skip_if_empty=False,
-        )
-        body_plain = outcome["text"]
-        hooks.fire_background(
-            Event.INJECTION_FLAGGED,
-            user_id=user_id,
-            source=_origin_from_search_metadata(metadata)["source"],
-            file_path="<tool_search_hit>",
-            chunk_index=None,
-            severity=outcome["max_severity"],
-            action=os.environ.get("INJECTION_ACTION", "wrap"),
-            pattern_hits=outcome["pattern_hits"],
-            sanitised_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            stage="tool_result",
-            text_probe=redact_for_log(outcome["text"]),
-        )
-
+    body_plain = strip_invisible(body_plain).text
     resolved = _origin_from_search_metadata(metadata)
 
     if resolved.get("pre_wrapped"):
-        return chunk_text[:500]
+        return body_plain
 
-    flagged = bool(resolved.get("pattern_hits"))
-    return wrap_retrieved_chunk(body_plain, resolved, injection_flagged=flagged)
+    hits = list(resolved.get("pattern_hits") or ())
+
+    if config.get_injection_context_rescan():
+        try:
+            outcome = scan_chunk(body_plain)
+        except Exception as exc:
+            log_scan_error(exc)
+            return wrap_retrieved_chunk(body_plain, resolved, injection_flagged=True)
+        body_plain = outcome.text
+        if outcome.pattern_hits:
+            hits = list(dict.fromkeys([*hits, *outcome.pattern_hits]))
+            hooks.fire_background(
+                Event.INJECTION_FLAGGED,
+                user_id=user_id,
+                source=resolved["source"],
+                file_path="<tool_search_hit>",
+                chunk_index=None,
+                severity="medium",
+                action="replace" if outcome.replaced else "flag",
+                pattern_hits=outcome.pattern_hits,
+                sanitised_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                stage="tool_result",
+                text_probe=redact_for_log(body_plain),
+            )
+        if outcome.replaced:
+            _log.info(
+                "context rescan: passage left out (rules=%s, source=search_files)",
+                ",".join(outcome.pattern_hits),
+            )
+        resolved = {**resolved, "pattern_hits": hits}
+
+    return wrap_retrieved_chunk(body_plain, resolved, injection_flagged=bool(hits))
+
+
+# How much of a document found by its name the model gets. A first hit with every word is the
+# file that was asked for, and read_file cannot open uploads, so this text is all it can read;
+# every other name match gets the second, shorter cut (LUM-173).
+_NAMED_TEXT_CHARS = (3000, 500)
+
+
+def _named_documents(query: str, *, user_id: str) -> list[dict]:
+    """Up to two documents whose name matches ``query``, with their opening text.
+
+    Mails stand under their subject and are often newer than a file of the same name, so
+    they come after the other documents that match as many words.
+
+    A document with every word scores 1.0, one with only some 0.0; the caller puts the
+    latter after the content results. The name goes inside the text, so it is scanned and
+    wrapped with it: for an email attachment it is the sender's words. Any failure is logged
+    and gives no results.
+    """
+    try:
+        from services.asked_documents import _LOOKUP_LIMIT
+        from services.chat_attachments import library_text
+        from services.document_names import find_by_name
+        from services.document_names import name_words
+        from services.documents import display_name_for
+        from services.routing import DataClass
+        from services.routing import classify_paths
+        from services.search import _caller_context
+
+        hits = find_by_name(
+            _caller_context(user_id),
+            name_words(query),
+            limit=_LOOKUP_LIMIT,
+            readable_only=True,
+        )
+        labels = classify_paths([h.file_path for h in hits], user_id=user_id)
+        hits.sort(
+            key=lambda h: (
+                not h.all_words,
+                0 if h.all_words else -h.whole_words,
+                labels.get(h.file_path) == DataClass.email,
+            )
+        )
+        results = []
+        for i, doc in enumerate(hits[: len(_NAMED_TEXT_CHARS)]):
+            cap = _NAMED_TEXT_CHARS[0 if i == 0 and doc.all_words else 1]
+            name = display_name_for({"display_name": doc.display_name, "file_path": doc.file_path})
+            text, _ = library_text(doc, max_chars=cap)
+            body = _tool_body_from_chunk(
+                f"File name: {name}\n{text or ''}",
+                {"file_path": doc.file_path, "scope": doc.scope},
+                user_id=user_id,
+                max_chars=cap,
+            )
+            results.append(
+                {
+                    "path": doc.file_path,
+                    "text": body,
+                    "score": 1.0 if doc.all_words else 0.0,
+                    "matched": "name",
+                }
+            )
+        return results
+    except Exception as exc:  # noqa: BLE001 - the content results still answer
+        _log.warning("search_files: name lookup failed (%s)", type(exc).__name__)
+        return []
 
 
 def _search_files(
@@ -119,10 +207,11 @@ def _search_files(
     auto_rag_point_ids: set[str] | None = None,
 ) -> str:
     query = input_.get("query", "")
+    named = _named_documents(query, user_id=user_id)
     try:
         from services.search import semantic_search
 
-        results = semantic_search(query, limit=5, user_id=user_id)
+        results = semantic_search(query, limit=5, user_id=user_id, name_fallback=False)
         filtered = []
         for r in results:
             if (
@@ -132,21 +221,23 @@ def _search_files(
             ):
                 continue
             filtered.append(r)
-        return json.dumps(
-            {
-                "results": [
-                    {
-                        "path": r.file_path,
-                        "text": _tool_body_from_chunk(r.chunk_text, r.metadata, user_id=user_id),
-                        "score": r.score,
-                    }
-                    for r in filtered
-                ],
-                "count": len(filtered),
-            }
+        found = (
+            [n for n in named if n["score"]]
+            + [
+                {
+                    "path": r.file_path,
+                    "text": _tool_body_from_chunk(r.chunk_text, r.metadata, user_id=user_id),
+                    "score": r.score,
+                }
+                for r in filtered
+            ]
+            + [n for n in named if not n["score"]]
         )
+        return json.dumps({"results": found, "count": len(found)})
     except Exception:
         _log.exception("Semantic search failed, falling back to filename search")
+        if named:
+            return json.dumps({"results": named, "count": len(named)})
         return _fallback_search(query, user_id=user_id)
 
 
@@ -182,6 +273,8 @@ def _query_entity(input_: dict, *, user_id: str) -> str:
         from visibility import visible_filter
         from visibility import visible_qdrant_filter
 
+        from services import entities as _entities
+
         ctx = UserContext(user_id=user_id)
         vis_clause, vis_params = visible_filter(ctx)
         # LUM-966: an entry the member hid (or deleted) is not found here.
@@ -191,8 +284,11 @@ def _query_entity(input_: dict, *, user_id: str) -> str:
             "FROM entities "
             f"WHERE {vis_clause} AND {hidden_clause} "
             "  AND (lower(name) = lower(%s) "
-            "       OR lower(%s) = ANY(SELECT lower(a) FROM unnest(aliases) a))",
-            (*vis_params, *hidden_params, name, name),
+            "       OR lower(%s) = ANY(SELECT lower(a) FROM unnest(aliases) a)) "
+            # LUM-968: after a split two entries answer to one name; pick one the same way
+            # extraction does (exact name, then mentions, then id).
+            + _entities.ENTRY_FOR_FORM_ORDER_SQL,
+            (*vis_params, *hidden_params, name, name, name),
         )
 
         if row:
@@ -316,6 +412,18 @@ def _fallback_search(query: str, *, user_id: str) -> str:
     return json.dumps({"results": hits, "count": len(hits)})
 
 
+def _family_folder_root() -> list[str]:
+    """The family folder, which may lie outside ``INGEST_PATHS`` (LUM-891)."""
+    from services import family_folder
+
+    try:
+        settings = family_folder.get_settings()
+    except Exception:
+        _log.warning("read_file: family folder setting could not be read", exc_info=True)
+        return []
+    return [settings.path] if settings and settings.path else []
+
+
 def _read_file(input_: dict, *, user_id: str) -> str:
     """Read a library file the caller could also find through search.
 
@@ -333,6 +441,8 @@ def _read_file(input_: dict, *, user_id: str) -> str:
 
     path = input_.get("path", "")
     roots = config.get_effective_ingest_paths()
+    if roots:
+        roots = [*roots, *_family_folder_root()]
     resolved = Path(path).resolve()
     if roots:
         if not _resolved_path_under_any_root(resolved, roots):
@@ -361,12 +471,119 @@ def _read_file(input_: dict, *, user_id: str) -> str:
         return json.dumps({"error": "Access denied: file is not in your library", "path": path})
 
     try:
-        with open(resolved, "r", encoding="utf-8", errors="ignore") as f:
+        with open_text(resolved) as f:
             content = f.read(3000)
         truncated = len(content) >= 3000
+        content = storable(content)  # no zero characters for the model
         return json.dumps({"content": content, "truncated": truncated, "path": path})
     except Exception as e:
         return json.dumps({"error": str(e), "path": path})
+
+
+# --- LUM-908: read the house -----------------------------------------------------------
+# The handlers are thin: services.house does every read, every cap and all the wording. A
+# failure becomes a fixed string; no exception text, address or token reaches the model.
+
+_HOUSE_NOTES = {
+    "auth": "Home Assistant refused the saved token",
+    "credential_unavailable": (
+        "the saved Home Assistant details can't be read; an admin should save them again"
+    ),
+}
+
+
+def _house_failure(exc: Exception) -> str:
+    from services.house import BadWindow
+    from services.house import HouseBusy
+    from services.house import HouseNotConnected
+    from services.house import HouseReadError
+
+    if isinstance(exc, HouseNotConnected):
+        return json.dumps({"error": "house_not_connected"})
+    if isinstance(exc, HouseBusy):
+        return json.dumps({"error": "house_busy"})
+    if isinstance(exc, BadWindow):
+        _log.debug("house tool: bad arguments")
+        return json.dumps({"error": "bad_arguments", "detail": str(exc)})
+    body: dict = {"error": "house_read_failed"}
+    if isinstance(exc, HouseReadError):
+        note = _HOUSE_NOTES.get(exc.code)
+        if note:
+            body["note"] = note
+    _log.warning("house tool failed (%s)", type(exc).__name__)
+    return json.dumps(body)
+
+
+def _house_arg(input_: dict, key: str) -> str | None:
+    value = input_.get(key)
+    if value is None or isinstance(value, str):
+        return value
+    raise _BadHouseArgument(key)
+
+
+class _BadHouseArgument(Exception):
+    def __init__(self, key: str) -> None:
+        super().__init__(key)
+        self.key = key
+
+
+def _name_list(value: object) -> object:
+    """``things`` as a list. Small models send one name, or the list written as text."""
+    if value is None:
+        return []
+    if not isinstance(value, str):
+        return value
+    text = value.strip()
+    if text.startswith("["):
+        try:
+            return ast.literal_eval(text)  # reads ["garage"] and ['garage'] alike
+        except (ValueError, SyntaxError, MemoryError, RecursionError):
+            return value
+    return [text] if text else []
+
+
+def _house_state(input_: dict, *, user_id: str) -> str:
+    from services import house
+
+    things = _name_list(input_.get("things"))
+    if not isinstance(things, list) or not all(isinstance(t, str) for t in things):
+        return json.dumps({"error": "bad_arguments", "detail": "things must be a list of names"})
+    try:
+        speaker = is_speaker(user_id)
+        view = {"speaker_view": True} if speaker else {}  # LUM-907: D-H4 allowlist
+        result = house.read_state(things[:5], **view)
+        if speaker:
+            _speaker_note_read(result.personal_only)
+        return house.render_state(result)
+    except Exception as exc:  # noqa: BLE001 — every failure becomes a fixed string
+        return _house_failure(exc)
+
+
+def _house_timeline(input_: dict, *, user_id: str) -> str:
+    from services import house
+
+    try:
+        args = {k: _house_arg(input_, k) for k in ("window", "about", "start", "end")}
+    except _BadHouseArgument as bad:
+        return json.dumps({"error": "bad_arguments", "detail": f"{bad.key} must be text"})
+    try:
+        speaker = is_speaker(user_id)
+        view = {"speaker_view": True} if speaker else {}
+        result = house.timeline(**args, **view)
+        if speaker:
+            _speaker_note_read(result.personal_only)
+        return house.render_timeline(result)
+    except Exception as exc:  # noqa: BLE001
+        return _house_failure(exc)
+
+
+def _house_available() -> bool:
+    from services.house.connection import house_available
+
+    return house_available()
+
+
+HOUSE_UNAVAILABLE = "Home Assistant is not connected"
 
 
 TOOL_SPECS: list[ToolSpec] = [
@@ -378,8 +595,9 @@ TOOL_SPECS: list[ToolSpec] = [
         definition={
             "name": "search_files",
             "description": (
-                "Semantic search over indexed files. Returns the top 5 "
-                "matching text chunks with file paths and relevance scores. "
+                "Search the household's documents by content and by file name. Returns up "
+                "to 2 documents whose name matches, with their opening text, and the top 5 "
+                "matching text chunks, with file paths and relevance scores. "
                 "Use a single broad query — do not call repeatedly with "
                 "slight variations. Use read_file to inspect a specific result."
             ),
@@ -444,6 +662,97 @@ TOOL_SPECS: list[ToolSpec] = [
         },
         handler=_query_entity,
     ),
+    ToolSpec(
+        name="house_state",
+        connector="homeassistant",
+        action_type="house_state",
+        is_write=False,
+        definition={
+            "name": "house_state",
+            "description": (
+                "Current state of things in the home from Home Assistant: locks, doors, the "
+                "garage, the alarm, lights, temperatures. Give the things you were asked about "
+                "by name. "
+                "With no names it returns the locks, doors, garage and alarm: do that for "
+                "'did I lock up?' or 'is everything closed?'. Use names for questions like "
+                "'is the garage open?'. Call it for every question about how things are now: "
+                "what was said earlier, in this chat or another, is out of date."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "things": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "maxItems": 5,
+                        "description": (
+                            "Names of things, for example 'garage' or 'front door'. "
+                            "Leave empty for locks, doors, garage and alarm."
+                        ),
+                    }
+                },
+            },
+        },
+        handler=_house_state,
+        available=_house_available,
+        unavailable_reason=HOUSE_UNAVAILABLE,
+    ),
+    ToolSpec(
+        name="house_timeline",
+        connector="homeassistant",
+        action_type="house_timeline",
+        is_write=False,
+        definition={
+            "name": "house_timeline",
+            "description": (
+                "What happened at home in a period, from Home Assistant's logbook and the "
+                "cameras, already summarised. One call answers 'what happened overnight?' "
+                "or 'who came to the door this afternoon?'."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "window": {
+                        "type": "string",
+                        "enum": [
+                            "overnight",
+                            "today",
+                            "yesterday",
+                            "this_morning",
+                            "this_afternoon",
+                            "this_evening",
+                            "last_hour",
+                            "last_24_hours",
+                        ],
+                        "description": (
+                            "The period asked about. Default last_24_hours. "
+                            "Ignored when start is given."
+                        ),
+                    },
+                    "about": {
+                        "type": "string",
+                        "description": (
+                            "Optional: one thing, camera, or kind of detection "
+                            "(for example 'front door', 'driveway', 'person')."
+                        ),
+                    },
+                    "start": {
+                        "type": "string",
+                        "description": (
+                            "Optional local start time, YYYY-MM-DDTHH:MM. Overrides window."
+                        ),
+                    },
+                    "end": {
+                        "type": "string",
+                        "description": "Optional local end time, YYYY-MM-DDTHH:MM. Default now.",
+                    },
+                },
+            },
+        },
+        handler=_house_timeline,
+        available=_house_available,
+        unavailable_reason=HOUSE_UNAVAILABLE,
+    ),
 ]
 
 TOOLS = [spec.definition for spec in TOOL_SPECS]
@@ -456,31 +765,139 @@ _STEP_LABELS = {
     "search_files": "Searched your files",
     "read_file": "Read a file",
     "query_entity": "Looked up what Lumogis knows",
+    "house_state": "Looked at the house",
+    "house_timeline": "Read what happened at home",
+    "house_act": "Operated a device",
+    "ask_in_lumogis": "Said to ask in Lumogis",
+    "recall_chats": "Looked at your earlier chats",
 }
+_SPEAKER_SURFACE = (
+    "ha_endpoint"  # services.speaker.SURFACE, here so tools.py imports no speaker code
+)
 # The label of a name neither Core nor a capability defines (the name is model text).
 UNKNOWN_TOOL_LABEL = "Used a tool"
 
 
-def tool_step(name: str) -> tuple[str, bool]:
+def _speaker_note_read(personal_only: bool) -> None:
+    """Tell the speaker turn whether this house read found only personal things."""
+    from services.speaker.tools import note_house_read  # local: no speaker import at load
+
+    note_house_read(personal_only)
+
+
+def _speaker_specs(surface: str | None) -> tuple[ToolSpec, ...]:
+    """The speaker-only specs, and only on the Home Assistant speaker surface (LUM-907)."""
+    if surface != _SPEAKER_SURFACE:
+        return ()
+    from services.speaker.tools import SPEAKER_TOOL_SPECS
+
+    return SPEAKER_TOOL_SPECS
+
+
+def _lookup(name: str, surface: str | None = None) -> "ToolSpec | OopCapabilityToolRoute | None":
+    """The in-process spec, else (on the speaker surface) a speaker-only spec, else this
+    request's capability route, else None. The speaker surface has no capability routes."""
+    spec = next((s for s in TOOL_SPECS if s.name == name), None)
+    if spec is not None:
+        return spec
+    spec = next((s for s in _speaker_specs(surface) if s.name == name), None)
+    if spec is not None:
+        return spec
+    if surface == _SPEAKER_SURFACE:
+        return None
+    from services.unified_tools import OOP_TOOL_ROUTES
+
+    return (OOP_TOOL_ROUTES.get() or {}).get(name)
+
+
+def tool_safety(name: str, *, surface: str | None = None) -> ToolSafety | None:
+    """What the chat taint check needs to know about *name* (LUM-976), or None if unknown."""
+    found = _lookup(name, surface)
+    if isinstance(found, ToolSpec):
+        return ToolSafety(
+            name=found.name,
+            connector=found.connector,
+            action_type=found.action_type,
+            is_write=bool(found.is_write),
+            egress=bool(found.egress),
+            arg_policy=dict(found.arg_policy or {}),
+        )
+    if found is not None:
+        return ToolSafety(
+            name=found.tool_name,
+            connector=found.connector,
+            action_type=found.action_type,
+            is_write=bool(found.is_write),
+            egress=bool(found.external_endpoints),
+            arg_policy={},
+        )
+    return None
+
+
+def result_is_core_text(name: str, *, surface: str | None = None) -> bool:
+    """Is the result of *name* Core's own words (LUM-907)? Never true for an unknown name."""
+    found = _lookup(name, surface)
+    return isinstance(found, ToolSpec) and bool(found.result_is_core_text)
+
+
+def specs_for_names(names: frozenset[str] | set[str], *, surface: str | None) -> list[ToolSpec]:
+    """The available specs among *names*, in registry order (speaker-only ones after Core's)."""
+    pool = [*TOOL_SPECS, *_speaker_specs(surface)]
+    return [s for s in pool if s.name in names and spec_available(s)]
+
+
+def tool_step(name: str, *, surface: str | None = None) -> tuple[str, bool]:
     """(label, writes) for a tool call, for the "how Lumogis answered" step list.
 
     An unknown tool is ``("Used a tool", True)``: the loop cannot tell whether it writes,
     so it says it might (the safe side for a later "warn before regenerating a write").
     """
-    spec = next((s for s in TOOL_SPECS if s.name == name), None)
-    if spec is not None:
-        return _STEP_LABELS.get(name, "Used a Lumogis tool"), bool(spec.is_write)
-    from services.unified_tools import OOP_TOOL_ROUTES
-
-    route = (OOP_TOOL_ROUTES.get() or {}).get(name)
-    if route is not None:
-        return "Used a connected tool", bool(route.is_write)
+    found = _lookup(name, surface)
+    if isinstance(found, ToolSpec):
+        return _STEP_LABELS.get(name, "Used a Lumogis tool"), bool(found.is_write)
+    if found is not None:
+        return "Used a connected tool", bool(found.is_write)
     return UNKNOWN_TOOL_LABEL, True
 
 
-def _check_permission(connector: str, action_type: str, is_write: bool, *, user_id: str) -> bool:
+def spec_available(spec: ToolSpec) -> bool:
+    """Is this tool usable right now? A spec with no ``available`` predicate always is."""
+    if spec.available is None:
+        return True
+    try:
+        return bool(spec.available())
+    except Exception:  # noqa: BLE001 — a failing check hides the tool, never breaks a chat
+        _log.warning("tool availability check failed for %s", spec.name, exc_info=True)
+        return False
+
+
+def offered_tool_specs(user_id: str | None = None) -> list[ToolSpec]:
+    """The in-process specs the model may be offered now (``user_id`` is reserved)."""
+    del user_id
+    return [s for s in TOOL_SPECS if spec_available(s)]
+
+
+def offered_tool_definitions(user_id: str | None = None) -> list[dict]:
+    """:data:`TOOLS` itself when every tool is available, else a filtered copy."""
+    specs = offered_tool_specs(user_id)
+    if len(specs) == len(TOOL_SPECS):
+        return TOOLS
+    return [s.definition for s in specs]
+
+
+def unconditional_tool_definitions() -> list[dict]:
+    """The tools with no ``available`` check: the fail-closed list when the check itself
+    could not run, so a gated tool (the house tools) is never offered unchecked."""
+    return [s.definition for s in TOOL_SPECS if s.available is None]
+
+
+def _check_permission(
+    connector: str, action_type: str, is_write: bool, *, user_id: str, force_ask: bool = False
+) -> bool:
     from permissions import check_permission
 
+    if force_ask:
+        return check_permission(connector, action_type, is_write, user_id=user_id, force_ask=True)
     return check_permission(connector, action_type, is_write, user_id=user_id)
 
 
@@ -490,8 +907,27 @@ def run_tool(
     *,
     user_id: str,
     auto_rag_point_ids: set[str] | None = None,
+    route_guard: "ToolRouteGuard | None" = None,
+    force_ask_reason: str | None = None,
+    surface: str | None = None,
 ) -> str:
     """Look up ToolSpec, check permission, execute handler.
+
+    ``surface`` (LUM-907, keyword-only): ``"ha_endpoint"`` on a Home Assistant speaker turn,
+    where the speaker-only tools are found and **no capability route is ever tried**. With no
+    surface (Lumogis Web, MCP, the legacy route) this is today's code path, unchanged.
+
+    ``force_ask_reason`` (LUM-976, keyword-only): the chat taint check escalated this
+    sensitive call to Ask. It is **never run** in v1, whatever the permission check
+    answers: the check is made as a write (``is_write=True, force_ask=True``, so the
+    ``action_log`` row exists even for an egress read) and the result is the fixed
+    ``needs_approval`` payload, without the guards (Core text). An approval path comes with
+    a later explicit parameter, not with a permissive check answer.
+
+    ``route_guard`` (LUM-878, keyword-only) is the chat router's per-request guard: it
+    runs after ``guard_tool_result`` at both return sites and labels the result (and,
+    for an Auto request that went online, withholds a kept-local one). ``None`` leaves
+    the result as it was.
 
     ``user_id`` is keyword-only and **required** in Phase 3 — tool calls
     fan out to per-user data stores and must carry the caller's identity
@@ -508,12 +944,36 @@ def run_tool(
 
     spec = next((s for s in TOOL_SPECS if s.name == name), None)
     if spec is None:
+        spec = next((s for s in _speaker_specs(surface) if s.name == name), None)
+    if spec is None and surface == _SPEAKER_SURFACE:
+        return json.dumps({"error": f"Unknown tool: {name}"})
+    if spec is None:
         from services.unified_tools import try_run_oop_capability_tool
 
-        oop_out = try_run_oop_capability_tool(name, input_, user_id=user_id)
+        oop_kw = {"force_ask_reason": force_ask_reason} if force_ask_reason is not None else {}
+        oop_out = try_run_oop_capability_tool(name, input_, user_id=user_id, **oop_kw)
         if oop_out is not None:
-            return guard_tool_result(oop_out, user_id=user_id, tool_name=name)
+            if force_ask_reason is not None and is_needs_approval_result(oop_out):
+                return oop_out
+            guarded = guard_tool_result(oop_out, user_id=user_id, tool_name=name)
+            if route_guard is not None:
+                guarded = route_guard.apply(name, guarded, user_id=user_id)
+            return guarded
         return json.dumps({"error": f"Unknown tool: {name}"})
+
+    if not spec_available(spec):
+        # A model that names the tool from history must not reach the network (LUM-908).
+        return json.dumps({"error": "tool_unavailable", "detail": spec.unavailable_reason})
+    if spec.runs_as is not None:
+        user_id = spec.runs_as
+    if force_ask_reason is not None:
+        try:
+            _check_permission(
+                spec.connector, spec.action_type, True, user_id=user_id, force_ask=True
+            )
+        except Exception as exc:  # noqa: BLE001 - only the audit row is lost; the call stays unrun
+            _log.warning("forced permission check failed: %s", type(exc).__name__)
+        return needs_approval_result(spec.name, force_ask_reason)
 
     if not _check_permission(spec.connector, spec.action_type, spec.is_write, user_id=user_id):
         return json.dumps(
@@ -530,7 +990,19 @@ def run_tool(
     else:
         raw = spec.handler(input_, user_id=user_id)
 
-    return guard_tool_result(raw, user_id=user_id, tool_name=name)
+    # LUM-976: search_files scans each chunk itself (same switch condition as
+    # _tool_body_from_chunk), so a chunk that is merely flagged must not blank the result.
+    # Known limit: a pre_wrapped chunk and the filename fallback skip that scan yet count as
+    # scanned here; ingest never sets pre_wrapped.
+    prescanned = (
+        spec.name == "search_files"
+        and config.is_injection_sanitiser_enabled()
+        and config.get_injection_context_rescan()
+    )
+    guarded = guard_tool_result(raw, user_id=user_id, tool_name=name, prescanned=prescanned)
+    if route_guard is not None:
+        guarded = route_guard.apply(name, guarded, user_id=user_id)
+    return guarded
 
 
 def _add_plugin_tool(spec: ToolSpec) -> None:

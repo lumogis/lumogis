@@ -206,6 +206,7 @@ describe("turning sending on", () => {
     // "you can try again later" fallback.
     for (const [code, expected] of [
       ["smtp_host_required", "sending server's address and port"],
+      ["smtp_host_not_allowed", "isn't allowed to connect to that sending server's address"],
       ["app_password_required", "A sending password is needed"],
       ["rate_limited", "Too many attempts"],
     ] as const) {

@@ -74,7 +74,9 @@ def complete_folder_scan(*, total_files: int, ingested: int, skipped: int, error
 
 
 def _file_index_count() -> int:
-    owner = config.get_ingest_paths_owner_user_id()
+    from services import family_folder
+
+    owner = family_folder.library_owner()
     if not owner:
         return 0
     try:

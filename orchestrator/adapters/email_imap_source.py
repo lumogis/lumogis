@@ -19,7 +19,9 @@ full-ingest) are fetched with ``BODY.PEEK[…]`` so ``\\Seen`` is never set.
 from __future__ import annotations
 
 import email
+import hashlib
 import logging
+import re
 import time
 import uuid
 from dataclasses import dataclass
@@ -27,7 +29,10 @@ from dataclasses import field as dc_field
 from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
+from email.header import Header
 from email.message import Message
+from email.utils import getaddresses
+from email.utils import parseaddr
 from typing import TYPE_CHECKING
 
 from actions.errors import PermanentActionError
@@ -35,6 +40,8 @@ from models.signals import Signal
 from models.signals import SourceConfig
 from services.egress_guard import EgressBlockedError
 from services.egress_guard import imap_egress_scope
+from services.text_safety import header_text
+from services.text_safety import raw_text
 
 from services import email_credentials
 
@@ -158,9 +165,9 @@ _MAX_EMAIL_BODIES_PER_TICK = 50
 # Bounded socket timeout for the synchronous write path so a slow/hung IMAP
 # server cannot block the request thread indefinitely (LUM-623).
 _WRITE_TIMEOUT_SECONDS = 30
-# LUM-705: the same bound for SYNCHRONOUS, user-triggered read paths
-# (`fetch_thread_headers`). `_connect`'s timeout defaults to None, which is
-# fine for the background poller but not for a route the user is waiting on:
+# LUM-705: a shorter bound for SYNCHRONOUS, user-triggered read paths
+# (`fetch_thread_headers`). Without a timeout `_connect` gets the transport's
+# default, which suits the background poller but not a route the user waits on:
 # a REFUSED connection fails fast, but a HUNG one — a host that accepts TCP
 # and never answers — would block the request thread indefinitely and the
 # caller's degrade-to-plain-Reply path would never run.
@@ -174,7 +181,73 @@ _READ_TIMEOUT_SECONDS = 30
 # proposition from 50 MiB under CVE-2025-6069's quadratic behaviour.
 _MAX_BODY_BYTES = 1_048_576
 
-_HEADER_FIELDS = ("From", "Subject", "Date", "Message-ID", "List-Unsubscribe")
+# Usual names of the folders a provider fills or empties by itself, for servers that don't
+# mark them. Lumogis never files mail into one.
+_SPECIAL_NAMES = frozenset(
+    {
+        "inbox",
+        "sent",
+        "sent items",
+        "sent messages",
+        "drafts",
+        "trash",
+        "deleted items",
+        "deleted messages",
+        "junk",
+        "junk e-mail",
+        "junk email",
+        "spam",
+        "bulk mail",
+        "all mail",
+        "[gmail]",
+    }
+)
+
+
+def unfold_message_id(value: str | None) -> str:
+    """A ``Message-ID`` folded over two lines carries its line break; take it out."""
+    return re.sub(r"[\r\n]+", "", str(value or "")).strip()
+
+
+def _sender_as_read(value) -> str:
+    """``From`` as text, with a raw 8-bit name readable and the address as it was.
+
+    Encoded words stay: an address may only be read from the header as it was sent.
+    """
+    text = str(value)
+    if isinstance(value, Header):
+        readable = raw_text(value)
+        # The sender is read with parseaddr, which can see another address than getaddresses.
+        same = [a for _, a in getaddresses([readable])] == [a for _, a in getaddresses([text])]
+        if same and parseaddr(readable)[1] == parseaddr(text)[1]:
+            return readable
+    return text
+
+
+def is_special_name(path: str) -> bool:
+    """Whether ``path`` is INBOX or the usual name of a special folder."""
+    name = re.sub(r"^(inbox[./]|\[gmail\]/|\[google mail\]/)", "", path.casefold())
+    return name in _SPECIAL_NAMES
+
+
+def _names(values) -> set[str]:
+    """Labels or flags off the server, comparable without regard to case."""
+    return {
+        (v.decode("utf-8", "replace") if isinstance(v, (bytes, bytearray)) else str(v)).casefold()
+        for v in values or ()
+    }
+
+
+_HEADER_FIELDS = (
+    "From",
+    "Reply-To",
+    "Subject",
+    "Date",
+    "Message-ID",
+    "List-Unsubscribe",
+    "List-Id",
+    "Precedence",
+)
 _HEADER_FETCH_KEY = "BODY.PEEK[HEADER.FIELDS (%s)]" % " ".join(h.upper() for h in _HEADER_FIELDS)
 _HEADER_RESP_KEY = b"BODY[HEADER.FIELDS (%s)]" % b" ".join(
     h.upper().encode() for h in _HEADER_FIELDS
@@ -282,19 +355,15 @@ class EmailImapSource:
 
     # ---- metadata poll ------------------------------------------------
 
-    def poll(
-        self, *, since: str | None = None, reseed_on_uidvalidity_change: bool = False
-    ) -> list[Signal]:
+    def poll(self, *, since: str | None = None) -> list[Signal]:
         """Fetch new-mail metadata since ``since``; return Signal objects.
 
         Does not persist anything. Sets :attr:`result_cursor` to the advanced
         cursor (``"{uidvalidity}:{max_uid}"``) for the caller to store.
 
-        ``reseed_on_uidvalidity_change`` — the driver passes ``True`` for
-        import-scope-bearing sources (``import_state IS NOT NULL``): on a server
-        UIDVALIDITY change, re-seed the watermark to the current max UID
-        (``UIDNEXT - 1``) instead of re-draining from 0, so a "just_new"/"last_30d"
-        mailbox does not silently re-import its whole history (LUM-644).
+        A cursor that no longer belongs to the mailbox (another UIDVALIDITY, or a
+        number at or above UIDNEXT) starts again at the newest mail (``UIDNEXT - 1``),
+        so a renumbered mailbox is not imported again from the beginning.
         """
         prev_uidvalidity, last_uid = _parse_cursor(since)
         client = self._connect()
@@ -302,22 +371,21 @@ class EmailImapSource:
             folder = client.select_folder("INBOX", readonly=True)
             uidvalidity = int(folder.get(b"UIDVALIDITY") or folder.get("UIDVALIDITY") or 0)
 
-            # UIDVALIDITY changed → the server reassigned UIDs. Reset the
-            # watermark and re-seed rather than trusting stale UIDs (which would
-            # otherwise collide in the dedup url and silently drop new mail).
-            if prev_uidvalidity is not None and uidvalidity != prev_uidvalidity:
+            # The server numbered the mailbox afresh: the stored number would miss new
+            # mail, or take all old mail for new.
+            uidnext = int(folder.get(b"UIDNEXT") or folder.get("UIDNEXT") or 0)
+            if prev_uidvalidity is not None and (
+                uidvalidity != prev_uidvalidity or (uidnext and last_uid >= uidnext)
+            ):
                 _log.warning(
-                    "imap_uidvalidity_reset source_id=%s old=%s new=%s reseed=%s",
+                    "imap_uidvalidity_reset source_id=%s old=%s new=%s stored=%s uidnext=%s",
                     self.source.id,
                     prev_uidvalidity,
                     uidvalidity,
-                    reseed_on_uidvalidity_change,
+                    last_uid,
+                    uidnext,
                 )
-                if reseed_on_uidvalidity_change:
-                    uidnext = int(folder.get(b"UIDNEXT") or folder.get("UIDNEXT") or 1)
-                    last_uid = max(uidnext - 1, 0)
-                else:
-                    last_uid = 0
+                last_uid = max(uidnext - 1, 0)
 
             raw_uids = client.search(["UID", f"{last_uid + 1}:*"])
             # ``{cursor+1}:*`` collapses to the highest UID when nothing is new
@@ -570,7 +638,7 @@ class EmailImapSource:
           unparsed if they are over.
         * **A connect timeout.** This is a synchronous, user-triggered read, so
           it takes ``_READ_TIMEOUT_SECONDS`` like ``fetch_thread_headers`` —
-          not the attachment path's bare ``_connect()``, whose ``None`` default
+          not the attachment path's bare ``_connect()``, whose longer default
           suits the background sweep that also drives it. A host that accepts
           TCP and never answers would otherwise hold the request thread open.
         """
@@ -1128,7 +1196,12 @@ class EmailImapSource:
             except Exception:
                 transport_failed = True
                 continue
-            if len(hits) > 1:
+            try:
+                differ = len(hits) > 1 and not self._exact_copies(client, hits)
+            except Exception:
+                # The mail is here; another folder could only hold a different one.
+                return None, True
+            if differ:
                 # `Message-ID` is authored by the sender and nothing enforces its
                 # uniqueness, so a second message can legitimately-looking carry
                 # an existing one. Picking a hit would serve THOSE bytes under
@@ -1154,11 +1227,10 @@ class EmailImapSource:
     def _search_message_ids(client, message_id: str | None) -> list[int]:
         """ALL UIDs in the selected folder matching ``message_id``.
 
-        Deliberately not ``_search_message_id``, whose contract is "first hit,
-        only safe where *any* match is the question". Serving bytes is a
-        which-exact-message question, so the caller needs the count to refuse an
-        ambiguous answer.
+        Serving bytes is a which-exact-message question, so the caller needs the
+        count to refuse an ambiguous answer.
         """
+        message_id = unfold_message_id(message_id)
         if not message_id:
             return []
         hits = client.search(["HEADER", "Message-ID", message_id]) or []
@@ -1373,32 +1445,53 @@ class EmailImapSource:
         if "MOVE" in caps:
             client.move([uid], target)
         elif "UIDPLUS" in caps:
-            # Idempotency: a prior transient-failed attempt may have COPYed
-            # already — don't duplicate. Check target, then re-select the source
-            # so the delete+expunge act on the origin folder.
-            already = self._message_in_folder(client, target, message_id)
-            client.select_folder(mailbox, readonly=False)
-            if not already:
-                client.copy([uid], target)
-            client.add_flags([uid], ["\\Deleted"])
-            client.expunge([uid])
+            self._copy_then_expunge(client, uid, mailbox, target, message_id)
         else:
             raise PermanentActionError("unsupported_move", "server lacks MOVE and UIDPLUS")
         return {"op": "move", "mailbox": mailbox, "message_id": message_id, "target": target}
 
+    def _copy_then_expunge(self, client, uid, source, dest, message_id) -> None:
+        """Move one message on a server without MOVE; ``source`` is selected.
+
+        A retry after a failed delete must not add another copy, so COPY is left
+        out when ``dest`` already holds the same bytes. The same Message-ID alone
+        is not enough: it may be a different message, lost by the expunge.
+        """
+        if not self._has_identical(client, uid, source, dest, message_id):
+            client.copy([uid], dest)
+        client.add_flags([uid], ["\\Deleted"])
+        client.expunge([uid])
+
+    @staticmethod
+    def _has_identical(client, uid, source, dest, message_id) -> bool:
+        """Does ``dest`` hold these exact bytes, not marked for deletion?"""
+        if dest == source:
+            return False
+        client.select_folder(dest, readonly=True)
+        hits = client.search(["HEADER", "Message-ID", message_id])
+        there = client.fetch(hits, ["FLAGS", "BODY.PEEK[]"]) if hits else {}
+        client.select_folder(source, readonly=False)
+        if not there:
+            return False
+        body = (client.fetch([uid], ["BODY.PEEK[]"]).get(uid) or {}).get(b"BODY[]")
+        return body is not None and any(
+            m.get(b"BODY[]") == body and b"\\Deleted" not in m.get(b"FLAGS", ())
+            for m in there.values()
+        )
+
     # ---- LUM-645 systematic organization ------------------------------
     # A dedicated path (separate from LUM-623's user-approved apply_writeback) that
     # applies Lumogis's category classification as mailbox organization:
-    #  * label  -> Gmail nested label `Lumogis/<label>` (X-GM-EXT-1), else IMAP
-    #              keyword ATOM `Lumogis_<slug>` (RFC 3501 flags are atoms — no
-    #              spaces/parens; imapclient does not quote the flags path), else
-    #              needs_folder_move.
-    #  * move   -> ensure the `Lumogis<delim><label>` folder exists (server's own
-    #              hierarchy delimiter, not a literal '/'), then MOVE/UIDPLUS.
+    #  * label  -> Gmail labels named like the folders (X-GM-EXT-1), else IMAP keyword
+    #              ATOMs `Lumogis_<slug>` (RFC 3501 flags are atoms — no spaces/parens;
+    #              imapclient does not quote the flags path), else needs_folder_move.
+    #  * move   -> MOVE/UIDPLUS into the folder ``services.email_folders`` chose.
     # Returns a reverse token compatible with reverse_writeback (op/mailbox/
     # message_id/target[/flag]); the exact `target` written is recorded so the
-    # ledger reversal removes the identical artifact.
+    # ledger reversal removes the identical artifact, and `added` lists what was not
+    # there before, so that it never takes off a label the user had put on.
 
+    # Only for keywords, and to recognise the folders of earlier versions.
     _ORGANIZE_PARENT = "Lumogis"
 
     @staticmethod
@@ -1407,6 +1500,104 @@ class EmailImapSource:
         base = slug or "".join(ch for ch in (label or "").lower() if ch.isalnum() or ch == "_")
         base = base or "cat"
         return f"{EmailImapSource._ORGANIZE_PARENT}_{base}"
+
+    @classmethod
+    def organize_label_target(cls, kind: str, slug: str, path: str) -> str:
+        """The name a label gets on the server: ``kind`` is 'gmail' or 'keyword'."""
+        if kind == "keyword":
+            return cls._to_keyword_atom(slug, path)
+        return path
+
+    def labels_need_folders(self, client) -> bool:
+        """On Gmail a label is a folder; elsewhere it is a keyword on the mail."""
+        return "X-GM-EXT-1" in self._capabilities(client)
+
+    def _namespace_prefix(self, client) -> str:
+        """Where the user's own folders live, e.g. ``INBOX.``; mostly empty."""
+        if "NAMESPACE" not in self._capabilities(client):
+            return ""
+        personal = client.namespace()[0]
+        return personal[0][0] if personal else ""
+
+    def folder_name(self, client, parts: list[str], parent: str = "") -> str:
+        """The server's full name for a folder of these parts, inside ``parent``."""
+        delim = self._hierarchy_delimiter(client)
+        unsafe = f'[{re.escape(delim)}/%*"]'
+        safe = []
+        for part in parts:
+            if not part or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in part):
+                raise PermanentActionError("bad_label", "empty or control character in name")
+            safe.append(re.sub(unsafe, "-", part)[:64])
+        if parent:
+            return delim.join([parent, *safe])
+        return self._namespace_prefix(client) + delim.join(safe)
+
+    def in_namespace(self, client, path: str) -> str:
+        """A name the user typed, put where the server lets folders be made."""
+        prefix = self._namespace_prefix(client)
+        return path if path.startswith(prefix) else prefix + path
+
+    def folder_exists(self, client, path: str) -> bool:
+        return bool(client.folder_exists(path))
+
+    def is_special_folder(self, client, path: str) -> bool:
+        """INBOX, or (inside) a folder the server marks as trash, spam, sent and so on."""
+        plain = self.__dict__.setdefault("_plain_paths", set())
+        if path in plain:
+            return False
+        if is_special_name(path):
+            return True
+        from services import imap_transport
+
+        delim = self._hierarchy_delimiter(client)
+        name = path.casefold()
+        for flags, _delimiter, folder in client.list_folders() or ():
+            folder = folder.decode() if isinstance(folder, bytes) else str(folder)
+            _role, hidden = imap_transport._role_for(flags)
+            if hidden or folder.casefold() in imap_transport._HIDDEN_NAMES:
+                if name == folder.casefold() or name.startswith(folder.casefold() + delim):
+                    return True
+        plain.add(path)
+        return False
+
+    def list_plain_folders(self, client) -> list[str]:
+        """The folders a user may pick: selectable and with no special use."""
+        from services import imap_transport
+
+        names = []
+        for flags, _delimiter, folder in client.list_folders() or ():
+            folder = folder.decode() if isinstance(folder, bytes) else str(folder)
+            role, _hidden = imap_transport._role_for(flags)
+            if role is None and "\\noselect" not in _names(flags) and not is_special_name(folder):
+                names.append(folder)
+        return sorted(names, key=str.casefold)
+
+    def move_by_message_id(self, client, message_id: str, source: str, dest: str) -> list | None:
+        """Move one mail between two folders, found by Message-ID. A mail that is already
+        in ``dest`` and no longer in ``source`` counts as moved. On Gmail returns the
+        ``added`` for the move's new undo token, elsewhere None."""
+        message_id = unfold_message_id(message_id)
+        if not message_id:
+            raise PermanentActionError("reverse_not_found", "no Message-ID to locate message")
+        caps = self._capabilities(client)
+        gmail = "X-GM-EXT-1" in caps
+        if client.folder_exists(source):
+            client.select_folder(source, readonly=False)
+            if self._search_message_ids(client, message_id):
+                uids = self._resolve_copies(client, message_id)
+                self._assert_movable(uids, caps)
+                had = gmail and self._has_gmail_label(client, uids[0], dest)
+                for uid in uids:
+                    self._apply_move(client, uid, dest, source, message_id, caps)
+                return ([] if had else [dest]) if gmail else None
+        client.select_folder(dest, readonly=True)
+        if not self._search_message_ids(client, message_id):
+            raise PermanentActionError("reverse_not_found", "message not found in either folder")
+        return [dest] if gmail else None
+
+    @staticmethod
+    def _has_gmail_label(client, uid: int, label: str) -> bool:
+        return label.casefold() in _names(client.get_gmail_labels([uid]).get(uid))
 
     @staticmethod
     def _hierarchy_delimiter(client) -> str:
@@ -1557,7 +1748,7 @@ class EmailImapSource:
         rate-limit/lockout risk). Caller must close it via ``close_session``."""
         return self._connect_writeback()
 
-    def read_session(self):
+    def read_session(self, *, timeout: float | None = None):
         """Open one READ-ONLY IMAP session for a batch of attachment fetches.
 
         The read-side sibling of :meth:`organize_session`. Uses ``_connect``
@@ -1567,7 +1758,7 @@ class EmailImapSource:
 
         Caller must close it via :meth:`close_session`.
         """
-        return self._connect()
+        return self._connect(timeout=timeout)
 
     def close_session(self, client) -> None:
         self._safe_logout(client)
@@ -1578,11 +1769,14 @@ class EmailImapSource:
         uidvalidity: int,
         uid: int,
         op: str,
-        label: str,
+        path: str = "",
         slug: str = "",
+        extra=(),
         mailbox: str = "INBOX",
         client=None,
     ) -> dict:
+        """One label or move. ``path`` is the folder (empty for a keyword label);
+        ``extra`` holds ``(slug, path)`` of further labels."""
         # A caller-supplied session (batch path) is reused; otherwise open+close one.
         if client is not None:
             return self._apply_organize_on(
@@ -1590,8 +1784,9 @@ class EmailImapSource:
                 uidvalidity=uidvalidity,
                 uid=uid,
                 op=op,
-                label=label,
+                path=path,
                 slug=slug,
+                extra=extra,
                 mailbox=mailbox,
             )
         conn = self._connect_writeback()
@@ -1601,8 +1796,9 @@ class EmailImapSource:
                 uidvalidity=uidvalidity,
                 uid=uid,
                 op=op,
-                label=label,
+                path=path,
                 slug=slug,
+                extra=extra,
                 mailbox=mailbox,
             )
         finally:
@@ -1615,8 +1811,9 @@ class EmailImapSource:
         uidvalidity: int,
         uid: int,
         op: str,
-        label: str,
+        path: str,
         slug: str,
+        extra,
         mailbox: str,
     ) -> dict:
         if True:
@@ -1629,40 +1826,18 @@ class EmailImapSource:
                     "no_message_id", "message has no Message-ID; write would be irreversible"
                 )
             if op == "label":
-                if "X-GM-EXT-1" in caps:
-                    target = f"{self._ORGANIZE_PARENT}/{label}"
-                    client.add_gmail_labels([uid], [target])
-                    kind = "gmail"
-                elif self._supports_keywords(folder):
-                    target = self._to_keyword_atom(slug, label)
-                    client.add_flags([uid], [target])
-                    kind = "keyword"
-                else:
-                    raise PermanentActionError(
-                        "needs_folder_move", "server has no label mechanism; use folder-sort"
-                    )
-                return {
-                    "op": "label",
-                    "mailbox": mailbox,
-                    "message_id": message_id,
-                    "target": target,
-                    "label_kind": kind,
-                }
+                pairs = [(slug, path), *extra]
+                put = self._put_labels(client, folder, uid, caps, pairs)
+                return {"op": "label", "mailbox": mailbox, "message_id": message_id, **put}
             if op == "move":
-                delim = self._hierarchy_delimiter(client)
-                # Escape the server delimiter inside the label so a label like
-                # "Bills/Utilities" becomes one folder, not unintended nesting.
-                safe_label = label.replace(delim, "-") if delim else label
-                target = f"{self._ORGANIZE_PARENT}{delim}{safe_label}"
-                self.ensure_folder(client, target)
+                self.ensure_folder(client, path)
                 client.select_folder(mailbox, readonly=False)  # re-select after LIST/CREATE
-                self._apply_move(client, uid, target, mailbox, message_id, caps)
-                return {
-                    "op": "move",
-                    "mailbox": mailbox,
-                    "message_id": message_id,
-                    "target": target,
-                }
+                token = {"op": "move", "mailbox": mailbox, "message_id": message_id, "target": path}
+                if "X-GM-EXT-1" in caps:
+                    had = self._has_gmail_label(client, uid, path)
+                    token["added"] = [] if had else [path]
+                self._apply_move(client, uid, path, mailbox, message_id, caps)
+                return token
             if op == "trash":
                 # LUM-646: move to the provider's own \Trash special-use folder (the only
                 # destructive cleanup action). `mailbox` is the source folder (INBOX for a
@@ -1682,6 +1857,125 @@ class EmailImapSource:
                 }
             raise PermanentActionError("unknown_op", f"unknown organize op: {op!r}")
 
+    def _put_labels(self, client, info, uid, caps, pairs, selected: str = "") -> dict:
+        """Put the labels of ``pairs`` (``(slug, path)``) on a mail of the selected folder;
+        the label part of its undo token. ``selected``: that folder, whose own label is
+        never put on or listed as added (Gmail does not show it there)."""
+        gmail = "X-GM-EXT-1" in caps
+        if not gmail and not self._supports_keywords(info):
+            raise PermanentActionError(
+                "needs_folder_move", "server has no label mechanism; use folder-sort"
+            )
+        kind = "gmail" if gmail else "keyword"
+        targets = list(dict.fromkeys(self.organize_label_target(kind, s, p) for s, p in pairs))
+        if gmail:
+            # A retry after a failed ledger write can't tell ours from the user's: kept.
+            there = _names(client.get_gmail_labels([uid]).get(uid)) | {selected.casefold()}
+            added = [t for t in targets if t.casefold() not in there]
+            if added:
+                client.add_gmail_labels([uid], added)
+        else:
+            # A Lumogis_ keyword is never the user's own, so undo takes off all.
+            added = targets
+            client.add_flags([uid], added)
+        return {"target": targets[0], "targets": targets, "added": added, "label_kind": kind}
+
+    def set_labels(self, client, *, folder: str, message_id: str, remove, add) -> dict:
+        """Change the labels of a mail wherever it is filed: take off ``remove``, put on
+        ``add`` (``(slug, path)``). Answers the label part of the undo token. The label
+        of ``folder`` itself stays: only a move changes the folder."""
+        info = client.select_folder(folder, readonly=False)
+        uids = self._resolve_copies(client, message_id)
+        caps = self._capabilities(client)
+        put = {"targets": [], "added": []}
+        if add:
+            # Copies are never on Gmail, so each answers the same.
+            for uid in uids:
+                put = self._put_labels(client, info, uid, caps, add, selected=folder)
+        keep = {t.casefold() for t in put["targets"]} | {folder.casefold()}
+        off = [t for t in remove if t.casefold() not in keep]
+        if off:
+            for uid in uids:
+                if "X-GM-EXT-1" in caps:
+                    client.remove_gmail_labels([uid], off)
+                else:
+                    client.remove_flags([uid], off)
+        return put
+
+    def holds(self, folder: str, message_id: str) -> bool:
+        """Whether ``folder`` has a mail with this Message-ID. Read-only. A Gmail mail that
+        is back in the inbox keeps the folder's label, so it doesn't count."""
+        client = self._connect()
+        try:
+            if not client.folder_exists(folder):
+                return False
+            client.select_folder(folder, readonly=True)
+            uids = self._search_message_ids(client, message_id)
+            if uids and "X-GM-EXT-1" in self._capabilities(client):
+                labels = client.get_gmail_labels(uids)
+                uids = [u for u in uids if "\\inbox" not in _names(labels.get(u))]
+            return bool(uids)
+        finally:
+            self._safe_logout(client)
+
+    def count_in(self, client, folder: str, message_id: str) -> int:
+        """How many mails of ``folder`` have this Message-ID. Read-only."""
+        if not client.folder_exists(folder):
+            return 0
+        client.select_folder(folder, readonly=True)
+        return len(self._search_message_ids(client, message_id))
+
+    def uids_in_inbox(
+        self, uidvalidity: int, uids, *, timeout: float | None = None
+    ) -> dict[int, datetime]:
+        """Which of these numbers are still in the inbox, each with the date the mail
+        came. Read-only; none of them once the inbox was numbered afresh."""
+        client = self._connect(timeout=timeout)
+        try:
+            info = client.select_folder("INBOX", readonly=True)
+            if not self._uidvalidity_matches(info, uidvalidity):
+                return {}
+            found = client.fetch(sorted({int(u) for u in uids}), ["INTERNALDATE"])
+            # imapclient answers in local time without a zone; astimezone reads it so.
+            return {
+                int(uid): data[b"INTERNALDATE"].astimezone(timezone.utc)
+                for uid, data in found.items()
+                if b"INTERNALDATE" in data
+            }
+        finally:
+            self._safe_logout(client)
+
+    def new_in_folder(
+        self,
+        client,
+        path: str,
+        after_uid: int | None,
+        uidvalidity: int | None,
+        limit: int = _MAX_EMAIL_MSGS_PER_TICK,
+    ) -> tuple[int, int, list[tuple[int, str | None, bool]]] | None:
+        """The mails that came into ``path`` after ``after_uid``, read-only:
+        ``(uidvalidity, last_uid, [(uid, message_id, in_inbox)])``. ``in_inbox`` only on
+        Gmail, where a label isn't a move. A first look, or a folder numbered afresh,
+        answers no mails, only the newest number. None if the folder is gone."""
+        if not client.folder_exists(path):
+            return None
+        info = client.select_folder(path, readonly=True)
+        validity = int(info[b"UIDVALIDITY"])
+        if after_uid is None or uidvalidity != validity:
+            return validity, int(info[b"UIDNEXT"]) - 1, []
+        # "n:*" also answers the last mail when there is nothing from n on.
+        found = client.search(["UID", f"{after_uid + 1}:*"])
+        uids = sorted(int(u) for u in found if int(u) > after_uid)[:limit]
+        if not uids:
+            return validity, after_uid, []
+        gmail = "X-GM-EXT-1" in self._capabilities(client)
+        labels = client.get_gmail_labels(uids) if gmail else {}
+        mails = [
+            (uid, self._fetch_message_id(client, uid), "\\inbox" in _names(labels.get(uid)))
+            for uid in uids
+        ]
+        return validity, uids[-1], mails
+
     def reverse_writeback(
         self,
         *,
@@ -1690,32 +1984,38 @@ class EmailImapSource:
         message_id: str | None = None,
         target: str | None = None,
         flag: str | None = None,
+        added: list | None = None,
         client=None,
-    ) -> None:
+    ) -> tuple[int, int] | None:
         """Undo a prior :meth:`apply_writeback`. Relocates the message by Message-ID
         (stable across UIDVALIDITY changes), so it works even though the original
         UID is gone after a move. A caller-supplied ``client`` (batch undo) is reused;
-        otherwise one session is opened and closed.
+        otherwise one session is opened and closed. ``added`` is what the token says
+        was not there before; None (older tokens) means ``target``.
+
+        A mail moved back answers its new ``(uidvalidity, uid)`` in ``mailbox``, None
+        when that can't be told; everything else answers None.
         """
         if client is not None:
-            self._reverse_writeback_on(
+            return self._reverse_writeback_on(
                 client,
                 op=op,
                 mailbox=mailbox,
                 message_id=message_id,
                 target=target,
                 flag=flag,
+                added=added,
             )
-            return
         conn = self._connect_writeback()
         try:
-            self._reverse_writeback_on(
+            return self._reverse_writeback_on(
                 conn,
                 op=op,
                 mailbox=mailbox,
                 message_id=message_id,
                 target=target,
                 flag=flag,
+                added=added,
             )
         finally:
             self._safe_logout(conn)
@@ -1729,36 +2029,65 @@ class EmailImapSource:
         message_id: str | None,
         target: str | None,
         flag: str | None,
-    ) -> None:
+        added: list | None,
+    ) -> tuple[int, int] | None:
         if True:
             if op == "move":
                 # The message now lives in ``target`` — find it and move it back.
                 client.select_folder(target, readonly=False)
-                uid = self._resolve_unique_uid(client, message_id)
+                gone = not self._search_message_ids(client, message_id)
+                if gone and client.folder_exists(mailbox):
+                    # Back already: copies are moved together, by the first of their rows.
+                    client.select_folder(mailbox, readonly=True)
+                    if self._search_message_ids(client, message_id):
+                        return None  # not proven to be the same mail, so no place
+                    client.select_folder(target, readonly=False)
+                uids = self._resolve_copies(client, message_id)
                 caps = self._capabilities(client)
-                if "MOVE" in caps:
-                    client.move([uid], mailbox)
-                elif "UIDPLUS" in caps:
-                    client.copy([uid], mailbox)
-                    client.add_flags([uid], ["\\Deleted"])
-                    client.expunge([uid])
-                else:
-                    raise PermanentActionError("unsupported_move", "server lacks MOVE and UIDPLUS")
-                return
+                self._assert_movable(uids, caps)
+                for uid in uids:
+                    if added == [] and "X-GM-EXT-1" in caps:
+                        # The label was there before the move: copying puts the mail back
+                        # in the inbox and leaves the label on, in one step.
+                        client.copy([uid], mailbox)
+                    elif "MOVE" in caps:
+                        client.move([uid], mailbox)
+                    elif "UIDPLUS" in caps:
+                        self._copy_then_expunge(client, uid, target, mailbox, message_id)
+                    else:
+                        raise PermanentActionError(
+                            "unsupported_move", "server lacks MOVE and UIDPLUS"
+                        )
+                return self._place_of(client, mailbox, message_id)
 
             # flag / keyword / gmail-label reverse — message is still in mailbox.
+            labels = [target] if added is None else added
+            if op == "label" and not labels:
+                return  # everything was there before: nothing of Lumogis's to take off
             client.select_folder(mailbox, readonly=False)
-            uid = self._resolve_unique_uid(client, message_id)
             if op in ("mark_read", "flag"):
-                client.remove_flags([uid], [flag])
+                # Set on one mail only, so the state of a copy is the user's own.
+                client.remove_flags([self._resolve_unique_uid(client, message_id)], [flag])
             elif op == "label":
                 caps = self._capabilities(client)
-                if "X-GM-EXT-1" in caps:
-                    client.remove_gmail_labels([uid], [target])
-                else:
-                    client.remove_flags([uid], [target])
+                for uid in self._resolve_copies(client, message_id):
+                    if "X-GM-EXT-1" in caps:
+                        client.remove_gmail_labels([uid], labels)
+                    else:
+                        client.remove_flags([uid], labels)
 
     # ---- write-back helpers -------------------------------------------
+
+    def _place_of(self, client, folder: str, message_id: str) -> tuple[int, int] | None:
+        """``(uidvalidity, uid)`` of the one mail with this Message-ID in ``folder``.
+        Never fails: the move before it is done and must be recorded."""
+        try:
+            info = client.select_folder(folder, readonly=True)
+            hits = self._search_message_ids(client, message_id)
+            raw = info.get(b"UIDVALIDITY") or info.get("UIDVALIDITY")
+            return (int(raw), hits[0]) if raw and len(hits) == 1 else None
+        except Exception:  # noqa: BLE001
+            return None
 
     @staticmethod
     def _assert_uidvalidity(folder: dict, expected: int) -> None:
@@ -1826,17 +2155,7 @@ class EmailImapSource:
         if isinstance(val, (bytes, bytearray)):
             val = val.decode("utf-8", "replace")
         mid = email.message_from_string(str(val)).get("Message-ID")
-        return str(mid).strip() if mid else None
-
-    @staticmethod
-    def _search_message_id(client, message_id: str | None) -> int | None:
-        # Transport errors propagate (transient → retried). Returns the first
-        # match — only safe where "any match" is the question (idempotency
-        # check); reverse relocation must use _resolve_unique_uid instead.
-        if not message_id:
-            return None
-        hits = client.search(["HEADER", "Message-ID", message_id])
-        return int(hits[0]) if hits else None
+        return unfold_message_id(mid) or None
 
     def _resolve_unique_uid(self, client, message_id: str | None) -> int:
         """Resolve the single UID in the selected folder matching ``message_id``.
@@ -1846,6 +2165,7 @@ class EmailImapSource:
         reverse must never guess which of several same-Message-ID messages to
         touch (LUM-623 code-review #6).
         """
+        message_id = unfold_message_id(message_id)
         if not message_id:
             raise PermanentActionError("reverse_not_found", "no Message-ID to locate message")
         hits = client.search(["HEADER", "Message-ID", message_id])
@@ -1857,11 +2177,47 @@ class EmailImapSource:
             )
         return int(hits[0])
 
-    def _message_in_folder(self, client, folder: str, message_id: str | None) -> bool:
-        if not message_id:
+    def _resolve_copies(self, client, message_id: str | None) -> list[int]:
+        """The UIDs of the one mail with this Message-ID in the selected folder: several
+        when it is there as exact copies. Two different mails are refused as
+        :meth:`_resolve_unique_uid` refuses them. So are copies on Gmail, where a mail
+        is never twice in a folder because of Lumogis."""
+        hits = self._search_message_ids(client, message_id)
+        if len(hits) < 2:
+            return [self._resolve_unique_uid(client, message_id)]
+        if "X-GM-EXT-1" in self._capabilities(client) or not self._exact_copies(client, hits):
+            raise PermanentActionError(
+                "reverse_ambiguous", "different messages share this Message-ID; refusing to guess"
+            )
+        return hits
+
+    @staticmethod
+    def _exact_copies(client, uids: list[int]) -> bool:
+        """Whether these mails of the selected folder are the same byte for byte. Read one
+        after the other, and only once the sizes agree."""
+        sizes = client.fetch(uids, ["RFC822.SIZE"])
+        found = {(sizes.get(u) or {}).get(b"RFC822.SIZE") for u in uids}
+        if len(found) != 1 or None in found:
             return False
-        client.select_folder(folder, readonly=True)
-        return self._search_message_id(client, message_id) is not None
+        first = None
+        for uid in uids:
+            text = (client.fetch([uid], ["BODY.PEEK[]"]).get(uid) or {}).get(b"BODY[]")
+            if text is None:
+                return False
+            digest = hashlib.sha256(text).digest()
+            if first not in (None, digest):
+                return False
+            first = digest
+        return True
+
+    @staticmethod
+    def _assert_movable(uids: list[int], caps: set[str]) -> None:
+        """Without MOVE a move of the second copy finds the first one there and only
+        deletes it, and Lumogis doesn't delete mail by itself."""
+        if len(uids) > 1 and "MOVE" not in caps:
+            raise PermanentActionError(
+                "reverse_ambiguous", "copies can't be moved together on this server"
+            )
 
     @staticmethod
     def _safe_logout(client) -> None:
@@ -1900,7 +2256,7 @@ class EmailImapSource:
         the preferred bytes key for the requested field set; falls back to any
         ``HEADER.FIELDS`` key (tolerates a fake/alternate client's plain-string
         key). Only the requested ``fields`` are extracted; absent fields are
-        omitted from the result.
+        omitted from the result. ``Subject`` comes back readable.
         """
         raw = data.get(resp_key) if resp_key is not None else None
         if raw is None:
@@ -1919,7 +2275,14 @@ class EmailImapSource:
         for field in fields:
             val = msg.get(field)
             if val:
-                out[field] = str(val)
+                if field == "Subject":
+                    text = header_text(val)
+                elif field == "From":
+                    text = _sender_as_read(val)
+                else:
+                    text = str(val)
+                # The database takes no NUL character, so the mail could never be saved.
+                out[field] = text.replace("\x00", "")
         return out
 
     def _build_signal(self, uid: int, uidvalidity: int, headers: dict[str, str]) -> Signal:

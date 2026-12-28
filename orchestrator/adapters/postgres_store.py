@@ -450,6 +450,14 @@ class PostgresStore:
             except Exception:  # noqa: BLE001 - best-effort close
                 pass
 
+    def in_transaction(self) -> bool:
+        """True inside :meth:`transaction` on this thread (LUM-1083).
+
+        Not on the ``MetadataStore`` port: callers use ``getattr`` with a default, so
+        test fakes need no change.
+        """
+        return getattr(self._local, "conn", None) is not None
+
     @contextmanager
     def transaction(self):
         """Run a block atomically on one connection.

@@ -263,11 +263,17 @@ def test_proposals_execute_as_user_admin(client, monkeypatch):
         "error": None,
     }
 
-    ok = client.post(
-        "/api/v1/approvals/proposals/1/execute?as_user=alice",
-        json={},
-    )
+    import structlog
+
+    with structlog.testing.capture_logs() as logs:
+        ok = client.post(
+            "/api/v1/approvals/proposals/1/execute?as_user=alice",
+            json={},
+        )
     assert ok.status_code == 200
+    # LUM-914: the run is recorded as alice's, so this line names the admin who started it.
+    (line,) = [e for e in logs if e["event"] == "audit.proposal.executed_for_member"]
+    assert (line["user_id"], line["admin_user_id"], line["proposal_id"]) == ("alice", "admin-u", 1)
 
     store.rows[2] = {
         "id": 2,

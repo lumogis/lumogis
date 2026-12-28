@@ -285,6 +285,21 @@ class TestOnSessionEnded:
         discussed = [q for q, _ in mock_graph_store.queries if "DISCUSSED_IN" in q]
         assert len(discussed) >= 1
 
+    def test_discussed_in_matches_only_the_callers_session_node(self, mock_graph_store):
+        on_session_ended(
+            session_id="sess-x",
+            summary="s",
+            topics=[],
+            entities=[],
+            entity_ids=["eid-1"],
+            user_id="bob",
+        )
+        discussed = [(q, p) for q, p in mock_graph_store.queries if "DISCUSSED_IN" in q]
+        assert discussed
+        for query, params in discussed:
+            assert "s.user_id = $uid" in query
+            assert params["uid"] == "bob"
+
     def test_no_op_when_graph_disabled(self, monkeypatch):
         monkeypatch.setitem(config._instances, config._graph_store_cache_key("personal"), None)
         on_session_ended(

@@ -80,7 +80,14 @@ def _poll_all_pages() -> None:
 
     for row in rows:
         source = _row_to_source(row)
-        _check_page(source)
+        try:
+            _check_page(source)
+        except Exception as exc:
+            # One refused or broken page must not stop the pages after it (LUM-914).
+            # The feed poller records the source's health.
+            _log.warning(
+                "page_monitor: check failed source_id=%s type=%s", source.id, type(exc).__name__
+            )
 
 
 def _check_page(source: SourceConfig) -> None:
@@ -133,11 +140,13 @@ def _row_to_source(row: dict) -> SourceConfig:
     pc = row.get("poll_cursor")
     if pc == "":
         pc = None
+    from db_default_user_remap import real_address
+
     return SourceConfig(
         id=str(row["id"]),
         name=row["name"],
         source_type=row["source_type"],
-        url=row["url"],
+        url=real_address(row["url"]),
         category=row.get("category", ""),
         active=row["active"],
         poll_interval=row.get("poll_interval", _DEFAULT_INTERVAL),

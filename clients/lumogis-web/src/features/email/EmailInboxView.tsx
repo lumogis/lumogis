@@ -18,7 +18,7 @@ import { pageDocs } from "../../copy/helpDocs";
 import { help } from "../../copy/help";
 import { formatDateTime } from "../../util/formatTimestamp";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import {
   useInfiniteQuery,
   useMutation,
@@ -56,9 +56,17 @@ import {
 } from "../../api/emailSend";
 import { transcribeVoice } from "../../api/voice";
 import { fetchCandidates } from "../../api/emailAttachmentIngest";
+import { getTaxonomy } from "../../api/meEmailLabels";
+import { moveFailure, moveInParts, MAX_MOVE } from "../../api/emailMoves";
+import { MoveOffer } from "./MoveOffer";
+import { replyAddress } from "./replyAddress";
+import { reveal } from "./reveal";
+import { CategoryFilter } from "./CategoryFilter";
+import { inPick, labelsIn, NO_PICK, type CategoryPick } from "./categoryPick";
 import { EmailTabs } from "./EmailTabs";
 import { type Lane } from "./lanes";
 import { collapseProjections, effectiveLane, SNOOZE_PRESETS } from "./triage";
+import { fetchHiddenMail, HIDDEN_MAIL_KEY } from "../../api/hiddenMail";
 import { isEmailActivated } from "./activation";
 import { fetchRecipientSuggestions } from "../../api/emailRecipients";
 import { EmptyState } from "@/components/page/EmptyState";
@@ -70,7 +78,6 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Input } from "@/components/ui/input";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { ChevronDown } from "lucide-react";
 import { fetchSignature } from "../../api/emailSignature";
 import { hasSmtpCredential, listMyCredentials } from "../../api/connectorCredentials";
@@ -99,6 +106,12 @@ import {
   EMAIL_WINDOWED_KEY as WINDOWED_KEY,
   useEmailLiveUpdates,
 } from "./useEmailLiveUpdates";
+
+/** The sender, only when the reply goes to another address than theirs. */
+function senderIfElsewhere(signal: EmailSignalRow): string | undefined {
+  const sender = (signal.from_addr ?? "").trim();
+  return replyAddress(signal) === sender ? undefined : sender || undefined;
+}
 
 /** IMAP locate routes key on the personal original, not the shared projection. */
 function locateSignalId(signal: EmailSignalRow): string {
@@ -225,15 +238,15 @@ class PartialBulkError extends Error {
   }
 }
 
-/** Toggle value standing for "no category filter" (slugs never start with `_`). */
-const ALL_CATEGORIES = "__all__";
-
 export function EmailInboxView(): JSX.Element {
   const { client, tokens } = useAuth();
   // LUM-819: a live search replaces the lanes rather than sitting beside them.
   const [searchActive, setSearchActive] = useState(false);
+  // `/email?q=…` opens the mail search on those words; read once, then the box is the member's.
+  const [searchParams] = useSearchParams();
+  const [initialQuery] = useState(() => searchParams.get("q") ?? "");
   const queryClient = useQueryClient();
-  const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
+  const [pick, setPick] = useState<CategoryPick>(NO_PICK);
   const [text, setText] = useState("");
   // LUM-649: in-the-moment feedback toast (local state, no navigation — follows
   // the ConversationSidebar pattern, not App.tsx's router-state toast).
@@ -251,6 +264,10 @@ export function EmailInboxView(): JSX.Element {
   // LUM-648: live lane refresh on needs_you / morning_brief SSE events.
   useEmailLiveUpdates(tokens);
 
+  const taxonomyQ = useQuery({
+    queryKey: ["email-labels", "taxonomy"],
+    queryFn: () => getTaxonomy(client),
+  });
   const sourcesQ = useQuery({
     queryKey: ["email", "sources"],
     queryFn: () => listSources(client),
@@ -363,6 +380,13 @@ export function EmailInboxView(): JSX.Element {
     feedbackMutation.mutate({ signalId, positive });
 
   const sources = sourcesQ.data?.sources;
+  // Removing the last mailbox keeps its mail. Hidden mail is in no list, so with
+  // no mailbox left this is the only sign that there is anything to search.
+  const hiddenMailQ = useQuery({
+    queryKey: HIDDEN_MAIL_KEY,
+    queryFn: () => fetchHiddenMail(client),
+    enabled: sourcesQ.isSuccess && !isEmailActivated(sources),
+  });
   /** The ids of mailboxes this user actually owns.
    *
    * `GET /sources` is `WHERE user_id = %s`, so this is exactly the set the send
@@ -513,24 +537,26 @@ export function EmailInboxView(): JSX.Element {
     return collapseProjections([...byId.values()]);
   }, [signalsQ.data?.signals, triagedSignals]);
 
-  const categories = useMemo(() => {
-    const seen = new Map<string, string>();
-    for (const s of signals) {
-      if (s.category && !seen.has(s.category)) seen.set(s.category, s.category_label || s.category);
-    }
-    return [...seen.entries()].map(([slug, label]) => ({ slug, label }));
-  }, [signals]);
+  const taxonomy = useMemo(() => taxonomyQ.data?.categories ?? [], [taxonomyQ.data]);
+  // A picked label that no mail has any more (marked, filed, switched off) is let go.
+  const activePick = useMemo(
+    () =>
+      pick.label && pick.category && !labelsIn(signals, taxonomy, pick.category).some((l) => l.slug === pick.label)
+        ? { category: pick.category, label: null }
+        : pick,
+    [pick, signals, taxonomy],
+  );
 
   const visible = useMemo(() => {
     const q = text.trim().toLowerCase();
     return signals.filter((s) => {
-      if (selectedCategory && s.category !== selectedCategory) return false;
+      if (!inPick(s, activePick)) return false;
       if (!q) return true;
       const hay =
         `${s.title} ${s.from_display ?? ""} ${s.from_addr ?? ""} ${s.content_summary}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [signals, selectedCategory, text]);
+  }, [signals, activePick, text]);
 
   const { byLane, snoozed } = useMemo(() => {
     const groups: Record<Lane, EmailSignalRow[]> = { needs_you: [], good_to_know: [], done: [] };
@@ -793,6 +819,7 @@ export function EmailInboxView(): JSX.Element {
     (ids: string[], status: TriageStatus | null, snoozedUntil?: string) => {
       if (ids.length === 0) return;
       setLastAction(snapshotFor(ids));
+      setLastMove(null);
       setBulkNotice(null);
       setBulkSnoozeOpen(false);
       bulkMutation.mutate({
@@ -807,6 +834,57 @@ export function EmailInboxView(): JSX.Element {
     },
     [bulkMutation, snapshotFor],
   );
+
+  // LUM-1147: the last move; its banner takes the place of the undo banner.
+  const [lastMove, setLastMove] = useState<{
+    key: number;
+    to: string;
+    steps: number[];
+    moved: number;
+    skipped: number;
+    offer: boolean;
+  } | null>(null);
+  const moveKey = useRef(0);
+  const refreshAfterMove = useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: WINDOWED_KEY });
+    void queryClient.invalidateQueries({ queryKey: ["email", "moves", "recent"] });
+  }, [queryClient]);
+  const moveMutation = useMutation({
+    mutationFn: ({ ids, to }: { ids: string[]; to: string; notOwn: number; card?: boolean }) =>
+      moveInParts(client, ids, to),
+    // Offline it fails with a message, instead of waiting with every button greyed out.
+    networkMode: "always",
+    onMutate: () => setBulkNotice(null),
+    onSuccess: (res, { ids, to, notOwn, card }) => {
+      moveKey.current += 1;
+      setLastAction(null);
+      setLastMove({
+        key: moveKey.current,
+        to,
+        steps: res.steps,
+        moved: res.moved,
+        skipped: res.skipped.length + notOwn,
+        offer: res.steps.length === 1 && ids.length <= MAX_MOVE,
+      });
+      // A move from one card leaves the rest of the selection alone.
+      setSelection((s) =>
+        card ? setMany(s, ids, false) : { ids: new Set(res.failed), anchor: null },
+      );
+      setBulkNotice(
+        res.failed.length > 0 ? `Moved ${res.moved} of ${ids.length}. Try the rest again.` : null,
+      );
+      refreshAfterMove();
+    },
+  });
+  const nameOf = (slug: string) =>
+    taxonomy.find((c) => c.slug === slug)?.label ?? "another category";
+  const onMove = (signal: EmailSignalRow, to: string) =>
+    moveMutation.mutate({ ids: [signal.signal_id], to, notOwn: 0, card: true });
+  // Only the viewer's own mail can be moved.
+  const movable = [...selection.ids].filter((id) => {
+    const row = rowsById.get(id);
+    return row !== undefined && isSendable(row);
+  });
 
   /** The rows an action applies to: the selection if there is one, else the
    *  cursor row. This is what makes `e` useful before you have selected
@@ -902,7 +980,7 @@ export function EmailInboxView(): JSX.Element {
       undo: undoLast,
       reply: () => {
         const row = cursorId ? rowsById.get(cursorId) : undefined;
-        if (row && (row.from_addr ?? "").trim()) setReplySignal(row);
+        if (row && replyAddress(row)) setReplySignal(row);
       },
       forward: () => {
         const row = cursorId ? rowsById.get(cursorId) : undefined;
@@ -922,7 +1000,9 @@ export function EmailInboxView(): JSX.Element {
     // `replyAll` is added in the same breath — it had the identical gap before
     // this change, and leaving one modal unguarded in an expression I am
     // already editing would be a bug kept warm rather than a scope boundary.
+    // LUM-173: while search results replace the lanes, the keys would act on hidden rows.
     enabled:
+      !searchActive &&
       replySignal === null &&
       replyAll === null &&
       forwardSignal === null &&
@@ -968,6 +1048,32 @@ export function EmailInboxView(): JSX.Element {
     [client],
   );
 
+  const searchBar = (
+    <EmailSearchBar
+      client={client}
+      initialQuery={initialQuery}
+      onActiveChange={setSearchActive}
+      renderHit={(h) => (
+        <EmailSignalCard
+          key={h.signal_id}
+          signal={h}
+          onSetTriage={onSetTriage}
+          onClearTriage={onClearTriage}
+          onFeedback={onFeedback}
+          onReply={setReplySignal}
+          onReplyAll={(sig) => void openReplyAll(sig)}
+          onForward={setForwardSignal}
+          pending={pendingId === h.signal_id}
+          attachmentClient={client}
+          bodyClient={client}
+          sendable={isSendable(h)}
+          readable={isReadable(h)}
+          mailboxLabel={mailboxLabelFor(h)}
+        />
+      )}
+    />
+  );
+
   // --- Three distinct route states (never conflate loading with unconfigured) ---
   if (sourcesQ.isLoading || signalsQ.isLoading || triagedQ.isLoading) {
     return (
@@ -997,9 +1103,11 @@ export function EmailInboxView(): JSX.Element {
     );
   }
   if (!isEmailActivated(sources)) {
+    const holdsMail = signals.length > 0 || (hiddenMailQ.data?.mailboxes.length ?? 0) > 0;
     return (
       <section data-testid="email-inbox-view">
         <PageHeader title="Email" docs={pageDocs("emailInbox")} />
+        {holdsMail ? searchBar : null}
         <EmptyState
           title="No mailbox connected yet"
           helperText="Connect a mailbox and Lumogis will sort your mail into what needs you and what can wait."
@@ -1062,36 +1170,7 @@ export function EmailInboxView(): JSX.Element {
         </p>
       ) : null}
 
-      {categories.length > 0 ? (
-        <ToggleGroup
-          variant="outline"
-          size="sm"
-          spacing={1}
-          aria-label="Category filters"
-          className="flex-wrap"
-          value={[selectedCategory ?? ALL_CATEGORIES]}
-          onValueChange={(next: unknown[]) => {
-            // Pressing the selected pill again would clear the group; keep it.
-            const picked = next[0];
-            if (typeof picked !== "string") return;
-            setSelectedCategory(picked === ALL_CATEGORIES ? null : picked);
-          }}
-        >
-          <ToggleGroupItem value={ALL_CATEGORIES} className="rounded-full">
-            All
-          </ToggleGroupItem>
-          {categories.map((c) => (
-            <ToggleGroupItem
-              key={c.slug}
-              value={c.slug}
-              className="rounded-full"
-              data-category-slug={c.slug}
-            >
-              {c.label}
-            </ToggleGroupItem>
-          ))}
-        </ToggleGroup>
-      ) : null}
+      <CategoryFilter signals={signals} taxonomy={taxonomy} pick={activePick} onPick={setPick} />
 
       <div ref={filterRef} className="flex flex-wrap items-center gap-x-4 gap-y-1">
         <Input
@@ -1115,6 +1194,16 @@ export function EmailInboxView(): JSX.Element {
         <Alert variant="destructive">
           <AlertDescription>{bulkNotice}</AlertDescription>
         </Alert>
+      ) : null}
+
+      {moveMutation.isError ? (
+        <div ref={reveal} tabIndex={-1}>
+          <Alert variant="destructive">
+            <AlertDescription>
+              {moveFailure(moveMutation.error, "Couldn't move. Try again.")}
+            </AlertDescription>
+          </Alert>
+        </div>
       ) : null}
 
       {/* The undo banner persists until the next action or an explicit dismiss —
@@ -1142,12 +1231,38 @@ export function EmailInboxView(): JSX.Element {
         </div>
       ) : null}
 
+      {lastMove !== null ? (
+        <MoveOffer
+          key={lastMove.key}
+          steps={lastMove.steps}
+          moved={lastMove.moved}
+          skipped={lastMove.skipped}
+          offer={lastMove.offer}
+          to={lastMove.to}
+          toName={nameOf(lastMove.to)}
+          nameOf={nameOf}
+          onChanged={refreshAfterMove}
+          onClose={() => setLastMove(null)}
+        />
+      ) : null}
+
       {/* LUM-819: the bulk bar acts on the LANE selection, so under an active
           search it would offer to act on rows that are no longer on screen. */}
       {searchActive ? null : (
         <BulkActionBar
           count={selection.ids.size}
-          busy={bulkMutation.isPending}
+          busy={bulkMutation.isPending || moveMutation.isPending}
+          moveTargets={taxonomy}
+          onMove={
+            movable.length > 0
+              ? (to) =>
+                  moveMutation.mutate({
+                    ids: movable,
+                    to,
+                    notOwn: selection.ids.size - movable.length,
+                  })
+              : undefined
+          }
           onDone={() => runBulk(actionTargets(), "done")}
           onSnooze={(iso) => runBulk(actionTargets(), "snoozed", iso)}
           onDeselectAll={() => setSelection(EMPTY_SELECTION)}
@@ -1159,28 +1274,7 @@ export function EmailInboxView(): JSX.Element {
       {/* LUM-819: search mounts above the lanes, and when a search is active it
           REPLACES them. Rendering both would leave the user reading two lists
           with different rules and no cue for which is which. */}
-      <EmailSearchBar
-        client={client}
-        onActiveChange={setSearchActive}
-        renderHit={(h) => (
-          <EmailSignalCard
-            key={h.signal_id}
-            signal={h}
-            onSetTriage={onSetTriage}
-            onClearTriage={onClearTriage}
-            onFeedback={onFeedback}
-            onReply={setReplySignal}
-            onReplyAll={(sig) => void openReplyAll(sig)}
-            onForward={setForwardSignal}
-            pending={pendingId === h.signal_id}
-            attachmentClient={client}
-            bodyClient={client}
-            sendable={isSendable(h)}
-            readable={isReadable(h)}
-            mailboxLabel={mailboxLabelFor(h)}
-          />
-        )}
-      />
+      {searchBar}
 
       {searchActive
         ? null
@@ -1214,7 +1308,9 @@ export function EmailInboxView(): JSX.Element {
                         onReply={setReplySignal}
                         onReplyAll={(s) => void openReplyAll(s)}
                         onForward={setForwardSignal}
-                        pending={pendingId === s.signal_id}
+                        onMove={onMove}
+                        moveTargets={taxonomy}
+                        pending={pendingId === s.signal_id || moveMutation.isPending}
                         attachmentClient={client}
                         bodyClient={client}
                         sendable={isSendable(s)}
@@ -1255,7 +1351,9 @@ export function EmailInboxView(): JSX.Element {
                 onReply={setReplySignal}
                 onReplyAll={(s) => void openReplyAll(s)}
                 onForward={setForwardSignal}
-                pending={pendingId === s.signal_id}
+                onMove={onMove}
+                moveTargets={taxonomy}
+                pending={pendingId === s.signal_id || moveMutation.isPending}
                 attachmentClient={client}
                 bodyClient={client}
                 sendable={isSendable(s)}
@@ -1312,7 +1410,8 @@ export function EmailInboxView(): JSX.Element {
         open={replySignal !== null}
         mode="reply"
         signalId={replySignal ? locateSignalId(replySignal) : undefined}
-        replyRecipient={replySignal?.from_addr ?? undefined}
+        replyRecipient={replySignal ? replyAddress(replySignal) : undefined}
+        replyToSender={replySignal ? senderIfElsewhere(replySignal) : undefined}
         originalSubject={replySignal?.title}
         fromAddress={replySignal ? fromAddressFor(replySignal) : undefined}
         fromName={replySignal ? mailboxNameFor(replySignal) : undefined}
@@ -1321,48 +1420,55 @@ export function EmailInboxView(): JSX.Element {
       />
       {/* LUM-705: reply-all is a reply with a pre-filled Cc — same mode, its own
           keyed mount so no state leaks between it and a plain Reply. */}
-      {replyAll !== null ? (
-        <>
-          {replyAll.notOwned ? (
-            <Alert variant="destructive">
-              <AlertDescription>
-                This email is in another household member's mailbox, so Lumogis can't reply from it.
-                You can still forward it from one of your own.
-              </AlertDescription>
-            </Alert>
-          ) : replyAll.degraded ? (
-            <Alert role="status">
-              <AlertDescription>
-                Couldn't read the other recipients — replying to the sender only.
-              </AlertDescription>
-            </Alert>
-          ) : null}
-          {replyAll.truncated > 0 ? (
-            <Alert variant="destructive">
-              <AlertDescription>
-                {replyAll.truncated} further recipients were left out.
-              </AlertDescription>
-            </Alert>
-          ) : null}
-          {replyAll.largeThread ? (
-            <Alert variant="destructive">
-              <AlertDescription>
-                This reply goes to {replyAll.cc.length} people. Check the list before sending.
-              </AlertDescription>
-            </Alert>
-          ) : null}
-        </>
-      ) : null}
       <EmailComposer
         key={replyAll ? `all-${replyAll.signal.signal_id}` : "closed-all"}
         open={replyAll !== null}
         mode="reply"
         signalId={replyAll ? locateSignalId(replyAll.signal) : undefined}
-        replyRecipient={replyAll?.signal.from_addr ?? undefined}
+        replyRecipient={replyAll ? replyAddress(replyAll.signal) : undefined}
+        replyToSender={replyAll ? senderIfElsewhere(replyAll.signal) : undefined}
         originalSubject={replyAll?.signal.title}
         initialCc={replyAll?.cc}
         fromAddress={replyAll ? fromAddressFor(replyAll.signal) : undefined}
         fromName={replyAll ? mailboxNameFor(replyAll.signal) : undefined}
+        notice={
+          replyAll !== null ? (
+            <>
+              {replyAll.notOwned ? (
+                <Alert variant="destructive">
+                  <AlertDescription>
+                    This email is in another household member's mailbox, so Lumogis can't reply from
+                    it. You can still forward it from one of your own.
+                  </AlertDescription>
+                </Alert>
+              ) : replyAll.degraded ? (
+                <Alert role="status">
+                  <AlertDescription>
+                    Couldn't read the other recipients, so nobody is in Cc.
+                  </AlertDescription>
+                </Alert>
+              ) : null}
+              {replyAll.truncated > 0 ? (
+                <Alert variant="destructive">
+                  <AlertDescription>
+                    {replyAll.truncated} further recipients were left out.
+                  </AlertDescription>
+                </Alert>
+              ) : null}
+              {replyAll.largeThread ? (
+                <Alert variant="destructive">
+                  <AlertDescription>
+                    Reply all added{" "}
+                    {replyAll.cc.length +
+                      (replyAll.signal.reply_to?.length ||
+                        (replyAddress(replyAll.signal) ? 1 : 0))}{" "}
+                    people. Check the list before sending.
+                  </AlertDescription>
+                </Alert>
+              ) : null}
+            </>
+          ) : null
+        }
         api={composerApi}
         onClose={() => setReplyAll(null)}
       />

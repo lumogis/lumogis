@@ -95,6 +95,8 @@ class SessionsMemoryMetadataStore:
                     entry["sweep_attempts"] = entry.get("sweep_attempts", 0) + 1
                 if "resolved_at = NOW()" in q:
                     entry["resolved_at"] = _now()
+                if "resolved_at = NULL" in q:
+                    entry["resolved_at"] = None
             return
 
         if q.startswith("INSERT INTO web_conversations"):
@@ -211,10 +213,32 @@ class SessionsMemoryMetadataStore:
         q = " ".join(query.split())
         p = params or ()
 
+        # Forgetting what a chat taught: this store holds no entries (real Postgres only).
+        if q.startswith("SELECT EXISTS (SELECT 1 FROM users"):
+            return {"gone": False}
+
+        if q == "SELECT 1 FROM sessions WHERE session_id = %s":
+            return {"?column?": 1} if str(p[0]) in self.sessions else None
+
         # LUM-582 — project_session INSERT ... RETURNING * (projection row). The
         # deterministic projection pk makes re-publish overwrite the same slot.
         if q.startswith("INSERT INTO sessions") and "RETURNING" in q:
             sid, summary, topics, entities, entity_ids, uid, scope = p[:7]
+            # LUM-1139 — ``store_session``'s guarded upsert: Postgres's ``DO UPDATE … WHERE``
+            # being false returns no row and leaves the stored row as it is. The projection's
+            # ``RETURNING *`` carries no such ``WHERE`` and keeps overwriting.
+            from services.memory import _SESSIONS_OWNER_GUARD
+
+            existing = self.sessions.get(str(sid))
+            if (
+                _SESSIONS_OWNER_GUARD in q
+                and existing is not None
+                and (
+                    existing.get("user_id") != uid
+                    or (existing.get("scope") or "personal") != "personal"
+                )
+            ):
+                return None
             published_from = p[7] if len(p) > 7 else None
             row = {
                 "session_id": uuid.UUID(str(sid)),

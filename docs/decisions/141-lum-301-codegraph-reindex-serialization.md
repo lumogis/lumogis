@@ -4,7 +4,7 @@
 
 **Created:** 2026-06-29
 
-**Last updated:** 2026-06-29
+**Last updated:** 2026-12-22
 
 **Decided by:** as-shipped implementation (retrospective)
 
@@ -78,4 +78,9 @@ Add **`test_concurrent_ingest_is_serialized`** to prove a second ingest blocks u
 ## Status history
 
 - 2026-06-29: Finalised by retrospective; evidence merge `d85f7e428`, fix `f3dcc2832`.
+- 2026-12-22: LUM-536 widened the lock to the whole run. The full sweep treats the walk as the list of files that exist, so an older walk must not sweep after a newer one.
 - 2026-12-07: References reworded for the public tree (no change to the decision).
+
+## Amendments
+
+* **2026-12-23:** Since LUM-536 the walk and parse are inside the lock too; the Decision's "parse/map work stays outside" no longer holds.

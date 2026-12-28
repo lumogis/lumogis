@@ -180,6 +180,29 @@ export function seedWowEntitiesForSmokeUser(
 }
 
 /**
+ * LUM-960 — seed ONE staged (waiting-for-a-decision) personal entry for a user.
+ *
+ * The review queue lists at most 20 items, oldest first within a priority, so the row gets a
+ * `created_at` far in the past: it lands inside the 20 on any stack with fewer than 20 older
+ * waiting items.
+ */
+export function seedStagedEntityForUser(
+  email: string,
+  name: string,
+  deps: { spawnSync?: SpawnSyncFn } = {},
+): void {
+  const escapedEmail = email.replace(/'/g, "''");
+  const escapedName = name.replace(/'/g, "''");
+  runPsqlSql(
+    `INSERT INTO entities (entity_id, user_id, name, entity_type, mention_count, scope, is_staged, extraction_quality, created_at)
+     SELECT gen_random_uuid(), u.id, '${escapedName}', 'Person', 1, 'personal', TRUE, 0.5, TIMESTAMPTZ '2000-01-01'
+     FROM users u
+     WHERE u.email = '${escapedEmail}';`,
+    deps,
+  );
+}
+
+/**
  * LUM-1011 — seed ONE personal document row for a user, without an upload.
  *
  * The CI lane's slim stack has no embedder (no Ollama), so a real upload never becomes a

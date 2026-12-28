@@ -29,6 +29,7 @@ async function mockShell(page: Page, state: { can_act: boolean; pending_approval
         voice_available: false,
         online_ai_allowed: false,
         knowledge_graph_on: false,
+        web_search_available: false,
         ...state,
       }),
     }),

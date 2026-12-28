@@ -127,10 +127,11 @@ class CapabilityTool(BaseModel):
     license_mode: CapabilityLicenseMode
     input_schema: dict[str, Any]
     output_schema: dict[str, Any]
-    is_write: bool = False
-    """Whether invoking this tool mutates state. Feeds permissioning (Ask/Do) and
-    risk profiling. Author-declared — Core does not treat it as the sole gate
-    (a plugin lying is a LUM-507 sandbox concern)."""
+    is_write: bool = True
+    """Whether invoking this tool mutates state. A tool that does not say counts as
+    a write, so a forgotten field asks instead of skipping the question (LUM-914).
+    Feeds permissioning (Ask/Do) and risk profiling. Author-declared — Core does not
+    treat it as the sole gate (a plugin lying is a LUM-507 sandbox concern)."""
     idempotent: bool = True
     """Whether a retry is safe. Advisory in v1 (retry policy is Core-side)."""
     timeout_ms: int | None = None
@@ -227,7 +228,7 @@ class CapabilityManifest(BaseModel):
     maintainer: str
     management_url: str | None = None
     """Optional absolute URL the operator's browser can reach to administer
-    the service (e.g. an /mgm page). When `None`, the service has no
+    the service (e.g. an admin page). When `None`, the service has no
     operator-facing UI. When set, MUST be an absolute URL — not a relative
     path — because external clients (Core's status page, future MCP
     marketplaces) resolve it relative to their own origin, not the

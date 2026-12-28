@@ -71,6 +71,8 @@ function kindLabel(sourceType: string): string {
       return "Feed";
     case "page":
       return "Web page";
+    case "caldav":
+      return "Calendar";
     default:
       return "Source";
   }
@@ -100,6 +102,8 @@ function problemSentence(code: string): string {
     case "network":
     case "egress_blocked":
       return "Lumogis couldn't reach it. This often clears up on its own.";
+    case "events_unreadable":
+      return "Some events in this calendar couldn't be read. The others are up to date.";
     default:
       return "The last check didn't work.";
   }
@@ -145,9 +149,9 @@ function healthOf(row: SourceRow): { label: string; failing: boolean; paused: bo
   };
 }
 
-export type ManagedSourceType = "rss" | "page" | "paperless";
+export type ManagedSourceType = "rss" | "page" | "paperless" | "caldav";
 
-const DEFAULT_TYPES: ReadonlyArray<ManagedSourceType> = ["paperless", "rss", "page"];
+const DEFAULT_TYPES: ReadonlyArray<ManagedSourceType> = ["paperless", "rss", "page", "caldav"];
 
 /** The words this list uses for what it holds (LUM-1061: one page for feeds, one for Paperless). */
 function pageWords(types: ReadonlyArray<ManagedSourceType>): {
@@ -455,7 +459,17 @@ export function SourcesView({
                           disabled: pauseM.isPending && pauseM.variables?.id === row.id,
                         },
                         { label: "Edit", onSelect: () => setEditing(row.id) },
-                        { label: "Remove", destructive: true, onSelect: () => setConfirming(row.id) },
+                        // Nothing in the app can add a calendar yet, so removing one
+                        // could not be undone here. Pause does the same job (LUM-1132).
+                        ...(row.source_type === "caldav"
+                          ? []
+                          : [
+                              {
+                                label: "Remove",
+                                destructive: true,
+                                onSelect: () => setConfirming(row.id),
+                              },
+                            ]),
                       ]}
                     />
                   </div>
@@ -513,7 +527,7 @@ export function SourcesView({
   );
 }
 
-const FEED_TYPES: ReadonlyArray<ManagedSourceType> = ["rss", "page"];
+const FEED_TYPES: ReadonlyArray<ManagedSourceType> = ["rss", "page", "caldav"];
 const PAPERLESS_TYPES: ReadonlyArray<ManagedSourceType> = ["paperless"];
 
 /** Settings → Feeds and web pages (LUM-1061). */

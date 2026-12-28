@@ -55,14 +55,12 @@ def install(monkeypatch, models=None, tasks=None, dynamic=None, *, real_dynamic=
 
 def policy(mode: str = "allow_cloud", *, user: str = "inherit") -> privacy_mode.EffectivePrivacy:
     inst = InstancePrivacyMode(mode)
+    restriction = PrivacyUserRestriction(user)
     return privacy_mode.EffectivePrivacy(
         instance_mode=inst,
-        instance_locked=False,
         instance_effective=inst,
-        user_restriction=PrivacyUserRestriction(user),
-        effective=InstancePrivacyMode.LOCAL_ONLY
-        if (inst == InstancePrivacyMode.LOCAL_ONLY or user == "local_only")
-        else InstancePrivacyMode.ALLOW_CLOUD,
+        user_restriction=restriction,
+        effective=privacy_mode._effective_level(inst, restriction),
     )
 
 
@@ -74,4 +72,6 @@ def set_policy(monkeypatch, mode: str = "allow_cloud", *, user: str = "inherit")
 def grant_key(monkeypatch, present: bool = True) -> None:
     """Auth on, and every user holds (or lacks) a stored key."""
     monkeypatch.setenv("AUTH_ENABLED", "true")
-    monkeypatch.setattr("services.llm_connector_map.has_credential", lambda uid, env: present)
+    monkeypatch.setattr(
+        "services.llm_connector_map._stored_tier", lambda uid, c: "user" if present else "none"
+    )

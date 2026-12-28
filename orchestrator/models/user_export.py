@@ -86,6 +86,7 @@ class SectionSummary(BaseModel):
         "falkordb",
         "user_record",
         "capture_media",
+        "document_files",
     ]
     row_count: int
 
@@ -129,6 +130,7 @@ class ImportReceipt(BaseModel):
     falkordb_nodes_imported: int = 0
     falkordb_edges_imported: int = 0
     falkordb_external_edges_skipped: int = 0
+    # Rows not imported, whatever the reason (the name is kept for the API).
     leaf_pk_collisions_per_table: dict[str, int] = Field(default_factory=dict)
     warnings: list[str] = Field(default_factory=list)
 

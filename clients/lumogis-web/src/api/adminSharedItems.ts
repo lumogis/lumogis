@@ -4,6 +4,7 @@
 // Admin household-sharing governance (LUM-584):
 //   GET    /api/v1/admin/shared-items                          — list household shares
 //   DELETE /api/v1/admin/shared-items/{resource_type}/{resource_id} — retract a member's share
+//   POST   /api/v1/admin/shared-items/{resource_type}/{resource_id}/transfer — give a deleted member's item to another
 //
 // Admin-only (server-gated by require_admin). `resource_id` is the source
 // publish pk (`published_from`) surfaced by the list endpoint — no publish
@@ -17,13 +18,18 @@ export type AdminShareResourceType =
   | "sessions"
   | "files"
   | "entities"
-  | "signals";
+  | "signals"
+  | "projects";
 
 export interface AdminSharedItem {
   resource_type: AdminShareResourceType;
   resource_id: string;
   source_owner_id: string | null;
   label: string | null;
+  /** The member who shared it was deleted: there is no private original (LUM-188). */
+  owner_deleted?: boolean;
+  /** The item can be given to another member. */
+  can_transfer?: boolean;
 }
 
 export interface AdminSharedItemsResponse {
@@ -48,5 +54,16 @@ export function adminUnshare(
 ): Promise<AdminUnshareResult> {
   return client.delete<AdminUnshareResult>(
     `/api/v1/admin/shared-items/${resourceType}/${encodeURIComponent(resourceId)}`,
+  );
+}
+
+export function transferKeptItem(
+  client: ApiClient,
+  item: AdminSharedItem,
+  newOwnerId: string,
+): Promise<unknown> {
+  return client.postJson<{ user_id: string }, unknown>(
+    `/api/v1/admin/shared-items/${item.resource_type}/${encodeURIComponent(item.resource_id)}/transfer`,
+    { user_id: newOwnerId },
   );
 }

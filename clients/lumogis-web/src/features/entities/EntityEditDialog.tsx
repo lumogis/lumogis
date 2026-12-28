@@ -293,7 +293,7 @@ function EditErrorMessage({
     case "too_many_aliases":
       return (
         <ErrorLine>
-          Too many other names (50 at most).
+          An entry can have up to 50 other names. Remove some or add fewer.
         </ErrorLine>
       );
     case "nothing_to_change":

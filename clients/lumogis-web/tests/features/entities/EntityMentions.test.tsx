@@ -43,16 +43,17 @@ const BODY = {
 };
 
 describe("EntityMentions", () => {
-  it("renders the counts sentence, links only documents", async () => {
+  it("renders the counts sentence, links documents and chats", async () => {
     setup(() => jsonResponse(200, BODY));
     expect(
       await screen.findByText("Mentioned in 1 document, 1 chat, 1 AI-tool addition"),
     ).toBeInTheDocument();
     const link = screen.getByRole("link", { name: "Report.pdf" });
     expect(link).toHaveAttribute("href", "/documents/doc-1");
-    // chat + ai_tool are labels, not links
-    expect(screen.getAllByRole("link")).toHaveLength(1);
-    expect(screen.getByText(/^Chat · /)).toBeInTheDocument();
+    // a chat opens at /chat/{id} (LUM-196); an AI-tool addition is a label
+    expect(screen.getByRole("link", { name: "Planning the trip" })).toHaveAttribute("href", "/chat/s-1");
+    expect(screen.getAllByRole("link")).toHaveLength(2);
+    expect(screen.getByText(/· Chat · /)).toBeInTheDocument();
     expect(screen.getByText(/^Added by an AI tool · /)).toBeInTheDocument();
   });
 

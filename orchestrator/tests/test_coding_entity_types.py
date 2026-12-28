@@ -160,7 +160,7 @@ def test_checkpoint_degrades_when_session_write_fails(monkeypatch):
 
     monkeypatch.setattr(mcp_write, "store_entities", _boom)
     out = mcp_write.checkpoint(user_id="u", bank="coding", summary="x")
-    assert out == {"memory_id": "cp2"}  # memory kept, no entity_id, no raise
+    assert out == {"memory_id": "cp2", "entity_id": None}  # memory kept, no entity, no raise
 
 
 def test_checkpoint_degrades_when_session_write_returns_empty(monkeypatch):
@@ -171,7 +171,7 @@ def test_checkpoint_degrades_when_session_write_returns_empty(monkeypatch):
     monkeypatch.setattr(mcp_write.memories, "store_memory", lambda **k: "cp3")
     monkeypatch.setattr(mcp_write, "store_entities", lambda entities, **k: [])
     out = mcp_write.checkpoint(user_id="u", bank="coding", summary="x")
-    assert out == {"memory_id": "cp3"}
+    assert out == {"memory_id": "cp3", "entity_id": None}
 
 
 def test_session_label_unique_and_bounded():

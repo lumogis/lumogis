@@ -31,7 +31,11 @@ class _MS:
         relations=(),
         siblings=(),
         fail_on=(),
+        pending=None,
+        has_column=False,
     ):
+        self.pending = pending
+        self.has_column = has_column
         self.involved = involved
         self.gate_fails = gate_fails
         self.sessions = list(sessions)
@@ -48,7 +52,10 @@ class _MS:
         self.fetched.append(sql)
         self.fetched_params.append((sql, tuple(params or ())))
         if "FROM entities WHERE" in sql and "graph_projected_at IS NULL" in sql:
-            return [{"entity_id": EID, "name": "Meier", "entity_type": "PERSON", "user_id": UID}]
+            row = {"entity_id": EID, "name": "Meier", "entity_type": "PERSON", "user_id": UID}
+            if "graph_prune_pending_at" in sql:
+                row["graph_prune_pending_at"] = self.pending
+            return [row]
         if "SELECT evidence_id, evidence_type FROM entity_relations" in sql:
             return list(self.relations)
         if "FROM sessions" in sql:
@@ -62,6 +69,8 @@ class _MS:
         return []
 
     def fetch_one(self, sql, params=None):
+        if "information_schema.columns" in sql:
+            return {"x": 1} if self.has_column else None
         if "FROM entity_merges" in sql:
             if self.gate_fails:
                 raise RuntimeError("no such table")
@@ -224,3 +233,59 @@ def test_G4_prune_failure_is_counted_unstamped_and_projection_still_counts(run, 
     unstamp = [p for s, p in ms.executed if "SET graph_projected_at = NULL" in s]
     assert unstamp == [(EID, UID)]
     assert any("prune failed" in r.message for r in caplog.records)
+
+
+# ── LUM-968: the prune mark ──────────────────────────────────────────────────
+
+MARK = "2026-12-14T10:00:00+00:00"
+
+
+def _clears(ms):
+    return [(s, p) for s, p in ms.executed if "graph_prune_pending_at = NULL" in s]
+
+
+def test_G8_marked_entry_without_merge_row_is_pruned(run):
+    ms, gs = _MS(involved=False, has_column=True, pending=MARK), _GS()
+    run(ms, gs)
+    assert any("MENTIONS" in c for c, _ in gs.queries)
+
+
+def test_G9_mark_is_cleared_by_compare_and_clear_with_the_read_value(run):
+    ms, gs = _MS(involved=False, has_column=True, pending=MARK), _GS()
+    run(ms, gs)
+    ((sql, params),) = _clears(ms)
+    assert params == (EID, UID, MARK)
+    assert "updated_at" not in sql
+
+
+def test_G10_failed_prune_keeps_the_mark_and_unstamps(run):
+    ms, gs = _MS(involved=False, has_column=True, pending=MARK), _GS(fail_on=("MENTIONS",))
+    counter, _ = run(ms, gs)
+    assert counter["prune_failed"] == 1
+    assert _clears(ms) == []
+    assert any("SET graph_projected_at = NULL" in s for s, _ in ms.executed)
+
+
+def test_G11_without_the_column_the_stale_query_is_unchanged_and_no_mark_is_read(run):
+    ms, gs = _MS(involved=False, has_column=False, pending=MARK), _GS()
+    run(ms, gs)
+    stale_sql = next(q for q in ms.fetched if "FROM entities WHERE" in q)
+    assert "graph_prune_pending_at" not in stale_sql
+    assert gs.queries == [] and _clears(ms) == []
+
+
+def test_G12_with_the_column_marked_rows_are_stale(run):
+    ms, gs = _MS(involved=False, has_column=True), _GS()
+    run(ms, gs)
+    stale_sql = next(q for q in ms.fetched if "FROM entities WHERE" in q)
+    assert "graph_prune_pending_at IS NOT NULL" in stale_sql
+    assert gs.queries == []  # not marked, not merge-involved: no prune
+
+
+def test_G13_clear_failure_is_logged_not_counted_as_prune_failure(run):
+    ms = _MS(
+        involved=False, has_column=True, pending=MARK, fail_on=("graph_prune_pending_at = NULL",)
+    )
+    counter, _ = run(ms, _GS())
+    assert counter.get("prune_failed", 0) == 0
+    assert counter["stamped"] == 1

@@ -16,6 +16,7 @@ from services.memory_purge import PurgeResult
 from tests.sessions_memory_store import SessionsMemoryMetadataStore
 
 import config
+from services import memory_purge
 
 
 @pytest.fixture
@@ -631,3 +632,68 @@ def test_append_message_idempotent_conflict_preserves_first_write(client, sessio
     assert body["content"] == "first write"
     assert body["source_refs"] == first_refs
     assert body["action_proposal_id"] == 1
+
+
+def _saved_chat(sessions_ms) -> str:
+    sid = _insert_session(sessions_ms)
+    sessions_ms.web_conversations[f"{sid}:default"] = {
+        "conversation_id": uuid.UUID(sid),
+        "user_id": "default",
+    }
+    return sid
+
+
+@pytest.fixture
+def stores(monkeypatch, mock_vector_store):
+    monkeypatch.setitem(config._instances, config._graph_store_cache_key("personal"), None)
+    monkeypatch.setitem(config._instances, "vector_store", mock_vector_store)
+    monkeypatch.setattr(memory_purge, "_RETRY_BACKOFF_S", 0)
+    return mock_vector_store
+
+
+def _assert_nothing_deleted_then_a_second_try_deletes(client, sessions_ms, sid, first):
+    assert first.status_code == 503
+    assert first.json()["detail"] == {"error": "conversation_delete_unavailable"}
+    assert sid in sessions_ms.sessions
+    assert f"{sid}:default" in sessions_ms.web_conversations
+    second = client.delete(f"/api/v1/conversations/{sid}")
+    assert second.status_code == 200 and second.json()["partial"] is False
+    assert sid not in sessions_ms.sessions
+    assert f"{sid}:default" not in sessions_ms.web_conversations
+
+
+def test_delete_answers_503_when_the_database_part_fails(client, sessions_ms, stores):
+    sid = _saved_chat(sessions_ms)
+    sessions_ms._fail_next_postgres = True
+    first = client.delete(f"/api/v1/conversations/{sid}")
+    _assert_nothing_deleted_then_a_second_try_deletes(client, sessions_ms, sid, first)
+
+
+def test_delete_answers_200_partial_when_search_is_down(client, sessions_ms, stores, monkeypatch):
+    sid = _saved_chat(sessions_ms)
+
+    def _down(**_k):
+        raise RuntimeError("qdrant down")
+
+    monkeypatch.setattr(stores, "delete", _down)
+    resp = client.delete(f"/api/v1/conversations/{sid}")
+    assert resp.status_code == 200 and resp.json()["partial"] is True
+    assert sid not in sessions_ms.sessions
+
+
+def test_delete_answers_503_when_the_first_summary_lands_between_the_lookups(
+    client, sessions_ms, stores, monkeypatch, caplog
+):
+    sid = _saved_chat(sessions_ms)
+    late = sessions_ms.sessions.pop(sid)
+    real = memory_purge.is_conversation_purged
+
+    def _summary_saved_meanwhile(**kwargs):
+        sessions_ms.sessions[sid] = late
+        monkeypatch.setattr(memory_purge, "is_conversation_purged", real)
+        return real(**kwargs)
+
+    monkeypatch.setattr(memory_purge, "is_conversation_purged", _summary_saved_meanwhile)
+    first = client.delete(f"/api/v1/conversations/{sid}")
+    assert f"nothing to delete session_id={sid}" in caplog.text
+    _assert_nothing_deleted_then_a_second_try_deletes(client, sessions_ms, sid, first)

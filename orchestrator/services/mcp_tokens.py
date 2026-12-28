@@ -52,12 +52,11 @@ Cascade contract (D7, hardened in arbitration R1)
 
 from __future__ import annotations
 
-import base64
-import hashlib
+import base64  # noqa: F401  (a test builds a colliding prefix through this module)
 import hmac
 import json
 import logging
-import secrets
+import secrets  # noqa: F401  (tests patch secrets.token_bytes through this module)
 import threading
 import uuid
 from collections import OrderedDict
@@ -71,6 +70,7 @@ from models.actions import AuditEntry
 from models.mcp_token import InternalMcpToken
 
 import config
+from services import bearer_tokens
 
 _log = logging.getLogger(__name__)
 
@@ -188,15 +188,14 @@ def _generate_plaintext() -> tuple[str, str]:
 
     plaintext shape per D2: ``lmcp_<45 base32 lowercase chars, no padding>``.
     """
-    raw = secrets.token_bytes(_TOKEN_BODY_BYTES)
-    body = base64.b32encode(raw).decode("ascii").rstrip("=").lower()
-    plaintext = _TOKEN_PREFIX_TAG + body
-    return plaintext, body[:_LOOKUP_PREFIX_LEN]
+    return bearer_tokens.generate(
+        _TOKEN_PREFIX_TAG, body_bytes=_TOKEN_BODY_BYTES, lookup_len=_LOOKUP_PREFIX_LEN
+    )
 
 
 def _hash_plaintext(plaintext: str) -> str:
     """Return SHA-256 hex of ``plaintext`` (D9)."""
-    return hashlib.sha256(plaintext.encode("ascii")).hexdigest()
+    return bearer_tokens.hash_token(plaintext)
 
 
 def _emit_audit(
@@ -237,7 +236,13 @@ def _emit_audit(
 # ---------------------------------------------------------------------------
 
 
-def mint(user_id: str, label: str, scopes: list[str] | None = None) -> tuple[InternalMcpToken, str]:
+def mint(
+    user_id: str,
+    label: str,
+    scopes: list[str] | None = None,
+    *,
+    expires_at: datetime | None = None,
+) -> tuple[InternalMcpToken, str]:
     """Mint a fresh `lmcp_…` token for ``user_id``. Returns the row + plaintext.
 
     ``scopes`` (LUM-291): ``None`` (default) = unrestricted (the historical v1
@@ -262,6 +267,8 @@ def mint(user_id: str, label: str, scopes: list[str] | None = None) -> tuple[Int
     label:
         Human-readable name shown in the dashboard list. 1..64 chars
         post-strip; the route enforces validation, the service trusts.
+    expires_at:
+        When the token stops working (LUM-978). ``None`` = never.
 
     Returns
     -------
@@ -287,17 +294,23 @@ def mint(user_id: str, label: str, scopes: list[str] | None = None) -> tuple[Int
     is the only realistic culprit; spinning forever would mask it).
     """
     ms = config.get_metadata_store()
+    columns = "id, user_id, token_prefix, token_hash, label, scopes"
+    placeholders = "%s, %s, %s, %s, %s, %s"
+    if expires_at is not None:
+        columns += ", expires_at"
+        placeholders += ", %s"
     last_exc: Exception | None = None
     for attempt in range(_MINT_COLLISION_BUDGET):
         plaintext, token_prefix = _generate_plaintext()
         token_hash = _hash_plaintext(plaintext)
         token_id = uuid.uuid4().hex
         try:
+            params: tuple = (token_id, user_id, token_prefix, token_hash, label, scopes)
+            if expires_at is not None:
+                params += (expires_at,)
             ms.execute(
-                "INSERT INTO mcp_tokens "
-                "(id, user_id, token_prefix, token_hash, label, scopes) "
-                "VALUES (%s, %s, %s, %s, %s, %s)",
-                (token_id, user_id, token_prefix, token_hash, label, scopes),
+                f"INSERT INTO mcp_tokens ({columns}) VALUES ({placeholders})",
+                params,
             )
         except Exception as exc:
             # psycopg surfaces unique-violation as IntegrityError. We don't
@@ -346,6 +359,7 @@ def verify(presented: str) -> InternalMcpToken | None:
                                     a token owned by the synthetic
                                     ``default`` user has no ``users`` row
                                     and is accepted
+        expiry (LUM-978)          → ``expires_at`` in the past, return None
         hit                       → schedule throttled stamp, return row
     """
     if not isinstance(presented, str) or not presented.startswith(_TOKEN_PREFIX_TAG):
@@ -404,6 +418,9 @@ def verify(presented: str) -> InternalMcpToken | None:
         return None
 
     token = _row_to_internal(row)
+    if token.expires_at is not None and token.expires_at <= datetime.now(timezone.utc):
+        _log.info("mcp_token verify: expired; token_id=%s", token.id)
+        return None
     _maybe_stamp_used(token.id)
     return token
 

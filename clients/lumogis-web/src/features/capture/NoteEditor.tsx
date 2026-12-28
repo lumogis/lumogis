@@ -50,14 +50,17 @@ import { useOnlineStatus } from "../../pwa/useOnlineStatus";
 import { randomUuid } from "../../util/uuid";
 import { ChecklistEditor } from "./ChecklistEditor";
 import { checklistToText, isChecklistText, textToChecklist } from "./noteChecklist";
+import { NOTE_SURFACE_CLASS } from "./noteSummary";
 import { useNoteAutosave, type NoteEngine, type NoteEngineState } from "./noteAutosave";
 import { buildEngineDeps, noteEngineOptions, useDeviceRow } from "./noteEditorSupport";
 import { NoteAttachments } from "./NoteAttachments";
 import type { AttachmentItem, MemoryItem } from "./noteAttachmentItems";
 import { NoteChatSwitch } from "./NoteChatSwitch";
 import { NoteLearnControl } from "./NoteLearnControl";
+import { NoteLinkPages } from "./NoteLinkPages";
 import { audioRefusal, imageRefusal } from "./noteMedia";
-import { findLinks, linkHost, safeHttpUrl } from "./noteLinks";
+import { safeHttpUrl } from "../../util/safeHttpUrl";
+import { findLinks, linkHost } from "./noteLinks";
 import { VoiceRecorderBar, type VoiceRecorderHandle } from "./VoiceRecorderBar";
 import { takeKeyboardFocus } from "./plusFocus";
 import { MAX_CAPTURE_TEXT, MAX_CAPTURE_TITLE } from "./sharePrefill";
@@ -95,6 +98,8 @@ const TOO_LONG_FOR_LIST_COPY = "This note is too long to turn into a checklist."
 const DEVICE_COPY = "Saved on this device. It uploads when Lumogis can reach your server.";
 const TRANSCRIBE_WINDOW_MS = 3 * 60_000;
 const CATCHUP_WINDOW_MS = 5 * 60_000;
+/** The empty body is four lines tall (`min-h-24`); it grows with the text. */
+const BODY_MIN_PX = 96;
 
 function plain(message: string): DescribedError {
   return { message, details: null, code: null, status: null };
@@ -128,11 +133,26 @@ function pollInterval(
   d: CaptureDetail | undefined,
   awaiting: () => boolean,
   catchingUp: () => boolean,
+  linksWaiting: () => boolean,
 ): number | false {
   if (!d) return false;
   if (awaiting() || d.learn_status === "learning") return 3000;
+  // A page is being read: the server says so (`links_pending`), or a row still waits for a short
+  // while after the editor first saw it (a job that died ends `links_pending`, so this stops).
+  if (d.links_pending || (d.links?.some((l) => l.state === "waiting") && linksWaiting())) return 5000;
   if (d.recall_state === "catching_up" && catchingUp()) return 15_000;
   return false;
+}
+
+/** How long the editor keeps polling for a link row that still waits, with no job pending. */
+// Longer than the server's DEAD_GRACE_SECONDS (120 s) plus two polls, so the last poll
+// sees a dead job read as "failed" instead of leaving "Reading the page…" on screen.
+const LINK_POLL_WINDOW_MS = 2 * 60_000 + 2 * 5_000;
+
+/** The links a note holds, as the server counts them: the URL field, then the text's links. */
+function linkSetKey(url: string | null, text: string): string {
+  const field = safeHttpUrl(url);
+  return JSON.stringify([field, ...findLinks(text)]);
 }
 
 export function NoteEditor({
@@ -208,15 +228,25 @@ export function NoteEditor({
     if (engine && probeGone) void engine.flush();
   }, [engine, probeGone]);
 
+  // A note waiting on this device (an Android share, LUM-978) goes up when it is opened: auto-sync
+  // leaves an open note to its editor.
+  const waiting = !init.isNew && !init.identity.serverCaptureId;
+  useEffect(() => {
+    if (engine && waiting) void engine.flush();
+  }, [engine, waiting]);
+
   // Auto-grow the body.
   useEffect(() => {
     const el = bodyRef.current;
     if (!el) return;
     el.style.height = "auto";
-    el.style.height = `${Math.max(el.scrollHeight, 160)}px`;
+    el.style.height = `${Math.max(el.scrollHeight, BODY_MIN_PX)}px`;
   }, [fields.text, checklist]);
 
   const row = useDeviceRow(init.localId, ownerId);
+
+  const links = useMemo(() => findLinks(fields.text), [fields.text]);
+  const fieldUrl = safeHttpUrl(fields.url);
 
   // --- the detail (attachments, transcripts, chat state) ---------------------------------
   const detailKey = noteDetailKey(serverId ?? "none");
@@ -224,6 +254,7 @@ export function NoteEditor({
   const hasUploadedAudio = !!row?.attachments.some((a) => a.kind === "audio" && a.state === "uploaded");
   const deadlines = useRef(new Map<string, number>());
   const catchUpDeadline = useRef(0);
+  const linkWaitSince = useRef(0);
   const [, setTick] = useState(0);
   const awaitingNow = (): boolean => {
     const now = Date.now();
@@ -233,13 +264,44 @@ export function NoteEditor({
   const detailQ = useQuery({
     queryKey: detailKey,
     queryFn: () => getCapture(client, serverId as string),
-    enabled: !!serverId && online && (!!cachedDetail || hasUploadedAudio || learnAsked),
+    // A note that shows a link needs its detail too: the pages read from its links are there.
+    enabled:
+      !!serverId &&
+      online &&
+      (!!cachedDetail || hasUploadedAudio || learnAsked || !!fieldUrl || links.length > 0),
     staleTime: Infinity,
     refetchOnWindowFocus: false,
     refetchInterval: (q) =>
-      pollInterval(q.state.data, awaitingNow, () => Date.now() < catchUpDeadline.current),
+      pollInterval(
+        q.state.data,
+        awaitingNow,
+        () => Date.now() < catchUpDeadline.current,
+        () => {
+          if (linkWaitSince.current === 0) linkWaitSince.current = Date.now();
+          return Date.now() - linkWaitSince.current < LINK_POLL_WINDOW_MS;
+        },
+      ),
   });
   const detail = detailQ.data ?? cachedDetail;
+
+  // After a save that changed the note's links (not any other word), read the detail once, so a
+  // fresh `links_pending` is seen and the poll starts. A brand-new note starts this on the first
+  // save that returns an id (its create answers `CaptureCreated`, not the detail).
+  const savedLinkSet = useRef<string | null>(null);
+  useEffect(() => {
+    if (state?.status !== "saved" || !serverId) return;
+    const now = linkSetKey(fieldsRef.current.url, fieldsRef.current.text);
+    const before = savedLinkSet.current;
+    savedLinkSet.current = now;
+    if (before !== null && before !== now) {
+      linkWaitSince.current = 0;
+      void qc.invalidateQueries({ queryKey: detailKey });
+    } else if (before === null && now !== linkSetKey(null, "")) {
+      // The first save of this editor carried links: follow them.
+      linkWaitSince.current = 0;
+      void qc.invalidateQueries({ queryKey: detailKey });
+    }
+  }, [state?.status, serverId, detailKey, qc]);
 
   useEffect(() => {
     if (detail?.recall_state === "catching_up" && catchUpDeadline.current === 0) {
@@ -520,8 +582,6 @@ export function NoteEditor({
   const barDisabled = suspended || !engine;
   const goneState = !!state?.gone || row?.last_error_code === "gone" || row?.last_error_code === "conflict";
   const rejected = !!row?.attachments.some((a) => a.state === "rejected");
-  const links = useMemo(() => findLinks(fields.text), [fields.text]);
-  const fieldUrl = safeHttpUrl(fields.url);
   const tags = detail?.tags ?? row?.tags ?? [];
   const hasServerCopy = !!serverId;
   const unsentEdit = !!row && row.origin === "edit" && !isRowClean(row);
@@ -535,7 +595,7 @@ export function NoteEditor({
     !engine || ["unsaved", "saving", "on_device", "error", "suspended"].includes(state?.status ?? "");
 
   return (
-    <div data-testid="note-editor" className="flex min-h-[70vh] flex-col">
+    <div data-testid="note-editor" className="flex flex-col">
       <div className="sticky top-0 z-10 -mx-1 flex items-center gap-1 bg-background px-1 py-2">
         <Button type="button" variant="ghost" size="icon" aria-label="Back" onClick={() => void goBack()}>
           <ArrowLeft aria-hidden="true" />
@@ -593,131 +653,136 @@ export function NoteEditor({
         </DropdownMenu>
       </div>
 
-      <input
-        type="text"
-        aria-label="Title"
-        placeholder="Title"
-        maxLength={MAX_CAPTURE_TITLE}
-        value={fields.title}
-        disabled={inputsDisabled}
-        onChange={(e) => apply({ title: e.target.value })}
-        className="w-full border-0 bg-transparent px-1 py-2 text-xl font-semibold outline-none placeholder:text-muted-foreground"
-      />
-      {checklist ? (
-        <ChecklistEditor
-          text={fields.text}
+      {/* The note itself, framed like its card on the grid; the controls follow the text. */}
+      <div data-testid="note-frame" className={`${NOTE_SURFACE_CLASS} px-3 pt-1`}>
+        <input
+          type="text"
+          aria-label="Title"
+          placeholder="Title"
+          maxLength={MAX_CAPTURE_TITLE}
+          value={fields.title}
           disabled={inputsDisabled}
-          autoFocus={listAsked}
-          onChange={(text) => apply({ text })}
+          onChange={(e) => apply({ title: e.target.value })}
+          className="w-full border-0 bg-transparent px-1 py-2 text-xl font-semibold outline-none placeholder:text-muted-foreground"
         />
-      ) : (
-        <textarea
-          ref={bodyRef}
-          aria-label="Note"
-          placeholder="Note"
-          maxLength={MAX_CAPTURE_TEXT}
-          value={fields.text}
-          disabled={inputsDisabled}
-          onChange={(e) => apply({ text: e.target.value })}
-          className="min-h-40 w-full resize-none border-0 bg-transparent px-1 py-1 text-base shadow-none outline-none focus-visible:ring-0"
-        />
-      )}
-
-      {fieldUrl || links.length > 0 || tags.length > 0 ? (
-        <div className="flex flex-wrap items-center gap-2 py-2" data-testid="note-chips">
-          {fieldUrl ? (
-            <span className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-sm" data-testid="note-link-field">
-              <a href={fieldUrl} target="_blank" rel="noopener noreferrer" className="underline">
-                {linkHost(fieldUrl)}
-              </a>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                aria-label="Remove link"
-                disabled={inputsDisabled}
-                onClick={() => apply({ url: null })}
-              >
-                ×
-              </Button>
-            </span>
-          ) : null}
-          {links
-            .filter((l) => l !== fieldUrl)
-            .map((l) => (
-              <a
-                key={l}
-                href={l}
-                target="_blank"
-                rel="noopener noreferrer"
-                data-testid="note-link"
-                className="rounded-full border px-2 py-0.5 text-sm underline"
-              >
-                {linkHost(l)}
-              </a>
-            ))}
-          {tags.map((t) => (
-            <Badge key={t} variant="secondary">
-              {t}
-            </Badge>
-          ))}
-        </div>
-      ) : null}
-
-      <NoteAttachments
-        client={client}
-        localId={init.localId}
-        ownerId={ownerId}
-        serverId={serverId}
-        rowAttachments={row?.attachments ?? []}
-        detail={detail}
-        memoryItems={memoryItems}
-        awaitingTranscript={awaitingIds}
-        uploading={state?.status === "saving"}
-        online={online}
-        disabled={suspended}
-        transcribingId={transcribingId}
-        onRemove={(item) => void removeItem(item)}
-        onTranscribe={(id) => void transcribe(id)}
-        onDownloadMemory={downloadMemory}
-        onDiscardMemory={discardMemory}
-      />
-
-      {mediaError ? (
-        <p role="alert" className="m-0 py-1 text-sm text-destructive" data-testid="note-media-error">
-          {mediaError}
-        </p>
-      ) : null}
-      <ErrorAlert error={actionError} className="my-2" />
-
-      {goneState ? (
-        <div className="my-2 flex flex-wrap gap-2" data-testid="note-gone">
-          <Button type="button" onClick={() => void saveAsNew()}>
-            Save as a new note
-          </Button>
-          <Button type="button" variant="outline" onClick={() => void discardGone()}>
-            Discard
-          </Button>
-        </div>
-      ) : null}
-
-      <div className="mt-auto">
-        <NoteChatSwitch
-          inChat={fields.in_chat}
-          recallState={recallState}
-          onChange={setInChat}
-          disabled={inputsDisabled}
-        />
-        {!checklist && serverId && hasWords && !goneState ? (
-          <NoteLearnControl
-            key={serverId}
-            captureId={serverId}
-            status={detail?.learn_status ?? "never"}
-            disabled={!online || screenAhead}
-            onAsked={() => setLearnAsked(true)}
+        {checklist ? (
+          <ChecklistEditor
+            text={fields.text}
+            disabled={inputsDisabled}
+            autoFocus={listAsked}
+            onChange={(text) => apply({ text })}
           />
+        ) : (
+          <textarea
+            ref={bodyRef}
+            aria-label="Note"
+            placeholder="Note"
+            maxLength={MAX_CAPTURE_TEXT}
+            value={fields.text}
+            disabled={inputsDisabled}
+            onChange={(e) => apply({ text: e.target.value })}
+            className="min-h-24 w-full resize-none border-0 bg-transparent px-1 py-1 text-base shadow-none outline-none focus-visible:ring-0"
+          />
+        )}
+
+        {fieldUrl || links.length > 0 || tags.length > 0 ? (
+          <div className="flex flex-wrap items-center gap-2 py-2" data-testid="note-chips">
+            {fieldUrl ? (
+              <span className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-sm" data-testid="note-link-field">
+                <a href={fieldUrl} target="_blank" rel="noopener noreferrer" className="underline">
+                  {linkHost(fieldUrl)}
+                </a>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  aria-label="Remove link"
+                  disabled={inputsDisabled}
+                  onClick={() => apply({ url: null })}
+                >
+                  ×
+                </Button>
+              </span>
+            ) : null}
+            {links
+              .filter((l) => l !== fieldUrl)
+              .map((l) => (
+                <a
+                  key={l}
+                  href={l}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-testid="note-link"
+                  className="rounded-full border px-2 py-0.5 text-sm underline"
+                >
+                  {linkHost(l)}
+                </a>
+              ))}
+            {tags.map((t) => (
+              <Badge key={t} variant="secondary">
+                {t}
+              </Badge>
+            ))}
+          </div>
         ) : null}
-        <div className="sticky bottom-0 bg-background">
+
+        {serverId && detail?.links && detail.links.length > 0 ? (
+          <NoteLinkPages captureId={serverId} links={detail.links} disabled={!online} />
+        ) : null}
+
+        <NoteAttachments
+          client={client}
+          localId={init.localId}
+          ownerId={ownerId}
+          serverId={serverId}
+          rowAttachments={row?.attachments ?? []}
+          detail={detail}
+          memoryItems={memoryItems}
+          awaitingTranscript={awaitingIds}
+          uploading={state?.status === "saving"}
+          online={online}
+          disabled={suspended}
+          transcribingId={transcribingId}
+          onRemove={(item) => void removeItem(item)}
+          onTranscribe={(id) => void transcribe(id)}
+          onDownloadMemory={downloadMemory}
+          onDiscardMemory={discardMemory}
+        />
+
+        {mediaError ? (
+          <p role="alert" className="m-0 py-1 text-sm text-destructive" data-testid="note-media-error">
+            {mediaError}
+          </p>
+        ) : null}
+        <ErrorAlert error={actionError} className="my-2" />
+
+        {goneState ? (
+          <div className="my-2 flex flex-wrap gap-2" data-testid="note-gone">
+            <Button type="button" onClick={() => void saveAsNew()}>
+              Save as a new note
+            </Button>
+            <Button type="button" variant="outline" onClick={() => void discardGone()}>
+              Discard
+            </Button>
+          </div>
+        ) : null}
+
+        <div className="mt-2 px-1">
+          <NoteChatSwitch
+            inChat={fields.in_chat}
+            recallState={recallState}
+            onChange={setInChat}
+            disabled={inputsDisabled}
+          />
+          {!checklist && serverId && hasWords && !goneState ? (
+            <NoteLearnControl
+              key={serverId}
+              captureId={serverId}
+              status={detail?.learn_status ?? "never"}
+              disabled={!online || screenAhead}
+              onAsked={() => setLearnAsked(true)}
+            />
+          ) : null}
           <VoiceRecorderBar
             ref={barRef}
             onChecklist={showCheckboxes}
@@ -765,7 +830,7 @@ export function NoteReadOnly({
   const links = findLinks(note.text);
   const url = safeHttpUrl(note.url);
   return (
-    <div data-testid="note-editor-readonly" className="flex min-h-[70vh] flex-col">
+    <div data-testid="note-editor-readonly" className="flex flex-col">
       <div className="sticky top-0 z-10 flex items-center gap-1 bg-background py-2">
         <Button type="button" variant="ghost" size="icon" aria-label="Back" onClick={onBack}>
           <ArrowLeft aria-hidden="true" />
@@ -794,53 +859,55 @@ export function NoteReadOnly({
           {pendingNotice}
         </p>
       ) : null}
-      <input
-        type="text"
-        aria-label="Title"
-        placeholder="Title"
-        readOnly
-        value={note.title}
-        className="w-full border-0 bg-transparent px-1 py-2 text-xl font-semibold outline-none"
-      />
-      {isChecklistText(note.text) ? (
-        <ChecklistEditor key={note.text} text={note.text} readOnly />
-      ) : (
-        <textarea
-          aria-label="Note"
-          placeholder="Note"
+      <div data-testid="note-frame" className={`${NOTE_SURFACE_CLASS} px-3 pt-1`}>
+        <input
+          type="text"
+          aria-label="Title"
+          placeholder="Title"
           readOnly
-          value={note.text}
-          className="min-h-40 w-full resize-none border-0 bg-transparent px-1 py-1 text-base shadow-none outline-none focus-visible:ring-0"
+          value={note.title}
+          className="w-full border-0 bg-transparent px-1 py-2 text-xl font-semibold outline-none"
         />
-      )}
-      {url || links.length > 0 || note.tags.length > 0 ? (
-        <div className="flex flex-wrap items-center gap-2 py-2">
-          {[...(url ? [url] : []), ...links.filter((l) => l !== url)].map((l) => (
-            <a key={l} href={l} target="_blank" rel="noopener noreferrer" className="rounded-full border px-2 py-0.5 text-sm underline">
-              {linkHost(l)}
-            </a>
-          ))}
-          {note.tags.map((t) => (
-            <Badge key={t} variant="secondary">
-              {t}
-            </Badge>
-          ))}
+        {isChecklistText(note.text) ? (
+          <ChecklistEditor key={note.text} text={note.text} readOnly />
+        ) : (
+          <textarea
+            aria-label="Note"
+            placeholder="Note"
+            readOnly
+            value={note.text}
+            className="min-h-24 w-full resize-none border-0 bg-transparent px-1 py-1 text-base shadow-none outline-none focus-visible:ring-0"
+          />
+        )}
+        {url || links.length > 0 || note.tags.length > 0 ? (
+          <div className="flex flex-wrap items-center gap-2 py-2">
+            {[...(url ? [url] : []), ...links.filter((l) => l !== url)].map((l) => (
+              <a key={l} href={l} target="_blank" rel="noopener noreferrer" className="rounded-full border px-2 py-0.5 text-sm underline">
+                {linkHost(l)}
+              </a>
+            ))}
+            {note.tags.map((t) => (
+              <Badge key={t} variant="secondary">
+                {t}
+              </Badge>
+            ))}
+          </div>
+        ) : null}
+        {note.attachmentCount === null || note.attachmentCount > 0 ? (
+          <p className="m-0 py-1 text-sm text-muted-foreground">Photos and recordings show when you&apos;re back online.</p>
+        ) : null}
+        <div className="mt-2 px-1">
+          <NoteChatSwitch inChat={note.inChat} recallState="current" onChange={() => undefined} disabled />
+          <VoiceRecorderBar
+            onChecklist={() => undefined}
+            checklistActive={isChecklistText(note.text)}
+            onPhotos={() => undefined}
+            onRecording={() => undefined}
+            onAudioFile={() => undefined}
+            disabled
+            disabledReason={CONNECTION_COPY}
+          />
         </div>
-      ) : null}
-      {note.attachmentCount === null || note.attachmentCount > 0 ? (
-        <p className="m-0 py-1 text-sm text-muted-foreground">Photos and recordings show when you&apos;re back online.</p>
-      ) : null}
-      <div className="mt-auto">
-        <NoteChatSwitch inChat={note.inChat} recallState="current" onChange={() => undefined} disabled />
-        <VoiceRecorderBar
-          onChecklist={() => undefined}
-          checklistActive={isChecklistText(note.text)}
-          onPhotos={() => undefined}
-          onRecording={() => undefined}
-          onAudioFile={() => undefined}
-          disabled
-          disabledReason={CONNECTION_COPY}
-        />
       </div>
     </div>
   );

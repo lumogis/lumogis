@@ -12,6 +12,9 @@ a failure leaves ``enabled=True`` with ``last_error`` and a backoff, and
 Locking: state read-modify-write holds :data:`_lock`; network I/O never does. A
 ``generation`` counter, bumped by every admin action, discards results that a
 later action has overtaken (for example a Worker reply arriving after Turn off).
+:data:`_progress_lock` serialises the turn-on sequence, the jobs and the owed
+name-service delete after Turn off (LUM-1020), so Core's own late delete can never
+revoke the key of a turn-on that follows it.
 """
 
 from __future__ import annotations
@@ -52,11 +55,16 @@ _log = logging.getLogger(__name__)
 
 _lock = threading.Lock()
 ROUTE_LOCK_TIMEOUT_SEC = 2.0
-# Serialises the enable sequence and the jobs (the 10 min job, the 30 s job and a
-# route's background task are separate threads). Never taken by routes, and never
-# held together with ``_lock`` except inside ``_commit``/``_apply_snippet``.
+# Serialises the enable sequence, the jobs (the 10 min job, the 30 s job and a
+# route's background task are separate threads) and ``after_disable``'s owed delete.
+# Never taken by routes. When both locks are held, ``_progress_lock`` comes first
+# (``_commit``, ``_apply_snippet``, ``_deregister_locked``), never the other way round.
+# Functions named ``*_locked`` expect the caller to hold it; never call
+# ``after_disable`` while holding it (it would wait ``PROGRESS_WAIT_SEC`` and leave
+# the delete to the 10-minute job).
 _progress_lock = threading.Lock()
 PROGRESS_WAIT_SEC = 120.0
+_BUSY = "home_dns: a job held the secure address for too long; the next run continues"
 _OVERTAKEN = "overtaken"  # an admin action changed the generation mid-way: stop quietly
 FAST_JOB_ID = "home_dns_fast"
 SLOW_JOB_ID = "home_dns_refresh"
@@ -215,7 +223,7 @@ def _sidecar(method: str, path: str, timeout: float) -> dict:
         if method == "POST"
         else stack_control.get(path, timeout=timeout)
     )
-    if resp.status_code in (404, 405):
+    if stack_control.is_outdated(resp):
         raise _Outdated()
     resp.raise_for_status()
     return resp.json()
@@ -399,6 +407,9 @@ def _apply_snippet(
     if not body.get("ok"):
         pending.unlink(missing_ok=True)
         code = body.get("code")
+        if code == "busy":
+            # stack-control is busy (an update runs): nothing ran, so this is not a rejection.
+            return "caddy_unreachable"
         return (
             code
             if code in ("caddy_volume_missing", "caddy_image_outdated", "caddy_unreachable")
@@ -542,15 +553,25 @@ def _register(generation: int, s: st.HomeDnsState) -> st.HomeDnsState | None:
     return _commit(generation, mutate)
 
 
-def _advance(generation: int) -> None:
-    """A route's background task: wait for a running job, then advance. Never raises."""
+@contextmanager
+def _progress_lock_or_warn(on_timeout: str) -> Iterator[bool]:
+    """Hold ``_progress_lock``, waiting up to ``PROGRESS_WAIT_SEC``. Yields ``False``
+    after logging ``on_timeout`` when a job held it for longer (LUM-1020)."""
     if not _progress_lock.acquire(timeout=PROGRESS_WAIT_SEC):
-        _log.warning("home_dns: a job held the secure address for too long; the next run continues")
+        _log.warning(on_timeout)
+        yield False
         return
     try:
-        _advance_locked(generation)
+        yield True
     finally:
         _progress_lock.release()
+
+
+def _advance(generation: int) -> None:
+    """A route's background task: wait for a running job, then advance. Never raises."""
+    with _progress_lock_or_warn(_BUSY) as held:
+        if held:
+            _advance_locked(generation)
 
 
 def _advance_locked(generation: int) -> None:
@@ -565,22 +586,11 @@ def _advance_locked(generation: int) -> None:
         _fail(generation, "worker_unreachable")
 
 
-def _advance_inner(generation: int) -> None:
-    s = st.load()
-    if not s.enabled or s.generation != generation or not s.lan_address:
-        return
-    if not s.registered_at or not s.bearer:
-        s = _register(generation, s)
-        if s is None:
-            return
+def _publish_and_apply(generation: int, s: st.HomeDnsState) -> None:
+    """The A record, the budget check and the Caddy block, from the first incomplete
+    one. Raises ``worker_client.WorkerError`` (including ``BearerRejected``)."""
     if s.last_a_update_at is None:
-        try:
-            worker_client.put_a(s.bearer, s.lan_address)
-        except worker_client.BearerRejected:
-            s = _register(generation, s)
-            if s is None:
-                return
-            worker_client.put_a(s.bearer, s.lan_address)
+        worker_client.put_a(s.bearer, s.lan_address)
 
         def a_published(cur: st.HomeDnsState) -> None:
             now = _now()
@@ -628,6 +638,29 @@ def _advance_inner(generation: int) -> None:
 
         _commit(generation, applied)
         ensure_fast_job()
+
+
+def _advance_inner(generation: int) -> None:
+    s = st.load()
+    if not s.enabled or s.generation != generation or not s.lan_address:
+        return
+    if not s.registered_at or not s.bearer:
+        s = _register(generation, s)
+        if s is None:
+            return
+    try:
+        _publish_and_apply(generation, s)
+    except worker_client.BearerRejected:
+        # The name service no longer accepts this key: a cloned workspace, a
+        # restored backup, or a delete that landed after the A record. Register
+        # once (which clears last_a_update_at and snippet_applied_at) and carry on
+        # from the A record. A second 401 propagates: sticky registration_refused,
+        # never a loop (LUM-1020).
+        _log.info("home_dns: the name service turned this key away; registering again")
+        s = _register(generation, s)
+        if s is None:
+            return
+        _publish_and_apply(generation, s)
 
 
 # --------------------------------------------------------------------------- admin actions
@@ -705,18 +738,37 @@ def disable() -> int:
 
 
 def after_disable() -> None:
-    """Reload Caddy without the household block, then try the owed Worker delete."""
+    """Reload Caddy without the household block, then send the owed Worker delete
+    under ``_progress_lock``, so it can never overlap a turn-on (LUM-1020).
+
+    The reload stays outside the lock: only the delete can revoke the key. A
+    reload can still overlap a following turn-on's Caddy apply, as it always
+    could; the apply re-checks the generation under ``_lock``. Never call this
+    while holding ``_progress_lock``."""
     _reload_caddy()
-    try_deregister()
+    with _progress_lock_or_warn(
+        "home_dns: a job held the secure address for too long; "
+        "the 10-minute job sends the owed delete"
+    ) as held:
+        if held:
+            _deregister_locked()
+    # On a timeout pending_deregister stays set; the 10-minute job sends the delete.
 
 
-def try_deregister() -> None:
+def _deregister_locked() -> None:
+    """Send the owed ``DELETE /register`` (caller holds ``_progress_lock``:
+    ``after_disable`` and ``_refresh_inner``). Skips when the address is on again.
+
+    After a delete (or the 7-day give-up) it forgets the key it deleted, matched on
+    the key itself and not on the generation: a Turn on that landed while the delete
+    was in flight keeps its generation, and the next run registers fresh instead of
+    finding a dead key by a 401."""
     s = st.load()
     if s.enabled or not s.pending_deregister or not s.bearer:
         return
-    generation = s.generation
+    bearer = s.bearer
     try:
-        worker_client.deregister(s.bearer)
+        worker_client.deregister(bearer)
         done = True
     except worker_client.WorkerError:
         done = False
@@ -726,14 +778,15 @@ def try_deregister() -> None:
             done = True
 
     if done:
-
-        def cleared(cur: st.HomeDnsState) -> None:
-            cur.pending_deregister = False
-            cur.pending_deregister_since = None
-            cur.bearer = None
-            cur.registered_at = None
-
-        _commit(generation, cleared)
+        with _lock:
+            cur = st.load()
+            if cur.bearer == bearer:
+                cur.pending_deregister = False
+                cur.pending_deregister_since = None
+                cur.bearer = None
+                cur.registered_at = None
+                cur.last_a_update_at = None  # the delete removed the A record
+                st.save(cur)
 
 
 # --------------------------------------------------------------------------- jobs
@@ -829,15 +882,13 @@ def refresh_when_free() -> None:
     Used by the start-up check and ``POST /retry``, which must not be dropped just
     because the fast or the 10-minute job holds the lock. Never raises.
     """
-    if not _progress_lock.acquire(timeout=PROGRESS_WAIT_SEC):
-        _log.warning("home_dns: a job held the secure address for too long; the next run continues")
-        return
-    try:
-        _refresh_inner(False)
-    except Exception:
-        _log.exception("home_dns: refresh failed")
-    finally:
-        _progress_lock.release()
+    with _progress_lock_or_warn(_BUSY) as held:
+        if not held:
+            return
+        try:
+            _refresh_inner(False)
+        except Exception:
+            _log.exception("home_dns: refresh failed")
 
 
 def _remove_stale_snippet() -> None:
@@ -905,7 +956,7 @@ def _refresh_inner(fast: bool = False) -> None:
 
     if not s.enabled:
         _remove_stale_snippet()
-        try_deregister()
+        _deregister_locked()
         return
 
     generation = s.generation

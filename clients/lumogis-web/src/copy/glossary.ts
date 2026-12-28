@@ -116,6 +116,14 @@ export const GLOSSARY: readonly GlossaryEntry[] = [
     ],
   },
   {
+    concept: "A group of chats that share files and instructions and keep their chat memory apart",
+    // LUM-1040: the boundary is "chat memory": what a chat remembers from your other chats.
+    // Never "memory" alone, which reads as What Lumogis knows (the entries), a household-wide list.
+    name: "Project (its chats keep their chat memory to the project; never \"memory\" alone)",
+    avoid: [],
+    note: "A project's chats do not remember your other chats, and your other chats do not remember them. What Lumogis knows and the Library stay household-wide.",
+  },
+  {
     concept: "Something you wrote, photographed or recorded on the Notes page",
     name: "Note",
     avoid: [{ pattern: "\\b[Cc]aptures?\\b", say: "note / notes (the page is Notes)", audience: "members" }],

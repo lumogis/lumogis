@@ -13,7 +13,7 @@ All participants must follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 - **Questions and ideas** go to [Discussions](https://github.com/lumogis/lumogis/discussions). If you plan a new port, a changed Protocol signature or a new dependency, start there so the approach can be agreed before you write code.
 - **Looking for a task?** See the open [good first issues](https://github.com/lumogis/lumogis/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22).
 - **Bugs:** open an issue with reproduction steps, your OS and your Docker version.
-- **Security problems:** never in a public issue. Follow [SECURITY.md](SECURITY.md).
+- **Security problems:** never in a public issue. Write to [security@lumogis.ai](mailto:security@lumogis.ai); see [SECURITY.md](SECURITY.md).
 
 ## Contributor Licence Agreement (CLA)
 
@@ -43,6 +43,12 @@ If you have questions about the CLA, open a Discussion before submitting code.
 
 A pull request is reviewed here. When it is accepted, the change is applied in the maintainers' development line and reaches this repository with a later release, and the pull request is closed with a note.
 
+## Checks on a pull request
+
+These checks run on a pull request into `main`: `ci-ok` (every job of CI), `e2e-ok` (the browser suite), `changelog`, `guard` (workflow files) and `license/cla`. They run on GitHub's machines, also for a pull request from a fork. CI's `public-tree` job runs `python3 scripts/check_public_tree.py .` on a clean checkout: licences, folders that must be listed in `scripts/public-tree-paths.txt`, GitHub-hosted runners only, and links in Markdown.
+
+A change that breaks the API on purpose fails `openapi-check`. A maintainer adds the label `api-change-ok` to the pull request and re-runs the check, which then lists the findings without failing.
+
 ## Development setup
 
 ### Prerequisites
@@ -59,7 +65,7 @@ git clone https://github.com/lumogis/lumogis.git
 cd lumogis
 python3 -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
-cp .env.example .env
+[ -f .env ] || cp .env.example .env
 docker compose up -d               # builds the Lumogis images from this checkout; Ollama pulls default models
 # Optional — hot-reload orchestrator while editing Python:
 make dev
@@ -69,7 +75,7 @@ The repository's `docker-compose.yml` **builds** the five Lumogis images (`lumog
 
 `make dev` uses `docker-compose.dev.yml`, which mounts the orchestrator source and reloads on file changes. You do not need to rebuild the Docker image during development.
 
-**A GPU is not required.** `make dev` also layers `docker-compose.gpu.yml`, which reserves an NVIDIA device for Ollama — but only when Docker actually reports an `nvidia` runtime. Without one it starts the same stack on CPU and says so; Ollama works either way, and the GPU is an optimisation rather than a prerequisite. Override the detection with:
+**A GPU is not required.** `make dev` also layers `docker-compose.gpu.yml`, which reserves an NVIDIA device for Ollama — but only when Docker actually reports an `nvidia` runtime. Without one it starts the same stack on CPU and says so; Ollama works either way, and a GPU is not a prerequisite. Override the detection with:
 
 | | |
 | --- | --- |
@@ -134,7 +140,7 @@ Coding agents and AI assistants: read [AGENTS.md](AGENTS.md).
 
 ## Governance
 
-Maintainers review pull requests. We aim for a first response within **48 hours**. Only maintainers publish this repository.
+Maintainers review pull requests. We aim for a first response within a week. Only maintainers publish this repository.
 
 **A pull request must:**
 

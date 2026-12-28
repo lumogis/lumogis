@@ -60,10 +60,28 @@ class CapturesMemoryMetadataStore:
     def ping(self) -> bool:
         return True
 
+    # ── capture_links (LUM-1102) ──────────────────────────────────────
+    # Rows are plain dicts in ``self.links`` (seed them to test what the detail shows).
+    # The unit tests that use this store never read pages; the SQL semantics (the search
+    # arm, the reconcile, ON CONFLICT, the CHECKs) are proven in the integration lane.
+
+    def _links_of(self, capture_id: str, user_id: str) -> list[dict]:
+        rows = [
+            r
+            for r in getattr(self, "links", [])
+            if str(r["capture_id"]) == str(capture_id) and r["user_id"] == user_id
+        ]
+        return sorted(rows, key=lambda r: r["position"])
+
     def execute(self, query: str, params: tuple | None = None) -> None:
         q = " ".join(query.split())
         p = params or ()
         self.statements.append(q)
+        if "capture_links" in q:
+            if q.startswith("UPDATE capture_links SET recall_state = 'catching_up'"):
+                for r in self._links_of(str(p[0]), str(p[1])):
+                    r["recall_state"] = "catching_up"
+            return
         if q.startswith("UPDATE captures SET"):
             self._update_capture(q, p)
             return
@@ -160,6 +178,11 @@ class CapturesMemoryMetadataStore:
 
     def _update_capture(self, q: str, p: tuple) -> None:
         """Apply any ``UPDATE captures SET a = …, b = … WHERE id AND user_id``."""
+        if q.endswith("WHERE note_id::text = %s AND user_id = %s AND share_when_ready"):
+            for row in self.captures.values():
+                if (str(row.get("note_id")), row["user_id"]) == (str(p[0]), p[1]):
+                    row["share_when_ready"] = False
+            return
         sets = q[len("UPDATE captures SET ") : q.index(" WHERE ")]
         assert q.endswith("WHERE id = %s::uuid AND user_id = %s"), q
         values = list(p[:-2])
@@ -314,6 +337,22 @@ class CapturesMemoryMetadataStore:
             ):
                 job = None
             return {**r, "learn_job_status": job["status"] if job else None}
+
+        if "capture_links" in q and q.startswith("SELECT 1 AS x FROM capture_links"):
+            return {"x": 1} if self._links_of(str(p[0]), str(p[1])) else None
+
+        if q.startswith("SELECT EXISTS (SELECT 1 FROM user_batch_jobs"):
+            hit = any(
+                j["user_id"] == str(p[0])
+                and j["kind"] == "note_links"
+                and j["payload"]["capture_id"] == str(p[1])
+                and j["status"] in ("pending", "running")
+                for j in self.jobs.values()
+            )
+            return {"p": hit}
+
+        if q.startswith("UPDATE user_batch_jobs SET run_after"):
+            return None  # nothing pending to push back; the caller enqueues
 
         if q.startswith("SELECT 1 AS x FROM user_batch_jobs WHERE user_id = %s"):
             hit = any(
@@ -691,6 +730,12 @@ class CapturesMemoryMetadataStore:
         p = params or ()
         qn = re.sub(r"%s::uuid", "%s", q, flags=re.IGNORECASE)
         self.statements.append(q)
+
+        if "FROM member_erasures" in q:
+            return []  # no member was deleted
+
+        if "FROM capture_links" in q and "WHERE capture_id = %s" in qn:
+            return [dict(r) for r in self._links_of(str(p[0]), str(p[1]))]
 
         if q.startswith("SELECT e.entity_id FROM entities e"):
             return self._orphans(q, p)

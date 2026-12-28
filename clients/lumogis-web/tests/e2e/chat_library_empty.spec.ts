@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Proptagon Pty Ltd
 //
-// LUM-853 — chat's empty-library state, rendered in a real browser.
+// LUM-853 — chat's empty-library state, rendered in a real browser. LUM-1047 fix pass (E2): the
+// card became a one-line note ("No documents yet." and two small links), at every width.
 //
 // `GET /api/v1/documents` is fixed with `page.route` (pathname predicate). The condition under
 // test is client logic ("thread empty AND the list loaded with zero rows"), not what the server
@@ -23,7 +24,8 @@ import { test, expect, type Page } from "@playwright/test";
 
 import { hasSmokeCreds, loginWithSmokeCredentials, smokeCredsSkipMessage } from "./smoke-auth";
 
-const EMPTY_TITLE = "No documents in your library yet";
+const EMPTY_NOTE = "No documents yet.";
+const note = (page: Page) => page.getByTestId("chat-library-note");
 
 const ONE_DOC = {
   document_id: 1,
@@ -77,9 +79,8 @@ test.describe("LUM-853 chat empty-library state", () => {
     await loginWithSmokeCredentials(page);
     await page.goto("/chat");
 
-    const heading = page.getByRole("heading", { name: EMPTY_TITLE });
-    await expect(heading).toBeVisible({ timeout: 30_000 });
-    await page.getByRole("link", { name: "Add a feed or web page" }).click();
+    await expect(note(page)).toContainText(EMPTY_NOTE, { timeout: 30_000 });
+    await note(page).getByRole("link", { name: "Add a feed" }).click();
     await expect(page).toHaveURL(/\/settings\/feeds$/);
     await expect(page.getByRole("heading", { level: 1, name: "Feeds and web pages" })).toBeVisible();
   });
@@ -91,11 +92,10 @@ test.describe("LUM-853 chat empty-library state", () => {
     await loginWithSmokeCredentials(page);
     await page.goto("/chat");
 
-    const heading = page.getByRole("heading", { name: EMPTY_TITLE });
-    await expect(heading).toBeVisible({ timeout: 30_000 });
+    await expect(note(page)).toContainText(EMPTY_NOTE, { timeout: 30_000 });
 
-    for (const name of ["Upload a file", "Add a feed or web page"]) {
-      const box = await page.getByRole("link", { name }).boundingBox();
+    for (const name of ["Upload a file", "Add a feed"]) {
+      const box = await note(page).getByRole("link", { name }).boundingBox();
       expect(box, `${name} has a box`).not.toBeNull();
       expect(box!.x).toBeGreaterThanOrEqual(0);
       expect(box!.x + box!.width).toBeLessThanOrEqual(390);
@@ -103,12 +103,13 @@ test.describe("LUM-853 chat empty-library state", () => {
     expect(await horizontalOverflowPx(page)).toBeLessThanOrEqual(0);
     await expect(page.getByRole("textbox", { name: "Message" })).toBeInViewport();
 
-    // The EmptyState sits below the transcript, not inside it.
+    // The note sits below the transcript, not inside it, and is one line of 44 px targets.
     const log = await page.getByRole("region", { name: /conversation transcript/i }).boundingBox();
-    const h = await heading.boundingBox();
+    const h = await note(page).boundingBox();
     expect(log && h && h.y >= log.y + log.height - 1).toBeTruthy();
+    expect(h!.height).toBeLessThanOrEqual(48);
 
-    await page.getByRole("link", { name: "Add a feed or web page" }).click();
+    await note(page).getByRole("link", { name: "Add a feed" }).click();
     await expect(page).toHaveURL(/\/settings\/feeds$/);
   });
 
@@ -120,6 +121,6 @@ test.describe("LUM-853 chat empty-library state", () => {
     await expect(page.getByRole("combobox", { name: "Model" })).toBeVisible({ timeout: 30_000 });
     // LUM-993: the one history line replaced the old "ephemeral" sentences.
     await expect(page.getByText("Chats are saved to your account. Open them on any device.")).toBeVisible();
-    await expect(page.getByRole("heading", { name: EMPTY_TITLE })).toHaveCount(0);
+    await expect(note(page)).toHaveCount(0);
   });
 });

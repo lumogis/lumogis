@@ -1,7 +1,7 @@
 # ADR-298: Chat tools — message tree, fork, export, pin and temporary chat
 **Status:** Finalised
 **Created:** 2026-11-25
-**Last updated:** 2026-11-25 (finalised by verification)
+**Last updated:** 2026-12-25 (amended)
 **Decided by:** claude-opus-5-5 (exploration (LUM-1014)); revised in plan review (round 1); finalised by verification
 **Linear:** LUM-1014
 **Builds on:** ADR 281 (chats saved on the server), ADR 287 (chat basics, `replaces_message_id`), ADR 291 (chat attachments), ADR 297 (thinking and steps), ADR 242 (sign-out wipe)
@@ -64,7 +64,7 @@ Constraints:
 **Fork** (`POST /conversations/{id}/fork`, 201):
 - It copies the named answer and its own ancestors into a new chat owned by the same member. The answer may be on a version other than the shown one.
 - The copy carries `thinking`, `steps`, sources and attachment rows. It does **not** carry `action_proposal_id`, because one proposal must not show its approval card in two chats.
-- The copy counts as already summarised.
+- The copy counts as already summarised, until its original is deleted: then it is summarised again, so what was learned from the copied part stays (ADR 412).
 - A user or system row is refused with 422 `fork_needs_answer`.
 - A never-filed attachment file is shared by path. Purge and the 24 h sweep unlink it only when no other row names it. Purge takes the chat row lock first, so it serialises with a fork in progress.
 
@@ -136,3 +136,4 @@ Constraints:
 - 2026-11-25: Revised during plan review (round 1) — NULL parent = root and trigger-kept tree (the original text said "previous by `seq`"); composite parent FK; the temporary chat is not a wipe-list step and has its own turn model; "continues where you left" corrected to "newest message under a version"; retention change recorded; empty stopped answers are deleted like empty errors; a branch switch re-extracts the chosen branch.
 - 2026-11-25: Finalised by verification — implementation confirmed the decision. Corrected: fork copies the named answer's own ancestors (not the shown path); readers listed as detail, transcript, attachment context, continue seed and export (share is LUM-594); added the empty-answer rule as built, attachment copies on replace, the purge lock, the pin cap at write and the rollback evidence.
 - 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-25: Amended. In a temporary chat a model error is a failed answer: its sentence is never the answer's text and never sent back as history, and a failed edit or regenerate without answer text puts the earlier messages back, unless a write step already ran (LUM-1188). The same day: Stop before any answer text keeps the turn too when a write step ran.

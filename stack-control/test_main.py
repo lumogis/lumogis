@@ -5,7 +5,8 @@
 import json
 import os
 import subprocess
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock
+from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
@@ -16,12 +17,19 @@ os.environ["RESTART_SECRET"] = "test-secret"
 import main  # noqa: E402 — must come after env setup
 
 _ORIGINAL_CURRENT_RESTART_SECRET = main._current_restart_secret
+_REAL_UPDATER_RUNNING = main._updater_running
 
 
 @pytest.fixture(autouse=True)
 def hermetic_restart_secret(monkeypatch):
     """Ignore live /project/.env in compose run — tests use a fixed token."""
     monkeypatch.setattr(main, "_current_restart_secret", lambda: "test-secret")
+
+
+@pytest.fixture(autouse=True)
+def no_updater_by_default(monkeypatch):
+    """No updater container unless a test says so (the real probe has its own tests)."""
+    monkeypatch.setattr(main, "_updater_running", lambda *, fail_safe=True: False)
 
 
 @pytest.fixture
@@ -645,16 +653,43 @@ class TestGraphStart:
         assert client.post("/graph/start").status_code == 403
         assert client.post("/graph/start", headers={"X-Lumogis-Restart-Token": "x"}).status_code == 403
 
-    def test_runs_the_two_fixed_commands_in_order(self, client):
+    def test_pulls_the_graph_then_runs_the_two_fixed_commands(self, client):
         fake = _FakeRun([(lambda c: True, _cp(0))])
         with patch("main.subprocess.run", fake):
             resp = client.post("/graph/start", headers=_auth_headers())
         assert resp.json() == {"ok": True, "code": "started"}
         assert [_compose_args(c) for c in fake.calls] == [
+            ["pull", "lumogis-graph"],
             ["up", "-d", "--no-build", "falkordb", "lumogis-graph"],
             ["up", "-d", "--no-build", "--no-deps", "--force-recreate", "backup", "orchestrator"],
         ]
         assert all("--build" not in c for c in fake.calls)
+
+    def test_a_failed_pull_starts_the_image_that_is_here(self, client):
+        fake = _FakeRun([(_is("pull"), _cp(1)), (lambda c: True, _cp(0))])
+        with patch("main.subprocess.run", fake):
+            resp = client.post("/graph/start", headers=_auth_headers())
+        assert resp.json() == {"ok": True, "code": "started"}
+        assert [_compose_args(c)[0] for c in fake.calls] == ["pull", "up", "up"]
+
+    def test_a_pull_that_runs_out_of_time_still_starts(self, client):
+        fake = _FakeRun(
+            [
+                (_is("pull"), subprocess.TimeoutExpired("docker", 1200)),
+                (lambda c: True, _cp(0)),
+            ]
+        )
+        with patch("main.subprocess.run", fake):
+            resp = client.post("/graph/start", headers=_auth_headers())
+        assert resp.json() == {"ok": True, "code": "started"}
+        assert [_compose_args(c)[0] for c in fake.calls] == ["pull", "up", "up"]
+
+    def test_all_steps_end_before_core_stops_waiting(self):
+        assert (
+            main._PULL_FIRST_TIMEOUT_SEC
+            + main._GRAPH_START_TIMEOUT_SEC
+            + main._GRAPH_RECREATE_TIMEOUT_SEC
+        ) < 1800
 
     def test_every_command_gets_the_compose_env(self, client, tmp_path, monkeypatch):
         env_file = tmp_path / ".env"
@@ -665,16 +700,18 @@ class TestGraphStart:
         fake = _FakeRun([(lambda c: True, _cp(0))])
         with patch("main.subprocess.run", fake):
             client.post("/graph/start", headers=_auth_headers())
-        assert len(fake.kwargs) == 2
+        assert len(fake.kwargs) == 3
         for kw in fake.kwargs:
             assert "GRAPH_MODE" not in kw["env"] and "COMPOSE_PROFILES" not in kw["env"]
 
-    def test_a_failure_in_the_first_step_stops_the_sequence(self, client):
-        fake = _FakeRun([(_is("falkordb"), _cp(1, "", "pull access denied"))])
+    def test_a_failure_in_the_start_step_stops_the_sequence(self, client):
+        fake = _FakeRun(
+            [(_is("up"), _cp(1, "", "pull access denied")), (lambda c: True, _cp(0))]
+        )
         with patch("main.subprocess.run", fake):
             resp = client.post("/graph/start", headers=_auth_headers())
         assert resp.json() == {"ok": False, "code": "compose_failed"}
-        assert len(fake.calls) == 1
+        assert [_compose_args(c)[0] for c in fake.calls] == ["pull", "up"]
 
     def test_a_failure_in_the_recreate_step_is_reported(self, client):
         fake = _FakeRun(
@@ -684,12 +721,12 @@ class TestGraphStart:
             resp = client.post("/graph/start", headers=_auth_headers())
         assert resp.json() == {"ok": False, "code": "compose_failed"}
 
-    def test_timeout_is_reported_with_the_pull_budget(self, client):
-        fake = _FakeRun([(lambda c: True, subprocess.TimeoutExpired("docker", 1500))])
+    def test_timeout_is_reported(self, client):
+        fake = _FakeRun([(lambda c: True, subprocess.TimeoutExpired("docker", 420))])
         with patch("main.subprocess.run", fake):
             resp = client.post("/graph/start", headers=_auth_headers())
         assert resp.json() == {"ok": False, "code": "timeout"}
-        assert fake.kwargs[0]["timeout"] == 1500
+        assert [kw["timeout"] for kw in fake.kwargs] == [1200, 420]
 
     def test_stderr_is_never_returned_and_the_log_is_redacted(self, client, caplog):
         secret = "S" * 50
@@ -701,14 +738,14 @@ class TestGraphStart:
         assert "hunter2" not in logged and secret not in logged
 
     def test_a_second_sequence_while_one_runs_is_busy_and_runs_nothing(self, client):
-        assert main._graph_lock.acquire(blocking=False)
+        assert main._stack_lock.acquire(blocking=False)
         try:
             fake = _FakeRun([(lambda c: True, _cp(0))])
             with patch("main.subprocess.run", fake):
                 start = client.post("/graph/start", headers=_auth_headers())
                 stop = client.post("/graph/stop", headers=_auth_headers())
         finally:
-            main._graph_lock.release()
+            main._stack_lock.release()
         assert start.json() == {"ok": False, "code": "busy"}
         assert stop.json() == {"ok": False, "code": "busy"}
         assert fake.calls == []
@@ -717,8 +754,8 @@ class TestGraphStart:
         fake = _FakeRun([(lambda c: True, _cp(1, "", "x"))])
         with patch("main.subprocess.run", fake):
             client.post("/graph/start", headers=_auth_headers())
-        assert main._graph_lock.acquire(blocking=False)
-        main._graph_lock.release()
+        assert main._stack_lock.acquire(blocking=False)
+        main._stack_lock.release()
 
     def test_takes_no_request_body(self, client):
         fake = _FakeRun([(lambda c: True, _cp(0))])
@@ -759,8 +796,541 @@ class TestGraphStop:
         assert resp.json() == {"ok": False, "code": "timeout"}
 
 
+class TestWebsearchStart:
+    def test_requires_token(self, client):
+        assert client.post("/websearch/start").status_code == 403
+        assert client.post("/websearch/start", headers={"X-Lumogis-Restart-Token": "x"}).status_code == 403
+
+    def test_runs_the_two_fixed_commands_with_no_deps(self, client):
+        fake = _FakeRun([(lambda c: True, _cp(0))])
+        with patch("main.subprocess.run", fake):
+            resp = client.post("/websearch/start", headers=_auth_headers())
+        assert resp.json() == {"ok": True, "code": "started"}
+        assert [_compose_args(c) for c in fake.calls] == [
+            ["up", "-d", "--no-build", "--no-deps", "searxng"],
+            ["up", "-d", "--no-build", "--no-deps", "--force-recreate", "orchestrator"],
+        ]
+        assert all("--build" not in c for c in fake.calls)
+
+    def test_a_failed_step_stops_the_sequence(self, client):
+        fake = _FakeRun([(lambda c: True, _cp(1))])
+        with patch("main.subprocess.run", fake):
+            resp = client.post("/websearch/start", headers=_auth_headers())
+        assert resp.json() == {"ok": False, "code": "compose_failed"}
+        assert len(fake.calls) == 1
+
+    def test_busy_while_the_stack_lock_is_held(self, client):
+        fake = _FakeRun([(lambda c: True, _cp(0))])
+        with main._stack_lock:
+            with patch("main.subprocess.run", fake):
+                resp = client.post("/websearch/start", headers=_auth_headers())
+        assert resp.json() == {"ok": False, "code": "busy"}
+        assert fake.calls == []
+
+
+class TestWebsearchStop:
+    def test_requires_token(self, client):
+        assert client.post("/websearch/stop").status_code == 403
+
+    def test_stops_removes_then_recreates_core(self, client):
+        fake = _FakeRun([(lambda c: True, _cp(0))])
+        with patch("main.subprocess.run", fake):
+            resp = client.post("/websearch/stop", headers=_auth_headers())
+        assert resp.json() == {"ok": True, "code": "stopped"}
+        assert [_compose_args(c) for c in fake.calls] == [
+            ["stop", "searxng"],
+            ["rm", "-f", "searxng"],
+            ["up", "-d", "--no-build", "--no-deps", "--force-recreate", "orchestrator"],
+        ]
+
+
+class TestCleanerStart:
+    def test_requires_token(self, client):
+        assert client.post("/cleaner/start").status_code == 403
+        assert client.post("/cleaner/start", headers={"X-Lumogis-Restart-Token": "x"}).status_code == 403
+
+    def test_pulls_then_runs_the_two_fixed_commands_with_no_deps(self, client):
+        fake = _FakeRun([(lambda c: True, _cp(0))])
+        with patch("main.subprocess.run", fake):
+            resp = client.post("/cleaner/start", headers=_auth_headers())
+        assert resp.json() == {"ok": True, "code": "started"}
+        assert [_compose_args(c) for c in fake.calls] == [
+            ["pull", "lumogis-cleaner"],
+            ["up", "-d", "--no-build", "--no-deps", "lumogis-cleaner"],
+            ["up", "-d", "--no-build", "--no-deps", "--force-recreate", "orchestrator"],
+        ]
+        assert all("--build" not in c for c in fake.calls)
+
+    def test_a_failed_step_stops_the_sequence(self, client):
+        fake = _FakeRun([(lambda c: True, _cp(1))])
+        with patch("main.subprocess.run", fake):
+            resp = client.post("/cleaner/start", headers=_auth_headers())
+        assert resp.json() == {"ok": False, "code": "compose_failed"}
+        assert [_compose_args(c)[0] for c in fake.calls] == ["pull", "up"]
+
+    def test_a_failed_pull_starts_the_image_that_is_here(self, client):
+        fake = _FakeRun([(lambda c: "pull" in c, _cp(1)), (lambda c: True, _cp(0))])
+        with patch("main.subprocess.run", fake):
+            resp = client.post("/cleaner/start", headers=_auth_headers())
+        assert resp.json() == {"ok": True, "code": "started"}
+        assert [_compose_args(c)[0] for c in fake.calls] == ["pull", "up", "up"]
+
+    def test_all_steps_end_before_core_stops_waiting(self):
+        assert (
+            main._PULL_FIRST_TIMEOUT_SEC
+            + main._CLEANER_START_TIMEOUT_SEC
+            + main._GRAPH_RECREATE_TIMEOUT_SEC
+        ) < 1800
+
+    def test_busy_while_the_stack_lock_is_held(self, client):
+        fake = _FakeRun([(lambda c: True, _cp(0))])
+        with main._stack_lock:
+            with patch("main.subprocess.run", fake):
+                resp = client.post("/cleaner/start", headers=_auth_headers())
+        assert resp.json() == {"ok": False, "code": "busy"}
+        assert fake.calls == []
+
+
+class TestCleanerStop:
+    def test_requires_token(self, client):
+        assert client.post("/cleaner/stop").status_code == 403
+
+    def test_stops_removes_then_recreates_core(self, client):
+        fake = _FakeRun([(lambda c: True, _cp(0))])
+        with patch("main.subprocess.run", fake):
+            resp = client.post("/cleaner/stop", headers=_auth_headers())
+        assert resp.json() == {"ok": True, "code": "stopped"}
+        assert [_compose_args(c) for c in fake.calls] == [
+            ["stop", "lumogis-cleaner"],
+            ["rm", "-f", "lumogis-cleaner"],
+            ["up", "-d", "--no-build", "--no-deps", "--force-recreate", "orchestrator"],
+        ]
+
+
 def test_graph_endpoints_do_not_widen_the_restart_allow_list():
     assert main._ALLOWED_SERVICES == {
         "orchestrator", "librechat", "ollama", "qdrant", "postgres", "mongodb"
     }
     assert main.GRAPH_SERVICES == ("falkordb", "lumogis-graph")
+    assert main.WEBSEARCH_SERVICES == ("searxng",)
+    assert main.CLEANER_SERVICES == ("lumogis-cleaner",)
+
+
+# ---------------------------------------------------------------------------
+# LUM-1088 — in-app update: POST /update/start, the stack lock, the updater probe
+# ---------------------------------------------------------------------------
+
+RUN_ID = "0123456789abcdef"
+_UPDATER_PS = _is("ps", "label=lumogis.updater=1")  # the probe; own-image lookup has no such label
+
+
+def _is_launch(cmd):
+    return cmd[:3] == ["docker", "run", "-d"]
+
+
+def _update_body(**over):
+    body = {"target_version": "0.18.1", "run_id": RUN_ID, "health_timeout_sec": 600}
+    body.update(over)
+    return body
+
+
+@pytest.fixture
+def install(tmp_path, monkeypatch):
+    """A mounted install folder with the state folder Core creates, project ``lumogis``."""
+    root = tmp_path / "install"
+    (root / ".lumogis-state").mkdir(parents=True)
+    monkeypatch.setenv("HOST_PROJECT_DIR", str(root))
+    monkeypatch.setattr(main, "_COMPOSE_PROJECT", "lumogis")
+    return root
+
+
+@pytest.fixture
+def real_probe(monkeypatch):
+    monkeypatch.setattr(main, "_updater_running", _REAL_UPDATER_RUNNING)
+
+
+def _launch_ok():
+    """Answers for a launch where no updater exists and the own image resolves."""
+    return [
+        (_UPDATER_PS, _cp(0, "")),
+        (_is("ps", "-aq"), _cp(0, "")),
+        *_own_image(),
+        (_is_launch, _cp(0, "deadbeef\n")),
+    ]
+
+
+class TestUpdateStart:
+    def test_requires_token(self, client, install):
+        fake = _FakeRun([(lambda c: True, _cp(0))])
+        with patch("main.subprocess.run", fake):
+            assert client.post("/update/start", json=_update_body()).status_code == 403
+            bad = client.post(
+                "/update/start", json=_update_body(), headers={"X-Lumogis-Restart-Token": "x"}
+            )
+        assert bad.status_code == 403
+        assert fake.calls == []
+
+    @pytest.mark.parametrize(
+        "version", ["0.18", "v0.18.0", "01.2.3", "0.18.0;rm -rf /", "0.18.0\n", "", "latest"]
+    )
+    def test_rejects_bad_version(self, client, install, version):
+        fake = _FakeRun([(lambda c: True, _cp(0))])
+        with patch("main.subprocess.run", fake):
+            resp = client.post(
+                "/update/start", json=_update_body(target_version=version), headers=_auth_headers()
+            )
+        assert resp.status_code == 422
+        assert fake.calls == []
+
+    @pytest.mark.parametrize("timeout", [60, 119, 3601, 4000, 0, -1])
+    def test_rejects_out_of_range_timeout(self, client, install, timeout):
+        fake = _FakeRun([(lambda c: True, _cp(0))])
+        with patch("main.subprocess.run", fake):
+            resp = client.post(
+                "/update/start",
+                json=_update_body(health_timeout_sec=timeout),
+                headers=_auth_headers(),
+            )
+        assert resp.status_code == 422
+        assert fake.calls == []
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            {"target_version": "0.18.1", "health_timeout_sec": 600},  # run_id missing
+            _update_body(run_id="0123456789abcde"),  # 15 hex
+            _update_body(run_id="0123456789ABCDEF"),  # upper case
+            _update_body(run_id="0123456789abcdef;x"),
+            _update_body(run_id="0123456789abcdef\n"),
+            {**_update_body(), "extra": "field"},
+        ],
+    )
+    def test_rejects_bad_run_id_or_extra_field(self, client, install, body):
+        fake = _FakeRun([(lambda c: True, _cp(0))])
+        with patch("main.subprocess.run", fake):
+            resp = client.post("/update/start", json=body, headers=_auth_headers())
+        assert resp.status_code == 422
+        assert fake.calls == []
+
+    def test_no_install_folder(self, client, install, tmp_path, monkeypatch):
+        fake = _FakeRun(_launch_ok())
+        for host in (None, str(tmp_path / "missing"), "relative/dir"):
+            if host is None:
+                monkeypatch.delenv("HOST_PROJECT_DIR")
+            else:
+                monkeypatch.setenv("HOST_PROJECT_DIR", host)
+            with patch("main.subprocess.run", fake):
+                resp = client.post("/update/start", json=_update_body(), headers=_auth_headers())
+            assert resp.json() == {"ok": False, "code": "no_install_folder"}, host
+        assert not [c for c in fake.calls if _is_launch(c)]
+
+    def test_no_project_name_is_no_install_folder(self, client, install, monkeypatch):
+        monkeypatch.setattr(main, "_COMPOSE_PROJECT", "")
+        fake = _FakeRun(_launch_ok())
+        with patch("main.subprocess.run", fake):
+            resp = client.post("/update/start", json=_update_body(), headers=_auth_headers())
+        assert resp.json() == {"ok": False, "code": "no_install_folder"}
+        assert not [c for c in fake.calls if _is_launch(c)]
+
+    def test_missing_state_folder_is_no_install_folder(self, client, install):
+        (install / ".lumogis-state").rmdir()
+        fake = _FakeRun(_launch_ok())
+        with patch("main.subprocess.run", fake):
+            resp = client.post("/update/start", json=_update_body(), headers=_auth_headers())
+        assert resp.json() == {"ok": False, "code": "no_install_folder"}
+        assert not [c for c in fake.calls if _is_launch(c)]
+
+    @pytest.mark.parametrize(
+        "name", ["a:b", "a,b", "a\nb", "a$b", "a'b", "a;b", "a`b", "ä"]
+    )
+    def test_rejects_unsafe_host_dir(self, client, tmp_path, monkeypatch, name):
+        # Real directories, so only the whitelist can refuse them.
+        root = tmp_path / name
+        (root / ".lumogis-state").mkdir(parents=True)
+        monkeypatch.setenv("HOST_PROJECT_DIR", str(root))
+        monkeypatch.setattr(main, "_COMPOSE_PROJECT", "lumogis")
+        fake = _FakeRun(_launch_ok())
+        with patch("main.subprocess.run", fake):
+            resp = client.post("/update/start", json=_update_body(), headers=_auth_headers())
+        assert resp.json() == {"ok": False, "code": "no_install_folder"}
+        assert not [c for c in fake.calls if _is_launch(c)]
+
+    def test_rejects_dotdot_segment(self, client, tmp_path, monkeypatch):
+        real = tmp_path / "real"
+        (real / ".lumogis-state").mkdir(parents=True)
+        (tmp_path / "sub").mkdir()
+        monkeypatch.setenv("HOST_PROJECT_DIR", f"{tmp_path}/sub/../real")
+        monkeypatch.setattr(main, "_COMPOSE_PROJECT", "lumogis")
+        fake = _FakeRun(_launch_ok())
+        with patch("main.subprocess.run", fake):
+            resp = client.post("/update/start", json=_update_body(), headers=_auth_headers())
+        assert resp.json() == {"ok": False, "code": "no_install_folder"}
+
+    def test_accepts_a_folder_name_with_a_space(self, client, tmp_path, monkeypatch):
+        root = tmp_path / "My Lumogis"
+        (root / ".lumogis-state").mkdir(parents=True)
+        monkeypatch.setenv("HOST_PROJECT_DIR", str(root))
+        monkeypatch.setattr(main, "_COMPOSE_PROJECT", "lumogis")
+        fake = _FakeRun(_launch_ok())
+        with patch("main.subprocess.run", fake):
+            resp = client.post("/update/start", json=_update_body(), headers=_auth_headers())
+        assert resp.json()["code"] == "started"
+        (launch,) = [c for c in fake.calls if _is_launch(c)]
+        assert f"{root}:{root}:ro" in launch
+
+    def test_image_missing(self, client, install):
+        fake = _FakeRun([(_UPDATER_PS, _cp(0, "")), (_is("ps", "-aq"), _cp(0, "")),
+                         (_is("ps", "-q"), _cp(0, ""))])
+        with patch("main.subprocess.run", fake):
+            resp = client.post("/update/start", json=_update_body(), headers=_auth_headers())
+        assert resp.json() == {"ok": False, "code": "image_missing"}
+        assert not [c for c in fake.calls if _is_launch(c)]
+
+    def test_busy_when_updater_exists(self, client, install, real_probe):
+        fake = _FakeRun([(_UPDATER_PS, _cp(0, "abc123def456\n")), (_is("ps", "-aq"), _cp(0, ""))])
+        with patch("main.subprocess.run", fake):
+            resp = client.post("/update/start", json=_update_body(), headers=_auth_headers())
+        assert resp.json() == {"ok": False, "code": "busy"}
+        assert not [c for c in fake.calls if _is_launch(c)]
+
+    def test_busy_when_stack_lock_held(self, client, install):
+        fake = _FakeRun(_launch_ok())
+        assert main._stack_lock.acquire(blocking=False)
+        try:
+            with patch("main.subprocess.run", fake):
+                resp = client.post("/update/start", json=_update_body(), headers=_auth_headers())
+        finally:
+            main._stack_lock.release()
+        assert resp.json() == {"ok": False, "code": "busy"}
+        assert fake.calls == []
+
+    def test_lock_is_released_after_a_launch(self, client, install):
+        fake = _FakeRun(_launch_ok())
+        with patch("main.subprocess.run", fake):
+            client.post("/update/start", json=_update_body(), headers=_auth_headers())
+        assert main._stack_lock.acquire(blocking=False)
+        main._stack_lock.release()
+
+    def test_returns_run_id_of_the_request(self, client, install):
+        fake = _FakeRun(_launch_ok())
+        with patch("main.subprocess.run", fake):
+            resp = client.post("/update/start", json=_update_body(), headers=_auth_headers())
+        assert resp.json() == {"ok": True, "code": "started", "run_id": RUN_ID}
+
+    def test_launch_failed_redacts(self, client, install, caplog):
+        token = "T" * 43
+        fake = _FakeRun(
+            [r for r in _launch_ok() if r[0] is not _is_launch]
+            + [(_is_launch, _cp(1, "", f"docker: Error response from daemon: {token}"))]
+        )
+        # _is_launch is a function, so the filter above compares identity safely.
+        fake.responses.insert(0, (_is_launch, _cp(1, "", f"docker: error {token}")))
+        with caplog.at_level("WARNING"), patch("main.subprocess.run", fake):
+            resp = client.post("/update/start", json=_update_body(), headers=_auth_headers())
+        assert resp.json() == {"ok": False, "code": "launch_failed"}
+        assert token not in resp.text and token not in caplog.text
+        assert "***" in caplog.text
+
+    def test_launch_timeout_is_launch_failed(self, client, install):
+        fake = _FakeRun(
+            [(_is_launch, subprocess.TimeoutExpired("docker", 60))]
+            + [r for r in _launch_ok() if r[0] is not _is_launch]
+        )
+        with patch("main.subprocess.run", fake):
+            resp = client.post("/update/start", json=_update_body(), headers=_auth_headers())
+        assert resp.json() == {"ok": False, "code": "launch_failed"}
+
+    def test_removes_exited_leftover_before_the_busy_check(self, client, install, real_probe):
+        fake = _FakeRun(
+            [
+                (_is("ps", "-aq"), _cp(0, "abc123def456\n")),
+                (_is("rm"), _cp(0)),
+                *_launch_ok(),
+            ]
+        )
+        with patch("main.subprocess.run", fake):
+            resp = client.post("/update/start", json=_update_body(), headers=_auth_headers())
+        assert resp.json()["code"] == "started"
+        list_at = next(i for i, c in enumerate(fake.calls) if "-aq" in c)
+        rm_at = next(i for i, c in enumerate(fake.calls) if c[:2] == ["docker", "rm"])
+        probe_at = next(i for i, c in enumerate(fake.calls) if "status=running" in c)
+        assert list_at < rm_at < probe_at
+        listing = fake.calls[list_at]
+        assert "status=exited" in " ".join(listing) and "status=dead" in " ".join(listing)
+        assert "label=lumogis.updater=1" in listing
+        assert "label=lumogis.updater.project=lumogis" in listing
+        assert fake.calls[rm_at] == ["docker", "rm", "abc123def456"]
+
+    def test_leftover_ids_are_checked_before_rm(self, client, install, real_probe):
+        fake = _FakeRun(
+            [(_is("ps", "-aq"), _cp(0, "--force\nabc123def456\n")), (_is("rm"), _cp(0)),
+             *_launch_ok()]
+        )
+        with patch("main.subprocess.run", fake):
+            client.post("/update/start", json=_update_body(), headers=_auth_headers())
+        (rm,) = [c for c in fake.calls if c[:2] == ["docker", "rm"]]
+        assert rm == ["docker", "rm", "abc123def456"]
+
+    def test_argv_is_exact(self, client, install):
+        fake = _FakeRun(_launch_ok())
+        with patch("main.subprocess.run", fake):
+            client.post(
+                "/update/start",
+                json=_update_body(health_timeout_sec=900),
+                headers=_auth_headers(),
+            )
+        (launch,) = [c for c in fake.calls if _is_launch(c)]
+        host = str(install)
+        state = f"{host}/.lumogis-state"
+        assert launch == [
+            "docker", "run", "-d", "--rm", "--name", "lumogis-lumogis-updater",
+            "--label", "lumogis.updater=1", "--label", "lumogis.updater.project=lumogis",
+            "--network", "none", "--user", "0:0", "--security-opt", "no-new-privileges",
+            "--stop-timeout", "30",
+            "--entrypoint", "/opt/lumogis/update/release-update.sh",
+            "-v", "/var/run/docker.sock:/var/run/docker.sock",
+            "-v", f"{host}:{host}:ro", "-v", f"{state}:{state}", "-w", host,
+            "-e", "COMPOSE_PROJECT_NAME=lumogis", "-e", "LUMOGIS_UPDATE_TARGET=0.18.1",
+            "-e", f"LUMOGIS_UPDATE_RUN_ID={RUN_ID}", "-e", f"LUMOGIS_UPDATE_STATE_DIR={state}",
+            "-e", "LUMOGIS_HEALTH_PROBE=docker", "-e", "LUMOGIS_HEALTH_RETRIES=300",
+            IMAGE_ID,
+        ]  # fmt: skip
+
+    def test_argv_mounts_only_the_socket_and_the_install_folder(self, install):
+        argv = main._updater_argv(IMAGE_ID, str(install), "0.18.1", RUN_ID, 200)
+        mounts = [argv[i + 1] for i, a in enumerate(argv) if a == "-v"]
+        host, state = str(install), f"{install}/.lumogis-state"
+        assert mounts == [
+            "/var/run/docker.sock:/var/run/docker.sock",
+            f"{host}:{host}:ro",
+            f"{state}:{state}",
+        ]
+        assert "--stop-timeout" in argv and argv[argv.index("--stop-timeout") + 1] == "30"
+        assert argv[argv.index("--network") + 1] == "none"
+        assert argv[-1] == IMAGE_ID
+        assert not {"--privileged", "--mount", "--cap-add", "--pid", "--net", "--pull"} & set(argv)
+
+    def test_no_env_value_reaches_the_argv(self, client, install, monkeypatch):
+        monkeypatch.setenv("SOME_SECRET_FROM_ENV", "hunter2-hunter2")
+        monkeypatch.setenv("RESTART_SECRET", "test-secret")
+        fake = _FakeRun(_launch_ok())
+        with patch("main.subprocess.run", fake):
+            client.post("/update/start", json=_update_body(), headers=_auth_headers())
+        (launch,) = [c for c in fake.calls if _is_launch(c)]
+        assert "hunter2" not in " ".join(launch) and "test-secret" not in " ".join(launch)
+
+
+class TestUpdaterProbe:
+    def test_docker_ps_failure_is_running(self, real_probe):
+        fake = _FakeRun([(lambda c: True, _cp(1, "", "daemon down"))])
+        with patch("main.subprocess.run", fake):
+            assert _REAL_UPDATER_RUNNING() is True
+            assert _REAL_UPDATER_RUNNING(fail_safe=False) is False
+
+    def test_timeout_is_running(self):
+        fake = _FakeRun([(lambda c: True, subprocess.TimeoutExpired("docker", 10))])
+        with patch("main.subprocess.run", fake):
+            assert _REAL_UPDATER_RUNNING() is True
+
+    def test_ignores_exited_containers_through_status_filters(self, install):
+        fake = _FakeRun([(lambda c: True, _cp(0, ""))])
+        with patch("main.subprocess.run", fake):
+            assert _REAL_UPDATER_RUNNING() is False
+        (argv,) = fake.calls
+        assert "-a" not in argv and "-aq" not in argv and argv[:3] == ["docker", "ps", "-q"]
+        statuses = [argv[i + 1] for i, a in enumerate(argv) if a == "--filter"
+                    and argv[i + 1].startswith("status=")]
+        assert statuses == ["status=created", "status=running", "status=restarting",
+                            "status=paused"]
+        assert "label=lumogis.updater=1" in argv
+        assert "label=lumogis.updater.project=lumogis" in argv
+
+    def test_a_live_container_is_running(self, install):
+        fake = _FakeRun([(lambda c: True, _cp(0, "abc123def456\n"))])
+        with patch("main.subprocess.run", fake):
+            assert _REAL_UPDATER_RUNNING() is True
+
+
+class TestStackLock:
+    def test_graph_sequence_busy_while_updater_runs(self, client, monkeypatch):
+        monkeypatch.setattr(main, "_updater_running", lambda *, fail_safe=True: True)
+        fake = _FakeRun([(lambda c: True, _cp(0))])
+        with patch("main.subprocess.run", fake):
+            start = client.post("/graph/start", headers=_auth_headers())
+            stop = client.post("/graph/stop", headers=_auth_headers())
+        assert start.json() == stop.json() == {"ok": False, "code": "busy"}
+        assert fake.calls == []
+
+    def test_restart_refused_while_updater_runs(self, client, monkeypatch):
+        monkeypatch.setattr(main, "_updater_running", lambda *, fail_safe=True: True)
+        fake = _FakeRun([(lambda c: True, _cp(0))])
+        with patch("main.subprocess.run", fake):
+            resp = client.post("/restart", headers=_auth_headers())
+        assert resp.status_code == 409
+        assert resp.json()["detail"] == "update_in_progress"
+        assert fake.calls == []
+
+    def test_restart_proceeds_when_probe_fails(self, client, install, real_probe, caplog):
+        fake = _FakeRun([(_UPDATER_PS, _cp(1, "", "daemon error")), (lambda c: True, _cp(0))])
+        with caplog.at_level("WARNING"), patch("main.subprocess.run", fake):
+            resp = client.post("/restart", headers=_auth_headers())
+            started = client.post("/update/start", json=_update_body(), headers=_auth_headers())
+            graph = client.post("/graph/start", headers=_auth_headers())
+        assert resp.status_code == 200
+        assert "could not list updater containers" in caplog.text
+        assert started.json() == {"ok": False, "code": "busy"}
+        assert graph.json() == {"ok": False, "code": "busy"}
+        assert [c for c in fake.calls if "restart" in c]
+
+    def test_mutating_routes_busy_while_stack_lock_held(self, client, install):
+        fake = _FakeRun([(lambda c: True, _cp(1, "", "x"))])
+        assert main._stack_lock.acquire(blocking=False)
+        try:
+            with patch("main.subprocess.run", fake):
+                restart = client.post("/restart", headers=_auth_headers())
+                answers = {
+                    path: client.post(path, headers=_auth_headers()).json()
+                    for path in (
+                        "/caddy/restart", "/caddy/apply", "/caddy/reload",
+                        "/graph/start", "/graph/stop",
+                    )
+                }
+                answers["/update/start"] = client.post(
+                    "/update/start", json=_update_body(), headers=_auth_headers()
+                ).json()
+                health = client.get("/health")
+                home = client.get("/caddy/home-status", headers=_auth_headers())
+        finally:
+            main._stack_lock.release()
+        assert restart.status_code == 409 and restart.json()["detail"] == "busy"
+        assert all(a == {"ok": False, "code": "busy"} for a in answers.values()), answers
+        assert health.status_code == 200 and home.status_code == 200  # read-only routes
+        assert not [c for c in fake.calls if any(w in c for w in ("restart", "up", "stop", "rm"))]
+
+    def test_caddy_routes_busy_while_updater_runs(self, client, monkeypatch):
+        monkeypatch.setattr(main, "_updater_running", lambda *, fail_safe=True: True)
+        fake = _FakeRun([(lambda c: True, _cp(0))])
+        with patch("main.subprocess.run", fake):
+            for path in ("/caddy/restart", "/caddy/apply", "/caddy/reload"):
+                resp = client.post(path, headers=_auth_headers())
+                assert resp.json() == {"ok": False, "code": "busy"}, path
+        assert fake.calls == []
+
+    def test_labelled_restore_container_keeps_the_stack_busy(self, client, install, real_probe):
+        # The updater's restore / safety-backup containers carry the same labels, so
+        # the probe sees them after the updater itself is gone.
+        fake = _FakeRun([(_UPDATER_PS, _cp(0, "feedfacecafe\n")), (_is("ps", "-aq"), _cp(0, ""))])
+        with patch("main.subprocess.run", fake):
+            restart = client.post("/restart", headers=_auth_headers())
+            started = client.post("/update/start", json=_update_body(), headers=_auth_headers())
+        assert restart.status_code == 409 and restart.json()["detail"] == "update_in_progress"
+        assert started.json() == {"ok": False, "code": "busy"}
+        probe = next(c for c in fake.calls if _UPDATER_PS(c))
+        assert "label=lumogis.updater.project=lumogis" in probe
+
+    def test_restart_lock_released_after_the_call(self, client):
+        fake = _FakeRun([(lambda c: True, _cp(0))])
+        with patch("main.subprocess.run", fake):
+            assert client.post("/restart", headers=_auth_headers()).status_code == 200
+        assert main._stack_lock.acquire(blocking=False)
+        main._stack_lock.release()

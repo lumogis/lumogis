@@ -68,38 +68,64 @@ export function subscribeWebPush(client: ApiClient, body: WebPushSubscribePayloa
 }
 
 /**
- * Delete this member's server row for a browser subscription (sign-out, LUM-886).
+ * `subscribeWebPush` for the background restore (LUM-933): `fetchOnce`, so it can be aborted and
+ * never refreshes or signs anyone out. True when the server stored the row.
+ */
+export async function subscribeWebPushOnce(
+  client: ApiClient,
+  body: WebPushSubscribePayload,
+  signal: AbortSignal,
+): Promise<boolean> {
+  const res = await client.fetchOnce("/api/v1/notifications/subscribe", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal,
+  });
+  return res.ok;
+}
+
+/** What a member chose for one browser; put back when they sign in here again. */
+export type WebPushChoices = Pick<WebPushSubscriptionRedacted, "notify_on_signals" | "notify_on_shared_scope">;
+
+/** `endpoint` and keys of a browser subscription, or `null` when the browser gives no keys. */
+export function webPushMaterial(sub: PushSubscription): Pick<WebPushSubscribePayload, "endpoint" | "keys"> | null {
+  const json = sub.toJSON();
+  const p256dh = json.keys?.p256dh;
+  const auth = json.keys?.auth;
+  return json.endpoint && p256dh && auth ? { endpoint: json.endpoint, keys: { p256dh, auth } } : null;
+}
+
+/**
+ * Delete this member's server row for a browser subscription (sign-out, LUM-886, LUM-933).
  *
- * Re-POSTs the subscription to the idempotent `/subscribe` to learn the row id, then
- * DELETEs it. Uses `fetchOnce` deliberately: no refresh and no `onAuthExpired` while
- * logout is running. A 401 on the re-POST is reported as `"unauthorized"` so the caller can
- * refresh once and retry. The body omits prefs and `user_agent` — the row is deleted at once.
+ * One `DELETE …/subscriptions` with the endpoint in the body; the answer is the removed row.
+ * Uses `fetchOnce` deliberately: no refresh and no `onAuthExpired` while logout is running. A
+ * 401 is reported as `"unauthorized"` so the caller can refresh once and retry. `"skipped"`: no
+ * row was there, or the server did not confirm the delete.
  */
 export async function deleteOwnWebPushRowForSubscription(
   client: ApiClient,
   sub: PushSubscription,
   signal?: AbortSignal,
-): Promise<"deleted" | "skipped" | "unauthorized"> {
-  const json = sub.toJSON();
-  const p256dh = json.keys?.p256dh;
-  const auth = json.keys?.auth;
-  if (!json.endpoint || !p256dh || !auth) return "skipped";
-  const payload: WebPushSubscribePayload = { endpoint: json.endpoint, keys: { p256dh, auth } };
-  const created = await client.fetchOnce("/api/v1/notifications/subscribe", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-    signal,
-  });
-  if (created.status === 401) return "unauthorized";
-  if (!created.ok) return "skipped";
-  const row = (await created.json()) as Partial<WebPushSubscriptionCreated>;
-  if (typeof row.id !== "number") return "skipped";
-  const del = await client.fetchOnce(`/api/v1/notifications/subscriptions/${row.id}`, {
+): Promise<{ deleted: WebPushChoices } | "skipped" | "unauthorized"> {
+  const endpoint = sub.toJSON().endpoint;
+  if (!endpoint) return "skipped";
+  const res = await client.fetchOnce("/api/v1/notifications/subscriptions", {
     method: "DELETE",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ endpoint }),
     signal,
   });
-  return del.status === 204 ? "deleted" : "skipped";
+  if (res.status === 401) return "unauthorized";
+  if (!res.ok) return "skipped";
+  const row = (await res.json()) as Partial<WebPushSubscriptionRedacted>;
+  return {
+    deleted: {
+      notify_on_signals: row.notify_on_signals === true,
+      notify_on_shared_scope: row.notify_on_shared_scope === true,
+    },
+  };
 }
 
 export function patchWebPushSubscription(

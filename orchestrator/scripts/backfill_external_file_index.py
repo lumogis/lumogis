@@ -93,6 +93,8 @@ def run(*, dry_run: bool) -> int:
         for r in rows:
             user_id = str(r["user_id"])
             logical_path = str(r["logical_path"])
+            if not r.get("file_hash"):
+                continue  # read only in part; the next poll reads it again
 
             # Skipping an existing row is what keeps `updated_at` — and therefore
             # the library's sort order — stable across re-runs.

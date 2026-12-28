@@ -43,7 +43,6 @@ from __future__ import annotations
 import logging
 import os
 import uuid
-from dataclasses import dataclass
 from datetime import datetime
 from datetime import timezone
 
@@ -82,6 +81,9 @@ TEMPORAL_CHECK_STATUSES: tuple[str, ...] = (
 # Evidence-node property names (schema contract, LUM-104).
 PROP_TEMPORAL_CHECKED_AT = "temporal_checked_at"
 PROP_TEMPORAL_CHECK_STATUS = "temporal_check_status"
+# Set by retry_judge_failed, cleared by the next stamp. It keeps the nightly
+# backfill from marking a re-queued old episode as history before the sweep runs.
+PROP_TEMPORAL_RETRY = "temporal_retry"
 
 
 # ---------------------------------------------------------------------------
@@ -143,71 +145,89 @@ def parse_graph_ts(s: str) -> datetime:
 
 
 # ---------------------------------------------------------------------------
-# Verdict dataclass (KG-side mechanics shape; the Core pipeline's Pydantic
-# ContradictionVerdict validates LLM output and converts to this).
-# ---------------------------------------------------------------------------
-
-VERDICT_SUPERSEDES = "supersedes"
-VERDICT_COMPATIBLE = "compatible"
-VERDICT_UNRELATED = "unrelated"
-
-
-@dataclass(frozen=True)
-class TemporalVerdict:
-    """One contradiction judgment for a candidate edge."""
-
-    edge_uid: str
-    verdict: str  # supersedes | compatible | unrelated
-    confidence: float
-    reason: str = ""
-
-
-# ---------------------------------------------------------------------------
 # Edge stamping — the min-rule
 # ---------------------------------------------------------------------------
 
-# valid_at means "when the fact became true": for a currently-valid edge the
-# correct value is the EARLIEST known signal, so the stamp only ever moves
-# valid_at backward (idempotent; safe on shared co-occurrence edges). Rule R1
-# (recurrence after invalidation, applied in the writer) is the one exception
-# that rewrites valid_at forward. Lexicographic `<` is safe on the fixed
-# format; scalar CASE has production precedent (projection.py:166) and does
-# not hit the CASE-bound-node-variable caveat.
-_MIN_RULE_SET = (
-    "SET r.valid_at = CASE WHEN r.valid_at IS NULL OR $v < r.valid_at "
-    "THEN $v ELSE r.valid_at END, "
-    "r.created_at = coalesce(r.created_at, $now_ts), "
-    "r.contradiction_count = coalesce(r.contradiction_count, 0)"
-)
 
+def stamp_once_set(ts: str, edge_uid: str) -> str:
+    """SET items every temporal edge write shares: each is written once, then kept.
 
-def _stamp_matched_edges(gs, match_where: str, params: dict, valid_at: datetime) -> int:
-    """Two-phase stamp for edges matched by ``match_where``.
-
-    Phase A reads matched edges (internal id + edge_uid); phase B assigns a
-    fresh app-side uuid4 to each edge missing ``edge_uid`` (never a shared
-    uid from a single Cypher SET) and applies the min-rule. Returns the
-    number of edges stamped.
+    ``ts`` and ``edge_uid`` are Cypher expressions (``$ts``, ``row.uid``), never
+    values. This and :func:`min_rule_set` are the only source of these fragments
+    (LUM-569); build on them instead of copying the Cypher.
     """
-    v = to_graph_ts(valid_at)
-    now_ts = to_graph_ts(now_utc())
-    rows = gs.query(
-        f"{match_where} RETURN id(r) AS rid, r.edge_uid AS edge_uid",
-        params,
+    return (
+        f"r.created_at = coalesce(r.created_at, {ts}), "
+        f"r.edge_uid = coalesce(r.edge_uid, {edge_uid}), "
+        "r.contradiction_count = coalesce(r.contradiction_count, 0)"
+    )
+
+
+def min_rule_set(valid_at: str, edge_uid: str, *, created_at: str | None = None) -> str:
+    """SET items of the min-rule: ``valid_at`` only ever moves backward.
+
+    valid_at means "when the fact became true": for a currently-valid edge the
+    correct value is the EARLIEST known signal, which also makes the stamp
+    idempotent and safe on shared co-occurrence edges. Rule R1 (recurrence after
+    invalidation, applied in the writer) is the one exception that rewrites
+    valid_at forward. Lexicographic ``<`` is safe on the fixed format; scalar CASE
+    has production precedent (projection.py) and does not hit the
+    CASE-bound-node-variable caveat. Arguments are Cypher expressions.
+    """
+    return (
+        f"r.valid_at = CASE WHEN r.valid_at IS NULL OR {valid_at} < r.valid_at "
+        f"THEN {valid_at} ELSE r.valid_at END, " + stamp_once_set(created_at or valid_at, edge_uid)
+    )
+
+
+_STAMP_BATCH = 500
+
+
+def write_edge_stamps(gs, rows: list[dict], *, created_at: str | None = None) -> int:
+    """Stamp many edges with one query per batch; returns how many were matched.
+
+    ``rows`` are ``{"rid", "src", "v"}``: the edge's internal id, its start node's
+    internal id, and its ``valid_at`` in the graph format. Each edge gets its own
+    app-side uuid4 (never one uid from a single Cypher SET), used only if it has
+    none. ``created_at`` given: a live stamp, which applies the min-rule. ``None``:
+    the backfill, whose ``v`` is only a proxy, so it fills an absent ``valid_at``
+    and never replaces one that a live stamp wrote in the meantime.
+
+    The values travel as a map looked up per matched edge, NOT as ``UNWIND $rows
+    MATCH ()-[r]->() WHERE id(r) = row.rid``: FalkorDB has no edge-by-id seek, so
+    that form scans every edge once per row (500 rows on 30,000 edges: 8 s against
+    10 ms). ``src`` narrows the scan to the start nodes' own edges.
+    """
+    if created_at is None:
+        fragment = "r.valid_at = coalesce(r.valid_at, row.v), " + stamp_once_set("row.v", "row.uid")
+    else:
+        fragment = min_rule_set("row.v", "row.uid", created_at="$created_at")
+    cypher = (
+        "MATCH (a) WHERE id(a) IN $srcs "
+        "MATCH (a)-[r]->() WHERE id(r) IN $rids "
+        "WITH r, $rows[toString(id(r))] AS row "
+        f"SET {fragment} "
+        "RETURN count(r) AS cnt"
     )
     stamped = 0
-    for row in rows or []:
-        rid = row.get("rid")
-        if rid is None:
-            continue
-        edge_uid = row.get("edge_uid") or uuid.uuid4().hex
-        gs.query(
-            "MATCH ()-[r]->() WHERE id(r) = $rid "
-            f"{_MIN_RULE_SET}, r.edge_uid = coalesce(r.edge_uid, $edge_uid)",
-            {"rid": rid, "v": v, "now_ts": now_ts, "edge_uid": edge_uid},
-        )
-        stamped += 1
+    for i in range(0, len(rows), _STAMP_BATCH):
+        chunk = rows[i : i + _STAMP_BATCH]
+        params: dict = {
+            "srcs": sorted({r["src"] for r in chunk}),
+            "rids": [r["rid"] for r in chunk],
+            "rows": {str(r["rid"]): {"v": r["v"], "uid": uuid.uuid4().hex} for r in chunk},
+        }
+        if created_at is not None:
+            params["created_at"] = created_at
+        res = gs.query(cypher, params)
+        stamped += int((res or [{}])[0].get("cnt") or 0)
     return stamped
+
+
+def _stamp_edges(gs, edges: list[dict], valid_at: datetime) -> int:
+    v = to_graph_ts(valid_at)
+    rows = [{"rid": e["rid"], "src": e["src"], "v": v} for e in edges]
+    return write_edge_stamps(gs, rows, created_at=to_graph_ts(now_utc()))
 
 
 def stamp_valid_at_for_evidence(
@@ -226,19 +246,22 @@ def stamp_valid_at_for_evidence(
     :func:`stamp_valid_at_for_pairs` with the Postgres-derived pair set.
     Returns the number of edges stamped.
     """
-    stamped = _stamp_matched_edges(
-        gs,
-        f"MATCH ()-[r:{EdgeType.MENTIONS}]->() WHERE r.evidence_id = $eid AND r.user_id = $uid",
-        {"eid": evidence_id, "uid": user_id},
-        valid_at,
-    )
-    stamped += _stamp_matched_edges(
-        gs,
-        f"MATCH ()-[r:{EdgeType.DISCUSSED_IN}]->(s) WHERE s.lumogis_id = $eid AND r.user_id = $uid",
-        {"eid": evidence_id, "uid": user_id},
-        valid_at,
-    )
-    return stamped
+    params = {"eid": evidence_id, "uid": user_id}
+    edges = [
+        *gs.query(
+            f"MATCH (a)-[r:{EdgeType.MENTIONS}]->() "
+            "WHERE r.evidence_id = $eid AND r.user_id = $uid "
+            "RETURN id(r) AS rid, id(a) AS src",
+            params,
+        ),
+        *gs.query(
+            f"MATCH (a)-[r:{EdgeType.DISCUSSED_IN}]->(s) "
+            "WHERE s.lumogis_id = $eid AND r.user_id = $uid "
+            "RETURN id(r) AS rid, id(a) AS src",
+            params,
+        ),
+    ]
+    return _stamp_edges(gs, edges, valid_at)
 
 
 def stamp_valid_at_for_pairs(
@@ -254,18 +277,22 @@ def stamp_valid_at_for_pairs(
     (lower→higher lumogis_id, ADR-038) so callers cannot accidentally miss
     the directed MERGE'd edge. Returns the number of edges stamped.
     """
-    stamped = 0
-    for a_id, b_id in pairs:
-        lo, hi = (a_id, b_id) if a_id < b_id else (b_id, a_id)
-        stamped += _stamp_matched_edges(
-            gs,
-            f"MATCH (a)-[r:{EdgeType.RELATES_TO}]->(b) "
-            "WHERE a.lumogis_id = $a_id AND b.lumogis_id = $b_id "
-            "AND r.user_id = $uid",
-            {"a_id": lo, "b_id": hi, "uid": user_id},
-            valid_at,
-        )
-    return stamped
+    wanted = {(a, b) if a < b else (b, a) for a, b in pairs}
+    if not wanted:
+        return 0
+    # One read for the whole set: an episode's pairs are the combinations of its
+    # few entities, so the edges among those entities are at most a handful more.
+    rows = gs.query(
+        f"MATCH (a)-[r:{EdgeType.RELATES_TO}]->(b) "
+        "WHERE a.lumogis_id IN $a_ids AND b.lumogis_id IN $b_ids AND r.user_id = $uid "
+        "RETURN id(r) AS rid, id(a) AS src, a.lumogis_id AS a_id, b.lumogis_id AS b_id",
+        {
+            "a_ids": sorted({a for a, _ in wanted}),
+            "b_ids": sorted({b for _, b in wanted}),
+            "uid": user_id,
+        },
+    )
+    return _stamp_edges(gs, [r for r in rows if (r["a_id"], r["b_id"]) in wanted], valid_at)
 
 
 # ---------------------------------------------------------------------------
@@ -380,7 +407,9 @@ def record_supersedes(
     if from_id is None or to_id is None:
         return False
     props: dict = {
-        # evidence_id doubles as the create_edge MERGE key (idempotent retry).
+        # Same value twice, on purpose (LUM-569): evidence_id is the fixed MERGE
+        # key of the create_edge port (idempotent retry), invalidated_edge_uid is
+        # the property ADR 151 documents for readers.
         "evidence_id": invalidated_edge_uid,
         "invalidated_edge_uid": invalidated_edge_uid,
         "edge_type": edge_type,
@@ -442,6 +471,28 @@ def stamp_temporal_checked(
             "scope": PERSONAL_SCOPE,
             PROP_TEMPORAL_CHECKED_AT: ts,
             PROP_TEMPORAL_CHECK_STATUS: status,
+            PROP_TEMPORAL_RETRY: None,  # SET ... = NULL drops the property
         },
     )
     return True
+
+
+def retry_judge_failed(gs) -> int:
+    """Give every ``judge_failed`` episode one more pass; returns how many.
+
+    ``judge_failed`` is terminal so that the sweep cannot loop on a broken judge,
+    which also makes a passing cause (the judge model was not pulled yet)
+    permanent. Clearing the stamp puts the episode back in the hourly sweep. A
+    second failure stamps it ``judge_failed`` again, so nothing loops.
+    """
+    total = 0
+    for label in sorted(set(EVIDENCE_TYPE_LABEL_MAP.values())):
+        rows = gs.query(
+            f"MATCH (n:{label}) WHERE n.{PROP_TEMPORAL_CHECK_STATUS} = $status "
+            f"SET n.{PROP_TEMPORAL_RETRY} = true, "
+            f"n.{PROP_TEMPORAL_CHECKED_AT} = NULL, n.{PROP_TEMPORAL_CHECK_STATUS} = NULL "
+            "RETURN count(n) AS cnt",
+            {"status": STATUS_JUDGE_FAILED},
+        )
+        total += int((rows or [{}])[0].get("cnt") or 0)
+    return total

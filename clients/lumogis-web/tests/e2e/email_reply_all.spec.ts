@@ -183,7 +183,7 @@ test.describe("email reply-all (LUM-737)", () => {
     await card.getByRole("button", { name: "Reply all" }).click();
 
     await expect(
-      page.getByText(/couldn.t read the other recipients — replying to the sender only/i),
+      page.getByRole("dialog").getByText(/couldn.t read the other recipients, so nobody is in cc/i),
     ).toBeVisible();
     await expect(page.getByLabel("Cc", { exact: true })).toHaveValue("");
   });
@@ -194,7 +194,7 @@ test.describe("email reply-all (LUM-737)", () => {
 
     await card.getByRole("button", { name: "Reply all" }).click();
 
-    await expect(page.getByText(/12 further recipients were left out/i)).toBeVisible();
+    await expect(page.getByRole("dialog").getByText(/12 further recipients were left out/i)).toBeVisible();
   });
 
   test("a large thread warns before sending", async ({ page }) => {
@@ -204,6 +204,6 @@ test.describe("email reply-all (LUM-737)", () => {
 
     await card.getByRole("button", { name: "Reply all" }).click();
 
-    await expect(page.getByText(/this reply goes to 9 people/i)).toBeVisible();
+    await expect(page.getByRole("dialog").getByText(/reply all added 10 people/i)).toBeVisible();
   });
 });

@@ -6,8 +6,9 @@ One short call on the model that wrote the answer turns the question and the ans
 into at most three short follow-up questions. The call sees only those two strings: no
 retrieval, no tools, no memory, no history, no stored data. Nothing is stored.
 
-LUM-975: move parse_json_list + this cleaning to the structured-output helper when it
-exists.
+The reply is read by the structured-output helper's parse layer (LUM-975), which counts the
+outcome per model. The call itself stays streamed and unconstrained: a ``response_schema`` on
+``chat_stream`` is Later work in LUM-975.
 
 LUM-1046: the sensitivity router must clean this call too; it passes
 resolve_model_for_request in routes/api_v1/chat_followups.py.
@@ -24,10 +25,12 @@ from dataclasses import dataclass
 
 import httpx
 from models.llm import LLMEvent
+from models.structured_tasks import FollowUpsReply
 from ports.llm_provider import LLMProvider
 from services.llm_json import parse_json_list
 
 import config
+from services import structured_output
 
 _log = logging.getLogger(__name__)
 
@@ -130,6 +133,7 @@ def suggest(
     deadline_s: float,
     cancel: threading.Event,
     local: bool = False,
+    model: str = "unknown",
 ) -> FollowUpResult:
     """One short, cancellable model call → at most three cleaned follow-up questions.
 
@@ -187,11 +191,21 @@ def suggest(
                 pass
 
     try:
-        items = parse_json_list("".join(parts))
-        if items is None:
+        parsed = structured_output.parse_structured(
+            "".join(parts),
+            FollowUpsReply,
+            task="chat_followups",
+            model=model,
+            # A wrapper under any other key ({"suggestions": [...]}) was read before: the span
+            # from the first "[" to the last "]".
+            salvage=parse_json_list,
+        )
+        if not parsed.ok:
             cut = end is not None and end.stop_reason == "length"
-            return FollowUpResult([], outcome="cut_off" if cut else "bad_json")
-        cleaned = clean_suggestions(items, question)
+            if parsed.reason == "invalid_json" and cut:
+                return FollowUpResult([], outcome="cut_off")
+            return FollowUpResult([], outcome="bad_json")
+        cleaned = clean_suggestions(parsed.value.questions, question)
     except Exception as exc:  # noqa: BLE001 — e.g. RecursionError on deeply nested output
         return FollowUpResult([], outcome="error", error=type(exc).__name__)
     if not cleaned:

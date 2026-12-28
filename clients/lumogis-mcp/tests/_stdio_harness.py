@@ -130,6 +130,8 @@ def stop_uvicorn(server: uvicorn.Server) -> None:
 
 def apply_stdio_fast_start_env(monkeypatch) -> None:
     """Env overrides shared by in-process Core uvicorn stdio integration tests."""
+    # Connected AI apps are off unless turned on; these tests are the connection.
+    monkeypatch.setenv("LUMOGIS_MCP_ENABLED", "true")
     monkeypatch.setenv("GRAPH_MODE", "disabled")
     monkeypatch.setenv("RERANKER_BACKEND", "none")
     monkeypatch.setenv("LUMOGIS_DEFER_LIBRARY_INDEX", "1")
@@ -141,6 +143,9 @@ def apply_stdio_fast_start_env(monkeypatch) -> None:
 def stub_orchestrator_lifespan_for_stdio(monkeypatch) -> None:
     """Mirror orchestrator ``tests/conftest.py`` lifespan stubs for in-process uvicorn."""
     apply_stdio_fast_start_env(monkeypatch)
+    # These tests run Core as the synthetic ``default`` user (AUTH_ENABLED=false); the
+    # product always requires sign-in, so that mode needs the test seam (LUM-31).
+    monkeypatch.setattr("auth._env_switch_for_tests", True)
     # main(post_bootstrap=...) since LUM-1009's in-app second remap pass.
     monkeypatch.setattr("db_default_user_remap.main", lambda *_args, **_kwargs: 0)
     # LUM-970's data-folder mount check refuses a start against this throwaway

@@ -2,7 +2,8 @@
 // Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Labelled PNG captures of main Lumogis Web screens for UI review / marketing.
-// Requires a running stack + smoke admin creds. Output: branding/screenshots/*.png
+// Requires a running stack + smoke admin creds. Output: clients/lumogis-web/test-results/main-screens/
+// (ignored by git). The README pictures come from readme-pictures.spec.ts.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -21,7 +22,7 @@ const SPEC_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEMO_DIR = path.resolve(SPEC_DIR, "../demo");
 const SAMPLE_DOC = path.join(DEMO_DIR, "fixtures", "household-insurance.md");
 const SAMPLE_DOC_NAME = "household-insurance.md";
-const DEFAULT_OUT = path.resolve(SPEC_DIR, "../../../../../branding/screenshots");
+const DEFAULT_OUT = path.resolve(SPEC_DIR, "../../../test-results/main-screens");
 
 const OUT_DIR = process.env.SCREENSHOTS_OUT_DIR
   ? path.resolve(process.env.SCREENSHOTS_OUT_DIR)
@@ -64,7 +65,7 @@ async function waitForShell(page: Page): Promise<void> {
 async function ensureSampleDoc(page: Page): Promise<void> {
   await page.goto("/documents");
   await page.getByTestId("documents-page").waitFor({ timeout: 15_000 });
-  const row = page.locator("tr[data-document-id]").filter({ hasText: SAMPLE_DOC_NAME }).first();
+  const row = page.locator("li[data-document-id]").filter({ hasText: SAMPLE_DOC_NAME }).first();
   if (await row.isVisible().catch(() => false)) return;
   await page
     .locator('[data-testid="document-upload-panel"] input[type="file"]')
@@ -126,7 +127,7 @@ test("capture main screens", async ({ browser }) => {
 
   await page.goto("/search");
   await waitForShell(page);
-  await page.getByPlaceholder("Search memories and entries…").waitFor({ timeout: 15_000 });
+  await page.getByPlaceholder("Search documents, chats, notes and more…").waitFor({ timeout: 15_000 });
   await capture(page, "03-search.png");
 
   await page.goto("/documents");
@@ -137,7 +138,7 @@ test("capture main screens", async ({ browser }) => {
   await page.getByTestId("documents-page").waitFor({ timeout: 15_000 });
   await capture(page, "04-documents-library.png");
 
-  const firstDoc = page.locator("tr[data-document-id]").filter({ hasText: SAMPLE_DOC_NAME }).first();
+  const firstDoc = page.locator("li[data-document-id]").filter({ hasText: SAMPLE_DOC_NAME }).first();
   if (await firstDoc.isVisible().catch(() => false)) {
     const docId = await firstDoc.getAttribute("data-document-id");
     if (docId) {
@@ -145,10 +146,9 @@ test("capture main screens", async ({ browser }) => {
       await page.getByTestId("document-detail").waitFor({ timeout: 15_000 });
       await capture(page, "05-document-detail.png");
 
-      await page.goto(`/documents/${docId}/chat`);
-      await page.getByTestId("document-chat-page").waitFor({ timeout: 15_000 });
-      await page.getByPlaceholder("Ask about this document…").waitFor({ timeout: 15_000 });
-      await capture(page, "06-document-chat.png");
+      await page.getByTestId("document-ask").click();
+      await page.getByTestId("attachment-chip").first().waitFor({ timeout: 15_000 });
+      await capture(page, "06-document-ask.png");
     }
   }
 

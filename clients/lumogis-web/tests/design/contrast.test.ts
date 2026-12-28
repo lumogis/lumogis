@@ -74,7 +74,7 @@ describe("design tokens (light theme) WCAG-AA", () => {
   it("muted fg on bg ≥ 4.5:1", () => {
     expect(getContrastRatio(LIGHT.fgMuted, LIGHT.bg)).toBeGreaterThanOrEqual(AA_BODY);
   });
-  // LUM-852: "Context used" strip — muted text inside the document-chat surface card.
+  // LUM-852: muted text inside a surface card (the "Looked at" pill and other cards).
   it("muted fg on surface ≥ 4.5:1", () => {
     expect(getContrastRatio(LIGHT.fgMuted, LIGHT.surface)).toBeGreaterThanOrEqual(AA_BODY);
   });
@@ -107,7 +107,7 @@ describe("design tokens (dark theme) WCAG-AA", () => {
   it("muted fg on bg ≥ 4.5:1", () => {
     expect(getContrastRatio(DARK.fgMuted, DARK.bg)).toBeGreaterThanOrEqual(AA_BODY);
   });
-  // LUM-852: "Context used" strip — muted text inside the document-chat surface card.
+  // LUM-852: muted text inside a surface card (the "Looked at" pill and other cards).
   it("muted fg on surface ≥ 4.5:1", () => {
     expect(getContrastRatio(DARK.fgMuted, DARK.surface)).toBeGreaterThanOrEqual(AA_BODY);
   });

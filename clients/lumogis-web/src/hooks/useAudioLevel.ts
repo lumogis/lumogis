@@ -9,8 +9,8 @@
 import { useEffect, useState } from "react";
 
 /** At most this often (ms), and only when the level moves by this much. */
-const MIN_INTERVAL_MS = 66;
-const MIN_DELTA = 0.02;
+export const MIN_INTERVAL_MS = 66;
+export const MIN_DELTA = 0.02;
 
 type AudioContextCtor = typeof AudioContext;
 

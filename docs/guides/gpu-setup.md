@@ -1,29 +1,68 @@
-# GPU Acceleration for Lumogis
+# Graphics card (GPU) setup
 
-Lumogis uses Ollama for local model inference. GPU acceleration significantly speeds up
-local model inference and is optional — Lumogis works without GPU in CPU-only mode.
+Lumogis runs its AI models with Ollama. It works without a graphics card, but an NVIDIA card makes answers much faster and decides which model a new install uses.
 
-## Enabling GPU
+**Recommended: 32 GB of memory and an NVIDIA graphics card with 12 GB. Lumogis then uses Gemma 4 12B, its standard model. A card with 8 GB should be enough; that is calculated, not tested. Smaller computers (from 8 GB of memory, no graphics card) can install Lumogis too, but it then uses a small model whose answers will often be wrong, and speakers and multi-step tasks stay off.**
 
-Add to your `.env`:
+Gemma 4 12B (`gemma4:12b-it-qat`) is a 7.2 GB download. In our test on a 12 GB card it used about 6.5 GB of the card and took 3.3 seconds for a chat answer.
 
-```
-COMPOSE_FILE=docker-compose.yml:docker-compose.gpu.yml
-```
+After each start Lumogis loads Gemma by itself, which can take a minute or two; a question asked in that time waits for it. After 30 minutes without a question Ollama unloads the model, and the next answer takes a few seconds longer.
 
-Then restart:
+**When to switch the card on:**
+
+- **Before the first start, or before the first account is created:** Lumogis chooses Gemma 4 12B by itself, if the computer has 32 GB of memory.
+- **Later:** your model stays as it is. An admin opens **Settings → AI models**, presses **Download**, then **Use as the standard model**.
+
+---
+
+## Switch the card on
+
+This is for an install made from the release files (see the [quickstart](../deployment/quickstart.md)).
+
+1. Install the NVIDIA driver and the NVIDIA Container Toolkit: see [Linux](#linux-nvidia) or [Windows](#windows-nvidia-with-wsl-2) below.
+
+2. In your Lumogis folder, next to `docker-compose.yml`, download the graphics card file from the latest release:
+
+   ```bash
+   curl -fsSL -o docker-compose.gpu.yml https://github.com/lumogis/lumogis/releases/latest/download/docker-compose.gpu.yml
+   ```
+
+   On Windows, do this and the next steps in the Ubuntu (WSL) window where you installed Lumogis.
+
+3. Add this line to `.env`:
+
+   ```
+   COMPOSE_FILE=docker-compose.yml:docker-compose.gpu.yml
+   ```
+
+   - **`.env` already has a `COMPOSE_FILE` line:** don't add a second one. Add `:docker-compose.gpu.yml` to the end of that line.
+   - **You have a `docker-compose.override.yml`** and had no `COMPOSE_FILE` line: name it too, or it is no longer read: `COMPOSE_FILE=docker-compose.yml:docker-compose.gpu.yml:docker-compose.override.yml`.
+
+4. Start Lumogis:
+
+   ```bash
+   docker compose up -d
+   ```
+
+**Updates:** `docker compose pull` and **Update now** don't change `docker-compose.gpu.yml`. When a release note says it changed, download it again with the command in step 2.
+
+**Git checkout:** the file is already there. Put `docker-compose.gpu.yml` into the `COMPOSE_FILE` line of your `.env` and run `docker compose up -d`.
+
+### Check that it works
 
 ```bash
-docker compose up -d
+docker compose exec ollama nvidia-smi
 ```
+
+This shows your card. After an answer from the local model, `docker compose exec ollama ollama ps` shows how much of the model is on the card. **Settings → AI models** says so too when the card is too small for Gemma 4 12B.
 
 ---
 
 ## Linux (NVIDIA)
 
-**Requirements:** NVIDIA GPU, NVIDIA drivers, NVIDIA Container Toolkit.
+**You need:** an NVIDIA card, the NVIDIA driver and the NVIDIA Container Toolkit.
 
-**Install NVIDIA Container Toolkit:**
+**Install the NVIDIA Container Toolkit** (Ubuntu and Debian):
 
 ```bash
 # Add the NVIDIA Container Toolkit repository
@@ -39,7 +78,7 @@ sudo nvidia-ctk runtime configure --runtime=docker
 sudo systemctl restart docker
 ```
 
-**Verify:**
+**Check that Docker sees the card:**
 
 ```bash
 docker run --rm --gpus all nvidia/cuda:12.0-base nvidia-smi
@@ -47,61 +86,80 @@ docker run --rm --gpus all nvidia/cuda:12.0-base nvidia-smi
 
 ---
 
-## Windows (NVIDIA via WSL2)
+## Windows (NVIDIA with WSL 2)
 
-**Requirements:** NVIDIA GPU, NVIDIA drivers for WSL2, Docker Desktop with WSL2 backend.
+**You need:** an NVIDIA card, a current NVIDIA driver for Windows and Docker Desktop with the WSL 2 engine. You don't need to install CUDA inside WSL 2.
 
-Docker Desktop on Windows uses WSL2 as its backend. GPU passthrough works via the
-NVIDIA drivers for WSL2 — you do **not** need to install CUDA separately inside WSL2.
+1. Install the [NVIDIA driver for Windows](https://www.nvidia.com/Download/index.aspx) (version 470.76 or newer).
+2. In Docker Desktop, open **Settings → General** and check that **Use the WSL 2 based engine** is on.
+3. Give Docker enough memory (see [below](#docker-desktop-memory)).
+4. In the Ubuntu (WSL) window, check that Docker sees the card:
 
-**Steps:**
+   ```bash
+   docker run --rm --gpus all nvidia/cuda:12.0-base nvidia-smi
+   ```
 
-1. Install [NVIDIA drivers for Windows](https://www.nvidia.com/Download/index.aspx)
-   (version 470.76+ supports WSL2 GPU passthrough)
-2. Ensure Docker Desktop is using the WSL2 backend:
-   Docker Desktop → Settings → General → "Use the WSL 2 based engine" ✓
-3. Add `COMPOSE_FILE=docker-compose.yml:docker-compose.gpu.yml` to your `.env`
-4. Run `docker compose up -d` from PowerShell
-
-**Verify (from PowerShell):**
-
-```powershell
-docker run --rm --gpus all nvidia/cuda:12.0-base nvidia-smi
-```
+Then [switch the card on](#switch-the-card-on).
 
 ---
 
-## macOS (Apple Silicon)
+## Docker Desktop memory
 
-**Not supported.** Docker Desktop on macOS does not expose the Apple Silicon GPU
-(Metal) to containers. Ollama runs in CPU-only mode inside the container.
+Docker Desktop gives containers only part of the computer's memory, and Lumogis can only count that part. On a computer with 32 GB, Docker may get 16 GB, and Lumogis then chooses the small model.
 
-**Alternative for better performance on macOS:**
+- **Windows with WSL 2:** WSL decides how much Docker gets. Open (or create) the file `.wslconfig` in your user folder, add these two lines, then run `wsl --shutdown` in PowerShell and start Docker Desktop again:
 
-Install Ollama natively on macOS (it uses Metal GPU acceleration natively), then
-point Lumogis to the native Ollama instance:
+  ```
+  [wsl2]
+  memory=30GB
+  ```
 
-1. Install Ollama: https://ollama.com/download/mac
+- **Docker Desktop with a memory slider:** raise it under **Settings → Resources**.
+
+When memory is what is missing, **Settings → AI models** shows how much Lumogis can use.
+
+---
+
+## macOS
+
+Docker Desktop on a Mac can't use the graphics chip, so Ollama inside Docker runs on the processor only.
+
+You can install Ollama on the Mac itself, which does use the graphics chip, and point Lumogis to it:
+
+1. Install a current version of Ollama: https://ollama.com/download/mac
 2. In your `.env`:
+
    ```
    OLLAMA_URL=http://host.docker.internal:11434
    ```
-3. Pull the embedding model:
+
+3. Download the search model:
+
    ```bash
    ollama pull nomic-embed-text
    ```
-4. Run `docker compose up -d` without the GPU overlay
 
-This gives you native Metal GPU acceleration for local models while keeping all
-other Lumogis services containerized.
+4. Run `docker compose up -d`, without the graphics card file.
+
+Lumogis can't check a computer outside Docker, so it starts with the small model. To use Gemma 4 12B, run `ollama pull gemma4:12b-it-qat`, then open **Settings → AI models** and press **Use as the standard model**. We have not tested this on a Mac.
+
+The same applies when Ollama runs on another computer.
 
 ---
 
-## AMD GPU (Linux)
+## AMD graphics cards (Linux)
 
-AMD GPU support in Docker requires ROCm. This is experimental — check the
-[Ollama documentation](https://github.com/ollama/ollama/blob/main/docs/gpu.md)
-for the latest AMD support status and ROCm setup instructions.
+`docker-compose.gpu.yml` is for NVIDIA only. An AMD card needs your own compose file with ROCm, which we have not tested. See the [Ollama documentation](https://docs.ollama.com/gpu). Lumogis does not count an AMD card when it chooses the model.
 
-The `docker-compose.gpu.yml` overlay is configured for NVIDIA only. For AMD,
-you would need a custom overlay with the appropriate ROCm device configuration.
+---
+
+## Settings of the graphics card file
+
+The file sets these for every model Ollama loads. You can change the first two in `.env`, then run `docker compose up -d`.
+
+| Setting in `.env` | Default | What it does |
+| --- | --- | --- |
+| `OLLAMA_CARD_RESERVE_MB` | `1536` | Graphics memory, in MB, that Ollama leaves free for the search model and for reading photos |
+| `OLLAMA_KEEP_ALIVE` | `30m` | How long a model stays loaded after its last answer |
+| `OLLAMA_FLASH_ATTENTION` | `1` | Saves graphics memory, together with the next one |
+| `OLLAMA_KV_CACHE_TYPE` | `q8_0` | How compactly Ollama keeps what the model has read |

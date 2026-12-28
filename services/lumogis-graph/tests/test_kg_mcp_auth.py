@@ -233,7 +233,7 @@ def test_mcp_auth_token_refused_when_auth_on(app_with_lifespan, auth_on, monkeyp
     with app_with_lifespan as client:
         resp = _call(client, "graph.query_ego", {"entity": "Ada"}, _bearer("s3cret"))
     assert resp.status_code == 401
-    assert "AUTH_ENABLED=true" in resp.json()["error"]
+    assert "MCP_AUTH_TOKEN is not accepted" in resp.json()["error"]
     assert recorder == []
 
 

@@ -26,12 +26,15 @@ class IngestUploadPayload(BaseModel):
     original_filename: str | None = Field(default=None, max_length=512)
     force: bool = False
     batch_id: str | None = Field(default=None, max_length=64)
+    share_with_family: bool = False  # LUM-891: the member chose Family as the destination
+    document_id: int | None = None  # "Read again": the document, which may be deleted by now
 
 
 @register_batch_handler(
     "ingest_upload", IngestUploadPayload, ready=ollama_model_install.jobs_may_run
 )
-def handle(*, user_id: str, payload: IngestUploadPayload, job_id: int) -> None:
+def handle(*, user_id: str, payload: IngestUploadPayload, job_id: int) -> str | None:
+    """Ingest one upload. A returned text is shown to the member instead of "Done"."""
     from services import ingest_progress as ip
 
     def on_progress(stage: str, pct: int | None, msg: str | None) -> None:
@@ -47,6 +50,7 @@ def handle(*, user_id: str, payload: IngestUploadPayload, job_id: int) -> None:
         payload.stored_path,
         user_id=user_id,
         force=payload.force,
+        known_id=payload.document_id,
         on_progress=on_progress,
     )
 
@@ -61,3 +65,22 @@ def handle(*, user_id: str, payload: IngestUploadPayload, job_id: int) -> None:
             result.file_path,
             removed_entity_ids=result.removed_document_entity_ids,
         )
+
+    if payload.share_with_family:
+        _share_with_family(user_id, payload.stored_path)
+
+    return ip.NO_TEXT_MESSAGE if result is not None and result.no_text else None
+
+
+def _share_with_family(user_id: str, stored_path: str) -> None:
+    """Queue the share the member asked for. A retry of this job joins a waiting one."""
+    import config
+    from services import documents
+
+    row = config.get_metadata_store().fetch_one(
+        # SCOPE-EXEMPT: the uploader's own personal row.
+        "SELECT id FROM file_index WHERE user_id = %s AND file_path = %s AND scope = 'personal'",
+        (user_id, stored_path),
+    )
+    if row:  # a file without any text becomes no document
+        documents.share_document(user_id, int(row["id"]))

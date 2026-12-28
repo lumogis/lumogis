@@ -78,8 +78,8 @@ function installMocks(page: Page): { started: () => boolean } {
       contentType: "application/json",
       body: JSON.stringify({
         categories: [
-          { slug: "promotional_bulk", label: "Promotional / bulk", enabled: true, is_custom: false, is_protected: false, sort: 0 },
-          { slug: "other", label: "Other", enabled: true, is_custom: false, is_protected: true, sort: 1 },
+          { slug: "promotional_bulk", label: "Offers", parent: "", hint: "", enabled: true, is_custom: false, is_protected: false, sort: 0 },
+          { slug: "other", label: "Other", parent: "family_personal", hint: "", enabled: true, is_custom: false, is_protected: true, sort: 1 },
         ],
       }),
     });
@@ -101,21 +101,6 @@ function installMocks(page: Page): { started: () => boolean } {
     });
   });
 
-  page.route(`**/me/email-sources/${SOURCE_ID}/cleanup/*`, async (route) => {
-    // GET job progress
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({
-        state: "backfilling",
-        kind: "window",
-        progress: 0.5,
-        counts: { scanned: 20, classified: 20, labeled: 20, executed: 0 },
-        proposals: [],
-      }),
-    });
-  });
-
   page.route(`**/me/email-sources/${SOURCE_ID}/cleanup`, async (route) => {
     if (route.request().method() === "POST") {
       started = true;
@@ -126,7 +111,21 @@ function installMocks(page: Page): { started: () => boolean } {
       });
       return;
     }
-    await route.continue();
+    // GET: the mailbox's latest job
+    const job = {
+      job_id: "job-1",
+      state: "backfilling",
+      kind: "window",
+      progress: 0.5,
+      undoable: true,
+      counts: { scanned: 20, classified: 20, labeled: 20, executed: 0 },
+      proposals: [],
+    };
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ job: started ? job : null }),
+    });
   });
 
   return { started: () => started };
@@ -151,5 +150,65 @@ test.describe("email cleanup pass", () => {
 
     await expect(page.getByTestId("cleanup-progress")).toBeVisible({ timeout: 15_000 });
     expect(mocks.started()).toBe(true);
+
+    // It is still there after leaving the page and coming back.
+    await page.reload();
+    await page.getByText("Clean up this mailbox").click();
+    await expect(page.getByTestId("cleanup-progress")).toBeVisible({ timeout: 15_000 });
+  });
+
+  test("a ready proposal opens to its mails and applies the choices", async ({ page }) => {
+    installMocks(page);
+    let applied: unknown = null;
+    // Registered after installMocks, so these win.
+    await page.route(`**/me/email-sources/${SOURCE_ID}/cleanup`, async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          job: {
+            job_id: "job-1",
+            state: "ready",
+            kind: "window",
+            progress: 1,
+            undoable: true,
+            counts: { scanned: 1, classified: 1, labeled: 0, executed: 0 },
+            proposals: [
+              { category: "promotional_bulk", label: "Offers", top_category: "promotional_bulk", top_category_label: "Offers", count: 1, label_visible: true, can_label: true, can_move: true },
+            ],
+          },
+        }),
+      });
+    });
+    await page.route(`**/me/email-sources/${SOURCE_ID}/cleanup/job-1/items**`, async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          items: [
+            { signal_id: "s1", from_display: "Shop", from_addr: "shop@x.example", title: "Half price", reason: "pattern", rule: null },
+          ],
+          total: 1,
+        }),
+      });
+    });
+    await page.route(`**/me/email-sources/${SOURCE_ID}/cleanup/job-1/approve`, async (route) => {
+      applied = route.request().postDataJSON();
+      await route.fulfill({ status: 202, contentType: "application/json", body: JSON.stringify({ approved: 1 }) });
+    });
+
+    await page.goto("/settings/email");
+    await page.getByText("Clean up this mailbox").click();
+    await page.getByRole("button", { name: "Show mails" }).click();
+    await expect(page.getByText("Half price")).toBeVisible();
+
+    await expect(page.getByRole("button", { name: "Apply" })).toBeDisabled();
+    await page.getByRole("checkbox", { name: "Label: Offers" }).check();
+    await page.getByRole("button", { name: "Apply" }).click();
+
+    await expect.poll(() => applied).toEqual({
+      actions: [{ category: "promotional_bulk", label: true, move: false }],
+      remember: false,
+    });
   });
 });

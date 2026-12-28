@@ -19,6 +19,7 @@ search + document-chat it; ``unshare_document`` removes both. Both:
 from __future__ import annotations
 
 import logging
+from contextlib import contextmanager
 
 from auth import UserContext
 from pydantic import BaseModel
@@ -39,6 +40,36 @@ def _fetch_personal_source(user_id: str, document_id: int) -> dict | None:
     return ms.fetch_one(
         "SELECT * FROM file_index WHERE id = %s AND user_id = %s AND scope = 'personal'",
         (document_id, user_id),
+    )
+
+
+@contextmanager
+def _share_gate(file_path: str):
+    """Hold the family folder gate; yields whether a person may share this document."""
+    from services import family_folder
+
+    with family_folder.gate():
+        try:
+            family_folder.refuse_only_me(file_path)
+        except family_folder.OnlyMeFolder:
+            yield False
+            return
+        yield True
+
+
+def _unshared_since(user_id: str, document_id: int, job_id: int) -> bool:
+    """True when the member asked to stop sharing after this share job was queued.
+
+    A share job that waited or is tried again must not undo that. A finished un-share
+    counts; a dead one does not, because it never will run.
+    """
+    return bool(
+        config.get_metadata_store().fetch_one(
+            # SCOPE-EXEMPT: user_batch_jobs has no scope column; the member's own jobs.
+            "SELECT 1 FROM user_batch_jobs WHERE user_id = %s AND kind = %s AND id > %s "
+            "AND (payload->>'document_id')::int = %s AND status <> 'dead' LIMIT 1",
+            (user_id, "unshare_document", job_id, document_id),
+        )
     )
 
 
@@ -64,7 +95,19 @@ def handle_share(*, user_id: str, payload: ShareDocumentPayload, job_id: int) ->
 
     ip.update_ingest_job_progress(job_id=job_id, user_id=user_id, stage="projecting")
     actor = UserContext(user_id=user_id, is_authenticated=True)
-    with share_document_lock(doc_id):
+    with (
+        _share_gate(str(src.get("file_path") or "")) as allowed,
+        share_document_lock(doc_id, required=True),
+    ):
+        if not allowed:
+            # LUM-891: an admin made this an "only me" folder after the job was queued.
+            ip.update_ingest_job_progress(
+                job_id=job_id,
+                user_id=user_id,
+                stage="done",
+                status_message="No longer shareable",
+            )
+            return
         # Re-check under the lock: a concurrent purge may have removed the
         # source between the pre-lock fetch and lock acquisition.
         src = _fetch_personal_source(user_id, doc_id)
@@ -78,6 +121,14 @@ def handle_share(*, user_id: str, payload: ShareDocumentPayload, job_id: int) ->
                 user_id=user_id,
                 stage="done",
                 status_message="No longer shareable",
+            )
+            return
+        if _unshared_since(user_id, doc_id, job_id):
+            ip.update_ingest_job_progress(
+                job_id=job_id,
+                user_id=user_id,
+                stage="done",
+                status_message="No longer shared",
             )
             return
         _row, projected, failed = proj.project_file_with_status(
@@ -125,7 +176,8 @@ def handle_unshare(*, user_id: str, payload: ShareDocumentPayload, job_id: int) 
         return
 
     ip.update_ingest_job_progress(job_id=job_id, user_id=user_id, stage="projecting")
-    with share_document_lock(doc_id):
+    # Without the lock a running share could write chunks after ours are gone.
+    with share_document_lock(doc_id, required=True):
         src = _fetch_personal_source(user_id, doc_id)
         if src is None:
             _log.info(

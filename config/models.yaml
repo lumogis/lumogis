@@ -3,38 +3,39 @@
 # Ollama model pulls and enables/disables optional providers at runtime.
 #
 # Cloud models reference an `api_key_env` for naming purposes.
-# Resolution under AUTH_ENABLED=true reads from the per-user
+# Keys are read from the per-user
 # `user_connector_credentials` table (connector ids `llm_anthropic`,
 # `llm_openai`, `llm_xai`, `llm_perplexity`, `llm_gemini`, `llm_mistral`).
-# The matching environment variable / `app_settings` row is honoured only
-# under AUTH_ENABLED=false (single-user / legacy mode). See
+# The matching environment variable is not used for chat. See
 # `services/llm_connector_map.py` for the env→connector mapping and
 # `docs/connect-and-verify.md` for the per-user setup walkthrough.
+#
+# `subscription: true` on a cloud model groups it under "Subscription" in the chat picker
+# (reached through a subscription plan, not per-token). The chat also says, before a question
+# goes online with names hidden and under "See what was sent", that such a plan's program adds
+# text of its own. It never changes whether a model is available.
 
 models:
   claude:
     adapter: anthropic
-    model: claude-sonnet-4-20250514
+    model: claude-sonnet-5-6
     api_key_env: ANTHROPIC_API_KEY
     tools: true
     vision: true
-    # Thinking (LUM-1013), shown in Lumogis Web under "Thinking". It costs output tokens
-    # on your key. off = never; budget = {"type": "enabled", budget_tokens} (Claude 4 /
-    # Sonnet 4.5 and older); adaptive = {"type": "adaptive", display: summarized} (Claude
-    # 4.6 and newer, Claude 5) — per Anthropic's extended-thinking docs, mapping UNVERIFIED
-    # as of 2026-11-25 (no network read of the docs in this build).
-    # If Anthropic refuses the value, Lumogis answers without thinking and logs
-    # model_thinking_rejected.
-    # Ships off until a live call proves the tool-turn replay: set `thinking: budget`
-    # to see Claude's thinking.
-    thinking: "off"            # quoted: a bare off is read as false
-    thinking_budget: 2048      # tokens, at least 1024
-    # Example for a newer model:
-    #   thinking: adaptive
+    # Thinking, shown in Lumogis Web under "Thinking". This model always thinks: it
+    # cannot be switched off and is billed to your key either way. The setting only
+    # decides whether Lumogis asks to see it.
+    #   adaptive = ask for it (Claude 4.6 and newer, Claude 5)
+    #   budget   = ask with thinking_budget tokens, at least 1024 (Haiku 4.5 and older models)
+    #   "off"    = do not ask. Quoted: a bare off is read as false.
+    # Lumogis always leaves room for thinking on top of the answer limit. If Anthropic
+    # refuses the value, Lumogis answers without it and logs model_thinking_rejected.
+    thinking: adaptive
     # proxy_url: http://litellm:4000  # uncomment to route through LiteLLM
 
-  # Default local chat model — pulled on first start (OLLAMA_EXTRA_MODELS in .env).
-  # Kept small to fit the 8 GB minimum: about 2.7 GB loaded at context 8192 (LUM-1008).
+  # The small local model: the standard on a computer that cannot run gemma-standard.
+  # Core downloads the standard on first start (services/standard_model.py).
+  # Fits the 8 GB minimum: about 2.7 GB loaded at context 8192 (LUM-1008).
   llama:
     adapter: openai
     model: llama3.2:3b
@@ -42,6 +43,19 @@ models:
     tools: false
     vision: false
     context_budget: 8192
+
+  # The standard local model where the computer can run it: 32 GB of memory and an
+  # NVIDIA graphics card. No ``vision`` key, so Ollama's own capabilities decide.
+  gemma-standard:
+    label: Gemma 4 12B
+    adapter: openai
+    model: gemma4:12b-it-qat
+    base_url: http://ollama:11434/v1
+    tools: true
+    context_budget: 8192
+    thinking: "off"
+    # Good enough at tool calls for multi-step tasks.
+    agent_tested: true
 
   # --- Local models via Ollama ---
   # NOTE: You do NOT need to uncomment these manually.
@@ -77,23 +91,30 @@ models:
 
   # --- Optional cloud providers ---
   # Enable in Settings → Optional cloud providers, then add the API key.
+  # thinking_room: output tokens added on top of each answer limit, because a reasoning
+  #   model's thinking counts against it. You pay for tokens used, not for the room.
+  # tools_reasoning_effort: sent as reasoning_effort when tools are offered.
 
   chatgpt:
     adapter: openai
-    model: gpt-4o
+    model: gpt-6-luna
     base_url: https://api.openai.com/v1
     api_key_env: OPENAI_API_KEY
     tools: true
     vision: true
+    # Required: this model calls tools here only with reasoning off.
+    tools_reasoning_effort: "none"
+    thinking_room: 8192
     optional: true
 
   grok:
     adapter: openai
-    model: grok-2-latest
+    model: grok-4.7
     base_url: https://api.x.ai/v1
     api_key_env: XAI_API_KEY
     tools: false
     vision: false
+    thinking_room: 8192
     optional: true
 
   perplexity:
@@ -107,11 +128,12 @@ models:
 
   gemini:
     adapter: openai
-    model: gemini-2.0-flash
+    model: gemini-3.8-flash
     base_url: https://generativelanguage.googleapis.com/v1beta/openai/
     api_key_env: GEMINI_API_KEY
     tools: false
     vision: true
+    thinking_room: 8192
     optional: true
 
   mistral:
@@ -121,12 +143,14 @@ models:
     api_key_env: MISTRAL_API_KEY
     tools: false
     vision: false
+    thinking_room: 8192
     optional: true
 
 # --- Background model tasks (LUM-877) -----------------------------------------
 # Each background job is a named task with its own model. List models, in order,
 # under `tasks:` below (uncomment it). The first usable entry wins; if none is
 # usable the task's code default (the comment on each line) is the last resort.
+# "standard" means the home's standard local model (llama or gemma-standard).
 # An absent or empty `tasks:` block keeps today's behaviour exactly. Read at
 # start-up and when a job starts: restart Core after editing. See
 # orchestrator/services/task_models.py.
@@ -151,13 +175,19 @@ models:
 #     privacy fallback may choose a different local model.
 #
 # tasks:
-#   signal_enrichment: [llama]          # code default: llama
-#   email_classify: [llama]             # code default: llama
-#   email_reply_draft: [llama]          # code default: llama
-#   email_compose_refine: [llama]       # code default: llama
-#   entity_extraction: [llama]          # code default: llama
-#   relation_extraction: [llama]        # code default: llama
-#   session_summary: [qwen, llama]      # code default: llama
-#   routine_weekly_review: [llama]      # code default: llama
-#   temporal_extract: [llama]           # code default: llama
+#   signal_enrichment: [llama]          # code default: standard
+#   calendar_enrichment: [llama]        # code default: standard (calendar events, on-box only)
+#   email_classify: [llama]             # code default: standard
+#   email_reply_draft: [llama]          # code default: standard
+#   email_compose_refine: [llama]       # code default: standard
+#   entity_extraction: [llama]          # code default: standard
+#   relation_extraction: [llama]        # code default: standard
+#   session_summary: [qwen, llama]      # code default: standard
+#   routine_weekly_review: [llama]      # code default: standard
+#   temporal_extract: [llama]           # code default: standard
 #   temporal_judge: [llama]             # code default: llama (the ADR 151 reference, LUM-927)
+#   web_query: [llama]                  # code default: standard (writes web search words, on-box only)
+#   chat_local: [llama]                 # code default: the household's local default
+#                                       #   model (chat "Auto" on this computer; on-box only)
+#   chat_cloud: [claude]                # code default: the first usable online model
+#                                       #   (chat "Auto" online)

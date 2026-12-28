@@ -1130,7 +1130,7 @@ def test_import_inserts_in_order_and_recounts(ms):
         )
     ]
     ux._sort_web_messages_for_import(rows)
-    ux._insert_rows_for_table(ms, "web_messages", rows, on_conflict=True)
+    ux._insert_rows_for_table(ms, "web_messages", rows)
     ux._recount_imported_chats(ms, u)
     assert [r["content"] for r in _rows(ms, cid)] == ["first", "second", "third"]
     wc = _wc(ms, cid)
@@ -1539,3 +1539,54 @@ def test_replacing_the_first_question_retitles_the_chat_but_a_later_one_does_not
     )["id"]
     _replace(u, cid, first, latest, "yet another")
     assert _wc(ms, cid)["title"] == "Mine"  # a member's own title is never overwritten
+
+
+# ── characters Postgres refuses (LUM-1188) ───────────────────────────────────
+
+
+def test_answer_with_unstorable_characters_is_saved(ms):
+    u, cid = _uid(), _id()
+    ids = _turn(u, cid, finish=False)
+    conv.finish_turn(
+        user_id=u,
+        conversation_id=cid,
+        assistant_message_id=ids.assistant_message_id,
+        content="Garage\x00 code \ud83d",
+        status="complete",
+        source_refs=[
+            {"file_path": "/a.txt", "chunk_index": 0, "score": 0.5, "snippet": "G\x00a\ud83d"}
+        ],
+        steps=[{"kind": "tool", "tool": "search_files", "label": "Sea\x00rch\ud83d"}],
+    )
+    row = ms.fetch_one(
+        "SELECT status, content, source_refs, steps FROM web_messages WHERE message_id = %s::uuid",
+        (ids.assistant_message_id,),
+    )
+    assert (row["status"], row["content"]) == ("complete", "Garage code \ufffd")
+    assert row["source_refs"][0]["snippet"] == "Ga\ufffd"
+    assert row["steps"][0]["label"] == "Search\ufffd"
+
+
+def test_question_with_a_zero_character_is_saved(ms):
+    u, cid = _uid(), _id()
+    _turn(u, cid, "What is\x00 the code?")
+    assert _rows(ms, cid)[0]["content"] == "What is the code?"
+    assert _wc(ms, cid)["title"] == "What is the code?"
+
+
+def test_appended_message_with_unstorable_characters_is_saved(ms):
+    u, cid = _uid(), _id()
+    conv.update_web_conversation(user_id=u, conversation_id=cid, title="Old tab")
+    message = conv.append_web_message(
+        user_id=u,
+        conversation_id=cid,
+        message_id=_id(),
+        role="assistant",
+        content="a\x00b\ud83d",
+        source_refs=[{"file_path": "/a\x00.txt", "chunk_index": 0, "score": 0.5}],
+    )
+    assert message.content == "ab\ufffd"
+    row = ms.fetch_one(
+        "SELECT source_refs FROM web_messages WHERE conversation_id = %s::uuid", (cid,)
+    )
+    assert row["source_refs"][0]["file_path"] == "/a.txt"

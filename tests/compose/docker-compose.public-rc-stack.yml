@@ -51,8 +51,6 @@ services:
       # where test config belongs. An empty value fails closed (KG returns 503).
       GRAPH_WEBHOOK_SECRET: ${GRAPH_WEBHOOK_SECRET:-}
       KG_ALLOW_INSECURE_WEBHOOKS: ${KG_ALLOW_INSECURE_WEBHOOKS:-false}
-      KG_MANAGEMENT_URL: ${KG_MANAGEMENT_URL:-http://lumogis-graph:8001/mgm}
-      LUMOGIS_CORE_BASE_URL: ${LUMOGIS_CORE_BASE_URL:-http://orchestrator:8000}
       GRAPH_MODE: service
     depends_on:
       postgres:

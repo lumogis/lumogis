@@ -4,7 +4,7 @@
 // Conversation history API client (LUM-162). Chats are saved on the server (LUM-994):
 // the list, the detail and the rename read and write those saved chats.
 
-import type { ChatMessageDTO, MessageStep } from "./chat";
+import type { ChatMessageDTO, ChatRoute, EntryRef, MessageStep } from "./chat";
 import type { MessageAttachment } from "./chatAttachments";
 import type { ApiClient } from "./client";
 
@@ -30,6 +30,8 @@ export interface ConversationSummary extends ConversationShareFields {
   message_count: number | null;
   /** LUM-1014: the owner pinned this saved chat. */
   pinned?: boolean;
+  /** LUM-1040: the project the caller filed their OWN chat in; null on every other row. */
+  project_id?: string | null;
 }
 
 /**
@@ -50,6 +52,8 @@ export interface ConversationSourceRef {
   /** LUM-972: the page(s) of the cited chunk. Absent on chats saved before pages existed. */
   page_start?: number | null;
   page_end?: number | null;
+  /** LUM-1037: "yours" / "household" for this reader, set by Core on every read; never stored. */
+  whose?: "yours" | "household" | null;
 }
 
 export interface ConversationMessage {
@@ -79,6 +83,10 @@ export interface ConversationMessage {
   siblings?: string[] | null;
   /** True when a version's text differs (an edit); false for regenerates: arrows go on the answer. */
   siblings_differ?: boolean;
+  /** LUM-878: where an answer was made; null for a question or an answer saved before. */
+  route?: ChatRoute | null;
+  /** LUM-1037: names of entries in this answer the reader can open; null when none. */
+  entity_refs?: EntryRef[] | null;
 }
 
 export interface ConversationDetail extends ConversationShareFields {
@@ -96,6 +104,8 @@ export interface ConversationDetail extends ConversationShareFields {
   read_only?: boolean;
   /** LUM-1014 */
   pinned?: boolean;
+  /** LUM-1040: the project the caller filed their own chat in; null otherwise. */
+  project_id?: string | null;
 }
 
 export interface ConversationListResponse {
@@ -130,6 +140,8 @@ export interface ListConversationsParams {
   cursor?: string | null;
   limit?: number;
   section?: ConversationSection;
+  /** LUM-1040: only the caller's own chats in this project. */
+  projectId?: string;
 }
 
 export async function listConversations(
@@ -141,9 +153,60 @@ export async function listConversations(
   if (params.limit !== undefined) query.set("limit", String(params.limit));
   if (params.cursor) query.set("cursor", params.cursor);
   if (params.section) query.set("section", params.section);
+  if (params.projectId) query.set("project_id", params.projectId);
   const qs = query.toString();
   return client.getJson<ConversationListResponse>(
     `/api/v1/conversations${qs ? `?${qs}` : ""}`,
+    { signal },
+  );
+}
+
+/** LUM-1049: a highlighted part of a text, Unicode code-point offsets, end exclusive. */
+export interface TextSpan {
+  start: number;
+  end: number;
+}
+
+export interface ConversationSearchMatch {
+  field: "title" | "message" | "summary";
+  /** Only for `message`: the matching message of the caller's own chat. */
+  message_id?: string | null;
+  role?: "user" | "assistant" | null;
+  /** Plain text, at most about 160 code points. */
+  snippet: string;
+  highlights: TextSpan[];
+  /** The match sits in a version of the chat that is not the one shown now. */
+  in_other_version?: boolean;
+}
+
+export interface ConversationSearchHit extends ConversationSummary {
+  match: ConversationSearchMatch;
+}
+
+export interface ConversationSearchResponse {
+  results: ConversationSearchHit[];
+  next_cursor?: string | null;
+}
+
+export interface SearchConversationsParams {
+  q: string;
+  limit?: number;
+  cursor?: string | null;
+  /** LUM-1040: search one project only; leave out for "All projects". */
+  projectId?: string;
+}
+
+export async function searchConversations(
+  client: ApiClient,
+  params: SearchConversationsParams,
+  signal?: AbortSignal,
+): Promise<ConversationSearchResponse> {
+  const query = new URLSearchParams({ q: params.q });
+  if (params.limit !== undefined) query.set("limit", String(params.limit));
+  if (params.cursor) query.set("cursor", params.cursor);
+  if (params.projectId) query.set("project_id", params.projectId);
+  return client.getJson<ConversationSearchResponse>(
+    `/api/v1/conversations/search?${query.toString()}`,
     { signal },
   );
 }
@@ -316,5 +379,17 @@ export async function clearMessageRating(
 ): Promise<void> {
   await client.delete(
     `/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/rating`,
+  );
+}
+
+/** Move a saved chat into a project, or out of one with `null` (LUM-1040). 404 `project_not_found`. */
+export async function moveToProject(
+  client: ApiClient,
+  conversationId: string,
+  projectId: string | null,
+): Promise<ConversationSummary> {
+  return client.putJson<{ project_id: string | null }, ConversationSummary>(
+    `/api/v1/conversations/${encodeURIComponent(conversationId)}`,
+    { project_id: projectId },
   );
 }

@@ -70,3 +70,29 @@ def test_remap_qdrant_unreachable_is_logged_not_raised(monkeypatch):
 def test_remap_qdrant_skipped_for_other_backends(monkeypatch):
     monkeypatch.setenv("VECTOR_STORE_BACKEND", "other")
     assert remap._remap_qdrant("admin-1") == 0
+
+
+def test_shared_chunks_follow_to_the_accounts_own_row_or_go(monkeypatch):
+    """LUM-31: a file that both ``default`` and the account had, shared by ``default``."""
+    client = qdrant_client.QdrantClient(":memory:")
+    client.create_collection(
+        "documents", vectors_config=VectorParams(size=2, distance=Distance.COSINE)
+    )
+    payloads = [{"published_from": 1}, {"published_from": 2}, {"scope": "personal"}]
+    client.upsert(
+        "documents",
+        [PointStruct(id=i, vector=[1, 0], payload=p) for i, p in enumerate(payloads)],
+    )
+    monkeypatch.setattr(remap, "_qdrant_client", lambda: client)
+    remap._repoint_shared_chunks(1, 11)
+    remap._repoint_shared_chunks(2, None)
+    points, _ = client.scroll("documents", limit=10)
+    assert {p.id: p.payload for p in points} == {
+        0: {"published_from": 11},
+        2: {"scope": "personal"},
+    }
+
+
+def test_shared_chunks_are_left_alone_without_a_documents_collection(monkeypatch):
+    monkeypatch.setattr(remap, "_qdrant_client", lambda: qdrant_client.QdrantClient(":memory:"))
+    remap._repoint_shared_chunks(1, 11)

@@ -14,6 +14,8 @@ the real SQL/teardown path was previously never run through admin_unshare).
 
 from __future__ import annotations
 
+from unittest.mock import MagicMock
+
 import pytest
 from auth import UserContext
 
@@ -50,7 +52,7 @@ class _ProjStore:
         if q.startswith("insert into audit_log"):
             self.audit.append(params)
             return {"id": len(self.audit)}
-        if q.startswith("select user_id from") and "published_from = %s and scope = 'shared'" in q:
+        if q.startswith("select user_id, ") and "published_from = %s and scope = 'shared'" in q:
             table = q.split("from ")[1].split(" where")[0].strip()
             for r in self.rows.get(table, []):
                 if str(r["published_from"]) == str(params[0]) and r["scope"] == "shared":
@@ -84,6 +86,9 @@ class _ProjStore:
 
     def execute(self, *a, **k):
         return None
+
+    def new_lock_connection(self):
+        return MagicMock()  # the document share lock
 
 
 class _VS:

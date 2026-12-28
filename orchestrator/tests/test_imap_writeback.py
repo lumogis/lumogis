@@ -6,7 +6,8 @@ Two layers:
 * **Adapter** (`EmailImapSource.apply_writeback` / `reverse_writeback`) — driven
   by a fake `imapclient` connection that records the STORE/MOVE/COPY/label calls
   and the Message-ID FETCH. Covers capability resolution, the MOVE/UIDPLUS gate
-  (never a bare EXPUNGE), Message-ID reverse, stale UIDVALIDITY, idempotent move.
+  (never a bare EXPUNGE, never an expunge without a copy), Message-ID reverse, stale
+  UIDVALIDITY.
 * **Handler** (`actions.handlers.imap_writeback`) — ownership-not-visibility gate
   (no connection opened for a non-owned source), url parsing, target validation.
 
@@ -18,6 +19,7 @@ from __future__ import annotations
 
 import pytest
 from actions.errors import PermanentActionError
+from imapclient.exceptions import IMAPClientError
 from models.signals import SourceConfig
 
 import config
@@ -40,6 +42,9 @@ class FakeClient:
         self.selected = name
         self.calls.append(("select", name, readonly))
         return {b"UIDVALIDITY": self.uidvalidity, b"PERMANENTFLAGS": tuple(self.permflags)}
+
+    def folder_exists(self, name):
+        return name == "INBOX" or name in self._folders
 
     def capabilities(self):
         return tuple(self._caps)
@@ -202,12 +207,14 @@ def test_stale_uidvalidity_is_permanent(adapter_factory):
     assert exc.value.code == "stale"
 
 
-def test_move_idempotent_skips_copy_when_already_in_target(adapter_factory):
-    # A prior transient-failed attempt already COPYed the message to Archive.
+def test_move_copies_even_when_the_message_id_is_already_in_target(adapter_factory):
+    # The message in Archive may be another one with the same Message-ID (the same
+    # spam sent twice). Expunging without copying would lose this one for good.
     fc = FakeClient(caps=["UIDPLUS"], folders={"Archive": {(9, "<mid@x>")}})
     adapter_factory(fc).apply_writeback(uidvalidity=100, uid=5, op="move", target="Archive")
-    assert "copy" not in fc.names()  # not duplicated
-    assert ("expunge", [5]) in fc.calls  # source still expunged
+    names = fc.names()
+    assert ("copy", [5], "Archive") in fc.calls
+    assert names.index("copy") < names.index("expunge")
 
 
 def test_reverse_move_relocates_by_message_id(adapter_factory):
@@ -335,3 +342,106 @@ def test_handler_rejects_missing_signal(no_adapter):
         assert exc.value.code == "not_found"
     finally:
         config._instances.pop("metadata_store", None)
+
+
+# --------------------------------------------------------------------------- #
+# A server without MOVE whose delete fails after the copy
+# --------------------------------------------------------------------------- #
+class _FailingDeleteClient:
+    """Folders that really hold mail, on a server that refuses the delete."""
+
+    def __init__(self, *, body=b"the mail", refusals=99):
+        self.folders = {"INBOX": {}, "Archive": {}}
+        self.add("INBOX", body)
+        self.refusals = refusals
+        self.selected = None
+
+    def add(self, folder, body, flags=()):
+        uid = max(self.folders[folder], default=4) + 1
+        self.folders[folder][uid] = {"body": body, "flags": set(flags)}
+
+    def bodies(self, folder):
+        return [m["body"] for m in self.folders[folder].values()]
+
+    def select_folder(self, name, readonly=False):
+        self.selected = name
+        return {b"UIDVALIDITY": 100}
+
+    def capabilities(self):
+        return (b"UIDPLUS",)
+
+    def search(self, criteria):
+        return list(self.folders[self.selected])
+
+    def fetch(self, uids, keys):
+        out = {}
+        for uid in uids:
+            mail = self.folders[self.selected].get(uid)
+            if mail is None:
+                continue
+            if "MESSAGE-ID" in keys[-1]:
+                out[uid] = {b"BODY[HEADER.FIELDS (MESSAGE-ID)]": b"Message-ID: <mid@x>\r\n"}
+            else:
+                out[uid] = {b"BODY[]": mail["body"], b"FLAGS": tuple(mail["flags"])}
+        return out
+
+    def copy(self, uids, folder):
+        for uid in uids:
+            self.add(folder, self.folders[self.selected][uid]["body"])
+
+    def add_flags(self, uids, flags):
+        for uid in uids:
+            self.folders[self.selected][uid]["flags"] |= {f.encode() for f in flags}
+
+    def expunge(self, uids):
+        if self.refusals:
+            self.refusals -= 1
+            raise IMAPClientError("EXPUNGE failed")
+        for uid in uids:
+            del self.folders[self.selected][uid]
+
+    def logout(self):
+        pass
+
+
+def _move(adapter):
+    adapter.apply_writeback(uidvalidity=100, uid=5, op="move", target="Archive")
+
+
+def test_retries_do_not_add_copies_while_the_server_refuses_the_delete(adapter_factory):
+    fc = _FailingDeleteClient()
+    for _ in range(5):
+        with pytest.raises(IMAPClientError):
+            _move(adapter_factory(fc))
+    assert fc.bodies("INBOX") == fc.bodies("Archive") == [b"the mail"]
+
+
+def test_a_move_retried_after_a_failed_delete_leaves_one_copy(adapter_factory):
+    fc = _FailingDeleteClient(refusals=1)
+    with pytest.raises(IMAPClientError):
+        _move(adapter_factory(fc))
+    _move(adapter_factory(fc))
+    assert fc.bodies("INBOX") == []
+    assert fc.bodies("Archive") == [b"the mail"]
+
+
+def test_an_undo_retried_while_the_server_refuses_the_delete_adds_one_copy(adapter_factory):
+    fc = _FailingDeleteClient()
+    fc.folders = {"INBOX": {}, "Archive": {}}
+    fc.add("Archive", b"the mail")
+    for _ in range(5):
+        with pytest.raises(IMAPClientError):
+            adapter_factory(fc).reverse_writeback(
+                op="move", mailbox="INBOX", message_id="<mid@x>", target="Archive"
+            )
+    assert fc.bodies("INBOX") == fc.bodies("Archive") == [b"the mail"]
+
+
+@pytest.mark.parametrize("other, flags", [(b"another mail", ()), (b"the mail", (b"\\Deleted",))])
+def test_only_an_identical_copy_that_is_staying_stands_in_for_the_copy(
+    adapter_factory, other, flags
+):
+    fc = _FailingDeleteClient(refusals=0)
+    fc.add("Archive", other, flags)
+    _move(adapter_factory(fc))
+    assert fc.bodies("Archive") == [other, b"the mail"]

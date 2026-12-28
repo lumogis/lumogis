@@ -38,7 +38,7 @@ For operators who run Lumogis **Core via Docker Compose** on the same machine as
 1. **Start Core:** `docker compose up -d` from the repo root (see [`docs/deployment/quickstart.md`](../../docs/deployment/quickstart.md)).
 2. **Verify orchestrator:** open **`http://localhost/healthz`** (Caddy on port 80 — default quickstart path). Use **`http://localhost:8000/healthz`** only when bypassing Caddy.
 3. **Download installer** from **[lumogis/lumogis Releases](https://github.com/lumogis/lumogis/releases)** — pick the `search-v*` tag on the **public** repo. Artefact names: `lumogis-overlay-macos-arm64`, `lumogis-overlay-macos-x64`, `lumogis-overlay-linux-x64`, `lumogis-overlay-windows-x64` (built by `.github/workflows/search-overlay-build.yml`; see [ADR 082](../../docs/decisions/082-lum-433-search-overlay-public-ci.md)).
-4. **First-run onboarding:** set server URL to **`http://localhost`** (or your operator-published origin on this host). Search calls **`GET /healthz`**, then sign in when **`AUTH_ENABLED=true`**.
+4. **First-run onboarding:** set server URL to **`http://localhost`** (or your operator-published origin on this host). Search calls **`GET /healthz`**, then sign in.
 5. **Optional — other devices:** you can use Search locally while household members use Lumogis Web over [remote access](../../docs/deployment/remote-access.md) (Tailscale, etc.).
 
 ### Persona B — household member

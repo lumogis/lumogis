@@ -258,3 +258,123 @@ def test_dynamic_branch_dispatches_async_and_does_not_block(vp_env, fake_store, 
     finally:
         release.set()
         real_executor.shutdown(wait=True)
+
+
+# --- LUM-1038: privacy_weekly reaches every subscribed browser; email types stay gated ----
+
+
+def _privacy_note(url="/settings/online?week=1&tz=UTC"):
+    from models.notifications import NotificationType
+    from models.notifications import TypedNotification
+
+    return TypedNotification(
+        user_id="alice",
+        notification_type=NotificationType.PRIVACY_WEEKLY,
+        title="What went online last week",
+        body="2 of your 5 chat questions went to an online AI model.",
+        metadata={"target_path": url},
+    )
+
+
+def test_channel_privacy_weekly_uses_dynamic_body_without_the_signals_opt_in(vp_env, monkeypatch):
+    import services.webpush as w
+    from services.notifications.channels.web_push_channel import WebPushChannel
+
+    calls: list[tuple] = []
+    monkeypatch.setattr(
+        w,
+        "send_dynamic_to_user",
+        lambda *a, **k: calls.append((a, k)) or w.WebPushSendResult(sent=1),
+    )
+    res = WebPushChannel().deliver(_privacy_note())
+    assert res.status == "delivered"
+    ((args, kwargs),) = calls
+    assert args == (
+        "alice",
+        "What went online last week",
+        "2 of your 5 chat questions went to an online AI model.",
+        "/settings/online?week=1&tz=UTC",
+    )
+    assert kwargs["require_notify_on_signals"] is False
+
+
+def test_privacy_weekly_reaches_browser_without_signals_opt_in(vp_env, fake_store, monkeypatch):
+    import services.webpush as w
+    from models.notifications import NotificationType
+    from models.notifications import TypedNotification
+    from services.notifications.channels.web_push_channel import WebPushChannel
+
+    sent: list[str] = []
+    monkeypatch.setattr(w, "_dispatch_web_push", lambda **kw: sent.append(kw["data"].decode()))
+    fake_store.rows = [_row("alice", 1, "https://a/", notify_on_signals=False)]
+
+    assert WebPushChannel().deliver(_privacy_note()).status == "delivered"
+    assert len(sent) == 1
+
+    sent.clear()
+    brief = TypedNotification(
+        user_id="alice",
+        notification_type=NotificationType.SIGNAL_MORNING_BRIEF,
+        title="t",
+        body="b",
+        metadata={"target_path": "/email"},
+    )
+    assert WebPushChannel().deliver(brief).status == "skipped"  # the email opt-in still holds
+    assert sent == []
+
+
+def test_dynamic_types_are_gated_unless_named(vp_env, monkeypatch):
+    import services.webpush as w
+    from models.notifications import NotificationType
+    from models.notifications import TypedNotification
+    from services.notifications.channels import web_push_channel as ch
+
+    assert ch._UNGATED_DYNAMIC_TYPES == frozenset(
+        {
+            NotificationType.PRIVACY_WEEKLY,
+            NotificationType.SPEAKER_REQUEST,
+            NotificationType.SPEAKER_ANSWERED_YOU,
+            NotificationType.SPEAKER_WRONG_PERSON,
+            NotificationType.SPEAKER_TOKEN_ENDED,
+        }
+    )
+    gated = ch._DYNAMIC_BODY_TYPES - ch._UNGATED_DYNAMIC_TYPES
+    assert gated >= {NotificationType.SIGNAL_NEEDS_YOU, NotificationType.SIGNAL_MORNING_BRIEF}
+    for ntype in gated:
+        seen: list[dict] = []
+        monkeypatch.setattr(
+            w,
+            "send_dynamic_to_user",
+            lambda *a, _s=seen, **k: _s.append(k) or w.WebPushSendResult(),
+        )
+        ch.WebPushChannel().deliver(
+            TypedNotification(user_id="alice", notification_type=ntype, title="t", body="b")
+        )
+        assert seen and seen[0]["require_notify_on_signals"] is True, ntype
+
+
+def test_speaker_token_ended_reaches_the_browser_without_the_signals_opt_in(vp_env, monkeypatch):
+    import services.webpush as w
+    from models.notifications import NotificationType
+    from models.notifications import TypedNotification
+    from services.notifications.channels.web_push_channel import WebPushChannel
+
+    calls: list[tuple] = []
+    monkeypatch.setattr(
+        w,
+        "send_dynamic_to_user",
+        lambda *a, **k: calls.append((a, k)) or w.WebPushSendResult(sent=1),
+    )
+    res = WebPushChannel().deliver(
+        TypedNotification(
+            user_id="alice",
+            notification_type=NotificationType.SPEAKER_TOKEN_ENDED,
+            title="Lumogis",
+            body="A speaker token has stopped working.",
+            metadata={"target_path": "/settings/home-assistant"},
+        )
+    )
+    assert res.status == "delivered"
+    ((args, kwargs),) = calls
+    assert args[3] == "/settings/home-assistant"
+    assert kwargs["require_notify_on_signals"] is False

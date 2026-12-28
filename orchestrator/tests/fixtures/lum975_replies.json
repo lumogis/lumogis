@@ -1,0 +1,442 @@
+[
+ {
+  "id": "entity-plain",
+  "site": "entity",
+  "text": "[{\"name\": \"Ada Lovelace\", \"entity_type\": \"PERSON\", \"aliases\": [\"Ada\"], \"context_tags\": [\"computing\"]}, {\"name\": \"Acme Corp\", \"entity_type\": \"ORG\", \"aliases\": [], \"context_tags\": [\"finance\"]}]"
+ },
+ {
+  "id": "entity-fenced",
+  "site": "entity",
+  "text": "```json\n[\n  {\n    \"name\": \"Ada Lovelace\",\n    \"entity_type\": \"PERSON\",\n    \"aliases\": [\n      \"Ada\"\n    ],\n    \"context_tags\": [\n      \"computing\"\n    ]\n  },\n  {\n    \"name\": \"Acme Corp\",\n    \"entity_type\": \"ORG\",\n    \"aliases\": [],\n    \"context_tags\": [\n      \"finance\"\n    ]\n  }\n]\n```"
+ },
+ {
+  "id": "entity-prose_before",
+  "site": "entity",
+  "text": "Sure, here is the answer:\n[\n  {\n    \"name\": \"Ada Lovelace\",\n    \"entity_type\": \"PERSON\",\n    \"aliases\": [\n      \"Ada\"\n    ],\n    \"context_tags\": [\n      \"computing\"\n    ]\n  },\n  {\n    \"name\": \"Acme Corp\",\n    \"entity_type\": \"ORG\",\n    \"aliases\": [],\n    \"context_tags\": [\n      \"finance\"\n    ]\n  }\n]"
+ },
+ {
+  "id": "entity-prose_after",
+  "site": "entity",
+  "text": "[\n  {\n    \"name\": \"Ada Lovelace\",\n    \"entity_type\": \"PERSON\",\n    \"aliases\": [\n      \"Ada\"\n    ],\n    \"context_tags\": [\n      \"computing\"\n    ]\n  },\n  {\n    \"name\": \"Acme Corp\",\n    \"entity_type\": \"ORG\",\n    \"aliases\": [],\n    \"context_tags\": [\n      \"finance\"\n    ]\n  }\n]\n\nLet me know if you need anything else."
+ },
+ {
+  "id": "entity-note_with_braces",
+  "site": "entity",
+  "text": "[{\"name\": \"Ada Lovelace\", \"entity_type\": \"PERSON\", \"aliases\": [\"Ada\"], \"context_tags\": [\"computing\"]}, {\"name\": \"Acme Corp\", \"entity_type\": \"ORG\", \"aliases\": [], \"context_tags\": [\"finance\"]}]\nNote: for no signal I would use {\"example\": null} or [1, 2]."
+ },
+ {
+  "id": "entity-trailing_comma",
+  "site": "entity",
+  "text": "[{\"name\": \"Ada Lovelace\", \"entity_type\": \"PERSON\", \"aliases\": [\"Ada\"], \"context_tags\": [\"computing\"]}, {\"name\": \"Acme Corp\", \"entity_type\": \"ORG\", \"aliases\": [], \"context_tags\": [\"finance\"]},]"
+ },
+ {
+  "id": "relation-plain",
+  "site": "relation",
+  "text": "[{\"src_name\": \"Ada\", \"dst_name\": \"Acme\", \"relation_type\": \"PART_OF\"}, {\"src_name\": \"Acme\", \"dst_name\": \"Ada\", \"relation_type\": \"RELATES_TO\"}]"
+ },
+ {
+  "id": "relation-fenced",
+  "site": "relation",
+  "text": "```json\n[\n  {\n    \"src_name\": \"Ada\",\n    \"dst_name\": \"Acme\",\n    \"relation_type\": \"PART_OF\"\n  },\n  {\n    \"src_name\": \"Acme\",\n    \"dst_name\": \"Ada\",\n    \"relation_type\": \"RELATES_TO\"\n  }\n]\n```"
+ },
+ {
+  "id": "relation-prose_before",
+  "site": "relation",
+  "text": "Sure, here is the answer:\n[\n  {\n    \"src_name\": \"Ada\",\n    \"dst_name\": \"Acme\",\n    \"relation_type\": \"PART_OF\"\n  },\n  {\n    \"src_name\": \"Acme\",\n    \"dst_name\": \"Ada\",\n    \"relation_type\": \"RELATES_TO\"\n  }\n]"
+ },
+ {
+  "id": "relation-prose_after",
+  "site": "relation",
+  "text": "[\n  {\n    \"src_name\": \"Ada\",\n    \"dst_name\": \"Acme\",\n    \"relation_type\": \"PART_OF\"\n  },\n  {\n    \"src_name\": \"Acme\",\n    \"dst_name\": \"Ada\",\n    \"relation_type\": \"RELATES_TO\"\n  }\n]\n\nLet me know if you need anything else."
+ },
+ {
+  "id": "relation-note_with_braces",
+  "site": "relation",
+  "text": "[{\"src_name\": \"Ada\", \"dst_name\": \"Acme\", \"relation_type\": \"PART_OF\"}, {\"src_name\": \"Acme\", \"dst_name\": \"Ada\", \"relation_type\": \"RELATES_TO\"}]\nNote: for no signal I would use {\"example\": null} or [1, 2]."
+ },
+ {
+  "id": "relation-trailing_comma",
+  "site": "relation",
+  "text": "[{\"src_name\": \"Ada\", \"dst_name\": \"Acme\", \"relation_type\": \"PART_OF\",}, {\"src_name\": \"Acme\", \"dst_name\": \"Ada\", \"relation_type\": \"RELATES_TO\",},]"
+ },
+ {
+  "id": "signal-plain",
+  "site": "signal",
+  "text": "{\"content_summary\": \"A short article about rates.\", \"topics\": [\"finance\", \"rates\"], \"entities\": [{\"name\": \"RBA\", \"type\": \"ORG\"}], \"importance_score\": 0.6}"
+ },
+ {
+  "id": "signal-fenced",
+  "site": "signal",
+  "text": "```json\n{\n  \"content_summary\": \"A short article about rates.\",\n  \"topics\": [\n    \"finance\",\n    \"rates\"\n  ],\n  \"entities\": [\n    {\n      \"name\": \"RBA\",\n      \"type\": \"ORG\"\n    }\n  ],\n  \"importance_score\": 0.6\n}\n```"
+ },
+ {
+  "id": "signal-prose_before",
+  "site": "signal",
+  "text": "Sure, here is the answer:\n{\n  \"content_summary\": \"A short article about rates.\",\n  \"topics\": [\n    \"finance\",\n    \"rates\"\n  ],\n  \"entities\": [\n    {\n      \"name\": \"RBA\",\n      \"type\": \"ORG\"\n    }\n  ],\n  \"importance_score\": 0.6\n}"
+ },
+ {
+  "id": "signal-prose_after",
+  "site": "signal",
+  "text": "{\n  \"content_summary\": \"A short article about rates.\",\n  \"topics\": [\n    \"finance\",\n    \"rates\"\n  ],\n  \"entities\": [\n    {\n      \"name\": \"RBA\",\n      \"type\": \"ORG\"\n    }\n  ],\n  \"importance_score\": 0.6\n}\n\nLet me know if you need anything else."
+ },
+ {
+  "id": "signal-note_with_braces",
+  "site": "signal",
+  "text": "{\"content_summary\": \"A short article about rates.\", \"topics\": [\"finance\", \"rates\"], \"entities\": [{\"name\": \"RBA\", \"type\": \"ORG\"}], \"importance_score\": 0.6}\nNote: for no signal I would use {\"example\": null} or [1, 2]."
+ },
+ {
+  "id": "signal-trailing_comma",
+  "site": "signal",
+  "text": "{\"content_summary\": \"A short article about rates.\", \"topics\": [\"finance\", \"rates\"], \"entities\": [{\"name\": \"RBA\", \"type\": \"ORG\",},], \"importance_score\": 0.6}"
+ },
+ {
+  "id": "summary-plain",
+  "site": "summary",
+  "text": "{\"summary\": \"They discussed the school fees.\", \"topics\": [\"school\"], \"entities\": [\"Anna\"]}"
+ },
+ {
+  "id": "summary-fenced",
+  "site": "summary",
+  "text": "```json\n{\n  \"summary\": \"They discussed the school fees.\",\n  \"topics\": [\n    \"school\"\n  ],\n  \"entities\": [\n    \"Anna\"\n  ]\n}\n```"
+ },
+ {
+  "id": "summary-prose_before",
+  "site": "summary",
+  "text": "Sure, here is the answer:\n{\n  \"summary\": \"They discussed the school fees.\",\n  \"topics\": [\n    \"school\"\n  ],\n  \"entities\": [\n    \"Anna\"\n  ]\n}"
+ },
+ {
+  "id": "summary-prose_after",
+  "site": "summary",
+  "text": "{\n  \"summary\": \"They discussed the school fees.\",\n  \"topics\": [\n    \"school\"\n  ],\n  \"entities\": [\n    \"Anna\"\n  ]\n}\n\nLet me know if you need anything else."
+ },
+ {
+  "id": "summary-note_with_braces",
+  "site": "summary",
+  "text": "{\"summary\": \"They discussed the school fees.\", \"topics\": [\"school\"], \"entities\": [\"Anna\"]}\nNote: for no signal I would use {\"example\": null} or [1, 2]."
+ },
+ {
+  "id": "summary-trailing_comma",
+  "site": "summary",
+  "text": "{\"summary\": \"They discussed the school fees.\", \"topics\": [\"school\"], \"entities\": [\"Anna\"]}"
+ },
+ {
+  "id": "valid_at-plain",
+  "site": "valid_at",
+  "text": "{\"valid_at\": \"2026-03-03T00:00:00Z\"}"
+ },
+ {
+  "id": "valid_at-fenced",
+  "site": "valid_at",
+  "text": "```json\n{\n  \"valid_at\": \"2026-03-03T00:00:00Z\"\n}\n```"
+ },
+ {
+  "id": "valid_at-prose_before",
+  "site": "valid_at",
+  "text": "Sure, here is the answer:\n{\n  \"valid_at\": \"2026-03-03T00:00:00Z\"\n}"
+ },
+ {
+  "id": "valid_at-prose_after",
+  "site": "valid_at",
+  "text": "{\n  \"valid_at\": \"2026-03-03T00:00:00Z\"\n}\n\nLet me know if you need anything else."
+ },
+ {
+  "id": "valid_at-note_with_braces",
+  "site": "valid_at",
+  "text": "{\"valid_at\": \"2026-03-03T00:00:00Z\"}\nNote: for no signal I would use {\"example\": null} or [1, 2]."
+ },
+ {
+  "id": "valid_at-trailing_comma",
+  "site": "valid_at",
+  "text": "{\"valid_at\": \"2026-03-03T00:00:00Z\",}"
+ },
+ {
+  "id": "judge-plain",
+  "site": "judge",
+  "text": "[{\"edge_uid\": \"uid1\", \"reason\": \"moved\", \"verdict\": \"supersedes\", \"confidence\": 0.9}, {\"edge_uid\": \"uid2\", \"reason\": \"same\", \"verdict\": \"compatible\", \"confidence\": 0.7}]"
+ },
+ {
+  "id": "judge-fenced",
+  "site": "judge",
+  "text": "```json\n[\n  {\n    \"edge_uid\": \"uid1\",\n    \"reason\": \"moved\",\n    \"verdict\": \"supersedes\",\n    \"confidence\": 0.9\n  },\n  {\n    \"edge_uid\": \"uid2\",\n    \"reason\": \"same\",\n    \"verdict\": \"compatible\",\n    \"confidence\": 0.7\n  }\n]\n```"
+ },
+ {
+  "id": "judge-prose_before",
+  "site": "judge",
+  "text": "Sure, here is the answer:\n[\n  {\n    \"edge_uid\": \"uid1\",\n    \"reason\": \"moved\",\n    \"verdict\": \"supersedes\",\n    \"confidence\": 0.9\n  },\n  {\n    \"edge_uid\": \"uid2\",\n    \"reason\": \"same\",\n    \"verdict\": \"compatible\",\n    \"confidence\": 0.7\n  }\n]"
+ },
+ {
+  "id": "judge-prose_after",
+  "site": "judge",
+  "text": "[\n  {\n    \"edge_uid\": \"uid1\",\n    \"reason\": \"moved\",\n    \"verdict\": \"supersedes\",\n    \"confidence\": 0.9\n  },\n  {\n    \"edge_uid\": \"uid2\",\n    \"reason\": \"same\",\n    \"verdict\": \"compatible\",\n    \"confidence\": 0.7\n  }\n]\n\nLet me know if you need anything else."
+ },
+ {
+  "id": "judge-note_with_braces",
+  "site": "judge",
+  "text": "[{\"edge_uid\": \"uid1\", \"reason\": \"moved\", \"verdict\": \"supersedes\", \"confidence\": 0.9}, {\"edge_uid\": \"uid2\", \"reason\": \"same\", \"verdict\": \"compatible\", \"confidence\": 0.7}]\nNote: for no signal I would use {\"example\": null} or [1, 2]."
+ },
+ {
+  "id": "judge-trailing_comma",
+  "site": "judge",
+  "text": "[{\"edge_uid\": \"uid1\", \"reason\": \"moved\", \"verdict\": \"supersedes\", \"confidence\": 0.9}, {\"edge_uid\": \"uid2\", \"reason\": \"same\", \"verdict\": \"compatible\", \"confidence\": 0.7},]"
+ },
+ {
+  "id": "followups-plain",
+  "site": "followups",
+  "text": "[\"When does it renew?\", \"What does it cost?\", \"Who signs it?\"]"
+ },
+ {
+  "id": "followups-fenced",
+  "site": "followups",
+  "text": "```json\n[\n  \"When does it renew?\",\n  \"What does it cost?\",\n  \"Who signs it?\"\n]\n```"
+ },
+ {
+  "id": "followups-prose_before",
+  "site": "followups",
+  "text": "Sure, here is the answer:\n[\n  \"When does it renew?\",\n  \"What does it cost?\",\n  \"Who signs it?\"\n]"
+ },
+ {
+  "id": "followups-prose_after",
+  "site": "followups",
+  "text": "[\n  \"When does it renew?\",\n  \"What does it cost?\",\n  \"Who signs it?\"\n]\n\nLet me know if you need anything else."
+ },
+ {
+  "id": "followups-note_with_braces",
+  "site": "followups",
+  "text": "[\"When does it renew?\", \"What does it cost?\", \"Who signs it?\"]\nNote: for no signal I would use {\"example\": null} or [1, 2]."
+ },
+ {
+  "id": "followups-trailing_comma",
+  "site": "followups",
+  "text": "[\"When does it renew?\", \"What does it cost?\", \"Who signs it?\",]"
+ },
+ {
+  "id": "entity-envelope",
+  "site": "entity",
+  "text": "{\"entities\": [{\"name\": \"Ada Lovelace\", \"entity_type\": \"PERSON\", \"aliases\": [\"Ada\"], \"context_tags\": [\"computing\"]}, {\"name\": \"Acme Corp\", \"entity_type\": \"ORG\", \"aliases\": [], \"context_tags\": [\"finance\"]}]}"
+ },
+ {
+  "id": "entity-envelope-prose",
+  "site": "entity",
+  "text": "Result:\n{\"entities\": [{\"name\": \"Ada Lovelace\", \"entity_type\": \"PERSON\", \"aliases\": [\"Ada\"], \"context_tags\": [\"computing\"]}, {\"name\": \"Acme Corp\", \"entity_type\": \"ORG\", \"aliases\": [], \"context_tags\": [\"finance\"]}]}\nDone."
+ },
+ {
+  "id": "entity-empty",
+  "site": "entity",
+  "text": "[]"
+ },
+ {
+  "id": "entity-empty-envelope",
+  "site": "entity",
+  "text": "{\"entities\": []}"
+ },
+ {
+  "id": "entity-garbage",
+  "site": "entity",
+  "text": "I am sorry, I cannot do that."
+ },
+ {
+  "id": "relation-envelope",
+  "site": "relation",
+  "text": "{\"relations\": [{\"src_name\": \"Ada\", \"dst_name\": \"Acme\", \"relation_type\": \"PART_OF\"}, {\"src_name\": \"Acme\", \"dst_name\": \"Ada\", \"relation_type\": \"RELATES_TO\"}]}"
+ },
+ {
+  "id": "relation-envelope-prose",
+  "site": "relation",
+  "text": "Result:\n{\"relations\": [{\"src_name\": \"Ada\", \"dst_name\": \"Acme\", \"relation_type\": \"PART_OF\"}, {\"src_name\": \"Acme\", \"dst_name\": \"Ada\", \"relation_type\": \"RELATES_TO\"}]}\nDone."
+ },
+ {
+  "id": "relation-empty",
+  "site": "relation",
+  "text": "[]"
+ },
+ {
+  "id": "relation-empty-envelope",
+  "site": "relation",
+  "text": "{\"relations\": []}"
+ },
+ {
+  "id": "relation-garbage",
+  "site": "relation",
+  "text": "I am sorry, I cannot do that."
+ },
+ {
+  "id": "judge-envelope",
+  "site": "judge",
+  "text": "{\"verdicts\": [{\"edge_uid\": \"uid1\", \"reason\": \"moved\", \"verdict\": \"supersedes\", \"confidence\": 0.9}, {\"edge_uid\": \"uid2\", \"reason\": \"same\", \"verdict\": \"compatible\", \"confidence\": 0.7}]}"
+ },
+ {
+  "id": "judge-envelope-prose",
+  "site": "judge",
+  "text": "Result:\n{\"verdicts\": [{\"edge_uid\": \"uid1\", \"reason\": \"moved\", \"verdict\": \"supersedes\", \"confidence\": 0.9}, {\"edge_uid\": \"uid2\", \"reason\": \"same\", \"verdict\": \"compatible\", \"confidence\": 0.7}]}\nDone."
+ },
+ {
+  "id": "judge-empty",
+  "site": "judge",
+  "text": "[]"
+ },
+ {
+  "id": "judge-empty-envelope",
+  "site": "judge",
+  "text": "{\"verdicts\": []}"
+ },
+ {
+  "id": "judge-garbage",
+  "site": "judge",
+  "text": "I am sorry, I cannot do that."
+ },
+ {
+  "id": "followups-envelope",
+  "site": "followups",
+  "text": "{\"questions\": [\"When does it renew?\", \"What does it cost?\", \"Who signs it?\"]}"
+ },
+ {
+  "id": "followups-envelope-prose",
+  "site": "followups",
+  "text": "Result:\n{\"questions\": [\"When does it renew?\", \"What does it cost?\", \"Who signs it?\"]}\nDone."
+ },
+ {
+  "id": "followups-empty",
+  "site": "followups",
+  "text": "[]"
+ },
+ {
+  "id": "followups-empty-envelope",
+  "site": "followups",
+  "text": "{\"questions\": []}"
+ },
+ {
+  "id": "followups-garbage",
+  "site": "followups",
+  "text": "I am sorry, I cannot do that."
+ },
+ {
+  "id": "entity-broken-item-with-alias-lists",
+  "site": "entity",
+  "text": "[{\"name\": \"Ada\", \"entity_type\": \"PERSON\", \"aliases\": [\"A\"], \"context_tags\": [\"x\"]}, {\"name\": 'Bob\", \"aliases\": [\"B\"]}, {\"name\": \"Cy\", \"entity_type\": \"ORG\", \"aliases\": [], \"context_tags\": [\"y\"]}]"
+ },
+ {
+  "id": "entity-bare-strings",
+  "site": "entity",
+  "text": "[\"Ada\", \"Bob\"]"
+ },
+ {
+  "id": "entity-null-aliases",
+  "site": "entity",
+  "text": "[{\"name\": \"Ada\", \"entity_type\": \"PERSON\", \"aliases\": null, \"context_tags\": \"x\"}]"
+ },
+ {
+  "id": "entity-single-object",
+  "site": "entity",
+  "text": "{\"name\": \"Alice\", \"entity_type\": \"PERSON\"}"
+ },
+ {
+  "id": "entity-echoed-example-then-answer",
+  "site": "entity",
+  "text": "Example: [{\"name\": \"X\", \"entity_type\": \"ORG\"}]\nAnswer: [{\"name\": \"Ada\", \"entity_type\": \"PERSON\"}]"
+ },
+ {
+  "id": "entity-cut-off-array",
+  "site": "entity",
+  "text": "[{\"name\": \"Ada\", \"entity_type\": \"PERSON\"}, {\"name\": \"Bo"
+ },
+ {
+  "id": "relation-one-item-missing-dst",
+  "site": "relation",
+  "text": "[{\"src_name\":\"Ada\",\"relation_type\":\"PART_OF\"},{\"src_name\":\"Ada\",\"dst_name\":\"Acme\",\"relation_type\":\"PART_OF\"}]"
+ },
+ {
+  "id": "relation-object-not-list",
+  "site": "relation",
+  "text": "{\"src_name\":\"Ada\",\"dst_name\":\"Acme\",\"relation_type\":\"PART_OF\"}"
+ },
+ {
+  "id": "signal-null-score",
+  "site": "signal",
+  "text": "{\"content_summary\":\"s\",\"topics\":[],\"entities\":[],\"importance_score\":null}"
+ },
+ {
+  "id": "signal-string-score",
+  "site": "signal",
+  "text": "{\"content_summary\":\"s\",\"importance_score\":\"high\"}"
+ },
+ {
+  "id": "signal-bare-list",
+  "site": "signal",
+  "text": "[1, 2, 3]"
+ },
+ {
+  "id": "signal-empty-object",
+  "site": "signal",
+  "text": "{}"
+ },
+ {
+  "id": "summary-prose",
+  "site": "summary",
+  "text": "They talked about school fees and agreed to pay on Friday."
+ },
+ {
+  "id": "summary-json-without-summary",
+  "site": "summary",
+  "text": "{\"topics\": [\"school\"]}"
+ },
+ {
+  "id": "summary-bare-list",
+  "site": "summary",
+  "text": "[\"a\", \"b\"]"
+ },
+ {
+  "id": "valid_at-null",
+  "site": "valid_at",
+  "text": "{\"valid_at\": null}"
+ },
+ {
+  "id": "valid_at-empty-object",
+  "site": "valid_at",
+  "text": "{}"
+ },
+ {
+  "id": "valid_at-prose-only",
+  "site": "valid_at",
+  "text": "No date is mentioned."
+ },
+ {
+  "id": "valid_at-trailing-note-json",
+  "site": "valid_at",
+  "text": "{\"valid_at\": \"2026-03-03T00:00:00Z\"}\nNote: I used {\"valid_at\": null} for no signal."
+ },
+ {
+  "id": "valid_at-date-only",
+  "site": "valid_at",
+  "text": "{\"valid_at\": \"2026-03-03\"}"
+ },
+ {
+  "id": "judge-bad-confidence",
+  "site": "judge",
+  "text": "[{\"edge_uid\":\"uid1\",\"reason\":\"x\",\"verdict\":\"supersedes\",\"confidence\":1.7}]"
+ },
+ {
+  "id": "judge-trailing-note-with-braces",
+  "site": "judge",
+  "text": "[{\"edge_uid\": \"uid1\", \"reason\": \"moved\", \"verdict\": \"supersedes\", \"confidence\": 0.9}, {\"edge_uid\": \"uid2\", \"reason\": \"same\", \"verdict\": \"compatible\", \"confidence\": 0.7}]\nNote: {\"x\": 1}"
+ },
+ {
+  "id": "judge-single-object",
+  "site": "judge",
+  "text": "{\"edge_uid\": \"uid1\", \"reason\": \"moved\", \"verdict\": \"supersedes\", \"confidence\": 0.9}"
+ },
+ {
+  "id": "followups-strings-with-prose",
+  "site": "followups",
+  "text": "Here you go: [\"One?\", \"Two?\"] hope it helps"
+ },
+ {
+  "id": "followups-wrong-key",
+  "site": "followups",
+  "text": "{\"suggestions\": [\"What next?\", \"Why?\"]}"
+ },
+ {
+  "id": "followups-wrong-key-prose",
+  "site": "followups",
+  "text": "Sure: {\"follow_ups\": [\"A?\", \"B?\"]} done"
+ }
+]

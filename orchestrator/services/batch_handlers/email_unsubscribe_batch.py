@@ -85,9 +85,10 @@ def handle_email_unsubscribe(*, user_id: str, payload: EmailUnsubscribeInput, jo
     sent, skipped = run_unsubscribe_batch(payload, user_id=user_id, pace_seconds=_pace_seconds())
     # Sender addresses are the user's own subscription list — counts only.
     _log.info(
-        "email_unsubscribe: job_id=%s sent=%d already_done=%d",
+        "email_unsubscribe: job_id=%s sent=%d already_done=%d passed_over=%d",
         job_id,
         len(sent),
         len(skipped),
+        len(payload.targets) - len(sent) - len(skipped),
         extra={"user_id": user_id, "job_id": job_id},
     )

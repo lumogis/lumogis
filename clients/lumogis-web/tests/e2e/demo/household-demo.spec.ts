@@ -3,14 +3,15 @@
 //
 // LAUNCH DEMO recording (LUM-181) — the two-user household knowledge-base flow.
 // This is NOT a CI assertion spec: it drives the REAL backend (real ingest,
-// real share, real member search + document-chat) and its job is to produce a
+// real share, real member search + asking about a document) and its job is to produce a
 // clean, paced video. Run with playwright.demo.config.ts, then demo-to-gif.sh.
 //
 // Scenes:
 //   1. Admin uploads a household document (real ingest → progress → done).
 //   2. Admin shares it with the household (the differentiating beat).
 //   3. Member (a SECOND account) searches and finds the shared doc.
-//   4. Member opens document-chat and asks — grounded answer with a citation.
+//   4. Member opens the document page, clicks "Ask about this document" and asks —
+//      grounded answer with a citation.
 //
 // Requires two real accounts on a live stack (see playwright.demo.config.ts):
 //   LUMOGIS_WEB_SMOKE_EMAIL / _PASSWORD  → the admin
@@ -86,7 +87,7 @@ test("household KB demo: admin shares → member finds + asks", async ({ browser
     // Real upload → real ingest. Progress bar → indexed. (Pre-seed instead if you
     // want a shorter GIF: skip this scene and use an already-ingested doc id.)
     await admin.locator('[data-testid="document-upload-panel"] input[type="file"]').setInputFiles(SAMPLE_DOC);
-    const row = admin.locator(`tr[data-document-id]`).filter({ hasText: SAMPLE_DOC_NAME }).first();
+    const row = admin.locator(`li[data-document-id]`).filter({ hasText: SAMPLE_DOC_NAME }).first();
     await row.waitFor({ timeout: 120_000 });
     await beat(admin, 1500);
     sharedDocId = await row.getAttribute("data-document-id");
@@ -109,7 +110,7 @@ test("household KB demo: admin shares → member finds + asks", async ({ browser
     await loginAs(member, MEMBER.email, MEMBER.password);
     await member.goto("/search");
     await beat(member);
-    await humanType(member, () => member.getByPlaceholder("Search memories and entries…"), MEMBER_QUERY);
+    await humanType(member, () => member.getByPlaceholder("Search documents, chats, notes and more…"), MEMBER_QUERY);
     await member.keyboard.press("Enter");
     // The money shot: the doc the ADMIN shared appears in the MEMBER's results.
     await member.getByText(SAMPLE_DOC_NAME).first().waitFor({ timeout: 30_000 });
@@ -121,17 +122,19 @@ test("household KB demo: admin shares → member finds + asks", async ({ browser
     await member.goto("/documents");
     await member.getByTestId("documents-page").waitFor({ timeout: 15_000 });
     const memberRow = member
-      .locator("tr[data-document-id]")
+      .locator("li[data-document-id]")
       .filter({ hasText: SAMPLE_DOC_NAME })
       .first();
     await memberRow.waitFor({ timeout: 30_000 });
     const memberDocId = await memberRow.getAttribute("data-document-id");
     if (!memberDocId) throw new Error("member library row missing data-document-id");
-    await member.goto(`/documents/${memberDocId}/chat`);
+    await member.goto(`/documents/${memberDocId}`);
+    await member.getByTestId("document-ask").click();
+    await member.getByTestId("attachment-chip").first().waitFor({ timeout: 30_000 });
     await beat(member);
-    await humanType(member, () => member.getByPlaceholder("Ask about this document…"), CHAT_QUESTION);
-    await member.getByRole("button", { name: "Send" }).click();
-    await member.getByTestId("context-used-strip").waitFor({ timeout: 120_000 }); // citation proof (Ollama cold start)
+    await humanType(member, () => member.getByLabel("Message", { exact: true }), CHAT_QUESTION);
+    await member.getByRole("button", { name: "Send", exact: true }).click();
+    await member.getByTestId("message-attachment").first().waitFor({ timeout: 120_000 }); // the sent question keeps its chip (Ollama cold start)
     await beat(member, 2500); // hold on the cited answer
   } finally {
     await memberCtx.close(); // → VIDEO_DIR/<hash>.webm (member scenes only)

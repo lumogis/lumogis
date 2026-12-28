@@ -51,11 +51,10 @@ export function EmailAttachmentsPage(): JSX.Element {
   );
   const anyEnabled = imapSources.some((s) => s.attachment_ingest_enabled === true);
 
-  // No mailbox at all: `/email` is already hidden by the nav gate, but the route
-  // stays directly addressable. Send them where the shell's own default sends
-  // an unknown path rather than rendering a panel with nothing to activate.
+  // No mailbox at all: the route stays addressable, also through the email tabs.
+  // `/email` says so and offers to connect one.
   if (sourcesQ.isSuccess && imapSources.length === 0) {
-    return <Navigate to="/chat" replace />;
+    return <Navigate to="/email" replace />;
   }
 
   const refresh = () => {

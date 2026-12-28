@@ -5,12 +5,14 @@ import { useState } from "react";
 import { notifyDone } from "@/copy/feedback";
 import { useAuth, useUser } from "../../auth/AuthProvider";
 import type { McpTokenAdminRow } from "../../api/mcpTokens";
+import { useShellQuery } from "../../api/meShell";
 import { EmptyState } from "../../components/page/EmptyState";
 import { ErrorAlert } from "../../components/page/ErrorAlert";
 import { ErrorState } from "../../components/page/ErrorState";
 import { LoadingPlaceholder, SkeletonText } from "../../components/page/LoadingState";
 import { PageSection } from "../../components/page/PageSection";
 import { RowActions } from "../../components/page/RowActions";
+import { Alert, AlertDescription } from "../../components/ui/alert";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -25,7 +27,7 @@ import { Badge } from "../../components/ui/badge";
 import { describeError, type DescribedError } from "../../copy/errors";
 import { formatDateTime } from "../../util/formatTimestamp";
 import { UserPicker } from "../_shared/UserPicker";
-import { accessLabel } from "../me/mcpTokenDisplay";
+import { accessLabel, CONNECTED_APPS_OFF } from "../me/mcpTokenDisplay";
 
 // Admins list + revoke other users' MCP tokens; minting is self-service only
 // (each user mints their own at /me/mcp-tokens — LUM-291 D12). The former
@@ -39,6 +41,9 @@ export function AdminMcpTokensView(): JSX.Element {
   const [userId, setUserId] = useState("");
   const [err, setErr] = useState<DescribedError | null>(null);
   const [revoking, setRevoking] = useState<McpTokenAdminRow | null>(null);
+
+  const shell = useShellQuery();
+  const appsOff = shell.state === "ready" && shell.flags.connected_apps_on !== true;
 
   const base = userId
     ? `/api/v1/admin/users/${encodeURIComponent(userId)}/mcp-tokens`
@@ -62,6 +67,11 @@ export function AdminMcpTokensView(): JSX.Element {
   return (
     <div className="flex flex-col gap-2">
       <ErrorAlert error={err} />
+      {appsOff && (
+        <Alert role="note">
+          <AlertDescription>{CONNECTED_APPS_OFF}</AlertDescription>
+        </Alert>
+      )}
       <PageSection
         title="Keys for one person"
         description="Choose a person to see the keys that let AI apps reach their Lumogis. People create their own keys; you can take one away."
@@ -116,7 +126,9 @@ export function AdminMcpTokensView(): JSX.Element {
           <AlertDialogHeader>
             <AlertDialogTitle>Revoke {revoking?.label}?</AlertDialogTitle>
             <AlertDialogDescription>
-              The app using this key loses access to their Lumogis straight away. They can create a new key later.
+              {appsOff
+                ? "This removes the key for good."
+                : "The app using this key loses access to their Lumogis straight away. They can create a new key later."}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

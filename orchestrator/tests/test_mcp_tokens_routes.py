@@ -78,7 +78,7 @@ class _RoutesFakeStore(FakeUsersStore):
         p = params or ()
 
         if q.startswith("insert into mcp_tokens"):
-            token_id, user_id, token_prefix, token_hash, label, scopes = p
+            token_id, user_id, token_prefix, token_hash, label, scopes, *rest = p
             for row in self.tokens.values():
                 if row["revoked_at"] is None and row["token_prefix"] == token_prefix:
                     raise RuntimeError(
@@ -94,7 +94,7 @@ class _RoutesFakeStore(FakeUsersStore):
                 "scopes": scopes,
                 "created_at": datetime.now(timezone.utc),
                 "last_used_at": None,
-                "expires_at": None,
+                "expires_at": rest[0] if rest else None,
                 "revoked_at": None,
             }
             return

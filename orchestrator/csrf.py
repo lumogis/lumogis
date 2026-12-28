@@ -21,7 +21,8 @@ raises ``HTTPException(403)`` on mismatch.
 Bypass conditions (intentional, narrow)
 ---------------------------------------
 1. ``LUMOGIS_PUBLIC_ORIGIN`` env var is unset / empty — the deployment
-   has not pinned a canonical origin. The request is then judged against
+   has not pinned a canonical origin (``http://localhost``, the default old
+   compose files filled in, counts as unset). The request is then judged against
    the **derived origin** (LUM-981): when an ``Origin`` header is present it
    must equal the request's scheme plus ``Host`` (port kept; the scheme comes
    from ``X-Forwarded-Proto`` only when the immediate peer is in
@@ -40,8 +41,7 @@ Bypass conditions (intentional, narrow)
    so the Origin check would only block legitimate non-browser callers
    (curl, MCP, the dashboard's own ``fetch`` flows that already use
    Bearer).
-4. ``AUTH_ENABLED=false`` (single-user dev) — there are no real
-   sessions to forge.
+4. The retired sign-in-off mode, which only unit tests reach (LUM-31).
 
 Per-user backup and admin POST surfaces mount ``Depends(require_same_origin)``
 (ADR 016). Un-skipping deferred CSRF blocking behaviour for
@@ -81,6 +81,23 @@ def _public_origin() -> str:
     """Return the configured public origin (no trailing slash) or ``""``."""
     raw = os.environ.get("LUMOGIS_PUBLIC_ORIGIN", "").strip()
     return raw.rstrip("/")
+
+
+# Compose files up to 0.13.x filled LUMOGIS_PUBLIC_ORIGIN with this when nobody had
+# chosen an address, and an update can keep the old file.
+_OLD_COMPOSE_DEFAULT_ORIGIN = "http://localhost"
+
+
+def _pinned_origin() -> str:
+    """The origin somebody pinned, or ``""``.
+
+    The old compose default is not a choice (LUM-31): taken as a pin it would
+    refuse the first-admin claim and every refresh from any other address, on
+    an install that never met this check while it ran without sign-in. Such a
+    request is judged by the derived-origin rule instead, like an unset value.
+    """
+    origin = _public_origin()
+    return "" if origin.lower() == _OLD_COMPOSE_DEFAULT_ORIGIN else origin
 
 
 # RFC 1123 labels plus ``_``: compose service names may contain it and
@@ -397,8 +414,8 @@ def require_same_origin(request: Request) -> None:
     if auth_header.lower().startswith("bearer "):
         return None
 
-    # AUTH_ENABLED=false means no real sessions exist. Imported lazily
-    # to avoid a circular dependency with auth.py.
+    # Unit tests only (LUM-31). Imported lazily to avoid a circular
+    # dependency with auth.py.
     from auth import auth_enabled
 
     if not auth_enabled():
@@ -425,7 +442,7 @@ def require_same_origin(request: Request) -> None:
             )
         return None
 
-    expected = _public_origin()
+    expected = _pinned_origin()
     if not expected:
         # No pinned origin (LUM-981): judge a present Origin against the address
         # the request used. No Origin at all is not a browser cross-site write
@@ -464,11 +481,8 @@ def require_same_origin(request: Request) -> None:
 # Setup claim host guard (LUM-981)
 # ---------------------------------------------------------------------------
 
-# Private-name suffixes: the true mirror of the *name* half of
-# ``docker/caddy/preflight.sh`` (``lumogis_host_is_private``): ``localhost`` and
-# ``*.localhost``, ``*.local``, ``*.lan``, ``*.home.arpa``, ``*.internal``,
-# ``*.test``, ``*.ts.net``, plus single-label names. Pinned both ways by
-# ``tests/test_csrf_derived_origin.py::test_H3``; change both lists together.
+# Private-name suffixes: names under these, and single-label names, are never in
+# public DNS (``*.ts.net`` resolves only inside a tailnet).
 PRIVATE_NAME_SUFFIXES: tuple[str, ...] = (
     "localhost",
     "local",

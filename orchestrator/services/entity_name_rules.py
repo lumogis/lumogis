@@ -59,6 +59,17 @@ class RemovedBlock:
     restored: list[tuple[str, str]] = field(default_factory=list)
 
 
+def tidy_name(name: str) -> str:
+    """NFC-normalise a name and collapse every whitespace run to one space.
+
+    Collapses every Unicode whitespace run (including U+00A0) to a single space
+    and strips the ends. Case is kept. Pure; never raises on a ``str``. The one
+    shared normaliser of names on the write path (LUM-1007); :func:`name_key`
+    builds on it.
+    """
+    return " ".join(unicodedata.normalize("NFC", name).split())
+
+
 def name_key(name: str) -> str:
     """Normalise a name into a rule key. Pure; never raises.
 
@@ -67,10 +78,13 @@ def name_key(name: str) -> str:
     ``casefold``) — the same collapse and lower-casing as
     ``entity_edit.normalise_name`` / ``normalise_names``.
 
+    Equal to ``tidy_name(name).lower()`` (output byte-identical to before
+    ``tidy_name`` existed).
+
     **Stable contract:** every stored rule depends on this function. Changing it
     orphans existing rules; golden-value tests pin it.
     """
-    return " ".join(unicodedata.normalize("NFC", name).split()).lower()
+    return tidy_name(name).lower()
 
 
 def kind_key(entity_type: Any) -> str:

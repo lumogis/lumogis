@@ -43,6 +43,17 @@ _GRAPH_STATUS: dict[str, str] = {
     "off_low_memory": "not_set_up",
 }
 
+# Web search's and the text cleaner's own state (``<part>_toggle.status``) mapped the same way.
+_TOGGLE_STATUS: dict[str, str] = {
+    "on": "on",
+    "starting": "changing",
+    "stopping": "changing",
+    "start_failed": "needs_attention",
+    "stop_failed": "needs_attention",
+    "unreachable": "needs_attention",
+    "off": "not_set_up",
+}
+
 _MEMBER_PARTS = ("email", "feeds", "paperless")
 
 
@@ -72,12 +83,43 @@ def _graph_status() -> str:
     return _GRAPH_STATUS.get(state, "needs_attention")
 
 
+def _web_search_status() -> str:
+    from services import web_search_toggle
+
+    return _TOGGLE_STATUS.get(web_search_toggle.status()["state"], "needs_attention")
+
+
+def _text_cleaner_status() -> str:
+    from services import text_cleaner_toggle
+
+    return _TOGGLE_STATUS.get(text_cleaner_toggle.status()["state"], "needs_attention")
+
+
+def _home_assistant_status() -> str:
+    """``needs_attention`` when the saved details cannot be read or a pinned certificate
+    changed; ``on`` when Home Assistant is connected and switched on; else ``not_set_up``
+    (switched off reads ``not_set_up``, the precedent of the graph and web search)."""
+    from services.house import connection
+
+    from services import credential_tiers
+
+    # NOTE: the record read never decrypts, so unreadable saved details show as `on` here;
+    # the admin page and the tools report credential_unavailable.
+    try:
+        credential_tiers.household_get_record(connection.HOMEASSISTANT)
+    except Exception:  # noqa: BLE001 — the row exists but its record read raised
+        return "needs_attention"
+    if connection.frigate_needs_attention():
+        return "needs_attention"
+    return "on" if connection.house_available() else "not_set_up"
+
+
 def _voice_status() -> str:
     return "on" if config.get_stt_backend() != "none" else "not_installed"
 
 
 def app_parts() -> list[dict]:
-    """All five parts, in ``AppPartId`` order."""
+    """All parts, in ``AppPartId`` order."""
     counts = _safe("sources", _member_counts, {})
     parts: list[dict] = []
     for part in _MEMBER_PARTS:
@@ -96,6 +138,27 @@ def app_parts() -> list[dict]:
         {
             "id": "voice",
             "status": _safe("voice", _voice_status, "not_installed"),
+            "members_set_up": None,
+        }
+    )
+    parts.append(
+        {
+            "id": "web_search",
+            "status": _safe("web_search", _web_search_status, "needs_attention"),
+            "members_set_up": None,
+        }
+    )
+    parts.append(
+        {
+            "id": "home_assistant",
+            "status": _safe("home_assistant", _home_assistant_status, "needs_attention"),
+            "members_set_up": None,
+        }
+    )
+    parts.append(
+        {
+            "id": "text_cleaner",
+            "status": _safe("text_cleaner", _text_cleaner_status, "needs_attention"),
             "members_set_up": None,
         }
     )

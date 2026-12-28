@@ -16,6 +16,8 @@ export interface SegmentedControlProps {
   onChange: (value: string) => void;
   ariaLabel: string;
   className?: string;
+  /** Forwarded as `data-testid` on the group. */
+  testId?: string;
 }
 
 export function SegmentedControl({
@@ -24,6 +26,7 @@ export function SegmentedControl({
   onChange,
   ariaLabel,
   className,
+  testId,
 }: SegmentedControlProps): JSX.Element {
   // LUM-993: built on the shadcn ToggleGroup (Base UI): same props and the same
   // semantics as before (a labelled group of buttons with aria-pressed).
@@ -34,6 +37,7 @@ export function SegmentedControl({
       spacing={0}
       aria-label={ariaLabel}
       className={className}
+      data-testid={testId}
       value={[value]}
       onValueChange={(next: unknown[]) => {
         const picked = next[0];
@@ -42,7 +46,13 @@ export function SegmentedControl({
       }}
     >
       {options.map((opt) => (
-        <ToggleGroupItem key={opt.value} value={opt.value} disabled={opt.disabled} title={opt.title}>
+        <ToggleGroupItem
+          key={opt.value}
+          value={opt.value}
+          disabled={opt.disabled}
+          title={opt.title}
+          className="pointer-coarse:min-w-[44px]"
+        >
           {opt.label}
         </ToggleGroupItem>
       ))}

@@ -4,13 +4,10 @@
 
 from __future__ import annotations
 
-import base64
-import hashlib
 import hmac
 import json
 import logging
 import os
-import secrets
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
@@ -30,6 +27,7 @@ from models.user_invite import InviteInvalidError
 from models.user_invite import InvitePeekPublic
 
 import config
+from services import bearer_tokens
 from services import users as users_service
 
 _log = logging.getLogger(__name__)
@@ -66,14 +64,13 @@ def _row_to_internal(row: dict) -> InternalInvite:
 
 
 def _generate_plaintext() -> tuple[str, str]:
-    raw = secrets.token_bytes(_TOKEN_BODY_BYTES)
-    body = base64.b32encode(raw).decode("ascii").rstrip("=").lower()
-    plaintext = _TOKEN_PREFIX_TAG + body
-    return plaintext, body[:_LOOKUP_PREFIX_LEN]
+    return bearer_tokens.generate(
+        _TOKEN_PREFIX_TAG, body_bytes=_TOKEN_BODY_BYTES, lookup_len=_LOOKUP_PREFIX_LEN
+    )
 
 
 def _hash_plaintext(plaintext: str) -> str:
-    return hashlib.sha256(plaintext.encode("ascii")).hexdigest()
+    return bearer_tokens.hash_token(plaintext)
 
 
 def _parse_plaintext(plaintext: str) -> tuple[str, str] | None:
@@ -124,7 +121,12 @@ def build_public_url(path: str, *, token: str) -> str:
 
 
 def build_invite_url(plaintext: str) -> str:
-    origin = public_origin()
+    """The invite link. Relative (Web adds the address the admin is using) without a
+    pinned origin, which includes the old compose default ``http://localhost``: that
+    link would open nothing on the invited person's device (LUM-31)."""
+    from csrf import _pinned_origin
+
+    origin = _pinned_origin()
     rel = f"/invite?token={quote(plaintext, safe='')}"
     if origin:
         return f"{origin}{rel}"

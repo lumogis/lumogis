@@ -4,6 +4,7 @@
 **Last updated:** 2026-11-24 (finalised by verification)
 **Decided by:** claude-opus-5-5 (exploration (LUM-1009)); finalised by verification
 **Linear:** LUM-1009
+**Amended by:** ADR 435 (which chat model a first start downloads)
 **Builds on:** ADR 277 (Core installs a model after start), ADR 273 (first-admin setup), ADR 221 (one write in the tour), ADR 289 (help pages link to the docs)
 
 ## Context

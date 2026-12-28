@@ -78,3 +78,4 @@ allowlist (`tethered`) is recorded as an *optional future defense-in-depth layer
 - 2026-06-30: Finalised by verification — implementation confirmed on `agent/lum-194`.
 - 2026-12-07: public-boundary wording (LUM-1065)
 - 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-18: Amended by [ADR 358](358-lum-1092-privacy-levels.md): three privacy levels (`local_only`, `allow_lookups`, `allow_cloud`), the lock removed, members may choose `allow_lookups` too, and every check goes through `privacy_mode.allows`; the provider chokepoint stands.

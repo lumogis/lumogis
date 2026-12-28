@@ -36,6 +36,10 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Iterable
+from collections.abc import Mapping
+from dataclasses import dataclass
+from dataclasses import field
 from typing import Any
 
 from auth import auth_enabled
@@ -47,6 +51,7 @@ from connectors.registry import LLM_PERPLEXITY
 from connectors.registry import LLM_XAI
 from services.connector_credentials import ConnectorNotConfigured  # re-exported for callers
 from services.connector_credentials import CredentialUnavailable  # re-exported for callers
+from services.credential_tiers import RuntimeTier
 
 from services import connector_credentials as ccs
 from services import credential_tiers as ct
@@ -89,9 +94,9 @@ def connector_for_api_key_env(api_key_env: str) -> str | None:
 
     A return of ``None`` lets ``is_model_enabled`` treat unknown future
     cloud envs as "not migrated yet" without crashing on import. They
-    fall back to the legacy ``app_settings``/env path under
-    ``AUTH_ENABLED=false`` and are treated as ``connector_not_configured``
-    under ``AUTH_ENABLED=true``.
+    read the environment variable only, under ``AUTH_ENABLED=false``, and
+    are treated as ``connector_not_configured`` under ``AUTH_ENABLED=true``
+    (LUM-928: ``app_settings`` is not a key source).
     """
     if not isinstance(api_key_env, str) or not api_key_env:
         return None
@@ -108,54 +113,146 @@ def vendor_label_for_connector(connector_id: str) -> str:
     return _VENDOR_LABEL_BY_CONNECTOR.get(connector_id, connector_id)
 
 
-def has_credential(user_id: str | None, api_key_env: str) -> bool:
-    """Registry-strict availability check across the credential tiers.
+_STORED_SERVING_TIERS: frozenset[str] = frozenset({"user", "household", "system"})
 
-    Uses the ``*_get_record`` readers (no decrypt) at ``user →
-    household → system``. Returns ``False`` for unmapped envs,
-    ``user_id is None``, rows missing at every tier, and a **disabled**
-    user row. Used by :func:`config.is_model_enabled`.
 
-    LUM-24: this is the *availability* half of the tier fix. Wiring only
-    :func:`effective_api_key` to the resolver would let a household LLM
-    key decrypt correctly at chat time while ``is_model_enabled`` still
-    reported the model off — resolvable but unreachable.
+@dataclass(frozen=True)
+class CredentialSnapshot:
+    """The stored-tier walk per ``llm_*`` connector for one user (LUM-928).
 
-    LUM-850: the walk is :func:`credential_tiers.runtime_tier_from_records`,
-    the resolver's own order on metadata, so a disabled user row stops it
-    exactly where the resolver raises — a household or system key does not
-    bring the model back. The shared tiers are read only when the user tier
-    is absent, as before.
+    ``tiers`` maps a connector id to what :func:`credential_tiers.runtime_tier_from_records`
+    returns with the env tier off: ``"user"``, ``"household"``, ``"system"`` or
+    ``"disabled"``. A connector that is absent reads ``"none"``. The env tier is
+    left to :func:`key_tier`, which knows the ``api_key_env`` and the auth mode.
+
+    It replaced a ``set`` of serving connectors, which could not tell a
+    switched-off row from a missing one, so an env key under sign-in off
+    brought a switched-off model back on the model-list path.
     """
-    connector = connector_for_api_key_env(api_key_env)
-    if connector is None or not user_id:
+
+    tiers: Mapping[str, RuntimeTier] = field(default_factory=dict)
+
+    def tier(self, connector: str) -> RuntimeTier:
+        return self.tiers.get(connector, "none")
+
+    def __contains__(self, connector: object) -> bool:
+        """True if a stored tier serves ``connector`` (env not included)."""
+        return isinstance(connector, str) and self.tier(connector) in _STORED_SERVING_TIERS
+
+    @classmethod
+    def from_serving(cls, connectors: Iterable[str]) -> CredentialSnapshot:
+        """A snapshot in which each connector is served from the user tier."""
+        return cls({connector: "user" for connector in connectors})
+
+
+def env_fallback_usable(api_key_env: str) -> bool:
+    """True if the resolver's env tier would serve ``api_key_env``.
+
+    Only under ``AUTH_ENABLED=false``, and only for a value that is not blank
+    after ``strip()``: ``_resolve_env_fallback`` hands back a blank value, and
+    :func:`effective_api_key` then raises ``ConnectorNotConfigured``.
+    """
+    if auth_enabled() or not api_key_env:
         return False
+    return bool(os.environ.get(api_key_env, "").strip())
+
+
+def household_view_user_id() -> str | None:
+    """The user whose keys the household-view screens should count, or ``None``.
+
+    For callers with no request user that show "the household's view": the
+    dashboard settings and status page, the LibreChat model list, the household
+    default model. Under ``AUTH_ENABLED=true`` this is ``None`` (they keep the
+    household-toggle view). Under ``AUTH_ENABLED=false`` every request, chat
+    included, runs as the single user ``"default"``, so these screens count the
+    keys that user's chat can use (LUM-928).
+
+    Never use it to build a provider: ``config.get_llm_provider(..., None)``
+    keeps its ``_global`` slot and its own walk (ADR 244).
+    """
+    if auth_enabled():
+        return None
+    from auth import _DEV_USER_ID
+
+    return _DEV_USER_ID
+
+
+def _stored_tier(user_id: str | None, connector: str) -> RuntimeTier:
+    """Where the resolver would stop among the stored tiers, from metadata only.
+
+    The user tier is read only for a real ``user_id``; the shared tiers only
+    when the user tier is absent (LUM-850: a disabled user row stops the walk).
+    The env tier is not considered here — :func:`key_tier` adds it.
+
+    An unexpected error reads as ``"none"`` rather than making every cloud model
+    look available; under sign-in off an env key can still serve (K9, the one
+    deliberate difference from the resolver, which would raise).
+    """
     try:
-        user_rec = ccs.get_record(user_id, connector)
+        user_rec = ccs.get_record(user_id, connector) if user_id else None
         household = user_rec is None and ct.household_get_record(connector) is not None
         system = user_rec is None and not household and ct.system_get_record(connector) is not None
     except Exception:
-        # get_record raises ValueError on bad-format connector ids; the
-        # registered llm_* ids cannot fail the format check, but defence-
-        # in-depth: an unexpected DB outage should not make every cloud
-        # model appear enabled (false positive). Treat as "not present".
         _log.exception(
-            "has_credential: unexpected error reading record user_id=%s connector=%s",
+            "key walk: unexpected error reading records user_id=%s connector=%s",
             user_id,
             connector,
         )
-        return False
-    tier = ct.runtime_tier_from_records(
+        return "none"
+    return ct.runtime_tier_from_records(
         user_rec, household_present=household, system_present=system
     )
-    return tier in ct.SERVING_TIERS
 
 
-def get_user_credentials_snapshot(user_id: str | None) -> set[str]:
-    """Snapshot of the ``llm_*`` connector ids available to ``user_id``.
+def key_tier(
+    user_id: str | None,
+    api_key_env: str,
+    *,
+    snapshot: CredentialSnapshot | None = None,
+) -> RuntimeTier:
+    """The tier :func:`effective_api_key` would use for this caller, from metadata only.
+
+    The one key walk behind ``config.is_model_enabled`` / ``model_disabled_reason``,
+    the model-list snapshot hint and the dashboard key status (LUM-928). It
+    mirrors :func:`effective_api_key` branch by branch:
+
+    * unmapped ``api_key_env`` → the env var under sign-in off, else nothing;
+    * no user under sign-in on → ``"none"`` (``config.get_llm_provider`` raises
+      ``TypeError`` for that caller before the resolver is reached);
+    * otherwise user → household → system (the user tier only for a real user),
+      then env under sign-in off; a switched-off user row stops the walk.
+
+    ``snapshot`` is a per-user hint from :func:`get_user_credentials_snapshot`;
+    it is ignored when ``user_id`` is ``None``. Metadata cannot see a stored key
+    that fails to decrypt or is blank after strip; the resolver raises on both
+    and this walk still names the tier (as with a record read error, K9).
+    Kept equal to the resolver by
+    ``tests/test_credential_tier_runtime_wiring.py::test_key_tier_agrees_with_the_resolver``.
+    """
+    connector = connector_for_api_key_env(api_key_env)
+    env_ok = env_fallback_usable(api_key_env)
+    if connector is None:
+        return "env" if env_ok else "none"
+    if not user_id and auth_enabled():
+        return "none"
+    if snapshot is not None and user_id:
+        stored = snapshot.tier(connector)
+    else:
+        stored = _stored_tier(user_id, connector)
+    if stored == "none" and env_ok:
+        return "env"
+    return stored
+
+
+def get_user_credentials_snapshot(user_id: str | None) -> CredentialSnapshot:
+    """Snapshot of the stored-tier walk for every ``llm_*`` connector of ``user_id``.
 
     Used by ``routes/chat.py::list_models`` to avoid N point queries per
-    ``/v1/models`` call. Returns the empty set for ``user_id is None``.
+    ``/v1/models`` call. Returns an empty snapshot for ``user_id is None``.
+
+    LUM-928: it records the tier, not just membership, so a switched-off user
+    row (``"disabled"``) stops an env key under sign-in off, exactly where
+    the resolver stops.
 
     **Cost contract (LUM-24).** Three constant-cost queries per call —
     one per tier — pinned by
@@ -183,7 +280,7 @@ def get_user_credentials_snapshot(user_id: str | None) -> set[str]:
     of rows) and the ``llm_`` prefix is matched here, exactly, in Python.
     """
     if not user_id:
-        return set()
+        return CredentialSnapshot()
     try:
         user_recs = {
             rec.connector: rec
@@ -195,7 +292,7 @@ def get_user_credentials_snapshot(user_id: str | None) -> set[str]:
             "get_user_credentials_snapshot: unexpected error for user_id=%s",
             user_id,
         )
-        return set()
+        return CredentialSnapshot()
 
     # Household + system tiers. Each reader is one unparameterised list
     # query; failures degrade to "per-user only" rather than hiding the
@@ -216,16 +313,16 @@ def get_user_credentials_snapshot(user_id: str | None) -> set[str]:
             shared[name] = set()
 
     candidates = set(user_recs) | shared["household"] | shared["system"]
-    return {
-        connector
-        for connector in candidates
-        if ct.runtime_tier_from_records(
+    tiers: dict[str, RuntimeTier] = {}
+    for connector in candidates:
+        tier = ct.runtime_tier_from_records(
             user_recs.get(connector),
             household_present=connector in shared["household"],
             system_present=connector in shared["system"],
         )
-        in ct.SERVING_TIERS
-    }
+        if tier != "none":
+            tiers[connector] = tier
+    return CredentialSnapshot(tiers)
 
 
 def effective_api_key(user_id: str | None, api_key_env: str) -> str:

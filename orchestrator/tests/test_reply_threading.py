@@ -236,7 +236,7 @@ class _FakeStore:
         ql = (q or "").lower()
         if "select url from signals" in ql:
             return {"url": _IMAP_URL}
-        if "from_addr, title from signals" in ql:
+        if "from_addr, reply_to, title, email_message_id from signals" in ql:
             return {"from_addr": "bob@x.com", "title": "Lunch?"}
         return None
 

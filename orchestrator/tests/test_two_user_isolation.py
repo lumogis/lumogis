@@ -61,6 +61,8 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from tests._auth_session_fake import family_state_row
+from tests._auth_session_fake import is_family_state_query
 
 # ---------------------------------------------------------------------------
 # Fake metadata store: handles users + file_index, no-ops everything else.
@@ -384,6 +386,9 @@ class _IsolationStore:
         q = " ".join(query.split()).lower()
         p = params or ()
 
+        if q.startswith("insert into file_index"):  # the ingest reads the new row's id back
+            self.execute(query, params)
+            return {"id": len(self.file_index)}
         if q.startswith("select id from users where lower(email) ="):
             target = p[0].lower()
             for row in self.users.values():
@@ -412,6 +417,8 @@ class _IsolationStore:
         if q.startswith("select refresh_token_jti from users where id ="):
             row = self.users.get(p[0])
             return {"refresh_token_jti": row["refresh_token_jti"]} if row else None
+        if is_family_state_query(q):
+            return family_state_row(self.auth_sessions, p)
         if "select token_version from users where id =" in q:
             row = self.users.get(str(p[0]))
             if row is None:
@@ -1473,6 +1480,7 @@ def test_two_users_have_independent_paperless_ingest(
     """Alice's and Bob's paperless poll/ingest never cross-contaminate."""
     import jwt
     from adapters.paperless_source import PaperlessDocument
+    from adapters.paperless_source import PaperlessPage
     from adapters.paperless_source import PaperlessPoller
     from models.signals import SourceConfig
     from services.paperless_credentials import load_connection
@@ -1525,11 +1533,11 @@ def test_two_users_have_independent_paperless_ingest(
         *,
         since_cursor: str | None,
         page: int,
-    ) -> tuple[list[PaperlessDocument], bool]:
+    ) -> PaperlessPage:
         base = self._conn.base_url.rstrip("/")
         if page > 1:
-            return [], False
-        return list(_docs_by_base.get(base, [])), False
+            return PaperlessPage([])
+        return PaperlessPage(list(_docs_by_base.get(base, [])))
 
     monkeypatch.setattr(PaperlessPoller, "fetch_documents_page", _mock_fetch_documents_page)
 

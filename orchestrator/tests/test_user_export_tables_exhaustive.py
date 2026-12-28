@@ -38,6 +38,9 @@ from services.user_export import _USER_EXPORT_TABLES
 # without two places to update.
 _INTENTIONAL_EXCLUSIONS: frozenset[str] = frozenset(
     {
+        # Created by migration 107, dropped by 108 (LUM-1120): the speaker hand-off is gone, so
+        # no per-member speaker data remains. The scan still reads 107's CREATE TABLE.
+        "speaker_member_prefs",
         # Postgres-side users table — re-created via NewUserSpec on import,
         # not bulk-copied from the archive.
         "users",

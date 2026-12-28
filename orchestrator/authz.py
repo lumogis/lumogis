@@ -90,3 +90,17 @@ def require_admin(request: Request) -> UserContext:
             detail="admin role required",
         )
     return ctx
+
+
+def require_family_access(user: UserContext) -> None:
+    """403 for a member who cannot see Family and asks to put something there (LUM-891)."""
+    from visibility import _effective_allows_shared
+
+    if not _effective_allows_shared(user):
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "error": "no_family_access",
+                "message": "You do not have access to Family. Ask an admin to turn it on.",
+            },
+        )

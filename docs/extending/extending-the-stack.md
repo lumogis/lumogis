@@ -26,6 +26,27 @@ After changing `COMPOSE_FILE`:
 docker compose up -d
 ```
 
+### Overlays in this repository
+
+**Base `docker compose up -d`** (from **`docker-compose.yml`**) brings up **Orchestrator + Qdrant + Postgres + Ollama + Lumogis Web + Caddy + stack-control** (internal restart helper) **+ backup**—see service list in **`docker-compose.yml`**.
+
+| Add-on | How | Notes |
+|---|---|---|
+| Knowledge graph (FalkorDB + `lumogis-graph` service) | **`docker-compose.falkordb.yml`** + **`docker-compose.graph.yml`** + `GRAPH_MODE=service` | **`GRAPH_MODE` defaults to `disabled`**. `service` is the only mode that works on the standard Core image; `inprocess` needs a Core build that includes `services/lumogis-graph/`. Setup: the overlay header and [`services/lumogis-graph/README.md`](../../services/lumogis-graph/README.md); steps: [quickstart § Turn on the knowledge graph](../deployment/quickstart.md#turn-on-the-knowledge-graph), and the state in **Settings → Knowledge graph** |
+| LiteLLM | **`docker-compose.litellm.yml`** | Unified proxy overlay |
+| Activepieces | **`docker-compose.activepieces.yml`** | Automation UI, on the Lumogis computer only (**[Activepieces](#activepieces--workflow-automation)**) |
+| GPU | **`docker-compose.gpu.yml`** | NVIDIA Container Toolkit (**[`docs/guides/gpu-setup.md`](../guides/gpu-setup.md)**). **Optional** — Ollama runs on CPU without it. `make dev` includes this overlay only when Docker reports an `nvidia` runtime; force with **`LUMOGIS_GPU=1`** (hard-fails if absent) or **`LUMOGIS_GPU=0`** (never use it). |
+| Speech-to-text sidecar | **`docker-compose.stt.yml`** | Speaches-backed **`POST /api/v1/voice/transcribe`**—see overlay comments and **`docs/guides/troubleshooting.md`**. The Release files carry it under the `stt` profile, switched on in `example.env` ([quickstart](../deployment/quickstart.md#speech-to-text)) |
+| Web search (SearXNG) | **`docker-compose.searxng.yml`** | Release installs: **Settings → Web search**; overlay header for a checkout |
+| Text cleaner | **`docker-compose.cleaner.yml`** | Release installs: **Settings → Text cleaner**; needs 14 GB of memory or more |
+| Published images in a checkout | **`docker-compose.ghcr.yml`** | Pulls the Lumogis images from `ghcr.io` instead of building them |
+| Playwright | **`docker-compose.playwright.yml`** | Browser for signal sources (**[Playwright](#playwright--javascript-rendered-scraping)**) |
+| Egress containment | **`docker-compose.egress.yml`** | No direct internet for community capabilities; see the overlay header |
+| Development | **`docker-compose.dev.yml`** | Source mounted with reload; used by `make dev` |
+| LibreChat | `COMPOSE_PROFILES=librechat` (off in **`.env.example`**; retired in favour of Lumogis Web) | **[`docker-compose.yml`](../../docker-compose.yml)** profile comments |
+
+Merge overlays with **`COMPOSE_FILE`** in `.env` (patterns in **`.env.example`**).
+
 ---
 
 ## Optional backends
@@ -73,7 +94,7 @@ NTFY_URL=http://ntfy:80   # non-secret default; used when a credential row omits
 docker compose up -d ntfy
 ```
 
-**Per-user credentials (ADR 018).** When `AUTH_ENABLED=true`, the topic and optional bearer token are stored per user in the encrypted `user_connector_credentials` table under connector id `ntfy`. Each user (or an admin acting on their behalf) sets them via the connector-credentials API:
+**Per-user credentials (ADR 018).** The topic and optional bearer token are stored per user in the encrypted `user_connector_credentials` table under connector id `ntfy`. Each user (or an admin acting on their behalf) sets them via the connector-credentials API:
 
 ```http
 PUT /api/v1/me/connector-credentials/ntfy
@@ -82,15 +103,7 @@ Content-Type: application/json
 {"payload": {"topic": "alice-laptop", "token": ""}}
 ```
 
-A missing row under `AUTH_ENABLED=true` logs `connector_not_configured` and that user's notification is skipped — `NTFY_TOPIC` / `NTFY_TOKEN` env vars are not consulted for delivery in that mode. The signal digest fans out per user: each user with signals in the window gets their own notification on their own topic.
-
-**Single-user dev mode (`AUTH_ENABLED=false`).** Existing installs keep working unchanged: when no credential row exists, `NTFY_TOPIC` / `NTFY_TOKEN` env vars are used as a full fallback.
-
-```bash
-# AUTH_ENABLED=false fallback only:
-NTFY_TOPIC=lumogis
-# NTFY_TOKEN=   # set if you enable ntfy access control
-```
+A missing row logs `connector_not_configured` and that user's notification is skipped; the old `NTFY_TOPIC` / `NTFY_TOKEN` env vars are not used. The signal digest fans out per user: each user with signals in the window gets their own notification on their own topic.
 
 ntfy web UI: [http://localhost:8088](http://localhost:8088). Subscribe on mobile via the ntfy app using your server address and the per-user topic.
 
@@ -113,8 +126,10 @@ PLAYWRIGHT_URL=http://playwright:3000
 ```
 
 ```bash
-docker compose up -d playwright
+docker compose up -d
 ```
+
+The browser runs on a network it shares with Core only, so run `up -d` without a service name: Core has to join that network too.
 
 Set `source_type=playwright` on any signal source that requires full browser rendering.
 
@@ -140,21 +155,19 @@ Uncomment `proxy_url` on whichever models you want to route through it in `confi
 models:
   claude:
     adapter: anthropic
-    model: claude-sonnet-4-20250514
+    model: claude-sonnet-5-6
     api_key_env: ANTHROPIC_API_KEY
     proxy_url: http://litellm:4000   # ← enable this
 ```
 
-**Note on `api_key_env`:** Under `AUTH_ENABLED=true`, the literal env
+**Note on `api_key_env`:** The literal env
 var named here is **not** consulted at chat time — the API key is
 resolved from each user's encrypted
 `user_connector_credentials.llm_<vendor>` row instead (see
 [`docs/LUMOGIS_REFERENCE_MANUAL.md`](../LUMOGIS_REFERENCE_MANUAL.md) §8 and integration tests for multi-user LLM paths). The `api_key_env` field stays
 in `models.yaml` because it identifies which `llm_<vendor>` connector
 the model maps to (mapping table:
-`orchestrator/services/llm_connector_map.py`). Under
-`AUTH_ENABLED=false` it falls back to the env var / `app_settings`
-value as before.
+`orchestrator/services/llm_connector_map.py`).
 
 ```bash
 docker compose up -d litellm
@@ -218,6 +231,24 @@ docker compose up -d activepieces
 ```
 
 Activepieces UI: [http://localhost:8080](http://localhost:8080)
+
+**It answers on the Lumogis computer only.** The overlay publishes port 8080 on `127.0.0.1`, because Activepieces holds the database login (the same one Lumogis uses), runs its flows unsandboxed, and on a fresh install lets whoever opens it first make an account. Don't widen the binding. To use it from another computer, open an SSH tunnel there and then go to [http://localhost:8080](http://localhost:8080) on that computer:
+
+```bash
+ssh -L 8080:127.0.0.1:8080 you@your-lumogis-computer
+```
+
+Webhooks that other devices send to Activepieces stop working, because they can no longer reach it.
+
+**If you ran it before this change**, run `docker compose up -d` once after the update (a restart keeps the old port). Then look once through Activepieces for accounts and flows you don't know.
+
+If you find one, assume somebody else has read the database:
+
+1. Run `docker compose stop activepieces` and take `docker-compose.activepieces.yml` out of `COMPOSE_FILE` in `.env`, so it stays stopped.
+2. Change the database password. Editing `POSTGRES_PASSWORD` alone does nothing to an existing database. Run `docker compose exec postgres psql -U lumogis -d lumogis -c '\password'` (use your own `POSTGRES_USER` and `POSTGRES_DB` if you changed them) and type the new password twice. Then set `POSTGRES_PASSWORD` in `.env` to the same value and run `docker compose up -d`.
+3. Change every password and key you saved in Activepieces, at the service it belongs to.
+
+Other containers on the Lumogis network can still reach Activepieces, so only add overlays you trust. Use Docker 28 or newer: older versions let devices on the same network segment reach a port published on `127.0.0.1`.
 
 On first startup Postgres creates a separate `activepieces` database automatically.
 
@@ -352,22 +383,26 @@ docker compose up -d my-capability
 
 ### Calling Core back from a capability service
 
-Capability services often need to read from Core (memory, entities, context). Use the MCP server surface at `http://orchestrator:8000/mcp/` rather than the REST API — it is the supported public contract for external consumers and exposes read tools (such as `memory.search`, `memory.get_recent`, `entity.lookup`, `entity.search`, `context.build` and `recall`) and write tools (such as `add_memory` and `add_entity`). The registrations in `orchestrator/mcp_server.py` are the full list.
+Core has an MCP server surface at `/mcp/`, with read tools (such as `memory.search`, `memory.get_recent`, `entity.lookup`, `entity.search`, `context.build` and `recall`) and write tools (such as `add_memory` and `add_entity`). The registrations in `orchestrator/mcp_server.py` are the full list.
+
+It is switched off by default. Until `LUMOGIS_MCP_ENABLED=true` is set in `.env` (then `docker compose up -d`), every request to it answers 404.
+
+It answers only to this computer's own names (`localhost`, `127.0.0.1` and `[::1]`), so it is for programs on the same computer. A capability service in another container cannot use it: a request to `http://orchestrator:8000/mcp/` is refused.
 
 Configure your MCP client with:
 
-- URL: `http://orchestrator:8000/mcp/` (note the trailing slash — the canonical, redirect-free path)
-- Bearer token: create a per-user token (it starts `lmcp_`) in **Settings → Connected AI apps** and give it the `mcp:read` scope, plus `mcp:write` if the client must write. The older shared `MCP_AUTH_TOKEN` works only when sign-in is off
+- URL: `http://localhost:8000/mcp/` (note the trailing slash, the canonical, redirect-free path)
+- Bearer token: create a per-user token (it starts `lmcp_`) in **Settings → Connected AI apps** and give it the `mcp:read` scope, plus `mcp:write` if the client must write. The older shared `MCP_AUTH_TOKEN` no longer works
 
-The MCP server is enabled automatically when the `mcp` Python package is installed (it is in `orchestrator/requirements.txt`). **Settings → Diagnostics** (turn on **Show developer tools** first) shows whether it is enabled.
+**Settings → Diagnostics** (turn on **Show developer tools** first) shows whether AI apps can connect.
 
 ### Discovering Core's manifest
 
-Core publishes its own `CapabilityManifest` at `GET /capabilities`. It is behind normal sign-in like every other Core route: with sign-in on, send a bearer token. External tools — Thunderbolt, future capability marketplaces, your own installer — can discover the running Core's tools and version through the same contract that out-of-process services use.
+Core publishes its own `CapabilityManifest` at `GET /capabilities`. It is behind normal sign-in like every other Core route: send a bearer token. External tools — Thunderbolt, future capability marketplaces, your own installer — can discover the running Core's tools and version through the same contract that out-of-process services use.
 
 ### Shipped examples in this repository
 
-- **Out-of-process graph capability (`GRAPH_MODE=service`)** — [`services/lumogis-graph/`](../../services/lumogis-graph/README.md) (AGPL-3.0-only, [ADR 229](../decisions/229-lum-855-kg-agpl-relicence.md)). Core treats the KG service like any capability service: manifests at `GET /capabilities`, webhook/context bridges, optional `CAPABILITY_SERVICE_URLS` discovery. Compose layout and env: `docker-compose.falkordb.yml` + `docker-compose.graph.yml` (see the overlay header). `service` is the only mode that works on the standard Core image; `inprocess` needs a Core build that includes the graph tree; **[`docs/decisions/002-graph-store-falkordb.md`](../decisions/002-graph-store-falkordb.md)** captures the architectural boundary.
+- **Out-of-process graph capability (`GRAPH_MODE=service`)** — [`services/lumogis-graph/`](../../services/lumogis-graph/README.md) (AGPL-3.0-only, [ADR 239](../decisions/239-lum-855-kg-publication-as-built.md)). Core treats the KG service like any capability service: manifests at `GET /capabilities`, webhook/context bridges, optional `CAPABILITY_SERVICE_URLS` discovery. Compose layout and env: `docker-compose.falkordb.yml` + `docker-compose.graph.yml` (see the overlay header). `service` is the only mode that works on the standard Core image; `inprocess` needs a Core build that includes the graph tree; **[`docs/decisions/002-graph-store-falkordb.md`](../decisions/002-graph-store-falkordb.md)** captures the architectural boundary.
 - **`lumogis-mock-capability`** — Tiny **non-production** second service for contract / discovery smoke tests. Overlay: `tests/compose/docker-compose.mock-capability.yml`. See [`services/lumogis-mock-capability/README.md`](../../services/lumogis-mock-capability/README.md).
 
 ---

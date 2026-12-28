@@ -8,6 +8,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -357,6 +358,8 @@ _ENV_AUTH_ON = "AUTH_ENABLED=true\nLUMOGIS_PUBLIC_ORIGIN=http://localhost\n"
         # LUMOGIS_JWT_REFRESH_SECRET wins (first non-empty) even when it is a placeholder.
         "AUTH_SECRET=real-access-secret\nLUMOGIS_JWT_REFRESH_SECRET=__GENERATE_ME__\n"
         "JWT_REFRESH_SECRET=a-real-refresh-secret\n",
+        # LUM-31: an old AUTH_ENABLED=false changes nothing (the last line wins).
+        "AUTH_ENABLED=false\nAUTH_SECRET=shared-value-1234\nJWT_REFRESH_SECRET=shared-value-1234\n",
     ],
 )
 def test_doctor_flags_unusable_refresh_secret_when_auth_on(tmp_path, secrets):
@@ -377,8 +380,6 @@ def test_doctor_flags_unusable_refresh_secret_when_auth_on(tmp_path, secrets):
         _ENV_AUTH_ON + "AUTH_SECRET=real-access-secret\nJWT_REFRESH_SECRET=a-distinct-refresh\n",
         _ENV_AUTH_ON
         + "AUTH_SECRET=real-access-secret\nLUMOGIS_JWT_REFRESH_SECRET=a-distinct-refresh\n",
-        # Auth off: the gate does not run, so no error row.
-        "AUTH_ENABLED=false\nAUTH_SECRET=same\nJWT_REFRESH_SECRET=same\n",
     ],
 )
 def test_doctor_accepts_distinct_refresh_secret(tmp_path, env_extra):
@@ -2141,6 +2142,31 @@ def test_doctor_env_edit_end_to_end_via_config_detection(tmp_path):
     assert "GRAPH_MODE=" in (root / ".env").read_text(encoding="utf-8")
 
 
+def test_env_safelist_defaults_are_the_shipped_defaults():
+    """doctor writes these into .env, so each must be a value Lumogis really ships."""
+    import config
+
+    manifest = {
+        k: v["default"]
+        for k, v in json.loads((REPO / "scripts/doctor/env-safelist.json").read_text())[
+            "keys"
+        ].items()
+    }
+    for script, name in (("repair.sh", "ENV_SAFELIST_FALLBACK"), ("checks/config.sh", "fallback")):
+        text = (REPO / "scripts/doctor" / script).read_text(encoding="utf-8")
+        body = re.search(rf"^ *{name}\b[^=\n]*= \{{(.*?)\}}", text, re.M | re.S).group(1)
+        assert dict(re.findall(r'"([A-Z_]+)": "([^"]*)"', body)) == manifest, script
+    shipped = dict(
+        line.split("=", 1)
+        for line in (REPO / ".env.example").read_text(encoding="utf-8").splitlines()
+        if re.match(r"[A-Z_]+=", line)
+    )
+    for key in ("EMBEDDING_MODEL", "RERANKER_BACKEND"):
+        assert manifest[key] == shipped[key]
+    assert manifest["GRAPH_MODE"] in config._VALID_GRAPH_MODES
+    assert "LUMOGIS_DEFAULT_LLM" not in manifest
+
+
 # --- LUM-901: compose gateway + LUMOGIS_CADDY_TRUSTED_PROXIES ------------------
 
 _KNOB = "LUMOGIS_CADDY_TRUSTED_PROXIES"
@@ -2437,6 +2463,24 @@ def test_doctor_data_folders_backups_with_snapshots_is_not_an_error(tmp_path):
     assert row["status"] == "ok" and "re-marks" in row["message"]
 
 
+def test_doctor_data_folders_backups_foreign_marker_is_error(tmp_path):
+    """LUM-1058: Core adopts only a backups marker whose folder is ``backups``."""
+    root = _folders_fixture(
+        tmp_path,
+        marks=f"workspace {_MARK_WS}\nbackups {_MARK_BK}\n",
+        markers={"workspace": _MARK_WS},
+    )
+    other = "33333333-3333-4333-8333-333333333333"
+    host = tmp_path / "hostbk"
+    host.mkdir(parents=True, exist_ok=True)
+    (host / ".lumogis-folder").write_text(json.dumps({"folder": "workspace", "mark_id": other}))
+    row = _folder_rows(_run(root, "--json"))["data-folder:backups"]
+    assert row["status"] == "error"
+    assert "different Lumogis database" in row["message"]
+    (host / ".lumogis-folder").write_text(json.dumps({"folder": "backups", "mark_id": other}))
+    assert _folder_rows(_run(root, "--json"))["data-folder:backups"]["status"] == "ok"
+
+
 def test_doctor_data_folders_db_unreadable_warns(tmp_path):
     root = _folders_fixture(tmp_path, marks=None, markers={"workspace": _MARK_WS})
     rows = _folder_rows(_run(root, "--json"))
@@ -2450,3 +2494,14 @@ def test_doctor_data_folders_unmarked_is_skipped(tmp_path):
     root = _folders_fixture(tmp_path, marks="", markers={})
     rows = _folder_rows(_run(root, "--json"))
     assert rows["data-folder:workspace"]["status"] == "skipped"
+
+
+@pytest.mark.parametrize(
+    ("line", "shown"), [("AUTH_ENABLED=false\n", True), ("AUTH_ENABLED=true\n", False), ("", False)]
+)
+def test_doctor_says_an_old_auth_enabled_line_is_ignored(tmp_path, line, shown):
+    root = _fixture_repo(tmp_path, ps_body=_healthy_ps_ndjson(), env_extra=line)
+    row = _config_rows(_run(root, "--json")).get("AUTH_ENABLED")
+    assert (row is not None) is shown
+    if row:
+        assert row["status"] == "ok" and "ignored" in row["message"]

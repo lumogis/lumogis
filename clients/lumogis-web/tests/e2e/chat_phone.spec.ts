@@ -11,6 +11,14 @@
 // saving) is proved in pytest; this spec asserts what the BROWSER draws and sends.
 //
 // Needs a signed-in stack like the other chat specs (skipped without smoke credentials).
+//
+// LUM-1047 fix pass (after the iPhone check): on a phone the composer RESTS as one row (+, text,
+// Dictate, Send; the model chip visually hidden) and OPENS to two rows with the full model name
+// while the text box or the model select has focus, while there is text, or on a model error
+// (`form[data-state]`). The transcript re-pins when its own height shrinks (a viewport resize
+// here stands in for the iOS keyboard; Chromium's resize is not the iOS keyboard), an empty chat
+// puts the box at the bottom with one mount across the first send, Jump to latest is a round
+// icon button, and the focus glow is for fine pointers only.
 
 import { test, expect, type Page } from "@playwright/test";
 
@@ -22,6 +30,8 @@ const MODELS = [
   { id: "mock-b", label: "Mock B", enabled: true, is_local: true },
 ];
 const SEEN_NOTE = "lumogis-chat-saved-note-seen";
+/** `REST_DELAY_MS` in `src/components/ChatComposer.tsx` (not imported: that module pulls in React). */
+const REST_DELAY_MS = 350;
 
 function msg(seq: number, role: "user" | "assistant", content: string, extra: Record<string, unknown> = {}) {
   return {
@@ -45,7 +55,13 @@ interface Stub {
 
 async function setup(
   page: Page,
-  opts: { messages?: ReturnType<typeof msg>[]; voice?: boolean; held?: boolean; noteSeen?: boolean } = {},
+  opts: {
+    messages?: ReturnType<typeof msg>[];
+    voice?: boolean;
+    held?: boolean;
+    noteSeen?: boolean;
+    models?: Array<Record<string, unknown>>;
+  } = {},
 ): Promise<Stub> {
   const stub: Stub = {
     ratingCalls: [],
@@ -55,7 +71,7 @@ async function setup(
   const ok = (body: unknown, status = 200) => ({ status, contentType: "application/json", body: JSON.stringify(body) });
   // The "Chats are saved" note would add a line under the composer; most tests start with it seen.
   if (opts.noteSeen !== false) await page.addInitScript((key) => localStorage.setItem(key, "1"), SEEN_NOTE);
-  await page.route("**/api/v1/models", (r) => r.fulfill(ok({ models: MODELS })));
+  await page.route("**/api/v1/models", (r) => r.fulfill(ok({ models: opts.models ?? MODELS })));
   await page.route("**/api/v1/me/shell", async (route) => {
     const res = await route.fetch().catch(() => null);
     // VERIFY-PLAN: a response the page dropped (it navigated on) is read as empty, not thrown.
@@ -69,6 +85,7 @@ async function setup(
         pending_approvals: 0,
         online_ai_allowed: false,
         knowledge_graph_on: false,
+        web_search_available: false,
         ...real,
         voice_available: opts.voice === true,
       }),
@@ -139,11 +156,96 @@ async function setup(
 }
 
 const form = (page: Page) => page.locator("form[data-slot='chat-composer']");
+/** The chip's visible name (the <select>'s options carry the same text, so not getByText). */
+const chipName = (page: Page) => page.getByTestId("composer-model").locator("span.truncate");
 
 async function openSaved(page: Page): Promise<void> {
   await loginWithSmokeCredentials(page);
   await page.goto(`/chat/${CHAT}`);
   await expect(page.getByLabel("assistant message").first()).toBeVisible({ timeout: 30_000 });
+}
+
+/**
+ * Wait until the composer stops moving. Shell content that arrives after load (a banner above the
+ * top bar) can shift the page; measuring the text box and Send in two calls across that shift
+ * compares two layouts (LUM-1047 fix pass, seen in the temporary chat).
+ */
+async function stable(page: Page): Promise<void> {
+  let last = "";
+  await expect
+    .poll(async () => {
+      const b = await form(page).boundingBox();
+      const now = b ? `${Math.round(b.x)},${Math.round(b.y)},${Math.round(b.width)},${Math.round(b.height)}` : "";
+      const same = now !== "" && now === last;
+      last = now;
+      return same;
+    }, { intervals: [150] })
+    .toBe(true);
+}
+
+async function expectOneRow(page: Page, opts: { send: "Send" | "Stop"; minText?: number }): Promise<void> {
+  await stable(page);
+  const text = (await form(page).getByRole("textbox").boundingBox())!;
+  const send = (await form(page).getByRole("button", { name: opts.send, exact: true }).boundingBox())!;
+  const box = (await form(page).boundingBox())!;
+  expect(text.width).toBeGreaterThanOrEqual((opts.minText ?? 120) - 1);
+  expect(Math.abs(text.y - send.y)).toBeLessThanOrEqual(12);
+  expect(box.x + box.width - (send.x + send.width)).toBeLessThanOrEqual(12);
+  const vw = await page.evaluate(() => innerWidth);
+  for (const b of [text, send]) {
+    expect(b.x).toBeGreaterThanOrEqual(0);
+    expect(b.x + b.width).toBeLessThanOrEqual(vw);
+  }
+}
+
+/** The open composer: the text across the top, the controls under it, Send at the right edge. */
+async function expectOpen(page: Page): Promise<void> {
+  await expect(form(page)).toHaveAttribute("data-state", "open");
+  await stable(page);
+  const text = (await form(page).getByRole("textbox").boundingBox())!;
+  const send = (await form(page).getByRole("button", { name: "Send", exact: true }).boundingBox())!;
+  const box = (await form(page).boundingBox())!;
+  expect(text.y + text.height).toBeLessThanOrEqual(send.y + 2);
+  expect(text.width).toBeGreaterThanOrEqual(0.8 * box.width);
+  expect(box.x + box.width - (send.x + send.width)).toBeLessThanOrEqual(12);
+}
+
+/**
+ * How far the text line in the box sits from Send's centre, in px. The LINE, not the box: the box
+ * is centred in its row at rest, so a box height kept from another layout shows only as the line
+ * sitting low inside it (LUM-1047 fix pass 2).
+ */
+async function lineOffFromSend(page: Page): Promise<number> {
+  const line = await form(page)
+    .getByRole("textbox")
+    .evaluate((el) => {
+      const cs = getComputedStyle(el);
+      const r = el.getBoundingClientRect();
+      return r.top + parseFloat(cs.borderTopWidth) + parseFloat(cs.paddingTop) + parseFloat(cs.lineHeight) / 2;
+    });
+  const send = (await form(page).getByRole("button", { name: "Send", exact: true }).boundingBox())!;
+  return Math.abs(line - (send.y + send.height / 2));
+}
+
+/** Distance of the transcript's scroll position from its end. */
+const transcript = (page: Page) => page.getByRole("region", { name: /conversation transcript/i });
+const fromBottom = (page: Page) => transcript(page).evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight);
+
+function longChat(): ReturnType<typeof msg>[] {
+  return Array.from({ length: 40 }, (_, i) =>
+    msg(i + 1, i % 2 === 0 ? "user" : "assistant", `Message number ${i + 1} with a little text to fill the line.`),
+  );
+}
+
+async function openLong(page: Page): Promise<void> {
+  await setup(page, { messages: longChat() });
+  await openSaved(page);
+  await expect.poll(() => fromBottom(page)).toBeLessThanOrEqual(2);
+}
+
+/** Wait until the form's own transitions (`transition-shadow`) have finished. */
+async function settled(page: Page): Promise<void> {
+  await expect.poll(() => form(page).evaluate((el) => el.getAnimations().length)).toBe(0);
 }
 
 // LUM-1041: follow-up suggestions are on by default; answer them empty so a mocked answer never
@@ -209,34 +311,62 @@ test.describe("LUM-1047 chat on a phone (390)", () => {
     expect(height - top).toBeLessThanOrEqual(0.2 * height);
   });
 
-  async function expectOneRow(page: Page, opts: { send: "Send" | "Stop"; minText?: number }): Promise<void> {
-    const text = (await form(page).getByRole("textbox").boundingBox())!;
-    const send = (await form(page).getByRole("button", { name: opts.send, exact: true }).boundingBox())!;
-    const box = (await form(page).boundingBox())!;
-    expect(text.width).toBeGreaterThanOrEqual((opts.minText ?? 120) - 1);
-    expect(Math.abs(text.y - send.y)).toBeLessThanOrEqual(12);
-    expect(box.x + box.width - (send.x + send.width)).toBeLessThanOrEqual(12);
-    const vw = await page.evaluate(() => innerWidth);
-    for (const b of [text, send]) {
-      expect(b.x).toBeGreaterThanOrEqual(0);
-      expect(b.x + b.width).toBeLessThanOrEqual(vw);
-    }
-  }
-
-  test("the composer is one row with all five controls", async ({ page }) => {
+  test("at rest the composer is one row: +, text, Dictate and Send; the model is not shown", async ({ page }) => {
     await setup(page, { voice: true });
     await openSaved(page);
+    await expect(form(page)).toHaveAttribute("data-state", "rest");
     await expect(form(page).getByRole("button", { name: "Dictate" })).toBeVisible();
     await expectOneRow(page, { send: "Send" });
-    const chip = (await form(page).getByRole("combobox", { name: "Model" }).boundingBox())!;
+    const chip = (await page.getByTestId("composer-model").boundingBox())!;
+    expect(chip.width).toBeLessThanOrEqual(1);
+    expect(chip.height).toBeLessThanOrEqual(1);
+  });
+
+  test("tapping into the box opens two rows with the full model name", async ({ page }) => {
+    await setup(page, { voice: true });
+    await openSaved(page);
+    await form(page).getByRole("textbox").tap();
+    await expectOpen(page);
     const text = (await form(page).getByRole("textbox").boundingBox())!;
-    expect(Math.abs(chip.y - text.y)).toBeLessThanOrEqual(12);
+    const chip = (await form(page).getByRole("combobox", { name: "Model" }).boundingBox())!;
+    expect(chip.y).toBeGreaterThanOrEqual(text.y + text.height - 2);
+    // LUM-1047 fix pass 2: the name and a house icon, no "Local ·" prefix.
+    const label = chipName(page);
+    await expect(label).toBeVisible();
+    await expect(label).toHaveText("Mock A");
+    await expect(page.getByTestId("composer-model").locator("svg").first()).toBeVisible();
+    const fits = await label.evaluate((el) => el.scrollWidth <= el.clientWidth);
+    expect(fits).toBe(true);
+  });
+
+  test("tapping the model keeps the box open", async ({ page }) => {
+    await setup(page);
+    await openSaved(page);
+    await form(page).getByRole("textbox").tap();
+    await expect(form(page)).toHaveAttribute("data-state", "open");
+    // Playwright cannot drive the native picker; focus is what the picker's tap does.
+    await form(page).getByRole("combobox", { name: "Model" }).focus();
+    await page.waitForTimeout(500); // past the 350 ms close delay
+    await expect(form(page)).toHaveAttribute("data-state", "open");
+  });
+
+  test("a model error shows at rest", async ({ page }) => {
+    await setup(page);
+    await page.route("**/api/v1/models", (r) =>
+      r.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ detail: "boom" }) }),
+    );
+    await openSaved(page);
+    await expect(form(page).getByRole("alert")).toBeVisible({ timeout: 15_000 });
+    await expect(form(page).getByRole("textbox")).not.toBeFocused();
+    await expect(form(page)).toHaveAttribute("data-state", "open");
+    await expect(form(page).getByRole("button", { name: "Retry" })).toBeVisible();
   });
 
   test("the composer is one row without voice", async ({ page }) => {
     await setup(page, { voice: false });
     await openSaved(page);
     await expect(form(page).getByRole("button", { name: "Dictate" })).toHaveCount(0);
+    await expect(form(page)).toHaveAttribute("data-state", "rest");
     await expectOneRow(page, { send: "Send", minText: 140 });
   });
 
@@ -245,15 +375,18 @@ test.describe("LUM-1047 chat on a phone (390)", () => {
     await loginWithSmokeCredentials(page);
     await page.goto("/chat/temporary");
     await expect(page.getByTestId("temporary-chat-banner")).toBeVisible({ timeout: 30_000 });
+    await expect(form(page)).toHaveAttribute("data-state", "rest");
     await expectOneRow(page, { send: "Send" });
   });
 
   test("Stop sits where Send was while an answer streams", async ({ page }) => {
     await setup(page, { held: true });
     await openSaved(page);
+    // Fill first: the box opens, and Send is measured in the layout Stop will appear in.
+    await form(page).getByRole("textbox").fill("A question");
+    await expect(form(page)).toHaveAttribute("data-state", "open");
     const sendBefore = (await form(page).getByRole("button", { name: "Send", exact: true }).boundingBox())!;
     const textBefore = (await form(page).getByRole("textbox").boundingBox())!;
-    await form(page).getByRole("textbox").fill("A question");
     await form(page).getByRole("button", { name: "Send", exact: true }).click();
     await expect(form(page).getByRole("button", { name: "Stop", exact: true })).toBeVisible();
     const stop = (await form(page).getByRole("button", { name: "Stop", exact: true }).boundingBox())!;
@@ -270,7 +403,10 @@ test.describe("LUM-1047 chat on a phone (390)", () => {
   test("the model chip has a friendly name and a 16 px native picker", async ({ page }) => {
     await setup(page);
     await openSaved(page);
-    await expect(form(page).getByText("Local · Mock A")).toBeVisible();
+    await form(page).getByRole("textbox").tap();
+    await expect(chipName(page)).toBeVisible();
+    await expect(chipName(page)).toHaveText("Mock A");
+    await expect(page.getByTestId("composer-model").locator("svg").first()).toBeVisible();
     const select = form(page).getByRole("combobox", { name: "Model" });
     await expect(select).toBeAttached();
     const size = await select.evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
@@ -369,6 +505,115 @@ test.describe("LUM-1047 chat on a phone (390)", () => {
     await page.reload();
     await expect(page.getByLabel("assistant message").last().getByRole("button", { name: "Read aloud" })).toBeVisible({ timeout: 20_000 });
   });
+
+  test("the latest message stays in view when the keyboard opens", async ({ page }) => {
+    // A viewport resize stands in for the iOS keyboard (844 - 336 px); Chromium is not iOS.
+    await openLong(page);
+    const before = await transcript(page).evaluate((el) => el.clientHeight);
+    await form(page).getByRole("textbox").tap();
+    await page.setViewportSize({ width: 390, height: 508 });
+    // The shrink reached the transcript, not only the composer opening.
+    await expect.poll(() => transcript(page).evaluate((el) => el.clientHeight)).toBeLessThanOrEqual(before - 300);
+    await expect.poll(() => fromBottom(page), { timeout: 2_000 }).toBeLessThanOrEqual(2);
+    const region = (await transcript(page).boundingBox())!;
+    const last = (await page.getByRole("article").last().boundingBox())!;
+    expect(last.y + last.height).toBeLessThanOrEqual(region.y + region.height + 1);
+  });
+
+  test("Jump to latest is a round icon button", async ({ page }) => {
+    await openLong(page);
+    // The hook detaches on a wheel up; set the position by hand (touch emulation has no wheel).
+    await transcript(page).evaluate((el) => {
+      el.dispatchEvent(new WheelEvent("wheel", { deltaY: -100 }));
+      el.scrollTop = 0;
+    });
+    const jump = page.getByRole("button", { name: "Jump to latest" });
+    await expect(jump).toBeVisible();
+    await expect(jump).toHaveText("");
+    const box = (await jump.boundingBox())!;
+    expect(Math.abs(box.width - box.height)).toBeLessThanOrEqual(1);
+    expect(box.width).toBeGreaterThanOrEqual(43.5);
+    await jump.click();
+    await expect(jump).toBeHidden();
+    await expect.poll(() => fromBottom(page)).toBeLessThanOrEqual(2);
+  });
+
+  test("no glow around the focused box on a touch screen", async ({ page }) => {
+    await setup(page);
+    await openSaved(page);
+    const style = () => form(page).evaluate((el) => ({ shadow: getComputedStyle(el).boxShadow, border: getComputedStyle(el).borderColor }));
+    const before = await style();
+    await form(page).getByRole("textbox").tap();
+    await expect(form(page)).toHaveAttribute("data-state", "open");
+    await settled(page);
+    const after = await style();
+    expect(after.border).not.toBe(before.border); // the focus happened
+    expect(after.shadow).toBe(before.shadow);
+  });
+
+  // LUM-1047 fix pass 2, G3: off models leave the picker (Settings → AI models explains them).
+  test("the picker has no disabled options", async ({ page }) => {
+    await setup(page, {
+      models: [...MODELS, { id: "mock-off", label: "Mock Off", enabled: false, is_local: false, disabled_reason: "no_credentials" }],
+    });
+    await openSaved(page);
+    const select = form(page).getByRole("combobox", { name: "Model" });
+    await expect(select).toBeAttached();
+    await expect(select.locator("option")).toHaveCount(MODELS.length);
+    await expect(select.locator("option[disabled]")).toHaveCount(0);
+  });
+
+  // LUM-1047 fix pass 2, G4: "Ask Lumogis", upright, accessible name unchanged.
+  test("the box says Ask Lumogis in upright text", async ({ page }) => {
+    await setup(page);
+    await openSaved(page);
+    const box = page.getByRole("textbox", { name: "Message", exact: true });
+    await expect(box).toHaveAttribute("placeholder", "Ask Lumogis");
+    expect(await box.evaluate((el) => getComputedStyle(el, "::placeholder").fontStyle)).toBe("normal");
+    expect(await box.evaluate((el) => getComputedStyle(el).fontStyle)).toBe("normal");
+  });
+
+  // LUM-1047 fix pass 2, G4: after a send the box rests again with its text centred on Send.
+  test("after a send and a blur the resting text is centred on Send", async ({ page }) => {
+    await setup(page);
+    await openSaved(page);
+    const box = form(page).getByRole("textbox");
+    await box.tap();
+    await box.fill("A question");
+    await form(page).getByRole("button", { name: "Send", exact: true }).click();
+    await expect(page.getByLabel("assistant message").last()).toContainText("A temporary answer.", { timeout: 15_000 });
+    await box.blur();
+    await page.waitForTimeout(REST_DELAY_MS + 150);
+    await expect(form(page)).toHaveAttribute("data-state", "rest");
+    await stable(page);
+    expect(await lineOffFromSend(page)).toBeLessThanOrEqual(1);
+  });
+
+  test("an empty chat has the box at the bottom and the first send does not move it", async ({ page }) => {
+    await setup(page);
+    await loginWithSmokeCredentials(page);
+    await page.goto("/chat");
+    await expect(page.getByTestId("chat-page")).toBeVisible({ timeout: 30_000 });
+    if (!(await page.getByTestId("chat-home").isVisible().catch(() => false))) {
+      await page.getByRole("button", { name: /^(New chat|Start a new chat)$/ }).first().click();
+    }
+    const home = page.getByTestId("chat-home");
+    await expect(home).toBeVisible();
+    const box = form(page).getByRole("textbox");
+    await box.tap();
+    await box.fill("Hello");
+    await expect(form(page)).toHaveAttribute("data-state", "open");
+    const heading = (await home.getByRole("heading", { level: 1 }).boundingBox())!;
+    const before = (await form(page).boundingBox())!;
+    expect(heading.y).toBeLessThan(before.y);
+    await form(page).getByRole("button", { name: "Send", exact: true }).click();
+    await expect(page.getByLabel("assistant message").first()).toBeVisible({ timeout: 15_000 });
+    await expect(home).toHaveCount(0);
+    const after = (await form(page).boundingBox())!;
+    expect(Math.abs(after.y - before.y)).toBeLessThanOrEqual(8);
+    // One mount: the text box kept its focus, so a phone keyboard would stay up.
+    await expect(box).toBeFocused();
+  });
 });
 
 test.describe("LUM-1047 chat on a desktop (1440)", () => {
@@ -382,6 +627,26 @@ test.describe("LUM-1047 chat on a desktop (1440)", () => {
     const send = (await form(page).getByRole("button", { name: "Send", exact: true }).boundingBox())!;
     expect(text.y).toBeLessThan(send.y);
     await expect(page.getByText(/Esc stops an answer/)).toBeVisible();
+    // At 560 px and up the chip shows without focus (the rest state is phone-only).
+    await form(page).getByRole("textbox").blur();
+    await page.waitForTimeout(500);
+    await expect(chipName(page)).toBeVisible();
+    await expect(chipName(page)).toHaveText("Mock A");
+    await expect(page.getByTestId("composer-model").locator("svg").first()).toBeVisible();
+  });
+
+  test("the glow stays with a mouse and keyboard", async ({ page }) => {
+    await setup(page);
+    await openSaved(page);
+    const box = form(page).getByRole("textbox");
+    await box.blur();
+    await page.waitForTimeout(500);
+    await settled(page);
+    const before = await form(page).evaluate((el) => getComputedStyle(el).boxShadow);
+    await box.focus();
+    await settled(page);
+    const after = await form(page).evaluate((el) => getComputedStyle(el).boxShadow);
+    expect(after).not.toBe(before);
   });
 
   test("icons under an answer have accessible names", async ({ page }) => {
@@ -419,16 +684,56 @@ test.describe("LUM-1047 chat on a desktop (1440)", () => {
   });
 });
 
+// LUM-1047 fix pass 2, G4: a width crossing 560 px (a phone turned sideways and back) changes the
+// padding through a container query without a state change; the box is measured again. Its own
+// describe without `isMobile` (viewport resizes under mobile emulation also rescale the page);
+// `hasTouch` keeps `pointer: coarse`, so the 44 px buttons are the ones a phone has.
+test.describe("LUM-1047 composer across the 560 px line (touch)", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+  test.skip(!hasSmokeCreds, smokeCredsSkipMessage);
+
+  test("the resting text stays centred on Send after 700 → 390 and 390 → 700 → 390", async ({ page }) => {
+    await setup(page);
+    // Loaded wide first: the first measurement is the wide box's.
+    await page.setViewportSize({ width: 700, height: 844 });
+    await openSaved(page);
+    const expectCentred = async () => {
+      await expect(form(page)).toHaveAttribute("data-state", "rest");
+      await stable(page);
+      await expect.poll(() => lineOffFromSend(page)).toBeLessThanOrEqual(1);
+    };
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expectCentred();
+    await page.setViewportSize({ width: 700, height: 844 });
+    await stable(page);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expectCentred();
+  });
+});
+
 test.describe("LUM-1047 chat at 320 px", () => {
   test.use({ viewport: { width: 320, height: 640 }, hasTouch: true, isMobile: true });
   test.skip(!hasSmokeCreds, smokeCredsSkipMessage);
 
-  test("the composer falls back to two rows and Send stays on screen", async ({ page }) => {
+  test("at rest one row, open two rows; Send on screen in both", async ({ page }) => {
     await setup(page, { voice: true });
     await openSaved(page);
-    const text = (await form(page).getByRole("textbox").boundingBox())!;
+    await expect(form(page)).toHaveAttribute("data-state", "rest");
+    await expectOneRow(page, { send: "Send" });
+    // No room for Talk in the one row (LUM-1042); it is there once the box is open, and at rest
+    // from the first width where everything fits.
+    const talk = page.getByTestId("composer-talk");
+    await expect(talk).toBeHidden();
+    for (const [width, shown] of [[354, false], [355, true], [360, true]] as const) {
+      await page.setViewportSize({ width, height: 640 });
+      await expect(talk).toBeVisible({ visible: shown });
+      await expectOneRow(page, { send: "Send" });
+    }
+    await page.setViewportSize({ width: 320, height: 640 });
+    await form(page).getByRole("textbox").tap();
+    await expectOpen(page);
+    await expect(talk).toBeVisible();
     const send = (await form(page).getByRole("button", { name: "Send", exact: true }).boundingBox())!;
-    expect(text.y).toBeLessThan(send.y);
     expect(send.x).toBeGreaterThanOrEqual(0);
     expect(send.x + send.width).toBeLessThanOrEqual(320);
   });

@@ -25,8 +25,11 @@ import uuid
 
 from models.entities import ExtractedEntity
 from tests.integration._kg_live import _as
+from tests.integration._kg_live import _chat
+from tests.integration._kg_live import _doc
 from tests.integration._kg_live import _ent
 from tests.integration._kg_live import _race
+from tests.integration._kg_live import _rel
 from tests.integration._kg_live import _version
 from tests.integration._kg_live import graph_mode  # noqa: F401 — fixture
 from tests.integration._kg_live import kg_app  # noqa: F401 — fixture
@@ -39,40 +42,6 @@ MISSING = "00000000-0000-4000-8000-000000000000"
 
 
 # ── seeding ──────────────────────────────────────────────────────────────────
-
-
-def _doc(ms, owner, path, *, scope="personal", published_from=None) -> int:
-    row = ms.fetch_one(
-        "INSERT INTO file_index (file_path, file_hash, file_type, chunk_count, user_id, "
-        "scope, published_from) VALUES (%s, %s, '.md', 1, %s, %s, %s) RETURNING id",
-        (path, "h-" + uuid.uuid4().hex, owner, scope, published_from),
-    )
-    return int(row["id"])
-
-
-def _session(ms, owner, summary, *, scope="personal", published_from=None) -> str:
-    sid = str(uuid.uuid4())
-    ms.execute(
-        "INSERT INTO sessions (session_id, summary, user_id, scope, published_from) "
-        "VALUES (%s, %s, %s, %s, %s)",
-        (sid, summary, owner, scope, published_from),
-    )
-    return sid
-
-
-_REL = {
-    "DOCUMENT": "MENTIONED_IN_DOCUMENT",
-    "SESSION": "MENTIONED_IN_SESSION",
-    "MEMORY": "MENTIONED_IN_MEMORY",
-}
-
-
-def _relate(ms, entity_id, owner, evidence_type, evidence_id) -> None:
-    ms.execute(
-        "INSERT INTO entity_relations (source_id, relation_type, evidence_type, evidence_id, "
-        "user_id) VALUES (%s, %s, %s, %s, %s)",
-        (entity_id, _REL[evidence_type], evidence_type, evidence_id, owner),
-    )
 
 
 def _names(resp, sfx):
@@ -137,8 +106,8 @@ def test_list_sort_and_paging(world, kg_app, monkeypatch):
     me = world["nosharing"]
     busy = _ent(ms, f"Busy {sfx}", me)
     _ent(ms, f"Alpha {sfx}", me)
-    _relate(ms, busy, me, "MEMORY", "mcp:add_entity:1")
-    _relate(ms, busy, me, "MEMORY", "mcp:add_entity:2")
+    _rel(ms, me, busy, "mcp:add_entity:1", etype="MEMORY")
+    _rel(ms, me, busy, "mcp:add_entity:2", etype="MEMORY")
     client = _as(kg_app, monkeypatch, me)
     by_mentions = client.get("/api/v1/kg/entities", params={"sort": "mentions"}).json()
     assert [e["name"] for e in by_mentions["entities"]] == [f"Busy {sfx}", f"Alpha {sfx}"]
@@ -160,12 +129,12 @@ def test_mention_count_counts_existing_items(world, kg_app, monkeypatch):
     meier = _ent(ms, f"Dr. Meier {sfx}", alice, mention_count=7)  # the column lies
     d1 = f"/data/{sfx}/d1.md"
     _doc(ms, alice, d1)
-    _relate(ms, meier, alice, "DOCUMENT", d1)  # exists
-    _relate(ms, meier, alice, "DOCUMENT", f"/data/{sfx}/gone.md")  # no file_index row
-    s1 = _session(ms, alice, "Talked to Dr. Meier")
-    _relate(ms, meier, alice, "SESSION", s1)  # exists
-    _relate(ms, meier, alice, "SESSION", str(uuid.uuid4()))  # purged: no sessions row
-    _relate(ms, meier, alice, "MEMORY", "mcp:add_entity:abc")
+    _rel(ms, alice, meier, d1, etype="DOCUMENT")  # exists
+    _rel(ms, alice, meier, f"/data/{sfx}/gone.md", etype="DOCUMENT")  # no file_index row
+    s1 = _chat(ms, alice, "Talked to Dr. Meier")
+    _rel(ms, alice, meier, s1, etype="SESSION")  # exists
+    _rel(ms, alice, meier, str(uuid.uuid4()), etype="SESSION")  # purged: no sessions row
+    _rel(ms, alice, meier, "mcp:add_entity:abc", etype="MEMORY")
 
     client = _as(kg_app, monkeypatch, alice)
     listed = client.get("/api/v1/kg/entities", params={"limit": 200}).json()["entities"]
@@ -185,11 +154,11 @@ def test_mentions_viewer_filter(world, kg_app, monkeypatch):
     d1 = _doc(ms, alice, d1_path)
     d1_shared = _doc(ms, alice, d1_path, scope="shared", published_from=d1)
     d2 = _doc(ms, alice, d2_path)
-    s1 = _session(ms, alice, "Private chat about Dr. Meier")
-    _relate(ms, meier, alice, "DOCUMENT", d1_path)
-    _relate(ms, meier, alice, "DOCUMENT", d2_path)
-    _relate(ms, meier, alice, "SESSION", s1)
-    _relate(ms, meier, alice, "MEMORY", "mcp:add_entity:abc")
+    s1 = _chat(ms, alice, "Private chat about Dr. Meier")
+    _rel(ms, alice, meier, d1_path, etype="DOCUMENT")
+    _rel(ms, alice, meier, d2_path, etype="DOCUMENT")
+    _rel(ms, alice, meier, s1, etype="SESSION")
+    _rel(ms, alice, meier, "mcp:add_entity:abc", etype="MEMORY")
 
     a = _as(kg_app, monkeypatch, alice).get(f"/api/v1/kg/entities/{meier}/mentions").json()
     assert a["total"] == 4
@@ -365,9 +334,9 @@ def test_rename_then_reingest_keeps_entity_id(world, kg_app, monkeypatch):
     assert fired[-1]["name"] == new  # the graph node is not renamed back to the old name
 
 
-def test_reingest_without_tag_overlap_creates_new_entry(world, kg_app, monkeypatch):
-    """The old name is an alias, not an identity guarantee: extraction merges
-    only with >= 2 overlapping context tags (documented in the member guide)."""
+def test_reingest_without_tag_overlap_joins_the_entry(world, kg_app, monkeypatch):
+    """The old name keeps pointing to the entry, whatever the context (LUM-1007;
+    member guide)."""
     from services.entities import store_entities
 
     ms, sfx, alice = world["ms"], world["sfx"], world["alice"]
@@ -384,7 +353,116 @@ def test_reingest_without_tag_overlap_creates_new_entry(world, kg_app, monkeypat
         user_id=alice,
         skip_quality_gate=True,
     )
-    assert ids and ids[0] != meier
+    assert ids == [meier]
+    count = ms.fetch_one(
+        "SELECT count(*)::int AS n FROM entities WHERE user_id = %s AND scope = 'personal'",
+        (alice,),
+    )
+    assert count["n"] == 1
+
+
+def test_two_documents_naming_the_same_person_give_one_entry(world, kg_app, monkeypatch, tmp_path):
+    """LUM-1007: the same person in two documents on different topics is one entry,
+    and calendar words are not stored (quality gate on, real SQL)."""
+    from services.entities import store_entities
+
+    ms, sfx, alice, bob = world["ms"], world["sfx"], world["alice"], world["bob"]
+    stop = tmp_path / "stop.txt"
+    stop.write_text("the meeting\n", encoding="utf-8")
+    monkeypatch.setenv("STOP_ENTITIES_PATH", str(stop))
+    import config
+
+    monkeypatch.setattr(config, "_stop_entity_set", set())
+    monkeypatch.setattr(config, "_stop_entity_mtime", None)
+    monkeypatch.setattr("services.entities.hooks.fire_background", lambda *a, **k: None)
+    name = f"Anna Becker {sfx}"
+
+    def _store(entities, evidence, user):
+        return store_entities(
+            entities, evidence_id=evidence, evidence_type="DOCUMENT", user_id=user
+        )
+
+    def _review_rows():
+        return ms.fetch_one(
+            "SELECT count(*)::int AS n FROM review_queue WHERE user_id = %s", (alice,)
+        )["n"]
+
+    reviews_before = _review_rows()
+    first = _store(
+        [
+            ExtractedEntity(name=name, entity_type="PERSON", context_tags=["insurance", "home"]),
+            ExtractedEntity(name="December", entity_type="CONCEPT"),
+            ExtractedEntity(name="May", entity_type="CONCEPT"),
+        ],
+        f"/data/{sfx}/policy.pdf",
+        alice,
+    )
+    second = _store(
+        [
+            ExtractedEntity(
+                name=name,
+                entity_type="PERSON",
+                aliases=["Anna"],
+                context_tags=["education", "school"],
+            ),
+            ExtractedEntity(name="Autumn term", entity_type="CONCEPT"),
+        ],
+        f"/data/{sfx}/term.pdf",
+        alice,
+    )
+
+    assert len(first) == 1 and first == second
+    rows = ms.fetch_all(
+        "SELECT entity_id, mention_count, aliases FROM entities "
+        "WHERE user_id = %s AND scope = 'personal' AND lower(name) = lower(%s)",
+        (alice, name),
+    )
+    assert len(rows) == 1
+    assert rows[0]["mention_count"] == 2 and "Anna" in rows[0]["aliases"]
+    rel = ms.fetch_one(
+        "SELECT count(*)::int AS n FROM entity_relations WHERE source_id = %s", (first[0],)
+    )
+    assert rel["n"] == 2
+    junk = ms.fetch_one(
+        "SELECT count(*)::int AS n FROM entities WHERE user_id = %s "
+        "AND name IN ('December', 'May', 'Autumn term')",
+        (alice,),
+    )
+    assert junk["n"] == 0
+    assert _review_rows() == reviews_before
+
+    other = _store(
+        [ExtractedEntity(name=name, entity_type="PERSON", context_tags=["insurance", "home"])],
+        f"/data/{sfx}/bob.pdf",
+        bob,
+    )
+    assert other and other[0] != first[0]  # Bob gets his own entry
+
+
+def test_non_ascii_canonical_match_adds_other_names(world, kg_app, monkeypatch):
+    """Python ``lower()`` (the canonical-name test) and the database's agree on
+    non-ASCII names, so a differently cased mention joins the entry (LUM-1007)."""
+    from services.entities import store_entities
+
+    ms, sfx, alice = world["ms"], world["sfx"], world["alice"]
+    eid = _ent(ms, f"M\u00fcller B\u00e4ckerei {sfx}", alice, etype="ORG")
+    monkeypatch.setattr("services.entities.hooks.fire_background", lambda *a, **k: None)
+
+    ids = store_entities(
+        [
+            ExtractedEntity(
+                name=f"M\u00dcLLER B\u00c4CKEREI {sfx}", entity_type="ORG", aliases=[f"MB {sfx}"]
+            )
+        ],
+        evidence_id=f"/data/{sfx}/mb.pdf",
+        evidence_type="DOCUMENT",
+        user_id=alice,
+        skip_quality_gate=True,
+    )
+
+    assert ids == [eid]
+    row = ms.fetch_one("SELECT aliases FROM entities WHERE entity_id = %s", (eid,))
+    assert f"MB {sfx}" in row["aliases"]
 
 
 def test_rename_collision_409(world, kg_app, monkeypatch):

@@ -55,9 +55,9 @@ GRAPH_SERVICE = "lumogis-graph"
 GRAPH_URL = "http://lumogis-graph:8001"
 FALKORDB_URL = "redis://falkordb:6379"
 
-# A start waits for the image pull (stack-control allows 25 minutes), the
-# recreate, FalkorDB's warm-up and Core's registry discovery (up to 5 minutes); a
-# stop is a few container removals. Both windows must outlast the sidecar's own
+# A start waits for the image pull (stack-control allows 20 minutes), the start
+# (7, with FalkorDB's warm-up), the recreate and Core's registry discovery (up to
+# 5 minutes); a stop is a few container removals. Both windows must outlast the sidecar's own
 # budget, or the page would report "off" while the sequence is still running.
 START_WINDOW = timedelta(minutes=35)
 STOP_WINDOW = timedelta(minutes=10)
@@ -66,7 +66,7 @@ STOP_WINDOW = timedelta(minutes=10)
 # after it began (the last step of the sequence), see graph_status.derive_state.
 CORE_STARTED_AT = datetime.now(timezone.utc)
 
-# Core's background call to stack-control: the pull step (1500 s) plus the rest.
+# Core's background call to stack-control: pull (1200 s), start (420 s) and recreate (120 s).
 RUN_TIMEOUT_SEC = 1800.0
 HEALTH_TIMEOUT_SEC = 1.0
 HEALTH_TTL_SEC = 30.0
@@ -80,6 +80,8 @@ _RECORD_KEYS = (KEY_OP, KEY_STARTED, KEY_FAILED_AT, KEY_FAILED_CODE)
 _FAILED_CODES = ("compose_failed", "timeout", "unreachable")
 
 _lock = threading.Lock()
+# One Core-side lock for every optional part (web search takes it too, LUM-56).
+TOGGLE_LOCK = _lock
 
 
 # --------------------------------------------------------------------- outcomes
@@ -321,6 +323,21 @@ def _status(now: datetime):
     return graph_status.build_graph_status(now=now)
 
 
+def _refuse_while_another_part_changes(now: datetime) -> None:
+    """Web search mid-change (LUM-56): both parts recreate Core, so one at a time."""
+    from services import compose_toggle  # late: compose_toggle imports this module
+
+    if compose_toggle.in_flight(now, exclude="graph"):
+        raise Busy()
+
+
+def _update_running() -> bool:
+    """An in-app update owns the containers (LUM-1088); late import, as ``_status``."""
+    from services import app_update
+
+    return app_update.run_in_progress()
+
+
 def enable(*, confirm_low_memory: bool, actor: str, now: datetime | None = None) -> None:
     """Record and write the settings for Turn on. Raises a :class:`ToggleError`.
 
@@ -328,6 +345,9 @@ def enable(*, confirm_low_memory: bool, actor: str, now: datetime | None = None)
     """
     now = now or _now()
     with _lock:
+        if _update_running():
+            raise Busy()
+        _refuse_while_another_part_changes(now)
         status = _status(now)
         turn_on = status.turn_on
         if not turn_on.available:
@@ -386,6 +406,9 @@ def disable(*, actor: str, now: datetime | None = None) -> None:
     """Record and write the settings for Turn off. Raises a :class:`ToggleError`."""
     now = now or _now()
     with _lock:
+        if _update_running():
+            raise Busy()
+        _refuse_while_another_part_changes(now)
         status = _status(now)
         turn_off = status.turn_off
         if not turn_off.available:

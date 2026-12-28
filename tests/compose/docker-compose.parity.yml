@@ -6,7 +6,7 @@
 #     `ada_lovelace.md` through the body-less Rescan (LUM-884). Mounted at
 #     /fixtures (NOT /data/fixtures) because the base compose file already
 #     bind-mounts the host data root at /data with `:ro`.
-#   * GRAPH_MODE / AUTH_ENABLED / GRAPH_BACKEND / FALKORDB_URL / KG_SERVICE_URL /
+#   * GRAPH_MODE / GRAPH_BACKEND / FALKORDB_URL / KG_SERVICE_URL /
 #     GRAPH_WEBHOOK_SECRET — the orchestrator reads its environment from
 #     `env_file: .env`, so a shell-level GRAPH_MODE only feeds interpolation and
 #     never reached the container. The overlay sets these keys itself.
@@ -29,8 +29,7 @@
 #
 # The base compose file mounts the checkout itself (`.:/project`) and several services
 # read the checkout's `.env`; the test refuses to run unless that `.env` is the test
-# template. Auth is off on this stack by design (it proves Rescan to projection, not
-# access control); it listens on loopback only.
+# template, whose bootstrap admin the test signs in as. It listens on loopback only.
 
 services:
   orchestrator:
@@ -39,7 +38,6 @@ services:
       # (LUM-884), so /fixtures must be declared as one.
       INGEST_PATHS: '["/fixtures"]'
       GRAPH_MODE: ${GRAPH_MODE:?set by test_graph_parity.py}
-      AUTH_ENABLED: "false"
       GRAPH_BACKEND: falkordb
       FALKORDB_URL: redis://falkordb:6379
       KG_SERVICE_URL: http://lumogis-graph:8001

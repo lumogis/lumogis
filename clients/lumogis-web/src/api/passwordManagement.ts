@@ -29,6 +29,22 @@ export async function adminSetUserPassword(
   );
 }
 
+export interface ErasureReceipt {
+  status: "complete" | "partial";
+}
+
+/** Delete the signed-in member's account and data (LUM-188). There is no undo. */
+export async function deleteMyAccount(
+  client: ApiClient,
+  currentPassword: string,
+): Promise<ErasureReceipt> {
+  const res = await client.postJson<{ current_password: string }, { receipt: ErasureReceipt }>(
+    "/api/v1/me/delete-account",
+    { current_password: currentPassword },
+  );
+  return res.receipt;
+}
+
 /** End every session, MCP token and push subscription this member holds (LUM-917). 204. */
 export async function signOutEverywhere(client: ApiClient): Promise<void> {
   const res = await client.fetch("/api/v1/me/logout-all", { method: "POST" });

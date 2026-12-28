@@ -22,6 +22,10 @@ from services import connector_credentials as ccs
 class _DeleteStore(_EmailRoutesStore):
     """Adds the delete-route's SELECT/DELETE shapes to the email-route fake store."""
 
+    @contextmanager
+    def transaction(self):
+        yield
+
     def execute(self, query, params=None):
         # LUM-844: delete pauses the row before its vector purge. Without this
         # branch the pre-delete pause would hit the base fake and the delete
@@ -333,12 +337,15 @@ def test_delete_pauses_the_row_before_the_purge(env, monkeypatch):
     store, sched, _deletes, _cancel, _invalidate = env
     seen: dict = {}
 
-    def _purge(*, user_id, source_id):
+    def _purge(*, user_id, source_id, also=()):
+        if seen:  # the second pass, after the row is gone
+            return 0, []
         seen["active"] = store.sources[source_id]["active"]
         seen["poll_job"] = f"signal_poll_{source_id}" in sched.jobs
         seen["sync"] = fm.enqueue_sync_now(source_id, user_id)
+        return 0, []
 
-    monkeypatch.setattr(document_purge, "purge_source_vectors", _purge)
+    monkeypatch.setattr(document_purge, "purge_source_documents", _purge)
     with _client() as client:
         # Seeded inside the client: lifespan `start()` schedules every active row.
         sid = _seed_rss(store)
@@ -380,8 +387,11 @@ def test_a_resume_during_the_purge_does_not_bring_polling_back(env, monkeypatch)
     store, sched, _deletes, _cancel, _invalidate = env
     seen: dict = {}
 
-    def _purge(*, user_id, source_id):
+    def _purge(*, user_id, source_id, also=()):
         import signals.feed_monitor as fm
+
+        if seen:  # the second pass, after the row is gone
+            return 0, []
 
         fm.reconcile_source_schedule(source_id, user_id, run_now=True)  # the resume's reconcile
         seen["poll"] = f"signal_poll_{source_id}" in sched.jobs
@@ -392,8 +402,9 @@ def test_a_resume_during_the_purge_does_not_bring_polling_back(env, monkeypatch)
         fm.reconcile_source_schedule(source_id, user_id, run_now=True)
         seen["poll_after_flip"] = f"signal_poll_{source_id}" in sched.jobs
         seen["sync_after_flip"] = fm.enqueue_sync_now(source_id, user_id)
+        return 0, []
 
-    monkeypatch.setattr(document_purge, "purge_source_vectors", _purge)
+    monkeypatch.setattr(document_purge, "purge_source_documents", _purge)
     with _client() as client:
         sid = _seed_rss(store)
         resp = client.delete(f"/sources/{sid}")
@@ -434,3 +445,9 @@ def test_a_failed_delete_puts_a_mailbox_back_to_active(env):
     import signals.feed_monitor as fm
 
     assert sid not in fm._deleting
+
+
+def test_the_document_purge_sweep_is_scheduled(env):
+    _store, sched, _deletes, _cancel, _invalidate = env
+    with _client():
+        assert "document_purge_sweep" in sched.jobs

@@ -14,7 +14,8 @@ import { SidebarSlotHarness } from "../../helpers/sidebarSlotHarness";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { clear } from "idb-keyval";
-import { Route, Routes } from "react-router-dom";
+import { StrictMode } from "react";
+import { Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ChatAttachment, IngestLimits } from "../../../src/api/chatAttachments";
@@ -33,6 +34,7 @@ const api = vi.hoisted(() => ({
   deleteChatAttachment: vi.fn(),
   retryChatAttachment: vi.fn(),
   getIngestLimits: vi.fn(),
+  attachLibraryDocument: vi.fn(),
 }));
 vi.mock("../../../src/api/chatAttachments", async (orig) => ({
   ...(await orig<typeof import("../../../src/api/chatAttachments")>()),
@@ -113,7 +115,7 @@ function buildClient(cfg: Cfg = {}): ApiClient {
     if (path === "/api/v1/documents") return json(200, { documents: [{ document_id: 1, in_flight_job_id: null, display_name: "n.md", file_path: "/n.md", file_type: ".md", chunk_count: 1, entity_count: 0, scope: "personal", status: "indexed", indexed_at: null, error_message: null }] });
     if (path === "/api/v1/models") return models(cfg.acceptsImages ?? true);
     if (url.includes("/api/v1/me/privacy-mode"))
-      return json(200, { instance: { privacy_mode: "local_only", privacy_mode_locked: false, privacy_effective: "local_only" }, user_restriction: "inherit", privacy_effective: "local_only", can_allow_cloud: false });
+      return json(200, { instance: { privacy_mode: "local_only", privacy_effective: "local_only" }, user_restriction: "inherit", privacy_effective: "local_only", choices: ["local_only"] });
     if (url.includes("/api/v1/me/wow-state"))
       return json(200, { entities_ready: false, top_entities: [], wow_dismissed_at: null, onboarding_completed_at: "2026-01-01T00:00:00Z" });
     if (path === "/api/v1/chat/completions" && cfg.chat) return cfg.chat(init);
@@ -351,6 +353,109 @@ describe("ChatPage attachments — sending (LUM-1017 W9)", () => {
   });
 });
 
+describe("ChatPage attachments — the wait belongs to its chat (LUM-1017)", () => {
+  const OTHER_ID = "22222222-2222-4222-8222-222222222222";
+
+  /** The browser's Back and Forward: router history, not the page's own buttons. */
+  function History(): JSX.Element {
+    const navigate = useNavigate();
+    return (
+      <>
+        <button type="button" onClick={() => void navigate(-1)}>history back</button>
+        <button type="button" onClick={() => void navigate(1)}>history forward</button>
+      </>
+    );
+  }
+
+  function renderTwoChats(cfg: Cfg): void {
+    const core = cfg.core!;
+    core.addChat(OTHER_ID, { model: "claude", messages: [savedMessage(1, "user", "Other question"), savedMessage(2, "assistant", "Other answer")] });
+    core.addChat(CHAT_ID, { model: "claude", messages: [savedMessage(3, "user", "First question"), savedMessage(4, "assistant", "First answer")] });
+    renderWithRouter(
+      <AuthProvider client={buildClient(cfg)} tokens={new AccessTokenStore()}>
+        <SidebarSlotHarness inSidebar>
+          <Routes>
+            <Route path="/chat/:conversationId?" element={<ChatPage />} />
+          </Routes>
+        </SidebarSlotHarness>
+        <History />
+      </AuthProvider>,
+      { initialEntries: [`/chat/${OTHER_ID}`, `/chat/${CHAT_ID}`] },
+    );
+  }
+
+  it("history back while waiting sends nothing when the file is ready, there or on return", async () => {
+    const user = userEvent.setup();
+    const core = new FakeChatCore();
+    let status: ChatAttachment["status"] = "reading";
+    api.uploadChatAttachment.mockResolvedValue(attachment({ status: "reading" }));
+    api.getChatAttachment.mockImplementation(async () => attachment({ status }));
+    renderTwoChats({ core });
+
+    await screen.findByText("First answer");
+    await attach(user, txt());
+    await user.type(messageBox(), "Private question");
+    await user.click(sendButton());
+    await screen.findByText(/Waiting for letter\.txt/);
+
+    await user.click(screen.getByRole("button", { name: "history back" }));
+    await screen.findByText("Other answer");
+    expect(screen.queryByText(/Waiting for/)).toBeNull();
+    status = "ready";
+    await screen.findByText("Ready", undefined, { timeout: 5000 });
+    expect(core.chatBodies).toHaveLength(0);
+    expect(screen.queryByText(/Waiting for/)).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "history forward" }));
+    await screen.findByText("First answer");
+    expect(screen.queryByText(/Waiting for/)).toBeNull();
+    expect(core.chatBodies).toHaveLength(0);
+  });
+
+  it("a 409 attachment_not_ready read after leaving the chat starts no wait, even after returning", async () => {
+    const user = userEvent.setup();
+    const core = new FakeChatCore();
+    let sends = 0;
+    let finishBody: () => void = () => undefined;
+    api.uploadChatAttachment.mockResolvedValue(attachment());
+    api.getChatAttachment.mockResolvedValue(attachment());
+    renderTwoChats({
+      core,
+      chat: () => {
+        sends += 1;
+        const body = new ReadableStream<Uint8Array>({
+          start(c) {
+            finishBody = () => {
+              c.enqueue(new TextEncoder().encode(JSON.stringify({ detail: { error: "attachment_not_ready", attachment_ids: ["a1"] } })));
+              c.close();
+            };
+          },
+        });
+        return new Response(body, { status: 409, headers: { "Content-Type": "application/json" } });
+      },
+    });
+
+    await screen.findByText("First answer");
+    await attach(user, txt());
+    await screen.findByText("Ready");
+    await user.type(messageBox(), "Private question");
+    await user.click(sendButton());
+    await waitFor(() => expect(sends).toBe(1));
+
+    await user.click(screen.getByRole("button", { name: "history back" }));
+    await screen.findByText("Other answer");
+    await user.click(screen.getByRole("button", { name: "history forward" }));
+    await screen.findByText("First answer");
+    await act(async () => {
+      finishBody();
+      await new Promise((r) => setTimeout(r, 50));
+    });
+    await screen.findByText("Ready", undefined, { timeout: 5000 });
+    expect(screen.queryByText(/Waiting for/)).toBeNull();
+    expect(sends).toBe(1);
+  });
+});
+
 describe("ChatPage attachments — drop, paste, hint and notes (LUM-1017 W9)", () => {
   it("dropping files on the page attaches them, with a 'Drop to attach' overlay while dragging", async () => {
     api.uploadChatAttachment.mockResolvedValue(attachment());
@@ -425,7 +530,7 @@ describe("ChatPage attachments — drop, paste, hint and notes (LUM-1017 W9)", (
     await user.click(await screen.findByRole("button", { name: "Chats" }));
     const drawer = await screen.findByRole("dialog", { name: "Chats" });
     expect(within(drawer).getByRole("button", { name: "Close" })).toBeInTheDocument();
-    expect(within(drawer).getByRole("button", { name: "Search" })).toBeInTheDocument();
+    expect(within(drawer).getByRole("button", { name: "Search chats" })).toBeInTheDocument();
     expect(within(drawer).getByRole("link", { name: "Your account" })).toBeInTheDocument();
     expect(within(drawer).getByRole("button", { name: "New chat" })).toBeInTheDocument();
     expect(within(screen.getByTestId("sidebar-chats")).queryByTestId("conversation-sidebar")).toBeNull();
@@ -544,5 +649,69 @@ describe("ChatPage attachments — saved messages and resends (LUM-1017 W9)", ()
     await waitFor(() => expect(core.chatBodies).toHaveLength(1));
     expect(core.chatBodies[0]!.attachment_ids).toEqual(["a1"]);
     expect((core.chatBodies[0]!.messages as Array<{ content: string }>).at(-1)!.content).toBe("Who is it from?");
+  });
+});
+
+describe("ChatPage, ask about a document (LUM-1030 W6)", () => {
+  function StateProbe(): JSX.Element {
+    const loc = useLocation();
+    return <p data-testid="state" data-state={JSON.stringify(loc.state)} />;
+  }
+
+  it("attaches the document once, shows its chip, sends nothing, and stays a new chat", async () => {
+    const core = new FakeChatCore();
+    api.attachLibraryDocument.mockResolvedValue(
+      attachment({ attachment_id: "lib1", filename: "Lease.pdf", size_bytes: 0, source: "library" }),
+    );
+    const client = buildClient({ core });
+    renderWithRouter(
+      <StrictMode>
+        <AuthProvider client={client} tokens={new AccessTokenStore()}>
+          <SidebarSlotHarness inSidebar>
+            <Routes>
+              <Route path="/chat/:conversationId?" element={<ChatPage />} />
+            </Routes>
+          </SidebarSlotHarness>
+          <StateProbe />
+        </AuthProvider>
+      </StrictMode>,
+      { initialEntries: [{ pathname: "/chat", state: { newChat: true, attachDocumentId: 5 } }] },
+    );
+
+    const chip = await screen.findByTestId("attachment-chip");
+    expect(chip).toHaveTextContent("Lease.pdf");
+    await waitFor(() => expect(chip).toHaveAttribute("data-phase", "ready"));
+    // StrictMode runs effects twice; the key ref keeps it to one post.
+    expect(api.attachLibraryDocument).toHaveBeenCalledTimes(1);
+    expect(api.attachLibraryDocument.mock.calls[0]![1]).toBe(5);
+    expect(core.chatBodies).toHaveLength(0);
+    await waitFor(() =>
+      expect(JSON.parse(screen.getByTestId("state").getAttribute("data-state") ?? "null")).toEqual({ newChat: true }),
+    );
+  });
+
+  it("the Library chip is sent by id, like an uploaded one", async () => {
+    const user = userEvent.setup();
+    const core = new FakeChatCore();
+    api.attachLibraryDocument.mockResolvedValue(
+      attachment({ attachment_id: "lib1", filename: "Lease.pdf", size_bytes: 0, source: "library" }),
+    );
+    const client = buildClient({ core });
+    renderWithRouter(
+      <AuthProvider client={client} tokens={new AccessTokenStore()}>
+        <SidebarSlotHarness inSidebar>
+          <Routes>
+            <Route path="/chat/:conversationId?" element={<ChatPage />} />
+          </Routes>
+        </SidebarSlotHarness>
+      </AuthProvider>,
+      { initialEntries: [{ pathname: "/chat", state: { newChat: true, attachDocumentId: 5 } }] },
+    );
+    await waitFor(() => expect(screen.getByTestId("attachment-chip")).toHaveAttribute("data-phase", "ready"));
+    await user.type(messageBox(), "What is the deposit?");
+    await user.click(sendButton());
+    await waitFor(() => expect(core.chatBodies).toHaveLength(1));
+    expect(core.chatBodies[0]!.attachment_ids).toEqual(["lib1"]);
+    expect(core.chatBodies[0]).not.toHaveProperty("document_id");
   });
 });

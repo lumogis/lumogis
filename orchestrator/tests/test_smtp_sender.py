@@ -227,6 +227,31 @@ def test_all_recipients_refused_is_permanent(monkeypatch):
     assert ei.value.code == "recipients_refused"
 
 
+@pytest.mark.parametrize(
+    "error, code",
+    [
+        (smtplib.SMTPServerDisconnected("gone"), "no_answer"),
+        (TimeoutError("timed out"), "no_answer"),
+        (ConnectionResetError("reset"), "no_answer"),
+        (smtplib.SMTPDataError(554, b"no"), "smtp_connect"),
+        (smtplib.SMTPSenderRefused(550, b"no", "a@x.com"), "smtp_connect"),
+        (smtplib.SMTPHeloError(501, b"no"), "smtp_connect"),
+        (smtplib.SMTPNotSupportedError("no SMTPUTF8"), "smtp_connect"),
+    ],
+    ids=lambda v: v if isinstance(v, str) else type(v).__name__,
+)
+def test_only_a_send_without_an_answer_is_no_answer(monkeypatch, error, code):
+    def send_message(self, msg):
+        raise error
+
+    _patch_smtplib(monkeypatch)
+    monkeypatch.setattr(FakeSMTP, "send_message", send_message)
+    msg = SmtpSender.build_message(from_addr="a@x.com", to=["b@x.com"], subject="s", body="b")
+    with pytest.raises(PermanentActionError) as ei:
+        SmtpSender().send(msg, host="smtp.x.com", port=587, username="a@x.com", app_password="pw")
+    assert ei.value.code == code
+
+
 def test_auth_failure_is_permanent(monkeypatch):
     _patch_smtplib(monkeypatch, raise_on="auth")
     msg = SmtpSender.build_message(from_addr="a@x.com", to=["b@x.com"], subject="s", body="b")

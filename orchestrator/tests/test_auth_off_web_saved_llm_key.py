@@ -19,8 +19,8 @@ from __future__ import annotations
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
+from tests._app_settings_fake import AppSettingsTiersStore
 from tests.test_credential_tiers_routes import _TEST_FERNET_KEY
-from tests.test_credential_tiers_routes import _RoutesFakeStore
 
 _MODELS = {
     "claude": {"adapter": "anthropic", "api_key_env": "ANTHROPIC_API_KEY", "label": "Claude"},
@@ -62,7 +62,7 @@ def auth_off(monkeypatch, mock_vector_store, mock_embedder, mock_scheduler):
         privacy_mode, "resolve_model_for_request", lambda model, user_id: (model, None)
     )
 
-    s = _RoutesFakeStore()
+    s = AppSettingsTiersStore()  # LUM-928: app_settings too, for the start-up move
     s._vector_store = mock_vector_store
     s._embedder = mock_embedder
     s._scheduler = mock_scheduler
@@ -196,3 +196,63 @@ def test_is_model_enabled_and_model_disabled_reason_agree(auth_off, saved, hint)
     assert enabled is saved
     assert enabled == (reason is None)
     assert reason == (None if saved else "no_credentials")
+
+
+# ---------------------------------------------------------------------------
+# LUM-928 -- availability is the resolver's walk, end to end
+# ---------------------------------------------------------------------------
+
+
+def test_a_switched_off_web_key_stays_off_even_with_an_env_key(client, monkeypatch):
+    """E1 -- the resolver refuses at the switched-off row; the picker must agree."""
+    from services import connector_credentials as ccs
+    from services import llm_connector_map
+
+    _save_web_key(client, "llm_anthropic", "sk-web-FAKE")
+    ccs.set_enabled(_DEV_USER, "llm_anthropic", enabled=False, actor="self")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-env-FAKE")
+
+    with pytest.raises(ccs.ConnectorNotConfigured):
+        llm_connector_map.effective_api_key(_DEV_USER, "ANTHROPIC_API_KEY")
+    assert _reasons(client)["claude"] == (False, "no_credentials")
+
+
+def test_a_system_key_counts_for_the_dashboard(client, auth_off):
+    """E2 -- the dashboard (no request user) sees a system key, as chat does."""
+    from services import credential_tiers as ct
+
+    ct.system_put_payload("llm_anthropic", {"api_key": "sk-system-FAKE"}, actor="admin:root")
+    resp = client.get("/settings")
+    assert resp.status_code == 200, resp.text
+    assert {m["name"]: m["enabled"] for m in resp.json()["models"]}["claude"] is True
+
+
+def test_start_up_moves_a_dashboard_key_into_the_system_tier(auth_off):
+    """E3 -- the move runs in Core's real start-up, before anything reads keys."""
+    import main
+
+    from services import credential_tiers as ct
+    from services import llm_connector_map
+
+    auth_off.app_settings["ANTHROPIC_API_KEY"] = "sk-boot-FAKE"
+    with TestClient(main.app) as c:
+        assert "ANTHROPIC_API_KEY" not in auth_off.app_settings
+        assert ct.system_get_payload("llm_anthropic") == {"api_key": "sk-boot-FAKE"}
+        assert _reasons(c)["claude"] == (True, None)
+        assert llm_connector_map.effective_api_key(_DEV_USER, "ANTHROPIC_API_KEY") == "sk-boot-FAKE"
+
+
+def test_v1_models_counts_the_web_key_of_the_signed_out_user(client, monkeypatch):
+    """E4 -- ``GET /v1/models`` used to drop its caller under sign-in off."""
+    from services import connector_credentials as ccs
+
+    def ids() -> set[str]:
+        resp = client.get("/v1/models")
+        assert resp.status_code == 200, resp.text
+        return {m["id"] for m in resp.json()["data"]}
+
+    _save_web_key(client, "llm_anthropic", "sk-web-FAKE")
+    assert "claude" in ids()
+    ccs.set_enabled(_DEV_USER, "llm_anthropic", enabled=False, actor="self")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-env-FAKE")
+    assert "claude" not in ids()

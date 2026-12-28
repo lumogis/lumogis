@@ -14,7 +14,7 @@ export interface AdminSearchSettings {
 
 // Estimated additional resident memory for the default BGE reranker model.
 export const BGE_RERANKER_RAM_ESTIMATE = "~1.36 GB peak RAM";
-export const BGE_RERANKER_DOWNLOAD_ESTIMATE = "~400 MB";
+export const BGE_RERANKER_DOWNLOAD_ESTIMATE = "1.1 GB";
 export const BGE_RERANKER_MODEL = "BAAI/bge-reranker-base";
 
 export function isRerankerBackendActive(backend: string): boolean {

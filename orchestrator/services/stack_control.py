@@ -62,3 +62,12 @@ def get(path: str, *, timeout: float) -> httpx.Response:
     """``GET {base_url()}{path}`` with the token header. Raises ``httpx`` errors."""
     with httpx.Client(timeout=timeout) as client:
         return client.get(f"{base_url()}{path}", headers=_headers())
+
+
+def is_outdated(resp: httpx.Response) -> bool:
+    """404/405 means the sidecar is older than Core: it has no such route yet.
+
+    Core and stack-control ship in one release, so this needs a hand-made partial
+    update; callers turn it into their own "run docker compose up -d" message.
+    """
+    return resp.status_code in (404, 405)

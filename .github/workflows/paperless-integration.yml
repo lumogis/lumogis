@@ -30,6 +30,7 @@ on:
     paths:
       - "orchestrator/adapters/paperless_source.py"
       - "orchestrator/services/paperless_credentials.py"
+      - "orchestrator/services/paperless_reconcile.py"
       - "orchestrator/signals/feed_monitor.py"
       - "orchestrator/services/ingest.py"
       - "orchestrator/services/point_ids.py"
@@ -48,6 +49,7 @@ on:
     paths:
       - "orchestrator/adapters/paperless_source.py"
       - "orchestrator/services/paperless_credentials.py"
+      - "orchestrator/services/paperless_reconcile.py"
       - "orchestrator/signals/feed_monitor.py"
       - "orchestrator/services/ingest.py"
       - "orchestrator/services/point_ids.py"
@@ -83,9 +85,9 @@ concurrency:
 
 jobs:
   paperless-integration:
-    # Self-hosted like ci.yml (LUM-788): free, so it can run on `dev` pushes, not
-    # only at release. The public export rewrites this to ubuntu-latest.
-    runs-on: ubuntu-latest
+    # Runner chosen as in ci.yml (LUM-788): on our own it is free, so it can run on
+    # `dev` pushes, not only at release.
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 30
     steps:
       - name: Checkout

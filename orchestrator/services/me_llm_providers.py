@@ -20,16 +20,15 @@ errors remain the domain of chat / ``resolve_runtime_credential``.
 
 from __future__ import annotations
 
-import os
 import re
 from typing import Literal
 
-from auth import auth_enabled
 from connectors import registry as reg
 from models.api_v1 import MeLlmProviderItem
 from models.api_v1 import MeLlmProvidersResponse
 from models.api_v1 import MeLlmProvidersSummary
 from services.llm_connector_map import LLM_CONNECTOR_BY_ENV
+from services.llm_connector_map import env_fallback_usable
 from services.llm_connector_map import vendor_label_for_connector
 
 from services import connector_credentials as ccs
@@ -71,12 +70,9 @@ def _safe_description(connector_id: str) -> str:
 
 def _env_fallback_configured(connector_id: str) -> bool:
     """True iff legacy single-user env fallback could apply (no secret values read)."""
-    if auth_enabled():
-        return False
     env_name = _ENV_NAME_BY_CONNECTOR.get(connector_id)
-    if not env_name:
-        return False
-    return bool(os.environ.get(env_name, "").strip())
+    # The resolver's env rule, shared with ``key_tier`` (LUM-928).
+    return bool(env_name) and env_fallback_usable(env_name)
 
 
 def build_me_llm_providers_response(user_id: str) -> MeLlmProvidersResponse:

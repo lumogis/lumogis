@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Proptagon Pty Ltd
 //
-// "Looked at:" pills under an answer (LUM-1015). A file the reader can open links
+// "Looked at:" pills under an answer (LUM-1015); grouped "Yours" / "Household" / "Web" inside the
+// answer line (LUM-1037, LUM-56). A file the reader can open links
 // to its Library page; with a snippet, a click shows it first. A file that is gone
 // stays a plain pill with a short note. Snippets are document text: rendered as a
 // React text node only.
@@ -9,7 +10,7 @@
 import { Link } from "react-router-dom";
 
 import { Popover, PopoverContent, PopoverTrigger } from "../../components/ui/popover";
-import { formatPages, type SourceItem } from "./sourceNames";
+import { formatPages, isWebUrl, sourceKey, type SourceItem } from "./sourceNames";
 
 export type { SourceItem } from "./sourceNames";
 
@@ -19,7 +20,7 @@ function dedupe(items: SourceItem[]): SourceItem[] {
   const byKey = new Map<string, SourceItem>();
   const out: SourceItem[] = [];
   for (const item of items) {
-    const key = item.documentId !== null ? `id:${item.documentId}` : `name:${item.name}`;
+    const key = sourceKey(item);
     const existing = byKey.get(key);
     if (existing) {
       // Fold the pages of a repeated document into the first pill (LUM-972).
@@ -49,13 +50,39 @@ function PillLabel({ item }: { item: SourceItem }) {
   );
 }
 
+/**
+ * LUM-56: a web page. The address is untrusted (it came from a search result), so it is a link
+ * only for http and https, in a new tab with no opener and no referrer; anything else is text.
+ */
+function WebPill({ item }: { item: SourceItem }) {
+  if (!isWebUrl(item.url)) {
+    return (
+      <span className={PILL} data-testid="chat-source-pill">
+        {item.name}
+      </span>
+    );
+  }
+  return (
+    <a
+      href={item.url}
+      target="_blank"
+      rel="noopener noreferrer nofollow"
+      className={`${PILL} hover:bg-muted`}
+      data-testid="chat-source-pill"
+    >
+      {item.name}
+    </a>
+  );
+}
+
 function Pill({ item }: { item: SourceItem }) {
+  if (item.kind === "web") return <WebPill item={item} />;
   if (item.documentId === null) {
     return (
       <span className={PILL} data-testid="chat-source-pill">
         <PillLabel item={item} />
         {item.legacy === true ? null : (
-          <span className="ml-1.5 text-[0.7rem] text-muted-foreground">No longer in your Library</span>
+          <span className="ml-1.5 text-xs text-muted-foreground">No longer in your Library</span>
         )}
       </span>
     );
@@ -85,14 +112,47 @@ function Pill({ item }: { item: SourceItem }) {
   );
 }
 
-export function SourcePills({ items }: { items: SourceItem[] }) {
+function Group({ label, items, testId }: { label: string; items: SourceItem[]; testId: string }) {
+  if (items.length === 0) return null;
+  return (
+    <p className="m-0 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground" data-testid={testId}>
+      <span>{label}</span>
+      {items.map((item) => (
+        <Pill key={sourceKey(item)} item={item} />
+      ))}
+    </p>
+  );
+}
+
+/**
+ * `grouped` (LUM-1037) lists the files under "Yours", "Household", then the rest under "Looked
+ * at:" (a file that is gone, not the reader's, or saved before labels). Each row shows only
+ * when it has files. Ungrouped is the single "Looked at:" row.
+ */
+export function SourcePills({ items, grouped = false }: { items: SourceItem[]; grouped?: boolean }) {
   const unique = dedupe(items);
   if (unique.length === 0) return null;
+  if (grouped) {
+    const docs = unique.filter((i) => i.kind !== "web");
+    const web = unique.filter((i) => i.kind === "web");
+    return (
+      <div className="flex flex-col gap-1 pt-1">
+        <Group label="Yours" items={docs.filter((i) => i.whose === "yours")} testId="chat-sources-yours" />
+        <Group
+          label="Household"
+          items={docs.filter((i) => i.whose === "household")}
+          testId="chat-sources-household"
+        />
+        <Group label="Web" items={web} testId="chat-sources-web" />
+        <Group label="Looked at:" items={docs.filter((i) => i.whose !== "yours" && i.whose !== "household")} testId="chat-sources" />
+      </div>
+    );
+  }
   return (
     <p className="m-0 flex flex-wrap items-center gap-1.5 pt-1 text-xs text-muted-foreground" data-testid="chat-sources">
       <span>Looked at:</span>
       {unique.map((item) => (
-        <Pill key={item.documentId !== null ? `id:${item.documentId}` : `name:${item.name}`} item={item} />
+        <Pill key={sourceKey(item)} item={item} />
       ))}
     </p>
   );

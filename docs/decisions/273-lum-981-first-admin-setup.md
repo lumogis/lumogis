@@ -6,6 +6,7 @@
 **Finalised by:** verification 2026-11-17 (Claude Code)
 **Supersedes:** ADR 247's rejection of "sign-in on by default" and its Web decisions 1, 2 and 6 (see Decision 7)
 **Linear:** LUM-981
+**Superseded in part:** Decision 1 by [ADR 383](383-lum-31-always-require-sign-in.md) (2026-12-23): sign-in is always on, whatever `.env` says. Decisions 2 to 9 stand; their "with sign-in on" conditions are always met.
 
 ## Context
 

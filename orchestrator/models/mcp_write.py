@@ -27,6 +27,7 @@ from datetime import datetime
 
 from pydantic import BaseModel
 from pydantic import Field
+from pydantic import ValidationInfo
 from pydantic import field_validator
 
 # UPPERCASE — matches the existing EdgeType convention (MENTIONS / RELATES_TO)
@@ -113,24 +114,64 @@ class MemoryRow(BaseModel):
     created_at: datetime
 
 
+_ENTITIES_SKIPPED = "True when your name rules could not be read, so only the text was saved."
+
+
 class AddMemoryResult(BaseModel):
     memory_id: str
-    entity_ids: list[str]
-    relation_ids: list[str]
+    entity_ids: list[str] = Field(default_factory=list)
+    relation_ids: list[str] = Field(default_factory=list)
+    entities_skipped: bool = Field(description=_ENTITIES_SKIPPED)
 
 
 class AddEntityResult(BaseModel):
     entity_id: str
+    entity_type: str
+    name: str = Field(description="The name your entry is stored under.")
+    joined_existing: bool = Field(
+        description="True when you already had an entry with this name or other name."
+    )
 
 
 class AddRelationResult(BaseModel):
     relation_id: str
+    already_existed: bool = Field(
+        description="True when you had already added this relation with this tool."
+    )
+
+
+def _shown(value: str) -> str:
+    """A refused value as quoted in an error message, cut at 80 characters."""
+    return repr(value if len(value) <= 80 else value[:80] + "...")
+
+
+def _one_of(values: frozenset[str]) -> str:
+    *head, last = sorted(values)
+    return f"{', '.join(head)} or {last}"
+
+
+def _allowed_type(v: str, allowed: frozenset[str], kind: str) -> str:
+    up = v.strip().upper()
+    if up not in allowed:
+        raise ValueError(f"{_shown(v)} is not {kind}. Use {_one_of(allowed)}.")
+    return up
 
 
 def _validate_bank(v: str) -> str:
     from services import banks
 
-    return banks.validate_bank_for_write(v)
+    try:
+        return banks.validate_bank_for_write(v)
+    except ValueError:
+        raise ValueError(f"{_shown(v)} is not a bank. Use {_one_of(banks.KNOWN_BANKS)}.") from None
+
+
+def _not_blank(v: str, info: ValidationInfo) -> str:
+    # store_entities skips a name that is empty after tidying (LUM-1007);
+    # refuse it here so the caller gets a validation error, not "no id".
+    if not v.strip():
+        raise ValueError(f"{info.field_name} must not be blank")
+    return v
 
 
 class AddMemoryInput(BaseModel):
@@ -168,13 +209,12 @@ class AddEntityInput(BaseModel):
     aliases: list[str] | None = None
     context_tags: list[str] | None = None
 
+    _name = field_validator("name")(_not_blank)
+
     @field_validator("entity_type")
     @classmethod
     def _etype(cls, v: str) -> str:
-        up = v.strip().upper()
-        if up not in ENTITY_TYPES:
-            raise ValueError(f"entity_type {v!r} not in {sorted(ENTITY_TYPES)}")
-        return up
+        return _allowed_type(v, ENTITY_TYPES, "an entity type")
 
     @field_validator("bank")
     @classmethod
@@ -188,13 +228,12 @@ class AddRelationInput(BaseModel):
     relation_type: str
     bank: str = "coding"
 
+    _ends = field_validator("src", "dst")(_not_blank)
+
     @field_validator("relation_type")
     @classmethod
     def _rel(cls, v: str) -> str:
-        up = v.strip().upper()
-        if up not in RELATION_TYPES:
-            raise ValueError(f"relation_type {v!r} not in {sorted(RELATION_TYPES)}")
-        return up
+        return _allowed_type(v, RELATION_TYPES, "a relation type")
 
     @field_validator("bank")
     @classmethod
@@ -240,8 +279,9 @@ class UpdateObservationInput(BaseModel):
 class UpdateObservationResult(BaseModel):
     old_memory_id: str
     new_memory_id: str
-    entity_ids: list[str]
-    relation_ids: list[str]
+    entity_ids: list[str] = Field(default_factory=list)
+    relation_ids: list[str] = Field(default_factory=list)
+    entities_skipped: bool = Field(description=_ENTITIES_SKIPPED)
 
 
 class CheckpointInput(BaseModel):

@@ -58,6 +58,20 @@ def list_local_models(timeout: float = 5.0) -> list[dict]:
         return []
 
 
+def loaded_vram_bytes(name: str, timeout: float = 2.0) -> int | None:
+    """Graphics memory a loaded model holds (``/api/ps``); ``None`` when not loaded or unknown."""
+    try:
+        r = httpx.get(f"{_OLLAMA_URL}/api/ps", timeout=timeout)
+        r.raise_for_status()
+        for entry in r.json().get("models") or []:
+            if name in (entry.get("name"), entry.get("model")):
+                vram = entry.get("size_vram")
+                return vram if isinstance(vram, int) else None
+    except Exception as exc:  # noqa: BLE001 - a figure for one admin page
+        _log.debug("could not read loaded models: %s", type(exc).__name__)
+    return None
+
+
 # LUM-1017: what a pulled model can do, read from ``POST /api/show`` (``capabilities`` is a
 # list such as ``["completion", "vision"]``; Ollama before 0.6 omits it). Cached per model:
 # ``GET /models`` asks once for every pulled model.
@@ -164,6 +178,24 @@ def model_present(name: str, timeout: float = 5.0) -> bool:
     if r.status_code in (404, 400):
         return False
     raise OllamaUnavailable(r.status_code)
+
+
+def warm_up(name: str, timeout: float = 300.0) -> None:
+    """Load ``name`` and let it say a few words, so the next question doesn't wait for that.
+
+    One token is not enough: the first ones after loading are the slow ones.
+    """
+    r = httpx.post(
+        f"{_OLLAMA_URL}/api/chat",
+        json={
+            "model": name,
+            "messages": [{"role": "user", "content": "Hi"}],
+            "stream": False,
+            "options": {"num_predict": 8},
+        },
+        timeout=timeout,
+    )
+    r.raise_for_status()
 
 
 def iter_pull_progress(

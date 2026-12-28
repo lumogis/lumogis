@@ -8,6 +8,10 @@
 // An attachment is uploaded first (`POST /chat/attachments`, 202, status `reading`), polled
 // until `ready`, and only then named in `attachment_ids` of the chat turn. Core files it in
 // the member's Library when the message is sent, never before.
+//
+// A second kind (`source: "library"`, LUM-1030) is a document already in the Library, attached
+// by its id (`POST /chat/attachments/library`, 201, ready at once). It holds no file and no
+// text: Core reads the document again on every turn, within what the reader can still see.
 
 import { ApiError, apiErrorFrom, type ApiClient } from "./client";
 import { formatBytes } from "./emailAttachments";
@@ -15,6 +19,8 @@ import { formatBytes } from "./emailAttachments";
 export type ChatAttachmentKind = "image" | "document";
 export type ChatAttachmentStatus = "reading" | "ready" | "failed";
 export type ChatAttachmentErrorCode = "extract_failed" | "interrupted" | "storage_missing";
+/** Where an attachment came from. Absent means an upload (Core's default). */
+export type ChatAttachmentSource = "upload" | "library";
 
 /** `ChatAttachmentResponse`: the upload, the poll and the retry all answer with it. */
 export interface ChatAttachment {
@@ -32,6 +38,7 @@ export interface ChatAttachment {
   ocr_pages_skipped: number;
   /** The page cap used, for the chip copy ("Read the first 20 pages"). */
   pages_read_limit: number | null;
+  source?: ChatAttachmentSource;
 }
 
 /** Where a sent attachment stands in the member's Library, resolved per reader (never a grant). */
@@ -45,6 +52,7 @@ export interface MessageAttachment {
   /** The Library document the reader may open; null when there is none or it is not theirs. */
   document_id: number | null;
   library: AttachmentLibraryState;
+  source?: ChatAttachmentSource;
 }
 
 /** `ChatAttachmentTurnInfo`: what the model got of one attachment, on the first stream chunk. */
@@ -97,6 +105,11 @@ export function retryChatAttachment(client: ApiClient, id: string): Promise<Chat
   return client.postJson<Record<string, never>, ChatAttachment>(`${BASE}/${encodeURIComponent(id)}/retry`, {});
 }
 
+/** Attach a document that is already in the Library; Core reads it live on every turn. */
+export function attachLibraryDocument(client: ApiClient, documentId: number): Promise<ChatAttachment> {
+  return client.postJson<{ document_id: number }, ChatAttachment>(`${BASE}/library`, { document_id: documentId });
+}
+
 export function getIngestLimits(client: ApiClient, signal?: AbortSignal): Promise<IngestLimits> {
   return client.getJson<IngestLimits>("/api/v1/ingest/limits", { signal });
 }
@@ -142,6 +155,11 @@ export function messageForAttachmentError(err: unknown, limits?: IngestLimits | 
     }
     return "Lumogis can't read this type of file.";
   }
+  if (err.status === 404 && code === "document_not_found") return "That document is no longer in your Library.";
+  if (err.status === 409 && code === "document_not_indexed") {
+    return "That document is still being read. Try again when it is ready.";
+  }
+  if (err.status === 422 && code === "duplicate_document") return "That document is already attached.";
   if (err.status === 429) return "Too many files are waiting to be sent. Send or remove some first.";
   if (err.status === 507) return "Couldn't save the file. There is no space left on the Lumogis computer.";
   if (err.status === 422 && code === "file_required") return "That file is empty.";

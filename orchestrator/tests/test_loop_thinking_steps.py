@@ -15,6 +15,8 @@ import pytest
 from models.llm import LLMEvent
 from models.llm import LLMToolCall
 from models.stream import StreamEvent
+from services.turn_taint import TurnProvenance
+from services.turn_taint import needs_approval_result
 from services.unified_tools import OOP_TOOL_ROUTES
 from tests.test_loop_oop_tool_isolation import _manifest
 from tests.test_loop_oop_tool_isolation import _Reg
@@ -138,6 +140,9 @@ def test_stream_completion_thinking_and_step_chunks():  # B15
 # -- B13c: a capability tool across the worker threads Starlette steps a stream through --
 
 
+_FORCED: list[str | None] = []  # force_ask_reason of each capability call the spy saw
+
+
 def _oop_setup(monkeypatch, *, is_write=True):
     from models.capability import CapabilityLicenseMode
     from models.capability import CapabilityTool
@@ -166,10 +171,14 @@ def _oop_setup(monkeypatch, *, is_write=True):
     )
     monkeypatch.setattr(config, "get_capability_registry", lambda: reg)
     seen: list[str | None] = []
+    _FORCED.clear()
 
-    def spy(name, input_, *, user_id):
+    def spy(name, input_, *, user_id, force_ask_reason=None):
         route = (OOP_TOOL_ROUTES.get() or {}).get(name)
         seen.append(route.tool_name if route else None)
+        _FORCED.append(force_ask_reason)
+        if route and force_ask_reason:  # as the real path answers a forced call
+            return needs_approval_result(route.tool_name, force_ask_reason)
         return "OOP-RESULT" if route else None
 
     monkeypatch.setattr("services.unified_tools.try_run_oop_capability_tool", spy)
@@ -196,7 +205,11 @@ def test_ask_stream_oop_tool_across_threaded_steps(monkeypatch, thinking_first):
 
     async def run():
         out = []
-        async for ev in _iterate_abandonable(loop_mod.ask_stream("q", user_id="u1", thinking=True)):
+        # LUM-976: a member-only turn (nothing looked up), so the write runs.
+        provenance = TurnProvenance(member_texts=["q"])
+        async for ev in _iterate_abandonable(
+            loop_mod.ask_stream("q", user_id="u1", thinking=True, provenance=provenance)
+        ):
             out.append(ev)
         return out
 
@@ -216,6 +229,24 @@ def test_ask_stream_oop_tool_across_threaded_steps(monkeypatch, thinking_first):
             "ran": True,
         }
     ]
+
+
+def test_ask_stream_oop_write_without_provenance_is_forced(monkeypatch):  # B13e (LUM-976)
+    seen = _oop_setup(monkeypatch)
+    p = _Provider(
+        [
+            LLMEvent("tool_call", tool_call=_tc("oop.write", {})),
+            LLMEvent("end", stop_reason="tool_calls"),
+        ],
+        [LLMEvent("text", "Done."), LLMEvent("end", stop_reason="stop")],
+    )
+    monkeypatch.setattr(loop_mod.config, "get_llm_provider", lambda *a, **k: p)
+    monkeypatch.setattr(loop_mod.config, "get_tool_chain_cap", lambda: 0)
+    events = list(loop_mod.ask_stream("q", user_id="u1"))
+    steps = [e.data for e in events if e.type == "step"]
+    assert steps[0]["ran"] is False and steps[0]["needs_approval"] is True
+    assert _FORCED == ["no_provenance"]
+    assert seen == ["oop.write"]
 
 
 # -- steps (B13, B13b, B13d) ---------------------------------------------------------------

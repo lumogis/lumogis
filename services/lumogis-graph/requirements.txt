@@ -34,12 +34,6 @@ psycopg2-binary>=2.9.0
 # FalkorDB client — the canonical graph store this service exists to drive.
 falkordb>=1.0.0
 
-# Splink + DuckDB power the weekly dedup pass that lives in this service.
-# Pinned to the same majors as Core (orchestrator/requirements.txt) so a
-# shared kg_settings parameter table is interpreted identically by both.
-splink>=4.0,<5
-duckdb>=1.0,<2
-
 # FastMCP server exposing the six graph.* tools at /mcp.
 # Same floor as Core (orchestrator/requirements-core.txt): >=1.27.2 guarantees
 # ToolAnnotations for the graph.* tools (ADR-125); <2 guards the stateless-mount

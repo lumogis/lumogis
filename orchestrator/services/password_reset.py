@@ -13,23 +13,22 @@ Two invalidation paths, not one:
 
 * minting for a user marks that user's older unused tokens used, so only the
   newest emailed link works; and
-* :func:`invalidate_for_user` is called from
-  :func:`services.users._apply_new_password`, so an admin reset, a CLI reset,
-  or a self-service change also kills any live emailed link. Without that
-  second path the product's two remediation routes would not know about each
+* :func:`invalidate_for_user` is called from the one door,
+  :func:`services.users.revoke_credentials_in_transaction`, so every change that
+  signs a member out (an admin, CLI or self-service password change, "sign out
+  everywhere", disabling, demotion, deletion) also kills any live emailed link
+  and drops the mail still waiting to carry one. Without that second path the
+  product's two remediation routes would not know about each
   other: an admin "fixes" a locked-out account from Admin → Users while an
   unexpired ``prst_`` link is still sitting in a mail archive pointed at it.
 """
 
 from __future__ import annotations
 
-import base64
-import hashlib
 import hmac
 import json
 import logging
 import os
-import secrets
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
@@ -40,6 +39,7 @@ from actions.audit import write_audit
 from models.actions import AuditEntry
 
 import config
+from services import bearer_tokens
 
 _log = logging.getLogger(__name__)
 
@@ -55,7 +55,7 @@ _TTL_MAX_MINUTES = 120
 
 
 class ResetTokenInvalidError(Exception):
-    """Token is unknown, malformed, expired, or already consumed."""
+    """Token is unknown, malformed, expired, consumed, or its account is disabled."""
 
 
 def ttl_minutes() -> int:
@@ -76,13 +76,13 @@ def ttl_minutes() -> int:
 
 
 def _generate_plaintext() -> tuple[str, str]:
-    raw = secrets.token_bytes(_TOKEN_BODY_BYTES)
-    body = base64.b32encode(raw).decode("ascii").rstrip("=").lower()
-    return _TOKEN_PREFIX_TAG + body, body[:_LOOKUP_PREFIX_LEN]
+    return bearer_tokens.generate(
+        _TOKEN_PREFIX_TAG, body_bytes=_TOKEN_BODY_BYTES, lookup_len=_LOOKUP_PREFIX_LEN
+    )
 
 
 def _hash_plaintext(plaintext: str) -> str:
-    return hashlib.sha256(plaintext.encode("ascii")).hexdigest()
+    return bearer_tokens.hash_token(plaintext)
 
 
 def _parse_plaintext(plaintext: str) -> str | None:
@@ -122,13 +122,16 @@ def _emit_audit(
 def invalidate_for_user(ms, user_id: str) -> int:
     """Consume every outstanding token for ``user_id``; return how many died.
 
+    Also drops the reset mail still waiting for the member's address: its link is
+    dead. The caller locks the ``users`` row before calling (the lock order for
+    account work is ``users`` first, then the reset tables).
+
     Takes the store explicitly so callers already inside a transaction — most
-    importantly :func:`services.users.apply_new_password_in_transaction` —
-    invalidate in the same unit of work as the password write. A reset link must
-    not outlive the password it was minted to replace.
+    importantly :func:`services.users.revoke_credentials_in_transaction` —
+    invalidate in the same unit of work as the change that signs the member out.
 
     **Degrades to a no-op when the table is absent, inside a SAVEPOINT.** Every
-    password-change path in the product calls this, including
+    sign-out and password-change path in the product calls this, including
     ``scripts.reset_password`` — the shell escape hatch a locked-out admin is
     told to use. If migration 073 has not been applied (an interrupted upgrade,
     a manually managed database, a rollback), this must not take the password
@@ -149,6 +152,12 @@ def invalidate_for_user(ms, user_id: str) -> int:
     guard = getattr(ms, "savepoint", None)
 
     def _run() -> int:
+        # The outbox is keyed by address, not by member; it holds reset mail only.
+        ms.execute(
+            "DELETE FROM system_mail_outbox WHERE sent_at IS NULL "
+            "AND lower(to_addr) = (SELECT lower(email) FROM users WHERE id = %s)",
+            (user_id,),
+        )
         # SCOPE-EXEMPT: auth credential rows keyed by the subject's own user_id.
         # `visible_filter` models personal-vs-shared household content; a reset
         # token has no scope and is never readable by anyone — matching on
@@ -171,7 +180,7 @@ def invalidate_for_user(ms, user_id: str) -> int:
         if _is_missing_table(exc):
             _log.warning(
                 "password_reset_tokens is absent (migration 073 not applied); "
-                "skipping reset-token invalidation for this password change"
+                "skipping reset-token invalidation"
             )
             return 0
         raise
@@ -188,8 +197,22 @@ def _is_missing_table(exc: Exception) -> bool:
         return True
     text = str(exc).lower()
     return "undefinedtable" in text or (
-        "does not exist" in text and "password_reset_tokens" in text
+        "does not exist" in text
+        and ("password_reset_tokens" in text or "system_mail_outbox" in text)
     )
+
+
+def _lock_account(tx, user_id: str) -> str | None:
+    """Lock the ``users`` row; its address, or ``None`` when it is disabled or gone.
+
+    Taken before the reset tables, the same order as a sign-out, so the two can't
+    deadlock. ``NO KEY`` because inserting a token takes a key-share lock on the
+    same row, which a plain ``FOR UPDATE`` would block for nothing.
+    """
+    row = tx.fetch_one(
+        "SELECT disabled, email FROM users WHERE id = %s FOR NO KEY UPDATE", (user_id,)
+    )
+    return None if row is None or row["disabled"] else str(row["email"])
 
 
 def build_reset_url(plaintext: str) -> str:
@@ -222,12 +245,14 @@ def _insert_token(ms, token_id, user_id, token_prefix, plaintext, expires_at) ->
     )
 
 
-def mint(ms, user_id: str) -> MintedToken:
+def mint(ms, user_id: str, *, email: str | None = None) -> MintedToken:
     """Mint a token for ``user_id``, invalidating that user's older ones.
 
     Takes the store so the caller can run this inside the same transaction as
     the outbox enqueue — a committed request must never hold a token whose
-    mail was not also committed.
+    mail was not also committed. Raises ``LookupError`` for an account that is
+    disabled or gone, or whose address is no longer ``email``, where the link is
+    to go: it may have changed since the caller looked the account up.
 
     **Each INSERT attempt runs in its own SAVEPOINT**, because the retry only
     works if the failed attempt can be undone. Without one, the unique violation
@@ -238,6 +263,11 @@ def mint(ms, user_id: str) -> MintedToken:
     transaction is decorative unless it rolls back to a savepoint first.
     """
     expires_at = datetime.now(timezone.utc) + timedelta(minutes=ttl_minutes())
+    address = _lock_account(ms, user_id)
+    if address is None:
+        raise LookupError("no enabled account to mint a reset token for")
+    if email is not None and email != address:
+        raise LookupError("the account's address has changed")
     invalidate_for_user(ms, user_id)
     guard = getattr(ms, "savepoint", None)
 
@@ -301,6 +331,18 @@ def redeem(plaintext: str, new_password: str) -> str:
 
     ms = config.get_metadata_store()
     with ms.isolated_transaction() as tx:
+        # Whose link is this, so their ``users`` row can be locked before the token
+        # row. Proves nothing: the hash is compared after the consume, and the
+        # consume below is the only one, so a link cancelled while this waited for
+        # the lock finds no row.
+        owner = tx.fetch_one(
+            "SELECT user_id FROM password_reset_tokens "
+            "WHERE token_prefix = %s AND used_at IS NULL AND expires_at > NOW()",
+            (token_prefix,),
+        )
+        if owner is None or _lock_account(tx, str(owner["user_id"])) is None:
+            raise ResetTokenInvalidError()
+
         row = tx.fetch_one(
             "UPDATE password_reset_tokens SET used_at = NOW() "
             "WHERE token_prefix = %s AND used_at IS NULL AND expires_at > NOW() "

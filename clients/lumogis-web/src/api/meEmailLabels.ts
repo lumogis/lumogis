@@ -10,6 +10,10 @@ export interface CategoryItem {
   is_custom: boolean;
   is_protected: boolean;
   sort: number;
+  /** "" = a category, else the category this label is in. */
+  parent: string;
+  /** What belongs here, for the sorting. */
+  hint: string;
 }
 
 export interface RuleMatch {
@@ -34,6 +38,10 @@ export interface CategoryPatchItem {
   label?: string | null;
   enabled?: boolean | null;
   sort?: number | null;
+  /** A new item without it is a label in Admin; "" makes a category. */
+  parent?: string | null;
+  /** "" goes back to the built-in words. */
+  hint?: string | null;
 }
 
 export interface TaxonomyPatch {
@@ -67,6 +75,16 @@ export function getRules(client: ApiClient): Promise<{ rules: RuleItem[] }> {
 
 export function putRules(client: ApiClient, rules: RuleItem[]): Promise<{ rules: RuleItem[] }> {
   return client.putJson(`${BASE}/email-classification-rules`, { rules });
+}
+
+export function switchRule(
+  client: ApiClient,
+  ruleId: string,
+  enabled: boolean,
+): Promise<{ rules: RuleItem[] }> {
+  return client.patchJson(`${BASE}/email-classification-rules/${encodeURIComponent(ruleId)}`, {
+    enabled,
+  });
 }
 
 export function reclassify(client: ApiClient, slug: string): Promise<ReclassifyResponse> {

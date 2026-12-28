@@ -72,10 +72,10 @@ const PAPERLESS_FIELDS = [
 ];
 
 const PRIVACY_LOCAL_ONLY = {
-  instance: { privacy_mode: "local_only", privacy_mode_locked: false, privacy_effective: "local_only" },
+  instance: { privacy_mode: "local_only", privacy_effective: "local_only" },
   user_restriction: "inherit",
   privacy_effective: "local_only",
-  can_allow_cloud: false,
+  choices: ["local_only"],
 };
 
 interface MountOpts {
@@ -765,7 +765,7 @@ describe("ConnectorCard — privacy-mode hint after an LLM key save (LUM-881)", 
     mount({ registry: LLM_REG, llmOnly: true, role: "admin", models: BLOCKED });
     await saveKey();
     const hint = await screen.findByTestId(HINT);
-    expect(hint).toHaveTextContent("Cloud models stay off while household privacy mode is local-only.");
+    expect(hint).toHaveTextContent("Online models stay off while the household privacy level is Local only.");
   });
 
   it("a non-LLM save requests neither the catalog nor the policy", async () => {
@@ -804,10 +804,10 @@ describe("ConnectorCard — privacy-mode hint after an LLM key save (LUM-881)", 
       role: "admin",
       models: BLOCKED,
       privacy: {
-        instance: { privacy_mode: "allow_cloud", privacy_mode_locked: false, privacy_effective: "allow_cloud" },
+        instance: { privacy_mode: "allow_cloud", privacy_effective: "allow_cloud" },
         user_restriction: "local_only",
         privacy_effective: "local_only",
-        can_allow_cloud: false,
+        choices: ["local_only", "allow_lookups", "allow_cloud"],
       },
     });
     await saveKey();
@@ -824,8 +824,8 @@ describe("ConnectorCard — privacy-mode hint after an LLM key save (LUM-881)", 
     });
     await saveKey();
     const hint = await screen.findByTestId(HINT);
-    expect(hint).toHaveTextContent("Cloud models stay off while household privacy mode is local-only.");
-    expect(within(hint).getByRole("link")).toHaveAttribute("href", "/settings/models");
+    expect(hint).toHaveTextContent("Online models stay off while the household privacy level is Local only.");
+    expect(within(hint).getByRole("link")).toHaveAttribute("href", "/settings/privacy?online-ai=on");
   });
 
   it("a successful delete clears the hint; a failed delete keeps it", async () => {

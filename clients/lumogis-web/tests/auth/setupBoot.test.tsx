@@ -10,11 +10,12 @@
 // and a real browser (tests/e2e/setup_first_admin.spec.ts).
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 
 import { ApiClient } from "../../src/api/client";
+import { STARTUP_HELP_URL } from "../../src/copy/startup";
 import { AccessTokenStore } from "../../src/api/tokens";
 import {
   AuthProvider,
@@ -23,7 +24,14 @@ import {
   useAuth,
   useUser,
 } from "../../src/auth/AuthProvider";
-import { __resetClientStateBoundaryForTests } from "../../src/auth/clientStateBoundary";
+import {
+  __resetClientStateBoundaryForTests,
+  LAST_SIGNED_IN_USER_KEY,
+  OWN_SIGN_IN_KEY,
+} from "../../src/auth/clientStateBoundary";
+import { markSignOutPending } from "../../src/api/pendingSignOut";
+import { getDraft, makeChatDraftKey, setDraft } from "../../src/pwa/drafts";
+import { restorePlatform, stubPlatform } from "../helpers/platformStub";
 
 function jsonResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -269,6 +277,107 @@ describe("setup boot (LUM-981)", () => {
     expect(screen.getByTestId("who").textContent).toBe("alice@home.lan|user");
   });
 
+  // LUM-1058 — the starting page stops promising after 150 s. Playwright is skipped for this
+  // (it needs Core down for 150 s on a shared stack); these drive the real AuthProvider,
+  // RequireAuth and getSetupStatus against a stubbed fetch, which is the same code path.
+  describe("starting page after a stall", () => {
+    const STALLED = /Lumogis has not started yet/;
+    const unreachable = () => jsonResponse(503, { detail: "starting" });
+    const advance = async (ms: number) => {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    };
+
+    it("B1 says only 'still starting' until 150 s", async () => {
+      vi.useFakeTimers();
+      boot({ refresh: REFRESH_401, status: unreachable });
+      await advance(0);
+      expect(screen.getByText(STARTING_TEXT)).toBeTruthy();
+      await advance(149_000);
+      expect(screen.getByText(STARTING_TEXT)).toBeTruthy();
+      expect(screen.queryByText(STALLED)).toBeNull();
+      expect(screen.queryByRole("link", { name: "What to check" })).toBeNull();
+    });
+
+    it("B2 at 150 s names the log, the command and the help link", async () => {
+      vi.useFakeTimers();
+      boot({ refresh: REFRESH_401, status: unreachable });
+      await advance(0); // the splash mounts, its timer starts
+      await advance(150_000);
+      const region = screen.getByRole("status");
+      expect(region.textContent).toMatch(STALLED);
+      expect(region.textContent).toContain("docker compose logs orchestrator | tail -20");
+      const link = within(region).getByRole("link", { name: "What to check" });
+      expect(link.getAttribute("href")).toBe(STARTUP_HELP_URL);
+      expect(link.getAttribute("target")).toBe("_blank");
+      expect(screen.queryByRole("heading", { name: "Sign in" })).toBeNull();
+      expect(screen.queryByText("SETUP")).toBeNull();
+    });
+
+    it("B3 keeps checking: an answer after the stall shows the sign-in form", async () => {
+      vi.useFakeTimers();
+      let up = false;
+      boot({ refresh: REFRESH_401, status: () => (up ? jsonResponse(200, { needs_setup: false }) : unreachable()) });
+      await advance(0); // the splash mounts, its timer starts
+      await advance(150_000);
+      expect(screen.getByText(STALLED)).toBeTruthy();
+      up = true;
+      await advance(5000);
+      expect(screen.getByRole("heading", { name: "Sign in" })).toBeTruthy();
+      expect(screen.queryByText(STALLED)).toBeNull();
+    });
+
+    it("B4 a session found by a later poll signs the visitor in", async () => {
+      vi.useFakeTimers();
+      let refreshes = 0;
+      let calls = 0;
+      boot({
+        refresh: () => {
+          refreshes += 1;
+          return refreshes <= 31
+            ? REFRESH_401()
+            : jsonResponse(200, { access_token: "ax-1", token_type: "bearer", expires_in: 900, user: ME_USER });
+        },
+        status: () => {
+          calls += 1;
+          return unreachable();
+        },
+      });
+      await advance(0); // the splash mounts, its timer starts
+      await advance(150_000);
+      expect(screen.getByText(STALLED)).toBeTruthy();
+      expect(calls).toBeGreaterThan(5);
+      await advance(5000);
+      for (let i = 0; i < 10 && !screen.queryByTestId("who"); i += 1) {
+        await advance(100);
+      }
+      expect(screen.getByTestId("who").textContent).toBe("alice@home.lan|user");
+    });
+
+    it("B7 an offline device is told so, not sent to the log, and the text follows the network", async () => {
+      vi.useFakeTimers();
+      const onLine = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+      try {
+        boot({ refresh: REFRESH_401, status: unreachable });
+        await advance(0); // the splash mounts, its timer starts
+      await advance(150_000);
+        const region = screen.getByRole("status");
+        expect(region.textContent).toContain("This device is not connected to a network");
+        expect(region.textContent).not.toContain("docker compose logs");
+        expect(screen.queryByRole("link", { name: "What to check" })).toBeNull();
+        onLine.mockReturnValue(true);
+        await act(async () => {
+          window.dispatchEvent(new Event("online"));
+        });
+        expect(screen.getByText(STALLED)).toBeTruthy();
+        expect(screen.getByRole("link", { name: "What to check" })).toBeTruthy();
+      } finally {
+        onLine.mockRestore();
+      }
+    });
+  });
+
   it("W7 leaveSetup() from /setup lands on the sign-in form, not back on /setup", async () => {
     boot({ refresh: REFRESH_401, status: STATUS(true) });
     await screen.findByText("SETUP");
@@ -313,5 +422,138 @@ describe("setup boot (LUM-981)", () => {
     });
     await waitFor(() => expect(screen.getByTestId("who").textContent).toBe("alice@home.lan|user"));
     expect(screen.getByTestId("removed").textContent).toBe("undefined");
+  });
+});
+
+describe("iPhone Home Screen app boot (LUM-1215)", () => {
+  const OWN_SIGN_IN_TEXT = /This app has its own sign-in\. You only do this once\./;
+  const SESSION = () =>
+    jsonResponse(200, { access_token: "ax-1", token_type: "bearer", expires_in: 900, user: ME_USER });
+  // The copied cookie would renew fine, which is exactly what must not happen.
+  const script = (status: Script["status"] = STATUS(false)): Script => ({
+    refresh: SESSION,
+    status,
+    login: SESSION,
+  });
+  const refreshed = (calls: Call[]) => calls.some((c) => c.path === "/api/v1/auth/refresh");
+  const signedIn = () =>
+    waitFor(() => expect(screen.getByTestId("who").textContent).toBe("alice@home.lan|user"));
+
+  async function signIn(): Promise<void> {
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText(/email/i), "alice@home.lan");
+    await user.type(screen.getByLabelText(/password/i), "correct-horse-battery");
+    await user.click(screen.getByRole("button", { name: /sign in/i }));
+    await signedIn();
+  }
+
+  beforeEach(() => stubPlatform("iphone", { standalone: true }));
+  afterEach(() => restorePlatform());
+
+  it("11 shows the sign-in form and never uses the copied sign-in", async () => {
+    const { calls } = boot(script());
+    await signInHeading();
+    expect(refreshed(calls)).toBe(false);
+    expect(screen.getByText(OWN_SIGN_IN_TEXT)).toHaveTextContent("Your iPhone or iPad can save the password");
+    // "Only once" would not be true for a sign-in that ends with the app.
+    await userEvent.setup().click(screen.getByText("Keep me signed in"));
+    expect(screen.queryByText(OWN_SIGN_IN_TEXT)).toBeNull();
+  });
+
+  it("explains the extra sign-in only until it was made in the app, and only there", async () => {
+    const noSession: Script = { ...script(), refresh: () => jsonResponse(401, {}) };
+    localStorage.setItem(OWN_SIGN_IN_KEY, "1");
+    boot(noSession);
+    await signInHeading();
+    expect(screen.queryByText(OWN_SIGN_IN_TEXT)).toBeNull();
+    cleanup();
+
+    localStorage.removeItem(OWN_SIGN_IN_KEY);
+    stubPlatform("iphone", { standalone: false });
+    boot(noSession);
+    await signInHeading();
+    expect(screen.queryByText(OWN_SIGN_IN_TEXT)).toBeNull();
+  });
+
+  it("does not send an old unsent sign-out, which would end the browser's sign-in", async () => {
+    markSignOutPending();
+    const { calls } = boot(script());
+    await signInHeading();
+    expect(calls.map((c) => c.path)).toEqual(["/api/v1/setup/status"]);
+  });
+
+  it("12 sends an unclaimed install to /setup without refreshing", async () => {
+    const { calls } = boot(script(STATUS(true)));
+    await screen.findByText("SETUP");
+    expect(refreshed(calls)).toBe(false);
+  });
+
+  it("12 waits for a Core that is still starting, then shows the form, without refreshing", async () => {
+    vi.useFakeTimers();
+    let up = false;
+    const { calls } = boot(
+      script(() => (up ? jsonResponse(200, { needs_setup: false }) : jsonResponse(503, { detail: "starting" }))),
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getByText(STARTING_TEXT)).toBeTruthy();
+    up = true;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(screen.getByRole("heading", { name: "Sign in" })).toBeTruthy();
+    expect(refreshed(calls)).toBe(false);
+  });
+
+  it("13 an app from before the update asks once and keeps the member's drafts", async () => {
+    localStorage.setItem(LAST_SIGNED_IN_USER_KEY, ME_USER.id);
+    await setDraft(makeChatDraftKey("t1"), "half a sentence");
+    const { calls } = boot(script());
+    await signInHeading();
+    expect(refreshed(calls)).toBe(false);
+    await signIn();
+    expect(await getDraft(makeChatDraftKey("t1"))).toBe("half a sentence");
+  });
+
+  it("14 after a sign-in in the app, the next start renews it", async () => {
+    boot(script());
+    await signInHeading();
+    await signIn();
+    cleanup();
+    const { calls } = boot(script());
+    await signedIn();
+    expect(refreshed(calls)).toBe(true);
+  });
+
+  it("an adopted session (invite or first setup) counts as made in the app", async () => {
+    function Adopt(): JSX.Element {
+      const { adoptSession } = useAuth();
+      return (
+        <button
+          type="button"
+          onClick={() =>
+            adoptSession({ access_token: "ax-1", token_type: "bearer", expires_in: 900, user: ME_USER })
+          }
+        >
+          adopt
+        </button>
+      );
+    }
+    render(
+      <AuthProvider skipRefreshOnMount>
+        <Adopt />
+      </AuthProvider>,
+    );
+    globalThis.fetch = (async () => jsonResponse(200, ME_USER)) as typeof fetch;
+    await userEvent.setup().click(screen.getByRole("button", { name: "adopt" }));
+    expect(localStorage.getItem(OWN_SIGN_IN_KEY)).toBe("1");
+  });
+
+  it("15 an installed Android app renews as before", async () => {
+    stubPlatform("android", { standalone: true });
+    const { calls } = boot(script());
+    await signedIn();
+    expect(refreshed(calls)).toBe(true);
   });
 });

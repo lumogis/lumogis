@@ -1,7 +1,7 @@
 # ADR-243: Account-state changes cascade to every credential; access and refresh JWTs kept apart
 **Status:** Finalised
 **Created:** 2026-11-08
-**Last updated:** 2026-11-08
+**Last updated:** 2026-12-25
 **Decided by:** claude-opus-5-5 (exploration (LUM-885)), revised at plan review arbitration R1
 **Finalised by:** verification 2026-11-08 (claude-opus-5-5)
 **Linear:** LUM-885 (child of LUM-883, security audit #2)
@@ -37,6 +37,10 @@ Constraints: no new services or migrations; reuse the ADR 017 and ADR 041 cascad
    - `docker-entrypoint.sh` self-heals the compose case: it writes a generated `JWT_REFRESH_SECRET` to `.env` when auth is on and the key is missing or a placeholder, and exports the `.env` value for the current run (also on a restart that kept a stale environment). It follows Python's precedence exactly (a non-empty `LUMOGIS_JWT_REFRESH_SECRET` wins and is never overridden), never exports a value it failed to persist, and leaves `.env` forms it does not parse to compose and the boot gate.
    - `make doctor` reports a missing, placeholder or shared refresh secret with auth on, before an upgrade restart.
    - LibreChat keeps sharing `JWT_REFRESH_SECRET` by default; `LUMOGIS_JWT_REFRESH_SECRET` separates the two.
+
+### Amendment 2026-12-25: password-reset links are a covered kind
+
+Whenever the one door revokes sessions it also cancels the member's open password-reset links and drops the reset mail still waiting for their address (ADR 209). Password changes, disabling, demotion, deletion and "sign out everywhere" inherit it; a promotion or a change between member and guest signs nobody out and leaves a link alone. Lock order for account work: the `users` row first, then the reset tables.
 
 ## Alternatives Considered
 
@@ -74,3 +78,4 @@ Constraints: no new services or migrations; reuse the ADR 017 and ADR 041 cascad
 - 2026-11-08: Revised during plan review (round 1) — added unredeemed invites to the cascade and a creator check at redeem; single-user `default` exception for the MCP owner check; helper bumps `tv` first; entrypoint mirrors Python's refresh-secret precedence; doctor check. No earlier decision overturned.
 - 2026-11-08: Finalised by verification — implementation confirmed decision. Numbered 243 because 241 and 242 are claimed by the unmerged `agent/lum-877` and `agent/lum-886`; merge review re-checks numbering at merge.
 - 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-25: Amended: password-reset links and waiting reset mail join the cascade.

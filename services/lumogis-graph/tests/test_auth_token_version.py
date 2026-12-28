@@ -36,6 +36,7 @@ def _auth_on(monkeypatch):
     monkeypatch.setenv("AUTH_ENABLED", "true")
     monkeypatch.setenv("AUTH_SECRET", SECRET)
     monkeypatch.delenv("LUMOGIS_REQUIRE_TV_CLAIM", raising=False)
+    monkeypatch.delenv("LUMOGIS_REQUIRE_SID_REVOCATION_CHECK", raising=False)
     monkeypatch.delenv("GRAPH_ADMIN_TOKEN", raising=False)
 
 
@@ -182,6 +183,64 @@ def test_verify_lookup_is_parameterised(mock_metadata_store):
     ]
 
 
+# ---------------------------------------------------------------------------
+# The ``sid`` check (LUM-955)
+# ---------------------------------------------------------------------------
+
+
+def test_verify_accepts_sid_of_a_live_session(mock_metadata_store):
+    import auth
+
+    mock_metadata_store.token_versions = {"u1": 0}
+    mock_metadata_store.live_sessions = {("s1", "u1")}
+    assert auth._verify_token(_token(sid="s1")) is not None
+    assert mock_metadata_store.fetched[-1][1] == ("s1", "u1")
+
+
+def test_verify_rejects_sid_of_an_ended_or_foreign_session(mock_metadata_store):
+    import auth
+
+    mock_metadata_store.token_versions = {"u1": 0, "u2": 0}
+    mock_metadata_store.live_sessions = {("s1", "u1")}
+    assert auth._verify_token(_token(sid="gone")) is None
+    assert auth._verify_token(_token(sub="u2", sid="s1")) is None
+
+
+def test_verify_rejects_sid_when_no_family_row_is_live(mock_metadata_store):
+    import auth
+
+    mock_metadata_store.token_versions = {"u1": 0}
+    inner = mock_metadata_store.fetch_one
+    mock_metadata_store.fetch_one = lambda q, p=None: (
+        {"family_live": False} if "AS family_live" in q else inner(q, p)
+    )
+    assert auth._verify_token(_token(sid="s1")) is None
+
+
+def test_sid_check_can_be_turned_off(mock_metadata_store, monkeypatch):
+    import auth
+
+    monkeypatch.setenv("LUMOGIS_REQUIRE_SID_REVOCATION_CHECK", "false")
+    mock_metadata_store.token_versions = {"u1": 0}
+    assert auth._verify_token(_token(sid="gone")) is not None
+
+
+def test_sid_lookup_error_is_unavailable(mock_metadata_store):
+    import auth
+
+    mock_metadata_store.token_versions = {"u1": 0}
+    inner = mock_metadata_store.fetch_one
+
+    def _boom(query, params=None):
+        if "AS family_live" in query:
+            raise RuntimeError("postgres down")
+        return inner(query, params)
+
+    mock_metadata_store.fetch_one = _boom
+    with pytest.raises(auth.TokenCheckUnavailable):
+        auth._verify_token(_token(sid="s1"))
+
+
 def test_auth_module_imports_jwt_at_top_level():
     import auth
 
@@ -217,19 +276,27 @@ def test_graph_pyjwt_floor_matches_core():
 # ---------------------------------------------------------------------------
 
 
-def _stats_app() -> TestClient:
-    import graph.viz_routes
+def _probe_app() -> TestClient:
+    """Test-local app: the real middleware in front of two stub routes.
+
+    A member read (``GET /graph/probe``) and an admin route (``GET /kg/probe``).
+    Real handlers are not used: ``/graph/health`` is itself admin-token-gated and
+    reads Postgres, and ``/kg/settings`` reads ``kg_settings``, so either could
+    fail for reasons other than the middleware under test. ``_requires_admin``
+    decides by path and method only, so the stub paths hit the same branches.
+    """
     from auth import auth_middleware
+    from fastapi import APIRouter
 
-    app = FastAPI()
-    app.middleware("http")(auth_middleware)
-    app.include_router(graph.viz_routes.router)
-    return TestClient(app)
+    router = APIRouter()
 
+    @router.get("/graph/probe")
+    def _graph_probe():
+        return {"ok": True}
 
-def _mgm_app() -> TestClient:
-    from auth import auth_middleware
-    from routes.mgm import router
+    @router.get("/kg/probe")
+    def _kg_probe():
+        return {"ok": True}
 
     app = FastAPI()
     app.middleware("http")(auth_middleware)
@@ -239,39 +306,39 @@ def _mgm_app() -> TestClient:
 
 def test_valid_bearer_reaches_graph_read_route(mock_metadata_store):
     mock_metadata_store.token_versions = {"u1": 0}
-    client = _stats_app()
-    ok = client.get("/graph/stats", headers=_bearer(_token(role="user")))
+    client = _probe_app()
+    ok = client.get("/graph/probe", headers=_bearer(_token(role="user")))
     assert ok.status_code == 200
-    assert "node_count" in ok.json()
+    assert ok.json() == {"ok": True}
 
     mock_metadata_store.token_versions = {"u1": 1}  # negative control
-    assert client.get("/graph/stats", headers=_bearer(_token(role="user"))).status_code == 401
+    assert client.get("/graph/probe", headers=_bearer(_token(role="user"))).status_code == 401
 
 
-def test_stale_tv_gets_401_on_mgm(mock_metadata_store):
-    client = _mgm_app()
+def test_stale_tv_gets_401_on_admin_route(mock_metadata_store):
+    client = _probe_app()
     tok = _token(sub="admin-1", role="admin")
     mock_metadata_store.token_versions = {"admin-1": 1}
-    assert client.get("/mgm", headers=_bearer(tok)).status_code == 401
+    assert client.get("/kg/probe", headers=_bearer(tok)).status_code == 401
     mock_metadata_store.token_versions = {"admin-1": 0}
-    assert client.get("/mgm", headers=_bearer(tok)).status_code == 200
+    assert client.get("/kg/probe", headers=_bearer(tok)).status_code == 200
 
 
-def test_demoted_admin_loses_mgm_immediately(mock_metadata_store):
-    client = _mgm_app()
+def test_demoted_admin_loses_admin_route_immediately(mock_metadata_store):
+    client = _probe_app()
     tok = _token(sub="admin-1", role="admin")
     mock_metadata_store.token_versions = {"admin-1": 0}
-    assert client.get("/mgm", headers=_bearer(tok)).status_code == 200
+    assert client.get("/kg/probe", headers=_bearer(tok)).status_code == 200
     mock_metadata_store.token_versions["admin-1"] = 1  # Core's bump on demotion
-    assert client.get("/mgm", headers=_bearer(tok)).status_code == 401
+    assert client.get("/kg/probe", headers=_bearer(tok)).status_code == 401
 
 
-def test_tv_lookup_error_is_503_on_mgm(mock_metadata_store):
+def test_tv_lookup_error_is_503_on_admin_route(mock_metadata_store):
     def _boom(query, params=None):
         raise RuntimeError("postgres down")
 
     mock_metadata_store.fetch_one = _boom
-    resp = _mgm_app().get("/mgm", headers=_bearer(_token(sub="admin-1", role="admin")))
+    resp = _probe_app().get("/kg/probe", headers=_bearer(_token(sub="admin-1", role="admin")))
     assert resp.status_code == 503
     assert resp.json() == {"error": "auth check unavailable"}
 
@@ -291,7 +358,7 @@ def test_verify_runs_off_the_event_loop(mock_metadata_store):
         return inner(query, params)
 
     mock_metadata_store.fetch_one = _recording
-    resp = _stats_app().get("/graph/stats", headers=_bearer(_token()))
+    resp = _probe_app().get("/graph/probe", headers=_bearer(_token()))
     assert resp.status_code == 200
     assert seen and seen[0] is False
 
@@ -309,8 +376,6 @@ def test_requires_admin_real_paths():
             self.method = method
 
     admin = [
-        ("GET", "/mgm"),
-        ("GET", "/graph/assets/x"),
         ("GET", "/kg/settings"),
         ("POST", "/kg/settings"),
         ("DELETE", "/kg/settings/k"),
@@ -318,12 +383,15 @@ def test_requires_admin_real_paths():
         ("POST", "/kg/orphan-gc"),
         ("POST", "/graph/backfill"),
         ("POST", "/graph/backfill/temporal"),
+        ("POST", "/graph/temporal/retry-failed"),
         ("POST", "/codegraph/reindex"),
     ]
     member = [
-        ("GET", "/graph/stats"),
-        ("GET", "/graph/ego"),
         ("GET", "/graph/health"),
+        # The retired page and its scripts: no admin branch is left for them
+        # (they 404 now), so the old HTML exemption is gone, not a tautology.
+        ("GET", "/mgm"),
+        ("GET", "/graph/assets/x"),
         ("GET", "/kgx"),
         ("POST", "/api/graph/x"),  # the phantom prefix is gone
     ]

@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Proptagon Pty Ltd
-"""Read side of "What Lumogis knows": the entry list and "Mentioned in" (LUM-161).
+"""Read side of "What Lumogis knows": the entry list, "Mentioned in" and
+"Connections" (LUM-161, LUM-196).
 
-Postgres only, identical in every ``GRAPH_MODE`` (ADR 263). Two member-facing
+Postgres only, identical in every ``GRAPH_MODE`` (ADR 263). Three member-facing
 questions live here:
 
 * :func:`list_entities` — the entries the viewer may see, grouped by kind, with
@@ -11,6 +12,8 @@ questions live here:
   mention one entry, **limited to items the viewer can open**. That filter is
   the privacy boundary: Bob viewing Alice's shared entry never sees Alice's
   personal documents or chats, only what she shared with the household.
+* :func:`list_connections` — the other entries that appear in the same items as
+  one entry, counted over items the viewer can open only.
 
 The write side (rename, other names) is :mod:`services.entity_edit`.
 """
@@ -22,6 +25,10 @@ from typing import Literal
 from typing import Optional
 
 from auth import UserContext
+from models.api_v1 import EntityConnection
+from models.api_v1 import EntityConnectionCounts
+from models.api_v1 import EntityConnectionExample
+from models.api_v1 import EntityConnectionsResponse
 from models.api_v1 import EntityKindCounts
 from models.api_v1 import EntityListItem
 from models.api_v1 import EntityListResponse
@@ -323,6 +330,12 @@ def _mention_arms(
     that item); a relation whose item no longer exists or is not visible
     produces no row. The AI-tool arm has no item to join and is owner-only. So is
     the note arm: another member must not learn that a private note names an entry.
+
+    Three callers read different columns of the rows (all arms carry all of them):
+    :func:`list_mentions` reads ``kind, ref_id, display_name, file_path, summary,
+    mentioned_at``; :func:`list_mentions_since` also reads ``relation_id``;
+    :func:`list_connections` reads ``evidence_type`` and ``evidence_id`` to find the
+    other entries recorded on the same item.
     """
     fi_clause, fi_params = visible_filter(user, scope_filter=None, qualifier="fi")
     sv_clause, sv_params = visible_filter(user, scope_filter=None, qualifier="sv")
@@ -332,7 +345,8 @@ def _mention_arms(
         # joins re-apply visible_filter for the viewer.
         "(SELECT DISTINCT ON (er.id) 'document'::text AS kind, fi.id::text AS ref_id, "
         "fi.display_name AS display_name, fi.file_path AS file_path, "
-        "NULL::text AS summary, er.created_at AS mentioned_at, er.id AS relation_id "
+        "NULL::text AS summary, er.created_at AS mentioned_at, er.id AS relation_id, "
+        "er.evidence_type AS evidence_type, er.evidence_id AS evidence_id "
         "FROM entity_relations er "
         "JOIN file_index src ON src.user_id = er.user_id AND src.file_path = er.evidence_id "
         "  AND src.published_from IS NULL "
@@ -343,7 +357,8 @@ def _mention_arms(
         # chat
         "(SELECT DISTINCT ON (er.id) 'chat'::text AS kind, sv.session_id::text AS ref_id, "
         "NULL::text AS display_name, NULL::text AS file_path, "
-        "sv.summary AS summary, er.created_at AS mentioned_at, er.id AS relation_id "
+        "sv.summary AS summary, er.created_at AS mentioned_at, er.id AS relation_id, "
+        "er.evidence_type AS evidence_type, er.evidence_id AS evidence_id "
         "FROM entity_relations er "
         "JOIN sessions src ON src.session_id::text = er.evidence_id "
         "  AND src.user_id = er.user_id AND src.published_from IS NULL "
@@ -365,7 +380,8 @@ def _mention_arms(
         arms.append(
             "(SELECT 'ai_tool'::text AS kind, er.evidence_id AS ref_id, "
             "NULL::text AS display_name, NULL::text AS file_path, NULL::text AS summary, "
-            "er.created_at AS mentioned_at, er.id AS relation_id "
+            "er.created_at AS mentioned_at, er.id AS relation_id, "
+            "er.evidence_type AS evidence_type, er.evidence_id AS evidence_id "
             "FROM entity_relations er "
             "WHERE er.evidence_type = 'MEMORY' AND er.source_id = %s AND er.user_id = %s)"
         )
@@ -374,7 +390,8 @@ def _mention_arms(
             "(SELECT 'note'::text AS kind, c.id::text AS ref_id, "
             "c.title AS display_name, NULL::text AS file_path, "
             "left(c.text, 2000) AS summary, er.created_at AS mentioned_at, "
-            "er.id AS relation_id "
+            "er.id AS relation_id, "
+            "er.evidence_type AS evidence_type, er.evidence_id AS evidence_id "
             "FROM entity_relations er "
             "JOIN captures c ON c.user_id = er.user_id AND c.id::text = er.evidence_id "
             "WHERE er.evidence_type = 'NOTE' AND er.source_id = %s AND er.user_id = %s)"
@@ -501,3 +518,186 @@ def list_mentions_since(
         )
         for r in rows
     ]
+
+
+# ── connections ──────────────────────────────────────────────────────────────
+
+CONNECTIONS_CAP = 50
+CONNECTION_EXAMPLES = 3
+
+
+def _connections_ctes(user: UserContext, row: dict) -> tuple[str, tuple]:
+    """The shared ``WITH`` block of both connection queries, with its params.
+
+    ``m`` is the head's items the viewer can open (:func:`_mention_arms`), ``hm``
+    one row per item, ``pairs`` the other entries the **same member** recorded on
+    the same item, ``nb`` each such entry mapped to the row the viewer sees. Built
+    once so queries A and B cannot drift.
+
+    The SQL is adjacent string literals: no ``--`` comments and no apostrophes in
+    the text (a ``--`` would comment out the rest of the joined line).
+    """
+    head_id = str(row["entity_id"])
+    source_id = str(row.get("published_from") or row["entity_id"])
+    owner = row["user_id"]
+    is_owner_view = owner == user.user_id
+    m_sql, m_params = _mention_arms(
+        user, source_id=source_id, owner=owner, is_owner_view=is_owner_view
+    )
+    vis, vis_p = visible_filter(user, scope_filter=None, qualifier="e")
+    hid, hid_p = not_hidden_sql(user.user_id, qualifier="e")
+    nb_where = "WHERE " + vis + " AND " + hid + " AND (e.is_staged IS NOT TRUE) "
+    sql = (
+        "WITH m AS (" + m_sql + "), "
+        # One row per item the viewer can open; a head with two relation types on
+        # one item is one row. Only short columns travel on from here.
+        "hm AS (SELECT DISTINCT ON (m.kind, m.ref_id) "
+        "m.kind, m.ref_id, m.evidence_type, m.evidence_id, m.mentioned_at "
+        "FROM m WHERE m.kind IN ('document', 'chat', 'note') "
+        "ORDER BY m.kind, m.ref_id, m.mentioned_at DESC), "
+        # SCOPE-EXEMPT: relations read by (evidence item, owner); the item side is
+        # filtered for the viewer by _mention_arms, the entry side by nb. Other
+        # entries the same member recorded on the same item.
+        "pairs AS (SELECT nr.source_id AS n_source, hm.kind, hm.ref_id, "
+        "GREATEST(hm.mentioned_at, nr.created_at) AS shared_at "
+        "FROM hm JOIN entity_relations nr "
+        "ON nr.evidence_id = hm.evidence_id AND nr.evidence_type = hm.evidence_type "
+        "AND nr.user_id = %s "
+        "WHERE nr.source_id <> %s::uuid), "
+        "ns AS (SELECT DISTINCT n_source FROM pairs), "
+        # Each neighbour source as the row the viewer sees: the source row wins
+        # (pref 0) over the household copy (pref 1), so an owner sees it once.
+        "nb AS (SELECT DISTINCT ON (c.n_source) c.n_source, c.entity_id, c.name, "
+        "c.entity_type, c.kind FROM ("
+        "SELECT ns.n_source, e.entity_id, e.name, e.entity_type, "
+        + KIND_SQL
+        + " AS kind, 0 AS pref FROM ns JOIN entities e ON e.entity_id = ns.n_source "
+        + nb_where
+        + "UNION ALL "
+        "SELECT ns.n_source, e.entity_id, e.name, e.entity_type, "
+        + KIND_SQL
+        + " AS kind, 1 AS pref FROM ns JOIN entities e "
+        "ON e.published_from = ns.n_source AND e.scope = 'shared' "
+        + nb_where
+        # The viewer's own household copy is never shown (the list collapses it
+        # too); a staged source must not bring it back as a fallback.
+        + "AND e.user_id <> %s "
+        ") c WHERE c.entity_id <> %s::uuid AND c.entity_id <> %s::uuid "
+        "ORDER BY c.n_source, c.pref, c.entity_id) "
+    )
+    # Param order follows the SQL text: m, pairs (owner, source), nb twice (the
+    # second with the viewer), head.
+    viewer = user.user_id
+    params = (
+        *m_params,
+        owner,
+        source_id,
+        *vis_p,
+        *hid_p,
+        *vis_p,
+        *hid_p,
+        viewer,
+        head_id,
+        source_id,
+    )
+    return sql, params
+
+
+# Ordering is by shared items, then recency. If entries that appear everywhere (a
+# household name in every document) push useful connections below the cap, add a
+# live PMI term (one more aggregate: items per entry). Ordering by the graph's
+# ``edge_scores`` was rejected: it varies with the graph mode and the week (LUM-196).
+# This query runs live on every page view; if it passes about 50 ms at the 95th
+# percentile on a real household, precompute per-member co-occurrence instead.
+def list_connections(
+    user: UserContext,
+    entity_id: str,
+    *,
+    limit: int = 25,
+) -> Optional[EntityConnectionsResponse]:
+    """Entries that appear with this one in items ``user`` can open; ``None`` → 404.
+
+    Counts only items the viewer can open, so an entry reachable only through
+    another member's private item is not returned at all (its name cannot leak).
+    Postgres only, identical in every ``GRAPH_MODE``. Raises
+    :class:`EntityStoreUnavailable` when a query fails.
+    """
+    if not 1 <= limit <= CONNECTIONS_CAP:
+        raise ValueError(f"invalid limit={limit!r}")
+    try:
+        row = resolve_viewable_entity(user, entity_id)
+    except Exception:  # noqa: BLE001 — head lookup failure answers 404, as list_mentions
+        _log.warning(
+            "kg.list_connections: head lookup failed entity_id=%s", entity_id, exc_info=True
+        )
+        return None
+    if row is None:
+        return None
+
+    ctes, ctes_params = _connections_ctes(user, row)
+    ms = config.get_metadata_store()
+    item_key = "p.kind || ':' || p.ref_id"
+    try:
+        rows = ms.fetch_all(
+            ctes + "SELECT nb.n_source, nb.entity_id, nb.name, nb.entity_type, nb.kind, "
+            f"count(DISTINCT {item_key}) FILTER (WHERE p.kind = 'document') AS document, "
+            f"count(DISTINCT {item_key}) FILTER (WHERE p.kind = 'chat') AS chat, "
+            f"count(DISTINCT {item_key}) FILTER (WHERE p.kind = 'note') AS note, "
+            f"count(DISTINCT {item_key}) AS total_shared, "
+            "max(p.shared_at) AS last_shared_at, count(*) OVER () AS total "
+            "FROM pairs p JOIN nb ON nb.n_source = p.n_source "
+            "GROUP BY nb.n_source, nb.entity_id, nb.name, nb.entity_type, nb.kind "
+            "ORDER BY total_shared DESC, last_shared_at DESC NULLS LAST, "
+            "lower(nb.name), nb.entity_id LIMIT %s",
+            (*ctes_params, limit),
+        )
+        total = int(rows[0]["total"]) if rows else 0
+        example_rows: list[dict] = []
+        if rows:
+            example_rows = ms.fetch_all(
+                ctes + "SELECT x.n_source, x.kind, x.ref_id, x.shared_at, "
+                "t.display_name, t.file_path, t.summary FROM ("
+                "SELECT p.n_source, p.kind, p.ref_id, max(p.shared_at) AS shared_at, "
+                "row_number() OVER (PARTITION BY p.n_source "
+                "ORDER BY max(p.shared_at) DESC, p.kind, p.ref_id) AS rn "
+                "FROM pairs p WHERE p.n_source = ANY(%s::uuid[]) "
+                "GROUP BY p.n_source, p.kind, p.ref_id) x "
+                "JOIN LATERAL (SELECT m.display_name, m.file_path, m.summary FROM m "
+                "WHERE m.kind = x.kind AND m.ref_id = x.ref_id LIMIT 1) t ON true "
+                "WHERE x.rn <= %s ORDER BY x.n_source, x.rn",
+                (*ctes_params, [str(r["n_source"]) for r in rows], CONNECTION_EXAMPLES),
+            )
+    except Exception as exc:  # noqa: BLE001
+        _log.warning("kg.list_connections: query failed entity_id=%s", entity_id, exc_info=True)
+        raise EntityStoreUnavailable("connections unavailable") from exc
+
+    examples: dict[str, list[EntityConnectionExample]] = {}
+    for x in example_rows:
+        examples.setdefault(str(x["n_source"]), []).append(
+            EntityConnectionExample(
+                kind=x["kind"],
+                ref_id=str(x["ref_id"]),
+                title=_mention_title(x["kind"], x),
+                shared_at=x["shared_at"],
+            )
+        )
+    connections = [
+        EntityConnection(
+            entity_id=str(r["entity_id"]),
+            name=r["name"],
+            type=r.get("entity_type"),
+            kind=r["kind"],
+            shared=EntityConnectionCounts(
+                document=int(r["document"] or 0),
+                chat=int(r["chat"] or 0),
+                note=int(r["note"] or 0),
+            ),
+            total_shared=int(r["total_shared"]),
+            last_shared_at=r.get("last_shared_at"),
+            examples=examples.get(str(r["n_source"]), []),
+        )
+        for r in rows
+    ]
+    return EntityConnectionsResponse(
+        connections=connections, total=total, truncated=total > len(connections)
+    )

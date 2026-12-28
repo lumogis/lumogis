@@ -127,4 +127,18 @@ describe("AttachmentChips (LUM-1017 W5)", () => {
     expect(img).toHaveAttribute("alt", "");
     expect(within(li).getAllByRole("button")).toHaveLength(1);
   });
+
+  // LUM-1030 W4: a Library chip has no file and no size.
+  it("a ready Library chip renders no size text", () => {
+    render(
+      <AttachmentChips
+        chips={[chip({ file: undefined, documentId: 5, size: 0, isImage: false, name: "Lease.pdf", info: info({ kind: "document", filename: "Lease.pdf", size_bytes: 0 }) })]}
+        onRemove={() => {}}
+        onRetry={() => {}}
+      />,
+    );
+    const li = screen.getByTestId("attachment-chip");
+    expect(li).toHaveTextContent("Lease.pdf");
+    expect(li.querySelector(".sr-only")).toBeNull();
+  });
 });

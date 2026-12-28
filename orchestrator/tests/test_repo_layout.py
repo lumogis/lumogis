@@ -26,6 +26,7 @@ _ROOT = find_repo_root()
 _ROOT_COMPOSE = {
     "docker-compose.yml",
     "docker-compose.activepieces.yml",
+    "docker-compose.cleaner.yml",
     "docker-compose.dev.yml",
     "docker-compose.egress.yml",
     "docker-compose.falkordb.yml",
@@ -34,6 +35,7 @@ _ROOT_COMPOSE = {
     "docker-compose.graph.yml",
     "docker-compose.litellm.yml",
     "docker-compose.playwright.yml",
+    "docker-compose.searxng.yml",
     "docker-compose.stt.yml",
     "docker-compose.override.yml.linux",
     "docker-compose.override.yml.macos",

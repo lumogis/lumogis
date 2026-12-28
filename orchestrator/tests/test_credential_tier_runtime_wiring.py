@@ -247,7 +247,7 @@ def test_llm_key_resolves_from_the_household_tier(store, auth_on):
 def test_a_household_llm_model_is_also_offered_not_just_resolvable(store, auth_on):
     """Resolution without availability is not a fix.
 
-    ``is_model_enabled`` consults ``has_credential`` and ``/v1/models``
+    ``is_model_enabled`` consults ``key_tier`` and ``/v1/models``
     consults ``get_user_credentials_snapshot``. Had those kept reading the
     per-user tier only, a household key would decrypt correctly at chat
     time while the model was filtered out of the picker -- usable in
@@ -260,7 +260,7 @@ def test_a_household_llm_model_is_also_offered_not_just_resolvable(store, auth_o
 
     ct.household_put_payload(LLM_ANTHROPIC, {"api_key": "sk-household"}, actor=_HOUSEHOLD_ACTOR)
 
-    assert llm_connector_map.has_credential(_MEMBER, "ANTHROPIC_API_KEY") is True
+    assert llm_connector_map.key_tier(_MEMBER, "ANTHROPIC_API_KEY") == "household"
     assert LLM_ANTHROPIC in llm_connector_map.get_user_credentials_snapshot(_MEMBER)
 
 
@@ -342,7 +342,7 @@ def test_a_disabled_user_llm_row_hides_the_model_even_with_a_shared_key(store, a
 
     Both availability paths are asserted: ``get_user_credentials_snapshot``
     (what ``/v1/models`` and ``GET /api/v1/models`` consult) and
-    ``has_credential`` (what ``is_model_enabled`` falls back to without a
+    ``key_tier`` (what ``is_model_enabled`` falls back to without a
     snapshot). Either one alone would leave the other offering the model.
     """
     from connectors.registry import LLM_ANTHROPIC
@@ -358,7 +358,7 @@ def test_a_disabled_user_llm_row_hides_the_model_even_with_a_shared_key(store, a
     with pytest.raises(ccs.ConnectorNotConfigured, match="disabled"):
         ct.resolve_runtime_credential(_MEMBER, LLM_ANTHROPIC)
     assert LLM_ANTHROPIC not in llm_connector_map.get_user_credentials_snapshot(_MEMBER)
-    assert llm_connector_map.has_credential(_MEMBER, "ANTHROPIC_API_KEY") is False
+    assert llm_connector_map.key_tier(_MEMBER, "ANTHROPIC_API_KEY") == "disabled"
 
 
 @pytest.mark.parametrize("tier", ["household", "system"])
@@ -374,7 +374,7 @@ def test_an_enabled_user_llm_row_is_still_offered_next_to_a_shared_key(store, au
 
     assert llm_connector_map.effective_api_key(_MEMBER, "ANTHROPIC_API_KEY") == "sk-mine"
     assert LLM_ANTHROPIC in llm_connector_map.get_user_credentials_snapshot(_MEMBER)
-    assert llm_connector_map.has_credential(_MEMBER, "ANTHROPIC_API_KEY") is True
+    assert llm_connector_map.key_tier(_MEMBER, "ANTHROPIC_API_KEY") == "user"
 
 
 def test_a_disabled_row_is_only_hidden_for_its_own_user(store, auth_on):
@@ -389,7 +389,7 @@ def test_a_disabled_row_is_only_hidden_for_its_own_user(store, auth_on):
     _disable(_MEMBER, LLM_ANTHROPIC)
 
     assert LLM_ANTHROPIC in llm_connector_map.get_user_credentials_snapshot("bob")
-    assert llm_connector_map.has_credential("bob", "ANTHROPIC_API_KEY") is True
+    assert llm_connector_map.key_tier("bob", "ANTHROPIC_API_KEY") == "household"
 
 
 @pytest.mark.parametrize("tier", ["household", "system"])
@@ -542,3 +542,225 @@ def test_runtime_tier_from_records_agrees_with_the_resolver(
         env_fallback=env,
     )
     assert predicted == resolver_tier
+
+
+# ---------------------------------------------------------------------------
+# LUM-928 -- one key walk for "is this model on?" and the key resolver
+# ---------------------------------------------------------------------------
+
+
+def _resolver_serves(auth_on: bool, caller: str | None, api_key_env: str) -> bool:
+    """Would chat get a key? The reference the availability walk must equal.
+
+    With sign-in on and no caller, ``config.get_llm_provider`` raises
+    ``TypeError`` before the resolver runs, although ``effective_api_key(None, …)``
+    alone would walk the shared tiers. A switched-off row raises
+    ``ConnectorNotConfigured`` too (``ccs.disabled_error``).
+    """
+    from services import connector_credentials as ccs
+    from services import llm_connector_map
+
+    if auth_on and not caller:
+        return False
+    try:
+        llm_connector_map.effective_api_key(caller, api_key_env)
+    except (ccs.ConnectorNotConfigured, ccs.CredentialUnavailable):
+        return False
+    return True
+
+
+def _seed_llm(user_row: str, household: bool, system: bool, env: bool, monkeypatch) -> None:
+    from connectors.registry import LLM_ANTHROPIC
+
+    from services import connector_credentials as ccs
+
+    if env:
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-env")
+    else:
+        monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    if household:
+        _put_shared("household", LLM_ANTHROPIC, {"api_key": "sk-h"})
+    if system:
+        _put_shared("system", LLM_ANTHROPIC, {"api_key": "sk-s"})
+    if user_row != "absent":
+        ccs.put_payload(_MEMBER, LLM_ANTHROPIC, {"api_key": "sk-u"}, actor="self")
+    if user_row == "disabled":
+        _disable(_MEMBER, LLM_ANTHROPIC)
+
+
+@pytest.mark.parametrize("auth_on", [False, True])
+@pytest.mark.parametrize("caller", [_MEMBER, None])
+@pytest.mark.parametrize("user_row", ["absent", "enabled", "disabled"])
+@pytest.mark.parametrize("household", [False, True])
+@pytest.mark.parametrize("system", [False, True])
+@pytest.mark.parametrize("env", [False, True])
+def test_key_tier_agrees_with_the_resolver(
+    store, monkeypatch, auth_on, caller, user_row, household, system, env
+):
+    """A1 -- every combination, both auth modes, with and without a caller.
+
+    ``key_tier`` is what ``is_model_enabled`` reads; ``effective_api_key`` is
+    what chat uses. A change to either that is not made to the other fails here.
+    Not covered on purpose: a DB error while reading records (``key_tier``
+    degrades to "none", the resolver raises) -- see ``test_llm_connector_map``.
+    """
+    from services import credential_tiers as ct
+    from services import llm_connector_map
+
+    monkeypatch.setenv("AUTH_ENABLED", "true" if auth_on else "false")
+    monkeypatch.setenv("AUTH_SECRET", "tier-wiring-secret")
+    monkeypatch.setenv("LUMOGIS_CREDENTIAL_KEY", _TEST_FERNET_KEY)
+    monkeypatch.delenv("LUMOGIS_CREDENTIAL_KEYS", raising=False)
+    _seed_llm(user_row, household, system, env, monkeypatch)
+
+    tier = llm_connector_map.key_tier(caller, "ANTHROPIC_API_KEY")
+    assert (tier in ct.SERVING_TIERS) == _resolver_serves(auth_on, caller, "ANTHROPIC_API_KEY")
+    if caller and tier in ct.SERVING_TIERS:
+        resolved = ct.resolve_runtime_credential(
+            caller, "llm_anthropic", fallback_env="ANTHROPIC_API_KEY"
+        )
+        assert tier == resolved.tier
+
+
+@pytest.mark.parametrize("auth_on", [False, True])
+@pytest.mark.parametrize("env", [False, True])
+def test_key_tier_agrees_with_the_resolver_for_an_unmapped_env(store, monkeypatch, auth_on, env):
+    """A1, unmapped half -- a vendor with no ``llm_*`` connector reads the env only."""
+    from services import credential_tiers as ct
+    from services import llm_connector_map
+
+    monkeypatch.setenv("AUTH_ENABLED", "true" if auth_on else "false")
+    if env:
+        monkeypatch.setenv("CUSTOM_API_KEY", "sk-custom")
+    else:
+        monkeypatch.delenv("CUSTOM_API_KEY", raising=False)
+    for caller in (_MEMBER, None):
+        tier = llm_connector_map.key_tier(caller, "CUSTOM_API_KEY")
+        assert (tier in ct.SERVING_TIERS) == _resolver_serves(auth_on, caller, "CUSTOM_API_KEY")
+
+
+@pytest.mark.parametrize("auth_on", [False, True])
+@pytest.mark.parametrize("user_row", ["absent", "enabled", "disabled"])
+@pytest.mark.parametrize("household", [False, True])
+@pytest.mark.parametrize("system", [False, True])
+@pytest.mark.parametrize("env", [False, True])
+def test_key_tier_with_the_snapshot_equals_key_tier_without_it(
+    store, monkeypatch, auth_on, user_row, household, system, env
+):
+    """A2 -- the model-list hint gives the same answer as the point reads."""
+    from services import llm_connector_map
+
+    monkeypatch.setenv("AUTH_ENABLED", "true" if auth_on else "false")
+    monkeypatch.setenv("LUMOGIS_CREDENTIAL_KEY", _TEST_FERNET_KEY)
+    _seed_llm(user_row, household, system, env, monkeypatch)
+
+    snap = llm_connector_map.get_user_credentials_snapshot(_MEMBER)
+    assert llm_connector_map.key_tier(
+        _MEMBER, "ANTHROPIC_API_KEY", snapshot=snap
+    ) == llm_connector_map.key_tier(_MEMBER, "ANTHROPIC_API_KEY")
+
+
+@pytest.mark.parametrize("auth_on", [False, True])
+@pytest.mark.parametrize("user_row", ["absent", "enabled", "disabled"])
+@pytest.mark.parametrize("household", [False, True])
+@pytest.mark.parametrize("system", [False, True])
+@pytest.mark.parametrize("env", [False, True])
+def test_ai_keys_page_agrees_with_key_tier(
+    store, monkeypatch, auth_on, user_row, household, system, env
+):
+    """A3 -- the AI keys page keeps its own records walk; this pins it to ``key_tier``."""
+    from services.me_llm_providers import build_me_llm_providers_response
+
+    from services import credential_tiers as ct
+    from services import llm_connector_map
+
+    monkeypatch.setenv("AUTH_ENABLED", "true" if auth_on else "false")
+    monkeypatch.setenv("LUMOGIS_CREDENTIAL_KEY", _TEST_FERNET_KEY)
+    _seed_llm(user_row, household, system, env, monkeypatch)
+
+    item = next(
+        p
+        for p in build_me_llm_providers_response(_MEMBER).providers
+        if p.connector == "llm_anthropic"
+    )
+    tier = llm_connector_map.key_tier(_MEMBER, "ANTHROPIC_API_KEY")
+    assert item.configured == (tier in ct.SERVING_TIERS)
+
+
+def test_snapshot_records_the_tier_not_just_membership(store, auth_on):
+    """S-tiers -- a switched-off row is kept as "disabled", not dropped."""
+    from connectors.registry import LLM_ANTHROPIC
+    from connectors.registry import LLM_GEMINI
+    from connectors.registry import LLM_OPENAI
+    from connectors.registry import LLM_XAI
+
+    from services import connector_credentials as ccs
+    from services import llm_connector_map
+
+    ccs.put_payload(_MEMBER, LLM_ANTHROPIC, {"api_key": "sk-a"}, actor="self")
+    ccs.put_payload(_MEMBER, LLM_OPENAI, {"api_key": "sk-o"}, actor="self")
+    _disable(_MEMBER, LLM_OPENAI)
+    _put_shared("household", LLM_XAI, {"api_key": "sk-x"})
+
+    snap = llm_connector_map.get_user_credentials_snapshot(_MEMBER)
+    assert snap.tier(LLM_ANTHROPIC) == "user"
+    assert snap.tier(LLM_OPENAI) == "disabled"
+    assert LLM_OPENAI not in snap
+    assert snap.tier(LLM_XAI) == "household" and LLM_XAI in snap
+    assert snap.tier(LLM_GEMINI) == "none"
+
+
+_VERBS = [
+    ("household", "put"),
+    ("household", "delete"),
+    ("system", "put"),
+    ("system", "delete"),
+]
+
+
+def _run_verb(tier: str, verb: str, connector: str, payload: dict) -> None:
+    from services import credential_tiers as ct
+
+    if verb == "put":
+        getattr(ct, f"{tier}_put_payload")(connector, payload, actor=_HOUSEHOLD_ACTOR)
+    else:
+        getattr(ct, f"{tier}_delete_payload")(connector, actor=_HOUSEHOLD_ACTOR)
+
+
+@pytest.mark.parametrize(("tier", "verb"), _VERBS)
+def test_a_shared_llm_key_write_drops_the_cached_adapters(store, auth_on, tier, verb):
+    """C1 -- a rotated or deleted household/system key must not keep serving from cache."""
+    from connectors.registry import LLM_ANTHROPIC
+
+    import config as _config
+
+    if verb == "delete":
+        _put_shared(tier, LLM_ANTHROPIC, {"api_key": "sk-old"})
+    _config._instances["llm:_global:claude"] = object()
+    _config._instances["llm:alice:claude"] = object()
+    try:
+        _run_verb(tier, verb, LLM_ANTHROPIC, {"api_key": "sk-new"})
+        assert "llm:_global:claude" not in _config._instances
+        assert "llm:alice:claude" not in _config._instances
+        assert _config._instances.get("metadata_store") is store
+    finally:
+        _config._instances.pop("llm:_global:claude", None)
+        _config._instances.pop("llm:alice:claude", None)
+
+
+@pytest.mark.parametrize(("tier", "verb"), _VERBS)
+def test_a_non_llm_write_or_a_missed_delete_keeps_the_cached_adapters(store, auth_on, tier, verb):
+    """C1, twin -- ntfy writes and deletes that hit no row leave the LLM cache alone."""
+    from connectors.registry import LLM_ANTHROPIC
+    from connectors.registry import NTFY
+
+    import config as _config
+
+    _config._instances["llm:alice:claude"] = object()
+    try:
+        _run_verb(tier, verb, NTFY, {"url": "https://ntfy.example", "topic": "t"})
+        if verb == "delete":
+            _run_verb(tier, verb, LLM_ANTHROPIC, {})  # no row: nothing changed
+        assert "llm:alice:claude" in _config._instances
+    finally:
+        _config._instances.pop("llm:alice:claude", None)

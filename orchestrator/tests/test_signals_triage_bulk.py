@@ -328,7 +328,8 @@ def test_a_valid_future_snooze_is_bound_through(store):
         visible_params=VISIBLE_PARAMS,
     )
 
-    assert store.params()[-1] == future
+    # statements[0]: a snooze is followed by the statement that un-hides the message.
+    assert store.statements[0][1][-1] == future
 
 
 # --------------------------------------------------------------------------- #

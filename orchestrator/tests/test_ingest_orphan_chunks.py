@@ -88,7 +88,7 @@ def test_ingest_file_deletes_orphan_chunks_on_force_reingest(
     # LUM-972: new points are written first; the prune then removes every other
     # personal point of the path (here: all but chunk 0), the non-personal copies,
     # and the legacy ids that were not rewritten.
-    personal_filter, shared_filter = (
+    personal_filter, other_id_filter, shared_filter = (
         c.kwargs["filter"] for c in mock_vs.delete_where.call_args_list
     )
     base = [
@@ -98,6 +98,10 @@ def test_ingest_file_deletes_orphan_chunks_on_force_reingest(
     assert personal_filter == {
         "must": [*base, {"key": "scope", "match": {"value": "personal"}}],
         "must_not": [{"key": "chunk_index", "match": {"any": [0]}}],
+    }
+    assert other_id_filter == {
+        "must": [*base, {"key": "scope", "match": {"value": "personal"}}],
+        "must_not": [{"key": "id_user", "match": {"value": user_id}}],
     }
     assert shared_filter == {
         "must": base,
@@ -144,6 +148,7 @@ def test_ingest_file_clears_all_chunks_when_reingest_extracts_empty(
 
     assert result.chunk_count == 0
     assert result.skipped is False
+    assert result.no_text is False  # the document is still there
     mock_vs.delete_where.assert_called_once()
     assert deleted == [
         document_chunk_point_id(user_id, path, 0),
@@ -208,7 +213,7 @@ def test_ingest_file_reingest_uses_delete_where_for_sparse_indices(
             {"key": "user_id", "match": {"value": user_id}},
             {"key": "file_path", "match": {"value": path}},
         ]
-    ] * 2
+    ] * 3
 
 
 @patch("services.ingest.hooks.fire")
@@ -263,4 +268,4 @@ def test_ingest_file_clears_vectors_on_first_write_without_index_row(
             {"key": "user_id", "match": {"value": user_id}},
             {"key": "file_path", "match": {"value": path}},
         ]
-    ] * 2
+    ] * 3

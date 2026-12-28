@@ -192,6 +192,9 @@ def test_G6_on_document_shared_skips_a_tombstoned_source(monkeypatch):
         def fetch_one(self, sql, params=None):
             if "FROM entity_deletions" in sql:
                 return {"x": 1} if params[0] == E1 else None
+            if "FROM entities WHERE entity_id" in sql and params[0] == "p2":
+                # LUM-1083: the share handler converges on the shared row (read twice).
+                return {"name": "Kept", "entity_type": "ORG", "published_from": "other"}
             return None
 
     orig = (config.get_graph_store, config.get_metadata_store)

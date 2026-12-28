@@ -79,7 +79,7 @@ bearer token (CSRF rules in `orchestrator/csrf.py` apply).
 
 **Multi-instance connectors (IMAP):** append `?instance={source_id}` on
 GET/PUT/DELETE for the `imap` connector after registering the mailbox
-via `POST /api/v1/me/email-sources` — see
+via `POST /me/email-sources` — see
 [`174-email-imap-signal-source.md`](../decisions/174-email-imap-signal-source.md).
 
 ### Admin — `/api/v1/admin/users/{user_id}/connector-credentials`

@@ -2,11 +2,13 @@
 
 **Status:** Finalised (revised: implementation deviations recorded below)
 **Created:** 2026-11-16
-**Last updated:** 2026-11-18
+**Last updated:** 2026-12-25
 **Decided by:** exploration (claude-opus-5-5) for LUM-989
 **Finalised by:** verification 2026-11-17 (claude-opus-5-5)
 **Linear:** LUM-989
-**Extends / amends:** [ADR 262](262-lum-980-install-from-published-images.md) (two-file Release install; its "profile-only services are dropped" rule gains one allowlisted exception), [ADR 267](267-lum-937-knowledge-graph-offer.md) (admin Knowledge graph page; its read-only point and the deferred button), [ADR 229](229-lum-855-kg-agpl-relicence.md) (graph is AGPL and optional)
+**Extends / amends:** [ADR 262](262-lum-980-install-from-published-images.md) (two-file Release install; its "profile-only services are dropped" rule gains one allowlisted exception), [ADR 267](267-lum-937-knowledge-graph-offer.md) (admin Knowledge graph page; its read-only point and the deferred button), ADR 229 (graph is AGPL and optional)
+
+ADR 229 is kept outside this repository; [ADR 239](239-lum-855-kg-publication-as-built.md) says what shipped.
 
 ## Context
 Since 0.13.0 the default install is two Release files, and the knowledge graph cannot run on it: the `lumogis-graph` image is not published and no graph services ship with the Release. Checkout installs turn it on by editing `.env` (two overlay files in `COMPOSE_FILE`, four settings and a hand-made secret) and restarting. The graph adds about 4 GB (the service's memory cap) on top of a base documented at about 8 GB, while entities, search, chat and "What Lumogis knows" already work without it. Published graph-vs-vector RAG results are mixed (graph helps multi-hop questions; plain RAG matches it on lookups), and Lumogis has no eval of its own. FalkorDB is SSPLv1, used today by pulling upstream's image.
@@ -37,10 +39,11 @@ Since 0.13.0 the default install is two Release files, and the knowledge graph c
 - **The threshold is measured: 10 GiB (LUM-991).** On the LUM-929 seeded RC stack (Apple M4, Docker Desktop 15.6 GiB), FalkorDB plus `lumogis-graph` used 0.13 GiB idle and peaked at 0.165 GiB together during a library Rescan; the Rescan was stopped after 50 of 294 files by Thomas's decision (2026-11-18), so the figure covers that part of the library. The rule gives 8 + 0.5 + 1 = 9.5 GiB; `GRAPH_MIN_TOTAL_MEMORY_BYTES` is set to **10 GiB**, rounded up to a whole number so the copy and the quickstart keep saying "about N GB" (`test_quickstart_graph_memory.py` pins a whole number of GiB). The copy and the quickstart now say "about 2 GB more … about 10 GB in total" instead of "about 4 GB more … about 12 GB"; the service's 4 GB memory cap (`KG_MEM_LIMIT`) is unchanged.
 - **`falkordb-server` is proven (LUM-991).** An RDB dump written by `falkordb/falkordb:v4.18.1` loads in `falkordb/falkordb-server:v4.18.1` with identical counts (toy stack), and the reverse holds. On a release-shaped install `make backup` includes FalkorDB from the server image, and a restore with FalkorDB stopped before `restore.sh` brings the graph back exactly. `RELEASE_FALKORDB_IMAGE` stays `falkordb/falkordb-server:v4.18.1`. The documented restore order (restore, then restart `falkordb`) loses the graph on **both** images, because the running engine saves its in-memory data over the restored `dump.rdb` on shutdown; that is a restore-procedure defect, not an image one, and is tracked separately.
 - **State order.** `stop_failed` and `stopping` come before `on`, because the graph is still healthy while it is being stopped and a failed stop leaves it running. `stopping` ends when Core has been recreated after the stop began (`graph_toggle.CORE_STARTED_AT`), the sequence's last step.
-- **Windows.** `starting` lasts up to 35 minutes and `stopping` up to 10 (the plan said 10 and 5), so both outlast stack-control's own step budgets (the pull step alone may take 25 minutes).
+- **Windows.** `starting` lasts up to 35 minutes and `stopping` up to 10 (the plan said 10 and 5), so both outlast stack-control's own step budgets (the pull alone may take 20 minutes).
 - **`TurnOffBlock` gains `compose_too_old`.** A Release file without the profile cannot stop what it does not define.
 - **`confirm_low_memory` is a strict boolean.** A non-boolean is a 422, never coerced.
 - **A failed state clears only on the next action.** `start_failed` / `stop_failed` stay until Retry or the other button; a healthy graph still reads `on` over an older start failure.
+- **Turn on pulls the graph image first (LUM-1141, 2026-12-25).** `docker compose up` starts whatever image is on the disk, and `docker compose pull` skips a service whose profile is off. A household that turned the graph off, updated and turned it on again got the old graph beside the new Core. `POST /graph/start` now runs `docker compose pull lumogis-graph` before the start, as the text cleaner does ([ADR 378](378-lum-1124-text-cleaner.md)). A failed pull is logged and the image on the disk starts, so the graph still turns on without internet. FalkorDB is left out of the pull: its tag is fixed per release, and in a test a failure of its registry cancelled the graph's pull too. The limits are 1200 s for the pull, 420 s for the start and 120 s for the recreate, together below the 1800 s Core waits. The steps by hand pull the image too.
 
 ## Alternatives Considered
 - **A third Release file (`docker-compose.graph.yml`):** every graph install manages an extra file and `COMPOSE_FILE`, single-file tools can't use it, and one click would have to fetch it.
@@ -52,6 +55,7 @@ Since 0.13.0 the default install is two Release files, and the knowledge graph c
 - **One click for checkouts too:** their `lumogis-graph` image is built locally and stack-control runs `--no-build`; building from the sidecar takes minutes and build tooling. Deferred (Later in LUM-989).
 - **Refuse Turn on below the memory threshold:** the threshold is an estimate, and on Docker Desktop the admin can raise the VM's memory; Thomas chose warn + confirm (2026-11-17).
 - **The graph inside the Core image (`GRAPH_MODE=inprocess`):** FalkorDB stays separate anyway; Core gets bigger for everyone, loses the graph's memory cap and process isolation, the in-process path is unproven at household speed, and bundling the FalkorDB server would put SSPL software inside an AGPL image.
+- **Pull the graph image of exactly Core's version (LUM-1141):** the `release` tag means the newest release, so a household that has not updated can get a graph newer than its Core, on a first Turn on and now also when turning it on again. Pulling Core's own version and tagging it as `release` would avoid that, at the price of a second command and rules for development and pinned versions. Updating Lumogis ends the difference.
 
 ## Consequences
 - **Easier:** Release households turn the graph on and off from the admin page; the Release stays one compose file; nothing changes for households who never turn it on; the graph's download falls from about 2 GB to about 1 GB with `falkordb-server`.
@@ -82,3 +86,5 @@ Since 0.13.0 the default install is two Release files, and the knowledge graph c
 - 2026-11-17: Finalised by verification (revised) — implementation confirmed the decision on `agent/lum-989` (`make test` 7419 passed, stack-control 74, Vitest 1790, compose-policy and OpenAPI snapshot green). Deviations recorded under "As built"; the footprint measurement, the `falkordb-server` backup/restore and the live proof on a release-shaped install are open in a `gate:pre-main` child of LUM-989.
 - 2026-11-18: LUM-991 live proofs: threshold measured and set to 10 GiB (rule gives 9.5, rounded up to a whole GiB by Thomas's decision); `falkordb-server` backup/restore proven; Pass 6 (a)–(g), the Playwright toggle spec and the arm64 build pass.
 - 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-25: Amended by verification (LUM-1141): Turn on pulls the graph image first; see "As built".
+- 2026-12-25: links to ADR 229 became plain text; that record is no longer in this repository (no change to the decision).

@@ -4,10 +4,13 @@
 
 from __future__ import annotations
 
+import contextlib
+import uuid
 from typing import Literal
 
 from pydantic import BaseModel
 from pydantic import Field
+from pydantic import model_validator
 from services.batch_queue import register_batch_handler
 from services.entities import extract_entities
 from services.entities import store_entities
@@ -19,6 +22,14 @@ class EntitiesExtractPayload(BaseModel):
     text: str
     evidence_id: str = Field(..., min_length=1, max_length=128)
     evidence_type: Literal["SESSION", "DOCUMENT"] = "SESSION"
+
+    @model_validator(mode="after")
+    def _one_spelling_of_a_chat_id(self) -> EntitiesExtractPayload:
+        """Write a chat's UUID the way deleting the chat looks for it; other text stays."""
+        if self.evidence_type == "SESSION":
+            with contextlib.suppress(ValueError):
+                self.evidence_id = str(uuid.UUID(self.evidence_id))
+        return self
 
 
 @register_batch_handler(

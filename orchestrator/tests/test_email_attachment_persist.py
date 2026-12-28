@@ -167,13 +167,10 @@ def test_non_email_signals_never_write_attachment_rows(store, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_suppressed_sender_mail_writes_no_attachment_rows(store, monkeypatch):
-    """The orphan regression.
+def test_hidden_sender_mail_keeps_its_attachment_rows(store, monkeypatch):
+    """Un-hiding a sender brings the mail back, so its attachments must be there.
 
-    A ``hide`` rule fires → no ``signals`` row AND no ``email_attachment`` rows.
-    Rows written next to ``record_from_headers`` (which is deliberately BEFORE
-    the suppression return) would orphan for every message from every silenced
-    sender.
+    Never an orphan: the ``signals`` row is written first.
     """
     from services import email_sender_rules
 
@@ -181,9 +178,10 @@ def test_suppressed_sender_mail_writes_no_attachment_rows(store, monkeypatch):
 
     signal_processor.process_signal(_signal(attachments=[_meta(0)]), user_id="u1")
 
-    assert store.attachment_writes() == [], "suppressed mail must write no attachment rows"
-    signal_writes = [sql for sql, _ in store.executed if "INSERT INTO signals" in sql]
-    assert signal_writes == [], "and no signals row either — that is what makes them orphans"
+    tables = [
+        sql.split("INSERT INTO ")[1].split()[0] for sql, _ in store.executed if "INSERT INTO" in sql
+    ]
+    assert tables.index("signals") < tables.index("email_attachment")
 
 
 def test_feed_monitor_carries_adapter_metadata_onto_the_signal(monkeypatch):

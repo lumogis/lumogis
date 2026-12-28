@@ -6,6 +6,10 @@ Every route is scoped to the caller. A row that is not the caller's answers 404
 ``attachment_not_found``, so existence is never revealed. There is deliberately no file
 route: thumbnails come from a local object URL in the browser, and a saved message links
 to the Library document.
+
+A second kind, ``source: "library"`` (LUM-1030), attaches a document that is already in the
+Library by its id: ``POST /library`` records the choice, nothing is stored or read, and the
+document's text is read again on every turn within what the reader can still see.
 """
 
 from __future__ import annotations
@@ -23,6 +27,7 @@ from fastapi import Request
 from fastapi import Response
 from fastapi import UploadFile
 from fastapi import status
+from models.api_v1 import ChatAttachmentLibraryRequest
 from models.api_v1 import ChatAttachmentResponse
 
 import config
@@ -67,12 +72,13 @@ def to_response(row: svc.AttachmentRow) -> ChatAttachmentResponse:
         size_bytes=row.size_bytes,
         status=row.status,  # type: ignore[arg-type]
         error=row.error,  # type: ignore[arg-type]
-        has_text=row.status == "ready" and bool(row.text),
+        has_text=row.status == "ready" and (row.source == "library" or bool(row.text)),
         text_truncated=row.text_truncated,
         ocr_pages_skipped=row.ocr_pages_skipped,
         pages_read_limit=(
             config.get_chat_attachment_ocr_max_pages() if row.ocr_pages_skipped > 0 else None
         ),
+        source=row.source,  # type: ignore[arg-type]
     )
 
 
@@ -112,6 +118,42 @@ async def upload_chat_attachment(
         ) from exc
     except svc.AttachmentUploadError as exc:
         raise HTTPException(status_code=exc.http_status, detail=_detail(exc.code)) from exc
+    return to_response(row)
+
+
+# Declared before the ``/{attachment_id}`` routes; no POST ``/{attachment_id}`` exists to clash.
+@router.post(
+    "/library",
+    status_code=status.HTTP_201_CREATED,
+    response_model=ChatAttachmentResponse,
+    responses={
+        401: {"description": "Unauthenticated"},
+        404: {"description": "document_not_found"},
+        409: {"description": "document_not_indexed"},
+        422: {"description": "Validation error"},
+        429: {"description": "too_many_pending"},
+    },
+    summary="Attach a Library document to a chat (read live on every turn)",
+)
+def attach_library_document(
+    body: ChatAttachmentLibraryRequest, user: UserContext = Depends(require_user)
+) -> ChatAttachmentResponse:
+    # A plain ``def``: the service makes blocking Postgres calls, so FastAPI runs it in the
+    # thread pool like the GET and DELETE handlers below.
+    try:
+        row = svc.create_from_library(user=user, document_id=body.document_id)
+    except svc.DocumentNotFound as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=_detail("document_not_found")
+        ) from exc
+    except svc.DocumentNotIndexed as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=_detail("document_not_indexed")
+        ) from exc
+    except svc.TooManyPending as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=_detail("too_many_pending")
+        ) from exc
     return to_response(row)
 
 

@@ -296,6 +296,39 @@ else
   echo "SKIP U18: ${PRE_FLAG_COMMIT} not in this clone"
 fi
 
+# U19/U20 a snapshot with a graph, on an install with and without the graph files
+add_files() { # add_files <id>: one workspace file in the snapshot
+  local dir="$BACKUP_DIR/snapshots/$1"
+  mkdir -p "$dir/files/workspace/uploads"
+  printf 'from the snapshot' >"$dir/files/workspace/uploads/a.txt"
+  (cd "$dir/files/workspace" && sha256sum uploads/a.txt) >"$dir/files.list"
+  jq '.stores.files = {dir: "files/workspace", list: "files.list", file_count: 1, bytes: 17, excludes: []}' \
+    "$dir/manifest.json" >"$dir/manifest.new"
+  mv "$dir/manifest.new" "$dir/manifest.json"
+}
+graph_warning="this snapshot holds a knowledge graph, but this install has no graph files"
+if [[ -d /falkordb-data ]]; then
+  echo "SKIP U19: /falkordb-data exists on this host"
+else
+  new_case u19
+  mksnap 20261120-100000 falkor
+  add_files 20261120-100000
+  touch "$work/falkor_up"
+  restore 20261120-100000 --yes
+  expect_rc 0; expect_err "$graph_warning"; expect_err "restore complete"
+  [[ "$(cat "$WORKSPACE_PATH/uploads/a.txt" 2>/dev/null)" == "from the snapshot" ]] || fail "files not restored"
+fi
+
+new_case u20
+mksnap 20261120-100000 falkor
+add_files 20261120-100000
+mkdir -p "$FALKORDB_DATA_DIR"
+restore 20261120-100000 --yes
+expect_rc 0
+[[ "$(cat "$FALKORDB_DATA_DIR/dump.rdb" 2>/dev/null)" == "REDIS0011" ]] || fail "graph dump not copied"
+[[ -f "$WORKSPACE_PATH/uploads/a.txt" ]] || fail "files not restored"
+! grep -qF -- "$graph_warning" "$work/err" || fail "warned although the graph files are there"
+
 if ((failures > 0)); then
   echo "test_backup_restore_reset_schema: $failures failure(s)" >&2
   exit 1

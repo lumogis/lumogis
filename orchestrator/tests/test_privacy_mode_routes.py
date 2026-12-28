@@ -36,12 +36,11 @@ def test_get_me_privacy_mode(_req, mock_get, client):
     mock_get.return_value = {
         "instance": {
             "privacy_mode": "allow_cloud",
-            "privacy_mode_locked": False,
             "privacy_effective": "allow_cloud",
         },
         "user_restriction": "inherit",
         "privacy_effective": "allow_cloud",
-        "can_allow_cloud": True,
+        "choices": ["local_only", "allow_lookups", "allow_cloud"],
     }
     resp = client.get("/api/v1/me/privacy-mode")
     assert resp.status_code == 200
@@ -157,3 +156,82 @@ def test_streaming_privacy_metadata_shape_matches_non_streaming():
     assert chunks
     payload = json.loads(chunks[0].removeprefix("data: ").strip())
     assert payload["lumogis"]["privacy"]["fallback_applied"] is True
+
+
+# ---------------------------------------------------------------------------
+# LUM-1092 — the levels over the wire
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def puts(monkeypatch):
+    """Capture what ``PUT /settings`` stores; no store is touched."""
+    from routes import admin
+
+    captured: list[dict] = []
+    monkeypatch.setattr(admin, "put_settings", lambda _s, values: captured.append(values))
+    return captured
+
+
+@pytest.mark.parametrize("level", ["local_only", "allow_lookups", "allow_cloud"])
+def test_put_settings_stores_each_level(client, puts, level):
+    resp = client.put("/settings", json={"privacy_mode": level})
+    assert resp.status_code == 200, resp.text
+    assert puts == [{"privacy_mode": level, "privacy_cleaned_offer_answered": "true"}]
+
+
+def test_put_settings_stores_the_cleaned_level_and_ends_the_offer(client, puts):
+    resp = client.put("/settings", json={"privacy_mode": "allow_cleaned"})
+    assert resp.status_code == 200, resp.text
+    assert puts == [{"privacy_mode": "allow_cleaned", "privacy_cleaned_offer_answered": "true"}]
+
+
+def test_put_settings_bad_level_is_422(client, puts):
+    resp = client.put("/settings", json={"privacy_mode": "bogus"})
+    assert resp.status_code == 422
+    assert puts == []
+
+
+def test_put_settings_ignores_the_removed_lock(client, puts):
+    resp = client.put("/settings", json={"privacy_mode_locked": True})
+    assert resp.status_code == 200, resp.text
+    assert all("privacy_mode_locked" not in v for v in puts)
+
+
+@patch("routes.api_v1.privacy_mode.require_user", return_value=_ALICE)
+def test_patch_me_rejects_a_level_that_is_not_a_choice(_req, client):
+    resp = client.patch("/api/v1/me/privacy-mode", json={"user_restriction": "allow_cloud"})
+    assert resp.status_code == 422
+
+
+def test_me_privacy_mode_round_trip_over_the_real_service(client, monkeypatch):
+    """GET lists ``choices``; a looser PATCH is 403; a stricter one is stored."""
+    from auth import mint_access_token
+    from tests.test_privacy_mode import PrivacyFakeStore
+
+    import config
+
+    store = PrivacyFakeStore()
+    store.app_settings["privacy_mode"] = "allow_lookups"
+    monkeypatch.setitem(config._instances, "metadata_store", store)
+    monkeypatch.setenv("AUTH_SECRET", "test-privacy-routes-access-secret-do-not-use")
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    hdr = {"Authorization": f"Bearer {mint_access_token('alice', 'user')}"}
+
+    got = client.get("/api/v1/me/privacy-mode", headers=hdr).json()
+    assert got["choices"] == ["local_only", "allow_lookups"]
+    assert got["privacy_effective"] == "allow_lookups"
+    assert "can_allow_cloud" not in got and "privacy_mode_locked" not in got["instance"]
+
+    ok = client.patch(
+        "/api/v1/me/privacy-mode", json={"user_restriction": "local_only"}, headers=hdr
+    )
+    assert ok.status_code == 200 and ok.json()["privacy_effective"] == "local_only"
+    assert store.privacy_user["alice"] == "local_only"
+
+    store.app_settings["privacy_mode"] = "local_only"
+    denied = client.patch(
+        "/api/v1/me/privacy-mode", json={"user_restriction": "allow_lookups"}, headers=hdr
+    )
+    assert denied.status_code == 403
+    assert denied.json()["detail"] == "privacy_restriction_denied"

@@ -79,6 +79,9 @@ services:
   qdrant:
     # Stock upstream image with a bash health check, as in docker-compose.yml (LUM-980).
     image: qdrant/qdrant:v1.14.1
+    environment:
+      # Qdrant reports usage to its maker unless it is told not to.
+      QDRANT__TELEMETRY_DISABLED: "true"
     ports:
       - "127.0.0.1:6337:6333"
     volumes:

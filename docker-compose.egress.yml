@@ -163,7 +163,7 @@ services:
     profiles: ["community-egress"]
     image: alpine/socat:1.8.0.1
     ports:
-      - "18080:18080"
+      - "127.0.0.1:18080:18080"
     networks:
       default: {}
       # Stay off 172.31.0.2 (proxy), .3 (orchestrator), .10 (mock).

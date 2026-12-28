@@ -19,8 +19,10 @@ migration:
 
 from __future__ import annotations
 
+import logging
 from unittest.mock import MagicMock
 
+import httpx
 import pytest
 
 from services import connector_credentials as ccs
@@ -73,7 +75,7 @@ def test_notify_success_posts_with_resolved_config(patched_loader, mock_httpx):
     sent = mock_httpx[0]
     assert sent["url"] == "http://ntfy.lan:8088/alice"
     assert sent["headers"]["Authorization"] == "Bearer tok"
-    assert sent["headers"]["Title"] == "hello"
+    assert sent["headers"]["Title"] == b"hello"
     assert sent["headers"]["Priority"] == "4"  # priority 0.8 → high
 
 
@@ -196,3 +198,80 @@ def test_ntfy_upstream_410_skips_pause_without_user_row(monkeypatch, patched_loa
 
     assert NtfyNotifier().notify("t", "m", priority=0.5, user_id="nobody") is False
     m_pause.assert_not_called()
+
+
+_TITLE = "Upcoming: Frauenarzt Dr. Müller"
+
+
+def _not_set_up(uid):
+    raise ccs.ConnectorNotConfigured("no row")
+
+
+def _unreadable_key(uid):
+    raise ccs.CredentialUnavailable("bad ciphertext")
+
+
+def _set_up(uid):
+    return {"url": "http://ntfy:80", "topic": "t", "token": ""}
+
+
+def _answers(status):
+    def post(url, content, headers, timeout):
+        return MagicMock(status_code=status, text="gone")
+
+    return post
+
+
+def _raises_quoting_the_title(url, content, headers, timeout):
+    raise ValueError(f"bad header {_TITLE!r}")
+
+
+@pytest.mark.parametrize(
+    ("loader", "post"),
+    [
+        (_not_set_up, _answers(200)),
+        (_unreadable_key, _answers(200)),
+        (_set_up, _answers(200)),
+        (_set_up, _answers(500)),
+        (_set_up, _answers(410)),
+        (_set_up, _raises_quoting_the_title),
+    ],
+    ids=["not_set_up", "unreadable_key", "sent", "500", "410", "raises"],
+)
+def test_no_log_record_holds_the_title(monkeypatch, patched_loader, caplog, loader, post):
+    patched_loader(loader)
+    monkeypatch.setattr("adapters.ntfy_notifier.httpx.post", post)
+    monkeypatch.setattr("adapters.ntfy_notifier.ccs.get_record", lambda _u, _c: None)
+    caplog.set_level(logging.DEBUG)
+
+    from adapters.ntfy_notifier import NtfyNotifier
+
+    NtfyNotifier().notify(_TITLE, "m", priority=0.5, user_id="alice")
+    assert caplog.records
+    for record in caplog.records:
+        line = record.getMessage() + str(record.__dict__)
+        assert "Frauenarzt" not in line
+
+
+def test_a_title_with_an_umlaut_arrives_as_utf8(patched_loader, monkeypatch):
+    patched_loader(_set_up)
+    sent: list[httpx.Request] = []
+
+    def post(url, content, headers, timeout):
+        sent.append(httpx.Request("POST", url, content=content, headers=headers))
+        return MagicMock(status_code=200)
+
+    monkeypatch.setattr("adapters.ntfy_notifier.httpx.post", post)
+
+    from adapters.ntfy_notifier import NtfyNotifier
+
+    assert NtfyNotifier().notify(_TITLE, "m", priority=0.5, user_id="alice") is True
+    assert dict(sent[0].headers.raw)[b"Title"] == _TITLE.encode("utf-8")
+
+
+def test_a_title_with_a_lone_surrogate_is_sent_and_does_not_raise(patched_loader, mock_httpx):
+    patched_loader(_set_up)
+    from adapters.ntfy_notifier import NtfyNotifier
+
+    assert NtfyNotifier().notify("a\ud800b", "m", priority=0.5, user_id="alice") is True
+    assert mock_httpx[0]["headers"]["Title"] == b"a?b"

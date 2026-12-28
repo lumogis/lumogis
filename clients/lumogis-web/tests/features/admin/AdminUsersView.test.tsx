@@ -452,6 +452,107 @@ describe("AdminUsersView", () => {
     });
     expect((pw as HTMLInputElement).value).toBe("");
   });
+
+  it.each([
+    [{ signals: 2, review_queue: 1 }, "Not imported: 3 items (signals 2, review queue 1)."],
+    [{ memories: 1 }, "Not imported: 1 item (memories 1)."],
+    [{}, null],
+    [undefined, null],
+    [
+      {},
+      null,
+      [
+        "memories_not_searchable:5",
+        "passages_not_imported:12",
+        "document_files_not_restored:3",
+        "capture_media_bad_key:x:1",
+      ],
+      [
+        "5 memories can only be found by their exact words for now.",
+        "12 pieces of text from documents or chats were not saved, so search won't find them. If it's many, delete this account and its shared items, then import the ZIP again.",
+        "3 original files are in the ZIP but were not put back.",
+        "capture_media_bad_key:x:1",
+      ],
+    ],
+    [
+      {},
+      null,
+      ["memories_not_searchable:1", "passages_not_imported:1", "document_files_not_restored:1"],
+      [
+        "1 memory can only be found by its exact words for now.",
+        "1 piece of text from documents or chats was not saved, so search won't find it. If it's many, delete this account and its shared items, then import the ZIP again.",
+        "1 original file is in the ZIP but was not put back.",
+      ],
+    ],
+  ])("import result names what was left out: %j", async (counts, line, warnings = [], shown = []) => {
+    const user = { id: "a1", email: "admin@home.lan", role: "admin" as const };
+    const other = {
+      id: "t1",
+      email: "bob@home.lan",
+      role: "user" as const,
+      disabled: false,
+      created_at: "2020-01-01T00:00:00Z",
+      last_login_at: null,
+    };
+    const inv = [
+      {
+        user_id: "t1",
+        archive_filename: "export_1.zip",
+        bytes: 100,
+        mtime: "2020-01-01T00:00:00Z",
+        manifest_status: "valid" as const,
+        manifest_version: 1,
+        exported_user_email: null,
+      },
+    ];
+    const fetchImpl = vi.fn(async (input: RequestInfo, init?: RequestInit) => {
+      const u = String(input);
+      if (u.includes("/api/v1/auth/me")) return jsonResponse(200, user);
+      if (u.includes("/api/v1/admin/user-imports") && init?.method === "GET") return jsonResponse(200, inv);
+      if (u.includes("/api/v1/admin/user-imports") && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            new_user_id: "n1",
+            archive_filename: "export_1.zip",
+            sections_imported: [],
+            leaf_pk_collisions_per_table: counts,
+            warnings,
+          }),
+          {
+            status: 201,
+            headers: { "Content-Type": "application/json", Location: "/api/v1/admin/users/n1" },
+          },
+        );
+      }
+      if (u.includes("/api/v1/admin/users") && u.endsWith("/users") && !u.includes("users/"))
+        return jsonResponse(200, [user, other]);
+      return jsonResponse(404, {});
+    });
+    const store = new AccessTokenStore();
+    const client = new ApiClient({ tokens: store, fetchImpl: fetchImpl as unknown as typeof fetch });
+    const userEv = userEvent.setup();
+
+    render(
+      <AuthProvider client={client} tokens={store} skipRefreshOnMount>
+        <AdminUsersView />
+      </AuthProvider>,
+    );
+    await userEv.click(await screen.findByRole("button", { name: /^import from backup$/i }));
+    await userEv.click(await screen.findByRole("combobox", { name: /^backup archive$/i }));
+    await userEv.click(await screen.findByRole("option", { name: /export_1\.zip/ }));
+    await userEv.type(screen.getByLabelText(/^new account email$/i), "new@example.com");
+    const pw = screen.getByLabelText(/^new account password/i);
+    await userEv.type(pw, "newpassword1234");
+    await userEv.click(screen.getByRole("checkbox", { name: /^preview only/i }));
+    await userEv.click(screen.getByRole("button", { name: /^run import$/i }));
+    await waitFor(() => {
+      expect(screen.getByRole("region", { name: /import result/i })).toBeInTheDocument();
+    });
+    const result = screen.getByRole("region", { name: /import result/i });
+    if (line) expect(result).toHaveTextContent(line);
+    else expect(result).not.toHaveTextContent(/not imported/i);
+    expect(within(result).queryAllByRole("listitem").map((li) => li.textContent)).toEqual(shown);
+  });
 });
 
 describe("AdminUsersView — LUM-520 finish/polish", () => {
@@ -611,6 +712,29 @@ describe("AdminUsersView — LUM-520 finish/polish", () => {
     );
   });
 
+  it("delete: the owner of the watched folders is refused with a way out, and user IDs can be copied", async () => {
+    const admin = { id: "a1", email: "admin@home.lan", role: "admin" as const };
+    mountWith(
+      admin,
+      [row({ id: "a1", email: "admin@home.lan", role: "admin" }), row({ id: "t1", email: "bob@home.lan", role: "user" })],
+      (u, init) =>
+        u.includes("/api/v1/admin/users/t1") && init?.method === "DELETE" ? jsonResponse(409, { detail: "no" }) : null,
+    );
+    const userEv = userEvent.setup();
+    const bobRow = await screen.findByRole("row", { name: /bob@home\.lan/i });
+    await userEv.click(within(await openMenu(userEv, bobRow)).getByRole("menuitem", { name: /^delete$/i }));
+    await userEv.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: /^delete$/i }));
+    expect(await screen.findByText(/INBOX_OWNER_USER_ID and INGEST_PATHS_OWNER_USER_ID/)).toBeInTheDocument();
+
+    await userEv.click(within(await openMenu(userEv, bobRow)).getByRole("menuitem", { name: "Copy user ID" }));
+    expect(await navigator.clipboard.readText()).toBe("t1");
+
+    // On plain http the browser refuses, so the page shows the ID instead.
+    vi.spyOn(navigator.clipboard, "writeText").mockRejectedValueOnce(new Error("denied"));
+    await userEv.click(within(await openMenu(userEv, bobRow)).getByRole("menuitem", { name: "Copy user ID" }));
+    expect(await screen.findByText(/The user ID of bob@home\.lan is t1/)).toBeInTheDocument();
+  });
+
   it("self row: Turn off and Delete are disabled and the reason is on the row", async () => {
     const admin = { id: "a1", email: "admin@home.lan", role: "admin" as const };
     // Second active admin so a1 is NOT the last admin — the only reason to block is self.
@@ -620,7 +744,7 @@ describe("AdminUsersView — LUM-520 finish/polish", () => {
     ]);
     const selfRow = await screen.findByRole("row", { name: /admin@home\.lan/i });
     const userEv = userEvent.setup();
-    expect(within(selfRow).getByText(/you can't turn off or delete your own account/i)).toBeInTheDocument();
+    expect(within(selfRow).getByText(/another admin can turn your account off\. to delete it, go to settings → profile/i)).toBeInTheDocument();
     const menu = await openMenu(userEv, selfRow);
     expect(within(menu).getByRole("menuitem", { name: /^turn off$/i })).toHaveAttribute("aria-disabled", "true");
     expect(within(menu).getByRole("menuitem", { name: /^delete$/i })).toHaveAttribute("aria-disabled", "true");
@@ -654,7 +778,7 @@ describe("AdminUsersView — LUM-520 finish/polish", () => {
       "Set name",
       "Make Admin",
       "Reset password",
-      "Export backup",
+      "Export backup", "Copy user ID",
       "Turn off",
       "Delete",
     ]);

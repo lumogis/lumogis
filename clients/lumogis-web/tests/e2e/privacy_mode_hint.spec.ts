@@ -2,7 +2,8 @@
 // Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-881 — the privacy-mode explanation, end to end on a live stack:
-// credential row -> `disabled_reason` -> hint -> link.
+// credential row -> `disabled_reason` -> hint -> link. Since LUM-1047 fix pass 2 the picker lists
+// usable models only, so the blocked model is absent from it and the hint alone explains.
 //
 // Nothing here is mocked (no `page.route` for /api/v1/models or
 // /settings/models): mocking them would only re-assert the fixture.
@@ -26,8 +27,6 @@
 //     a second household member or a flipped instance lock.
 //   - an AUTH_ENABLED=false stack: the e2e lanes run auth-on; the only
 //     difference is role="admin" from /auth/me, covered in Vitest.
-//   - the document-chat hint: needs an indexed document on the live stack; same
-//     component and condition as chat, proven in Vitest (DocumentChatPage.test.tsx).
 
 import { test, expect, type APIRequestContext, type Page } from "@playwright/test";
 
@@ -86,7 +85,7 @@ async function saveKeyOnConnectorsPage(page: Page): Promise<void> {
   await card.getByRole("button", { name: "Save" }).click();
   await expect(page.getByText("Saved.", { exact: true })).toBeVisible();
   await expect(card.getByTestId("privacy-blocked-hint")).toContainText(
-    "Cloud models stay off while household privacy mode is local-only.",
+    "Online models stay off while the household privacy level is Local only.",
   );
 }
 
@@ -125,20 +124,23 @@ test.describe("LUM-881 privacy-mode hint (live)", () => {
     test.skip(skipReason !== "", skipReason);
   });
 
-  test("desktop: save a key -> key-save hint -> picker explains -> link goes to AI models", async ({ page }) => {
+  test("desktop: save a key -> key-save hint -> the chat hint explains, the picker leaves the model out -> link goes to Privacy", async ({ page }) => {
     await loginWithSmokeCredentials(page);
 
     await saveKeyOnConnectorsPage(page);
 
     await page.goto("/chat");
-    // A <select>'s options are not exposed as visible role=option while it is closed.
-    const option = page.locator('select[aria-label="Model"] option', { hasText: /^claude/i });
-    await expect(option).toHaveText(/off \(privacy mode\)/, { timeout: 60_000 });
     const hint = page.getByTestId("privacy-blocked-hint");
-    await expect(hint).toBeVisible();
+    await expect(hint).toBeVisible({ timeout: 60_000 });
+    // LUM-1047 fix pass 2: off models leave the picker; the hint is the explanation. Positive
+    // control first: the picker is there (it did not turn into the "No model available" link).
+    await expect(page.getByRole("combobox", { name: "Model" })).toBeAttached();
+    // A <select>'s options are not exposed as visible role=option while it is closed.
+    await expect(page.locator('select[aria-label="Model"] option', { hasText: /^claude/i })).toHaveCount(0);
     await hint.getByRole("link").click();
-    await expect(page).toHaveURL(/\/settings\/models$/);
-    await expect(page.getByRole("heading", { level: 1, name: "AI models" })).toBeVisible();
+    // Since LUM-1092 the privacy level has its own page; /settings/privacy no longer redirects to AI models.
+    await expect(page).toHaveURL(/\/settings\/privacy(\?online-ai=on)?$/);
+    await expect(page.getByRole("heading", { level: 1, name: "Privacy", exact: true })).toBeVisible();
   });
 
   test.describe("mobile (390x844)", () => {

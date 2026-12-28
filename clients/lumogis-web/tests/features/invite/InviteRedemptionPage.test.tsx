@@ -36,6 +36,8 @@ describe("InviteRedemptionPage", () => {
   });
 
   function renderPage(token = "linv_abcdefghijklmnopqrstuvwxyz123456789"): void {
+    // The page strips the real address bar, which MemoryRouter does not touch.
+    window.history.replaceState({}, "", `/invite?token=${encodeURIComponent(token)}`);
     render(
       <MemoryRouter initialEntries={[`/invite?token=${encodeURIComponent(token)}`]}>
         <Routes>
@@ -109,6 +111,45 @@ describe("InviteRedemptionPage", () => {
     await waitFor(() => {
       expect(screen.getByRole("alert")).toHaveTextContent(/invalid or expired/i);
     });
+  });
+
+  it("WEB-006: the token leaves the address before the check answers, and stays out when it fails", async () => {
+    let answer: (r: Response) => void = () => undefined;
+    const peeked: string[] = [];
+    globalThis.fetch = vi.fn((input: RequestInfo) => {
+      if (!String(input).includes("/invites/")) return Promise.resolve(jsonResponse(401, {}));
+      peeked.push(String(input));
+      return new Promise<Response>((resolve) => (answer = resolve));
+    }) as unknown as typeof fetch;
+    renderPage("linv_dead");
+
+    await waitFor(() => expect(peeked).toHaveLength(1));
+    expect(peeked[0]).toContain("linv_dead");
+    expect(window.location.href).not.toContain("linv_dead");
+    expect(window.location.pathname).toBe("/invite");
+
+    answer(jsonResponse(404, { detail: "Invite link is invalid or expired" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/invalid or expired/i);
+    expect(window.location.search).toBe("");
+    // A dead invite stays dead: no retry.
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
+  it("offers Try again with the same token when the check never reached Lumogis", async () => {
+    const peeked: string[] = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo) => {
+      if (!String(input).includes("/invites/")) return jsonResponse(401, {});
+      peeked.push(String(input));
+      if (peeked.length === 1) throw new TypeError("Failed to fetch");
+      return jsonResponse(200, { allows_shared: false });
+    }) as unknown as typeof fetch;
+    renderPage("linv_good");
+
+    await userEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    expect(await screen.findByLabelText("Email")).toBeInTheDocument();
+    expect(peeked).toHaveLength(2);
+    expect(peeked[1]).toContain("linv_good");
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("shows a plain sentence, never the server text, when redeeming fails", async () => {

@@ -111,6 +111,15 @@ def test_allowlist_includes_cloud_when_allow_cloud(egress_env):
     assert "api.openai.com" in hosts
 
 
+def test_lookups_level_excludes_cloud_hosts(egress_env):
+    """LUM-1092: the middle level keeps online AI hosts off, scope and ceiling alike."""
+    egress_env.app_settings["privacy_mode"] = "allow_lookups"
+    for for_ceiling in (False, True):
+        hosts = eg.build_allowlist(user_id=None, for_ceiling=for_ceiling)
+        assert "api.anthropic.com" not in hosts
+        assert "api.openai.com" not in hosts
+
+
 def test_local_model_behind_a_proxy_has_its_proxy_allowlisted(egress_env, monkeypatch):
     """LUM-766: the allowlist must contain what the dialer actually dials.
 

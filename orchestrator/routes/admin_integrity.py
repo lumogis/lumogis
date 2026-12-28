@@ -19,6 +19,7 @@ from fastapi import Depends
 from fastapi import Query
 from fastapi.responses import FileResponse
 from fastapi.responses import JSONResponse
+from fastapi.responses import Response
 from models.integrity import FindingAction
 from models.integrity import FindingKind
 from models.integrity import IntegrityActionRequest
@@ -32,6 +33,7 @@ from models.integrity import IntegrityRunRequest
 from models.integrity import IntegritySummaryResponse
 from services.integrity import KINDS
 from services.integrity import actions
+from services.integrity import export
 from services.integrity import runner
 from services.integrity import store
 
@@ -122,6 +124,38 @@ def list_findings(
         return _unavailable()
     next_cursor = out[-1].id if len(out) == limit else None
     return IntegrityFindingListResponse(findings=out, next_cursor=next_cursor)
+
+
+@router.get(
+    "/findings.csv",
+    response_class=Response,
+    responses={200: {"content": {"text/csv": {}}, "description": "The findings as CSV"}},
+)
+def export_findings(
+    kind: Optional[FindingKind] = None,
+    # ``area`` is copied into the audit row, so it is held to the shape every area
+    # name has (lower-case and "_"); that keeps control characters out of audit_log.
+    area: Optional[str] = Query(None, pattern=r"^[a-z_]{1,32}$"),
+    status: Literal["open", "resolved"] = "open",
+    user=Depends(require_admin),
+):
+    try:
+        e = export.build_findings_csv(
+            kind=kind, area=area, status=status, admin_user_id=user.user_id
+        )
+    except actions.IntegrityActionError as exc:
+        return _err(exc.status, exc.error)
+    except Exception:  # noqa: BLE001
+        _log.exception("integrity: export failed")
+        return _unavailable()
+    headers = {
+        "Content-Disposition": f'attachment; filename="{e.filename}"',
+        "Cache-Control": "no-store",
+        "X-Lumogis-Export-Rows": str(e.rows),
+    }
+    if e.truncated_at is not None:
+        headers["X-Lumogis-Export-Truncated"] = str(e.truncated_at)
+    return Response(content=e.body, media_type="text/csv; charset=utf-8", headers=headers)
 
 
 @router.post("/runs", status_code=202, response_model=IntegrityRunAccepted)

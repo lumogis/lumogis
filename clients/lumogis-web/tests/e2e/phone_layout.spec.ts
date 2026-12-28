@@ -81,18 +81,17 @@ test.describe("phone layout (390 px), signed in as an admin", () => {
     // word check there would fail on content; the source-level vocabulary test covers
     // the pages' own strings.
     const withData = new Set(["/approvals", "/entities", "/documents", "/capture"]);
-    // LUM-1048: /search shows results (typed query, mocked /api/v1/memory/search).
+    // LUM-1048: /search shows results (typed query, mocked /api/v1/documents/search).
     await sweep(
       page,
       PHONE_ROUTES.map((url) => ({ url, data: withData.has(url), search: url === "/search" ? "phone" : undefined })),
     );
   });
 
-  test("an entry page, a document page and a document chat (the two PageHeader changes)", async ({ page }) => {
+  test("an entry page and a document page (the two PageHeader changes)", async ({ page }) => {
     await sweep(page, [
       { url: `/entities/${PHONE_ENTRY_ID}`, data: true },
       { url: `/documents/${PHONE_DOCUMENT_ID}`, data: true },
-      { url: `/documents/${PHONE_DOCUMENT_ID}/chat`, data: true },
     ]);
   });
 

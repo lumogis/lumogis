@@ -3,11 +3,17 @@
 //
 // Vitest unit — the pure helpers behind "how Lumogis answered" (LUM-1013): the model label,
 // the step text and the long-chat rule. W2, W3, W4.
+//
+// LUM-976: the "(not run, needs approval)" step is checked here only. No Playwright spec:
+// no chat tool that writes or reaches the internet ships, so the forced step could only
+// come from a stubbed server, which would assert server-computed logic through the stub.
+// The server side is covered by orchestrator/tests/test_loop_taint_gate.py.
 
 import { describe, expect, it } from "vitest";
 
+import type { ChatRoute } from "../../../src/api/chat";
 import type { ModelDescriptor } from "../../../src/api/models";
-import { answerRanWrite, longChatState, modelLabel, stepText, worseState } from "../../../src/features/chat/answerMeta";
+import { answerLineText, answerRanWrite, longChatState, modelLabel, stepText, worseState } from "../../../src/features/chat/answerMeta";
 
 const catalog: ModelDescriptor[] = [
   { id: "llama", label: "Llama 3.2", is_local: true, enabled: true, provider: "ollama", accepts_images: false },
@@ -43,6 +49,11 @@ describe("stepText (W3)", () => {
     expect(stepText({ kind: "tool", label: "Searched your files" })).toBe("Searched your files");
     expect(stepText({ kind: "tool", label: "Searched your files", ran: false })).toBe("Searched your files (not run)");
   });
+  it("says a forced tool call needs approval (LUM-976), and does not call it a write that ran", () => {
+    const forced = { kind: "tool" as const, label: "Used a connected tool", write: true, ran: false, needs_approval: true };
+    expect(stepText(forced)).toBe("Used a connected tool (not run, needs approval)");
+    expect(answerRanWrite({ steps: [forced] })).toBe(false);
+  });
 });
 
 describe("longChatState (W4)", () => {
@@ -76,5 +87,43 @@ describe("answerRanWrite (LUM-1014)", () => {
     expect(answerRanWrite({ steps: [{ kind: "documents", label: "Searched", count: 2 }] })).toBe(false);
     expect(answerRanWrite({ steps: null })).toBe(false);
     expect(answerRanWrite({})).toBe(false);
+  });
+});
+
+describe("web steps (LUM-56)", () => {
+  it("a searched step shows the query and how many pages were used", () => {
+    expect(stepText({ kind: "web", label: "Searched the web", query: "next full moon", count: 3, ran: true })).toBe(
+      'Searched the web for "next full moon": 3 used',
+    );
+    expect(stepText({ kind: "web", label: "Searched the web", query: "x", ran: true })).toBe('Searched the web for "x": 0 used');
+  });
+
+  it("the other ran labels get the query after 'web'", () => {
+    expect(stepText({ kind: "web", label: "Searched the web: nothing found", query: "q", count: 0, ran: true })).toBe(
+      'Searched the web for "q": nothing found',
+    );
+    expect(stepText({ kind: "web", label: "Searched the web: results not used", query: "q", count: 0, ran: true })).toBe(
+      'Searched the web for "q": results not used',
+    );
+  });
+
+  it("a step that did not run keeps its label, with the query in brackets only when there is one", () => {
+    expect(stepText({ kind: "web", label: "Web search is off", ran: false })).toBe("Web search is off");
+    expect(stepText({ kind: "web", label: "Search engines did not answer", query: "q", ran: false })).toBe(
+      'Search engines did not answer ("q")',
+    );
+    expect(stepText({ kind: "web", label: "Did not search: the search words looked private", ran: false })).toBe(
+      "Did not search: the search words looked private",
+    );
+  });
+
+  it("the answer line counts web pages beside the files", () => {
+    const route: ChatRoute = { path: "local", auto: true, model: "m", reasons: [], kept_local_sent: false };
+    const line = (counts: { yours: number; household: number; other: number; web: number }) =>
+      answerLineText(route, "m", [], counts)?.text;
+    expect(line({ yours: 2, household: 0, other: 0, web: 3 })).toBe("At home · used 2 of yours and 3 web pages");
+    expect(line({ yours: 0, household: 0, other: 0, web: 1 })).toBe("At home · used 1 web page");
+    expect(line({ yours: 0, household: 0, other: 2, web: 2 })).toBe("At home · looked at 2 files and 2 web pages");
+    expect(line({ yours: 0, household: 0, other: 0, web: 0 })).toBe("At home");
   });
 });

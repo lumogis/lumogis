@@ -583,8 +583,9 @@ def test_a_non_object_body_is_recorded_as_compose_failed(install, monkeypatch):
 
 
 def test_the_windows_outlast_the_sidecars_budget():
-    # stack-control: pull 1500 s + recreate 120 s; Core then waits up to 5 minutes for discovery.
-    assert graph_toggle.START_WINDOW >= timedelta(seconds=1500 + 120 + 300)
+    # stack-control: pull 1200 s + start 420 s + recreate 120 s; Core then waits up to
+    # 5 minutes for discovery.
+    assert graph_toggle.START_WINDOW >= timedelta(seconds=1200 + 420 + 120 + 300)
     assert graph_toggle.STOP_WINDOW >= timedelta(seconds=120 + 60 + 120)
 
 
@@ -636,3 +637,66 @@ def test_graph_toggle_keeps_stt_profile(install):
     install.modes(env="service", effective="service")
     graph_toggle.disable(actor="a", now=NOW)
     assert "COMPOSE_PROFILES=stt\n" in install.env_text()
+
+
+# ------------------------------------------------- an in-app update owns the stack
+
+
+def test_graph_enable_busy_during_update(install, monkeypatch):
+    from services import app_update
+
+    before = install.env_text()
+    monkeypatch.setattr(app_update, "run_in_progress", lambda: True)
+    with pytest.raises(graph_toggle.Busy):
+        graph_toggle.enable(confirm_low_memory=False, actor="a", now=NOW)
+    assert install.env_text() == before
+    assert install.store.data == {}
+
+
+def test_graph_disable_busy_during_update(install, monkeypatch):
+    from services import app_update
+
+    _on(install)
+    before = install.env_text()
+    monkeypatch.setattr(app_update, "run_in_progress", lambda: True)
+    with pytest.raises(graph_toggle.Busy):
+        graph_toggle.disable(actor="a", now=NOW)
+    assert install.env_text() == before
+
+
+# ------------------------------------------------ web search mid-change (LUM-56)
+
+
+def _web_search_changing(install):
+    # Core started before the operation began, so it has not been recreated yet.
+    install.monkeypatch.setattr(
+        graph_toggle, "CORE_STARTED_AT", datetime(2026, 1, 1, tzinfo=timezone.utc)
+    )
+    install.store.data["web_search_toggle_op"] = "start"
+    install.store.data["web_search_toggle_started_at"] = NOW.isoformat()
+
+
+def test_graph_enable_busy_while_web_search_changes(install):
+    _web_search_changing(install)
+    before = dict(install.store.data)
+    with pytest.raises(graph_toggle.Busy):
+        graph_toggle.enable(confirm_low_memory=False, actor="a", now=NOW + timedelta(minutes=1))
+    assert install.env_text() == "A=1\nGRAPH_MODE=disabled\n"
+    assert install.store.data == before
+
+
+def test_graph_disable_busy_while_web_search_changes(install):
+    _web_search_changing(install)
+    before = dict(install.store.data)
+    with pytest.raises(graph_toggle.Busy):
+        graph_toggle.disable(actor="a", now=NOW + timedelta(minutes=1))
+    assert install.store.data == before
+
+
+def test_graph_is_not_busy_once_core_was_recreated_after_a_web_search_start(install):
+    """The window alone is not "in flight": a finished web search start must not block the
+    graph for 35 minutes (Core being recreated is the last step of the sequence)."""
+    _web_search_changing(install)
+    install.monkeypatch.setattr(graph_toggle, "CORE_STARTED_AT", NOW + timedelta(minutes=2))
+    graph_toggle.enable(confirm_low_memory=False, actor="a", now=NOW + timedelta(minutes=3))
+    assert "GRAPH_MODE=service" in install.env_text()

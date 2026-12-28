@@ -7,7 +7,9 @@
 **Finalised by:** retrospective 2026-11-10 (claude-opus-5-5)
 **Plan:** none — shipped before formal plan / verify cycle for this chunk
 **Amended by:** [ADR 313](313-lum-1065-export-content-denylist.md) (LUM-1065): decisions 4, 5 and 7, and the alternatives "Strip-list the offending ADRs" and "Match the bare product name as well"
-**Relates:** [ADR 081](081-lum-434-export-boundary-reconciliation.md) (public-export doc rule), [ADR 229](229-lum-855-kg-agpl-relicence.md) (the export gates in Python)
+**Relates:** [ADR 081](081-lum-434-export-boundary-reconciliation.md) (public-export doc rule), ADR 229 (the export gates in Python)
+
+ADR 229 is kept outside this repository; [ADR 239](239-lum-855-kg-publication-as-built.md) says what shipped.
 
 ## Context
 
@@ -156,3 +158,4 @@ more exported files doing the same: 16 other ADRs, the reference manual,
 - 2026-12-07: public-boundary wording (LUM-1065)
 - 2026-12-07: Amended by ADR 313 (LUM-1065): names come from a maintainer-only content denylist read at run time, not from needles built from parts; fail-closed detection is name-free; files whose subject is a maintainer-only build go on the local strip list.
 - 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-25: links to ADR 229 became plain text; that record is no longer in this repository (no change to the decision).

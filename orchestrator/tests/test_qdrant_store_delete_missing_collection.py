@@ -62,6 +62,9 @@ class _StubClient:
         if self.delete_raises is not None:
             raise self.delete_raises
 
+    def count(self, **kwargs):
+        raise self.delete_raises
+
     def collection_exists(self, **kwargs) -> bool:
         self.exists_calls.append(kwargs)
         if isinstance(self.exists_result, BaseException):
@@ -165,6 +168,28 @@ def test_other_collections_follow_the_same_rule(store):  # U8
     assert store.delete_where("documents", _FILTER) is None
 
     assert store._client.exists_calls == [{"collection_name": "documents"}]
+
+
+def test_a_count_in_a_missing_collection_is_zero(store):
+    store._client.delete_raises = _404()
+    store._client.exists_result = False
+
+    assert store.count_where("conversations", _FILTER) == 0
+
+
+@pytest.mark.parametrize(
+    ("error", "exists"),
+    [(_404(), True), (_404(), RuntimeError("boom")), (_500(), False)],
+    ids=["404-existing", "exists-check-fails", "500"],
+)
+def test_a_count_raises_every_other_error(store, error, exists):
+    store._client.delete_raises = error
+    store._client.exists_result = exists
+
+    with pytest.raises(UnexpectedResponse) as excinfo:
+        store.count_where("conversations", _FILTER)
+
+    assert excinfo.value is error
 
 
 def test_unreachable_qdrant_still_raises():  # U9

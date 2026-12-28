@@ -26,9 +26,6 @@ Lifespan behaviour:
       4. Build a fresh FastMCP and swap it into the existing /mcp mount,
          then enter `session_manager.run()` so the StreamableHTTPSessionManager
          has its anyio task group running.
-      5. Log the resolved `KG_MANAGEMENT_URL` and warn if it looks like
-         the in-network default while the deployment hints (proxy /
-         public hostname / external base URL) suggest a public exposure.
 
   - SHUTDOWN
       Mirrors startup in reverse:
@@ -72,13 +69,13 @@ _log = logging.getLogger("lumogis_graph.main")
 # `uvicorn main:app` startup rather than on first request.
 # ---------------------------------------------------------------------------
 
-import graph as graph_pkg  # exposes `router` (backfill + viz)  # noqa: E402
+import graph as graph_pkg  # exposes `router` (backfill)  # noqa: E402
 from routes.capabilities import router as capabilities_router  # noqa: E402
 from routes.codegraph import router as codegraph_router  # noqa: E402
 from routes.context import router as context_router  # noqa: E402
+from routes.erase_member import router as erase_member_router  # noqa: E402
 from routes.graph_admin_routes import router as graph_admin_router  # noqa: E402
 from routes.health import router as health_router  # noqa: E402
-from routes.mgm import router as mgm_router  # noqa: E402
 from routes.tools import router as tools_router  # noqa: E402
 from routes.webhook import router as webhook_router  # noqa: E402
 
@@ -92,33 +89,6 @@ except Exception:
 # ---------------------------------------------------------------------------
 # Lifespan
 # ---------------------------------------------------------------------------
-
-
-def _warn_if_management_url_default() -> None:
-    """One-shot startup warning if KG_MANAGEMENT_URL looks unset for prod."""
-    resolved = os.environ.get("KG_MANAGEMENT_URL", "http://lumogis-graph:8001/mgm").strip()
-    looks_default = resolved.startswith("http://lumogis-graph:")
-
-    proxy_hint = os.environ.get("LUMOGIS_BEHIND_PROXY", "false").strip().lower() == "true"
-    public_host = bool(os.environ.get("LUMOGIS_PUBLIC_HOSTNAME", "").strip())
-    ext_url = os.environ.get("EXTERNAL_BASE_URL", "").strip()
-    has_external_hint = bool(ext_url) and (
-        "localhost" not in ext_url and "127.0.0.1" not in ext_url
-    )
-
-    if looks_default and (proxy_hint or public_host or has_external_hint):
-        _log.warning(
-            "KG_MANAGEMENT_URL appears to be the in-network default (%r) but the "
-            "deployment hints suggest a public exposure "
-            "(LUMOGIS_BEHIND_PROXY=%s, LUMOGIS_PUBLIC_HOSTNAME=%r, EXTERNAL_BASE_URL=%r). "
-            "Operators MUST override KG_MANAGEMENT_URL to the externally-resolvable URL "
-            "or external clients (Core's status page, MCP marketplaces) will receive "
-            "an unreachable management URL in this service's CapabilityManifest.",
-            resolved,
-            os.environ.get("LUMOGIS_BEHIND_PROXY", ""),
-            os.environ.get("LUMOGIS_PUBLIC_HOSTNAME", ""),
-            ext_url,
-        )
 
 
 def _warn_if_insecure_webhooks() -> None:
@@ -149,7 +119,6 @@ async def lifespan(app: FastAPI):
     load_dotenv(override=False)
 
     _hard_fail_if_no_falkordb()
-    _warn_if_management_url_default()
     _warn_if_insecure_webhooks()
 
     _log.info(
@@ -218,7 +187,7 @@ app = FastAPI(
     title="Lumogis Graph",
     description=(
         "Out-of-process knowledge-graph capability service. Exposes /webhook, "
-        "/context, /mgm, /capabilities, /health, the operator-admin /kg/* + "
+        "/context, /capabilities, /health, the operator-admin /kg/* + "
         "/graph/* endpoints, and a /mcp FastMCP surface."
     ),
     version=__version__,
@@ -229,7 +198,7 @@ app.include_router(health_router)
 app.include_router(capabilities_router)
 app.include_router(webhook_router)
 app.include_router(context_router)
-app.include_router(mgm_router)
+app.include_router(erase_member_router)
 app.include_router(tools_router)
 app.include_router(graph_admin_router)
 app.include_router(codegraph_router)

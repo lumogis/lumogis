@@ -1,0 +1,199 @@
+# Overlay GUI end-to-end tests (WebdriverIO + tauri-driver) for the Lumogis Search Tauri 2
+# overlay in clients/lumogis-search/. See docs/decisions/114-lum-402-overlay-gui-e2e.md.
+#
+# Two jobs, one toolchain:
+#   * overlay-e2e-mock  — the scenarios with the `invoke` IPC mocked (no Docker, no secrets);
+#                         runs on pull requests that change clients/lumogis-search/**.
+#   * overlay-e2e-smoke — one live login and search round-trip against a compose Core;
+#                         started by hand only, it needs the two smoke-account secrets, and
+#                         it does not run in lumogis/lumogis.
+name: Overlay E2E (WDIO)
+
+permissions:
+  contents: read
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    branches: [dev, main, master]
+  workflow_dispatch:
+
+concurrency:
+  group: overlay-e2e-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  overlay-e2e-mock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: clients/lumogis-search
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate overlay-e2e path script syntax
+        working-directory: .
+        run: bash -n .github/scripts/overlay-e2e-paths.sh
+
+      - name: Shellcheck overlay-e2e path script
+        working-directory: .
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq shellcheck
+          shellcheck .github/scripts/overlay-e2e-paths.sh
+
+      - name: Path gate
+        id: paths
+        working-directory: .
+        shell: bash
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || '' }}
+        run: bash -euo pipefail .github/scripts/overlay-e2e-paths.sh
+
+      - name: Skip overlay e2e (path contract)
+        if: steps.paths.outputs.should_run != 'true'
+        run: |
+          echo 'SKIP_OVERLAY_E2E_PATHS: no clients/lumogis-search paths matched contract'
+          exit 0
+
+      - uses: actions/setup-node@v4
+        if: steps.paths.outputs.should_run == 'true'
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: clients/lumogis-search/package-lock.json
+
+      - name: install Rust stable
+        if: steps.paths.outputs.should_run == 'true'
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: stable
+
+      # WebKitGTK dev libs to build the Tauri app + the WebKit WebDriver + xvfb
+      # (headless display) — the official tauri-driver path on Linux.
+      - name: install webkit + WebDriver + xvfb (ubuntu)
+        if: steps.paths.outputs.should_run == 'true'
+        working-directory: .
+        run: |
+          sudo apt-get update
+          # Ubuntu 26.04 renamed webkit2gtk-driver to webkitgtk-webdriver
+          # (both ship WebKitWebDriver); take whichever this image has.
+          drv=webkitgtk-webdriver
+          apt-cache show "$drv" >/dev/null 2>&1 || drv=webkit2gtk-driver
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file \
+            libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf \
+            "$drv" xvfb
+
+      - name: npm ci
+        if: steps.paths.outputs.should_run == 'true'
+        run: npm ci
+
+      # wdio.tauri.conf.ts onPrepare bakes the E2E dist and runs `cargo build --features
+      # wdio-e2e`, then drives the real WebKitGTK webview with `invoke` mocked.
+      - name: Run overlay E2E (mock leg, headless)
+        if: steps.paths.outputs.should_run == 'true'
+        run: xvfb-run -a npm run e2e
+
+      - name: Upload WDIO logs on failure
+        if: failure() && steps.paths.outputs.should_run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: overlay-e2e-mock-logs
+          path: |
+            clients/lumogis-search/logs/
+            clients/lumogis-search/.wdio-*/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  overlay-e2e-smoke:
+    # Live compose Core smoke — opt-in only (uses secrets + RC stack). Never per-PR.
+    if: github.event_name == 'workflow_dispatch' && github.repository != 'lumogis/lumogis'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Mask smoke credentials
+        run: |
+          echo "::add-mask::${{ secrets.OVERLAY_E2E_SMOKE_EMAIL }}"
+          echo "::add-mask::${{ secrets.OVERLAY_E2E_SMOKE_PASSWORD }}"
+
+      - name: Pre-flight smoke secrets
+        env:
+          OVERLAY_E2E_SMOKE_EMAIL: ${{ secrets.OVERLAY_E2E_SMOKE_EMAIL }}
+          OVERLAY_E2E_SMOKE_PASSWORD: ${{ secrets.OVERLAY_E2E_SMOKE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${OVERLAY_E2E_SMOKE_EMAIL:-}" || -z "${OVERLAY_E2E_SMOKE_PASSWORD:-}" ]]; then
+            echo "FAIL_SECRETS_REQUIRED: set OVERLAY_E2E_SMOKE_EMAIL and OVERLAY_E2E_SMOKE_PASSWORD" >&2
+            exit 1
+          fi
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: clients/lumogis-search/package-lock.json
+
+      - name: install Rust stable
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: stable
+
+      - name: install webkit + WebDriver + xvfb (ubuntu)
+        run: |
+          sudo apt-get update
+          # Ubuntu 26.04 renamed webkit2gtk-driver to webkitgtk-webdriver
+          # (both ship WebKitWebDriver); take whichever this image has.
+          drv=webkitgtk-webdriver
+          apt-cache show "$drv" >/dev/null 2>&1 || drv=webkit2gtk-driver
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file \
+            libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf \
+            "$drv" xvfb postgresql-client
+
+      - name: Bootstrap root .env for compose interpolation
+        run: |
+          test -f .env.example || (echo "overlay-e2e: missing .env.example" >&2; exit 1)
+          cp .env.example .env
+
+      - name: Bring up RC compose Core
+        env:
+          LUMOGIS_BOOTSTRAP_ADMIN_EMAIL: ${{ secrets.OVERLAY_E2E_SMOKE_EMAIL }}
+          LUMOGIS_BOOTSTRAP_ADMIN_PASSWORD: ${{ secrets.OVERLAY_E2E_SMOKE_PASSWORD }}
+        run: scripts/integration-public-rc.sh up
+
+      - name: npm ci
+        working-directory: clients/lumogis-search
+        run: npm ci
+
+      - name: Run overlay E2E (smoke leg — real IPC, no mocks)
+        working-directory: clients/lumogis-search
+        env:
+          OVERLAY_E2E_SMOKE: "1"
+          OVERLAY_E2E_SMOKE_EMAIL: ${{ secrets.OVERLAY_E2E_SMOKE_EMAIL }}
+          OVERLAY_E2E_SMOKE_PASSWORD: ${{ secrets.OVERLAY_E2E_SMOKE_PASSWORD }}
+        run: xvfb-run -a npm run e2e:smoke
+
+      - name: Tear down RC compose stack
+        if: always()
+        run: scripts/integration-public-rc.sh down || true
+
+      - name: Upload WDIO logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: overlay-e2e-smoke-logs
+          path: |
+            clients/lumogis-search/logs/
+            clients/lumogis-search/.wdio-*/
+          if-no-files-found: ignore
+          retention-days: 7

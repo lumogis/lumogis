@@ -139,14 +139,78 @@ class TestSummarizeSession:
         result = summarize_session(MESSAGES)
         assert result.summary == "not json at all"
 
-    def test_non_object_json_falls_back_instead_of_raising(self, monkeypatch):
+    def test_non_object_json_stores_an_empty_summary_not_the_raw_json(self, monkeypatch):
+        # LUM-975 (Q5, narrowed): a JSON-shaped reply that is not a usable summary used to be
+        # stored as the summary (LUM-974's History-title bug class). Prose is still stored.
         self._patch_budget(monkeypatch)
         llm = _mock_llm('["a", "b"]')
         monkeypatch.setattr(_config, "get_llm_provider", lambda name, *, user_id=None: llm)
 
         result = summarize_session(MESSAGES)
-        assert result.summary == '["a", "b"]'
+        assert result.summary == ""
         assert result.topics == []
+
+    def test_fenced_json_without_a_summary_stores_an_empty_summary(self, monkeypatch):
+        self._patch_budget(monkeypatch)
+        llm = _mock_llm('```json\n{"topics": ["a"]}\n```')
+        monkeypatch.setattr(_config, "get_llm_provider", lambda name, *, user_id=None: llm)
+
+        assert summarize_session(MESSAGES).summary == ""
+
+    def test_invalid_json_makes_exactly_one_model_call(self, monkeypatch):
+        # M10: _SUMMARY_RETRY is "none", so one job attempt is one call (the retry load bound
+        # of the chat_summary job rests on it).
+        self._patch_budget(monkeypatch)
+        llm = _mock_llm('{"nope": 1}')
+        monkeypatch.setattr(_config, "get_llm_provider", lambda name, *, user_id=None: llm)
+
+        summarize_session(MESSAGES)
+        assert llm.chat.call_count == 1
+
+    @pytest.mark.parametrize(
+        "exc",
+        [TimeoutError("slow"), RuntimeError("model down")],
+    )
+    def test_a_failed_model_call_raises_instead_of_storing_nothing(self, monkeypatch, exc):
+        from services.memory import SessionSummaryFailed
+
+        self._patch_budget(monkeypatch)
+        llm = MagicMock()
+        llm.chat.side_effect = exc
+        monkeypatch.setattr(_config, "get_llm_provider", lambda name, *, user_id=None: llm)
+
+        with pytest.raises(SessionSummaryFailed):
+            summarize_session(MESSAGES)
+
+    def test_temperature_is_sent_only_when_configured(self, monkeypatch):
+        from services import memory
+
+        self._patch_budget(monkeypatch)
+        llm = _mock_llm('{"summary": "s"}')
+        monkeypatch.setattr(_config, "get_llm_provider", lambda name, *, user_id=None: llm)
+
+        summarize_session(MESSAGES)
+        assert "temperature" not in llm.chat.call_args.kwargs
+        assert "response_schema" not in llm.chat.call_args.kwargs
+        monkeypatch.setattr(memory, "_SUMMARY_TEMPERATURE", 0.2)
+        summarize_session(MESSAGES)
+        assert llm.chat.call_args.kwargs["temperature"] == 0.2
+
+    def test_input_budget_is_todays_and_reserves_room_only_for_a_reask(self, monkeypatch):
+        from services import memory
+
+        seen: list[int] = []
+        monkeypatch.setattr("services.context_budget.get_budget", lambda name: 4096)
+        monkeypatch.setattr(
+            memory, "truncate_text", lambda text, max_tokens: seen.append(max_tokens) or text
+        )
+        llm = _mock_llm('{"summary": "s"}')
+        monkeypatch.setattr(_config, "get_llm_provider", lambda name, *, user_id=None: llm)
+
+        summarize_session(MESSAGES)
+        monkeypatch.setattr(memory, "_SUMMARY_RETRY", "reask")
+        summarize_session(MESSAGES)
+        assert seen == [4096 - 300, 4096 - 300 - 400]
 
     def test_rc_stub_skips_llm_and_uses_first_user_line(self, monkeypatch):
         monkeypatch.setenv("LUMOGIS_RC_SESSION_END_STUB", "true")
@@ -358,3 +422,71 @@ class TestRetrieveContext:
         self._put(mock_vector_store, {"user_id": "u", "scope": "personal"})
         (hit,) = retrieve_context("anything", user_id="u")
         assert (hit.session_id, hit.summary) == ("", "")
+
+
+# ---------------------------------------------------------------------------
+# LUM-975 (M7, M8): what the two summary jobs do with the narrowed summary rule
+# ---------------------------------------------------------------------------
+
+
+class TestSummaryJobsWithTheNarrowedRule:
+    def _wire(self, monkeypatch, reply):
+        from services.batch_handlers import session_end as job
+
+        monkeypatch.setattr("services.context_budget.get_budget", lambda name: 4096)
+        monkeypatch.setattr(
+            _config, "get_llm_provider", lambda name, *, user_id=None: _mock_llm(reply)
+        )
+        stored = []
+        monkeypatch.setattr(job, "store_session", lambda s, **kw: stored.append(s))
+        monkeypatch.setattr(job, "extract_entities", lambda *a, **k: [])
+        monkeypatch.setattr(job, "store_entities", lambda *a, **k: [])
+        monkeypatch.setattr("hooks.fire_background", lambda *a, **k: None)
+        return job, stored
+
+    def test_chat_summary_with_a_json_shaped_unusable_reply_raises_and_stores_nothing(
+        self, monkeypatch
+    ):
+        job, stored = self._wire(monkeypatch, '{"topics": ["x"]}')
+        with pytest.raises(RuntimeError, match="empty"):
+            job.summarise_and_store(
+                user_id="u",
+                session_id="s",
+                summary_messages=MESSAGES,
+                extraction_text="t",
+                empty_summary_error=RuntimeError("empty summary"),
+            )
+        assert stored == []  # the stored summary is untouched
+
+    def test_legacy_session_end_stores_a_prose_reply_as_before(self, monkeypatch):
+        job, stored = self._wire(monkeypatch, "They agreed to pay the school fees on Friday.")
+        job.summarise_and_store(
+            user_id="u", session_id="s", summary_messages=MESSAGES, extraction_text="t"
+        )
+        assert [s.summary for s in stored] == ["They agreed to pay the school fees on Friday."]
+
+
+class TestSummaryProseThatStartsWithABracket:
+    def _summarize(self, monkeypatch, reply):
+        monkeypatch.setattr("services.context_budget.get_budget", lambda name: 4096)
+        llm = _mock_llm(reply)
+        monkeypatch.setattr(_config, "get_llm_provider", lambda name, *, user_id=None: llm)
+        return summarize_session(MESSAGES)
+
+    def test_a_bracketed_prose_summary_is_stored(self, monkeypatch):
+        text = "[Summary] They discussed the school fees."
+        assert self._summarize(monkeypatch, text).summary == text
+
+    def test_a_braced_prose_summary_is_stored(self, monkeypatch):
+        text = "{Fees} were the main topic."
+        assert self._summarize(monkeypatch, text).summary == text
+
+    @pytest.mark.parametrize("reply", ['{"summary": "x", "topics": [', "[1, 2", '{"a": 1}', "[]"])
+    def test_json_shaped_replies_still_store_nothing(self, monkeypatch, reply):
+        assert self._summarize(monkeypatch, reply).summary == ""
+
+    def test_null_topics_do_not_cost_a_good_summary(self, monkeypatch):
+        r = self._summarize(
+            monkeypatch, '{"summary": "Good text.", "topics": null, "entities": null}'
+        )
+        assert (r.summary, r.topics, r.entities) == ("Good text.", [], [])

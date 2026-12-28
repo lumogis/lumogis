@@ -227,6 +227,14 @@ def test_normalise_too_many_aliases():
     assert len(normalise_names("N", [f"a{i}" for i in range(50)])[1]) == 50
 
 
+def test_normalise_names_honours_max_aliases():
+    names = [f"a{i}" for i in range(61)]
+    assert len(normalise_names("N", names, max_aliases=61)[1]) == 61
+    with pytest.raises(EntityNameInvalid) as ei:
+        normalise_names("N", names, max_aliases=60)
+    assert ei.value.reason == "too_many_aliases"
+
+
 # ── rename rules ─────────────────────────────────────────────────────────────
 
 
@@ -818,3 +826,138 @@ def test_kind_change_missing_rules_table_is_store_unavailable(env):
     vs.upsert.assert_not_called()
     emb.embed.assert_not_called()
     batch.assert_not_called()
+
+
+# ── other-names limit counts only growth (LUM-1024) ──────────────────────────
+
+
+def _stored(ms, n, extra=()):
+    ms.row["aliases"] = [f"a{i}" for i in range(n)] + list(extra)
+    ms.visible = dict(ms.row)
+    return list(ms.row["aliases"])
+
+
+def _assert_refused(ms, stored, **kw):
+    with pytest.raises(EntityNameInvalid) as ei:
+        _rename(**kw)
+    assert ei.value.reason == "too_many_aliases"
+    assert not any(k == "update" for k, _ in ms.writes)
+    assert ms.rolled_back is True
+    assert ms.row["aliases"] == stored
+
+
+def test_rename_entry_with_60_stored_names(env):
+    ms, _, _ = env
+    _stored(ms, 60)
+    out = _rename(name="Hans Meier")
+    assert out["name"] == "Hans Meier"
+    assert len(out["aliases"]) == 61
+    assert out["aliases"][-1] == "Dr. Meier"
+    assert out["version"] == 2
+    (upd,) = [p for k, p in ms.writes if k == "update"]
+    assert upd["name"] == "Hans Meier" and len(upd["aliases"]) == 61
+
+
+def test_rename_entry_whose_new_name_is_a_stored_name(env):
+    ms, _, _ = env
+    _stored(ms, 60)
+    out = _rename(name="a0")
+    assert out["name"] == "a0"
+    assert "a0" not in out["aliases"]
+    assert "Dr. Meier" in out["aliases"]
+    assert len(out["aliases"]) == 60
+
+
+def test_rename_entry_with_exactly_50_stored_names(env):
+    ms, _, _ = env
+    _stored(ms, 50)
+    assert len(_rename(name="Hans Meier")["aliases"]) == 51
+
+
+def test_remove_50_of_120_names(env):
+    ms, _, _ = env
+    _stored(ms, 120)
+    removed = [f"a{i}" for i in range(50)]
+    out = _rename(aliases_remove=removed)
+    assert len(out["aliases"]) == 70
+    assert not set(removed) & set(out["aliases"])
+
+
+def test_add_and_remove_in_one_request_over_the_limit(env):
+    ms, _, _ = env
+    _stored(ms, 60)
+    out = _rename(aliases_add=["New"], aliases_remove=[f"a{i}" for i in range(5)])
+    assert len(out["aliases"]) == 56
+
+
+def test_casing_only_rename_over_the_limit(env):
+    ms, _, _ = env
+    _stored(ms, 60)
+    out = _rename(name="dr. meier")
+    assert out["name"] == "dr. meier"
+    assert len(out["aliases"]) == 60
+
+
+def test_rename_and_remove_over_the_limit(env):
+    ms, _, _ = env
+    _stored(ms, 60)
+    out = _rename(name="Hans Meier", aliases_remove=[f"a{i}" for i in range(5)])
+    assert len(out["aliases"]) == 56
+    assert "Dr. Meier" in out["aliases"]
+
+
+def test_noop_add_on_an_entry_over_the_limit(env):
+    ms, _, _ = env
+    _stored(ms, 60)
+    out = _rename(aliases_add=["a0"])
+    assert out["version"] == 1
+    assert not any(k == "update" for k, _ in ms.writes)
+
+
+def test_stored_case_duplicates_give_allowance_slack(env):
+    # Deliberate (LUM-1024): the allowance counts the raw stored list, so 50
+    # distinct names stored as 52 entries leave room for 2 added names.
+    ms, _, _ = env
+    _stored(ms, 50, extra=["A0", "A1"])
+    assert len(_rename(aliases_add=["x", "y"])["aliases"]) == 52
+    ms.row = _row(aliases=[f"a{i}" for i in range(50)] + ["A0", "A1"])
+    ms.visible = dict(ms.row)
+    ms.writes.clear()
+    _assert_refused(ms, list(ms.row["aliases"]), aliases_add=["x", "y", "z"])
+
+
+def test_adding_to_an_entry_over_the_limit_is_refused(env):
+    ms, _, _ = env
+    stored = _stored(ms, 60)
+    _assert_refused(ms, stored, aliases_add=["New"])
+
+
+def test_net_growth_over_the_limit_is_refused(env):
+    ms, _, _ = env
+    stored = _stored(ms, 60)
+    _assert_refused(
+        ms,
+        stored,
+        aliases_add=[f"n{i}" for i in range(6)],
+        aliases_remove=[f"a{i}" for i in range(5)],
+    )
+
+
+def test_rename_plus_add_at_the_limit_is_refused(env):
+    ms, _, _ = env
+    stored = _stored(ms, 50)
+    _assert_refused(ms, stored, name="Hans Meier", aliases_add=["New"])
+
+
+def test_adding_past_50_from_under_the_limit_is_still_refused(env):
+    ms, _, _ = env
+    stored = _stored(ms, 10)
+    _assert_refused(ms, stored, aliases_add=[f"n{i}" for i in range(41)])
+
+
+def test_rename_removing_old_name_does_not_raise_allowance(env):
+    ms, _, _ = env
+    stored = _stored(ms, 50)
+    _assert_refused(
+        ms, stored, name="Hans Meier", aliases_remove=["Dr. Meier"], aliases_add=["New"]
+    )

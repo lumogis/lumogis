@@ -7,6 +7,7 @@
 **Merges:** the LUM-230 and LUM-877 task model routing records
 **Linear:** LUM-877 (build), LUM-230 (evaluation parent)
 **Builds on:** ADR 147 (`147-lum-194-cloud-llm-privacy-mode.md`, privacy mode gate), ADR 174 (`174-email-imap-signal-source.md`, email content stays on the box), ADR 151 (temporal validity and the judge pin), ADR 148 (LLM circuit breaker)
+**Amended by:** ADR 435 (background tasks default to the home's standard local model instead of always `llama`)
 **Amends:** ADR 026 (`026-llm-provider-keys-per-user.md`): its background boot check now covers every task that runs without a user
 
 ## Context
@@ -98,3 +99,4 @@ Any design had to keep ADR 147's privacy gate as the final authority, keep ADR 0
 - 2026-11-11: Amended (LUM-927). The maintainer chose `llama3.2:3b` (the `llama` entry, which a standard install pulls) as the default and reference temporal judge. `llama3.1:8b` never resolved and was never pulled, so the judge always ended `judge_failed`. The ADR 151 live eval has still not run for any model, so this is a deployment pin. `apply_or_propose` now refuses auto-apply unless the judge is the reference (Decision §2 and §6, Alternatives, Future chunks, Revisit conditions).
 - 2026-11-16: Amended (LUM-983) by verification. §8's "unknown, blocked or keyless" sentence is superseded for `local_only` destructive tasks: an unknown or not-on-box first entry now runs the code default; blocked or keyless still fails. Recorded in ADR 250's Decision addendum (2026-11-16).
 - 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-25: Amended (LUM-1167) by verification. New task `calendar_enrichment`: a calendar is private even without email in it, so it is `local_only`, and like the three email tasks it refuses an off-box code default (Decision §9). The check sits in `signal_processor._call_llm`, not in `resolve_on_box_model`; `email_boundary` stays with the email tasks. The other `local_only` tasks keep their default as decided.

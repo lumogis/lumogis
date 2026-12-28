@@ -78,6 +78,7 @@ export function listItem(over: Partial<CaptureListItem> & { id: string }): Captu
     learned: false,
     attachment_count: 0,
     transcript_count: 0,
+    link_not_read: false,
     created_at: "2026-12-08T10:00:00Z",
     updated_at: "2026-12-08T10:00:00Z",
     ...over,
@@ -176,7 +177,7 @@ export async function wipeDevice(): Promise<void> {
   const mine = all.filter(
     (k) =>
       typeof k === "string" &&
-      (k.startsWith("lumogis:capture-notes:") || k.startsWith("lumogis:capture-outbox:") || k.startsWith("lumogis:draft:")),
+      (k.startsWith("lumogis:capture-notes:") || k.startsWith("lumogis:capture-outbox:") || k.startsWith("lumogis:draft:") || k.startsWith("lumogis:share-")),
   );
   if (mine.length) await delMany(mine);
 }

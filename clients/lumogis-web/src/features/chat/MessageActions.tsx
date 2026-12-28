@@ -12,7 +12,7 @@
 // until revealed or focused, so the first tap under a question never runs an invisible Edit.
 // An unsent question's row (Retry) is always visible and tappable.
 
-import { Check, Copy, GitFork, MoreHorizontal, Pencil, RotateCcw, Square, Volume2 } from "lucide-react";
+import { Check, Cloud, Copy, GitFork, MoreHorizontal, Pencil, RotateCcw, Square, Volume2 } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { Button } from "../../components/ui/button";
@@ -51,8 +51,15 @@ export interface MessageActionsProps {
   readAloud?: { available: boolean; speaking: boolean; onToggle(): void };
   /** Thumbs: rendered only when given (a saved, finished answer of a writable chat). */
   rating?: { value: Rating; busy: boolean; onChange(next: Rating): void };
-  /** "Answered by …" in "More actions". */
+  /** "Answered by …" in "More actions" (an answer with no route: saved before routing). */
   modelText?: string | null;
+  /**
+   * LUM-878: "Answered on this computer · Llama" (or online) and why, in "More actions".
+   * Replaces `modelText` when given.
+   */
+  routeText?: { where: string; reason: string | null } | null;
+  /** LUM-878: "Ask online" under a local Auto answer (a cloud icon); rendered only when given. */
+  onAskOnline?: (() => void) | null;
   /** A touch tap or long press on the question showed its row. */
   revealed?: boolean;
   /** The question never reached Core: its row (Retry) stays visible. */
@@ -63,8 +70,10 @@ export function MessageActions(props: MessageActionsProps) {
   const { role, canCopy, canRegenerate, canEdit, canContinue, cutOff, copied } = props;
   const canFork = props.canFork === true;
   const answerBranch = props.answerBranch ?? null;
-  const modelText = role === "assistant" ? (props.modelText ?? null) : null;
-  const showMore = role === "assistant" && (canFork || modelText !== null);
+  const routeText = role === "assistant" ? (props.routeText ?? null) : null;
+  const modelText = role === "assistant" && routeText === null ? (props.modelText ?? null) : null;
+  const askOnline = role === "assistant" ? (props.onAskOnline ?? null) : null;
+  const showMore = role === "assistant" && (canFork || modelText !== null || routeText !== null);
   const readAloud = props.readAloud?.available === true ? props.readAloud : null;
   const rating = props.rating ?? null;
   if (
@@ -74,6 +83,7 @@ export function MessageActions(props: MessageActionsProps) {
     !canContinue &&
     !cutOff &&
     !showMore &&
+    askOnline === null &&
     readAloud === null &&
     rating === null &&
     answerBranch === null
@@ -147,6 +157,7 @@ export function MessageActions(props: MessageActionsProps) {
       {isAnswer && canRegenerate
         ? icon(props.regenerateLabel, <RotateCcw aria-hidden="true" />, props.onRegenerate)
         : null}
+      {askOnline !== null ? icon("Ask online", <Cloud aria-hidden="true" />, askOnline) : null}
       {canEdit ? icon("Edit", <Pencil aria-hidden="true" />, props.onEdit) : null}
       {!isAnswer && canRegenerate ? (
         <Button variant="ghost" size="sm" onClick={props.onRegenerate}>
@@ -161,7 +172,16 @@ export function MessageActions(props: MessageActionsProps) {
             <MoreHorizontal aria-hidden="true" />
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start" className="w-auto min-w-48">
-            {modelText !== null ? (
+            {routeText !== null ? (
+              <DropdownMenuGroup>
+                <DropdownMenuLabel data-testid="answer-model">{routeText.where}</DropdownMenuLabel>
+                {routeText.reason !== null ? (
+                  <DropdownMenuLabel className="font-normal text-muted-foreground" data-testid="answer-route-reason">
+                    {routeText.reason}
+                  </DropdownMenuLabel>
+                ) : null}
+              </DropdownMenuGroup>
+            ) : modelText !== null ? (
               <DropdownMenuGroup>
                 <DropdownMenuLabel data-testid="answer-model">Answered by {modelText}</DropdownMenuLabel>
               </DropdownMenuGroup>

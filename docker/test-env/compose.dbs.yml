@@ -49,6 +49,9 @@ services:
 
   qdrant:
     image: qdrant/qdrant:v1.14.1
+    environment:
+      # Qdrant reports usage to its maker unless it is told not to.
+      QDRANT__TELEMETRY_DISABLED: "true"
     <<: *labels
     tmpfs:
       - /qdrant/storage

@@ -21,6 +21,8 @@ export const NOTES_PAGE_SIZE = 30;
 
 export const NOTES_LIST_KEY = ["captures", "list"] as const;
 export const NOTES_SEARCH_KEY = ["captures", "search"] as const;
+/** The Search page's newest few. Under the list's key, so what reads the list again reads these. */
+export const NOTES_RECENT_KEY = [...NOTES_LIST_KEY, "recent"] as const;
 export const OLDER_NOTES_KEY = ["captures", "older-notes"] as const;
 export const noteDetailKey = (captureId: string): readonly ["captures", "detail", string] =>
   ["captures", "detail", captureId] as const;
@@ -59,6 +61,7 @@ export function removeNoteFromCaches(qc: QueryClient, captureId: string): void {
   qc.setQueriesData<ListData>({ queryKey: NOTES_LIST_KEY }, drop);
   qc.setQueriesData<ListData>({ queryKey: NOTES_SEARCH_KEY }, drop);
   void qc.invalidateQueries({ queryKey: NOTES_SEARCH_KEY });
+  void qc.invalidateQueries({ queryKey: NOTES_RECENT_KEY });
   qc.removeQueries({ queryKey: noteDetailKey(captureId) });
 }
 
@@ -151,6 +154,7 @@ export function writeAckToCaches(qc: QueryClient, ack: NoteAck): void {
   });
 
   if (readAgain) void qc.invalidateQueries({ queryKey: NOTES_LIST_KEY });
+  else void qc.invalidateQueries({ queryKey: NOTES_RECENT_KEY });
   void qc.invalidateQueries({ queryKey: NOTES_SEARCH_KEY });
 
   const detailKey = noteDetailKey(ack.serverId);

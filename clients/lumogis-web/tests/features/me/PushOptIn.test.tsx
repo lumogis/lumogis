@@ -10,7 +10,9 @@ import { AccessTokenStore } from "../../../src/api/tokens";
 import { AuthProvider } from "../../../src/auth/AuthProvider";
 import { PushOptIn } from "../../../src/features/me/PushOptIn";
 
+import { PUSH_RESTORE_KEY } from "../../../src/auth/clientStateBoundary";
 import { jsonResponse } from "../../helpers/jsonResponse";
+import { seedSignedInDevice } from "../../helpers/signedInDevice";
 
 const userFixture = { id: "alice", email: "a@example.com", role: "user" as const };
 
@@ -60,6 +62,7 @@ describe("PushOptIn", () => {
   });
 
   afterEach(() => {
+    localStorage.clear();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -244,5 +247,66 @@ describe("PushOptIn", () => {
     await userEvent.click(await screen.findByRole("menuitem", { name: /remove this browser/i }));
     await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Remove" }));
     await waitFor(() => expect(fetchMock.mock.calls.some(isDelete)).toBe(true));
+  });
+
+  // LUM-933: the first restore after sign-in failed (503), so the saved choice is still there.
+  describe("a choice saved at logout, after its restore failed once", () => {
+    const row = {
+      id: 5,
+      endpoint_origin: "https://push.test",
+      created_at: "2026-12-22T00:00:00Z",
+      last_seen_at: "2026-12-22T00:00:00Z",
+      last_error: null,
+      user_agent: null,
+      notify_on_signals: false,
+      notify_on_shared_scope: true,
+    };
+
+    async function start() {
+      seedSignedInDevice("alice");
+      localStorage.setItem(
+        PUSH_RESTORE_KEY,
+        JSON.stringify({ alice: { notify_on_signals: true, notify_on_shared_scope: true } }),
+      );
+      (Notification as unknown as { permission: string }).permission = "granted";
+      let posts = 0;
+      harness(
+        vi.fn(async (input: RequestInfo, init?: RequestInit) => {
+          const url = String(input);
+          const method = init?.method ?? "GET";
+          if (url.includes("/auth/me")) return jsonResponse(200, userFixture);
+          if (url.includes("/vapid-public-key")) return jsonResponse(200, { public_key: "B".repeat(86) });
+          if (method === "DELETE") return new Response(null, { status: 204 });
+          if (method === "PATCH") return jsonResponse(200, row);
+          if (method === "POST") return ++posts === 1 ? jsonResponse(503, {}) : jsonResponse(201, { id: 5, already_existed: false });
+          return jsonResponse(200, { subscriptions: [row] });
+        }),
+      );
+      await screen.findByRole("group", { name: row.endpoint_origin });
+      await waitFor(() => expect(posts).toBe(1));
+      expect(localStorage.getItem(PUSH_RESTORE_KEY)).toContain("alice");
+    }
+
+    const gone = () => waitFor(() => expect(localStorage.getItem(PUSH_RESTORE_KEY)).toBeNull());
+
+    it("is dropped when the member removes a browser", async () => {
+      await start();
+      await userEvent.click(screen.getByRole("button", { name: /actions for https:\/\/push.test/i }));
+      await userEvent.click(await screen.findByRole("menuitem", { name: /remove this browser/i }));
+      await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Remove" }));
+      await gone();
+    });
+
+    it("is dropped when the member changes a choice", async () => {
+      await start();
+      await userEvent.click(screen.getAllByRole("checkbox")[0]!);
+      await gone();
+    });
+
+    it("is dropped when the member turns push on by hand", async () => {
+      await start();
+      await userEvent.click(await screen.findByRole("button", { name: /enable browser push/i }));
+      await gone();
+    });
   });
 });

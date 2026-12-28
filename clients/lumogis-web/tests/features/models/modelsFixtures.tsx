@@ -58,12 +58,19 @@ export function modelsBody(over: Record<string, unknown> = {}) {
   };
 }
 
-export function mePrivacy(effective: "local_only" | "allow_cloud") {
+export type Level = "local_only" | "allow_lookups" | "allow_cleaned" | "allow_cloud";
+
+export function mePrivacy(effective: Level) {
   return {
-    instance: { privacy_mode: effective, privacy_mode_locked: false, privacy_effective: effective },
+    instance: { privacy_mode: effective, privacy_effective: effective },
     user_restriction: "inherit",
     privacy_effective: effective,
-    can_allow_cloud: effective === "allow_cloud",
+    choices:
+      effective === "allow_cloud"
+        ? ["local_only", "allow_lookups", "allow_cloud"]
+        : effective === "allow_lookups"
+          ? ["local_only", "allow_lookups"]
+          : ["local_only"],
   };
 }
 
@@ -71,7 +78,7 @@ export type Call = { method: string; url: string; body: unknown };
 export type Route = (url: string, method: string, body: unknown) => Response | null | undefined;
 
 /** A fetch that answers the AI models page's reads with sane defaults; `route` overrides. */
-export function makeWorld(role: "admin" | "user", route: Route = () => null, privacy: "local_only" | "allow_cloud" = "local_only") {
+export function makeWorld(role: "admin" | "user", route: Route = () => null, privacy: Level = "local_only") {
   const calls: Call[] = [];
   const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
@@ -92,7 +99,6 @@ export function makeWorld(role: "admin" | "user", route: Route = () => null, pri
     if (url.endsWith("/settings")) {
       return jsonResponse(200, {
         privacy_mode: privacy,
-        privacy_mode_locked: false,
         privacy_effective: privacy,
         reranker_enabled: false,
         reranker_backend_live: "none",

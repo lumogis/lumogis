@@ -17,32 +17,6 @@ These tests call the live HTTP API (`http://127.0.0.1:8000` by default).
 | `test_graph.py` | Yes (auto-skips) | Graph pipeline: ingest projection, reconciliation, ego/path API, auth scoping |
 | `test_notes.py` | No | Notes graph projection, viz page independence |
 | `test_phase3_checkpoint.py` | Yes for Gate 1 | Phase 3 validation: reconciliation completeness, manual sign-off gates |
-| `test_document_chat_scoped.py` | No (Qdrant + embedder) | Live document-scoped chat round-trip — seeded `document_id` returns scoped citations |
-
-## Document-scoped chat fixture
-
-`test_document_chat_scoped.py` proves `POST /api/v1/chat/completions` with a
-`document_id` returns scoped citations. It needs a known document seeded first.
-Seed it (lumogis-test stack only) via the real ingest path:
-
-```bash
-COMPOSE_PROJECT_NAME=lumogis-test scripts/seed-document-chat-fixture.sh
-# -> {"chunk_count": N, "document_id": <id>, "file_path": "...", "ok": true}
-```
-
-Then verify by hand with curl (login first to get `$TOK`):
-
-```bash
-curl -sS -X POST "$LUMOGIS_API_URL/api/v1/chat/completions" \
-  -H "Authorization: Bearer $TOK" -H 'Content-Type: application/json' \
-  -d '{"model":"claude","stream":false,"document_id":<id>,
-       "messages":[{"role":"user","content":"What is the secret pangram in this document?"}]}' \
-  | jq .lumogis.context_citations
-```
-
-The test resolves the seeded id from `GET /api/v1/documents` (matching the
-fixture file_path), so you do not hardcode it; it skips cleanly if the fixture
-is unseeded or smoke credentials are unset.
 
 ## Cursor integration full gate
 

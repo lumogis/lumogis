@@ -34,6 +34,7 @@ def _ct(name: str) -> CapabilityTool:
         license_mode=CapabilityLicenseMode.COMMUNITY,
         input_schema={"type": "object"},
         output_schema={"type": "object"},
+        is_write=False,
     )
 
 

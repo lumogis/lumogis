@@ -194,17 +194,6 @@ export function relativeLinks(markdown: string): Array<{ line: number; target: s
   return out;
 }
 
-/** Files the public export writes from docs/public-export/ — keep in step with the export script. */
-export const EXPORT_PROVIDED: Record<string, string> = {
-  "EVALUATION.md": "docs/public-export/EVALUATION.md",
-  "CONTRIBUTING-BEGINNERS.md": "docs/public-export/CONTRIBUTING-BEGINNERS.md",
-};
-
-export function resolveRepoPath(repoRelative: string, exists: (p: string) => boolean): string | null {
-  if (exists(repoRelative)) return repoRelative;
-  return Object.prototype.hasOwnProperty.call(EXPORT_PROVIDED, repoRelative) ? EXPORT_PROVIDED[repoRelative] : null;
-}
-
 export interface InAppLink {
   from: string;
   path: string;

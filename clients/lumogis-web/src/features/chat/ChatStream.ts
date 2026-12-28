@@ -8,12 +8,16 @@
 // callback-driven events the React UI can render incrementally:
 //
 //  * `onDelta(text)`           — every non-empty `delta.content` substring
+//  * `onModelError(text)`      — the sentence of a failed model, `lumogis.error` (LUM-1188)
 //  * `onStatus(status)`        — transient `lumogis.status` (not answer text)
 //  * `onConversation(meta)`    — the saved turn's ids, on the first chunk (LUM-994)
 //  * `onAttachments(list)`     — what the model got of each attached file (LUM-1017)
 //  * `onThinking(text)`        — a piece of the model's thinking (LUM-1013); never answer text
 //  * `onStep(step)`            — one step the answer took (LUM-1013)
 //  * `onContext(fit)`          — how full the chat's history is, first chunk (LUM-1013)
+//  * `onRoute(route)`          — where the answer is made, first chunk (LUM-878)
+//  * `onWebSources(sources)`   — the web pages whose text reached the model, first chunk (LUM-56)
+//  * `onEntries(refs)`         — names of entries in the finished answer, last chunk (LUM-1037)
 //  * `onFinish(reason)`        — when `choices[0].finish_reason` is non-null
 //  * `onError(message)`        — JSON parse failures, abort, transport errors
 //  * `onDone()`                — terminal `[DONE]` sentinel
@@ -36,17 +40,25 @@ import { consumeEvents } from "../../api/sse";
 import type { ChatAttachmentTurnInfo } from "../../api/chatAttachments";
 import type {
   ChatCompletionChunk,
+  ChatRoute,
   DocumentCitationDTO,
+  EntryRef,
   LumogisContextFit,
   LumogisConversationMeta,
   LumogisStreamStatus,
   MessageStep,
+  WebSource,
 } from "../../api/chat";
 
 export type ChatFinishReason = "stop" | "length";
 
 export interface ChatStreamHandlers {
   onDelta(text: string): void;
+  /**
+   * LUM-1188: the model failed; `text` is Core's sentence about it (`lumogis.error`), not answer
+   * text. Without this handler the sentence goes to `onDelta`, like any other text.
+   */
+  onModelError?(text: string): void;
   onFinish?(reason: ChatFinishReason): void;
   onError?(message: string): void;
   onDone?(): void;
@@ -67,6 +79,15 @@ export interface ChatStreamHandlers {
   onStep?(step: MessageStep): void;
   /** LUM-1013: how full the chat's history is for this model. First chunk of a turn only. */
   onContext?(fit: LumogisContextFit): void;
+  /** LUM-878: where this answer is made (on this computer or online). First chunk only. */
+  onRoute?(route: ChatRoute): void;
+  /** LUM-56: the web pages whose text reached the model. First chunk only. */
+  onWebSources?(sources: WebSource[]): void;
+  /**
+   * LUM-1037: the names of entries Core found in the finished answer, on the last model-side
+   * chunk of a saved answer. Only places links: a name Core did not send is never linked.
+   */
+  onEntries?(refs: EntryRef[]): void;
   /**
    * Bytes arrived (LUM-1015): called for every non-empty read, heartbeat comment
    * chunks (`: ping`) included, before parsing. Feeds the idle watchdog.
@@ -87,7 +108,33 @@ function isConversationMeta(v: unknown): v is LumogisConversationMeta {
 function isStep(v: unknown): v is MessageStep {
   if (v === null || typeof v !== "object") return false;
   const s = v as Record<string, unknown>;
-  return (s.kind === "documents" || s.kind === "tool") && typeof s.label === "string";
+  return (s.kind === "documents" || s.kind === "tool" || s.kind === "web") && typeof s.label === "string";
+}
+
+/** LUM-878: a route the page can show; anything else is ignored (an older or newer Core). */
+export function isChatRoute(v: unknown): v is ChatRoute {
+  if (v === null || typeof v !== "object") return false;
+  const r = v as Record<string, unknown>;
+  return (
+    (r.path === "local" || r.path === "cloud" || r.path === "cleaned") &&
+    typeof r.auto === "boolean" &&
+    typeof r.model === "string" &&
+    Array.isArray(r.reasons) &&
+    r.reasons.every((x) => typeof x === "string") &&
+    typeof r.kept_local_sent === "boolean"
+  );
+}
+
+function isWebSource(v: unknown): v is WebSource {
+  if (v === null || typeof v !== "object") return false;
+  const w = v as Record<string, unknown>;
+  return typeof w.url === "string" && w.url !== "" && typeof w.title === "string" && typeof w.host === "string";
+}
+
+function isEntryRef(v: unknown): v is EntryRef {
+  if (v === null || typeof v !== "object") return false;
+  const r = v as Record<string, unknown>;
+  return typeof r.entity_id === "string" && typeof r.text === "string" && r.text !== "";
 }
 
 function isContextFit(v: unknown): v is LumogisContextFit {
@@ -173,9 +220,19 @@ export async function consumeChatStream(
     if (isContextFit(chunk.lumogis?.context)) {
       handlers.onContext?.(chunk.lumogis.context);
     }
+    if (isChatRoute(chunk.lumogis?.route)) {
+      handlers.onRoute?.(chunk.lumogis.route);
+    }
+    if (Array.isArray(chunk.lumogis?.web_sources)) {
+      handlers.onWebSources?.(chunk.lumogis.web_sources.filter(isWebSource));
+    }
+    if (Array.isArray(chunk.lumogis?.entities)) {
+      handlers.onEntries?.(chunk.lumogis.entities.filter(isEntryRef));
+    }
     const text = choice.delta?.content;
     if (typeof text === "string" && text.length > 0) {
-      handlers.onDelta(text);
+      if (chunk.lumogis?.error === true && handlers.onModelError !== undefined) handlers.onModelError(text);
+      else handlers.onDelta(text);
     }
     const finish = choice.finish_reason;
     if (finish === "stop" || finish === "length") {

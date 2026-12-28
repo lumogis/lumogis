@@ -198,6 +198,35 @@ describe("AppSidebar", () => {
   });
 });
 
+describe("AppSidebar version corner (LUM-1080)", () => {
+  const updateStatus = {
+    current_version: "0.17.0",
+    latest_version: "0.18.0",
+    update_available: true,
+    checked: true,
+    checked_at: null,
+    release_url: null,
+    error: null,
+  };
+
+  beforeEach(() => {
+    auth.user = { id: "u1", email: "anna.meier@home.lan", role: "admin" };
+  });
+
+  it("shows no version corner without update status (member, loading, failed request)", () => {
+    sidebar();
+    expect(screen.queryByTestId("version-corner")).toBeNull();
+  });
+
+  it("shows the version corner below the account menu when it has update status", () => {
+    sidebar({ updateStatus });
+    const account = screen.getByRole("button", { name: "Account menu" });
+    const corner = screen.getByTestId("version-corner");
+    expect(corner).toHaveTextContent("Lumogis v0.17.0");
+    expect(account.compareDocumentPosition(corner) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+});
+
 describe("AppSidebar install items (LUM-988)", () => {
   beforeEach(() => {
     auth.user = { id: "u1", email: "anna.meier@home.lan", role: "admin" };
@@ -307,6 +336,51 @@ describe("MobileNav", () => {
     expect(within(bar).getAllByRole("link").map((a) => a.textContent)).toEqual(["Chat", "Search", "Library", "Notes", "Settings"]);
     expect(within(bar).getByRole("link", { name: "Settings" })).toHaveAttribute("aria-current", "page");
     expect(within(bar).queryByRole("button", { name: /^More/ })).toBeNull();
+  });
+
+  it("LUM-1080: a red dot and 'update available' on More when a newer release is out", () => {
+    const nav = buildShellNav({ emailActive: true, canAct: false, isAdmin: true });
+    render(<MobileNav tabs={nav.tabs} more={nav.more} activeKey="chat" onNavigate={vi.fn()} updateAvailable />);
+    const more = screen.getByRole("button", { name: "More, update available" });
+    const dot = more.querySelector("span.rounded-full");
+    expect(dot).toHaveClass("bg-destructive");
+  });
+
+  it("LUM-1080: waiting approvals and an update share one red dot and one label", () => {
+    const nav = buildShellNav({ emailActive: true, canAct: true, isAdmin: true, pendingApprovals: 2 });
+    render(
+      <MobileNav tabs={nav.tabs} more={nav.more} activeKey="chat" onNavigate={vi.fn()} pendingApprovals={nav.pendingApprovals} updateAvailable />,
+    );
+    const more = screen.getByRole("button", { name: "More, 2 waiting, update available" });
+    const dots = more.querySelectorAll("span.rounded-full");
+    expect(dots).toHaveLength(1);
+    expect(dots[0]).toHaveClass("bg-destructive");
+  });
+
+  it("LUM-1080: without an update the Approvals dot is unchanged", () => {
+    mobile();
+    const more = screen.getByRole("button", { name: "More, 2 waiting" });
+    const dot = more.querySelector("span.rounded-full");
+    expect(dot).toHaveClass("bg-primary");
+    expect(dot).not.toHaveClass("bg-destructive");
+  });
+
+  it("LUM-1080: with no More tab, the update dot sits on Settings", () => {
+    const nav = buildShellNav({ emailActive: false, canAct: false, isAdmin: true });
+    render(<MobileNav tabs={nav.tabs} more={nav.more} activeKey="chat" onNavigate={vi.fn()} updateAvailable />);
+    const settings = screen.getByRole("link", { name: "Settings, update available" });
+    expect(settings).toHaveAttribute("href", "/settings");
+    expect(settings.querySelector("span.rounded-full")).toHaveClass("bg-destructive");
+    // No other tab carries the dot.
+    expect(screen.getByRole("link", { name: "Chat" }).querySelector("span.rounded-full")).toBeNull();
+  });
+
+  it("LUM-1080: the More sheet shows no version (phones get the dot only)", async () => {
+    const nav = buildShellNav({ emailActive: true, canAct: false, isAdmin: true });
+    render(<MobileNav tabs={nav.tabs} more={nav.more} activeKey="chat" onNavigate={vi.fn()} updateAvailable />);
+    await userEvent.click(screen.getByRole("button", { name: /^More/ }));
+    const sheet = await screen.findByRole("dialog", { name: "More" });
+    expect(sheet.textContent).not.toMatch(/Lumogis v|version/i);
   });
 
   it("signs out from the More sheet", async () => {

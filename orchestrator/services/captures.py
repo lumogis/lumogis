@@ -18,6 +18,7 @@ import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime
+from datetime import timezone
 from pathlib import Path
 from typing import Any
 from typing import Literal
@@ -31,6 +32,7 @@ from models.api_v1 import CaptureAttachmentSummary
 from models.api_v1 import CaptureCreated
 from models.api_v1 import CaptureCreateRequest
 from models.api_v1 import CaptureDetail
+from models.api_v1 import CaptureLinkSummary
 from models.api_v1 import CaptureListItem
 from models.api_v1 import CapturePatchRequest
 from models.api_v1 import CaptureTranscriptSummary
@@ -192,13 +194,13 @@ def create_capture(
     row = ms.fetch_one(
         "INSERT INTO captures (user_id, status, capture_type, title, text, url, "
         "local_client_id, source_channel, tags, last_error, indexed_at, in_chat, "
-        "recall_state, recall_next_at) "
+        "recall_state, recall_next_at, share_when_ready) "
         "VALUES (%s, 'indexed', %s, %s, %s, %s, %s, 'lumogis_web', %s, NULL, now(), TRUE, "
-        "'catching_up', now()) "
+        "'catching_up', now(), %s) "
         "ON CONFLICT (user_id, local_client_id) WHERE local_client_id IS NOT NULL "
         "DO NOTHING "
         "RETURNING id, status",
-        (user_id, capture_type, title, text, url, client_id, tags),
+        (user_id, capture_type, title, text, url, client_id, tags, body.destination == "family"),
     )
     if row is None and client_id:
         # A concurrent create with the same client_id won the unique index:
@@ -222,7 +224,14 @@ def get_capture(
     *,
     user_id: str,
     capture_id: str,
+    with_links: bool = True,
 ) -> CaptureDetail:
+    """The note as the API shows it.
+
+    ``with_links=False`` skips the link rows, ``links_pending`` and the privacy read
+    (LUM-1102): internal callers that need only the recall text or a merge pass it,
+    so none of those reads runs under the capture row lock.
+    """
     try:
         UUID(capture_id)
     except ValueError as exc:
@@ -294,17 +303,136 @@ def get_capture(
         transcripts=transcripts,
     )
     detail.learn_status = learn_status(row, current_text=capture_recall_text(detail))
+    if with_links:
+        detail.links = _link_summaries(ms, user_id=user_id, capture_id=capture_id)
+        detail.links_pending = links_pending(ms, user_id=user_id, capture_id=capture_id)
     return detail
 
 
+# ── Links saved in a note (LUM-1102) ──────────────────────────────────
+
+#: A ``waiting`` row with no pending or running job and no write for this long is a dead
+#: job (Lumogis failed, never the site): the detail reads it ``not_read/failed``.
+DEAD_GRACE_SECONDS = 120
+
+#: Reasons "Read the page" may try again. ``privacy_level`` only while the level allows
+#: online lookups now; ``private_link`` reads once on the member's own press.
+RETRYABLE = frozenset(
+    {
+        "unreachable",
+        "error_page",
+        "bot_challenge",
+        "busy",
+        "privacy_level",
+        "failed",
+        "private_link",
+    }
+)
+
+_LINK_COLUMNS = (
+    "id, url, position, state, reason, page_title, page_site, page_published, "
+    "member_asked, recall_state, updated_at"
+)
+
+
+def _link_rows(ms: MetadataStore, *, user_id: str, capture_id: str) -> list[dict]:
+    """The note's link rows in ``position`` order (never the page text)."""
+    return ms.fetch_all(
+        f"SELECT {_LINK_COLUMNS} FROM capture_links "
+        "WHERE capture_id = %s::uuid AND user_id = %s ORDER BY position",
+        (capture_id, user_id),
+    )
+
+
+def links_pending(ms: MetadataStore, *, user_id: str, capture_id: str) -> bool:
+    """A ``note_links`` job for this note is pending or running (clients poll on it)."""
+    row = ms.fetch_one(
+        # SCOPE-EXEMPT: user_batch_jobs is queue state, bound by member and note id.
+        "SELECT EXISTS (SELECT 1 FROM user_batch_jobs "
+        "WHERE user_id = %s AND kind = 'note_links' AND payload->>'capture_id' = %s "
+        "AND status IN ('pending', 'running')) AS p",
+        (user_id, capture_id),
+    )
+    return bool(row and row.get("p"))
+
+
+def _aware(value: datetime) -> datetime:
+    return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+
+
+def _link_summary(
+    row: dict, *, lookups_allowed: bool, job_alive: bool, now: Optional[datetime] = None
+) -> CaptureLinkSummary:
+    """One link row as the member sees it. The one place the retry rule lives.
+
+    A ``waiting`` row reads ``not_read/failed`` when no job for the note is pending or
+    running and the row is older than :data:`DEAD_GRACE_SECONDS`. Clients never work out
+    ``can_retry`` themselves.
+    """
+    state, reason = row["state"], row.get("reason")
+    if state == "waiting" and not job_alive:
+        age = (now or datetime.now(timezone.utc)) - _aware(row["updated_at"])
+        if age.total_seconds() > DEAD_GRACE_SECONDS:
+            state, reason = "not_read", "failed"
+    can_retry = state == "not_read" and reason in RETRYABLE
+    if can_retry and reason == "privacy_level":
+        can_retry = lookups_allowed
+    return CaptureLinkSummary(
+        id=str(row["id"]),
+        url=row["url"],
+        state=state,
+        reason=reason if state == "not_read" else None,
+        page_title=row.get("page_title") if state == "read" else None,
+        page_site=row.get("page_site") if state == "read" else None,
+        page_published=row.get("page_published") if state == "read" else None,
+        can_retry=can_retry,
+    )
+
+
+def _link_summaries(
+    ms: MetadataStore, *, user_id: str, capture_id: str
+) -> list[CaptureLinkSummary]:
+    rows = _link_rows(ms, user_id=user_id, capture_id=capture_id)
+    if not rows:
+        return []
+    job_alive = links_pending(ms, user_id=user_id, capture_id=capture_id)
+    lookups_allowed = True
+    if any(r["state"] == "not_read" and r.get("reason") == "privacy_level" for r in rows):
+        from models.privacy_mode import OutboundUse  # noqa: PLC0415 - rare path
+
+        from services import privacy_mode
+
+        lookups_allowed = privacy_mode.allows(user_id, OutboundUse.ONLINE_LOOKUP)
+    return [_link_summary(r, lookups_allowed=lookups_allowed, job_alive=job_alive) for r in rows]
+
+
+def mark_link_points_due(ms: MetadataStore, *, user_id: str, capture_id: str) -> None:
+    """Page points no longer match the note's chat switch; the next sync fixes them."""
+    ms.execute(
+        "UPDATE capture_links SET recall_state = 'catching_up' "
+        "WHERE capture_id = %s::uuid AND user_id = %s",
+        (capture_id, user_id),
+    )
+
+
 #: The notes search arms. A constant: the search words only ever travel as parameters.
+#: The last arm (LUM-1102) matches the title and words of pages read from the note's links.
+#: It sits **inside** the outer parenthesis: appended after it, ``AND (…) OR EXISTS`` would
+#: return other members' notes. Its first ``%s`` is a boolean, true only for a term of at
+#: least 3 characters (a shorter one has no trigram, so the arm would scan every page).
 _SEARCH_FILTER = (
     " AND (c.title ILIKE %s ESCAPE '\\' OR c.text ILIKE %s ESCAPE '\\'"
     " OR c.url ILIKE %s ESCAPE '\\'"
     " OR EXISTS (SELECT 1 FROM capture_transcripts t"
     " WHERE t.capture_id = c.id AND t.user_id = c.user_id"
-    " AND t.transcript_status = 'complete' AND t.transcript_text ILIKE %s ESCAPE '\\'))"
+    " AND t.transcript_status = 'complete' AND t.transcript_text ILIKE %s ESCAPE '\\')"
+    " OR (%s AND c.id IN (SELECT l.capture_id FROM capture_links l"
+    " WHERE l.state = 'read' AND l.user_id = %s"
+    " AND (l.page_title ILIKE %s ESCAPE '\\' OR l.page_text ILIKE %s ESCAPE '\\'))))"
 )
+
+#: A search term needs this many characters before the page arm runs (trigram index).
+_PAGE_SEARCH_MIN_CHARS = 3
 
 
 def list_captures(
@@ -323,7 +451,8 @@ def list_captures(
     (the inbox passes ``["pending", "failed"]``). Values are parameterised via
     ``status = ANY(%s)`` — never interpolated.
 
-    ``q`` keeps notes whose title, text, url or a complete transcript contains it
+    ``q`` keeps notes whose title, text, url, a complete transcript or (for a term of
+    3+ characters) the title or words of a page read from one of its links contains it
     (part of a word, any case). LIKE wildcards in ``q`` match literally. Order
     with and without ``q``: pinned first, then newest edit.
     """
@@ -348,7 +477,17 @@ def list_captures(
     if q:
         where += _SEARCH_FILTER
         pattern = f"%{escape_like(q)}%"
-        params = (*params, pattern, pattern, pattern, pattern)
+        params = (
+            *params,
+            pattern,
+            pattern,
+            pattern,
+            pattern,
+            len(q.strip()) >= _PAGE_SEARCH_MIN_CHARS,
+            user_id,
+            pattern,
+            pattern,
+        )
 
     total_row = ms.fetch_one(
         f"SELECT COUNT(*) AS c FROM captures c WHERE {where}",
@@ -361,7 +500,18 @@ def list_captures(
         "(SELECT COUNT(*) FROM capture_attachments a "
         " WHERE a.capture_id = c.id) AS attachment_count, "
         "(SELECT COUNT(*) FROM capture_transcripts t "
-        " WHERE t.capture_id = c.id) AS transcript_count "
+        " WHERE t.capture_id = c.id) AS transcript_count, "
+        # The card's page title is the first *read* link, so it agrees with the editor.
+        "(SELECT l.page_title FROM capture_links l WHERE l.capture_id = c.id "
+        " AND l.user_id = c.user_id AND l.state = 'read' "
+        " ORDER BY l.position LIMIT 1) AS link_page_title, "
+        # A mark only when no link was read and one failed for a reason other than the
+        # privacy level: at Local only no card carries a mark.
+        "(NOT EXISTS (SELECT 1 FROM capture_links l WHERE l.capture_id = c.id "
+        " AND l.user_id = c.user_id AND l.state = 'read') "
+        " AND EXISTS (SELECT 1 FROM capture_links l WHERE l.capture_id = c.id "
+        " AND l.user_id = c.user_id AND l.state = 'not_read' "
+        " AND l.reason <> 'privacy_level')) AS link_not_read "
         f"FROM captures c WHERE {where} "
         "ORDER BY (c.pinned_at IS NULL), c.updated_at DESC, c.id DESC LIMIT %s OFFSET %s",
         (*params, limit, offset),
@@ -381,6 +531,8 @@ def list_captures(
             learned=r.get("learned_at") is not None,
             attachment_count=int(r["attachment_count"]),
             transcript_count=int(r["transcript_count"]),
+            link_page_title=r.get("link_page_title"),
+            link_not_read=bool(r.get("link_not_read")),
             created_at=r["created_at"],
             updated_at=r["updated_at"],
         )
@@ -500,6 +652,16 @@ def _lock_capture(ms: MetadataStore, *, user_id: str, capture_id: str) -> dict:
     return row
 
 
+def forget_share_wish(ms: MetadataStore, *, user_id: str, note_id: str) -> None:
+    """The member shared or unshared the note, so "share it when it has words" is over."""
+    ms.execute(
+        "UPDATE captures SET share_when_ready = FALSE "
+        # Compared as text: this runs before the route has checked that it is an id.
+        "WHERE note_id::text = %s AND user_id = %s AND share_when_ready",
+        (note_id.lower(), user_id),
+    )
+
+
 def patch_capture(
     ms: MetadataStore,
     *,
@@ -522,7 +684,9 @@ def patch_capture(
     switched = False
     with ms.transaction():
         locked = _lock_capture(ms, user_id=user_id, capture_id=capture_id)
-        before = capture_recall_text(get_capture(ms, user_id=user_id, capture_id=capture_id))
+        before = capture_recall_text(
+            get_capture(ms, user_id=user_id, capture_id=capture_id, with_links=False)
+        )
         _update_capture_fields(ms, user_id=user_id, capture_id=capture_id, row=locked, body=body)
         if "in_chat" in body.model_fields_set:
             switched = bool(locked["in_chat"]) != body.in_chat
@@ -531,13 +695,26 @@ def patch_capture(
                 "WHERE id = %s::uuid AND user_id = %s",
                 (body.in_chat, capture_id, user_id),
             )
+            if not body.in_chat:
+                ms.execute(
+                    # Taken out of chat means not shared, also not later by itself (LUM-891).
+                    "UPDATE captures SET share_when_ready = FALSE "
+                    "WHERE id = %s::uuid AND user_id = %s",
+                    (capture_id, user_id),
+                )
         if "pinned" in body.model_fields_set:
             _set_pinned(
                 ms, user_id=user_id, capture_id=capture_id, row=locked, pinned=bool(body.pinned)
             )
-        after = capture_recall_text(get_capture(ms, user_id=user_id, capture_id=capture_id))
+        after = capture_recall_text(
+            get_capture(ms, user_id=user_id, capture_id=capture_id, with_links=False)
+        )
         if switched or before != after:
             mark_recall_due(ms, user_id=user_id, capture_id=capture_id)
+        if switched:
+            # Page points follow the note's chat switch (out of chat: deleted; back in:
+            # rewritten by the same sync).
+            mark_link_points_due(ms, user_id=user_id, capture_id=capture_id)
     return switched
 
 
@@ -1268,7 +1445,7 @@ def learn_text(ms: MetadataStore, *, user_id: str, capture_id: str) -> Optional[
     except (ValueError, TypeError, AttributeError):
         return None
     try:
-        detail = get_capture(ms, user_id=user_id, capture_id=capture_id)
+        detail = get_capture(ms, user_id=user_id, capture_id=capture_id, with_links=False)
     except HTTPException:
         return None
     text = capture_recall_text(detail)

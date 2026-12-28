@@ -24,7 +24,7 @@ _KIND_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 
 
 class _Handler(NamedTuple):
-    fn: Callable[..., None]
+    fn: Callable[..., str | None]
     payload_model: type[BaseModel]
     # Lock-only readiness check (LUM-1009): while it is False the kind is not claimed.
     ready: Callable[[], bool] | None = None
@@ -130,12 +130,15 @@ def register_batch_handler(
     stay ``pending``, spend no attempt and write nothing. It runs on every claim, so it must
     be lock-only (no I/O) and may only hold for a condition that ends on its own. An
     exception counts as "ready" and is logged once, so a broken check cannot stop the queue.
+
+    What the handler returns matters only for ``ingest_upload`` and ``ingest_watch_file``:
+    a text is stored on the finished job and shown to the member instead of "Done".
     """
 
     if not _KIND_RE.fullmatch(kind):
         raise ValueError(f"invalid batch handler kind: {kind!r}")
 
-    def decorator(fn: Callable[..., None]) -> Callable[..., None]:
+    def decorator(fn: Callable[..., str | None]) -> Callable[..., str | None]:
         if kind in _handlers:
             raise ValueError(f"duplicate batch handler kind: {kind!r}")
         _handlers[kind] = _Handler(fn, payload_model, ready)
@@ -223,6 +226,55 @@ def enqueue(
     if not row or row.get("id") is None:
         raise RuntimeError("enqueue: INSERT returned no id")
     return int(row["id"])
+
+
+def enqueue_or_delay(
+    *,
+    user_id: str,
+    kind: str,
+    payload: dict | BaseModel,
+    match_key: str,
+    run_after: datetime,
+) -> int:
+    """Push back this user's pending job for the same subject, or enqueue one (LUM-1102).
+
+    The subject is ``payload[match_key]``: an autosave that lands before the job ran
+    moves its ``run_after`` instead of queueing a second job. Only a pending job on
+    its first attempt is moved (``attempt = 0``): one waiting out ``fail()``'s backoff
+    is never pulled forward, so an autosave cannot burn its three attempts in a minute;
+    a fresh job is enqueued beside it instead. Two concurrent callers may both enqueue;
+    the handlers this serves are idempotent, so that costs one extra no-op run.
+
+    ``match_key`` must be a field of the kind's payload model (``ValueError``
+    otherwise); it is passed as a query parameter, never interpolated.
+    """
+    if kind not in _handlers:
+        raise ValueError(f"unknown batch handler kind: {kind!r}")
+    payload_model = _handlers[kind].payload_model
+    if match_key not in payload_model.model_fields:
+        raise ValueError(f"match_key {match_key!r} is not a field of the {kind!r} payload")
+    raw = payload.model_dump() if isinstance(payload, BaseModel) else dict(payload)
+    validated = payload_model.model_validate(raw)
+    match_value = str(getattr(validated, match_key))
+
+    ms = config.get_metadata_store()
+    # SCOPE-EXEMPT: user_batch_jobs is operational queue state, no scope column
+    row = ms.fetch_one(
+        """
+        UPDATE user_batch_jobs SET run_after = %s
+        WHERE id = (
+            SELECT id FROM user_batch_jobs
+            WHERE user_id = %s AND kind = %s AND status = 'pending' AND attempt = 0
+              AND payload->>%s = %s
+            ORDER BY id DESC LIMIT 1
+        ) AND status = 'pending' AND attempt = 0
+        RETURNING id
+        """,
+        (run_after, user_id, kind, match_key, match_value),
+    )
+    if row and row.get("id") is not None:
+        return int(row["id"])
+    return enqueue(user_id=user_id, kind=kind, payload=validated, run_after=run_after)
 
 
 def claim_next(worker_id: str) -> ClaimedJob | None:
@@ -335,11 +387,13 @@ def _run_one_tick(worker_id: str) -> bool:
                 "attempt": job.attempt,
             },
         )
-        handler(user_id=job.user_id, payload=model, job_id=job.id)
+        said = handler(user_id=job.user_id, payload=model, job_id=job.id)
         if job.kind in ("ingest_upload", "ingest_watch_file"):
             from services import ingest_progress as ingest_progress
 
-            ingest_progress.mark_ingest_job_done(job_id=job.id, user_id=job.user_id)
+            ingest_progress.mark_ingest_job_done(
+                job_id=job.id, user_id=job.user_id, status_message=said
+            )
         complete(job.id)
         _log.info(
             "batch_queue: complete kind=%s job_id=%s",

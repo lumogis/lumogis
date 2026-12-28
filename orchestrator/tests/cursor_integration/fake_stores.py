@@ -227,8 +227,8 @@ class _CursorIntegrationFakeStore(_RoutesFakeStore):
                     }
             return None
 
-        if q.startswith("select id from entity_edges where user_id"):
-            user_id, bank, src, dst, rel = p
+        if q.startswith("select id, valid_until from entity_edges where user_id"):
+            user_id, bank, src, dst, rel, evidence_id = p
             for edge in self._edges + self._written_edges:
                 if (
                     edge["user_id"] == user_id
@@ -236,8 +236,12 @@ class _CursorIntegrationFakeStore(_RoutesFakeStore):
                     and edge["src_entity_id"] == src
                     and edge["dst_entity_id"] == dst
                     and edge["relation_type"] == rel
+                    and edge.get("evidence_id") == evidence_id
                 ):
-                    return {"id": edge.get("id", uuid.uuid4().hex)}
+                    return {
+                        "id": edge.get("id", uuid.uuid4().hex),
+                        "valid_until": edge.get("valid_until"),
+                    }
             return None
 
         return super().fetch_one(query, params)

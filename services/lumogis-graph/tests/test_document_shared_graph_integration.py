@@ -9,8 +9,7 @@ This is the DoD gate the hermetic sweep tests
 ``(:Entity {scope:'personal'})`` match silently dropped (personal nodes are
 label-agnostic: a type label plus ``scope = 'personal'``, LUM-961).
 
-This module is in no make target (``compose-test-kg-integration`` runs only
-``test_temporal_integration.py``). Run it by hand against a disposable FalkorDB:
+CI runs it in "Test lumogis-graph". By hand against a disposable FalkorDB:
 ``KG_INTEGRATION_FALKORDB=1 FALKORDB_URL=redis://127.0.0.1:16379 python -m pytest
 -q tests/test_document_shared_graph_integration.py``. The CI ``M1 compat`` sweep
 tests in ``orchestrator/tests/graph/test_graph_writer.py`` cover the same Cypher.

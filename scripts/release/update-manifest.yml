@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Proptagon Pty Ltd
+#
+# Source of update-manifest.json, the Release asset that tells an installed
+# Lumogis whether this release can be installed from Settings -> Health and
+# backups ("Update now"). scripts/release/build_release_compose.py reads this
+# file, checks it (--check) and writes the JSON beside docker-compose.yml.
+#
+# The updater always runs the version being LEFT, so anything a new release
+# needs at update time must be declared here, never discovered by the updater.
+#
+# When to edit it:
+#   * A release needs a step the household must do by hand (a new .env key, a
+#     changed compose file, a one-off command): add an entry to manual_steps.
+#     "introduced_in" is the release that needs the step. Households updating
+#     from an older release are refused with the step and its link; households
+#     already at or past that release are not.
+#   * A release cannot be reached in one jump from older ones at all: raise
+#     min_in_app_from. Households older than that update by hand first.
+#   * Data changes at start-up must be migrations. The rollback decides
+#     "restore or not" from the migration count alone, so a release that
+#     rewrites data at boot without a migration file must raise min_in_app_from
+#     past itself instead.
+#
+# Never delete a manual step: its introduced_in keeps a jump over several
+# releases safe. Never drop an older backup snapshot schema from
+# scripts/backup/lib/common.sh manifest_schema_supported.
+#
+# Keys (anything else fails --check):
+#   min_in_app_from     X.Y.Z, not newer than the release being built
+#   health_timeout_sec  optional, 120-3600 (seconds the updater waits for the new
+#                       version to become healthy; 600 when absent)
+#   manual_steps        list of {id, introduced_in, text, doc}
+#       id              lower-case letters, digits and "-", unique, at most 48 chars
+#       introduced_in   X.Y.Z, not newer than the release being built
+#       text            plain text, 1-400 characters, shown as it is
+#       doc             https://github.com/lumogis/lumogis/... link with the details
+
+min_in_app_from: "0.17.0"
+manual_steps:
+  - id: new-compose-ollama
+    introduced_in: "0.18.0"
+    text: "Take the new docker-compose.yml before you update. It brings a newer Ollama; Lumogis then renews its search index once in the background."
+    doc: "https://github.com/lumogis/lumogis/blob/main/docs/deployment/upgrading.md#search-index-renewal"

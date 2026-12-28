@@ -634,6 +634,15 @@ const fmt = {
 };
 function esc(s) { return fmt.esc(s); }
 
+// A structured error (422 {detail: {code, message}}) must not print "[object Object]".
+function errText(body, fallback) {
+  const d = body && body.detail;
+  if (d === 'standard_model') return 'This is the standard model. To remove it, choose the other one first in Lumogis Web, Settings, AI models.';
+  if (typeof d === 'string' && d) return d;
+  if (d && typeof d === 'object' && typeof d.message === 'string' && d.message) return d.message;
+  return fallback;
+}
+
 async function api(path, opts = {}) {
   const r = await fetch(path, { headers: { 'Content-Type': 'application/json' }, ...opts });
   if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
@@ -868,7 +877,7 @@ async function loadSettings() {
       <div class="card-body" style="padding:16px">
         <p style="color:var(--txt2);font-size:13px;margin-bottom:12px">
           Two-stage retrieval: after vector search finds candidates, a cross-encoder re-scores them for higher precision.
-          Downloads ~400 MB from HuggingFace on first enable. Requires restart.
+          Downloads about 1.1 GB from HuggingFace on first enable. Requires restart.
         </p>
         <div class="form-row" style="align-items:center;gap:12px">
           <label class="toggle-switch">
@@ -909,7 +918,7 @@ async function loadSettings() {
           <div class="form-row" style="margin-bottom:10px;align-items:center;gap:10px">
             <label style="min-width:120px">Status</label>
             <span class="badge-dot ${enabled ? 'ok' : 'unreachable'}"></span>
-            <span style="color:var(--txt2)">${enabled ? 'enabled' : 'disabled (mcp package not installed)'}</span>
+            <span style="color:var(--txt2)">${enabled ? 'enabled' : 'switched off'}</span>
           </div>
           <div class="form-row" style="margin-bottom:10px;align-items:center;gap:10px">
             <label style="min-width:120px">Endpoint</label>
@@ -969,7 +978,7 @@ async function saveSettings(payload) {
     const res = await fetch('/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
-      throw new Error(err.detail || res.statusText);
+      throw new Error(errText(err, res.statusText));
     }
     await loadSettings();
     showToast('Settings saved');
@@ -1142,7 +1151,7 @@ async function createFolder() {
     });
     if (!r.ok) {
       const e = await r.json().catch(() => ({}));
-      throw new Error(e.detail || r.statusText);
+      throw new Error(errText(e, r.statusText));
     }
     if (nameInput) nameInput.value = '';
     openDirPicker(_dirPickerCurrentPath);
@@ -1236,7 +1245,7 @@ async function removeOllamaModel(name) {
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
-      throw new Error(err.detail || res.statusText);
+      throw new Error(errText(err, res.statusText));
     }
     if (status) status.textContent = `${name} removed.`;
     showToast(`${name} removed. It will no longer appear in Chat.`);
@@ -1514,7 +1523,7 @@ async function pullOllamaModel(name, btn) {
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
-      throw new Error(err.detail || res.statusText);
+      throw new Error(errText(err, res.statusText));
     }
     _ollamaPulling = null;
     showToast(`${name} downloaded and ready in Chat.`);
@@ -1676,7 +1685,7 @@ async function applyAndRestart() {
       showToast('Restart triggered.');
     } else {
       const err = await rr.json().catch(() => ({}));
-      if (statusEl) statusEl.textContent = `Restart failed: ${err.detail || rr.statusText}`;
+      if (statusEl) statusEl.textContent = `Restart failed: ${errText(err, rr.statusText)}`;
       return;
     }
   } catch (_) {

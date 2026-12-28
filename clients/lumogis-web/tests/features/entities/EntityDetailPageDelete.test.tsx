@@ -62,7 +62,10 @@ describe("EntityDetailPage — delete (LUM-966)", () => {
       const u = String(url);
       if (init?.method === "DELETE") return jsonResponse(200, ANSWER);
       if (u.includes("/history")) return jsonResponse(200, { items: [] });
-      if (u.includes("/related")) return jsonResponse(200, { related: [] });
+      if (u.includes("/connections")) {
+        return jsonResponse(200, { connections: [], total: 0, truncated: false });
+      }
+      if (u.includes("/me/shell")) return jsonResponse(200, { knowledge_graph_on: false });
       if (u.includes("/mentions")) {
         return jsonResponse(200, { mentions: [], counts: { document: 0, chat: 0, ai_tool: 0 }, total: 0 });
       }

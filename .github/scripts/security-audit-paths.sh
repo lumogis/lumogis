@@ -48,7 +48,7 @@ matches_path() {
   if [[ "$file" == "clients/lumogis-web/package.json" ]] || [[ "$file" == "clients/lumogis-web/package-lock.json" ]]; then
     return 0
   fi
-  if [[ "$file" == "scripts/audit_local.sh" ]] || [[ "$file" == "scripts/npm_audit_allowlist.py" ]] || [[ "$file" == "scripts/requirements-security-audit.txt" ]] || [[ "$file" == "scripts/requirements-security-audit.in" ]] || [[ "$file" == "scripts/ensure_audit_venv.sh" ]] || [[ "$file" == "scripts/doctor/checks/security.sh" ]]; then
+  if [[ "$file" == "scripts/audit_local.sh" ]] || [[ "$file" == "scripts/npm_audit_allowlist.py" ]] || [[ "$file" == "scripts/pip_audit_allowlist.py" ]] || [[ "$file" == "scripts/requirements-security-audit.txt" ]] || [[ "$file" == "scripts/requirements-security-audit.in" ]] || [[ "$file" == "scripts/ensure_audit_venv.sh" ]] || [[ "$file" == "scripts/doctor/checks/security.sh" ]]; then
     return 0
   fi
   if [[ "$file" == "Makefile" ]] || [[ "$file" == ".github/workflows/ci.yml" ]] || [[ "$file" == ".github/scripts/security-audit-paths.sh" ]]; then
@@ -57,6 +57,10 @@ matches_path() {
   return 1
 }
 
+# A variable first, so that a failing git fails the script. --no-renames lists the old
+# path of a moved file; quotePath=false keeps a non-ASCII name unquoted.
+changed="$(git -c core.quotePath=false diff --no-renames --name-only "$BASE_SHA" "$HEAD_SHA")"
+
 should=false
 while IFS= read -r file || [[ -n "${file:-}" ]]; do
   [[ -z "${file}" ]] && continue
@@ -64,7 +68,7 @@ while IFS= read -r file || [[ -n "${file:-}" ]]; do
     should=true
     break
   fi
-done < <(git diff --name-only "$BASE_SHA" "$HEAD_SHA")
+done <<<"$changed"
 
 if [[ "$should" == true ]]; then
   echo "should_run=true" >>"$GITHUB_OUTPUT"

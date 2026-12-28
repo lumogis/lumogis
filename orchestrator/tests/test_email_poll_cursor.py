@@ -56,7 +56,7 @@ class _FakeAdapter:
     def __init__(self, source, *, client_factory=None):
         self.result_cursor = "100:8"
 
-    def poll(self, *, since=None, reseed_on_uidvalidity_change=False):
+    def poll(self, *, since=None):
         return [_sig(6), _sig(7), _sig(8)]
 
 

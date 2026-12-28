@@ -10,6 +10,8 @@ before the DB write.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+
 import pytest
 from models.signals import Signal
 
@@ -28,6 +30,10 @@ class _Store:
     def __init__(self):
         self.rows: dict[tuple[str, str, str], dict] = {}
         self.rules: list[dict] = []
+
+    @contextmanager
+    def transaction(self):
+        yield
 
     # -- writes -------------------------------------------------------------
     def execute(self, q, params=None):
@@ -211,6 +217,42 @@ def test_resolve_targets_defaults_the_subject(store):
     assert resolved[0]["subject"] == "unsubscribe"
 
 
+def test_resolve_targets_skips_an_address_that_cannot_be_sent_to(store):
+    _record(store)
+    _record(store, from_addr="odd@x.com", headers={"List-Unsubscribe": "<mailto:a(b)@x.com>"})
+    resolved, skipped = email_unsubscribe.resolve_targets(
+        _UID, _SRC, ["news@retailer.example", "odd@x.com"]
+    )
+    assert [r["from_addr"] for r in resolved] == ["news@retailer.example"]
+    assert skipped == ["odd@x.com"]
+
+
+def test_resolve_targets_skips_a_broken_sender_address(store):
+    from actions.handlers.smtp_send import EmailUnsubscribeInput
+
+    _record(store)
+    _record(store, from_addr="broken sender@x")
+    resolved, skipped = email_unsubscribe.resolve_targets(
+        _UID, _SRC, ["news@retailer.example", "broken sender@x"]
+    )
+    assert skipped == ["broken sender@x"]
+    EmailUnsubscribeInput.model_validate({"source_id": _SRC, "targets": resolved})
+    assert [r["from_addr"] for r in resolved] == ["news@retailer.example"]
+
+
+@pytest.mark.parametrize("char", ["\r", "\n", "\x00", "\x0b", "\x1b", "\x7f", "\x85", "\u2028"])
+def test_resolve_targets_drops_a_stored_subject_with_a_control_character(store, char):
+    from adapters.email_smtp_sender import SmtpSender
+
+    _record(store)
+    next(iter(store.rows.values()))["mailto_subject"] = f"stop{char}now"
+    resolved, _ = email_unsubscribe.resolve_targets(_UID, _SRC, ["news@retailer.example"])
+    assert resolved[0]["subject"] == "unsubscribe"
+    SmtpSender.build_message(
+        from_addr="a@x.com", to=["b@x.com"], subject=resolved[0]["subject"], body="b"
+    )
+
+
 def test_already_unsubscribed_tracks_the_stamp(store):
     _record(store)
     assert not email_unsubscribe.already_unsubscribed(_UID, _SRC, "news@retailer.example")
@@ -295,13 +337,14 @@ def _email_signal():
     )
 
 
-def test_suppressed_message_makes_no_llm_call_and_is_never_persisted(store, monkeypatch):
+def test_hidden_message_makes_no_llm_call_and_is_persisted_as_hidden(store, monkeypatch):
     """The whole point of hoisting the check above the LLM branch. Without this
     test a later refactor silently reintroduces a full on-box classification for
     every message from a sender the user explicitly silenced."""
     from services import signal_processor
 
-    calls = {"llm": 0, "persist": 0}
+    calls = {"llm": 0}
+    persisted = []
     monkeypatch.setattr(
         signal_processor,
         "_call_llm",
@@ -310,14 +353,14 @@ def test_suppressed_message_makes_no_llm_call_and_is_never_persisted(store, monk
     monkeypatch.setattr(
         signal_processor,
         "_persist",
-        lambda *a, **k: calls.__setitem__("persist", calls["persist"] + 1),
+        lambda sig: persisted.append(sig),
     )
     email_sender_rules.set_rule(_UID, _SRC, "news@retailer.example")
 
     out = signal_processor.process_signal(_email_signal(), user_id=_UID)
 
-    assert calls["llm"] == 0, "a suppressed message must not reach the on-box model"
-    assert calls["persist"] == 0
+    assert calls["llm"] == 0, "a hidden message must not reach the on-box model"
+    assert [s.sender_hidden for s in persisted] == [True]
     assert out is not None and out.raw_content == ""
 
 

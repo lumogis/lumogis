@@ -107,6 +107,48 @@ def test_upload_returns_202_and_stores_file(
     assert stored.parent.name == "alice-up"
 
 
+@pytest.mark.parametrize(
+    "name", ["n" * 251 + ".txt", "bad\x01\x1fname\x7f.txt"], ids=["255 bytes", "control characters"]
+)
+def test_upload_with_an_awkward_name_is_stored_safely(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+) -> None:
+    stored: list[Path] = []
+
+    def _capture_enqueue(*, user_id, kind, payload, run_after=None):
+        stored.append(Path(payload["stored_path"]))
+        return 1
+
+    monkeypatch.setattr("services.batch_queue.enqueue", _capture_enqueue)
+    monkeypatch.setattr("services.ingest_progress.update_ingest_job_progress", lambda **kw: kw)
+    # By hand: the client library would escape the control characters.
+    body = (
+        b'--x\r\nContent-Disposition: form-data; name="file"; filename="'
+        + name.encode()
+        + b'"\r\nContent-Type: text/plain\r\n\r\nhello\r\n--x--\r\n'
+    )
+    resp = client.post(
+        "/api/v1/ingest/upload",
+        headers={**auth_headers, "Content-Type": "multipart/form-data; boundary=x"},
+        content=body,
+    )
+    assert resp.status_code == 202, resp.text
+    (path,) = stored
+    assert path.read_bytes() == b"hello" and path.suffix == ".txt"
+    assert len(path.name.encode()) < 255
+    assert not any(ord(c) < 32 or ord(c) == 127 for c in path.name)
+
+
+def test_a_stored_name_fits_the_filesystem_in_bytes() -> None:
+    from services.upload_storage import safe_stored_basename
+
+    name = safe_stored_basename("\u00e9" * 200 + "." + "\u6f22" * 15)
+    assert len(f"{'0' * 32}_{name}".encode()) <= 255
+
+
 def test_upload_wrong_user_isolation(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AUTH_ENABLED", "true")
     monkeypatch.setenv("AUTH_SECRET", "ingest-upload-test-secret-do-not-use")
@@ -179,6 +221,7 @@ def test_ingest_upload_handler_retains_stored_file(
         *,
         user_id: str,
         force: bool = False,
+        known_id: int | None = None,
         on_progress=None,
     ) -> IngestResult:
         return IngestResult(file_path=path, chunk_count=0, skipped=True)
@@ -214,6 +257,7 @@ def test_upload_same_file_twice_dedup_on_same_path(
         *,
         user_id: str,
         force: bool = False,
+        known_id: int | None = None,
         on_progress=None,
     ) -> IngestResult:
         skipped = len(skipped_flags) > 0
@@ -231,7 +275,71 @@ def test_upload_same_file_twice_dedup_on_same_path(
     assert skipped_flags == [False, True]
 
 
+@pytest.mark.parametrize(
+    ("outcome", "says_no_text"),
+    [
+        ({"chunk_count": 0, "skipped": True, "no_text": True}, True),
+        ({"chunk_count": 2}, False),
+        ({"chunk_count": 0, "skipped": True}, False),  # unchanged file
+    ],
+)
+def test_ingest_upload_handler_says_when_no_text_was_found(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: dict, says_no_text: bool
+) -> None:
+    from services.ingest_progress import NO_TEXT_MESSAGE
+
+    monkeypatch.setattr(
+        "services.batch_handlers.ingest_upload.ingest_file",
+        lambda path, **kw: IngestResult(file_path=path, **outcome),
+    )
+    monkeypatch.setattr("services.projection.reproject_shared_on_reingest", lambda *a, **k: None)
+    said = ingest_upload_handle(
+        user_id="u1",
+        job_id=1,
+        payload=IngestUploadPayload(stored_path=str(tmp_path / "scan.pdf"), file_id="a"),
+    )
+    assert said == (NO_TEXT_MESSAGE if says_no_text else None)
+
+
 def test_ingest_upload_handler_registered() -> None:
     from services import batch_handlers as _batch_handlers  # noqa: F401
 
     assert "ingest_upload" in batch_queue._handlers
+
+
+@pytest.mark.parametrize(
+    ("name", "queued"),
+    [("no\x00tes.txt", "notes.txt"), ("a" * 600 + ".txt", "a" * 512)],
+    ids=["nul", "long"],
+)
+def test_upload_name_the_queue_cannot_take_is_cleaned(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    queued: str,
+) -> None:
+    enqueued: list[dict] = []
+    monkeypatch.setattr(
+        "services.batch_queue.enqueue",
+        lambda **kw: enqueued.append(dict(kw["payload"])) or 1,
+    )
+    monkeypatch.setattr("services.ingest_progress.update_ingest_job_progress", lambda **kw: kw)
+    boundary = "lumogis-boundary"
+    body = (
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="file"; filename="{name}"\r\n'
+        "Content-Type: text/plain\r\n\r\n"
+        "hello\r\n"
+        f"--{boundary}--\r\n"
+    ).encode()
+
+    resp = client.post(
+        "/api/v1/ingest/upload",
+        headers={**auth_headers, "Content-Type": f"multipart/form-data; boundary={boundary}"},
+        content=body,
+    )
+
+    assert resp.status_code == 202, resp.text
+    (payload,) = enqueued
+    assert payload["original_filename"] == queued

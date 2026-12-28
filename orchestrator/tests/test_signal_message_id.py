@@ -223,8 +223,9 @@ def test_every_column_has_a_value_slot(monkeypatch):
     n_columns = len(_columns(cap.sql))
     # Two columns are filled by correlated sub-SELECTs, not by placeholders —
     # but those sub-SELECTs take a %s of their own, which is already in params.
+    # `sender_hidden` re-checks the mailbox and the rule, so its one value takes six.
     values = cap.sql.split("VALUES", 1)[1]
-    n_slots = values.count("%s") - 2 + 2
+    n_slots = values.count("%s") - 2 + 2 - 5
 
     assert n_columns == n_slots, f"{n_columns} columns vs {n_slots} value slots"
 

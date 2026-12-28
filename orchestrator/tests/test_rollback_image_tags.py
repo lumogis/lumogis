@@ -43,6 +43,8 @@ import uuid
 from pathlib import Path
 
 import pytest
+from tests.fake_docker import Fake
+from tests.fake_docker import StrictFake
 
 _ROOT = Path(__file__).resolve().parents[2]
 _UPDATE_DIR = _ROOT / "scripts" / "update"
@@ -70,130 +72,6 @@ def _base_image() -> str:
         if line.startswith("FROM "):
             return line.split()[1]
     raise AssertionError("FROM line not found in orchestrator/Dockerfile")
-
-
-# ----------------------------------------------------------------------------
-# Fake docker on PATH (script logic only; never image-store behaviour)
-# ----------------------------------------------------------------------------
-
-_FAKE_DOCKER = r"""#!/usr/bin/env bash
-d="$FAKE_DIR"
-echo "$*" >>"$d/log"
-case "$1 $2" in
-  "compose version") exit 0 ;;
-  "compose config") cat "$d/services" 2>/dev/null; exit 0 ;;
-  "compose ps") cat "$d/ps_$4" 2>/dev/null; exit 0 ;;
-  "compose port") exit 0 ;;
-  "compose exec") echo "database is up to date"; exit 0 ;;
-  "compose logs") exit 0 ;;
-  "compose run") cat "$d/run_out" 2>/dev/null; exit 0 ;;
-  "compose up")
-    echo "COMPOSE_FILE=$COMPOSE_FILE" >>"$d/log"
-    exit "$(cat "$d/up_rc" 2>/dev/null || echo 0)" ;;
-esac
-case "$1" in
-  inspect)
-    if [[ -f "$d/inspect_fail" && "${@: -1}" == "$(cat "$d/inspect_fail")" ]]; then
-      echo "Error response from daemon: No such object: ${@: -1}" >&2; exit 1
-    fi
-    cat "$d/inspect_${@: -1}"; exit 0 ;;
-  tag)
-    n=$(( $(cat "$d/tag_n" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$d/tag_n"
-    if [[ -f "$d/tag_fail_at" && "$n" == "$(cat "$d/tag_fail_at")" ]]; then
-      cat "$d/tag_err" >&2; exit 1
-    fi
-    exit 0 ;;
-  image)
-    case "$2" in
-      inspect) [[ -f "$d/image_inspect_fail" ]] && exit 1; exit 0 ;;
-      ls) cat "$d/image_ls" 2>/dev/null; exit 0 ;;
-    esac ;;
-  pull) exit 0 ;;
-  rmi) [[ -f "$d/rmi_fail" ]] && exit 1; exit 0 ;;
-esac
-echo "unexpected docker call: $*" >&2
-exit 99
-"""
-
-_FAKE_CURL = '#!/usr/bin/env bash\nexit "$(cat "$FAKE_DIR/curl_rc" 2>/dev/null || echo 0)"\n'
-
-
-class Fake:
-    """A fake `docker` + `curl` on PATH, driven by files in one directory."""
-
-    def __init__(self, tmp_path: Path):
-        self.dir = tmp_path / "fake"
-        self.dir.mkdir()
-        self.bin = tmp_path / "bin"
-        self.bin.mkdir()
-        for name, body in (("docker", _FAKE_DOCKER), ("curl", _FAKE_CURL)):
-            (self.bin / name).write_text(body)
-            (self.bin / name).chmod(0o755)
-        self.state_dir = tmp_path / "state"
-        self.state_dir.mkdir()
-        self.state = self.state_dir / "previous-images.txt"
-        self.override = self.state_dir / "rollback-compose.override.yml"
-        self.marker = self.state_dir / "update-in-progress"
-        self.home = tmp_path
-
-    def set(self, name: str, text: str = "") -> None:
-        (self.dir / name).write_text(text)
-
-    def services(self, *names: str) -> None:
-        self.set("services", "".join(f"{n}\n" for n in names))
-
-    def running(self, svc, image="ghcr.io/x/y:dev", image_id=None, project="lumogis") -> None:
-        cid = f"cid-{svc}"
-        self.set(f"ps_{svc}", cid + "\n")
-        self.set(f"inspect_{cid}", f"{image}\t{image_id or 'sha256:' + svc}\t{project}\n")
-
-    def log(self) -> list[str]:
-        f = self.dir / "log"
-        return f.read_text().splitlines() if f.exists() else []
-
-    def env(self, **extra) -> dict[str, str]:
-        env = {
-            "PATH": f"{self.bin}:{os.environ['PATH']}",
-            "FAKE_DIR": str(self.dir),
-            "HOME": str(self.home),
-            "LUMOGIS_HEALTH_URL": "http://127.0.0.1:9/healthz",
-            "ROOT": str(self.home),
-        }
-        # CI's setup-python python3 needs its libpython from LD_LIBRARY_PATH;
-        # without it rollback.sh's python3 call fails on the self-hosted runner.
-        if "LD_LIBRARY_PATH" in os.environ:
-            env["LD_LIBRARY_PATH"] = os.environ["LD_LIBRARY_PATH"]
-        env.update(extra)
-        return env
-
-    def bash(self, script: str, *args, flags="set -euo pipefail", **env):
-        return _run(
-            ["bash", "-c", f'{flags}\nsource "{_COMMON_SH}"\n{script}', "_", *args],
-            env=self.env(**env),
-            cwd=self.home,
-            timeout=60,
-        )
-
-    def capture(self, **env):
-        return self.bash(
-            'capture_rollback_state "$1" "$2"; echo "kept=${ROLLBACK_KEPT_FROM:-}"',
-            str(self.state),
-            str(self.override),
-            **env,
-        )
-
-    def rollback(self, **env):
-        return _run(
-            ["bash", str(_ROLLBACK_SH)],
-            env=self.env(
-                LUMOGIS_ASSUME_YES="1",
-                LUMOGIS_UPDATE_STATE_DIR=str(self.state_dir),
-                LUMOGIS_BACKUP_MAX_AGE_HOURS="1",
-                **env,
-            ),
-            cwd=self.home,
-            timeout=60,
-        )
 
 
 @pytest.fixture
@@ -473,7 +351,11 @@ def test_rollback_up_failure_names_a_mixed_stack_and_keeps_the_marker(fake):
     fake.set("up_rc", "1")
     res = fake.rollback()
     assert res.returncode != 0
-    for needle in ("starting the previous images failed", "docker compose ps", "make restore"):
+    for needle in (
+        "starting the previous images failed",
+        "docker compose ps",
+        "Putting the data back after make rollback",
+    ):
         assert needle in res.stderr, (needle, res.stderr)
     assert fake.marker.exists()
 
@@ -730,3 +612,88 @@ def test_pull_policy_never_is_honoured_for_a_missing_tag(compose_stack):
         "unauthorized",
     ):
         assert registry_word not in out, f"Compose asked a registry ({registry_word!r}): {out}"
+
+
+# ----------------------------------------------------------------------------
+# LUM-1088 — restore_image_names and the Docker health probe (common.sh), against
+# the strict fake (tests/fake_docker.py): a real-shape install with a digest-pinned
+# lumogis-stt, whose fake `docker tag` refuses an `@` target like the real CLI.
+# ----------------------------------------------------------------------------
+
+
+def _moved_install(tmp_path) -> StrictFake:
+    sf = StrictFake(tmp_path)
+    sf.capture_state()
+    sf.pull()
+    return sf
+
+
+def test_restore_image_names_tags_each_ref_back(tmp_path):
+    sf = _moved_install(tmp_path)
+    state = str(sf.state_dir / "previous-images.txt")
+    res = sf.bash('restore_image_names "$1"', state)
+    assert res.returncode == 0, res.stderr
+    w = sf.load_world()
+    for ln in (sf.state_dir / "previous-images.txt").read_text().splitlines():
+        _svc, img, ref = ln.split("\t")
+        assert w["images"][img] == w["images"][ref]
+
+
+def test_restore_image_names_reports_failing_service(tmp_path):
+    sf = _moved_install(tmp_path)
+    sf.tag_fails_for(sf.image_name("lumogis-web"), sf.image_name("caddy"))
+    res = sf.bash(
+        'restore_image_names "$1" || echo "rc=$?"', str(sf.state_dir / "previous-images.txt")
+    )
+    assert "rc=1" in res.stdout
+    assert "lumogis-web, caddy" in res.stderr or "caddy, lumogis-web" in res.stderr, res.stderr
+    assert "orchestrator" not in res.stderr.split("for:")[-1]
+
+
+def test_restore_image_names_skips_digest_names_and_unmoved_ids(tmp_path):
+    sf = _moved_install(tmp_path)
+    res = sf.bash('restore_image_names "$1"', str(sf.state_dir / "previous-images.txt"))
+    assert res.returncode == 0, res.stderr
+    targets = [ln.split()[2] for ln in sf.log() if ln.startswith("tag lumogis-rollback/")]
+    assert not any("@" in t for t in targets), "docker tag refuses a digest reference"
+    assert sf.image_name("postgres") not in targets and sf.image_name("qdrant") not in targets
+    assert sf.image_name("ollama") in targets, "a floating tag the pull moved is put back"
+    assert "lumogis-stt: pinned by digest, not moved" in res.stdout
+    assert "postgres: image name unchanged by the pull" in res.stdout
+
+
+def test_wait_for_stack_ready_docker_probe_accepts_healthy(tmp_path):
+    sf = StrictFake(tmp_path)
+    sf.script(health=["starting", "healthy"])
+    res = sf.bash('wait_for_stack_ready "" 3', LUMOGIS_HEALTH_PROBE="docker")
+    assert res.returncode == 0, res.stderr
+    assert sf.calls("compose exec -T orchestrator python3 /app/db_migrations.py --dry-run")
+
+
+def test_wait_for_stack_ready_docker_probe_times_out(tmp_path):
+    sf = StrictFake(tmp_path)
+    sf.script(health="starting")
+    res = sf.bash('wait_for_stack_ready "" 2', LUMOGIS_HEALTH_PROBE="docker")
+    assert res.returncode != 0
+    assert "did not become healthy within 6s" in res.stderr
+    assert not sf.calls("compose exec"), "the migration gate is not reached"
+
+
+def test_docker_probe_re_resolves_container_each_attempt(tmp_path):
+    sf = StrictFake(tmp_path)
+    sf.script(health=["starting", "starting", "healthy"])
+    res = sf.bash('wait_for_health "" 5', LUMOGIS_HEALTH_PROBE="docker")
+    assert res.returncode == 0, res.stderr
+    # `up` replaces the container, so the id is looked up on every attempt
+    assert len(sf.calls("compose ps -q orchestrator")) == 3
+
+
+def test_wait_for_stack_ready_still_calls_both_gates(fake):
+    res = fake.bash('wait_for_stack_ready "http://127.0.0.1:9/healthz" 1')
+    assert res.returncode == 0, res.stderr
+    log = fake.log()
+    assert any("db_migrations.py --dry-run" in ln for ln in log)
+    assert any(ln == "compose logs orchestrator" for ln in log)
+    fake.set("curl_rc", "7")
+    res = fake.bash('wait_for_stack_ready "http://127.0.0.1:9/healthz" 1')
+    assert res.returncode != 0 and "health gate failed" in res.stderr

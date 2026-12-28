@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Proptagon Pty Ltd
+#
+# SearXNG settings for Lumogis web search (optional, off by default).
+# Core copies this file into the `searxng-config` volume at every start.
+# ANY CHANGE here must also update LUMOGIS_SEARXNG_SETTINGS_SHA in
+# docker-compose.searxng.yml (orchestrator/tests/test_web_search_setup.py
+# enforces it), so a running SearXNG is recreated with the new file.
+use_default_settings:
+  engines:
+    keep_only:
+      - brave
+      - mojeek
+
+# SearXNG 2026.12.16 ships `brave` switched off and `mojeek` inactive, so each is
+# switched on here. Not used: `startpage` (inactive upstream: proof-of-work captcha),
+# `wikipedia` (needs a contact address sent to Wikipedia), and, after a check from a
+# home internet address (LUM-1093, 2026-12-18), `duckduckgo` (a CAPTCHA on every
+# search), `bing` (unrelated and sometimes adult pages), `google` and `qwant`
+# (access denied).
+engines:
+  - name: brave
+    disabled: false
+  - name: mojeek
+    inactive: false
+    disabled: false
+
+general:
+  instance_name: "Lumogis web search"
+  enable_metrics: false
+  debug: false
+
+search:
+  safe_search: 1
+  autocomplete: ""
+  default_lang: "auto"
+  formats:
+    - html
+    - json
+
+server:
+  limiter: false
+  image_proxy: false
+  public_instance: false
+  method: "POST"
+
+outgoing:
+  request_timeout: 3.0
+  max_request_timeout: 8.0
+
+ui:
+  query_in_title: false

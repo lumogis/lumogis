@@ -47,6 +47,7 @@ from models.auth import SessionAdminRowPublic
 from models.auth import UserAdminView
 from models.auth import UserCreateRequest
 from models.auth import UserPatchRequest
+from models.user_erasure import MemberDeleteResponse
 from models.user_export import ArchiveInventoryEntry
 from models.user_export import ImportPlan
 from models.user_export import ImportReceipt
@@ -57,6 +58,7 @@ from models.user_invite import InviteMintRequest
 from models.user_invite import InviteMintResponse
 
 from services import auth_sessions as auth_sessions_service
+from services import user_erasure
 from services import user_export as user_export_service
 from services import user_invites as user_invites_service
 from services import users as users_service
@@ -243,17 +245,24 @@ def patch_user(user_id: str, body: UserPatchRequest, request: Request) -> UserAd
             detail="refusing to self-disable; ask another admin",
         )
 
-    if body.role is not None and body.role != target.role:
-        users_service.update_role(user_id, body.role, by_admin_user_id=caller.user_id)
-    if body.disabled is not None and body.disabled != target.disabled:
-        # Thread ``by_admin_user_id`` so the cascade-revoke audit emitted
-        # by ``set_disabled`` (per plan ``mcp_token_user_map`` D7/D14)
-        # records the acting admin instead of the disabled user.
-        users_service.set_disabled(
-            user_id,
-            body.disabled,
-            by_admin_user_id=caller.user_id,
-        )
+    try:
+        if body.role is not None and body.role != target.role:
+            users_service.update_role(user_id, body.role, by_admin_user_id=caller.user_id)
+        if body.disabled is not None and body.disabled != target.disabled:
+            # Thread ``by_admin_user_id`` so the cascade-revoke audit emitted
+            # by ``set_disabled`` (per plan ``mcp_token_user_map`` D7/D14)
+            # records the acting admin instead of the disabled user.
+            users_service.set_disabled(
+                user_id,
+                body.disabled,
+                by_admin_user_id=caller.user_id,
+            )
+    except users_service.LastAdminError:
+        # Another admin was deleted, demoted or disabled since the check above.
+        raise HTTPException(
+            status_code=400,
+            detail="refusing to demote or disable the last active admin",
+        ) from None
     if body.display_name is not None:
         # LUM-585 — admin-managed attribution label; "" / whitespace clears it
         # (→ NULL → email local-part fallback). Audited below with the acting admin.
@@ -327,10 +336,16 @@ def admin_revoke_user_session(user_id: str, session_id: str, request: Request) -
 
 @router.delete(
     "/{user_id}",
+    response_model=MemberDeleteResponse,
     dependencies=[Depends(require_same_origin)],
 )
-def delete_user(user_id: str, request: Request) -> dict:
-    """Hard-delete a user. Returns 400 if it would leave zero admins."""
+def delete_user(user_id: str, request: Request) -> MemberDeleteResponse:
+    """Delete a member and everything Lumogis holds for them; returns the receipt.
+
+    400 if it would leave zero admins, 409 while the watched folders file under the member.
+    A receipt with ``status: partial`` means a store was unreachable: the account is gone
+    and Lumogis keeps retrying the rest.
+    """
     target = users_service.get_user_by_id(user_id)
     if target is None:
         raise HTTPException(status_code=404, detail="user not found")
@@ -350,14 +365,26 @@ def delete_user(user_id: str, request: Request) -> dict:
     if target.id == caller.user_id:
         raise HTTPException(
             status_code=400,
-            detail="refusing to self-delete; ask another admin",
+            detail="refusing to self-delete here; use Settings, Delete my account",
         )
 
-    if not users_service.delete_user(user_id, by_admin_user_id=caller.user_id):
+    try:
+        receipt = user_erasure.erase_member(user_id, by_admin_user_id=caller.user_id)
+    except users_service.LastAdminError:
+        # A concurrent change left this account as the last active admin.
+        raise HTTPException(
+            status_code=400,
+            detail="refusing to delete the last active admin",
+        ) from None
+    except user_erasure.InboxOwnerError:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=user_erasure.INBOX_OWNER_DETAIL
+        ) from None
+    if receipt is None:
         # A concurrent delete won between the pre-check and the call.
         raise HTTPException(status_code=404, detail="user not found")
     _log.info("admin: deleted user_id=%s by=%s", user_id, caller.user_id)
-    return {"ok": True}
+    return MemberDeleteResponse(receipt=receipt)
 
 
 # ─── Per-user import endpoints (plan: per_user_backup_export) ───────────────

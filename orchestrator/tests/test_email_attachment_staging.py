@@ -74,8 +74,6 @@ class _Store:
             return [
                 dict(r) for r in self.rows if r["id"] in params[0] and r["user_id"] == params[1]
             ]
-        if "WHERE proposal_id = %s" in sql:  # discard_for_proposal
-            return [dict(r) for r in self.rows if r["proposal_id"] == params[0]]
         return []
 
     def execute(self, sql, params=None):
@@ -94,6 +92,10 @@ class _Store:
                     "age_hours": 0.0,
                 }
             )
+        elif "SET proposal_id = NULL" in sql:  # release_for_proposal
+            for r in self.rows:
+                if r["proposal_id"] == params[0]:
+                    r["proposal_id"], r["age_hours"] = None, 0.0
         elif "SET proposal_id" in sql:
             for r in self.rows:
                 if r["id"] in params[1] and r["user_id"] == params[2]:

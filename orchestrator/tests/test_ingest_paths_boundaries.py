@@ -100,8 +100,8 @@ def test_fuzzy_search_union_roots_finds_both(monkeypatch, tmp_path, store):
     assert str(b) in paths
 
 
-def test_fuzzy_search_orders_by_path_and_honours_limit(monkeypatch, tmp_path, store):
-    """Results are ordered by path and cut at the limit (was: first root wins)."""
+def test_fuzzy_search_honours_limit(monkeypatch, tmp_path, store):
+    """Results are cut at the limit (the ranking is SQL's: test_document_search_live)."""
     first = tmp_path / "first"
     second = tmp_path / "second"
     first.mkdir()
@@ -120,8 +120,6 @@ def test_fuzzy_search_orders_by_path_and_honours_limit(monkeypatch, tmp_path, st
 
     hits = fuzzy_filename_search("match", limit=3, user_id="u1")
     assert len(hits) == 3
-    assert [h["path"] for h in hits] == sorted(h["path"] for h in hits)
-    assert all(h["path"].startswith(str(first)) for h in hits)
 
 
 def test_tools_read_file_respects_any_ingest_root(monkeypatch, tmp_path, store):

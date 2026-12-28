@@ -246,3 +246,26 @@ def test_terminal_failure_emits_failed_sse(progress_store, monkeypatch) -> None:
     )
     assert len(calls) == 1
     assert progress_store.rows[jid]["progress_stage"] == "failed"
+
+
+def test_mark_done_stores_and_sends_the_sentence(progress_store, monkeypatch) -> None:
+    jid = _seed_job(progress_store)
+    emitted: list[dict] = []
+    monkeypatch.setattr(
+        "routes.events.enqueue_user_sse",
+        lambda event, body, *, user_id: emitted.append(body),
+    )
+    ip.mark_ingest_job_done(job_id=jid, user_id="alice", status_message=ip.NO_TEXT_MESSAGE)
+    row = progress_store.rows[jid]
+    assert row["progress_stage"] == "done"
+    assert row["progress_pct"] == 100
+    assert row["progress_message"] == ip.NO_TEXT_MESSAGE
+    assert emitted[0]["stage"] == "done"
+    assert emitted[0]["status_message"] == ip.NO_TEXT_MESSAGE
+
+
+def test_mark_done_without_sentence_clears_an_earlier_message(progress_store, monkeypatch) -> None:
+    jid = _seed_job(progress_store, progress_message="Reading page 2")
+    monkeypatch.setattr("routes.events.enqueue_user_sse", lambda *a, **k: None)
+    ip.mark_ingest_job_done(job_id=jid, user_id="alice")
+    assert progress_store.rows[jid]["progress_message"] is None

@@ -19,6 +19,8 @@ fail() {
 #   $2 label
 # Env knobs consumed by the stubs:
 #   NPM_RED=1  — stub `npm audit --json` reports a non-allowlisted advisory (real allowlist gates it)
+#   PIP_JSON   — the report the stub pip-audit writes for `-f json -o` on a red file (default: none)
+#   PIP_JSON_RC — the exit code of that second, JSON run (default: 1)
 #   PIP_RED    — space-separated requirements basenames the stub pip-audit fails on
 # Remaining args are passed to audit_local.sh's environment as NAME=VALUE, except:
 #   HERMETIC=1 — read here, not passed on. No stub pip-audit is written and the run's PATH holds
@@ -37,13 +39,14 @@ run_case() {
   tmp="$(mktemp -d)"
   trap 'rm -rf "$tmp"' RETURN
 
-  mkdir -p "$tmp/repo/scripts" "$tmp/repo/clients/lumogis-web" "$tmp/repo/svc" "$tmp/bin"
-  cp "$SRC/audit_local.sh" "$SRC/npm_audit_allowlist.py" "$SRC/ensure_audit_venv.sh" "$tmp/repo/scripts/"
+  mkdir -p "$tmp/repo/scripts" "$tmp/repo/clients/lumogis-web" "$tmp/repo/svc" "$tmp/repo/orchestrator" "$tmp/bin"
+  cp "$SRC/audit_local.sh" "$SRC/npm_audit_allowlist.py" "$SRC/pip_audit_allowlist.py" "$SRC/ensure_audit_venv.sh" "$tmp/repo/scripts/"
   echo 'example==1.0' >"$tmp/repo/scripts/requirements-security-audit.txt"
   echo '{"name":"stub","version":"0.0.0"}' >"$tmp/repo/clients/lumogis-web/package.json"
   echo '{"lockfileVersion":3,"packages":{}}' >"$tmp/repo/clients/lumogis-web/package-lock.json"
   echo 'example==1.0' >"$tmp/repo/requirements-a.txt"
   echo 'example==1.0' >"$tmp/repo/svc/requirements-b.txt"
+  echo 'example==1.0' >"$tmp/repo/orchestrator/requirements.txt"
 
   cat >"$tmp/bin/npm" <<'EOF'
 #!/usr/bin/env bash
@@ -65,9 +68,10 @@ EOF
   cat >"$tmp/bin/pip-audit" <<'EOF'
 #!/usr/bin/env bash
 if [[ "${1:-}" == "--version" ]]; then echo "pip-audit 0.0.0-stub"; exit 0; fi
-req=""
+req="" out=""
 while [[ $# -gt 0 ]]; do
   [[ "$1" == "-r" ]] && req="$2"
+  [[ "$1" == "-o" ]] && out="$2"
   shift
 done
 name="$(basename "$req")"
@@ -75,6 +79,8 @@ echo "stub pip-audit: $name"
 for red in ${PIP_RED:-}; do
   if [[ "$red" == "$name" ]]; then
     echo "stub pip-audit: vulnerability found in $name"
+    [[ -n "$out" && -n "${PIP_JSON:-}" ]] && printf '%s' "$PIP_JSON" >"$out"
+    [[ -n "$out" ]] && exit "${PIP_JSON_RC:-1}"
     exit 1
   fi
 done
@@ -199,6 +205,29 @@ expect_line "skip-npm/red-pip" '^pip-audit: FAIL'
 run_case 1 "red npm + skipped pip" NPM_RED=1 AUDIT_SKIP_PIP=1
 expect_line "red-npm/skip-pip" '^npm audit: FAIL'
 expect_line "red-npm/skip-pip" '^pip-audit: SKIPPED$'
+
+# --- pip_audit_allowlist.py wiring (LUM-1129). The rules themselves are unit-tested in
+# orchestrator/tests/test_pip_audit_allowlist_script.py; no allowlist entry is assumed here.
+
+run_case 1 "red pip file with another advisory stays red" PIP_RED=requirements.txt \
+  PIP_JSON='{"dependencies":[{"name":"evil","version":"1.0.0","vulns":[{"id":"CVE-1","aliases":[],"fix_versions":[]}]}]}'
+expect_line "pip-json/other" 'still reports after allowlist: evil 1\.0\.0 CVE-1'
+expect_line "pip-json/other" 'pip-audit failed for: orchestrator/requirements\.txt$'
+
+run_case 1 "red pip file without a report stays red" PIP_RED=requirements.txt
+expect_line "pip-json/none" 'could not check the pip-audit report \(fail closed\)'
+expect_line "pip-json/none" 'pip-audit failed for: orchestrator/requirements\.txt$'
+
+run_case 1 "a failed audit whose report has no findings stays red" PIP_RED=requirements.txt \
+  PIP_JSON='{"dependencies":[{"name":"fine","version":"1.0.0","vulns":[]}]}'
+expect_line "pip-json/clean" '^pip-audit: FAIL'
+
+run_case 1 "an unknown pip-audit exit code stays red" PIP_RED=requirements.txt PIP_JSON_RC=2
+expect_line "pip-json/rc2" '^pip-audit: FAIL'
+
+# A complete second audit without findings: the first failure was transient (network, for example).
+run_case 0 "a clean second audit turns the file green" PIP_RED=requirements.txt PIP_JSON_RC=0
+expect_line "pip-json/rc0" '^pip-audit: OK$'
 
 # --- ensure_audit_venv.sh (LUM-1076): the Python 3.11 floor and the stamp rule -----------------
 

@@ -50,13 +50,6 @@ def test_require_tv_claim_other_values_stay_on(monkeypatch, raw):
     assert auth.require_tv_claim() is True
 
 
-def test_sid_revocation_check_still_defaults_off(monkeypatch):
-    # Kept off deliberately (see require_sid_revocation_check docstring): a refresh
-    # rotates the session row, so on-by-default would sign out sibling browser tabs.
-    monkeypatch.delenv("LUMOGIS_REQUIRE_SID_REVOCATION_CHECK", raising=False)
-    assert auth.require_sid_revocation_check() is False
-
-
 def test_missing_tv_rejected_by_default(users_store, auth_env, monkeypatch):
     monkeypatch.delenv("LUMOGIS_REQUIRE_TV_CLAIM", raising=False)
     import main

@@ -35,9 +35,9 @@ import os
 from adapters.calendar_adapter import CalendarAdapter
 from auth import auth_enabled
 from models.signals import SourceConfig
-from services.signal_processor import process_signal
 
 import config
+from services import calendar_events
 
 _log = logging.getLogger(__name__)
 
@@ -46,7 +46,7 @@ _LEGACY_USER_ID = "default"
 
 Locked by D10. Matches :data:`auth._DEV_USER_ID` so a future migration
 to a real user row is a one-line change. The constant exists so
-the two construction sites (``SourceConfig`` + ``process_signal``)
+the two construction sites (``SourceConfig`` + ``calendar_events.sync``)
 read from the same name and can never drift apart silently.
 """
 
@@ -131,34 +131,7 @@ def _poll_calendar() -> None:
         last_signal_at=None,
         user_id=_LEGACY_USER_ID,
     )
-    adapter = CalendarAdapter(source)
     try:
-        raw_signals = adapter.poll()
-    except Exception as exc:
-        _log.error("calendar_monitor: poll error: %s", exc)
-        return
-
-    for raw in raw_signals:
-        raw.entities = _enrich_entities(raw.title + " " + raw.raw_content)
-        try:
-            process_signal(raw, user_id=_LEGACY_USER_ID)
-        except Exception as exc:
-            _log.error("calendar_monitor: process_signal error: %s", exc)
-
-    if raw_signals:
-        _log.info("calendar_monitor: processed %d upcoming events", len(raw_signals))
-
-
-def _enrich_entities(text: str) -> list[dict]:
-    """Look up known entities that appear in the event text."""
-    try:
-        ms = config.get_metadata_store()
-        rows = ms.fetch_all("SELECT name, entity_type FROM entities LIMIT 200")
-        matched = []
-        text_lower = text.lower()
-        for row in rows:
-            if row["name"].lower() in text_lower:
-                matched.append({"name": row["name"], "type": row["entity_type"]})
-        return matched
-    except Exception:
-        return []
+        calendar_events.sync(CalendarAdapter(source), _LEGACY_USER_ID)
+    except Exception as exc:  # noqa: BLE001
+        _log.error("calendar_monitor: poll error: type=%s", type(exc).__name__)

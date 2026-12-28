@@ -15,6 +15,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+import config
 from services import ingest as ingest_mod
 
 
@@ -45,15 +46,15 @@ def test_handler_stable_txt_drop_calls_enqueue(inbox_env: Path, monkeypatch) -> 
     assert captured and captured[0][1] == "watcher"
 
 
-def test_poll_scan_invokes_enqueue_for_new_file(inbox_env: Path, monkeypatch) -> None:
-    calls: list[str] = []
+def test_poll_job_reads_a_new_file(inbox_env: Path, monkeypatch) -> None:
+    calls: list[tuple[str, str]] = []
 
-    def _capture(path, *, user_id, source):
-        calls.append(str(path))
+    def _capture(path, *, user_id, containment_root, source, known_id=None):
+        calls.append((str(path), source))
 
-    monkeypatch.setattr(ingest_mod, "enqueue_inbox_file", _capture)
-    monkeypatch.setattr(ingest_mod, "inbox_poll_should_ingest", lambda *_a, **_k: True)
+    monkeypatch.setattr(ingest_mod, "_ingest_file_safe", _capture)
+    monkeypatch.setattr(config, "get_extractors", lambda: {".txt": lambda _p: ""})
     f = inbox_env / "pollme.txt"
     f.write_text("poll", encoding="utf-8")
     ingest_mod._run_inbox_poll()
-    assert any("pollme.txt" in c for c in calls)
+    assert calls == [(str(f), "poll")]

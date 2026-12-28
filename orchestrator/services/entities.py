@@ -7,14 +7,16 @@ use ``services.entity_write_guard`` for OCC commits — never bare
 ``UPDATE entities SET summary=…`` without ``WHERE version=``.
 
 Extracts structured entities from session/document text using the local LLM,
-resolves them against existing entities using name + context_tag overlap,
-persists to Postgres (entities + entity_relations + review_queue tables) and
+resolves them against the member's existing entries by name,
+persists to Postgres (entities + entity_relations tables) and
 Qdrant (entities collection), and fires Event.ENTITY_CREATED hooks.
 
-Resolution rules:
-  overlap >= 2 context_tags  → merge (append aliases, increment mention_count)
-  overlap == 1 context_tag   → ambiguous (log to review_queue, create separate)
-  overlap == 0 context_tags  → create separate entity
+Resolution rules (LUM-1007):
+  a name or other-name match (lookup order ``ENTRY_FOR_FORM_ORDER_SQL``)
+                             → merge (append aliases, increment mention_count)
+  no match                   → create a new entry
+Context tags are descriptive only and never decide identity. Extraction never
+writes ``review_queue`` (the duplicate finder does).
 
 Entity names are preserved in the original language of the source text.
 """
@@ -22,22 +24,24 @@ Entity names are preserved in the original language of the source text.
 import logging
 import os
 import uuid
+from typing import Literal
 from typing import Optional
 
 import hooks
 from auth import UserContext
 from events import Event
 from models.entities import ExtractedEntity
-from services.llm_json import parse_json_list
+from models.structured_tasks import EntityReply
 from services.llm_json import salvage_json_array_items
 from visibility import not_hidden_sql
 from visibility import visible_filter
 
 import config
+from services import embed_text
 from services import entity_constraints
 from services import entity_name_rules
 from services import entity_quality
-from services import llm_truncation
+from services import structured_output
 from services import task_models
 
 _log = logging.getLogger(__name__)
@@ -85,6 +89,32 @@ Example output:
 
 Text to analyse:
 """
+
+# Used only while ``_EXTRACT_CONSTRAIN`` is on (LUM-975): the same task asked for as an object,
+# because the grammar's top level must be one. The one-line example costs fewer tokens.
+_EXTRACT_PROMPT_ENVELOPE = """\
+Extract all named entities from the text below. For each entity, identify:
+- name: the exact name as it appears in the text (do NOT translate — preserve the original language)
+- entity_type: one of PERSON, ORG, PROJECT, CONCEPT
+- aliases: alternative names for this entity found in the text (empty list if none)
+- context_tags: 2-5 short lowercase tags for domain/topic (e.g. ["finance", "engineering"])
+
+Return a JSON object with one key, "entities", a list of objects with keys: name, entity_type, \
+aliases, context_tags. If no entities are found, return {"entities": []}.
+
+Example output:
+{"entities":[{"name":"Ada Lovelace","entity_type":"PERSON","aliases":["Ada"],\
+"context_tags":["computing"]}]}
+
+Text to analyse:
+"""
+
+# Structured-output levers (LUM-975): shipped at today's behaviour, changed only from recorded
+# live numbers, with the line above replaced by ``# measured: ...``.
+# unmeasured: switch on only from Pass 4 numbers
+_EXTRACT_CONSTRAIN = False
+# unmeasured: switch on only from Pass 4 numbers
+_EXTRACT_RETRY: Literal["none", "resample", "reask"] = "resample"
 
 
 class EntityExtractionFailed(RuntimeError):
@@ -179,57 +209,53 @@ def extract_entities(
         if strict:
             raise EntityExtractionUnavailable("entity extraction: unusable credential") from None
         return []
-    try:
-        data = None
-        for attempt in range(2):
-            response = provider.chat(
-                messages=[{"role": "user", "content": _EXTRACT_PROMPT + session_text}],
-                system=(
-                    "You are a precise entity extractor. "
-                    "Respond only with a valid JSON array. "
-                    "Never translate entity names — preserve the original language."
-                ),
-                max_tokens=1024,
-                temperature=_EXTRACT_TEMPERATURE,
+    constrained = _EXTRACT_CONSTRAIN
+    result = structured_output.structured_call(
+        "entity_extraction",
+        EntityReply,
+        provider=provider,
+        model=job_model,
+        messages=[
+            {
+                "role": "user",
+                "content": (_EXTRACT_PROMPT_ENVELOPE if constrained else _EXTRACT_PROMPT)
+                + session_text,
+            }
+        ],
+        system=(
+            "You are a precise entity extractor. "
+            + (
+                "Respond only with a valid JSON object. "
+                if constrained
+                else "Respond only with a valid JSON array. "
             )
-            # A cut-off answer is not retried: the same max_tokens would cut it again.
-            response = llm_truncation.require_complete(response, task="entity_extraction")
-            data = parse_json_list(response.text)
-            if data is not None:
-                break
-            # One broken item used to cost every entity in the reply, and the retry
-            # often slipped too: about 1 document in 4 got none on llama3.2:3b
-            # (0.16.0 release smoke, GRAPH-ENTITIES). Keep the items that parse.
-            salvaged = salvage_json_array_items(response.text)
-            if salvaged:
-                _log.info(
-                    "Entity extraction: reply was not a JSON array; kept %d well-formed item(s)",
-                    len(salvaged),
-                )
-                data = salvaged
-                break
-            _log.warning(
-                "Entity extraction: reply was not a JSON array (attempt %d of 2)", attempt + 1
-            )
-        if data is not None:
-            entities = [e for e in (_clean_extracted_item(item) for item in data) if e is not None]
-            if len(entities) < len(data):
-                _log.info(
-                    "Entity extraction: dropped %d unusable item(s)", len(data) - len(entities)
-                )
-
-    except Exception as exc:
-        # Strict callers' text is private to one member: the error type only.
-        _log.warning("Entity extraction failed: %s", type(exc).__name__ if strict else exc)
+            + "Never translate entity names — preserve the original language."
+        ),
+        max_tokens=1024,
+        temperature=_EXTRACT_TEMPERATURE,
+        constrain=constrained,
+        # One broken item used to cost every entity in the reply, and the retry often
+        # slipped too: about 1 document in 4 got none on llama3.2:3b (0.16.0 release smoke,
+        # GRAPH-ENTITIES). Keep the items that parse.
+        salvage=salvage_json_array_items,
+        # A cut-off answer is never retried: the same max_tokens would cut it again.
+        retry=_EXTRACT_RETRY,
+    )
+    if not result.ok:
         if strict:
-            raise EntityExtractionFailed("entity extraction: model call failed") from None
-        return []
-
-    # A reply with items and not one usable entity is a broken reply, not "nothing".
-    if data is None or (strict and data and not entities):
-        if strict:
+            if result.reason in ("timeout", "unavailable", "error"):
+                raise EntityExtractionFailed("entity extraction: model call failed")
             raise EntityExtractionFailed("entity extraction: reply was not usable")
         return []
+    # The reply model never drops or validates an item: cleaning is here, as it always was.
+    data = result.value.entities
+    entities = [e for e in (_clean_extracted_item(item) for item in data) if e is not None]
+    if len(entities) < len(data):
+        _log.info("Entity extraction: dropped %d unusable item(s)", len(data) - len(entities))
+
+    # A reply with items and not one usable entity is a broken reply, not "nothing".
+    if strict and data and not entities:
+        raise EntityExtractionFailed("entity extraction: reply was not usable")
     _log.info("Extracted %d entities from session text", len(entities))
     return entities
 
@@ -256,7 +282,7 @@ def _clean_strings(value) -> list[str]:
     for v in value:
         if not isinstance(v, str):
             continue
-        v = v.strip()
+        v = entity_name_rules.tidy_name(v)
         if v.lower() in _EMPTY_WORDS or v in out:
             continue
         out.append(v)
@@ -273,9 +299,11 @@ def _clean_extracted_item(item) -> ExtractedEntity | None:
     if not isinstance(item, dict):
         return None
     name = item.get("name")
-    if not isinstance(name, str) or name.strip().lower() in _EMPTY_WORDS:
+    if not isinstance(name, str):
         return None
-    name = name.strip()
+    name = entity_name_rules.tidy_name(name)
+    if name.lower() in _EMPTY_WORDS:
+        return None
     raw_type = item.get("entity_type")
     entity_type = (
         raw_type.strip().upper() if isinstance(raw_type, str) and raw_type.strip() else "CONCEPT"
@@ -295,29 +323,22 @@ def _clean_extracted_item(item) -> ExtractedEntity | None:
 
 
 def resolve_entity(entity: ExtractedEntity, existing: dict | None) -> str:
-    """Determine how to handle an incoming entity against an existing DB candidate.
+    """Decide how to handle an incoming entity against the entry the name lookup found.
 
     Args:
         entity:   Newly extracted entity.
-        existing: DB row dict with at least a ``context_tags`` list, or None.
+        existing: The member's entry whose name or other name matched, or None.
 
     Returns:
-        ``'merge'``     — overlap >= 2 context_tags → merge into existing.
-        ``'new'``       — no existing candidate, or overlap == 0 → insert new entity.
-        ``'ambiguous'`` — overlap == 1 → log to review_queue, insert as separate entity.
+        ``'new'``   — no entry answers to this name.
+        ``'merge'`` — an entry does: the mention joins it.
+
+    An exact name or other-name match found by ``_upsert_entity``'s lookup is the
+    same entry; context tags are descriptive only (LUM-1007). A homonym is
+    separated by the member with Split (ADR 344), after which the lookup order
+    sends each surface form to its entry.
     """
-    if existing is None:
-        return "new"
-
-    existing_tags = set(existing.get("context_tags") or [])
-    incoming_tags = set(entity.context_tags or [])
-    overlap = len(existing_tags & incoming_tags)
-
-    if overlap >= 2:
-        return "merge"
-    if overlap == 0:
-        return "new"
-    return "ambiguous"  # overlap == 1
+    return "new" if existing is None else "merge"
 
 
 def store_entities(
@@ -328,12 +349,12 @@ def store_entities(
     *,
     skip_quality_gate: bool = False,
     raise_on_error: bool = False,
+    decisions: list[str] | None = None,
 ) -> list[str]:
     """Persist extracted entities to Postgres + Qdrant and fire hooks.
 
-    For each entity, resolve_entity() decides whether to merge, create new,
-    or log as ambiguous. Ambiguous matches are written to review_queue AND
-    stored as a separate entity. MENTIONED_IN_SESSION / MENTIONED_IN_DOCUMENT
+    For each entity, resolve_entity() decides whether to merge into the entry
+    the name lookup finds, or create a new one. MENTIONED_IN_SESSION / MENTIONED_IN_DOCUMENT
     / MENTIONED_IN_MEMORY / MENTIONED_IN_NOTE relations are always recorded
     regardless of resolution outcome. NOTE evidence ids are ``captures.id``.
 
@@ -360,7 +381,27 @@ def store_entities(
     ``raise_on_error`` is True: then the first one raises
     :class:`EntityStoreFailed` (for a caller that removes links the returned list
     does not name). Quality-gate and name-rule skips never raise.
+
+    ``decisions``, when given, gets "new", "merge" or "recorded" appended for
+    each stored entity, in the order of the returned ids.
     """
+    if not entities:
+        return []
+
+    # Every writer passes through here (extraction, MCP tools, checkpoint): one
+    # place for NFC + whitespace, before name rules and the gate (LUM-1007).
+    tidied: list[ExtractedEntity] = []
+    for entity in entities:
+        entity.name = entity_name_rules.tidy_name(entity.name)
+        if not entity.name:
+            continue
+        entity.aliases = [
+            a
+            for a in dict.fromkeys(entity_name_rules.tidy_name(a) for a in entity.aliases)
+            if a and a.lower() != entity.name.lower()
+        ]
+        tidied.append(entity)
+    entities = tidied
     if not entities:
         return []
 
@@ -391,7 +432,7 @@ def store_entities(
     for entity in entities:
         try:
             entity_id = _upsert_entity(
-                entity, evidence_id, evidence_type, user_id, ms, embedder, vs
+                entity, evidence_id, evidence_type, user_id, ms, embedder, vs, decisions=decisions
             )
             entity_ids.append(entity_id)
         except Exception as exc:
@@ -436,9 +477,7 @@ def personal_entity_point(
     (LUM-161).
     """
     point_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"entity::{user_id}::{point_name.lower()}"))
-    embed_text = f"{name} ({entity_type})"
-    if context_tags:
-        embed_text += f": {', '.join(context_tags)}"
+    text = embed_text.entity(name, entity_type, context_tags)
     payload = {
         "entity_id": entity_id,
         "name": name,
@@ -448,7 +487,7 @@ def personal_entity_point(
         "user_id": user_id,
         "scope": "personal",
     }
-    return point_id, embed_text, payload
+    return point_id, text, payload
 
 
 def _insert_new_entity(entity: ExtractedEntity, user_id: str, ms) -> str:
@@ -457,6 +496,12 @@ def _insert_new_entity(entity: ExtractedEntity, user_id: str, ms) -> str:
     Always writes ``scope='personal'``. The publish path
     (``services/projection.py``) creates the shared/system projection rows
     with ``published_from`` set; the personal source is never mutated.
+
+    NOTE (LUM-1007): lookup and insert are not atomic. Two writers reading the
+    same new name at once (a document read and Learn from this note, or a chat
+    summary) can each insert it; the member merges the pair (LUM-965). If it is
+    seen in practice, take a per-member advisory lock on lower(name) around
+    lookup and insert (ADR draft, Revisit conditions). Considered, not filed.
     """
     entity_id = str(uuid.uuid4())
     aliases_clean = [a for a in entity.aliases if a.lower() != entity.name.lower()]
@@ -496,6 +541,101 @@ _RELATION_INSERT_SQL = (
 )
 
 
+# Which entry a surface form belongs to when two entries answer to it (LUM-968: a
+# split leaves two entries that share every name). The one with that exact canonical
+# name, then the one with more mentions, then the lowest id. Used by
+# ``_upsert_entity`` (extraction), ``tools.lookup_entity`` (chat tool) and the graph
+# service's ``graph/query.py`` ``resolve_entity_by_name`` (its own copy of this literal,
+# held equal by a Core test). Any new lookup that matches a name **or** other name must
+# use it, and a fold of same-named entries must skip ``known_distinct_entity_pairs``.
+# One ``%s``: the surface form.
+ENTRY_FOR_FORM_ORDER_SQL = (
+    "ORDER BY (lower(name) = lower(%s)) DESC, mention_count DESC, entity_id LIMIT 1"
+)
+
+
+# Context tags are descriptive and feed the search point's embed text
+# (``personal_entity_point``). One entry now takes every mention of its name
+# (LUM-1007), so a merge adds tags only up to this many.
+_MAX_MERGED_TAGS = 20
+
+
+def _aliases_after_merge(existing: dict, entity: ExtractedEntity) -> list[str]:
+    """The entry's other names after this mention joins it.
+
+    Stored other names are kept as stored, in stored order, and never trimmed.
+    The mention's other names are added only when it matched the entry's own
+    name, and only up to ``entity_edit.MAX_ALIASES``.
+    """
+    # Lazy: ``entity_edit`` imports half of ``services``.
+    from services.entity_edit import MAX_ALIASES
+
+    canon = existing["name"].lower()
+    out = [a for a in (existing["aliases"] or []) if a.lower() != canon]
+    # An alias-only match does not add the mention's other names: "Anna" (Anna
+    # Becker's other name) arriving with "Anna Schmidt" must not make every later
+    # "Anna Schmidt" join Anna Becker (LUM-1007).
+    incoming = entity.aliases if entity.name.lower() == canon else []
+    seen = {a.lower() for a in out} | {canon}
+    for a in incoming:
+        if len(out) >= MAX_ALIASES:
+            break
+        if a.lower() in seen:
+            continue
+        out.append(a)
+        seen.add(a.lower())
+    return out
+
+
+def _tags_after_merge(existing: dict, entity: ExtractedEntity) -> list[str]:
+    """Stored context tags as stored, then new incoming ones up to ``_MAX_MERGED_TAGS``."""
+    out = list(existing["context_tags"] or [])
+    for t in entity.context_tags:
+        if len(out) >= _MAX_MERGED_TAGS:
+            break
+        if t not in out:
+            out.append(t)
+    return out
+
+
+def _drop_points_if_gone(ms, vs, entity_id: str, user_id: str) -> bool:
+    """True when the entry was deleted meanwhile; its search points are removed. Never raises.
+
+    Whoever writes a search point looks for the entry afterwards (ADR 414): a deletion
+    commits the row's removal before it deletes points, so one of the two sees the other.
+    """
+    # Lazy: ``entity_edit`` imports half of ``services``.
+    from services.entity_edit import _PERSONAL_ROW_PRESENT_SQL
+    from services.memory_purge import _retry_store_arm
+
+    try:
+        row = ms.fetch_one(
+            # SCOPE-EXEMPT: the caller's own personal row (see the query).
+            f"SELECT NOT EXISTS ({_PERSONAL_ROW_PRESENT_SQL}) AS gone",  # noqa: S608
+            (entity_id, user_id),
+        )
+        # Only a clear yes leads to a deletion.
+        if row is None or row.get("gone") is not True:
+            return False
+    except Exception:  # noqa: BLE001 - a raise would make a re-read drop the link
+        _log.warning("entry check failed; point kept entity_id=%s", entity_id, exc_info=True)
+        return False
+    # By entry, not by point id: a new entry of the same name has the same point id.
+    point_filter = {
+        "must": [
+            {"key": "user_id", "match": {"value": user_id}},
+            {"key": "entity_id", "match": {"value": entity_id}},
+        ]
+    }
+    deleted, _ = _retry_store_arm(
+        "qdrant_entities",
+        lambda: vs.delete_where(collection="entities", filter=point_filter),
+    )
+    if not deleted:
+        _log.warning("point of a gone entry not deleted entity_id=%s", entity_id)
+    return True
+
+
 def _upsert_entity(
     entity: ExtractedEntity,
     evidence_id: str,
@@ -504,6 +644,8 @@ def _upsert_entity(
     ms,
     embedder,
     vs,
+    *,
+    decisions: list[str] | None = None,
 ) -> str:
     """Resolve, store, relate, embed and hook a single entity. Returns entity_id."""
     # SCOPE-EXEMPT: personal-scope precheck for write-side merge target.
@@ -521,8 +663,8 @@ def _upsert_entity(
         "  AND ("
         "  lower(name) = lower(%s) "
         "  OR lower(%s) = ANY(SELECT lower(a) FROM unnest(aliases) a)"
-        ")",
-        (user_id, entity.name, entity.name),
+        ") " + ENTRY_FOR_FORM_ORDER_SQL,
+        (user_id, entity.name, entity.name, entity.name),
     )
 
     relation_type = {
@@ -558,7 +700,7 @@ def _upsert_entity(
     else:
         decision = resolve_entity(entity, existing)
 
-    # What the Qdrant point and ENTITY_CREATED carry. New / ambiguous entries:
+    # What the Qdrant point and ENTITY_CREATED carry. New entries:
     # the incoming mention. Merge: the entry's canonical name and stored type,
     # so a mention under another surface form never renames the graph node or
     # the search point back to that form (LUM-161, Decisions 10-11).
@@ -571,12 +713,8 @@ def _upsert_entity(
         # Already counted for this evidence: merge aliases and tags only. No
         # mention_count change, no promotion, no new row, no review_queue row.
         entity_id = existing["entity_id"]
-        merged_aliases = [
-            a
-            for a in list({*(existing["aliases"] or []), *entity.aliases})
-            if a.lower() != existing["name"].lower()
-        ]
-        merged_tags = list({*(existing["context_tags"] or []), *entity.context_tags})
+        merged_aliases = _aliases_after_merge(existing, entity)
+        merged_tags = _tags_after_merge(existing, entity)
         out_name = existing["name"]
         out_type = existing.get("entity_type") or entity.entity_type
         out_aliases = merged_aliases
@@ -591,19 +729,25 @@ def _upsert_entity(
     elif decision == "merge" and existing:
         entity_id = existing["entity_id"]
         # NOTE (LUM-161): the alias array below is computed from an unlocked
-        # read, so a rename committed in between can lose its kept old name (and
-        # the event can carry the pre-rename name); and `_insert_new_entity`
-        # takes no lock, so an extraction creating "Foo" while the member renames
-        # another entry to "Foo" can leave two entries named "Foo" (the member
-        # merges them with LUM-965). Considered, not filed (LUM-161).
+        # read, so a rename committed in between can lose its kept old name, and
+        # the event and the search point can still carry the pre-rename name. The
+        # graph writer ignores the event's name when the row exists (LUM-1022);
+        # search readers show the re-confirmed row, so the point's older name is
+        # not shown (ADR 308). And `_insert_new_entity` takes no lock, so an
+        # extraction creating "Foo" while the member renames another entry to
+        # "Foo" can leave two entries named "Foo" (the member merges them with
+        # LUM-965). Considered, not filed (LUM-161).
+        # Two merges of the same entry at once (a document read and Learn from
+        # this note) can likewise each drop the other's new other names or tags;
+        # more mentions take this path since LUM-1007 (every same-name mention
+        # merges). Considered, not filed: a lost other name comes back on the
+        # next mention.
         # Keep every alias, including the one this mention matched by: dropping it
         # would make the next mention of that surface form create a second entry
         # (LUM-161 review: the old `- {entity.name.lower()}` deleted a lowercase
         # alias as soon as it matched). The canonical name is filtered below.
-        merged_aliases = list({*existing["aliases"], *entity.aliases})
-        # Re-add any alias that is NOT the canonical name (case-insensitive check)
-        merged_aliases = [a for a in merged_aliases if a.lower() != existing["name"].lower()]
-        merged_tags = list({*existing["context_tags"], *entity.context_tags})
+        merged_aliases = _aliases_after_merge(existing, entity)
+        merged_tags = _tags_after_merge(existing, entity)
         out_name = existing["name"]
         out_type = existing.get("entity_type") or entity.entity_type
         out_aliases = merged_aliases
@@ -673,29 +817,12 @@ def _upsert_entity(
                 entity_id,
             )
 
-    elif decision == "ambiguous" and existing:
-        _log.info(
-            "Ambiguous entity match: %r vs existing %r (1 tag overlap) — logging to review_queue",
-            entity.name,
-            existing["name"],
-        )
-        entity_id = _insert_new_entity(entity, user_id, ms)
-        reason = (
-            f"Name match with only 1 context_tag overlap: '{existing['name']}' vs '{entity.name}'"
-        )
-        ms.execute(
-            "INSERT INTO review_queue "
-            "(candidate_a_id, candidate_b_id, reason, user_id, scope) "
-            "VALUES (%s, %s, %s, %s, 'personal')",
-            (existing["entity_id"], entity_id, reason, user_id),
-        )
-
     else:
-        # decision == "new" — no match or zero tag overlap → fresh entity
+        # decision == "new" — no entry answers to this name
         entity_id = _insert_new_entity(entity, user_id, ms)
 
     if decision not in ("merge", "recorded"):
-        # new / ambiguous: the entity row is fresh, so the relation is new too. (The
+        # new: the entity row is fresh, so the relation is new too. (The
         # merge branch inserted its relation above, before counting; a recorded one
         # already has it.)
         ms.execute(
@@ -707,7 +834,7 @@ def _upsert_entity(
     # for the same entity_id. Lookups resolve through payload entity_id; rename
     # (services/entity_edit.py) and merge collapse them. Considered, not filed
     # (LUM-161).
-    point_id, embed_text, payload = personal_entity_point(
+    point_id, text, payload = personal_entity_point(
         entity_id=entity_id,
         point_name=entity.name,
         name=out_name,
@@ -716,19 +843,28 @@ def _upsert_entity(
         context_tags=out_tags,
         user_id=user_id,
     )
-    vector = embedder.embed(embed_text)
-    vs.upsert(collection="entities", id=point_id, vector=vector, payload=payload)
+    vector = embedder.embed(text)
+    # The point id comes from the name: for an entry deleted while it was embedded, a
+    # new one of that name may have written its point, and writing would replace it.
+    gone = _drop_points_if_gone(ms, vs, entity_id, user_id)
+    if not gone:
+        vs.upsert(collection="entities", id=point_id, vector=vector, payload=payload)
+        gone = _drop_points_if_gone(ms, vs, entity_id, user_id)
 
-    hooks.fire_background(
-        Event.ENTITY_CREATED,
-        entity_id=entity_id,
-        name=out_name,
-        entity_type=out_type,
-        evidence_id=evidence_id,
-        evidence_type=evidence_type,
-        user_id=user_id,
-        is_staged=bool(entity.is_staged) if entity.is_staged is not None else False,
-    )
+    # No graph node for an entry that is gone.
+    if not gone:
+        hooks.fire_background(
+            Event.ENTITY_CREATED,
+            entity_id=entity_id,
+            name=out_name,
+            entity_type=out_type,
+            evidence_id=evidence_id,
+            evidence_type=evidence_type,
+            user_id=user_id,
+            is_staged=bool(entity.is_staged) if entity.is_staged is not None else False,
+        )
+    if decisions is not None:
+        decisions.append(decision)
     return entity_id
 
 
@@ -782,7 +918,7 @@ def prune_stale_entity_relations(
 
 
 # The evidence kinds whose orphans are collected; an unknown type is a ValueError.
-_ORPHAN_EVIDENCE_TYPES = frozenset({"DOCUMENT", "NOTE"})
+_ORPHAN_EVIDENCE_TYPES = frozenset({"DOCUMENT", "NOTE", "SESSION"})
 
 _NOT_TYPED_LINKED_SQL = (
     " AND NOT EXISTS ("
@@ -800,15 +936,22 @@ def orphan_entry_ids(
     evidence_type: str,
     evidence_id: str,
     keep_linked: bool = False,
+    keep_edited: bool = False,
 ) -> list:
     """The member's entries whose only mention is this piece of evidence.
 
     Call it while the evidence's relations still exist. An entry the member shared
     themselves is never an orphan; ``keep_linked`` also keeps one that has a typed
-    link (``entity_edges``).
+    link (``entity_edges``), and ``keep_edited`` one that was renamed, merged, split,
+    re-typed or given a confirmed summary (each moves ``version``), that they chose to
+    Keep in the review queue, or that has a household copy of unknown origin.
     """
     if evidence_type not in _ORPHAN_EVIDENCE_TYPES:
         raise ValueError(f"orphan_entry_ids: unsupported evidence type {evidence_type!r}")
+    kept_copy = "sh.share_origin IN ('user', 'multiple')"
+    if keep_edited:
+        # A copy from before migration 050 has no origin: somebody may have shared it.
+        kept_copy = f"({kept_copy} OR sh.share_origin IS NULL)"
     # SCOPE-EXEMPT: inline entity GC targets personal entities for the deleting user.
     sql = (
         "SELECT e.entity_id FROM entities e "
@@ -820,8 +963,10 @@ def orphan_entry_ids(
         ") "
         "AND NOT EXISTS ("
         "  SELECT 1 FROM entity_relations er2 "
-        "  WHERE er2.source_id = e.entity_id AND er2.user_id = %s"
-        "  AND NOT (er2.evidence_id = %s AND er2.evidence_type = %s)"
+        # A mention under any id counts: an entry given from a deleted member keeps
+        # the links of their kept documents under that id.
+        "  WHERE er2.source_id = e.entity_id"
+        "  AND NOT (er2.evidence_id = %s AND er2.evidence_type = %s AND er2.user_id = %s)"
         ") "
         # LUM-581 / ADR-158: a direct user share (or 'multiple' with a surviving
         # direct share) must survive — the personal row is the FK parent of the
@@ -829,13 +974,22 @@ def orphan_entry_ids(
         "AND NOT EXISTS ("
         "  SELECT 1 FROM entities sh "
         "  WHERE sh.published_from = e.entity_id AND sh.scope = 'shared' "
-        "  AND sh.share_origin IN ('user', 'multiple')"
+        f"  AND {kept_copy}"
         ")"
     )
     if keep_linked:
         sql += _NOT_TYPED_LINKED_SQL
+    if keep_edited:
+        # Keep in the review queue leaves ``version``; the route stores the id as sent.
+        sql += (
+            " AND e.version = 1 AND NOT EXISTS ("
+            "  SELECT 1 FROM review_decisions d "
+            "  WHERE d.user_id = e.user_id AND d.item_type = 'staged_entity' "
+            "  AND d.action = 'promote' AND lower(d.item_id) = e.entity_id::text"
+            ")"
+        )
     rows = ms.fetch_all(
-        sql, (user_id, evidence_id, evidence_type, user_id, user_id, evidence_id, evidence_type)
+        sql, (user_id, evidence_id, evidence_type, user_id, evidence_id, evidence_type, user_id)
     )
     return [r["entity_id"] for r in (rows or [])]
 

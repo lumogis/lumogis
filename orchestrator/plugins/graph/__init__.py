@@ -73,11 +73,17 @@ import config  # noqa: E402
 
 
 def _register_hook_handlers() -> None:
+    # Shared-projection *writes* are service-mode only (ADR 158, LUM-603); a
+    # source-text test fails if the share handler's name appears anywhere in this
+    # file. ENTITY_UNSHARED and EVIDENCE_REMOVED are registered because their handlers
+    # only remove.
     from graph.writer import on_audio_transcribed
     from graph.writer import on_document_ingested
     from graph.writer import on_entity_created
     from graph.writer import on_entity_deleted
     from graph.writer import on_entity_merged
+    from graph.writer import on_entity_unshared
+    from graph.writer import on_evidence_removed
     from graph.writer import on_feedback_received
     from graph.writer import on_note_captured
     from graph.writer import on_session_ended
@@ -89,6 +95,8 @@ def _register_hook_handlers() -> None:
     hooks.register(Event.AUDIO_TRANSCRIBED, on_audio_transcribed)
     hooks.register(Event.ENTITY_MERGED, on_entity_merged)
     hooks.register(Event.ENTITY_DELETED, on_entity_deleted)
+    hooks.register(Event.ENTITY_UNSHARED, on_entity_unshared)
+    hooks.register(Event.EVIDENCE_REMOVED, on_evidence_removed)
     hooks.register(Event.FEEDBACK_RECEIVED, on_feedback_received)
     _log.info("Graph plugin: M1 hook handlers registered")
 
@@ -109,10 +117,12 @@ def _register_query_handlers() -> None:
         definition={
             "name": "query_graph",
             "description": (
-                "Query the knowledge graph for connections, relationships, and sources. "
-                "Use mode='ego' to find what entities are connected to a given entity. "
-                "Use mode='path' to find how two entities are related. "
+                "Query the knowledge graph for connections and sources. "
+                "Use mode='ego' to find what entities appear in the same sources as a given "
+                "entity (strength = in how many). "
+                "Use mode='path' to find what links two entities. "
                 "Use mode='mentions' to find which documents or sessions mention an entity. "
+                "A connection does not say how two entities are related. "
                 "Returns structured results and a concise summary. "
                 "If the graph is not configured, returns an explanatory message."
             ),
@@ -261,6 +271,16 @@ def _register_reconciliation_job() -> None:
     except Exception:
         _log.exception("Graph plugin: failed to register reconciliation job")
 
+    # LUM-1083: hourly shared-node backstop for a lost ENTITY_UNSHARED event. Own
+    # try/except so a failure to add one job never stops the other.
+    try:
+        from graph.reconcile import register_shared_orphan_sweep
+
+        register_shared_orphan_sweep(scheduler)
+        _log.info("Graph plugin: shared orphan sweep scheduled (hourly)")
+    except Exception:
+        _log.exception("Graph plugin: failed to register shared orphan sweep")
+
 
 # Mode guard: when GRAPH_MODE is anything other than `inprocess`, this
 # plugin must NOT register hooks, schedule jobs, or expose a router. The
@@ -292,7 +312,7 @@ else:
         __import__("os").environ.get("GRAPH_BACKEND", "none"),
     )
 
-    # Graph HTTP (/graph/* backfill, viz, etc.) is implemented in ``services/lumogis-graph``
-    # (graph/routes.py, graph/viz_routes.py). Core in-process mode only registers hooks,
+    # Graph HTTP (/graph/* backfill, etc.) is implemented in ``services/lumogis-graph``
+    # (graph/routes.py). Core in-process mode only registers hooks,
     # the query_graph tool, and reconciliation — Core no longer mounts HTTP routers here.
     router = None

@@ -64,7 +64,8 @@ describe("readPlatformEnv", () => {
     Reflect.deleteProperty(navigator, "standalone");
   });
 
-  it("without matchMedia (jsdom) it does not throw; standalone comes from navigator.standalone only", () => {
+  it("without matchMedia it does not throw; standalone comes from navigator.standalone only", () => {
+    vi.stubGlobal("matchMedia", undefined);
     expect(typeof window.matchMedia).not.toBe("function");
     expect(readPlatformEnv().standalone).toBe(false);
     Object.defineProperty(navigator, "standalone", { value: true, configurable: true });

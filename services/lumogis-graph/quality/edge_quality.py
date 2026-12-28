@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Proptagon Pty Ltd
+# VENDORED FROM orchestrator/services/edge_quality.py — DO NOT EDIT BY HAND.
+# Run `make sync-vendored` after changing the canonical Core copy.
 """Edge quality scoring — Pass 3 of the KG Quality Pipeline.
 
 Computes PPMI-based co-occurrence scores and exponential temporal decay for
@@ -183,6 +185,9 @@ def _fetch_cooccurrence_data(ms, user_id: str) -> dict:
         )
         entity_counts = {str(r["source_id"]): int(r["cnt"]) for r in entity_rows}
 
+        # Co-occurring pairs: entities sharing the same evidence_id
+        # We join entity_relations to itself on evidence_id, filtering a < b to
+        # avoid double-counting.  Also fetch granularity and last seen timestamp.
         # SCOPE-EXEMPT: see above — `entity_relations` has no scope column;
         # the self-join enforces same-user pairing on both sides.
         pair_rows = ms.fetch_all(
@@ -362,8 +367,8 @@ def _update_falkordb(scored_pairs: list[dict], user_id: str) -> int:
     updated = 0
     for p in scored_pairs:
         try:
-            # Match undirected — writer stores a→b but we want to update regardless
-            # of stored direction
+            # Match undirected — writer stores a→b but we want to update
+            # regardless of stored direction
             cypher = (
                 "MATCH (a)-[r:RELATES_TO]-(b) "
                 "WHERE a.lumogis_id = $a_id AND a.user_id = $uid "
@@ -450,7 +455,8 @@ def run_edge_quality_job(user_id: str = "default") -> dict:
     updates RELATES_TO edge properties.
 
     Returns summary: {pairs_computed, pairs_upserted, falkordb_updated, duration_ms}
-    Never raises — logs ERROR on exception and returns empty summary.
+    Never raises — logs ERROR on exception and returns the empty summary with
+    ``failed: True`` (the weekly job counts those members as failed, LUM-196).
     """
     empty = {"pairs_computed": 0, "pairs_upserted": 0, "falkordb_updated": 0, "duration_ms": 0}
     t0 = time.monotonic()
@@ -485,7 +491,7 @@ def run_edge_quality_job(user_id: str = "default") -> dict:
             user_id,
             exc_info=True,
         )
-        return {**empty, "duration_ms": int((time.monotonic() - t0) * 1000)}
+        return {**empty, "failed": True, "duration_ms": int((time.monotonic() - t0) * 1000)}
 
 
 # ---------------------------------------------------------------------------
@@ -493,12 +499,38 @@ def run_edge_quality_job(user_id: str = "default") -> dict:
 # ---------------------------------------------------------------------------
 
 
+def _scoring_members(ms) -> list[str] | None:
+    """Members with relations, so each household member's pairs are scored (LUM-196).
+
+    ``None`` when the member list cannot be read; the caller then scores
+    ``"default"`` only and reports the failure in its summary. Only members still
+    in ``users`` count (deleted members' leftover relations are not scored).
+    """
+    from quality.deduplication import relation_members
+
+    return relation_members(ms)
+
+
 def run_weekly_quality_job() -> dict:
     """Weekly KG quality maintenance. Runs in order:
 
-      1. Edge quality + PPMI scoring (run_edge_quality_job)
-      2. Corpus-level constraint checks: orphan sweep + alias uniqueness
-      3. Probabilistic deduplication (run_deduplication_job) — Pass 4b
+      1. Edge quality + PPMI scoring (run_edge_quality_job), per member
+      2. Corpus-level constraint checks: orphan sweep + alias uniqueness, per member
+      3. Duplicate search (run_deduplication_job) — Pass 4b, per member; it only asks
+
+    Steps 2 and 3 run for every current member who owns personal entries
+    (``entity_members``), in the order orphan → alias → dedup, and all of step 1
+    finishes before any of step 2 starts.
+
+    Before step 1 the job pre-creates one unfinished deduplication_runs row per member
+    and closes any it did not finish in a ``finally``, so ``dedup_run_in_progress`` is
+    true for the whole job. This path does not consult ``dedup_run_in_progress``
+    itself: the graph APScheduler job uses the default ``max_instances=1``, so the
+    same process never overlaps itself; a scheduled run meeting a manual run at the same
+    moment adds nothing twice, because the review queue holds a pair once.
+    The pre-created rows carry the job's start time, so a job that runs past the
+    6-hour stale window (``_RUN_STALE_AFTER_HOURS``) stops blocking a manual run for the
+    rest of its run; an overlap again adds nothing twice.
 
     Logs a structured summary at INFO level on completion.
     Never raises — exceptions in one component do not prevent others from running.
@@ -507,58 +539,146 @@ def run_weekly_quality_job() -> dict:
 
     Returns combined summary dict.
     """
+    from quality.deduplication import close_unfinished_runs
+    from quality.deduplication import entity_members
+    from quality.deduplication import start_dedup_runs
+
     t0 = time.monotonic()
     _log.info("component=quality_maintenance starting weekly quality job")
 
-    # 1. Edge quality scoring
-    edge_summary: dict = {
-        "pairs_computed": 0,
-        "pairs_upserted": 0,
-        "falkordb_updated": 0,
-        "duration_ms": 0,
-    }
     try:
-        edge_summary = run_edge_quality_job(user_id="default")
+        ms = config.get_metadata_store()
     except Exception:
-        _log.error("run_weekly_quality_job: edge_quality step failed", exc_info=True)
+        _log.error("run_weekly_quality_job: metadata store unavailable", exc_info=True)
+        ms = None
 
-    # 2. Corpus-level constraint checks
-    orphan_violations = 0
-    alias_violations = 0
+    # Members for steps 2 and 3 (orphans, aliases, dedup). A member with entries but no
+    # relations still has orphans by definition, so this is not the edge-scoring list.
+    members_check_failed = 0
+    check_members = entity_members(ms)
+    if check_members is None:
+        check_members = ["default"]
+        members_check_failed = 1
+
+    dedup_run_ids: list[str] | None
     try:
-        from quality.entity_constraints import check_orphan_entities
-
-        orphan_violations = check_orphan_entities(user_id="default")
+        dedup_run_ids = start_dedup_runs(ms, check_members)
     except Exception:
-        _log.error("run_weekly_quality_job: orphan_entity check failed", exc_info=True)
+        _log.warning(
+            "run_weekly_quality_job: could not pre-create dedup run rows; "
+            "each member's run will insert its own",
+            exc_info=True,
+        )
+        dedup_run_ids = None
 
     try:
-        from quality.entity_constraints import check_alias_uniqueness
+        # 1. Edge quality scoring
+        edge_summary: dict = {
+            "pairs_computed": 0,
+            "pairs_upserted": 0,
+            "falkordb_updated": 0,
+            "duration_ms": 0,
+        }
+        # Each member's own pairs are scored (LUM-196); with sign-in on, scoring only
+        # "default" left every member's weak edges unscored.
+        members = ["default"]
+        members_scored = 0
+        members_failed = 0
+        try:
+            found = _scoring_members(ms)
+        except Exception:
+            _log.error("run_weekly_quality_job: edge_quality step failed", exc_info=True)
+            found = None
+        if found is None:
+            members_failed = 1
+        else:
+            members = found
+        for member_id in members:
+            try:
+                member_summary = run_edge_quality_job(user_id=member_id)
+            except Exception:
+                _log.error(
+                    "run_weekly_quality_job: edge_quality step failed user_id=%s",
+                    member_id,
+                    exc_info=True,
+                )
+                members_failed += 1
+                continue
+            if member_summary.get("failed"):
+                members_failed += 1
+                continue
+            members_scored += 1
+            for key in ("pairs_computed", "pairs_upserted", "falkordb_updated"):
+                edge_summary[key] = edge_summary.get(key, 0) + member_summary.get(key, 0)
 
-        alias_violations = check_alias_uniqueness(user_id="default")
-    except Exception:
-        _log.error("run_weekly_quality_job: alias_uniqueness check failed", exc_info=True)
+        # 2 and 3. Orphan check, alias check, then deduplication — for every member.
+        orphan_violations = 0
+        alias_violations = 0
+        dedup_auto_merged = 0
+        dedup_queued_for_review = 0
+        members_checked = 0
+        for index, member_id in enumerate(check_members):
+            members_checked += 1
+            try:
+                from quality.entity_constraints import check_orphan_entities
 
-    # 3. Probabilistic deduplication (Pass 4b) — must run after steps 1 and 2
-    dedup_auto_merged = 0
-    dedup_queued_for_review = 0
-    try:
-        from quality.deduplication import run_deduplication_job
+                orphan_violations += check_orphan_entities(user_id=member_id)
+            except Exception:
+                _log.error(
+                    "run_weekly_quality_job: orphan_entity check failed user_id=%s",
+                    member_id,
+                    exc_info=True,
+                )
+                members_check_failed += 1
 
-        dedup_summary = run_deduplication_job(user_id="default")
-        dedup_auto_merged = dedup_summary.get("auto_merged", 0)
-        dedup_queued_for_review = dedup_summary.get("queued_for_review", 0)
-    except Exception:
-        _log.error("run_weekly_quality_job: deduplication step failed", exc_info=True)
+            try:
+                from quality.entity_constraints import check_alias_uniqueness
+
+                alias_violations += check_alias_uniqueness(user_id=member_id)
+            except Exception:
+                _log.error(
+                    "run_weekly_quality_job: alias_uniqueness check failed user_id=%s",
+                    member_id,
+                    exc_info=True,
+                )
+                members_check_failed += 1
+
+            try:
+                from quality.deduplication import run_deduplication_job
+
+                dedup_summary = run_deduplication_job(
+                    user_id=member_id,
+                    run_id=dedup_run_ids[index] if dedup_run_ids else None,
+                )
+                dedup_auto_merged += dedup_summary.get("auto_merged", 0)
+                dedup_queued_for_review += dedup_summary.get("queued_for_review", 0)
+                if dedup_summary.get("failed"):
+                    members_check_failed += 1
+            except Exception:
+                _log.error(
+                    "run_weekly_quality_job: deduplication step failed user_id=%s",
+                    member_id,
+                    exc_info=True,
+                )
+                members_check_failed += 1
+    finally:
+        close_unfinished_runs(
+            ms, dedup_run_ids or [], "weekly job stopped before this member's run"
+        )
 
     duration_ms = int((time.monotonic() - t0) * 1000)
 
     _log.info(
         "component=quality_maintenance pairs_computed=%d pairs_upserted=%d "
+        "members_scored=%d members_failed=%d members_checked=%d members_check_failed=%d "
         "orphan_violations=%d alias_violations=%d "
         "auto_merged=%d queued_for_review=%d duration_ms=%d",
         edge_summary.get("pairs_computed", 0),
         edge_summary.get("pairs_upserted", 0),
+        members_scored,
+        members_failed,
+        members_checked,
+        members_check_failed,
         orphan_violations,
         alias_violations,
         dedup_auto_merged,
@@ -588,6 +708,10 @@ def run_weekly_quality_job() -> dict:
         "pairs_computed": edge_summary.get("pairs_computed", 0),
         "pairs_upserted": edge_summary.get("pairs_upserted", 0),
         "falkordb_updated": edge_summary.get("falkordb_updated", 0),
+        "members_scored": members_scored,
+        "members_failed": members_failed,
+        "members_checked": members_checked,
+        "members_check_failed": members_check_failed,
         "orphan_violations": orphan_violations,
         "alias_violations": alias_violations,
         "auto_merged": dedup_auto_merged,

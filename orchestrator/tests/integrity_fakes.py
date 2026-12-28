@@ -4,7 +4,8 @@
 
 ``FakeVectorStore`` fails the way ``QdrantStore`` fails: ``iter_points`` is a
 generator that raises while being consumed (not when called), ``retrieve_payloads``
-returns only the ids that still exist, and ``delete`` of a missing id is silent.
+returns only the ids that still exist, with only the asked-for fields, and ``delete``
+of a missing id is silent.
 """
 
 from __future__ import annotations
@@ -37,7 +38,9 @@ class FakeVectorStore:
 
     def retrieve_payloads(self, name: str, ids: list[str], *, payload_fields: list[str]):
         pts = self.collections.get(name, {})
-        return {i: dict(pts[i]) for i in ids if i in pts}
+        return {
+            i: {k: v for k, v in pts[i].items() if k in payload_fields} for i in ids if i in pts
+        }
 
     def count_where(self, collection: str, flt: dict) -> int:
         must = {c["key"]: c["match"]["value"] for c in flt.get("must", [])}
@@ -46,6 +49,12 @@ class FakeVectorStore:
             for p in self.collections.get(collection, {}).values()
             if all(p.get(k) == v for k, v in must.items())
         )
+
+    def delete_where(self, collection: str, flt: dict) -> None:
+        must = {c["key"]: c["match"]["value"] for c in flt.get("must", [])}
+        pts = self.collections.get(collection, {})
+        for pid in [i for i, p in pts.items() if all(p.get(k) == v for k, v in must.items())]:
+            pts.pop(pid)
 
     def delete(self, collection: str, id: str) -> None:
         self.deleted.append((collection, id))

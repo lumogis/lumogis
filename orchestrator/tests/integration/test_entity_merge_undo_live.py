@@ -27,7 +27,10 @@ from auth import UserContext
 from models.entities import ExtractedEntity
 from tests.conftest import MockEmbedder
 from tests.conftest import MockVectorStore
+from tests.integration._kg_live import _doc
 from tests.integration._kg_live import _ent
+from tests.integration._kg_live import _rel
+from tests.integration._kg_live import _session
 from tests.integration._kg_live import _version
 from tests.integration._kg_live import live_pg  # noqa: F401 — fixture
 from tests.integration._kg_live import world  # noqa: F401 — fixture
@@ -61,24 +64,6 @@ def env(world, monkeypatch):
 
 def _user(uid):
     return UserContext(user_id=uid, is_authenticated=True, role="user", allows_shared=True)
-
-
-def _rel(ms, uid, entity, evidence, *, rtype="MENTIONED_IN_DOCUMENT", etype="DOCUMENT"):
-    row = ms.fetch_one(
-        "INSERT INTO entity_relations (source_id, relation_type, evidence_type, evidence_id, "
-        "user_id) VALUES (%s, %s, %s, %s, %s) RETURNING id",
-        (entity, rtype, etype, evidence, uid),
-    )
-    return int(row["id"])
-
-
-def _session(ms, uid, *entities):
-    sid = str(uuid.uuid4())
-    ms.execute(
-        "INSERT INTO sessions (session_id, user_id, entity_ids) VALUES (%s, %s, %s)",
-        (sid, uid, [str(e) for e in entities]),
-    )
-    return sid
 
 
 def _edge(ms, uid, src, dst, rel="WORKS_WITH", *, bank="personal"):
@@ -356,27 +341,17 @@ def test_L4_undo_writes_distinct_pair_and_dedup_skips(env):
     )
     from services import deduplication
 
-    known = {
-        (str(r["entity_id_a"]), str(r["entity_id_b"]))
-        for r in ms.fetch_all(
-            "SELECT entity_id_a, entity_id_b FROM known_distinct_entity_pairs WHERE user_id = %s",
-            (uid,),
-        )
-    }
     ents = ms.fetch_all("SELECT * FROM entities WHERE user_id = %s AND scope = 'personal'", (uid,))
-
-    class _VS(MockVectorStore):
-        def search(self, collection, vector, limit, threshold, filter=None):
-            return [
-                {"id": "x", "score": 0.99, "payload": {"entity_id": e["entity_id"]}} for e in ents
-            ]
-
-    # Without the remembered pair the two entries are candidates; with it they are not.
+    # The rule would ask about the two; the remembered answer keeps it from asking.
     pair = tuple(sorted((str(w), str(lo))))
-    cands_open, _ = deduplication._build_candidates(ents, _VS(), uid, set())
-    assert pair in {tuple(sorted(c)) for c in cands_open}
-    cands, _ = deduplication._build_candidates(ents, _VS(), uid, known)
-    assert pair not in {tuple(sorted(c)) for c in cands}
+    assert pair in {(x, y) for x, y, _ in deduplication.find_duplicates(ents)}
+    assert not deduplication.run_deduplication_job(uid).get("failed")
+    rows = ms.fetch_all(
+        "SELECT candidate_a_id, candidate_b_id FROM review_queue WHERE user_id = %s", (uid,)
+    )
+    assert pair not in {
+        tuple(sorted((str(r["candidate_a_id"]), str(r["candidate_b_id"])))) for r in rows
+    }
 
 
 def test_L7_carried_distinct_pairs(env):
@@ -603,6 +578,9 @@ def test_L10_both_shared_dropped_projection_returns(env):
     lo = _ent(ms, "L", uid)
     pk_w = _share(ms, uid, w)
     pk_l = _share(ms, uid, lo, origin="document")
+    path = f"/d/l10-{env['sfx']}.md"
+    _shared_doc(ms, uid, path)
+    _rel(ms, uid, lo, path)
     res = _merge(ms, w, lo, uid)
     assert ms.fetch_one("SELECT 1 AS x FROM entities WHERE entity_id = %s", (pk_l,)) is None
     _undo(ms, res.merge_id, uid)
@@ -1072,3 +1050,202 @@ def test_L23_moved_projection_payload_resolves(env):
     assert ids == {pk}  # names the row that exists, not projection_pk(winner, ...)
     row = ms.fetch_one("SELECT * FROM entities WHERE entity_id = %s", (pk,))
     assert row and str(row["published_from"]) == w
+
+
+# ── undo never shares what is not shared any more ─────────────────────────────────
+
+
+def _shared_doc(ms, uid, path):
+    doc = _doc(ms, uid, path)
+    _doc(ms, uid, path, scope="shared", published_from=doc)
+
+
+def _unshare_doc(ms, uid, path):
+    """The document alone; the household copies of its entries are left as they are."""
+    ms.execute(
+        "DELETE FROM file_index WHERE user_id = %s AND file_path = %s AND scope = 'shared'",
+        (uid, path),
+    )
+
+
+def _copies(ms, uid):
+    """``{private entry: share_origin}`` of the member's household copies."""
+    rows = ms.fetch_all(
+        "SELECT published_from::text AS src, share_origin FROM entities "
+        "WHERE user_id = %s AND scope = 'shared'",
+        (uid,),
+    )
+    return {r["src"]: r["share_origin"] for r in rows}
+
+
+def _doc_shared_pair(env, monkeypatch, w_path, l_path, *, origins=("document", "document")):
+    """Two entries, each named by a document and with a household copy."""
+    from services.projection import projection_point_id
+
+    ms, a = env["ms"], env["alice"]
+    fired = []
+    monkeypatch.setattr(
+        "services.document_entity_cascade.fire_entity_unshared",
+        lambda **kw: fired.extend(r["src_entity_id"] for r in kw["refs"]),
+    )
+    w = _ent(ms, f"Winner {env['sfx']}", a)
+    lo = _ent(ms, f"Loser {env['sfx']}", a)
+    for path in {w_path, l_path}:
+        _shared_doc(ms, a, path)
+    _rel(ms, a, w, w_path)
+    _rel(ms, a, lo, l_path)
+    for entry, origin in ((w, origins[0]), (lo, origins[1])):
+        _share(ms, a, entry, origin=origin)
+        env["vs"].upsert(
+            "entities",
+            projection_point_id("entities", entry, "shared"),
+            [0.0],
+            {"user_id": a, "published_from": entry, "scope": "shared"},
+        )
+    return w, lo, fired
+
+
+def _points_of(env, *entries):
+    from services.projection import projection_point_id
+
+    ids = {p["id"] for p in env["vs"]._collections.get("entities", [])}
+    return [e for e in entries if projection_point_id("entities", e, "shared") in ids]
+
+
+def test_undo_takes_back_copies_no_shared_document_justifies(env, monkeypatch):
+    ms, a = env["ms"], env["alice"]
+    path = f"/d/{env['sfx']}.md"
+    w, lo, fired = _doc_shared_pair(env, monkeypatch, path, path)
+    merge_id = _merge(ms, w, lo, a).merge_id
+    _unshare_doc(ms, a, path)
+
+    out = _undo(ms, merge_id, a)
+
+    assert _copies(ms, a) == {}
+    assert _points_of(env, w, lo) == []
+    assert sorted(fired) == sorted([w, lo])
+    assert out.restored_scopes == []
+
+
+def test_undo_shares_both_again_while_the_document_is_shared(env, monkeypatch):
+    ms, a = env["ms"], env["alice"]
+    path = f"/d/{env['sfx']}.md"
+    w, lo, fired = _doc_shared_pair(env, monkeypatch, path, path)
+
+    _undo(ms, _merge(ms, w, lo, a).merge_id, a)
+
+    assert _copies(ms, a) == {w: "document", lo: "document"}
+    assert fired == []
+
+
+def test_undo_takes_the_copy_off_the_survivor_that_only_the_loser_justified(env, monkeypatch):
+    ms, a = env["ms"], env["alice"]
+    w_path, l_path = f"/d/w-{env['sfx']}.md", f"/d/l-{env['sfx']}.md"
+    w, lo, fired = _doc_shared_pair(env, monkeypatch, w_path, l_path)
+    merge_id = _merge(ms, w, lo, a).merge_id
+    _unshare_doc(ms, a, w_path)
+
+    _undo(ms, merge_id, a)
+
+    assert _copies(ms, a) == {lo: "document"}
+    assert _points_of(env, w) == []
+    assert fired == [w]
+
+
+def test_undo_shares_nothing_after_the_merged_entry_was_unshared(env, monkeypatch):
+    ms, a = env["ms"], env["alice"]
+    path = f"/d/{env['sfx']}.md"
+    w, lo, _fired = _doc_shared_pair(env, monkeypatch, path, path, origins=("user", "user"))
+    merge_id = _merge(ms, w, lo, a).merge_id
+    ms.execute("DELETE FROM entities WHERE published_from = %s AND scope = 'shared'", (w,))
+
+    out = _undo(ms, merge_id, a)
+
+    assert _copies(ms, a) == {}
+    assert out.skipped_rows >= 1
+
+
+def test_undo_leaves_a_hand_share_when_no_document_justifies_multiple(env, monkeypatch):
+    ms, a = env["ms"], env["alice"]
+    path = f"/d/{env['sfx']}.md"
+    w, lo, fired = _doc_shared_pair(env, monkeypatch, path, path, origins=("multiple", "multiple"))
+    merge_id = _merge(ms, w, lo, a).merge_id
+    _unshare_doc(ms, a, path)
+
+    _undo(ms, merge_id, a)
+
+    assert _copies(ms, a) == {w: "user", lo: "user"}
+    assert fired == []
+
+
+@pytest.mark.parametrize("failures", [1, 99])
+def test_undo_retries_the_retracted_point_and_never_raises(env, monkeypatch, failures):
+    ms, a = env["ms"], env["alice"]
+    w_path, l_path = f"/d/w-{env['sfx']}.md", f"/d/l-{env['sfx']}.md"
+    w, lo, _fired = _doc_shared_pair(env, monkeypatch, w_path, l_path)
+    merge_id = _merge(ms, w, lo, a).merge_id
+    _unshare_doc(ms, a, w_path)
+    monkeypatch.setattr("services.memory_purge._RETRY_BACKOFF_S", 0)
+    real, left = env["vs"].delete_where, [failures]
+
+    def flaky(collection, filter):  # noqa: A002 - the port's name
+        keys = {c["key"] for c in filter["must"]}
+        if "published_from" in keys and left[0]:
+            left[0] -= 1
+            raise RuntimeError("qdrant unreachable")
+        real(collection, filter)
+
+    def broken(collection, id):  # noqa: A002 - the port's name
+        raise RuntimeError("qdrant unreachable")
+
+    monkeypatch.setattr(env["vs"], "delete_where", flaky)
+    monkeypatch.setattr(env["vs"], "delete", broken)
+
+    _undo(ms, merge_id, a)
+
+    assert bool(_points_of(env, w)) is (failures > 1)
+
+
+# ── links under a deleted member's id ────────────────────────────────────────
+
+
+def _links(ms, entry):
+    rows = ms.fetch_all(
+        "SELECT user_id, evidence_id FROM entity_relations WHERE source_id = %s", (entry,)
+    )
+    return sorted((r["user_id"], r["evidence_id"]) for r in rows)
+
+
+def test_a_duplicate_link_under_a_deleted_members_id_survives_merge_and_undo(env):
+    ms, a = env["ms"], env["alice"]
+    gone = f"lum-gone-{env['sfx']}"
+    w, lo = _ent(ms, f"W {env['sfx']}", a), _ent(ms, f"L {env['sfx']}", a)
+    for entry in (w, lo):
+        _rel(ms, gone, entry, "/d/kept.md")
+    try:
+        res = _merge(ms, w, lo, a)
+        dropped = _record(ms, res.merge_id)["relations_dropped"]
+        assert [d["user_id"] for d in dropped] == [gone]
+
+        out = _undo(ms, res.merge_id, a)
+
+        assert out.skipped_rows == 0
+        assert _links(ms, lo) == [(gone, "/d/kept.md")] == _links(ms, w)
+    finally:
+        ms.execute("DELETE FROM entity_relations WHERE user_id = %s", (gone,))
+
+
+def test_undo_gives_the_merging_members_links_their_current_id(env):
+    ms, old, new = env["ms"], env["alice"], env["bob"]
+    w, lo = _ent(ms, f"W {env['sfx']}", old), _ent(ms, f"L {env['sfx']}", old)
+    for entry in (w, lo):
+        _rel(ms, old, entry, "/d/mine.md")
+    merge_id = _merge(ms, w, lo, old).merge_id
+    # what the default-user remap does: columns only, never the record's JSONB
+    for table in ("entities", "entity_relations", "entity_merges"):
+        ms.execute(f"UPDATE {table} SET user_id = %s WHERE user_id = %s", (new, old))  # noqa: S608
+
+    out = _undo(ms, merge_id, new)
+
+    assert out.skipped_rows == 0
+    assert _links(ms, lo) == [(new, "/d/mine.md")]

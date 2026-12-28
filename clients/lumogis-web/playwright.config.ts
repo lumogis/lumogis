@@ -24,7 +24,8 @@ const freshStack = process.env.LUMOGIS_E2E_FRESH_STACK === "1";
 // the core journeys below: CI runs it on every push to dev, and the full suite on PRs into main,
 // nightly and by hand (`.github/workflows/web-e2e.yml`). The setup projects always run. Keep this
 // set near 10 minutes of Playwright time on one worker; a new spec goes here only if it proves a
-// journey a household cannot do without.
+// journey a household cannot do without. A caller may add spec files to the journey set with
+// LUMOGIS_E2E_EXTRA_SPECS (comma-separated names without `.spec.ts`; journey suite only).
 const suite = process.env.LUMOGIS_E2E_SUITE ?? "full";
 if (suite !== "full" && suite !== "journey") {
   throw new Error(`LUMOGIS_E2E_SUITE must be "full" or "journey", not "${suite}"`);
@@ -42,10 +43,11 @@ const JOURNEY_SPECS = [
   // Chat: send, stop, model pick, list and reopen.
   "chat-basics",
   "chat_journey",
+  "chat-web-search",
   "chat-conversation-history",
   // Documents: upload and ask.
   "documents",
-  "document_chat",
+  "library_attachment",
   // Search.
   "search",
   // Invite, the second member's first sign-in, and member isolation.
@@ -66,7 +68,36 @@ for (const name of JOURNEY_SPECS) {
     throw new Error(`JOURNEY_SPECS names ${name}.spec.ts, which does not exist`);
   }
 }
-const journeyGlobs = JOURNEY_SPECS.map((name) => `**/${name}.spec.ts`);
+const EXTRA_SPECS = (process.env.LUMOGIS_E2E_EXTRA_SPECS ?? "")
+  .split(",")
+  .map((name) => name.trim())
+  .filter(Boolean)
+  // The claim spec always runs as the `setup-claim` project, never as a regular spec.
+  .filter((name) => name !== "setup_first_admin");
+if (EXTRA_SPECS.length && suite !== "journey") {
+  throw new Error("LUMOGIS_E2E_EXTRA_SPECS needs LUMOGIS_E2E_SUITE=journey");
+}
+for (const name of EXTRA_SPECS) {
+  if (!/^[A-Za-z0-9_-]+$/.test(name)) {
+    throw new Error(`LUMOGIS_E2E_EXTRA_SPECS has a bad spec name: ${JSON.stringify(name)}`);
+  }
+  if (!existsSync(new URL(`./tests/e2e/${name}.spec.ts`, import.meta.url))) {
+    throw new Error(`LUMOGIS_E2E_EXTRA_SPECS names ${name}.spec.ts, which does not exist`);
+  }
+}
+// A filter, not `[...new Set()]`: tsconfig.node.json sets no target, so Set spread fails `tsc -b`.
+const journeyGlobs = [...JOURNEY_SPECS, ...EXTRA_SPECS]
+  .filter((name, i, all) => all.indexOf(name) === i)
+  .map((name) => `**/${name}.spec.ts`);
+
+// LUM-1153 — LUMOGIS_E2E_SHARD="1/3" runs that third of the suite (CI splits the full suite on
+// GitHub's machines). The setup projects run in every shard. Unset means no split.
+const shardValue = process.env.LUMOGIS_E2E_SHARD;
+const shardMatch = /^([1-9]\d*)\/([1-9]\d*)$/.exec(shardValue ?? "");
+const shard = shardMatch ? { current: Number(shardMatch[1]), total: Number(shardMatch[2]) } : null;
+if (shardValue !== undefined && (!shard || shard.current > shard.total)) {
+  throw new Error(`LUMOGIS_E2E_SHARD must look like "1/3", not ${JSON.stringify(shardValue)}`);
+}
 
 // Specs that sign in as the one smoke user in ways that revoke each other, so they run in one
 // worker on their own project (see the comment on `projects`). Reasons per entry are below.
@@ -83,6 +114,10 @@ const SHARED_USER_SPECS = [
   "**/privacy_mode_hint.spec.ts",
   "**/admin_knowledge_graph.spec.ts",
   "**/admin_knowledge_graph_toggle.spec.ts",
+  "**/admin_web_search.spec.ts",
+  "**/admin_home_assistant.spec.ts",
+  "**/admin_app_update.spec.ts",
+  "**/admin_kg_tools.spec.ts",
   "**/admin_secure_address.spec.ts",
   "**/admin_integrity.spec.ts",
   "**/chat_library_empty.spec.ts",
@@ -101,10 +136,15 @@ const SHARED_USER_SPECS = [
   // LUM-977: both sign in as the smoke user and change its notes, so one worker.
   "**/capture_notes.spec.ts",
   "**/capture-notes-live.spec.ts",
+  // LUM-1040: signs in as the smoke user and creates and deletes a project, so one worker.
+  "**/projects.spec.ts",
+  // LUM-1085: signs in as the smoke admin once per test, so one worker.
+  "**/standard_model.spec.ts",
 ];
 
 export default defineConfig({
   testDir: "./tests/e2e",
+  shard,
   fullyParallel: !proveMode,
   workers: proveMode ? 1 : undefined,
   timeout: proveMode ? 120_000 : 30_000,
@@ -151,9 +191,8 @@ export default defineConfig({
         "**/demo/**",
         // Its own lane: playwright.screenshots.config.ts (`make web-screenshots`).
         // testDir is ./tests/e2e, which otherwise swallows this subdirectory and
-        // makes the default e2e run rewrite all 15 tracked branding/screenshots
-        // PNGs as a side effect — test output landing in a `git status` as if it
-        // were a real change.
+        // makes the default e2e run take screenshots nobody asked for, and, with
+        // README_PICTURES set, rewrite the tracked pictures in branding/screenshots.
         "**/screenshots/**",
         ...SHARED_USER_SPECS,
       ],

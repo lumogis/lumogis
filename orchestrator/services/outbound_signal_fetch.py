@@ -42,19 +42,77 @@ straight past the guard. The two ways out:
   did not apply to this class at all; now it does, which is the actual
   improvement.
 
-The delta this closes is therefore **not** "can reach 192.168.x" — that is
+Any member may add such a source, not only an admin: a household trusts its
+members (LUM-914). What is not trusted is the internet. Once a site outside has
+answered, no redirect or feed link of its may lead to the home network. See
+:func:`fetch_from`.
+
+The delta the original guard closed is therefore **not** "can reach 192.168.x" — that is
 deliberate. It is non-``http(s)`` schemes, credentials embedded in the
 authority, link-local and metadata addresses when the flag is off, and every
 redirect hop that previously bypassed all of it.
+
+## Member links (LUM-1102)
+
+:func:`fetch_page` reads the page behind a link a member saved in a note. A
+member's link is not an operator's feed, so the rule is stricter and the read is
+connected to the address it checked:
+
+* **Public addresses only** (``require_global``), at every hop, whatever
+  ``LUMOGIS_ALLOW_PRIVATE_OUTBOUND_URLS`` says. The page is stored and shown back
+  to the member, so a private address would be a read-back SSRF.
+* **Standard web ports only** (80 / 443), so a link cannot reach a published
+  service port on the home's own public address or act as a port scan.
+* **Connected to the checked address** (``Host`` header and TLS SNI keep the
+  hostname), so a second lookup cannot answer differently (rebinding).
+* ``trust_env=False``: link reads ignore ``HTTP(S)_PROXY``. An install that
+  reaches the internet only through a proxy reads no links (``unreachable``).
+* No cookies, no referrer, a bounded body, a wall-clock deadline for the whole
+  read, and no URL, host or page text in any log line.
+
+## Feeds and watched pages (LUM-1139)
+
+:func:`fetch_from` is bounded the same way (size and a whole-call deadline, name
+lookups included), but keeps what makes a feed different from a member link: proxies
+and home sources are allowed, and any content type is read.
+
+* The deadline can be overshot by at most one per-wait ``timeout``. Closing the client
+  does not wake a socket read that is already blocked; it ends at its next byte or its
+  read timeout. Feeds keep the caller's ``timeout`` as the read wait, not
+  :data:`READ_SLICE_SECONDS`, because a slow feed server may take longer than 3 s to
+  send its first byte.
+* The bound holds for a dribbled status line too: ``client.close()`` closes the
+  socket, so the read that is blocked ends at its next byte or its read wait, and the
+  next read on the closed socket fails at once (Python sets the socket's descriptor to
+  -1). h11 reads headers through those same reads, so there is no unbounded loop.
+* The only encodings read are identity, gzip and deflate, and the request asks for no
+  others. A server that ignores ``Accept-Encoding`` and sends ``br`` or ``zstd`` now
+  counts as "did not answer", where httpx used to decode it when the library was
+  installed. That is deliberate: the bounded read cannot cap what it cannot decompress.
 """
 
 from __future__ import annotations
 
+import ipaddress
 import logging
+import threading
+import time
+import urllib.request
+import zlib
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Literal
 from urllib.parse import urljoin
+from urllib.parse import urlparse
 
 import httpx
+from __version__ import __version__
+from services.outbound_http_url import OutboundHostUnresolved
+from services.outbound_http_url import OutboundResolveDeadline
+from services.outbound_http_url import bounded_resolver
 from services.outbound_http_url import validate_outbound_connector_base_url
+
+from services import outbound_http_url
 
 _log = logging.getLogger(__name__)
 
@@ -73,19 +131,212 @@ class OutboundURLBlocked(ValueError):
     """
 
 
-def validate_signal_source_url(url: str) -> None:
-    """Raise :class:`OutboundURLBlocked` if `url` must not be fetched."""
+def _on_the_internet(ip: str) -> bool:
+    """Whether ``ip`` is a public address, by the rule for links in notes."""
+    return (
+        outbound_http_url._ip_policy_violation(
+            ipaddress.ip_address(ip),
+            hostname="",
+            allow_private=False,
+            allowlist=frozenset(),
+            require_global=True,
+        )
+        is None
+    )
+
+
+def _resolver_for(url: str, lookup: Callable[[str], list[str]] | None = None):
+    """Look up the name httpx will send, which for a few letters is another domain.
+
+    The validator encodes international names the older way (``faß.de`` becomes
+    ``fass.de``), httpx the current way. Pinning needs both to mean one server.
+    """
+
+    def _resolve(idna_host: str) -> list[str]:
+        host = urlparse(url).hostname or ""
+        if not host.isascii():
+            try:
+                idna_host = httpx.URL(scheme="http", host=host).raw_host.decode("ascii")
+            except httpx.InvalidURL as exc:
+                raise ValueError("URL hostname is not a valid IDNA hostname") from exc
+        return (lookup or outbound_http_url._resolved_ips)(idna_host)
+
+    return _resolve
+
+
+def validate_signal_source_url(url: str, *, deadline: float | None = None) -> list[str]:
+    """Raise :class:`OutboundURLBlocked` if `url` must not be fetched.
+
+    Returns the addresses that were checked; empty when the name did not resolve.
+    With a ``deadline`` (a ``time.monotonic()`` stamp) the name lookup is bounded by it,
+    and one that is still running at the deadline counts as a name that did not resolve.
+    """
+    lookup = bounded_resolver(deadline) if deadline is not None else None
     try:
-        validate_outbound_connector_base_url(url)
+        return validate_outbound_connector_base_url(
+            url, resolve_host=_resolver_for(url, lookup=lookup)
+        )
+    except OutboundResolveDeadline:
+        # The lookup's worker thread is left to finish on its own, as in ``fetch_page``.
+        # At most one per ``fetch_from`` call: the deadline is spent after it.
+        _log.debug("signal_fetch_dns_deadline")
+        return []
     except ValueError as exc:
         raise OutboundURLBlocked(str(exc)) from exc
 
 
-def fetch_text(url: str, *, timeout: float) -> str | None:
+def _env_proxy(url: httpx.URL) -> str | None:
+    """The proxy the environment names for ``url`` (``HTTP(S)_PROXY``, ``ALL_PROXY``)."""
+    proxies = urllib.request.getproxies()
+    proxy = proxies.get(url.scheme) or proxies.get("all")
+    # ``NO_PROXY`` names a host, or a host with its port (the default one included).
+    port = url.port or (443 if url.scheme == "https" else 80)
+    if not proxy or any(
+        urllib.request.proxy_bypass(name) for name in (url.host, f"{url.host}:{port}")
+    ):
+        return None
+    return proxy if "://" in proxy else f"http://{proxy}"
+
+
+def _feed_transport() -> httpx.BaseTransport:
+    """Direct transport for feeds and pages. A function so tests can replace it.
+
+    ``trust_env`` here only honours ``SSL_CERT_FILE`` / ``SSL_CERT_DIR``, which a
+    home with its own certificate authority sets; a transport never reads proxies.
+    """
+    return httpx.HTTPTransport(trust_env=True, limits=httpx.Limits(max_keepalive_connections=0))
+
+
+#: Feeds and watched pages (LUM-1139): decoded bytes one read may hold. Podcast feeds
+#: with full show notes reach several MB; more than this is not a feed.
+FEED_MAX_BYTES = 10 * 1024 * 1024
+#: Wall-clock limit for one ``fetch_from`` call, every hop included. ``timeout``
+#: stays the limit for each socket wait.
+FEED_DEADLINE_SECONDS = 30.0
+_FEED_HEADERS = {"Accept-Encoding": "gzip, deflate"}  # what _decode_body can read
+
+
+@dataclass(frozen=True)
+class _Hop:
+    """What one feed hop answered: a redirect (``location``), a status, or a 200 body."""
+
+    status: int
+    location: str | None
+    text: str | None
+
+
+def _proxy_client(proxy: str) -> httpx.Client:
+    """Client that reaches the world through ``proxy``. A function so tests can replace it.
+
+    ``trust_env`` stays on, as it was for ``httpx.get``: it honours ``SSL_CERT_FILE``, and
+    the explicit ``proxy`` wins over the environment's proxies.
+    """
+    return httpx.Client(
+        proxy=proxy,
+        follow_redirects=False,
+        limits=httpx.Limits(max_keepalive_connections=0),
+    )
+
+
+def _read_checked(
+    current: str, ips: list[str], *, timeout: float, deadline: float, max_bytes: int
+) -> _Hop | None:
+    """GET ``current`` from one of the addresses that were checked, or ``None``.
+
+    A second lookup could answer differently from the one the policy judged
+    (DNS rebinding), so the name is never looked up again. The body is read through
+    :func:`_decode_body`, so it never exceeds ``max_bytes``; a watchdog closes the
+    client at ``deadline``. ``None`` also covers "too large" and "too slow".
+    """
+    url = httpx.URL(current)
+    if proxy := _env_proxy(url):
+        # The proxy resolves the name itself; there is no address here to hold it to.
+        # Named explicitly, so httpx cannot decide to go direct after all.
+        client = _proxy_client(proxy)
+        targets: list[tuple[str, dict[str, str], dict]] = [(current, {}, {})]
+    else:
+        # An unresolved name was never checked, so it is not fetched by name either.
+        candidates = ips[:MAX_ADDRESSES_TRIED]
+        if not candidates:
+            return None
+        client = httpx.Client(transport=_feed_transport(), trust_env=False)
+        targets = [_pinned(url, ip) for ip in candidates]
+    left = deadline - time.monotonic()
+    if left <= 0:
+        client.close()
+        return None
+    # One connect allowance shared by all addresses, so a dead host takes no longer.
+    limits = httpx.Timeout(min(timeout, left), connect=min(timeout / len(targets), left))
+    # The timeouts bound each socket wait, not the whole read; the watchdog does.
+    watchdog = threading.Timer(left, client.close)
+    watchdog.daemon = True
+    watchdog.start()
+    try:
+        with client:
+            for target, host_header, extensions in targets:
+                try:
+                    with client.stream(
+                        "GET",
+                        target,
+                        headers=_FEED_HEADERS | host_header,
+                        extensions=extensions,
+                        timeout=limits,
+                    ) as resp:
+                        if resp.is_redirect:
+                            # The body of a redirect is never read.
+                            return _Hop(resp.status_code, resp.headers.get("location"), None)
+                        if resp.status_code != 200:
+                            return _Hop(resp.status_code, None, None)
+                        body = _decode_body(resp, max_bytes=max_bytes, deadline=deadline)
+                        if isinstance(body, str):
+                            _log.debug("signal_fetch_bounded error=%s", body)
+                            return None
+                        # What ``resp.text`` does: the charset of ``Content-Type``, else UTF-8.
+                        return _Hop(
+                            200, None, body.decode(resp.encoding or "utf-8", errors="replace")
+                        )
+                except (httpx.ConnectError, httpx.ConnectTimeout):
+                    continue
+    finally:
+        watchdog.cancel()
+    return None
+
+
+def fetch_text(
+    url: str,
+    *,
+    timeout: float,
+    max_bytes: int = FEED_MAX_BYTES,
+    deadline_seconds: float = FEED_DEADLINE_SECONDS,
+) -> str | None:
+    """The body of an address a member typed in; see :func:`fetch_from`."""
+    return fetch_from(
+        url,
+        timeout=timeout,
+        allow_home=True,
+        max_bytes=max_bytes,
+        deadline_seconds=deadline_seconds,
+    )[0]
+
+
+def fetch_from(
+    url: str,
+    *,
+    timeout: float,
+    allow_home: bool,
+    max_bytes: int = FEED_MAX_BYTES,
+    deadline_seconds: float = FEED_DEADLINE_SECONDS,
+) -> tuple[str | None, bool]:
     """Fetch `url` with outbound policy applied to **every** hop.
 
-    Returns the body text, or ``None`` when the host did not answer usefully
-    (non-2xx, connection error, timeout, or too many redirects).
+    Returns the body text and whether every hop was on the home network. The text is
+    ``None`` when the host did not answer usefully (non-2xx, connection error,
+    timeout, too many redirects), and also when the body is longer than ``max_bytes``
+    (decoded) or the whole call, every hop and name lookup included, ran past
+    ``deadline_seconds``. ``timeout`` stays the limit for each socket wait.
+
+    ``allow_home=False`` is for an address that a site on the internet named: it may
+    not be on the home network. A redirect from the internet is held to the same rule.
 
     Raises :class:`OutboundURLBlocked` when the URL — or any redirect target —
     is refused by policy. A blocked redirect raises rather than returning
@@ -93,30 +344,297 @@ def fetch_text(url: str, *, timeout: float) -> str | None:
     fact, and silently treating it as "unreachable" would hide the one case this
     module exists to catch.
     """
+    deadline = time.monotonic() + deadline_seconds
     current = url
     for _hop in range(_MAX_REDIRECTS + 1):
-        validate_signal_source_url(current)
+        ips = validate_signal_source_url(current, deadline=deadline)
+        outside = [_on_the_internet(ip) for ip in ips]
+        if not allow_home and not all(outside):
+            raise OutboundURLBlocked(
+                "a site on the internet may not lead Lumogis to an address on the home network"
+            )
+        # Some home routers give a device a private and a public address, so a name with
+        # both counts as home. One we could not look up counts as outside.
+        allow_home = allow_home and not all(outside)
         try:
-            resp = httpx.get(current, timeout=timeout, follow_redirects=False)
+            hop = _read_checked(
+                current, ips, timeout=timeout, deadline=deadline, max_bytes=max_bytes
+            )
         except Exception as exc:
+            # Includes the RuntimeError httpx raises on a client the watchdog has closed.
             _log.debug("signal_fetch_failed url=%s err=%s", current, exc)
-            return None
+            return None, allow_home
+        if hop is None:
+            _log.debug("signal_fetch_unreachable url=%s", current)
+            return None, allow_home
 
-        if resp.is_redirect:
-            location = resp.headers.get("location")
-            if not location:
+        if hop.location is not None:
+            if not hop.location:
                 _log.debug("signal_fetch_redirect_without_location url=%s", current)
-                return None
+                return None, allow_home
             # Relative Locations are legal and common; resolve against the hop
             # we actually fetched, then validate the result — the validator
             # needs an absolute URL to have a host to check.
-            current = urljoin(current, location)
+            try:
+                current = urljoin(current, hop.location)
+            except ValueError:  # a malformed address, such as ``http://[bad``
+                _log.debug("signal_fetch_bad_redirect url=%s", current)
+                return None, allow_home
             continue
 
-        if resp.status_code != 200:
-            _log.debug("signal_fetch_status url=%s status=%s", current, resp.status_code)
-            return None
-        return resp.text
+        if hop.status != 200:
+            _log.debug("signal_fetch_status url=%s status=%s", current, hop.status)
+            return None, allow_home
+        if time.monotonic() > deadline:
+            return None, allow_home
+        return hop.text, allow_home
 
     _log.info("signal_fetch_too_many_redirects url=%s", url)
-    return None
+    return None, allow_home
+
+
+# ─── Member links (LUM-1102) ────────────────────────────────────────────────
+
+#: The longest any one socket read may wait, so the deadline overshoots by at
+#: most one slice.
+READ_SLICE_SECONDS = 3.0
+#: Checked addresses tried per hop (the validator still checks all of them).
+MAX_ADDRESSES_TRIED = 3
+_CONNECT_SECONDS = 3.0
+_DNS_SECONDS = 5.0
+_PAGE_HEADERS_KEPT = ("content-type", "cf-mitigated", "server")
+_HTML_TYPES = ("text/html", "application/xhtml+xml")
+_REDIRECT_CODES = (301, 302, 303, 307, 308)
+_USER_AGENT = (
+    f"Mozilla/5.0 (compatible; Lumogis/{__version__}; +https://github.com/lumogis/lumogis)"
+)
+
+PageFetchError = Literal["unreachable", "too_large", "not_a_page"]
+
+
+@dataclass(frozen=True)
+class PageFetch:
+    """What one member-link read got back.
+
+    ``headers`` keeps only ``content-type``, ``cf-mitigated`` and ``server``
+    (lower-cased keys). ``error`` is set when there is no usable body.
+    """
+
+    status: int
+    final_url: str
+    headers: dict[str, str]
+    body: bytes
+    error: PageFetchError | None = None
+
+
+def _failed(error: PageFetchError, current: str = "", status: int = 0) -> PageFetch:
+    return PageFetch(status=status, final_url=current, headers={}, body=b"", error=error)
+
+
+def _pinned(url: httpx.URL, ip: str) -> tuple[str, dict[str, str], dict]:
+    """URL, ``Host`` header and extensions that send a request for ``url`` to ``ip``.
+
+    The hostname (IDNA form) stays what the server and the certificate check see.
+    """
+    extensions: dict = {}
+    if url.scheme == "https":
+        extensions["sni_hostname"] = url.raw_host.decode("ascii")
+    return str(url.copy_with(host=ip)), {"Host": url.netloc.decode("ascii")}, extensions
+
+
+def _request_target(current: str, ip: str | None) -> tuple[str, dict[str, str], dict]:
+    """URL, headers and extensions for one request to one checked address."""
+    parsed = httpx.URL(current)
+    headers = {
+        "User-Agent": _USER_AGENT,
+        "Accept": "text/html,application/xhtml+xml",
+        "Accept-Encoding": "gzip, deflate",
+    }
+    if ip is None:
+        return str(parsed), headers, {}
+    target, host_header, extensions = _pinned(parsed, ip)
+    return target, headers | host_header, extensions
+
+
+def _decode_body(
+    resp: httpx.Response, *, max_bytes: int, deadline: float
+) -> bytes | PageFetchError:
+    """Read the streamed body, decoded, never holding more than ``max_bytes + 1``."""
+    encoding = (resp.headers.get("content-encoding") or "identity").strip().lower()
+    if encoding not in ("", "identity", "gzip", "deflate"):
+        return "not_a_page"
+    decoder = zlib.decompressobj(47) if encoding in ("gzip", "deflate") else None
+    retried = False
+    fed = bytearray()  # raw bytes fed so far, replayed if a raw-deflate retry is needed
+    out = bytearray()
+    raw_total = 0
+    for chunk in resp.iter_raw():
+        if time.monotonic() > deadline:
+            return "unreachable"
+        raw_total += len(chunk)
+        if raw_total > max_bytes:
+            return "too_large"
+        if decoder is None:
+            out += chunk
+            if len(out) > max_bytes:
+                return "too_large"
+            continue
+        data = chunk
+        if encoding == "deflate" and not retried:
+            fed += chunk
+        while True:
+            room = max_bytes + 1 - len(out)
+            try:
+                got = decoder.decompress(data, room)
+            except zlib.error:
+                if encoding == "deflate" and not retried and not out:
+                    # Raw deflate (no zlib header): replay everything fed so far, once.
+                    retried = True
+                    decoder = zlib.decompressobj(-15)
+                    data = bytes(fed)
+                    continue
+                return "not_a_page"
+            out += got
+            if len(out) > max_bytes:
+                return "too_large"
+            data = decoder.unconsumed_tail
+            if not data and len(got) < room:
+                break
+    return bytes(out)
+
+
+def fetch_page(
+    url: str,
+    *,
+    max_bytes: int,
+    deadline_seconds: float,
+    require_global: bool,
+    transport: httpx.BaseTransport | None = None,
+) -> PageFetch:
+    """Read one page for a member link (see "Member links" in the module docstring).
+
+    Raises :class:`OutboundURLBlocked` when the URL, or any redirect target, is
+    refused by policy. Everything else that goes wrong is a ``PageFetch`` with an
+    ``error``: a name that does not resolve, a slow lookup, a connection error, a
+    redirect loop and the deadline are all ``unreachable`` (never a refusal), a
+    decoded body over ``max_bytes`` is ``too_large``, a non-HTML page is
+    ``not_a_page``. Logs the hop count and an error code only.
+    """
+    deadline = time.monotonic() + deadline_seconds
+    current = url
+    hops = 0
+    result = _failed("unreachable")
+    # No keep-alive: every hop opens its own connection, so a redirect to another name on
+    # the same address gets its own TLS handshake and certificate check for that name.
+    client = httpx.Client(
+        transport=transport,
+        trust_env=False,
+        follow_redirects=False,
+        limits=httpx.Limits(max_keepalive_connections=0),
+    )
+    # The per-request timeouts bound each socket operation, not the whole request: a server
+    # that dribbles its handshake or headers one byte per slice never trips them. The
+    # watchdog closes the client at the deadline, so the blocked read fails within one more
+    # byte or one read slice, whatever the server's pace.
+    watchdog = threading.Timer(max(deadline_seconds, 0.0), client.close)
+    watchdog.daemon = True
+    watchdog.start()
+    try:
+        with client:
+            for hops in range(_MAX_REDIRECTS + 1):
+                client.cookies.clear()
+                result = _fetch_hop(
+                    client,
+                    current,
+                    max_bytes=max_bytes,
+                    deadline=deadline,
+                    require_global=require_global,
+                )
+                if isinstance(result, str):
+                    current = result
+                    continue
+                break
+            else:
+                result = _failed("unreachable")
+    except (httpx.HTTPError, httpx.InvalidURL, OSError, RuntimeError):
+        # RuntimeError: httpx refuses a request on a client the watchdog has closed.
+        result = _failed("unreachable")
+    finally:
+        watchdog.cancel()
+    if time.monotonic() > deadline and result.error is None:
+        result = _failed("unreachable")
+    _log.info("page_fetch hops=%d error=%s", hops + 1, result.error)
+    return result
+
+
+def _fetch_hop(
+    client: httpx.Client,
+    current: str,
+    *,
+    max_bytes: int,
+    deadline: float,
+    require_global: bool,
+) -> PageFetch | str:
+    """One hop: the next URL (a redirect), or the final :class:`PageFetch`."""
+    if deadline - time.monotonic() <= 0:
+        return _failed("unreachable")
+    try:
+        ips = validate_outbound_connector_base_url(
+            current,
+            require_global=require_global,
+            resolve_host=_resolver_for(
+                current, bounded_resolver(min(deadline, time.monotonic() + _DNS_SECONDS))
+            ),
+        )
+    except (OutboundHostUnresolved, OutboundResolveDeadline):
+        return _failed("unreachable")
+    except ValueError as exc:
+        raise OutboundURLBlocked(str(exc)) from exc
+
+    for ip in list(ips[:MAX_ADDRESSES_TRIED]) or [None]:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return _failed("unreachable")
+        target, headers, extensions = _request_target(current, ip)
+        timeout = httpx.Timeout(
+            connect=min(_CONNECT_SECONDS, left),
+            read=min(READ_SLICE_SECONDS, left),
+            write=min(_CONNECT_SECONDS, left),
+            pool=min(_CONNECT_SECONDS, left),
+        )
+        try:
+            with client.stream(
+                "GET", target, headers=headers, extensions=extensions, timeout=timeout
+            ) as resp:
+                return _handle_response(resp, current, max_bytes=max_bytes, deadline=deadline)
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            continue
+    return _failed("unreachable")
+
+
+def _handle_response(
+    resp: httpx.Response, current: str, *, max_bytes: int, deadline: float
+) -> PageFetch | str:
+    status = resp.status_code
+    if status in _REDIRECT_CODES:
+        location = resp.headers.get("location")
+        if not location:
+            return _failed("unreachable", current, status)
+        # Relative Locations resolve against the hostname URL, never the IP one.
+        try:
+            return urljoin(current, location)
+        except ValueError:  # a malformed address, such as ``http://[bad``
+            return _failed("unreachable", current, status)
+
+    ctype = (resp.headers.get("content-type") or "").split(";")[0].strip().lower()
+    kept = {k: resp.headers[k] for k in _PAGE_HEADERS_KEPT if k in resp.headers}
+    is_html = ctype in _HTML_TYPES
+    if 200 <= status < 300 and not is_html:
+        return PageFetch(status, current, kept, b"", "not_a_page")
+    if not is_html:
+        # A non-2xx answer that is not a page: the status alone says what it was.
+        return PageFetch(status, current, kept, b"", None)
+    body = _decode_body(resp, max_bytes=max_bytes, deadline=deadline)
+    if isinstance(body, str):
+        return PageFetch(status, current, kept, b"", body)
+    return PageFetch(status, current, kept, body, None)

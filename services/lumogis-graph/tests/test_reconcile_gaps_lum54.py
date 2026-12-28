@@ -73,7 +73,11 @@ class _GS:
                 raise RuntimeError(f"simulated graph failure on {frag!r}")
         for frag, rows in self.rows.items():
             if frag in cypher:
-                return list(rows)
+                if "after" not in (params or {}):
+                    return list(rows)
+                # A paged scan (graph/paging.py): the position serves as the id.
+                paged = [{**row, "page_id": i} for i, row in enumerate(rows)]
+                return paged[params["after"] + 1 :][: params["n"]]
         return []
 
     def ran(self, frag: str) -> list[dict]:
@@ -339,12 +343,43 @@ def _shared_row(proj, src, uid):
     }
 
 
+class _SharedMS(_MS):
+    """``_MS`` whose converge row read (``FROM entities WHERE entity_id``) answers from the
+    stale rows, keyed on ``(entity_id, user_id)``; ids in ``gone`` have no row (deleted
+    after the stale read)."""
+
+    gone: frozenset = frozenset()
+
+    def fetch_one(self, sql, params=None):
+        if "FROM entities WHERE entity_id" in sql:
+            proj, uid = params[0], params[1]
+            if proj in self.gone:
+                return None
+            for row in self.rows.get("scope = 'shared'", []):
+                if row["entity_id"] == proj and row["user_id"] == uid:
+                    return {
+                        "name": row["name"],
+                        "entity_type": row["entity_type"],
+                        "published_from": row["published_from"],
+                    }
+        return None
+
+
+class _Calls(list):
+    """The ``project_entity_into_graph`` calls; ``.deleted`` lists the nodes deleted."""
+
+    def __init__(self):
+        super().__init__()
+        self.deleted: list[str] = []
+
+
 @pytest.fixture
 def shared(monkeypatch):
     import projection
 
-    calls: list[dict] = []
+    calls = _Calls()
     outcome: dict[str, object] = {}  # proj_entity_id -> True | False | Exception
+    deleted = calls.deleted
 
     def fake_project(**kw):
         calls.append(kw)
@@ -353,13 +388,18 @@ def shared(monkeypatch):
             raise res
         return res
 
+    def fake_delete(*, proj_entity_id, user_id, target_scope="shared"):
+        deleted.append(proj_entity_id)
+        return 1
+
     monkeypatch.setattr(projection, "project_entity_into_graph", fake_project)
+    monkeypatch.setattr(projection, "delete_shared_entity_node", fake_delete)
     return calls, outcome
 
 
 def test_shared_success_stamps_each_row_under_its_own_user(monkeypatch, shared):
     calls, _ = shared
-    ms = _MS(
+    ms = _SharedMS(
         {"scope = 'shared'": [_shared_row("p1", "s1", "alice"), _shared_row("p2", "s2", "bob")]}
     )
     _wire(monkeypatch, ms, _GS())
@@ -372,14 +412,34 @@ def test_shared_success_stamps_each_row_under_its_own_user(monkeypatch, shared):
         ("s2", "p2", "bob"),
     ]
     assert all(c["target_scope"] == "shared" for c in calls)
-    assert ms.updates("SET graph_projected_at = NOW()") == [("p1", "alice"), ("p2", "bob")]
+    # VERIFY-PLAN: the guarded stamp also carries the written source (published_from)
+    assert ms.updates("SET graph_projected_at = NOW()") == [
+        ("p1", "alice", "PERSON", "N", "s1"),
+        ("p2", "bob", "PERSON", "N", "s2"),
+    ]
+
+
+def test_shared_row_deleted_after_the_stale_read_is_removed_not_recreated(monkeypatch, shared):
+    calls, _ = shared
+    ms = _SharedMS(
+        {"scope = 'shared'": [_shared_row("p1", "s1", "u"), _shared_row("p2", "s2", "u")]}
+    )
+    ms.gone = frozenset({"p1"})
+    _wire(monkeypatch, ms, _GS())
+
+    result = reconcile.reconcile_shared_entities()
+
+    assert [c["proj_entity_id"] for c in calls] == ["p2"]
+    assert calls.deleted == ["p1"]
+    assert result["removed"] == 1 and result["projected_ok"] == 1 and result["stamped"] == 1
+    assert ms.updates("SET graph_projected_at = NOW()") == [("p2", "u", "PERSON", "N", "s2")]
 
 
 def test_shared_false_or_error_is_failed_unstamped_and_pass_continues(monkeypatch, shared):
     _, outcome = shared
     outcome["p1"] = False
     outcome["p2"] = RuntimeError("falkordb down")
-    ms = _MS(
+    ms = _SharedMS(
         {
             "scope = 'shared'": [
                 _shared_row("p1", "s1", "u"),
@@ -394,21 +454,24 @@ def test_shared_false_or_error_is_failed_unstamped_and_pass_continues(monkeypatc
 
     assert result["projected_failed"] == 2
     assert result["projected_ok"] == 1 and result["stamped"] == 1
-    assert ms.updates("SET graph_projected_at = NOW()") == [("p3", "u")]
+    assert ms.updates("SET graph_projected_at = NOW()") == [("p3", "u", "PERSON", "N", "s3")]
 
 
 def test_shared_stamp_failure_is_swallowed(monkeypatch, shared):
-    ms = _MS({"scope = 'shared'": [_shared_row("p1", "s1", "u")]}, fail_on=("UPDATE entities",))
+    ms = _SharedMS(
+        {"scope = 'shared'": [_shared_row("p1", "s1", "u")]}, fail_on=("UPDATE entities",)
+    )
     _wire(monkeypatch, ms, _GS())
 
-    result = reconcile.reconcile_shared_entities()
+    result = reconcile.reconcile_shared_entities()  # must not raise
 
-    assert result["projected_ok"] == 1 and result["stamped"] == 0
+    # "stamped" means the guarded stamp was attempted (converge never reports a failed stamp).
+    assert result["projected_ok"] == 1
 
 
 def test_shared_row_without_published_from_is_skipped(monkeypatch, shared):
     calls, _ = shared
-    ms = _MS({"scope = 'shared'": [_shared_row("p1", "", "u")]})
+    ms = _SharedMS({"scope = 'shared'": [_shared_row("p1", "", "u")]})
     _wire(monkeypatch, ms, _GS())
 
     result = reconcile.reconcile_shared_entities()
@@ -418,7 +481,7 @@ def test_shared_row_without_published_from_is_skipped(monkeypatch, shared):
 
 def test_shared_pass_is_a_noop_without_a_graph(monkeypatch, shared):
     calls, _ = shared
-    ms = _MS({"scope = 'shared'": [_shared_row("p1", "s1", "u")]})
+    ms = _SharedMS({"scope = 'shared'": [_shared_row("p1", "s1", "u")]})
     _wire(monkeypatch, ms, None)
 
     result = reconcile.reconcile_shared_entities()
@@ -737,7 +800,7 @@ def test_run_reconciliation_surfaces_a_refused_gc(monkeypatch):
     monkeypatch.setattr(
         reconcile,
         "garbage_collect_orphan_nodes",
-        lambda limit=None: {"deleted_ok": 0, "refused": True},
+        lambda limit=None, dry_run=False: {"deleted_ok": 0, "refused": True},
     )
     monkeypatch.setattr(reconcile, "temporal_feature_enabled", lambda: False)
     totals = reconcile.run_reconciliation()["totals"]
@@ -753,50 +816,272 @@ _U2 = "22222222-2222-2222-2222-222222222222"
 _U3 = "33333333-3333-3333-3333-333333333333"
 
 
-def _recount(monkeypatch, edges, counted, *, dry_run=False):
-    ms = _MS({"FROM unnest(": counted})
-    gs = _GS({"RETURN a.lumogis_id AS x": edges})
+_PERSONAL_SCAN = "a.lumogis_id AS x"
+_HOUSEHOLD_SCAN = "a.published_from AS x"
+_SET = "SET r.co_occurrence_count = row.v"
+_DELETE = "DELETE r"
+_PUT_BACK = "MERGE (a)-[r:RELATES_TO]->(b)"
+
+
+def _link(x, y, c, rid=1):
+    return {"rid": rid, "src": 10 + rid, "dst": 20 + rid, "x": x, "y": y, "c": c}
+
+
+def _truth(x, y, n, stated=False):
+    return {"x": x, "y": y, "n": n, "stated": stated}
+
+
+class _TruthMS(_MS):
+    """Answers the pair read from ``reads`` in turn; the last one repeats. An
+    ``Exception`` entry is raised, as the real store raises on a failed query."""
+
+    def __init__(self, *reads):
+        super().__init__()
+        self.reads = list(reads)
+
+    def fetch_all(self, sql, params=None):
+        self.fetched.append((sql, params))
+        read = self.reads.pop(0) if len(self.reads) > 1 else self.reads[0]
+        if isinstance(read, Exception):
+            raise read
+        return list(read)
+
+
+def _recount(monkeypatch, links, *reads, household=(), dry_run=False, fail_on=()):
+    ms = _TruthMS(*(reads or ([],)))
+    gs = _GS({_PERSONAL_SCAN: links, _HOUSEHOLD_SCAN: list(household)}, fail_on=fail_on)
     _wire(monkeypatch, ms, gs)
     return reconcile.recount_cooccurrence(user_id="alice", dry_run=dry_run), gs
 
 
-def test_recount_sets_distinct_shared_evidence_and_skips_zero(monkeypatch):
+def _written(gs):
+    return [row for p in gs.ran(_SET) for row in p["rows"].values()]
+
+
+def test_recount_sets_the_shared_count_and_removes_a_link_without_one(monkeypatch):
     result, gs = _recount(
         monkeypatch,
-        edges=[{"x": _U1, "y": _U2, "c": 9}, {"x": _U1, "y": _U3, "c": 4}],
-        counted=[{"x": _U1, "y": _U2, "n": 2}],  # _U1/_U3 share nothing now
+        [_link(_U1, _U2, 9, 1), _link(_U1, _U3, 4, 2)],
+        [_truth(_U1, _U2, 2), _truth(_U1, _U3, 0)],
     )
-    writes = gs.ran("SET r.co_occurrence_count = $n")
-    assert [(w["x"], w["y"], w["n"]) for w in writes] == [(_U1, _U2, 2)]
-    assert result["edges_changed"] == 1 and result["zero_skipped"] == 1
+    assert _written(gs) == [{"x": _U1, "y": _U2, "v": 2}]
+    assert [p["rids"] for p in gs.ran(_DELETE)] == [[2]]
+    assert result["edges_scanned"] == 2 and result["skipped"] == 0
 
 
 def test_recount_only_reads_edges_that_carry_a_count(monkeypatch):
-    _, gs = _recount(monkeypatch, edges=[], counted=[])
-    scan = next(c for c, _ in gs.queries if "RETURN a.lumogis_id AS x" in c)
-    assert "r.co_occurrence_count IS NOT NULL" in scan  # typed RELATES_TO edges have none
-
-
-def test_recount_write_carries_label_and_scope_predicates(monkeypatch):
-    _, gs = _recount(
-        monkeypatch, edges=[{"x": _U1, "y": _U2, "c": 9}], counted=[{"x": _U1, "y": _U2, "n": 2}]
-    )
-    write = next(c for c, _ in gs.queries if "SET r.co_occurrence_count = $n" in c)
-    assert "a:Person" in write and "b:Concept" in write
+    _, gs = _recount(monkeypatch, [])
+    scans = [c for c, _ in gs.queries if " AS x" in c]
+    assert len(scans) == 2  # personal, then household copies
+    assert "r.co_occurrence_count IS NOT NULL" in scans[0]  # typed edges have none
+    assert "r.co_occurrence_count IS NOT NULL" in scans[1]  # a copy with 0 is looked at too
     # Absent or 'personal' scope both count as personal (LUM-961 stamps 'personal').
-    assert "coalesce(a.scope, 'personal') = 'personal'" in write
-    assert "a:Entity" not in write
+    assert "a:Person" in scans[0] and "a:Entity" not in scans[0]
+    assert "coalesce(a.scope, 'personal') = 'personal'" in scans[0]
 
 
-def test_recount_skips_non_uuid_ids_and_dry_run_writes_nothing(monkeypatch):
+def test_recount_writes_match_both_entry_ids_and_the_member(monkeypatch):
+    _, gs = _recount(monkeypatch, [_link(_U1, _U2, 9)], [_truth(_U1, _U2, 2)])
+    write = next(c for c, _ in gs.queries if _SET in c)
+    assert "a.lumogis_id = row.x AND b.lumogis_id = row.y" in write
+    assert "a.user_id = $uid AND b.user_id = $uid" in write
+    assert "r.co_occurrence_count IS NOT NULL" in write
+
+
+def test_recount_leaves_a_pair_postgres_has_no_line_for(monkeypatch):
+    result, gs = _recount(monkeypatch, [_link(_U1, _U2, 9)], [])
+    assert gs.ran(_SET) == [] and gs.ran(_DELETE) == []
+    assert result["skipped"] == 1 and result["edges_removed"] == 0
+
+
+def test_recount_keeps_a_stated_link_without_a_shared_source(monkeypatch):
     result, gs = _recount(
         monkeypatch,
-        edges=[{"x": "legacy-id", "y": _U2, "c": 3}, {"x": _U1, "y": _U2, "c": 9}],
-        counted=[{"x": _U1, "y": _U2, "n": 2}],
+        [_link(_U1, _U2, 3, 1)],
+        [_truth(_U1, _U2, 0, True)],
+        household=[_link(_U1, _U2, 3, 2)],
+    )
+    assert [row["v"] for row in _written(gs)] == [None, 0]  # personal, then the copy
+    assert gs.ran(_DELETE) == [] and result["edges_removed"] == 0
+
+
+def test_recount_never_raises_a_household_copy(monkeypatch):
+    result, gs = _recount(monkeypatch, [], [_truth(_U1, _U2, 5)], household=[_link(_U1, _U2, 2)])
+    assert gs.ran(_SET) == [] and gs.ran(_PUT_BACK) == []
+    assert result["edges_changed"] == 0
+
+
+def test_recount_dry_run_writes_nothing_and_reports_both_numbers(monkeypatch):
+    result, gs = _recount(
+        monkeypatch,
+        [_link("legacy-id", _U2, 3, 1), _link(_U1, _U2, 9, 2), _link(_U1, _U3, 4, 3)],
+        [_truth(_U1, _U2, 2), _truth(_U1, _U3, 0)],
         dry_run=True,
     )
-    assert result["skipped"] == 1 and result["edges_changed"] == 1
-    assert gs.ran("SET r.co_occurrence_count = $n") == []
+    assert (result["edges_changed"], result["edges_removed"], result["skipped"]) == (1, 1, 1)
+    assert gs.ran(_SET) == [] and gs.ran(_DELETE) == [] and gs.ran(_PUT_BACK) == []
+
+
+def test_recount_finds_members_with_only_household_links(monkeypatch):
+    ms = _TruthMS([_truth(_U1, _U2, 0)])
+    gs = _GS({"DISTINCT a.user_id": [{"uid": "bob"}], _HOUSEHOLD_SCAN: [_link(_U1, _U2, 2)]})
+    _wire(monkeypatch, ms, gs)
+
+    result = reconcile.recount_cooccurrence()
+
+    assert result["users"] == 1 and len(gs.ran(_DELETE)) == 1
+    users_scan = next(c for c, _ in gs.queries if "DISTINCT a.user_id" in c)
+    assert ":Person" not in users_scan
+
+
+def test_recount_puts_a_link_back_when_the_second_read_is_higher(monkeypatch):
+    _, gs = _recount(
+        monkeypatch, [_link(_U1, _U2, 3)], [_truth(_U1, _U2, 0)], [_truth(_U1, _U2, 1)]
+    )
+    assert [p["n"] for p in gs.ran(_PUT_BACK)] == [1]
+
+
+@pytest.mark.parametrize("failing", [0, 1])
+def test_recount_failed_read_leaves_the_run_going(monkeypatch, failing):
+    gone = [_truth(_U1, _U2, 0)]
+    reads = [gone, gone, gone]  # the last one repeats
+    reads[failing] = RuntimeError("postgres down")
+    household = [_link(_U1, _U2, 2, 2)]
+    result, gs = _recount(monkeypatch, [_link(_U1, _U2, 3)], *reads, household=household)
+    # The household round still ran; the failed first read wrote nothing for its chunk.
+    assert len(gs.ran(_DELETE)) == (1 if failing == 0 else 2)
+    assert result["failed"] == (1 if failing == 0 else 0)
+
+
+def test_recount_failed_write_is_counted_and_the_run_goes_on(monkeypatch):
+    result, gs = _recount(
+        monkeypatch,
+        [_link(_U1, _U2, 9, 1), _link(_U1, _U3, 4, 2)],
+        [_truth(_U1, _U2, 2), _truth(_U1, _U3, 0)],
+        fail_on=(_SET,),
+    )
+    assert result["failed"] == 1 and len(gs.ran(_DELETE)) == 1
+
+
+def test_recount_failed_scan_is_counted(monkeypatch):
+    result, _ = _recount(monkeypatch, [], fail_on=(" AS x",))
+    assert result["failed"] == 2 and result["edges_scanned"] == 0  # both rounds
+
+
+# ---------------------------------------------------------------------------
+# remove_archived_relations (LUM-1178)
+# ---------------------------------------------------------------------------
+
+
+def _archived(rel="USES", bank="personal", uid="alice"):
+    return {"user_id": uid, "bank": bank, "src": _U1, "dst": _U2, "rel": rel}
+
+
+def _remove(monkeypatch, rows, *, removed=1, stores=None, fail_on=()):
+    ms = _MS({"bool_and": rows}, fail_on=fail_on)
+    gs = _GS({_DELETE: [{"cnt": removed}]})
+
+    def store(bank=None):
+        if stores is None:
+            return gs
+        if bank not in stores:
+            raise ValueError(f"bank {bank!r}")
+        return gs
+
+    monkeypatch.setattr(config, "get_metadata_store", lambda: ms)
+    monkeypatch.setattr(config, "get_graph_store", store)
+    return reconcile.remove_archived_relations(), gs, ms
+
+
+def test_archived_relation_is_removed_and_active_rows_are_unstamped(monkeypatch):
+    result, gs, ms = _remove(monkeypatch, [_archived()])
+
+    assert result == {"scanned": 1, "removed": 1, "failed": 0}
+    cypher, params = gs.queries[0]
+    assert "[r:USES]" in cypher
+    assert "r.evidence_id IS NULL AND r.co_occurrence_count IS NULL" in cypher
+    assert params == {"uid": "alice", "pairs": [[_U1, _U2]]}
+    assert ms.updates("graph_projected_at = NULL") == [("alice", "personal", "USES", [_U1], [_U2])]
+
+
+def test_archived_relation_unstamps_nothing_when_nothing_was_deleted(monkeypatch):
+    _, _, ms = _remove(monkeypatch, [_archived()], removed=0)
+    assert ms.executed == []
+
+
+def test_archived_relation_skips_a_bad_type_and_an_unknown_bank(monkeypatch):
+    rows = [_archived(rel="X]->() DELETE"), _archived(bank="nope"), _archived()]
+    result, gs, _ = _remove(monkeypatch, rows, stores={"personal"})
+    assert len(gs.queries) == 1 and result["removed"] == 1 and result["scanned"] == 3
+
+
+def test_archived_relation_failed_chunk_is_counted_and_the_pass_goes_on(monkeypatch):
+    ms = _MS({"bool_and": [_archived(), _archived(rel="OWNS")]})
+    gs = _GS({_DELETE: [{"cnt": 1}]}, fail_on=("[r:USES]",))
+    _wire(monkeypatch, ms, gs)
+
+    result = reconcile.remove_archived_relations()
+
+    assert result == {"scanned": 2, "removed": 1, "failed": 1}
+
+
+def test_archived_relation_failed_unstamp_is_swallowed(monkeypatch):
+    result, _, _ = _remove(monkeypatch, [_archived()], fail_on=("UPDATE entity_edges",))
+    assert result["removed"] == 1
+
+
+# ---------------------------------------------------------------------------
+# run_reconciliation — the two passes that remove links (LUM-1178)
+# ---------------------------------------------------------------------------
+
+
+def _run(monkeypatch, *, adopted, raising=()):
+    ran: list[str] = []
+    _wire(monkeypatch, _MS(), _GS())
+    monkeypatch.setattr("graph.legacy_owner.adopt_default_nodes", lambda: adopted)
+    for name in (
+        "remove_archived_relations",
+        "reconcile_entity_edges",
+        "garbage_collect_orphan_nodes",
+        "recount_cooccurrence",
+    ):
+
+        def step(name=name, **kwargs):
+            ran.append(name)
+            if name in raising:
+                raise RuntimeError("down")
+            return {"deleted_ok": 0}
+
+        monkeypatch.setattr(reconcile, name, step)
+    return reconcile.run_reconciliation(), ran
+
+
+def test_run_reconciliation_removes_before_the_replay_and_recounts_after_cleanup(monkeypatch):
+    results, ran = _run(monkeypatch, adopted=True)
+
+    assert ran == [
+        "remove_archived_relations",
+        "reconcile_entity_edges",
+        "garbage_collect_orphan_nodes",
+        "recount_cooccurrence",
+    ]
+    assert results["archived_relations"] == results["cooccurrence"] == {"deleted_ok": 0}
+
+
+def test_run_reconciliation_without_adoption_removes_no_link(monkeypatch):
+    results, ran = _run(monkeypatch, adopted=False)
+
+    assert results["archived_relations"] is None and results["cooccurrence"] is None
+    assert ran == ["reconcile_entity_edges", "garbage_collect_orphan_nodes"]
+
+
+def test_run_reconciliation_survives_a_raising_link_pass(monkeypatch):
+    results, ran = _run(
+        monkeypatch, adopted=True, raising=("remove_archived_relations", "recount_cooccurrence")
+    )
+
+    assert results["archived_relations"] is None and results["cooccurrence"] is None
+    assert len(ran) == 4 and "totals" in results
 
 
 # ---------------------------------------------------------------------------
@@ -821,7 +1106,10 @@ def test_backfill_is_a_noop_without_a_graph(monkeypatch):
 
 def test_backfill_read_failure_on_one_edge_type_does_not_stop_the_others():
     gs = _GS(
-        {"[r:MENTIONS]": [{"rid": 1, "last_seen": None, "ts": "2026-01-01T00:00:00Z"}]},
+        {
+            "[r:MENTIONS]": [{"rid": 1, "src": 1, "last_seen": None, "ts": "2026-01-01T00:00:00Z"}],
+            "SET r.valid_at": [{"cnt": 1}],
+        },
         fail_on=("[r:RELATES_TO]",),
     )
 
@@ -832,9 +1120,9 @@ def test_backfill_read_failure_on_one_edge_type_does_not_stop_the_others():
 
 def test_backfill_write_failure_is_counted_and_terminates():
     """A failing write leaves rows unstamped, so the read keeps returning them;
-    the seen-ids guard must end the loop instead of spinning."""
-    rows = [{"rid": i, "last_seen": None, "ts": None} for i in range(3)]
-    gs = _GS({"[r:RELATES_TO]": rows}, fail_on=("WHERE id(r) = $rid",))
+    the pass must end for that edge type instead of spinning."""
+    rows = [{"rid": i, "src": 1, "last_seen": None, "ts": None} for i in range(3)]
+    gs = _GS({"[r:RELATES_TO]": rows}, fail_on=("SET r.valid_at",))
 
     result = reconcile.backfill_temporal_properties(gs=gs, batch_size=3)
 
@@ -897,3 +1185,12 @@ def test_run_reconciliation_on_empty_stores_is_all_zero_and_records_completion(m
     ) == (0, 0, 0, 0)
     assert totals["orphans_deleted"] == 0
     assert ms.updates("_job_last_reconciliation")
+
+
+def test_archived_relates_to_is_removed_in_both_directions(monkeypatch):
+    _, gs, ms = _remove(monkeypatch, [_archived("RELATES_TO")])
+
+    assert gs.queries[0][1]["pairs"] == [[_U1, _U2], [_U2, _U1]]
+    assert ms.updates("graph_projected_at = NULL") == [
+        ("alice", "personal", "RELATES_TO", [_U1, _U2], [_U2, _U1])
+    ]

@@ -14,34 +14,69 @@ The store mirrors ``services/notifications/preferences.py`` (sparse override row
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 
 from fastapi import HTTPException
+from services.text_safety import header_text
 
 import config
 
-# (slug, label) — DEFAULT_SEED taxonomy. ``other`` is the protected floor and
-# always last. Renaming EMAIL_CATEGORIES in email_classifier keeps a slug alias;
-# this is the (slug,label) source of truth for the UI defaults.
+# (slug, label) — DEFAULT_SEED taxonomy: the four categories, the built-in labels, and
+# ``other`` ("not sure"), the protected floor and always last. This is the (slug,label)
+# source of truth for the UI defaults.
 DEFAULT_SEED: tuple[tuple[str, str], ...] = (
+    ("family_personal", "People"),
+    ("admin", "Admin"),
+    ("updates", "Updates"),
+    ("promotional_bulk", "Offers"),
     ("school", "School"),
     ("insurance_renewal", "Insurance & renewals"),
     ("bills_finance", "Bills & finance"),
-    ("family_personal", "Family & personal"),
-    ("promotional_bulk", "Promotional / bulk"),
     ("other", "Other"),
 )
 _DEFAULT_SLUGS: tuple[str, ...] = tuple(s for s, _ in DEFAULT_SEED)
 _DEFAULT_LABELS: dict[str, str] = {s: lbl for s, lbl in DEFAULT_SEED}
 _DEFAULT_ORDER: dict[str, int] = {s: i for i, s in enumerate(_DEFAULT_SLUGS)}
+# A label's category; a built-in slug that is not listed is a category itself.
+_DEFAULT_PARENTS: dict[str, str] = {
+    "school": "admin",
+    "insurance_renewal": "admin",
+    "bills_finance": "admin",
+    "other": "family_personal",
+}
+# What belongs here, as the sorting model is told. Measured (benchmarks/email_sort_bank.py):
+# change these only with a new run.
+_DEFAULT_HINTS: dict[str, str] = {
+    "family_personal": "private contacts such as family, friends and neighbours, on any topic",
+    "admin": (
+        "anything with an organisation or business about your own affairs, including a "
+        "conversation with a named person who works there: bills, contracts, insurance, "
+        "bank, school, doctor, authorities, repairs"
+    ),
+    "updates": (
+        "an automatic message that only lets you know something, such as a delivery, "
+        "confirmation, sign-in or reminder"
+    ),
+    "promotional_bulk": "advertising, promotions and newsletters",
+    "school": "from a school or kindergarten: teachers, classes, school fees, school trips",
+    "insurance_renewal": "from an insurance company: policy, premium, claim, renewal of a policy",
+    "bills_finance": "something about money: invoice, bill, bank, statement, tax, fees, payment",
+}
 PROTECTED_SLUGS: frozenset[str] = frozenset({"other"})
+# Mail nobody is sure about needs a place, so these can't be switched off.
+ALWAYS_ON: frozenset[str] = frozenset({"other", "family_personal"})
+_PEOPLE = "family_personal"
+_NEW_LABEL_PARENT = "admin"
 
 _SLUG_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 _MAX_CATEGORIES = 64
-_MAX_RULES = 64
+_MAX_RULES = 500  # each "always do this" after a move makes one
 _MAX_MATCH_LIST = 16
 _MAX_MATCH_ENTRY = 128
 _MAX_LABEL = 64
+_MAX_HINT = 400  # a sentence can be added to a built-in description
 _MATCH_FIELDS = frozenset(
     {"sender", "sender_domain", "subject_contains", "body_contains", "bulk_header"}
 )
@@ -54,50 +89,70 @@ def _err(code: str, message: str = "") -> HTTPException:
 # --------------------------------------------------------------------------- #
 # Read path (cached)
 # --------------------------------------------------------------------------- #
+def _effective(overrides: dict[str, dict]) -> list[dict]:
+    """The ordered taxonomy: defaults with the user's rows (``{slug: row}``) on top."""
+    categories: list[dict] = []
+    for slug in [*_DEFAULT_SLUGS, *(s for s in overrides if s not in _DEFAULT_ORDER)]:
+        ov = overrides.get(slug) or {}
+        is_custom = slug not in _DEFAULT_ORDER
+        parent = _DEFAULT_PARENTS.get(slug, "")
+        if is_custom:
+            parent = _NEW_LABEL_PARENT if ov.get("parent") is None else ov["parent"]
+        elif parent and slug not in PROTECTED_SLUGS and ov.get("parent"):
+            parent = ov["parent"]  # a built-in label that was moved
+        categories.append(
+            {
+                "slug": slug,
+                "label": ov.get("label") or _DEFAULT_LABELS.get(slug, slug),
+                "enabled": slug in ALWAYS_ON or bool(ov.get("enabled", True)),
+                "is_custom": is_custom,
+                "is_protected": slug in PROTECTED_SLUGS,
+                "sort": int(ov.get("sort") or 0),
+                "parent": parent,
+                "hint": ov.get("hint") or _DEFAULT_HINTS.get(slug, ""),
+            }
+        )
+
+    # A label whose category is gone (a hand-edited import) belongs to Admin.
+    known = {c["slug"] for c in categories if not c["parent"]}
+    for c in categories:
+        if c["parent"] and c["parent"] not in known:
+            c["parent"] = _NEW_LABEL_PARENT
+
+    # Stable order: sort asc, then default order, then slug asc (tie-break).
+    categories.sort(key=lambda c: (c["sort"], _DEFAULT_ORDER.get(c["slug"], 10_000), c["slug"]))
+    return categories
+
+
+def _enabled_in(categories: list[dict]) -> frozenset[str]:
+    """What is on: a label is on when it and its category are."""
+    on = {c["slug"] for c in categories if c["enabled"]}
+    return (
+        frozenset(
+            c["slug"]
+            for c in categories
+            if c["slug"] in on and (not c["parent"] or c["parent"] in on)
+        )
+        | PROTECTED_SLUGS
+    )
+
+
+def defaults() -> list[dict]:
+    """The built-in taxonomy, for when the user's own can't be read."""
+    return _effective({})
+
+
 def _build_cache(user_id: str) -> dict:
     ms = config.get_metadata_store()
     # SCOPE-EXEMPT: email_category_taxonomy is per-user settings (no scope column).
     rows = ms.fetch_all(
-        "SELECT slug, label, enabled, sort FROM email_category_taxonomy WHERE user_id = %s",
+        "SELECT slug, label, enabled, sort, parent, hint FROM email_category_taxonomy "
+        "WHERE user_id = %s",
         (user_id,),
     )
-    overrides = {r["slug"]: r for r in (rows or [])}
-
-    categories: list[dict] = []
-    # Defaults first (with any override applied), then custom rows.
-    for slug in _DEFAULT_SLUGS:
-        ov = overrides.get(slug)
-        enabled = True if ov is None else bool(ov["enabled"])
-        if slug in PROTECTED_SLUGS:
-            enabled = True  # protected floor is always enabled
-        categories.append(
-            {
-                "slug": slug,
-                "label": (_DEFAULT_LABELS[slug] if ov is None or not ov["label"] else ov["label"]),
-                "enabled": enabled,
-                "is_custom": False,
-                "is_protected": slug in PROTECTED_SLUGS,
-                "sort": 0 if ov is None else int(ov["sort"]),
-            }
-        )
-    for slug, ov in overrides.items():
-        if slug in _DEFAULT_ORDER:
-            continue
-        categories.append(
-            {
-                "slug": slug,
-                "label": ov["label"],
-                "enabled": bool(ov["enabled"]),
-                "is_custom": True,
-                "is_protected": False,
-                "sort": int(ov["sort"]),
-            }
-        )
-
-    # Stable order: sort asc, then default order, then slug asc (tie-break).
-    categories.sort(key=lambda c: (c["sort"], _DEFAULT_ORDER.get(c["slug"], 10_000), c["slug"]))
-
-    enabled = frozenset(c["slug"] for c in categories if c["enabled"]) | PROTECTED_SLUGS
+    overrides = {r["slug"]: dict(r) for r in (rows or [])}
+    categories = _effective(overrides)
+    enabled = _enabled_in(categories)
 
     # SCOPE-EXEMPT: email_classification_rule is per-user settings (no scope column).
     rule_rows = ms.fetch_all(
@@ -118,7 +173,12 @@ def _build_cache(user_id: str) -> dict:
             }
         )
 
-    return {"categories": categories, "enabled": enabled, "rules": rules}
+    return {
+        "categories": categories,
+        "enabled": enabled,
+        "rules": rules,
+        "stored": {slug: (r.get("parent"), r.get("hint")) for slug, r in overrides.items()},
+    }
 
 
 def _cached(user_id: str) -> dict:
@@ -153,6 +213,30 @@ def enabled_slugs(user_id: str) -> frozenset[str]:
     return _cached(user_id)["enabled"]
 
 
+def category_of(user_id: str, slug: str) -> str:
+    """The category a slug belongs to. An unknown slug counts as People, like ``other``."""
+    for c in _cached(user_id)["categories"]:
+        if c["slug"] == slug:
+            return c["parent"] or slug
+    return _PEOPLE
+
+
+def members(user_id: str, category: str) -> frozenset[str]:
+    """The category and its enabled labels. Never ``other``: nobody chose that mail."""
+    data = _cached(user_id)
+    return (
+        frozenset(
+            {category}
+            | {
+                c["slug"]
+                for c in data["categories"]
+                if c["parent"] == category and c["slug"] in data["enabled"]
+            }
+        )
+        - PROTECTED_SLUGS
+    )
+
+
 def load_rules(user_id: str) -> list[dict]:
     """Enabled rules whose category is currently enabled, priority asc."""
     data = _cached(user_id)
@@ -165,6 +249,14 @@ def load_rules(user_id: str) -> list[dict]:
 # --------------------------------------------------------------------------- #
 def _extract_domain(addr: str) -> str:
     return addr.rsplit("@", 1)[-1].strip().lower() if "@" in addr else ""
+
+
+def _rule_word(word: str) -> str:
+    """A subject word of a rule, readable if it was copied from a still encoded subject."""
+    if "=?" not in word:
+        return word
+    # Cleaned as a stored title is. An empty word would match every mail.
+    return header_text(word) or word
 
 
 def match_rule(
@@ -182,7 +274,7 @@ def match_rule(
     sender = (sender or "").lower()
     body_l = (body or "").lower()
 
-    subj = [s.lower() for s in (match.get("subject_contains") or []) if s]
+    subj = [_rule_word(s).lower() for s in (match.get("subject_contains") or []) if s]
     if subj:
         active = True
         if not any(kw in subject for kw in subj):
@@ -248,13 +340,20 @@ def _validate_match(match: dict) -> None:
 
 
 def put_taxonomy(user_id: str, patch) -> list[dict]:
-    """Apply a taxonomy patch; sweep disabled/deleted slugs → other in one txn."""
+    """Apply a taxonomy patch; sweep disabled/deleted slugs out of the mail in one txn."""
     ms = config.get_metadata_store()
     existing = {c["slug"]: c for c in load_taxonomy(user_id)}
+    stored = _cached(user_id)["stored"]
+
+    deletes = set(patch.deletes)
+    for slug in patch.deletes:
+        _validate_slug(slug)
+        if slug in _DEFAULT_ORDER:
+            raise _err("cannot_delete_default", slug)
 
     seen: set[str] = set()
     upserts: list[tuple] = []
-    sweep_slugs: set[str] = set()
+    switched_off: set[str] = set()
 
     for item in patch.categories:
         slug = item.slug
@@ -264,9 +363,19 @@ def put_taxonomy(user_id: str, patch) -> list[dict]:
         seen.add(slug)
         is_default = slug in _DEFAULT_ORDER
         protected = slug in PROTECTED_SLUGS
-        if protected and (item.label is not None or item.enabled is False):
-            raise _err("protected_category", f"{slug} cannot be renamed, disabled, or deleted")
         cur = existing.get(slug)
+        if protected and (
+            item.label is not None
+            or item.enabled is False
+            or item.parent not in (None, cur["parent"])
+        ):
+            raise _err("protected_category", f"{slug} cannot be renamed, disabled, or deleted")
+        if slug in ALWAYS_ON and item.enabled is False:
+            raise _err("protected_category", f"{slug} cannot be disabled")
+        # A category stays a category and a label a label; only a label can move.
+        if item.parent is not None and (cur or is_default):
+            if bool(item.parent) != bool(cur["parent"]):
+                raise _err("kind_fixed", slug)
         # Resolve final values (partial-patch: None keeps current).
         label = item.label if item.label is not None else (cur["label"] if cur else None)
         if not is_default and label is None:
@@ -280,32 +389,72 @@ def put_taxonomy(user_id: str, patch) -> list[dict]:
         label = label if label is not None else _DEFAULT_LABELS.get(slug, slug)
         enabled = item.enabled if item.enabled is not None else (cur["enabled"] if cur else True)
         sort = item.sort if item.sort is not None else (cur["sort"] if cur else 0)
-        if not enabled:
-            sweep_slugs.add(slug)
-        upserts.append((user_id, slug, label, bool(enabled), int(sort)))
+        parent, hint = stored.get(slug, (None, None))
+        if item.parent is not None:
+            parent = item.parent
+        if item.hint is not None:
+            hint = item.hint.strip()
+            if len(hint) > _MAX_HINT:
+                raise _err("hint_too_long", slug)
+            # Saving the built-in words back keeps the default.
+            hint = None if hint in ("", _DEFAULT_HINTS.get(slug)) else hint
+        if item.enabled is False:
+            switched_off.add(slug)
+        upserts.append((user_id, slug, label, bool(enabled), int(sort), parent, hint))
 
-    for slug in patch.deletes:
-        _validate_slug(slug)
-        if slug in _DEFAULT_ORDER:
-            raise _err("cannot_delete_default", slug)
-        sweep_slugs.add(slug)
+    # The taxonomy as it will be.
+    rows = {
+        slug: {
+            "label": c["label"],
+            "enabled": c["enabled"],
+            "sort": c["sort"],
+            "parent": stored.get(slug, (None, None))[0],
+        }
+        for slug, c in existing.items()
+    }
+    for _uid, slug, label, enabled, sort, parent, _hint in upserts:
+        rows[slug] = {"label": label, "enabled": enabled, "sort": sort, "parent": parent}
+    for slug in deletes:
+        rows.pop(slug, None)
 
     # Post-patch effective category count (existing + adds − deletes).
-    effective = set(existing) | {u[1] for u in upserts}
-    effective -= set(patch.deletes)
-    if len(effective) > _MAX_CATEGORIES:
+    if len(rows) > _MAX_CATEGORIES:
         raise _err("too_many_categories", f"max {_MAX_CATEGORIES}")
 
+    categories = {slug for slug, c in existing.items() if not c["parent"]}
+    categories |= {u[1] for u in upserts if u[5] == ""}
+    categories -= deletes
+    for _uid, slug, *_rest, parent, _hint in upserts:
+        if parent and parent not in categories:
+            raise _err("unknown_parent", parent)
+
+    after = {c["slug"]: c for c in _effective(rows)}
+    # A category leaves only once no label in it is still on.
+    for slug, cur in existing.items():
+        removed = slug in deletes
+        if cur["parent"] or not (removed or (slug in switched_off and cur["enabled"])):
+            continue
+        # ``after`` already files a label of a removed category under Admin, so ask the rows.
+        if any(
+            c["enabled"] and slug in (c["parent"], rows.get(s, {}).get("parent"))
+            for s, c in after.items()
+        ):
+            raise _err("category_has_labels", slug)
+
+    was_on = _enabled_in(list(existing.values()))
+    now_on = _enabled_in(list(after.values()))
+    gone = (was_on - now_on) | deletes | switched_off
+
     with ms.transaction():
-        for uid, slug, label, enabled, sort in upserts:
+        for uid, slug, label, enabled, sort, parent, hint in upserts:
             ms.execute(
                 "INSERT INTO email_category_taxonomy "
-                "(user_id, slug, label, enabled, sort, updated_at) "
-                "VALUES (%s, %s, %s, %s, %s, NOW()) "
+                "(user_id, slug, label, enabled, sort, parent, hint, updated_at) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, NOW()) "
                 "ON CONFLICT (user_id, slug) DO UPDATE SET "
                 "label = EXCLUDED.label, enabled = EXCLUDED.enabled, sort = EXCLUDED.sort, "
-                "updated_at = NOW()",
-                (uid, slug, label, enabled, sort),
+                "parent = EXCLUDED.parent, hint = EXCLUDED.hint, updated_at = NOW()",
+                (uid, slug, label, enabled, sort, parent, hint),
             )
         for slug in patch.deletes:
             # SCOPE-EXEMPT: email_category_taxonomy is per-user settings (no scope column).
@@ -313,8 +462,23 @@ def put_taxonomy(user_id: str, patch) -> list[dict]:
                 "DELETE FROM email_category_taxonomy WHERE user_id = %s AND slug = %s",
                 (user_id, slug),
             )
-        for slug in sweep_slugs:
-            _sweep_slug_to_other(ms, user_id, slug)
+            # Its folders stay in the mailboxes; an open question about one goes.
+            # SCOPE-EXEMPT: the caller's own settings rows.
+            ms.execute(
+                "DELETE FROM email_mailbox_folder WHERE user_id = %s AND slug = %s",
+                (user_id, slug),
+            )
+            # Its switched-off labels move to Admin.
+            # SCOPE-EXEMPT: the caller's own settings rows.
+            ms.execute(
+                "UPDATE email_category_taxonomy SET parent = %s, updated_at = NOW() "
+                "WHERE user_id = %s AND parent = %s",
+                (_NEW_LABEL_PARENT, user_id, slug),
+            )
+        for slug in sorted(gone):
+            # A label's mail falls back to its category, a category's to "not sure".
+            parent = (after.get(slug) or existing.get(slug) or {}).get("parent")
+            _sweep_slug(ms, user_id, slug, parent if parent in now_on else "other")
 
     config.invalidate_email_taxonomy_cache(user_id)
     return load_taxonomy(user_id)
@@ -343,8 +507,6 @@ def put_rules(user_id: str, rules) -> list[dict]:
             raise _err("rule_unknown_category", r.category)
         prepared.append((user_id, r.rule_id, int(r.priority), match, r.category, bool(r.enabled)))
 
-    import json
-
     with ms.transaction():
         # SCOPE-EXEMPT: email_classification_rule is per-user settings (no scope column).
         ms.execute("DELETE FROM email_classification_rule WHERE user_id = %s", (user_id,))
@@ -357,6 +519,176 @@ def put_rules(user_id: str, rules) -> list[dict]:
             )
     config.invalidate_email_taxonomy_cache(user_id)
     return list_rules(user_id)
+
+
+# Both before what the page writes (50, 100); an address before its company.
+_SENDER_PRIORITY = {"sender": -20, "sender_domain": -10}
+_SENDER_AND_WORDS = -30  # before a rule for the sender alone
+_WORDS_PRIORITY = 50  # as the page writes
+
+
+def can_rule(value: str) -> bool:
+    """Whether an address or domain fits in a rule."""
+    return bool(value) and len(value) <= _MAX_MATCH_ENTRY
+
+
+def add_sender_rule(
+    user_id: str, *, sender: str = "", domain: str = "", slug: str, by_move: bool = True
+) -> str:
+    """Always sort this address, or everyone at this domain, to ``slug``. One rule per
+    address or domain: a new decision replaces the old. ``by_move=False``: said in words or
+    made by hand, so the page doesn't say it was made by a move."""
+    field = "sender" if sender else "sender_domain"
+    value = (sender or domain).strip().lower()
+    if not can_rule(value) or (field == "sender" and "@" not in value):
+        raise _err("no_rule_possible")
+    kind = "sender" if sender else "domain"
+    prefix = "moved_" if by_move else "own_"
+    rule_id = prefix + hashlib.sha256(f"{kind}:{value}".encode()).hexdigest()[:12]
+    ms = config.get_metadata_store()
+    with ms.transaction():
+        # SCOPE-EXEMPT: email_classification_rule is per-user settings (no scope column).
+        rows = ms.fetch_all(
+            "SELECT rule_id, match FROM email_classification_rule WHERE user_id = %s "
+            "AND rule_id <> %s",
+            (user_id, rule_id),
+        )
+        left = len(rows or [])
+        for row in rows or []:
+            left -= _take_out(ms, user_id, row, field, value)
+        if left >= _MAX_RULES:
+            raise _err("too_many_rules", f"max {_MAX_RULES}")
+        _upsert_rule(ms, user_id, rule_id, _SENDER_PRIORITY[field], {field: [value]}, slug)
+    config.invalidate_email_taxonomy_cache(user_id)
+    return rule_id
+
+
+def clean_match(match: dict) -> dict:
+    """The conditions that say something, trimmed, addresses and domains in lower case.
+    422 if none is left or one is too large."""
+    out: dict = {}
+    for field, values in (match or {}).items():
+        if isinstance(values, list):
+            values = [v.strip() for v in values if isinstance(v, str) and v.strip()]
+            if field in _SENDER_PRIORITY:
+                values = [v.lower() for v in values]
+            values = list(dict.fromkeys(values))
+        if values:
+            out[field] = values
+    _validate_match(out)
+    return out
+
+
+def add_rule(user_id: str, *, match: dict, slug: str) -> list[str]:
+    """Add what the user said or typed as rules, leaving the others; the ids of those made.
+
+    Senders alone become one rule per address or company. Anything else is one rule,
+    split if it names both addresses and domains, which would otherwise both have to hold.
+    """
+    match = clean_match(match)
+    if slug == "other" or slug not in enabled_slugs(user_id):
+        raise _err("unknown_category", slug)
+    senders = {f: match.pop(f) for f in _SENDER_PRIORITY if f in match}
+    ms = config.get_metadata_store()
+    with ms.transaction():
+        if not match:
+            return [
+                add_sender_rule(
+                    user_id,
+                    slug=slug,
+                    by_move=False,
+                    **{"sender" if field == "sender" else "domain": value},
+                )
+                for field, values in senders.items()
+                for value in values
+            ]
+        parts = [{**match, f: v} for f, v in senders.items()] or [match]
+        priority = _SENDER_AND_WORDS if senders else _WORDS_PRIORITY
+        ids = [_put_own_rule(ms, user_id, part, slug, priority) for part in parts]
+    config.invalidate_email_taxonomy_cache(user_id)
+    return ids
+
+
+def _condition(match: dict) -> dict:
+    """What a rule asks for, whatever the order and case it was written in."""
+    return {
+        f: sorted({str(v).strip().lower() for v in vs}) if isinstance(vs, list) else vs
+        for f, vs in match.items()
+        if vs
+    }
+
+
+def _put_own_rule(ms, user_id: str, match: dict, slug: str, priority: int) -> str:
+    """The same condition said twice is one rule; the newer place wins."""
+    same = _condition(match)
+    rule_id = "own_" + hashlib.sha256(json.dumps(same, sort_keys=True).encode()).hexdigest()[:12]
+    # SCOPE-EXEMPT: email_classification_rule is per-user settings (no scope column).
+    others = ms.fetch_all(
+        "SELECT rule_id, match FROM email_classification_rule WHERE user_id = %s AND rule_id <> %s",
+        (user_id, rule_id),
+    )
+    left = len(others or [])
+    for row in others or []:
+        # The same condition made elsewhere would keep the old place as a further label.
+        if isinstance(row["match"], dict) and _condition(row["match"]) == same:
+            # SCOPE-EXEMPT: the caller's own settings row.
+            ms.execute(
+                "DELETE FROM email_classification_rule WHERE user_id = %s AND rule_id = %s",
+                (user_id, row["rule_id"]),
+            )
+            left -= 1
+    if left >= _MAX_RULES:
+        raise _err("too_many_rules", f"max {_MAX_RULES}")
+    _upsert_rule(ms, user_id, rule_id, priority, match, slug)
+    return rule_id
+
+
+def _upsert_rule(ms, user_id: str, rule_id: str, priority: int, match: dict, slug: str) -> None:
+    ms.execute(
+        "INSERT INTO email_classification_rule "
+        "(user_id, rule_id, priority, match, category, enabled, updated_at) "
+        "VALUES (%s, %s, %s, %s::jsonb, %s, TRUE, NOW()) "
+        "ON CONFLICT (user_id, rule_id) DO UPDATE SET match = EXCLUDED.match, "
+        "category = EXCLUDED.category, priority = EXCLUDED.priority, enabled = TRUE, "
+        "updated_at = NOW()",
+        (user_id, rule_id, priority, json.dumps(match), slug),
+    )
+
+
+def _take_out(ms, user_id: str, row: dict, field: str, value: str) -> int:
+    """Take ``value`` out of a rule that only lists such values, else the old place would
+    come back as a further label. Returns 1 if the rule is gone."""
+    match = row["match"] if isinstance(row["match"], dict) else {}
+    values = match.get(field) or []
+    kept = [v for v in values if str(v).strip().lower() != value]
+    if len(kept) == len(values) or any(v for k, v in match.items() if k != field):
+        return 0
+    if kept:
+        # SCOPE-EXEMPT: the caller's own settings row.
+        ms.execute(
+            "UPDATE email_classification_rule SET match = %s::jsonb, updated_at = NOW() "
+            "WHERE user_id = %s AND rule_id = %s",
+            (json.dumps({**match, field: kept}), user_id, row["rule_id"]),
+        )
+        return 0
+    # SCOPE-EXEMPT: the caller's own settings row.
+    ms.execute(
+        "DELETE FROM email_classification_rule WHERE user_id = %s AND rule_id = %s",
+        (user_id, row["rule_id"]),
+    )
+    return 1
+
+
+def switch_rule(user_id: str, rule_id: str, enabled: bool) -> bool:
+    """Turn one rule on or off; False if the user has no such rule."""
+    # SCOPE-EXEMPT: email_classification_rule is per-user settings (no scope column).
+    row = config.get_metadata_store().fetch_one(
+        "UPDATE email_classification_rule SET enabled = %s, updated_at = NOW() "
+        "WHERE user_id = %s AND rule_id = %s RETURNING rule_id",
+        (enabled, user_id, rule_id),
+    )
+    config.invalidate_email_taxonomy_cache(user_id)
+    return row is not None
 
 
 def list_rules(user_id: str) -> list[dict]:
@@ -395,16 +727,22 @@ _IMAP_SOURCE_SUBQUERY = (
 )
 
 
-def _sweep_slug_to_other(ms, user_id: str, slug: str) -> None:
+def _sweep_slug(ms, user_id: str, slug: str, target: str) -> None:
     if slug == "other":
         return
     # SCOPE-EXEMPT: owner-only sweep of the caller's own imap signals (user_id +
     # own-source subquery); the scope column governs cross-household read visibility,
     # not this owner-scoped reclassify write.
     ms.execute(
-        "UPDATE signals SET category = 'other' "
+        "UPDATE signals SET category = %s "
         f"WHERE user_id = %s AND category = %s AND {_IMAP_SOURCE_SUBQUERY}",
-        (user_id, slug, user_id),
+        (target, user_id, slug, user_id),
+    )
+    # SCOPE-EXEMPT: the same rows of the caller's own mailboxes.
+    ms.execute(
+        "UPDATE signals SET extra_labels = array_remove(extra_labels, %s) "
+        f"WHERE user_id = %s AND %s = ANY(extra_labels) AND {_IMAP_SOURCE_SUBQUERY}",
+        (slug, user_id, slug, user_id),
     )
 
 
@@ -425,9 +763,10 @@ def reclassify(user_id: str, slug: str) -> dict:
     rules = load_rules(user_id)
     # SCOPE-EXEMPT: reads only the caller's own imap signals (user_id + own-source
     # subquery) for owner-scoped reclassification, not a household-visibility read.
+    # Not the mail the user put there.
     rows = ms.fetch_all(
         "SELECT signal_id, title FROM signals "
-        f"WHERE user_id = %s AND category = %s AND {_IMAP_SOURCE_SUBQUERY}",
+        f"WHERE user_id = %s AND category = %s AND NOT sorted_by_user AND {_IMAP_SOURCE_SUBQUERY}",
         (user_id, slug, user_id),
     )
     scanned = len(rows or [])
@@ -456,7 +795,8 @@ def reclassify(user_id: str, slug: str) -> dict:
             # SCOPE-EXEMPT: owner-scoped write — moves only the caller's own signals
             # (user_id) whose ids were gathered from the own-source read above.
             ms.execute(
-                "UPDATE signals SET category = %s WHERE user_id = %s AND signal_id = ANY(%s)",
+                "UPDATE signals SET category = %s, sort_rule_id = NULL "
+                "WHERE user_id = %s AND signal_id = ANY(%s)",
                 (target, user_id, ids),
             )
             moved += len(ids)

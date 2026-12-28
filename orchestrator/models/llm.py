@@ -27,6 +27,10 @@ class LLMResponse:
     text: str
     tool_calls: list[LLMToolCall] = field(default_factory=list)
     stop_reason: StopReason = "stop"
+    # Set only by OpenAILLM when the server rejected the request's JSON-schema grammar and the
+    # reply came from the same request sent again without it (LUM-975). Declared last and
+    # defaulted so positional LLMResponse(...) fakes keep working.
+    schema_rejected: bool = False
 
 
 @dataclass

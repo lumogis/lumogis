@@ -14,7 +14,7 @@ If you have a GitHub account, you may also use **GitHub Private vulnerability re
 
 ### Email reporting
 
-Email **lumogis@pm.me** (ProtonMail). This path is intended to stay available even when you cannot or prefer not to use GitHub.
+Email **[security@lumogis.ai](mailto:security@lumogis.ai)** (the mailbox is at Proton Mail). This path is intended to stay available even when you cannot or prefer not to use GitHub.
 
 Include in your message:
 
@@ -27,7 +27,7 @@ Include in your message:
 
 **Do not open a public GitHub issue** for undisclosed security bugs.
 
-We aim to acknowledge all reports within **48 hours**. After acknowledgement, we provide **status updates at least every 14 days** while remediation work is ongoing.
+We aim to acknowledge all reports within **7 days**. After acknowledgement, we provide **status updates at least every 14 days** while remediation work is ongoing.
 
 For **confirmed** vulnerabilities we target issuing a coordinated fix or advisory within **90 days** by default. Some fixes take longer when they span multiple components — we explain extensions and revised timelines rather than silently delaying.
 
@@ -75,7 +75,7 @@ We may still collaborate with authorities for **bad-faith** or **out-of-scope** 
 
 Your report may include contact details and reproduction materials. Access is limited to **maintainers triaging and fixing the issue**. We retain report content **only as long as reasonably necessary** to remediate and publish a coordinated disclosure, except where law requires otherwise.
 
-We currently use **`lumogis@pm.me`** for **both** vulnerability reports and **Code of Conduct** enforcement mail. They are handled under **different processes** — please put “**security:**” in the subject for vulnerability mail.
+Use **`security@lumogis.ai`** only for security problems. **Code of Conduct** reports go to `hello@lumogis.ai`. Both addresses reach the same mailbox, but the reports are handled under **different processes**.
 
 ## Scope
 

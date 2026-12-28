@@ -18,6 +18,7 @@ function baseProps() {
     onSend: vi.fn(),
     onSaveDraft: vi.fn(),
     onBack: vi.fn(),
+    onClose: vi.fn(),
   };
 }
 

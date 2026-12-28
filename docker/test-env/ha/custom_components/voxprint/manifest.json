@@ -1,0 +1,1 @@
+{"domain": "voxprint", "name": "Lumogis test stand-in for Voxprint", "version": "0.1.1", "documentation": "https://github.com/lumogis/lumogis", "codeowners": [], "requirements": [], "dependencies": ["conversation"], "after_dependencies": ["lumogis_test_satellite"], "iot_class": "local_push"}

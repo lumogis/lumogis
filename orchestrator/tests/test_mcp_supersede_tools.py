@@ -170,7 +170,12 @@ def test_update_observation_adds_before_archiving(monkeypatch):
         # the supersedes pointer must be threaded onto the new memory
         assert kw["metadata"]["supersedes"] == "m1"
         assert kw["bank"] == "coding"
-        return {"memory_id": "new1", "entity_ids": ["e"], "relation_ids": ["r"]}
+        return {
+            "memory_id": "new1",
+            "entity_ids": ["e"],
+            "relation_ids": ["r"],
+            "entities_skipped": False,
+        }
 
     monkeypatch.setattr(mcp_write, "add_memory", fake_add)
     monkeypatch.setattr(
@@ -198,6 +203,7 @@ def test_update_observation_adds_before_archiving(monkeypatch):
         "new_memory_id": "new1",
         "entity_ids": ["e"],
         "relation_ids": ["r"],
+        "entities_skipped": False,
     }
     assert order[0] == "add"  # add BEFORE any archive
     assert order.index("fetch_edges") < order.index("archive_mem")

@@ -2,9 +2,9 @@
 # Copyright (C) 2026 Proptagon Pty Ltd
 """Entity merge engine: merge, record, undo (ADR 234, LUM-965).
 
-One engine for every merge (member, review queue, admin route, automatic
-dedup). It has two halves so the member write path (``services/entity_edit``)
-can run it inside its own transaction:
+One engine for every merge (member, review queue, admin route). It has two halves
+so the member write path (``services/entity_edit``) can run it inside its own
+transaction:
 
 * :func:`merge_in_transaction` — everything that must be atomic. It takes the
   member's advisory lock (the one rename and kind change use), writes one
@@ -27,7 +27,8 @@ is what makes each undo exact by construction: no later merge has moved rows
 onto or off the restored state. The restored entry gets back its id, name,
 other names, documents, links and shared copy; the survivor keeps what it
 gained since. An undone pair is written to ``known_distinct_entity_pairs`` so
-automatic dedup never merges the two again.
+the duplicate search never asks about the two again. The search itself merges
+nothing; the origin ``auto_dedup`` only marks older merges.
 
 Merges made before migration 083 have no record and cannot be undone
 (``CHANGELOG`` says so). The graph follows undo at the next reconcile pass
@@ -79,6 +80,14 @@ class MergeNotPersonal(ValueError):
     """Either row is not a personal source row (scope='personal', published_from NULL)."""
 
 
+# Record two entries as "not the same" (undo and split). Params: (user_id, a, b, a, b).
+DISTINCT_PAIR_INSERT_SQL = (
+    "INSERT INTO known_distinct_entity_pairs (user_id, entity_id_a, entity_id_b) "
+    "VALUES (%s, LEAST(%s::uuid, %s::uuid), GREATEST(%s::uuid, %s::uuid)) "
+    "ON CONFLICT DO NOTHING"
+)
+
+
 @dataclass
 class MergeOutcome:
     merge_id: str
@@ -107,6 +116,8 @@ class UndoOutcome:
     restored_scopes: list[str]
     winner_scopes_to_clear: list[str]
     skipped_rows: int = 0
+    # Household copies the undo took away: {"src_entity_id", "proj_entity_id"}.
+    retracted: list[dict] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -168,13 +179,13 @@ def _repoint_entity_edges(ms, winner_id: str, loser_id: str, user_id: str, merge
        existing loser->loser edge would relate the survivor to itself.
        Recorded in ``edges_archived``.
     2. **Duplicates are dropped**: an active loser edge whose repointed key
-       already exists as an ACTIVE winner edge. The whole row goes into
-       ``edges_dropped`` so undo can put it back.
+       (evidence included, LUM-1131) already exists as an ACTIVE winner edge. The
+       whole row goes into ``edges_dropped`` so undo can put it back.
     3. **The rest are repointed** with ``graph_projected_at = NULL`` and
        ``reconcile_attempts = 0``. ``id``, ``evidence_id`` and the temporal
        columns do not change. Recorded in ``edges_moved_src`` / ``_dst``.
     4. **Stragglers are counted, not guessed**: an active loser edge that
-       collides with an ARCHIVED winner edge is left alone (ADR 133/151).
+       collides with an ARCHIVED winner edge of the same evidence is left alone (ADR 133/151).
     """
     selfloops_archived = _n(
         ms,
@@ -203,12 +214,16 @@ def _repoint_entity_edges(ms, winner_id: str, loser_id: str, user_id: str, merge
         "          SELECT 1 FROM entity_edges w WHERE w.user_id = e.user_id "
         "            AND w.bank = e.bank AND w.src_entity_id = %s "
         "            AND w.dst_entity_id = e.dst_entity_id "
-        "            AND w.relation_type = e.relation_type AND w.valid_until IS NULL)) "
+        "            AND w.relation_type = e.relation_type "
+        "            AND w.evidence_id IS NOT DISTINCT FROM e.evidence_id "
+        "            AND w.valid_until IS NULL)) "
         "      OR (e.dst_entity_id = %s AND EXISTS ("
         "          SELECT 1 FROM entity_edges w WHERE w.user_id = e.user_id "
         "            AND w.bank = e.bank AND w.dst_entity_id = %s "
         "            AND w.src_entity_id = e.src_entity_id "
-        "            AND w.relation_type = e.relation_type AND w.valid_until IS NULL))) "
+        "            AND w.relation_type = e.relation_type "
+        "            AND w.evidence_id IS NOT DISTINCT FROM e.evidence_id "
+        "            AND w.valid_until IS NULL))) "
         "  RETURNING to_jsonb(e) AS j"
         "), rec AS ("
         "  UPDATE entity_merges SET edges_dropped = "
@@ -231,7 +246,8 @@ def _repoint_entity_edges(ms, winner_id: str, loser_id: str, user_id: str, merge
         "      SELECT 1 FROM entity_edges w WHERE w.user_id = e.user_id "
         "        AND w.bank = e.bank AND w.src_entity_id = %s "
         "        AND w.dst_entity_id = e.dst_entity_id "
-        "        AND w.relation_type = e.relation_type) "
+        "        AND w.relation_type = e.relation_type "
+        "        AND w.evidence_id IS NOT DISTINCT FROM e.evidence_id) "
         "  RETURNING e.id"
         "), rec AS ("
         "  UPDATE entity_merges SET edges_moved_src = "
@@ -251,7 +267,8 @@ def _repoint_entity_edges(ms, winner_id: str, loser_id: str, user_id: str, merge
         "      SELECT 1 FROM entity_edges w WHERE w.user_id = e.user_id "
         "        AND w.bank = e.bank AND w.dst_entity_id = %s "
         "        AND w.src_entity_id = e.src_entity_id "
-        "        AND w.relation_type = e.relation_type) "
+        "        AND w.relation_type = e.relation_type "
+        "        AND w.evidence_id IS NOT DISTINCT FROM e.evidence_id) "
         "  RETURNING e.id"
         "), rec AS ("
         "  UPDATE entity_merges SET edges_moved_dst = "
@@ -397,9 +414,11 @@ def merge_in_transaction(
     # (the winner's first-observed created_at is kept by design). Both record ids.
     relations_moved = _n(
         ms,
+        # Every link of the entry, also those a deleted member's kept document left on
+        # an entry that was given to this member.
         "WITH affected AS ("
         "  UPDATE entity_relations SET source_id = %s "
-        "  WHERE source_id = %s AND user_id = %s "
+        "  WHERE source_id = %s "
         "    AND NOT EXISTS ("
         "      SELECT 1 FROM entity_relations er2 "
         "      WHERE er2.source_id = %s "
@@ -412,18 +431,18 @@ def merge_in_transaction(
         "    coalesce((SELECT array_agg(id) FROM affected), '{}') "
         "  WHERE merge_id = %s RETURNING 1"
         ") SELECT count(*) AS n FROM affected",
-        (winner_id, loser_id, user_id, winner_id, merge_id),
+        (winner_id, loser_id, winner_id, merge_id),
     )
     relations_dropped = _n(
         ms,
         "WITH affected AS ("
-        "  DELETE FROM entity_relations WHERE source_id = %s AND user_id = %s RETURNING *"
+        "  DELETE FROM entity_relations WHERE source_id = %s RETURNING *"
         "), rec AS ("
         "  UPDATE entity_merges SET relations_dropped = "
         "    coalesce((SELECT jsonb_agg(to_jsonb(a)) FROM affected a), '[]'::jsonb) "
         "  WHERE merge_id = %s RETURNING 1"
         ") SELECT count(*) AS n FROM affected",
-        (loser_id, user_id, merge_id),
+        (loser_id, merge_id),
     )
 
     # Sessions: record which contained the loser (and whether the winner was
@@ -715,7 +734,7 @@ def merge_entities(
     Raises ``ValueError`` (same id, missing or staged), :class:`MergeNotPersonal`,
     :class:`MergeChangesSharing` (non-member origin), ``RuntimeError`` on a SQL
     failure (rolled back, nothing fired). A lock wait over 5 s propagates as
-    ``psycopg2.errors.LockNotAvailable`` (dedup treats that as "try next run").
+    ``psycopg2.errors.LockNotAvailable``.
     """
     if winner_id == loser_id:
         raise ValueError(f"winner_id and loser_id must differ (got {winner_id!r})")
@@ -758,6 +777,40 @@ def merge_entities(
 # ---------------------------------------------------------------------------
 
 
+def move_document_mentions_to_shared_copies(ms, user_id: str) -> None:
+    """Point the links of a member's shared documents at the shared copies of their entries.
+
+    For an account that is being deleted (LUM-188, inside its transaction): the private
+    entries go and the shared copies stay, so a kept document keeps naming its kept
+    entries. No graph prune mark: the private entries' graph nodes are deleted with them.
+    """
+    ms.execute(
+        # SCOPE-EXEMPT: the erased member's own links, documents and entries.
+        "UPDATE entity_relations er SET source_id = e.entity_id FROM entities e, file_index f "
+        "WHERE er.user_id = %s AND er.evidence_type = 'DOCUMENT' AND f.file_path = er.evidence_id "
+        "AND f.user_id = er.user_id AND f.scope = 'shared' "
+        "AND e.published_from = er.source_id AND e.scope = 'shared'",
+        (user_id,),
+    )
+
+
+def move_kept_entry_links(ms, *, kept_id: str, entry_id: str) -> None:
+    """Point a kept entry's links at the entry its new owner got (LUM-188).
+
+    The links come from documents the deleted member shared; they would go with the kept
+    row. They keep the deleted member's ``user_id``: the kept document is still filed under
+    it, and giving that document away or deleting it finds them there. The erasure sweep
+    keeps them because they lead to another member's entry. Inside the transfer's
+    transaction. ``entry_id`` is new, so no link can collide,
+    and the kept entry's graph node is deleted with it, so no prune mark.
+    """
+    ms.execute(
+        # SCOPE-EXEMPT: links of an entry whose owner is gone, whoever recorded them.
+        "UPDATE entity_relations SET source_id = %s WHERE source_id = %s",
+        (entry_id, kept_id),
+    )
+
+
 def move_mentions_in_transaction(
     ms,
     *,
@@ -773,6 +826,12 @@ def move_mentions_in_transaction(
     rest. Returns the number of rows that left ``from_id``. Raises
     :class:`services.entity_edit.MentionsNotFound` when any id is not a row of
     ``from_id`` for this member (nothing is written).
+
+    Also marks ``from_id`` for the graph prune (LUM-968): the source row gets
+    ``graph_prune_pending_at = clock_timestamp()`` and the graph's reconcile pass
+    prunes the moved links and clears the mark. Any writer that removes mentions
+    or typed edges from an entry without this function must set the mark itself,
+    or the graph keeps stale edges (``rg graph_prune_pending_at`` lists them all).
     """
     from services import entity_edit
 
@@ -834,7 +893,8 @@ def move_mentions_in_transaction(
     n = moved + dropped
     ms.execute(
         "UPDATE entities SET mention_count = GREATEST(1, mention_count - %s), "
-        "  version = version + 1, graph_projected_at = NULL, updated_at = NOW() "
+        "  version = version + 1, graph_projected_at = NULL, updated_at = NOW(), "
+        "  graph_prune_pending_at = clock_timestamp() "
         # SCOPE-EXEMPT: the member's own personal source row.
         "WHERE entity_id = %s AND user_id = %s",
         (n, from_id, user_id),
@@ -936,31 +996,36 @@ def undo_in_transaction(ms, *, merge_id: str, user_id: str, acted_by: str | None
     # loser is free; re-insert the dropped rows while their evidence is live.
     moved_back = _n(
         ms,
-        # SCOPE-EXEMPT: per-user undo transaction; every row is user_id-bound.
+        # SCOPE-EXEMPT: per-user undo transaction; the recorded links of the member's own entry.
         "WITH affected AS ("
         "  UPDATE entity_relations r SET source_id = %s::uuid "
-        "  WHERE r.user_id = %s AND r.id = ANY(%s) AND r.source_id = %s::uuid "
+        "  WHERE r.id = ANY(%s) AND r.source_id = %s::uuid "
         "    AND NOT EXISTS (SELECT 1 FROM entity_relations x WHERE x.source_id = %s::uuid "
         "      AND x.evidence_id = r.evidence_id AND x.relation_type = r.relation_type "
         "      AND x.user_id = r.user_id) RETURNING 1"
         ") SELECT count(*) AS n FROM affected",
-        (loser, user_id, list(rec["relations_moved"] or []), w, loser),
+        (loser, list(rec["relations_moved"] or []), w, loser),
     )
+    # A dropped link keeps its recorded user_id (a deleted member's, on an entry given to
+    # this one). The merging member's own rows get their current id: the record still has
+    # the one they had at the merge, which ``loser_row`` shows.
     reinserted = _n(
         ms,
         "WITH ins AS ("
         "  INSERT INTO entity_relations "
         "  SELECT (jsonb_populate_record(NULL::entity_relations, "
-        "           r || jsonb_build_object('user_id', %s::text, 'source_id', %s::text))).* "
+        "           r || jsonb_build_object('user_id', d.uid, 'source_id', %s::text))).* "
         # SCOPE-EXEMPT: entity_merges is per-member (no scope column); user_id-bound.
-        "  FROM entity_merges m, jsonb_array_elements(m.relations_dropped) r "
+        "  FROM entity_merges m, jsonb_array_elements(m.relations_dropped) r, "
+        "    LATERAL (SELECT CASE WHEN r->>'user_id' = m.loser_row->>'user_id' "
+        "      THEN %s::text ELSE r->>'user_id' END AS uid) d "
         "  WHERE m.merge_id = %s::uuid AND m.user_id = %s "
-        "    AND EXISTS (SELECT 1 FROM entity_relations live WHERE live.user_id = %s "
+        "    AND EXISTS (SELECT 1 FROM entity_relations live WHERE live.user_id = d.uid "
         "      AND live.evidence_id = r->>'evidence_id' "
         "      AND live.relation_type = r->>'relation_type') "
         "  ON CONFLICT DO NOTHING RETURNING 1"
         ") SELECT count(*) AS n FROM ins",
-        (user_id, loser, merge_id, user_id, user_id),
+        (loser, user_id, merge_id, user_id),
     )
     skipped += (rec["n_moved"] - moved_back) + (rec["n_dropped"] - reinserted)
 
@@ -1040,7 +1105,8 @@ def undo_in_transaction(ms, *, merge_id: str, user_id: str, acted_by: str | None
         "  WHERE e.user_id = %s AND e.id = ANY(%s) AND e.src_entity_id = %s "
         "    AND e.valid_until IS NULL AND NOT EXISTS (SELECT 1 FROM entity_edges x "
         "      WHERE x.user_id = e.user_id AND x.bank = e.bank AND x.src_entity_id = %s "
-        "        AND x.dst_entity_id = e.dst_entity_id AND x.relation_type = e.relation_type) "
+        "        AND x.dst_entity_id = e.dst_entity_id AND x.relation_type = e.relation_type "
+        "        AND x.evidence_id IS NOT DISTINCT FROM e.evidence_id) "
         "  RETURNING 1) SELECT count(*) AS n FROM affected",
         (loser, user_id, list(rec["edges_moved_src"] or []), w, loser),
     )
@@ -1053,7 +1119,8 @@ def undo_in_transaction(ms, *, merge_id: str, user_id: str, acted_by: str | None
         "  WHERE e.user_id = %s AND e.id = ANY(%s) AND e.dst_entity_id = %s "
         "    AND e.valid_until IS NULL AND NOT EXISTS (SELECT 1 FROM entity_edges x "
         "      WHERE x.user_id = e.user_id AND x.bank = e.bank AND x.dst_entity_id = %s "
-        "        AND x.src_entity_id = e.src_entity_id AND x.relation_type = e.relation_type) "
+        "        AND x.src_entity_id = e.src_entity_id AND x.relation_type = e.relation_type "
+        "        AND x.evidence_id IS NOT DISTINCT FROM e.evidence_id) "
         "  RETURNING 1) SELECT count(*) AS n FROM affected",
         (loser, user_id, list(rec["edges_moved_dst"] or []), w, loser),
     )
@@ -1061,9 +1128,11 @@ def undo_in_transaction(ms, *, merge_id: str, user_id: str, acted_by: str | None
         ms,
         # SCOPE-EXEMPT: per-user undo transaction; every row is user_id-bound.
         "WITH affected AS ("
-        "  UPDATE entity_edges SET valid_until = NULL, graph_projected_at = NULL, "
-        "    reconcile_attempts = 0 "
-        "  WHERE user_id = %s AND id = ANY(%s) AND valid_until IS NOT NULL "
+        # A relation whose memory was put aside since the merge stays put aside.
+        "  UPDATE entity_edges e SET graph_projected_at = NULL, reconcile_attempts = 0, "
+        "    valid_until = (SELECT mem.valid_until FROM memories mem "
+        "                   WHERE mem.id = e.evidence_id AND mem.user_id = e.user_id) "
+        "  WHERE e.user_id = %s AND e.id = ANY(%s) AND e.valid_until IS NOT NULL "
         "  RETURNING 1) SELECT count(*) AS n FROM affected",
         (user_id, list(rec["edges_archived"] or [])),
     )
@@ -1073,7 +1142,11 @@ def undo_in_transaction(ms, *, merge_id: str, user_id: str, acted_by: str | None
         "  INSERT INTO entity_edges "
         "  SELECT (jsonb_populate_record(NULL::entity_edges, "
         "           e || jsonb_build_object('user_id', %s::text, "
-        "                                   'graph_projected_at', NULL))).* "
+        "                                   'graph_projected_at', NULL, "
+        # Put aside since the merge: comes back as history, not as a current relation.
+        "                                   'valid_until', "
+        "             (SELECT mem.valid_until FROM memories mem "
+        "              WHERE mem.id = e->>'evidence_id' AND mem.user_id = m.user_id)))).* "
         # SCOPE-EXEMPT: entity_merges is per-member (no scope column); user_id-bound.
         "  FROM entity_merges m, jsonb_array_elements(m.edges_dropped) e "
         "  WHERE m.merge_id = %s::uuid AND m.user_id = %s "
@@ -1094,8 +1167,9 @@ def undo_in_transaction(ms, *, merge_id: str, user_id: str, acted_by: str | None
 
     # Projections: moved copies go back; dropped copies return verbatim (own id,
     # own published_from), so undo never shares an entry the member did not share.
-    # A copy the member unshared since (moved row gone) or a re-used slot
-    # (dropped row conflicts) is not put back and counts in skipped_rows.
+    # A dropped copy comes back only while the survivor still has one of that scope.
+    # A copy the member unshared since (moved row gone, or the survivor's) or a re-used
+    # slot (dropped row conflicts) is not put back and counts in skipped_rows.
     projections_moved = list(rec["projections_moved"] or [])
     projections_back = _n(
         ms,
@@ -1116,8 +1190,10 @@ def undo_in_transaction(ms, *, merge_id: str, user_id: str, acted_by: str | None
         # SCOPE-EXEMPT: entity_merges is per-member (no scope column); user_id-bound.
         "  FROM entity_merges m, jsonb_array_elements(m.projections_dropped) p "
         "  WHERE m.merge_id = %s::uuid AND m.user_id = %s "
+        "    AND EXISTS (SELECT 1 FROM entities s WHERE s.published_from = %s::uuid "
+        "      AND s.user_id = %s AND s.scope = p->>'scope') "
         "  ON CONFLICT DO NOTHING RETURNING 1) SELECT count(*) AS n FROM ins",
-        (user_id, merge_id, user_id),
+        (user_id, merge_id, user_id, w, user_id),
     )
     skipped += (len(projections_moved) - projections_back) + (
         int(rec.get("n_projections_dropped") or 0) - projections_reinserted
@@ -1143,12 +1219,7 @@ def undo_in_transaction(ms, *, merge_id: str, user_id: str, acted_by: str | None
         "ON CONFLICT DO NOTHING",
         (user_id, merge_id, user_id),
     )
-    ms.execute(
-        "INSERT INTO known_distinct_entity_pairs (user_id, entity_id_a, entity_id_b) "
-        "VALUES (%s, LEAST(%s::uuid, %s::uuid), GREATEST(%s::uuid, %s::uuid)) "
-        "ON CONFLICT DO NOTHING",
-        (user_id, w, loser, w, loser),
-    )
+    ms.execute(DISTINCT_PAIR_INSERT_SQL, (user_id, w, loser, w, loser))
 
     # Name rules: restore the member's rules for that name only if nothing
     # changed them since the merge.
@@ -1215,6 +1286,10 @@ def undo_in_transaction(ms, *, merge_id: str, user_id: str, acted_by: str | None
     )
     loser_scopes = [r["scope"] for r in ms.fetch_all(_PROJECTION_SCOPES_SQL, (loser, user_id))]
     winner_scopes = [r["scope"] for r in ms.fetch_all(_PROJECTION_SCOPES_SQL, (w, user_id))]
+    winner_scopes_to_clear = [s for s in loser_scopes if s not in winner_scopes]
+    retracted = _retract_unjustified_copies(ms, user_id, [w, loser])
+    if any(r["src_entity_id"] == loser for r in retracted):
+        loser_scopes = [s for s in loser_scopes if s != "shared"]
     for row in (restored, survivor):
         if row is not None:
             row["entity_id"] = str(row["entity_id"])
@@ -1230,9 +1305,40 @@ def undo_in_transaction(ms, *, merge_id: str, user_id: str, acted_by: str | None
         merged_at=rec["merged_at"],
         moved_relation_ids=list(rec["relations_moved"] or []),
         restored_scopes=loser_scopes,
-        winner_scopes_to_clear=[s for s in loser_scopes if s not in winner_scopes],
+        winner_scopes_to_clear=winner_scopes_to_clear,
         skipped_rows=max(0, int(skipped)),
+        retracted=retracted,
     )
+
+
+def _retract_unjustified_copies(ms, user_id: str, entity_ids: list[str]) -> list[dict]:
+    """Take back the household copies of ``entity_ids`` that no shared document justifies.
+
+    Inside the undo's transaction, so nobody sees them in between, whatever the graph
+    setting. Returns the refs of the copies deleted.
+    """
+    from services import document_entity_cascade
+
+    retract_ids, downgrade_ids = document_entity_cascade.plan_unjustified_entities(
+        ms, user_id, entity_ids
+    )
+    rows = []
+    if retract_ids:
+        rows = ms.fetch_all(
+            "DELETE FROM entities "
+            # SCOPE-EXEMPT: the member's own household copies.
+            "WHERE scope = 'shared' AND user_id = %s AND published_from = ANY(%s::uuid[]) "
+            "RETURNING published_from::text AS src_entity_id, entity_id::text AS proj_entity_id",
+            (user_id, retract_ids),
+        )
+    if downgrade_ids:
+        ms.execute(
+            "UPDATE entities SET share_origin = 'user', updated_at = NOW() "
+            # SCOPE-EXEMPT: the member's own household copies.
+            "WHERE scope = 'shared' AND user_id = %s AND published_from = ANY(%s::uuid[])",
+            (user_id, downgrade_ids),
+        )
+    return [dict(r) for r in rows]
 
 
 def after_undo_commit(outcome: UndoOutcome) -> None:
@@ -1256,6 +1362,20 @@ def after_undo_commit(outcome: UndoOutcome) -> None:
                 )
     except Exception:  # noqa: BLE001
         _log.exception("entity_merge: vector store unavailable after undo")
+    if outcome.retracted:
+        from services import document_entity_cascade
+        from services import document_purge
+
+        # Retries, leaves a copy shared again meanwhile, and does not raise.
+        ok, errors = document_purge._run_qdrant_entity_arm(
+            outcome.user_id, [], [ref["src_entity_id"] for ref in outcome.retracted]
+        )
+        if not ok:
+            _log.error("entity_merge: retracted points not deleted: %s", errors[-1])
+
+        document_entity_cascade.fire_entity_unshared(
+            user_id=outcome.user_id, target_scope="shared", refs=outcome.retracted
+        )
     for row in (outcome.restored_row, outcome.survivor_row):
         if not row:
             continue

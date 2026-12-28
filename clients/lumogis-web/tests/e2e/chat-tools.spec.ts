@@ -212,7 +212,9 @@ for (const vp of VIEWPORTS) {
         await page.getByRole("button", { name: "Chat options for Roof quote" }).first().click();
         await page.getByRole("dialog", { name: "Roof quote" }).getByRole("button", { name: "Pin", exact: true }).click();
       } else {
-        await page.getByRole("button", { name: "Pin Roof quote" }).first().click();
+        // With a mouse they are in its "⋯" menu (LUM-1095).
+        await page.getByRole("button", { name: "Actions for Roof quote" }).first().click();
+        await page.getByRole("menuitem", { name: "Pin", exact: true }).click();
       }
       await expect.poll(() => stub.putBodies).toEqual([{ pinned: true }]);
       await expect(page.getByTestId("pinned-chats").first()).toContainText("Pinned");

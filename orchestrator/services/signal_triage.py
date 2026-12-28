@@ -50,7 +50,9 @@ VALID_STATUSES: frozenset[str] = frozenset({"needs_you", "good_to_know", "snooze
 _SIGNALS_COLUMNS = (
     "signal_id, user_id, source_id, title, url, published_at, content_summary, "
     "entities, topics, importance_score, relevance_score, notified, created_at, "
-    "category, from_addr, from_display, scope, source_url, source_label, published_from"
+    "category, extra_labels, from_addr, from_display, reply_to, scope, source_url, source_label, "
+    "published_from, "
+    "sender_hidden"
 )
 
 # The per-caller triage LATERAL. Its single ``%s`` (the caller's user_id) is the
@@ -150,6 +152,23 @@ def _validate(status: str, snoozed_until: datetime | None) -> datetime | None:
     return snoozed_until
 
 
+def _pull_out_of_hiding(store, user_id: str, signal_ids: list[str], status: str) -> None:
+    """Un-hide messages the user explicitly asked to see again.
+
+    Mail from a hidden sender is reachable through search. Marking one "needs
+    you" or snoozing it is a request to be shown it, which the hidden mark would
+    otherwise swallow silently. The sender's rule is left alone.
+    """
+    if status not in ("needs_you", "snoozed") or not signal_ids:
+        return
+    # SCOPE-EXEMPT: owner-only write; only the owner has a hidden row.
+    store.execute(
+        "UPDATE signals SET sender_hidden = FALSE "
+        "WHERE user_id = %s AND signal_id = ANY(%s::uuid[]) AND sender_hidden",
+        (user_id, signal_ids),
+    )
+
+
 def set_triage(
     user_id: str,
     signal_id: str,
@@ -189,6 +208,7 @@ def set_triage(
         # RETURNING always yields a row on success; a None here means the write did
         # not land (should not happen) — surface as a missing signal rather than 500.
         raise TriageSignalMissing("triage upsert returned no row")
+    _pull_out_of_hiding(store, user_id, [str(signal_id)], status)
     return row
 
 
@@ -297,6 +317,7 @@ def set_triage_bulk(
         "FROM visible v LEFT JOIN upserted u ON u.signal_id = v.signal_id"
     )
     rows = store.fetch_all(sql, (ids, *visible_params, user_id, status, normalised))
+    _pull_out_of_hiding(store, user_id, [str(r["signal_id"]) for r in rows or []], status)
     return list(rows or [])
 
 

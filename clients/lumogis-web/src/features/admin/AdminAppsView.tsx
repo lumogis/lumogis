@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Settings → Apps (admin, LUM-1061, LUM-1045 D4): every optional part of Lumogis
-// with an honest status. The only switch is the knowledge graph's, and it lives on
-// its own page: this page links there rather than keeping a second switch. Real
+// with an honest status. The only switches are the knowledge graph's, web search's and the text cleaner's,
+// and each lives on its own page: this page links there rather than keeping a second switch. Real
 // off switches for the other parts are LUM-462's.
 
 import { useQuery } from "@tanstack/react-query";
@@ -32,10 +32,25 @@ const PARTS: Record<AppPartId, { name: string; line: string; href?: string }> = 
     href: "/settings/knowledge-graph",
   },
   voice: { name: "Voice", line: "Speak instead of typing, in chat and in email." },
+  web_search: { name: "Web search", line: "Look things up on the web from chat", href: "/settings/web-search" },
+  home_assistant: {
+    name: "Home Assistant",
+    line: "Lumogis reads your home's state, logbook and cameras to answer questions about the house.",
+    href: "/settings/home-assistant",
+  },
+  text_cleaner: {
+    name: "Text cleaner",
+    line: "Hides names and numbers in a question before it goes online, at the level Online AI, cleaned.",
+    href: "/settings/text-cleaner",
+  },
 };
 
+/** Parts with a Turn on and a Turn off on their own page. */
+const SWITCHED: ReadonlySet<AppPartId> = new Set(["knowledge_graph", "web_search", "text_cleaner"]);
+
 function actionLabel(part: AdminAppPart): string {
-  if (part.id === "knowledge_graph") return part.status === "not_set_up" ? "Turn on" : "Manage";
+  if (SWITCHED.has(part.id)) return part.status === "not_set_up" ? "Turn on" : "Manage";
+  if (part.id === "home_assistant") return part.status === "not_set_up" ? "Set up" : "Manage";
   return part.status === "set_up" ? "Open" : "Set up";
 }
 
@@ -56,7 +71,8 @@ function PartRow({ part }: { part: AdminAppPart }): JSX.Element {
           <Link
             to={meta.href}
             aria-label={`${actionLabel(part)}: ${meta.name}`}
-            className="inline-flex min-h-9 items-center text-sm text-accent-text underline underline-offset-2 pointer-coarse:min-h-[44px]"
+            data-testid="settings-apps-action"
+            className="inline-flex min-h-9 items-center justify-center text-sm text-accent-text underline underline-offset-2 pointer-coarse:min-h-[44px] pointer-coarse:min-w-[44px]"
           >
             {actionLabel(part)}
           </Link>
@@ -64,8 +80,14 @@ function PartRow({ part }: { part: AdminAppPart }): JSX.Element {
       </div>
       {part.id === "voice" && part.status === "not_installed" ? (
         <Collapsible>
-          <CollapsibleTrigger className="text-sm text-accent-text underline underline-offset-2">How to add it</CollapsibleTrigger>
+          <CollapsibleTrigger
+            data-testid="settings-apps-howto"
+            className="inline-flex min-h-9 items-center text-sm text-accent-text underline underline-offset-2 pointer-coarse:min-h-[44px]"
+          >
+            How to add it
+          </CollapsibleTrigger>
           <CollapsibleContent className="pt-2 text-sm text-muted-foreground">
+            {/* The guide link sits inside a sentence, so it keeps its text size (WCAG 2.5.8 inline exception). */}
             <p className="m-0">
               Voice runs a small speech engine on this computer; your audio never leaves it. Whoever runs the
               server switches it on in the install's settings file and restarts Lumogis. The steps are in the{" "}

@@ -37,6 +37,13 @@ const TYPE_LABELS: Record<string, string> = {
   // LUM-758. The prefs matrix lists every notification type for every user, so an
   // admin-only type still needs a label here or the raw slug renders.
   egress_allowlist_widened: "New mail host allowed",
+  // LUM-1038: the Monday line on which chat questions went online. Never sent through ntfy.
+  privacy_weekly: "What went online (weekly)",
+  // LUM-1120: every member sees this editor, but only admins receive speaker approvals.
+  speaker_request: "Speaker approvals (admins only)",
+  speaker_answered_you: "A speaker gave you a personal answer",
+  speaker_wrong_person: "A speaker took someone for another person (admins)",
+  speaker_token_ended: "Speakers need a new token (admins)",
 };
 
 // Plain names for the three places a notification can go. "Browser" is the browsers

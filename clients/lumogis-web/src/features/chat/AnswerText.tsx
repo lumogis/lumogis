@@ -12,6 +12,7 @@
 import { Component, memo, useMemo, type ReactNode, type Ref } from "react";
 import { marked, type Token } from "marked";
 
+import { linksKey, planEntryLinks, type EntryRef, type PlannedLink } from "./entryLinks";
 import { renderTokens } from "./markdownTokens";
 
 /** `breaks: true` keeps a single newline inside a paragraph as a line break, as before. */
@@ -40,15 +41,35 @@ class AnswerTextBoundary extends Component<{ text: string; children: ReactNode }
 }
 
 /** Finished blocks never change, so a streamed token re-renders only the last one. */
-const Block = memo(function Block({ token, index }: { token: Token; index: number }): JSX.Element {
-  return <>{renderTokens([token], `b${index}.`)}</>;
-}, (a, b) => a.index === b.index && a.token.raw === b.token.raw);
+const Block = memo(function Block({
+  token,
+  index,
+  links,
+}: {
+  token: Token;
+  index: number;
+  links?: PlannedLink[];
+}): JSX.Element {
+  // The leaf counter is made fresh on every render, so it always starts at 0 (LUM-1037).
+  const ctx = links !== undefined && links.length > 0 ? { planned: links, leaf: { n: 0 } } : undefined;
+  return <>{renderTokens([token], `b${index}.`, ctx)}</>;
+}, (a, b) => a.index === b.index && a.token.raw === b.token.raw && linksKey(a.links) === linksKey(b.links));
 
-function Blocks({ text, rootRef }: { text: string; rootRef?: Ref<HTMLDivElement> }): JSX.Element {
+function Blocks({
+  text,
+  rootRef,
+  entryRefs,
+}: {
+  text: string;
+  rootRef?: Ref<HTMLDivElement>;
+  entryRefs?: readonly EntryRef[];
+}): JSX.Element {
   const tokens = useMemo(() => lexAnswer(text), [text]);
+  // Planned once the answer is final (the page passes no refs while it streams).
+  const plan = useMemo(() => planEntryLinks(tokens, entryRefs ?? []), [tokens, entryRefs]);
   return (
     <div ref={rootRef} className="flex flex-col gap-3">
-      {tokens.map((t, i) => (t.type === "space" ? null : <Block key={i} token={t} index={i} />))}
+      {tokens.map((t, i) => (t.type === "space" ? null : <Block key={i} token={t} index={i} links={plan.get(i)} />))}
     </div>
   );
 }
@@ -58,10 +79,19 @@ function Blocks({ text, rootRef }: { text: string; rootRef?: Ref<HTMLDivElement>
  * plain prop, not `ref`: the repo is on React 18, where `ref` is not a prop of a function
  * component. When the boundary shows its plain-text fallback the ref stays null.
  */
-export function AnswerText({ text, rootRef }: { text: string; rootRef?: Ref<HTMLDivElement> }): JSX.Element {
+export function AnswerText({
+  text,
+  rootRef,
+  entryRefs,
+}: {
+  text: string;
+  rootRef?: Ref<HTMLDivElement>;
+  /** LUM-1037: names Core sent for this answer; links are placed in plain text only. */
+  entryRefs?: readonly EntryRef[];
+}): JSX.Element {
   return (
     <AnswerTextBoundary text={text}>
-      <Blocks text={text} rootRef={rootRef} />
+      <Blocks text={text} rootRef={rootRef} entryRefs={entryRefs} />
     </AnswerTextBoundary>
   );
 }

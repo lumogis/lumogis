@@ -11,10 +11,12 @@
 # Then set in .env (see .env.example "Speech-to-text" section):
 #   STT_BACKEND=whisper_sidecar
 #   STT_SIDECAR_URL=http://lumogis-stt:8000
-#   STT_MODEL=Systran/faster-whisper-base.en
+#   STT_MODEL=Systran/faster-whisper-small.en
 #
 # The sidecar exposes an OpenAI-compatible transcription API at
-# POST /v1/audio/transcriptions and a liveness probe at GET /health.
+# POST /v1/audio/transcriptions, an OpenAI-compatible speech API at POST /v1/audio/speech
+# (spoken answers, TTS_BACKEND=speaches, LUM-1042) and a liveness probe at GET /health.
+# Both models live in this one container: turning spoken answers off is TTS_BACKEND=none.
 # The orchestrator whisper_sidecar adapter targets STT_SIDECAR_URL using
 # a SSRF-safe LAN-only URL policy by default.
 #
@@ -36,8 +38,9 @@ services:
     # Speaches 0.8 does not install a model by itself; Core installs STT_MODEL through
     # POST /v1/models/{id} (LUM-995). Revisit when a stable Speaches 0.9 ships
     # preload_models that does not exit on a failed download.
-    # Model sizes (approximate CPU RAM): tiny ~390 MB, base ~740 MB, small ~2.3 GB,
-    #   medium ~4.7 GB, large-v2/large-v3 ~9.8 GB.
+    # Peak CPU RAM in 8-bit (int8, set below), measured: base.en ~0.4 GB, small.en ~0.9 GB.
+    #   medium and large need much more. docker-compose.override.yml can set another
+    #   precision (WHISPER__COMPUTE_TYPE), for example with a CUDA image.
     # Language-specific (.en) models are slightly faster for English-only audio.
     #
     # No API key on the Docker network: any container on it can ask this sidecar to
@@ -49,6 +52,8 @@ services:
       # only, never audio). HF_HUB_OFFLINE=1 is not set: it would block the install
       # POST itself, which downloads through the same client.
       HF_HUB_DISABLE_TELEMETRY: "1"
+      # 8-bit: less memory and faster on a CPU, with no worse recognition (LUM-1213).
+      WHISPER__COMPUTE_TYPE: "int8"
     volumes:
       # Named volume — persists downloaded model weights across container rebuilds.
       # Reclaim disk: docker volume rm lumogis_lumogis_stt_models

@@ -22,8 +22,13 @@ class StreamEvent:
       a tool call).
     - ``model``: ``content`` is the model the loop actually ran (sent only when it
       differs from the requested one).
+
+    LUM-1037 adds ``entries``: ``content`` is ``""`` and ``data`` is
+    ``{"entities": [{"entity_id", "text"}, ...]}``. It is the last event of a saved Lumogis
+    Web answer that finished and named an entry the asker can see; only the api_v1 turn
+    recorder produces it. A consumer that does not know it ignores it.
     """
 
-    type: Literal["text", "tool_status", "error", "cut_off", "thinking", "step", "model"]
+    type: Literal["text", "tool_status", "error", "cut_off", "thinking", "step", "model", "entries"]
     content: str
     data: dict | None = None

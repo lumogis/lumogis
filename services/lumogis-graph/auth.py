@@ -2,24 +2,22 @@
 # Copyright (C) 2026 Proptagon Pty Ltd
 """Auth for the KG service.
 
-Lumogis is single-user by default and self-hosted. The KG service has THREE
-distinct authentication surfaces:
+Sign-in is always required (LUM-31, ADR 383); `AUTH_ENABLED` in the environment is
+ignored. The KG service has THREE distinct authentication surfaces:
 
-  1. `/webhook`, `/context`, and `/tools/*` — Core-to-KG capability invokes.
+  1. `/webhook`, `/context`, `/erase-member`, and `/tools/*` — Core-to-KG calls.
      Bearer token guarded by `GRAPH_WEBHOOK_SECRET` (see `routes/tools.py`,
-     `routes/webhook.py`, `routes/context.py`). NOT gated by this middleware.
+     `routes/webhook.py`, `routes/context.py`, `routes/erase_member.py`).
+     NOT gated by this middleware.
   2. `/mcp` — external MCP clients. Gated **in this module**
-     (`auth_middleware`, LUM-915): with `AUTH_ENABLED=true` it needs a Core
-     **access** JWT (`MCP_AUTH_TOKEN` is refused); with auth off, the
-     `MCP_AUTH_TOKEN` shared secret when it is set, open as `"default"` when
-     it is not. The verified caller is carried to the tools in a ContextVar
+     (`auth_middleware`, LUM-915): it needs a Core **access** JWT
+     (`MCP_AUTH_TOKEN` is refused). The verified caller is carried to the tools in a ContextVar
      (`current_mcp_user`); tools never take a `user_id` argument.
-  3. `/health`, `/capabilities`, `/mgm`, `/graph/*`, `/kg/*`, `/codegraph/*` —
-     operator and viz routes, reached from the operator's browser on a trusted
-     network or via Core's reverse proxy. Unauthenticated by default.
-     Operators opt in to JWT auth with `AUTH_ENABLED=true` and
-     `AUTH_SECRET=...`; the same access JWT Core mints is then accepted, with
-     the same `typ` and `tv` checks (`_verify_token`).
+  3. `/health`, `/capabilities`, `/graph/*`, `/kg/*`, `/codegraph/*` —
+     operator routes, reached on a trusted network or via Core's reverse
+     proxy. All but `/health` and `/capabilities` need the access JWT Core
+     mints, checked with `AUTH_SECRET` and the same `typ` and `tv` rules
+     (`_verify_token`). Without `AUTH_SECRET` every token is refused.
 
 Reachability (recorded in LUM-915): in the household overlay the graph service
 is reachable by compose-network siblings only (Caddy routes `/mcp/*` to Core;
@@ -31,7 +29,8 @@ client-set, so it is defence in depth, not authentication.
 
 This module exposes `UserContext`, `get_user`, and an `auth_middleware` that
 mirrors Core's behaviour just well enough to keep `request.state.user.user_id`
-always populated (defaulting to `"default"` for self-hosted single-user mode).
+always populated (`"default"` on the paths this middleware does not gate). The
+branches for the retired sign-in-off mode are reached by unit tests only.
 """
 
 import hmac
@@ -47,6 +46,17 @@ from starlette.concurrency import run_in_threadpool
 
 _log = logging.getLogger(__name__)
 
+# Test seam, the twin of Core's ``auth._env_switch_for_tests``: a module attribute,
+# so no environment setting can switch sign-in off (LUM-31).
+_env_switch_for_tests: bool = False
+
+
+def auth_enabled() -> bool:
+    """Always ``True`` outside the unit tests."""
+    if _env_switch_for_tests:
+        return os.environ.get("AUTH_ENABLED", "false").strip().lower() == "true"
+    return True
+
 
 @dataclass
 class UserContext:
@@ -57,16 +67,14 @@ class UserContext:
     """Role mirror from Core's JWT (Phase 3).
 
     The KG service does not run its own users table — it trusts Core's
-    JWT ``role`` claim. When ``AUTH_ENABLED=false`` we synthesise an
-    admin context so the open-by-default dev experience is preserved.
-    When ``AUTH_ENABLED=true`` we copy the role straight off the
+    JWT ``role`` claim, copied straight off the
     decoded token (defaulting to ``"user"`` for tokens minted before
     Phase 2 added the claim).
     """
 
 
 class TokenCheckUnavailable(Exception):
-    """The ``users.token_version`` lookup failed (Postgres down). Maps to 503."""
+    """The ``tv`` or ``sid`` lookup failed (Postgres down). Maps to 503."""
 
 
 # The verified caller of the current ``/mcp`` request (LUM-915). Set by
@@ -130,7 +138,7 @@ async def _mcp_caller(request: Request) -> UserContext | JSONResponse:
     presented = request.headers.get("Authorization", "").removeprefix("Bearer ").strip()
     shared = os.environ.get("MCP_AUTH_TOKEN", "").strip()
 
-    if os.environ.get("AUTH_ENABLED", "false").lower() == "true":
+    if auth_enabled():
         if not presented:
             return JSONResponse(status_code=401, content={"error": "missing token"})
         try:
@@ -143,15 +151,11 @@ async def _mcp_caller(request: Request) -> UserContext | JSONResponse:
             if not _mcp_token_warned:
                 _mcp_token_warned = True
                 _log.warning(
-                    "KG /mcp: MCP_AUTH_TOKEN presented but AUTH_ENABLED=true; "
-                    "only a Core access JWT is accepted"
+                    "KG /mcp: MCP_AUTH_TOKEN presented; only a Core access JWT is accepted"
                 )
             return JSONResponse(
                 status_code=401,
-                content={
-                    "error": "MCP_AUTH_TOKEN is not accepted when AUTH_ENABLED=true; "
-                    "present a Core access JWT"
-                },
+                content={"error": "MCP_AUTH_TOKEN is not accepted; present a Core access JWT"},
             )
         return JSONResponse(status_code=401, content={"error": "invalid token"})
 
@@ -163,9 +167,9 @@ async def _mcp_caller(request: Request) -> UserContext | JSONResponse:
 
 
 async def auth_middleware(request: Request, call_next):
-    """No-op when AUTH_ENABLED=false. Enforces Bearer token when true.
+    """Enforce a Core access JWT.
 
-    `/webhook`, `/context`, `/health`, `/capabilities`, and `/tools/*` always
+    `/webhook`, `/context`, `/erase-member`, `/health`, `/capabilities`, and `/tools/*` always
     pass through with a default `UserContext`; their own auth is enforced
     inside the route handler so unauthenticated misconfiguration fails
     closed at the right boundary instead of leaking through here.
@@ -174,9 +178,9 @@ async def auth_middleware(request: Request, call_next):
     caller is set in a ContextVar for the duration of the request and reset in
     ``finally``.
 
-    ``/mgm``, ``/graph/assets/*``, every ``/kg/*`` path and mutating
-    ``/graph/*`` / ``/codegraph/*`` calls require ``role == 'admin'`` when
-    ``AUTH_ENABLED=true`` (``_requires_admin``). A failed ``token_version``
+    Every ``/kg/*`` path and mutating
+    ``/graph/*`` / ``/codegraph/*`` calls require ``role == 'admin'``
+    (``_requires_admin``). A failed ``token_version``
     lookup is a 503, not a 401.
     """
     path = request.url.path
@@ -191,12 +195,12 @@ async def auth_middleware(request: Request, call_next):
         finally:
             _MCP_CALLER.reset(reset)
 
-    open_paths = ("/webhook", "/context", "/health", "/capabilities")
+    open_paths = ("/webhook", "/context", "/erase-member", "/health", "/capabilities")
     if path.startswith(open_paths) or path.startswith("/tools/"):
         request.state.user = UserContext()
         return await call_next(request)
 
-    if not os.environ.get("AUTH_ENABLED", "false").lower() == "true":
+    if not auth_enabled():
         request.state.user = UserContext()
         return await call_next(request)
 
@@ -226,9 +230,8 @@ async def auth_middleware(request: Request, call_next):
 
 
 def _requires_admin(request: Request) -> bool:
-    """Return True for paths that must be admin-only when AUTH_ENABLED=true.
+    """Return True for paths that must be admin-only.
 
-    /mgm and its /graph/assets/* scripts are the operator's graph management UI.
     Every /kg/* path (Core's twins of these routes are all admin-only) and every
     mutating call under /graph/ and /codegraph/ (backfill, reindex, ...) change
     shared graph state. Reads (``GET``/``HEAD``/``OPTIONS``) under /graph/ stay
@@ -239,8 +242,6 @@ def _requires_admin(request: Request) -> bool:
     ``routes/codegraph.py::_require_admin``) is a second layer on top of it.
     """
     path = request.url.path
-    if path.startswith(("/mgm", "/graph/assets/")):
-        return True
     if path == "/kg" or path.startswith("/kg/"):
         return True
     if path.startswith(("/graph/", "/codegraph/")) and request.method.upper() not in (
@@ -311,27 +312,61 @@ def _token_version_ok(payload: dict) -> bool:
     return int(row["token_version"]) == tv_claim
 
 
+def _require_sid_revocation_check() -> bool:
+    """Source of truth: ``require_sid_revocation_check`` in ``orchestrator/auth.py``."""
+    return os.environ.get("LUMOGIS_REQUIRE_SID_REVOCATION_CHECK", "true").strip().lower() not in (
+        "false",
+        "0",
+        "no",
+    )
+
+
+def _session_family_live(payload: dict) -> bool:
+    """Reject a token whose sign-in has ended (LUM-955).
+
+    Mirrors Core's ``services/auth_sessions.py::session_family_state``: the
+    session row the ``sid`` claim names must belong to this user, and its
+    refresh family must still have a live row. A token without ``sid`` passes,
+    as in Core. No cache, and a failed lookup raises ``TokenCheckUnavailable``,
+    for the reasons given in ``_token_version_ok``.
+    """
+    sid = payload.get("sid")
+    if not _require_sid_revocation_check() or not isinstance(sid, str):
+        return True
+    import config
+
+    try:
+        row = config.get_metadata_store().fetch_one(
+            "SELECT EXISTS ("
+            "SELECT 1 FROM auth_sessions f "
+            "WHERE f.family_id = s.family_id AND f.revoked_at IS NULL"
+            ") AS family_live "
+            "FROM auth_sessions s WHERE s.id = %s AND s.user_id = %s",
+            (sid, payload.get("sub")),
+        )
+    except Exception as exc:
+        _log.warning("KG auth: session lookup failed exc_type=%s", type(exc).__name__)
+        raise TokenCheckUnavailable from None
+    return row is not None and bool(row["family_live"])
+
+
 def _verify_token(token: str) -> dict | None:
     """Decode a Core **access** JWT using AUTH_SECRET. Returns payload dict or None.
 
-    The one verifier for every authenticated graph path (``/mgm``,
-    ``/graph/*``, ``/kg/*``, ``/codegraph/*``, ``/mcp``). A future path (for
-    example a LUM-960 cookie path) must call this, not decode again. Checks:
+    The one verifier for every authenticated graph path (``/graph/*``,
+    ``/kg/*``, ``/codegraph/*``, ``/mcp``). A future path must call this, not
+    decode again. Checks:
     signature, expiry, ``typ == "access"`` (LUM-885, security audit #2 AUTH-002:
     a refresh JWT, or a token without ``typ``, is rejected even when signed
-    with the same secret) and ``tv`` against ``users.token_version`` (LUM-915).
+    with the same secret), ``tv`` against ``users.token_version`` (LUM-915) and
+    ``sid`` against ``auth_sessions`` (LUM-955).
 
     Blocks on Postgres, so async callers use ``run_in_threadpool``. Raises
-    ``TokenCheckUnavailable`` when the ``tv`` lookup fails.
-
-    Core's optional ``sid`` revocation check
-    (``LUMOGIS_REQUIRE_SID_REVOCATION_CHECK``, default off,
-    ``orchestrator/auth.py`` ``jwt_revocation_failure_reason``) is not mirrored;
-    mirror it here if Core turns it on by default.
+    ``TokenCheckUnavailable`` when a lookup fails.
     """
     secret = os.environ.get("AUTH_SECRET", "")
     if not secret:
-        _log.warning("AUTH_ENABLED=true but AUTH_SECRET is not set on KG service")
+        _log.warning("AUTH_SECRET is not set on the KG service: every token is refused")
         return None
     try:
         payload = jwt.decode(token, secret, algorithms=["HS256"])
@@ -342,5 +377,8 @@ def _verify_token(token: str) -> dict | None:
         return None
     if not _token_version_ok(payload):
         _log.debug("KG auth: rejected token with stale or missing tv")
+        return None
+    if not _session_family_live(payload):
+        _log.debug("KG auth: rejected token of an ended session")
         return None
     return payload

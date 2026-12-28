@@ -77,6 +77,13 @@ class _Reg:
 
 
 @pytest.fixture(autouse=True)
+def _house_connected(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests pin the base tool list's identity; with Home Assistant connected the base
+    is every tool, as before LUM-908 (``test_house_tools.py`` covers the house-off lists)."""
+    monkeypatch.setattr("services.house.connection.house_available", lambda: True)
+
+
+@pytest.fixture(autouse=True)
 def _clear_bearer_env(monkeypatch: pytest.MonkeyPatch) -> None:
     for k in list(os.environ.keys()):
         if k.startswith("LUMOGIS_CAPABILITY_BEARER_"):

@@ -299,14 +299,3 @@ def test_removing_a_missing_row_is_not_an_error(store):
     store()
 
     assert ext.remove(user_id=USER, logical_path="paperless://s/documents/999") is False
-
-
-def test_bulk_removal_reports_how_many_it_removed(store):
-    store()
-
-    removed = ext.remove_for_source(
-        user_id=USER,
-        logical_paths=[PAPERLESS, ATTACHMENT, "paperless://s/documents/999"],
-    )
-
-    assert removed == 2

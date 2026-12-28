@@ -42,18 +42,27 @@ import config
 
 
 class _LiveEntities:
-    """The pass's only Postgres read: ``SELECT entity_id, user_id FROM entities``."""
+    """The pass's Postgres reads: ``SELECT entity_id, user_id FROM entities`` and, per scoped
+    shared orphan, the teardown's row read (LUM-1083). These nodes are orphans, so no row."""
 
     def __init__(self, rows):
         self.rows = rows
 
     def fetch_all(self, sql, params=None):
+        if "FROM entity_merges" in sql:
+            return []
         assert "FROM entities" in sql
         return list(self.rows)
+
+    def fetch_one(self, sql, params=None):
+        assert "FROM entities" in sql
+        return None
 
 
 _SCAN = "RETURN id(e) AS nid, e.user_id AS uid"
 _DELETE = "UNWIND $rows AS r"
+# ``projection.delete_shared_entity_node`` (the teardown's delete, LUM-1083).
+_TEARDOWN = "MATCH (n:Entity) WHERE n.lumogis_id = $pid AND n.user_id = $uid"
 
 
 class _ScopedGraph:
@@ -70,6 +79,8 @@ class _ScopedGraph:
             return [r for r in rows if r.get("uid") in self._users]
         if cypher.startswith(_DELETE) and "DETACH DELETE n" in cypher:
             params["rows"] = [r for r in params.get("rows", []) if r.get("uid") in self._users]
+            return self._gs.query(cypher, params)
+        if cypher.startswith(_TEARDOWN) and params.get("uid") in self._users:
             return self._gs.query(cypher, params)
         raise AssertionError(f"unscoped query reached the live graph wrapper: {cypher[:80]!r}")
 
@@ -283,5 +294,25 @@ def test_live_gc_guard_never_blocks_shared_teardown(monkeypatch, live_graph):
         shared = gs.query("MATCH (n:Entity {user_id: $uid}) RETURN count(n) AS c", {"uid": uid})
         personal = gs.query("MATCH (n:Person {user_id: $uid}) RETURN count(n) AS c", {"uid": uid})
         assert int(shared[0]["c"]) == 0 and int(personal[0]["c"]) == 30
+    finally:
+        gs.query("MATCH (n {user_id: $uid}) DETACH DELETE n", {"uid": uid})
+
+
+def test_live_gc_scope_less_entity_survives_shared_only_and_goes_in_the_full_pass(
+    monkeypatch, live_graph
+):
+    """LUM-1083: a legacy ``:Entity`` with no ``scope`` is the full pass's, not the hourly one's."""
+    gs = live_graph
+    uid = f"itest-l-{uuid.uuid4().hex[:8]}"
+    try:
+        gs.query("MERGE (:Entity {lumogis_id: 'legacy1', user_id: $uid})", {"uid": uid})
+
+        hourly = _run_gc(monkeypatch, gs, [uid], live=_KEEP, shared_only=True)
+        assert hourly["orphans_found"] == 1 and hourly["deleted_ok"] == 0
+        assert _count(gs, uid, "legacy1") == 1
+
+        full = _run_gc(monkeypatch, gs, [uid], live=_KEEP)
+        assert full["deleted_ok"] == 1
+        assert _count(gs, uid, "legacy1") == 0
     finally:
         gs.query("MATCH (n {user_id: $uid}) DETACH DELETE n", {"uid": uid})

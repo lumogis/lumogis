@@ -6,10 +6,12 @@ Hermetic: a recording graph fake and a metadata-store fake that answers the
 writer's row read. The relabel against a real FalkorDB (same ``id(n)``, edges
 kept, the duplicate the converge prevents) is
 ``orchestrator/tests/integration/test_graph_entity_relabel_falkordb_live.py``.
+Also the stored name over a stale event name (LUM-1022).
 """
 
 from __future__ import annotations
 
+import re
 import threading
 from datetime import datetime
 from datetime import timezone
@@ -62,8 +64,10 @@ class _MS:
         self.executed: list[tuple[str, tuple | None]] = []
         self.reads = 0
         self.log: list[str] = []
+        self.sqls: list[str] = []
 
     def fetch_one(self, sql, params=None):
+        self.sqls.append(sql)
         self.reads += 1
         self.log.append("read")
         if self.fail_read:
@@ -86,12 +90,12 @@ def _row(kind="ORG", projected=None):
     }
 
 
-def _project(gs, ms, *, entity_type="PERSON", entity_id=E1, **kw):
+def _project(gs, ms, *, entity_type="PERSON", entity_id=E1, name="Meier Pharmacy", **kw):
     writer.project_entity(
         gs,
         entity_id=entity_id,
         entity_type=entity_type,
-        name="Meier Pharmacy",
+        name=name,
         evidence_id="doc-1",
         evidence_type="DOCUMENT",
         user_id=USER,
@@ -256,6 +260,53 @@ def test_converge_label_false_skips_converge():
     _project(gs, _MS(_row("ORG")), entity_type="ORG", converge_label=False)
     assert gs.queries() == []
     assert gs.calls[-1][0] == "create_node"
+
+
+# ── name authority (LUM-1022) ────────────────────────────────────────────────
+
+
+def _create_call(gs):
+    return [c for c in gs.calls if c[0] == "create_node"][-1]
+
+
+@pytest.mark.parametrize(
+    "kind, version, stored, event, label",
+    [
+        ("PERSON", 2, "Hans Meier", "Dr. Meier", ["Person"]),  # rename
+        ("ORG", 5, "Meier Pharmacy AG", "Meier Apotheke", ["Organisation"]),  # merge winner
+    ],
+    ids=["rename", "merge"],
+)
+def test_stored_name_overrides_stale_event_name(kind, version, stored, event, label):
+    gs = _GS()
+    ms = _MS({**_row(kind), "version": version, "name": stored})
+    _project(gs, ms, entity_type=kind, name=event)  # a late event carrying the old name
+    create = _create_call(gs)
+    assert create[2]["name"] == stored
+    assert create[1] == label
+    ((_sql, params),) = ms.executed
+    assert params == (E1, USER, kind, version)
+
+
+def test_no_row_falls_back_to_event_name():
+    gs = _GS()
+    _project(gs, _MS(None))
+    assert _create_call(gs)[2]["name"] == "Meier Pharmacy"
+
+
+@pytest.mark.parametrize("stored", ["", None])
+def test_empty_stored_name_falls_back_to_event_name(stored):
+    gs = _GS()
+    _project(gs, _MS({**_row("PERSON"), "name": stored}))
+    assert _create_call(gs)[2]["name"] == "Meier Pharmacy"
+
+
+def test_row_read_selects_name():
+    ms = _MS(_row("PERSON"))
+    _project(_GS(), ms)
+    head = re.split(r"\bfrom\b", ms.sqls[0], maxsplit=1, flags=re.I)[0]
+    cols = [c.strip().lower() for c in re.sub(r"^\s*select\s+", "", head, flags=re.I).split(",")]
+    assert "name" in cols
 
 
 # ── per-entity lock ──────────────────────────────────────────────────────────

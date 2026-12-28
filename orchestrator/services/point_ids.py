@@ -72,14 +72,25 @@ def email_attachment_chunk_point_id(
     )
 
 
-def caldav_signal_id(user_id: str, caldav_uid: str) -> str:
-    """Deterministic ``signal_id`` for a CalDAV event.
+def caldav_signal_id(user_id: str, caldav_uid: str, occurrence: str = "") -> str:
+    """Deterministic ``signal_id`` for one occurrence of a CalDAV event.
+
+    ``occurrence`` is the slot in a repeating series and ``""`` for a one-off
+    event. The start time is not part of the id, so a moved event keeps it. A UID is
+    chosen by whoever sent the invitation and never holds a NUL (the adapter strips
+    it), so no UID can be made to look like another event's UID and slot.
 
     The signal_processor (services/signal_processor.py) keys its Qdrant
     ``signals`` point id off ``signal_id`` opaquely; namespacing here is
     sufficient to namespace the downstream point id.
     """
-    return str(uuid.uuid5(_NS, f"caldav::{user_id}::{caldav_uid}"))
+    suffix = f"\x00{occurrence}" if occurrence else ""
+    return str(uuid.uuid5(_NS, f"caldav::{user_id}::{caldav_uid}{suffix}"))
+
+
+def signal_point_id(signal_id: str) -> str:
+    """Point id of a signal's own (personal) vector, as ``signal_processor`` writes it."""
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"signal::{signal_id}"))
 
 
 def note_conversation_point_id(user_id: str, note_id: str) -> str:
@@ -91,3 +102,8 @@ def note_conversation_point_id(user_id: str, note_id: str) -> str:
     ``session::`` prefixes produced by ``session_conversation_point_id``.
     """
     return str(uuid.uuid5(_NS, f"capture-note::{user_id}::{note_id}"))
+
+
+def note_link_point_id(user_id: str, capture_id: str, url: str) -> str:
+    """Deterministic point id for a page read from a link saved in a note (LUM-1102)."""
+    return str(uuid.uuid5(_NS, f"note-link::{user_id}::{capture_id}::{url}"))

@@ -29,6 +29,10 @@ gen = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(gen)
 
 
+# lumogis-stt, searxng and lumogis-cleaner have their own test_release_compose_*.py.
+_PROFILED = ("falkordb", "lumogis-graph", "lumogis-stt", "searxng", "lumogis-cleaner")
+
+
 def _build_doc() -> dict:
     base_path = _ROOT / "docker-compose.yml"
     base = yaml.safe_load(base_path.read_text(encoding="utf-8"))
@@ -36,6 +40,8 @@ def _build_doc() -> dict:
         base,
         gen.load_graph_overlays(base_path.parent),
         gen.load_stt_overlay(base_path.parent),
+        gen.load_websearch_overlay(base_path.parent),
+        gen.load_cleaner_overlay(base_path.parent),
     )
 
 
@@ -79,20 +85,14 @@ def test_other_optional_services_are_still_dropped(doc):
     assert "librechat" not in doc["services"]
     assert "mongodb" not in doc["services"]
     unprofiled_extra = [
-        n
-        for n, s in doc["services"].items()
-        if s.get("profiles") and n not in ("falkordb", "lumogis-graph", "lumogis-stt")
+        n for n, s in doc["services"].items() if s.get("profiles") and n not in _PROFILED
     ]
     assert unprofiled_extra == []
 
 
 def test_no_service_outside_the_graph_carries_a_profile(doc):
     for name, svc in doc["services"].items():
-        if name not in (
-            "falkordb",
-            "lumogis-graph",
-            "lumogis-stt",
-        ):  # stt: test_release_compose_stt
+        if name not in _PROFILED:
             assert not svc.get("profiles"), name
 
 

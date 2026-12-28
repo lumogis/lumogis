@@ -8,7 +8,8 @@ import userEvent from "@testing-library/user-event";
 import { ApiClient } from "../../../src/api/client";
 import { AccessTokenStore } from "../../../src/api/tokens";
 import { AuthProvider } from "../../../src/auth/AuthProvider";
-import { AdminAuditView } from "../../../src/features/admin/AdminAuditView";
+import { MemoryRouter } from "react-router-dom";
+import { AdminAuditView, ChatRouteHiddenNote } from "../../../src/features/admin/AdminAuditView";
 import { jsonResponse } from "../../helpers/jsonResponse";
 import { seedSignedInDevice } from "../../helpers/signedInDevice";
 
@@ -164,5 +165,23 @@ describe("AdminAuditView", () => {
     expect(screen.getByText("action.executed")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /^hide$/i }));
     expect(screen.queryByText("action.executed")).toBeNull();
+  });
+});
+
+
+describe("AdminAuditView — where chat answers were made (LUM-1038)", () => {
+  it("the note says what is left out, what shows the counts and that a download still has it", () => {
+    render(
+      <MemoryRouter>
+        <ChatRouteHiddenNote />
+      </MemoryRouter>,
+    );
+    const note = screen.getByTestId("audit-chat-route-note");
+    expect(note).toHaveTextContent("leaves out where this member's chat answers were made");
+    expect(within(note).getByRole("link", { name: "What went online" })).toHaveAttribute(
+      "href",
+      "/settings/online?view=household",
+    );
+    expect(note).toHaveTextContent("A download of this member's data still includes it.");
   });
 });

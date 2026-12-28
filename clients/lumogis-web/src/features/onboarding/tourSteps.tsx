@@ -23,7 +23,7 @@ import {
   WelcomeStep,
 } from "./TourStepBodies";
 
-export type HandoffTarget = "/documents" | "/settings/models" | "/settings/phone";
+export type HandoffTarget = "/documents" | "/settings/privacy" | "/settings/phone";
 
 export interface TourStepProps {
   /** True while the completion PATCH is in flight — handoff buttons join the disabled set. */

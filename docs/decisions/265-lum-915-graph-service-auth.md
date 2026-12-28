@@ -5,7 +5,9 @@
 **Last updated:** 2026-11-16
 **Decided by:** claude-opus-5-5 (exploration (LUM-915))
 **Finalised by:** verification 2026-11-16 (claude-opus-5-5)
-**Related:** [ADR 017](017-mcp-token-user-map.md) (Core is the only MCP token authority), [ADR 035](035-kg-graph-proxy-service-bearer-fail-closed.md) (graph service fail-closed), [ADR 243](243-lum-885-account-state-token-cascade.md) (`typ`-separated JWTs, `tv` bump on every account-state change), [ADR 229](229-lum-855-kg-agpl-relicence.md) and [ADR 239](239-lum-855-kg-publication-as-built.md) (the Knowledge Graph is AGPL and public)
+**Related:** [ADR 017](017-mcp-token-user-map.md) (Core is the only MCP token authority), [ADR 035](035-kg-graph-proxy-service-bearer-fail-closed.md) (graph service fail-closed), [ADR 243](243-lum-885-account-state-token-cascade.md) (`typ`-separated JWTs, `tv` bump on every account-state change), ADR 229 and [ADR 239](239-lum-855-kg-publication-as-built.md) (the Knowledge Graph is AGPL and public)
+
+ADR 229 is kept outside this repository; [ADR 239](239-lum-855-kg-publication-as-built.md) says what shipped.
 
 ## Context
 
@@ -45,3 +47,4 @@ Every authenticated path in the graph service, `/mcp` included, goes through one
 - 2026-11-16: Revised during plan review (round 1) — Context corrected (PyJWT is already in the image through `mcp`; the phantom `/api/graph` admin prefixes; the SDK Host / Origin guard). Decision extended: admin rule on the real write paths, 503 on lookup failure, lookup off the event loop, MCP backfill single-flight and refused while `GRAPH_ADMIN_TOKEN` is set. The core decision (one verifier with `tv`, caller from the JWT, keep graph `/mcp`) is unchanged.
 - 2026-11-16: Finalised by verification — implementation confirmed decision (`agent/lum-915`; `make test-kg` 401 passed, `make compose-test-kg` 397 passed)
 - 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-25: links to ADR 229 became plain text; that record is no longer in this repository (no change to the decision).

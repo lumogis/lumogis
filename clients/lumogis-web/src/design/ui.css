@@ -38,6 +38,9 @@
 /*
  * shadcn's semantic colours point at the Lumogis tokens, which already switch for
  * dark mode and are locked to WCAG AA by tests/design/contrast.test.ts.
+ *
+ * LUM-1081: the focus ring (`--ring`) is drawn at full strength: no `ring-ring/NN`
+ * (tests/design/focusRing.test.ts). `--scrim` is the backdrop behind a dialog, sheet or alert.
  */
 :root {
   --background: var(--lumogis-bg);
@@ -59,6 +62,7 @@
   --border: var(--lumogis-border);
   --input: var(--lumogis-field-border);
   --ring: var(--lumogis-accent-ink);
+  --scrim: var(--lumogis-scrim);
   --accent-text: var(--lumogis-accent-text);
   /* The current place in navigation: soft amber behind accent-text (tokenContrast pair). */
   --accent-soft: var(--lumogis-accent-soft);
@@ -91,6 +95,7 @@
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  --color-scrim: var(--scrim);
   --color-accent-text: var(--accent-text);
   --color-accent-soft: var(--accent-soft);
   --color-field: var(--field);
@@ -108,7 +113,7 @@
   *,
   ::before,
   ::after {
-    @apply border-border outline-ring/50;
+    @apply border-border outline-ring;
   }
 }
 

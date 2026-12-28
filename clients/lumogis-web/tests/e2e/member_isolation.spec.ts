@@ -14,7 +14,7 @@
 // Ollama), and ingest embeds before it inserts into `file_index`, so a real upload never becomes
 // a document row there. `seedPersonalDocumentRow` (e2e-postgres.ts) writes the zero-chunk row
 // directly. Upload and ask is covered by the route-mocked ingest_upload_progress, documents and
-// document_chat specs, and ingest itself by pytest. Giving the lane an embedder is Later in
+// library_attachment specs, and ingest itself by pytest. Giving the lane an embedder is Later in
 // LUM-1011.
 //
 // What this spec does NOT prove, on purpose (the vacuous-test principle): the access rule itself.

@@ -16,6 +16,7 @@ the appliance's ``env.rs`` (omit the ``default`` owner vars when
 from __future__ import annotations
 
 import db_default_user_remap as remap
+import pytest
 
 
 class _FakeCursor:
@@ -33,6 +34,9 @@ class _FakeCursor:
 
     def fetchone(self):
         return self._results.pop(0) if self._results else None
+
+    def fetchall(self):
+        return []
 
 
 class _FakeConn:
@@ -122,21 +126,26 @@ def test_post_bootstrap_remap_helper_invokes_script(monkeypatch):
 
 
 class _RecordingCursor(_FakeCursor):
-    def __init__(self, results: list, log: list[str]):
+    def __init__(self, results: list, log: list[str], users: list):
         super().__init__(results)
         self._log = log
+        self._users = users
+
+    def fetchall(self):
+        return list(self._users)
 
     def execute(self, sql, *args, **kwargs):  # noqa: D401
         self._log.append(" ".join(str(sql).split()))
 
 
 class _RecordingConn(_FakeConn):
-    def __init__(self, results: list):
+    def __init__(self, results: list, users: list | None = None):
         super().__init__(results)
         self.sql: list[str] = []
+        self._users = users or []
 
     def cursor(self):
-        return _RecordingCursor(self._results, self.sql)
+        return _RecordingCursor(self._results, self.sql, self._users)
 
 
 def _setup_env(monkeypatch):
@@ -180,15 +189,39 @@ def test_m1_a_missing_table_is_not_an_error(monkeypatch):
     _setup_env(monkeypatch)
     conn = _RecordingConn([(None,)])
     assert remap._resolve_target_user_id(conn) is None
-    assert len(conn.sql) == 1  # only the to_regclass guard ran; no query on the missing table
+    assert not any("FROM instance_setup" in q for q in conn.sql)
 
 
-def test_m1_not_used_when_sign_in_is_off(monkeypatch):
+@pytest.mark.parametrize("value", ["false", None])
+def test_m1_used_whatever_auth_enabled_says(monkeypatch, value):
+    """LUM-31: an old ``AUTH_ENABLED=false`` must not strand the rows."""
     _setup_env(monkeypatch)
-    monkeypatch.setenv("AUTH_ENABLED", "false")
-    conn = _RecordingConn([(1,), None])  # users table exists, users is empty -> dev no-op
-    assert remap._resolve_target_user_id(conn) == "__DEV_NOOP__"
-    assert not any("instance_setup" in q for q in conn.sql)
+    if value is None:
+        monkeypatch.delenv("AUTH_ENABLED")
+    else:
+        monkeypatch.setenv("AUTH_ENABLED", value)
+    monkeypatch.setenv("INBOX_OWNER_USER_ID", "default")
+    conn = _RecordingConn([("instance_setup",), ("setup-admin-id",)])
+    assert remap._resolve_target_user_id(conn) == "setup-admin-id"
+
+
+# --- LUM-31: the only account of the install -----------------------------------
+
+
+@pytest.mark.parametrize(
+    ("users", "target"),
+    [
+        ([("u1", "a@home.lan", "admin", False)], "u1"),
+        ([("u1", "a@home.lan", "admin", True)], None),  # disabled
+        ([("u1", "a@home.lan", "user", False)], None),  # not an admin
+        ([("u1", "a@home.lan", "admin", False), ("u2", "b@home.lan", "user", False)], None),
+        ([], None),
+    ],
+)
+def test_only_admin_tier(monkeypatch, users, target):
+    _setup_env(monkeypatch)
+    conn = _RecordingConn([(None,), (1,)], users)  # no instance_setup; users table exists
+    assert remap._resolve_target_user_id(conn) == target
 
 
 def test_post_bootstrap_remap_helper_survives_sys_exit(monkeypatch):

@@ -2,7 +2,7 @@
 # Copyright (C) 2026 Proptagon Pty Ltd
 """Unsubscribe + sender-suppression routes (LUM-697).
 
-Three surfaces:
+Four surfaces:
 
 * ``GET  /api/v1/email/subscriptions`` — the sender-grouped list. Note this is a
   different axis from the cleanup pass, which groups by *category*.
@@ -11,6 +11,8 @@ Three surfaces:
   posts senders only; a recipient never crosses the boundary inbound, and the
   approved payload is byte-for-byte the payload that sends.
 * ``GET|POST|DELETE /api/v1/email/sender-rules`` — standing ``hide`` rules.
+* ``GET /api/v1/email/hidden-mail`` and ``POST .../show`` — the mail those rules
+  hid, and the way back for a mailbox that has been removed with its rules.
 
 **No outbound HTTP.** ``https_uri`` is returned so the *browser* can follow it;
 nothing here fetches it. See ``cursor/adrs/email-unsubscribe.md``.
@@ -29,6 +31,7 @@ from actions.errors import PermanentActionError
 from actions.handlers.smtp_send import MAX_UNSUBSCRIBE_BATCH
 from auth import get_user
 from authz import require_user
+from csrf import require_same_origin
 from fastapi import APIRouter
 from fastapi import Depends
 from fastapi import HTTPException
@@ -176,6 +179,28 @@ class SenderRulesResponse(BaseModel):
     rules: list[SenderRuleRow] = []
 
 
+class HiddenMailRow(BaseModel):
+    source_id: str
+    # Empty when no message kept its mailbox's name.
+    name: str
+    count: int
+    removed: bool
+
+
+class HiddenMailResponse(BaseModel):
+    mailboxes: list[HiddenMailRow]
+
+
+class ShowHiddenMailRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source_id: str
+
+
+class ShowHiddenMailResponse(BaseModel):
+    shown: int
+
+
 @router.get(
     "/subscriptions", response_model=SubscriptionsResponse, dependencies=[Depends(require_user)]
 )
@@ -315,6 +340,31 @@ def clear_sender_rule(
     removed = email_sender_rules.clear_rule(user.user_id, source_id, from_addr)
     if not removed:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="not_found")
-    # Go-forward only: clearing a rule cannot resurface mail already hidden (no
-    # signals row, poll cursor advanced). LUM-711's backfill is the only path.
     return {"status": "cleared"}
+
+
+@router.get("/hidden-mail", response_model=HiddenMailResponse, dependencies=[Depends(require_user)])
+def list_hidden_mail(request: Request) -> HiddenMailResponse:
+    """How many of the caller's messages are hidden, per mailbox."""
+    rows = email_sender_rules.hidden_mail(get_user(request).user_id)
+    return HiddenMailResponse(mailboxes=[HiddenMailRow(**r) for r in rows])
+
+
+@router.post(
+    "/hidden-mail/show",
+    response_model=ShowHiddenMailResponse,
+    dependencies=[Depends(require_user), Depends(require_same_origin)],
+)
+def show_hidden_mail(request: Request, body: ShowHiddenMailRequest) -> ShowHiddenMailResponse:
+    """Bring back the hidden mail of a mailbox the caller has removed.
+
+    One 404 for a mailbox that still exists, one that is not the caller's and one
+    with nothing hidden, so the answer says nothing about other people's mailboxes.
+    """
+    user = get_user(request)
+    if not _rate_check(user.user_id):
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="rate_limited")
+    shown = email_sender_rules.show_mail_of_removed_mailbox(user.user_id, body.source_id)
+    if not shown:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="not_found")
+    return ShowHiddenMailResponse(shown=shown)

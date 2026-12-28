@@ -2,7 +2,7 @@
 # Copyright (C) 2026 Proptagon Pty Ltd
 """LUM-729 — do not let Lumogis quietly starve an external consumer of the mailbox.
 
-Organize moves classified mail out of `INBOX` into `Lumogis/<label>`. A paperless
+Organize moves classified mail out of `INBOX` into its category's folder. A paperless
 mail rule watches **one** folder, default `INBOX`. Both poll on their own clock,
 so whichever arrives first wins the message — and modelling the two defaults
 (Lumogis 900s, paperless 600s) with arbitrary phase, roughly **one message in
@@ -219,8 +219,8 @@ _MESSAGES = {
 #: message in INBOX on **every** provider, Gmail or not.
 ALTERNATIVE = (
     "Labels alone do not move mail, so paperless still receives everything. "
-    "You can also add a paperless mail rule for each Lumogis/<category> folder, "
-    "though that is one rule per category and goes stale when you rename one."
+    "You can also add a paperless mail rule for each folder Lumogis files mail into, "
+    "though that is one rule per folder and goes stale when you choose another one."
 )
 
 #: Undo is a real recovery path and the warning may say so — but it must not

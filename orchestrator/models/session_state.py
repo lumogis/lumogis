@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
@@ -29,6 +30,7 @@ class TransitionReason(Enum):
 class SessionTerminal(Enum):
     COMPLETED = "completed"
     MAX_TOOL_ROUNDS = "max_tool_rounds"
+    STOPPED = "stopped"  # LUM-1120: the caller's ``stop_when`` ended the loop after a tool round
 
 
 class ContinueSite(Enum):
@@ -61,6 +63,21 @@ class SessionParams:
     # LUM-1013: the request's capability tool routes, pinned here and set only around each
     # dispatch step (a ContextVar token must not span a ``yield`` of a streamed generator).
     oop_routes: Mapping[str, Any] | None = None
+    # LUM-878: the chat router's per-request tool guard (``services.routing.ToolRouteGuard``);
+    # None outside Lumogis Web chat.
+    route_guard: Any = None
+    # LUM-976: ``services.turn_taint.TurnProvenance`` built by the chat routes (which text the
+    # member wrote, which came from outside). ``None`` means every sensitive call asks.
+    provenance: Any = None
+    # LUM-907: the surface a turn runs on (``"ha_endpoint"`` for a Home Assistant speaker; None
+    # for Lumogis Web and every other caller) and the hook that turns a call the taint check
+    # forced, or that Ask mode refused, into a request on a member's phone. The hook gets
+    # (tool name, arguments, reason) and returns the tool message the model sees, or None.
+    surface: str | None = None
+    on_forced_call: Callable[[str, dict, str | None], str | None] | None = None
+    # LUM-1120: a speaker turn that will speak a fixed sentence ends the loop after a tool round
+    # instead of asking the model for text that is thrown away. None for Lumogis Web.
+    stop_when: Callable[[], bool] | None = None
 
 
 @dataclass(frozen=True)

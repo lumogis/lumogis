@@ -1,7 +1,7 @@
 # ADR 209: Forgot-password — phased recovery (copy, then email + operator SMTP + ALTCHA)
 **Status:** Finalised
 **Created:** 2026-08-08
-**Last updated:** 2026-08-09
+**Last updated:** 2026-12-25
 **Decided by:** exploration (LUM-65) (Grok 4.5); revised plan review (round 1), R2 (Opus 5)
 **Finalised by:** verification 2026-08-09 (Opus 5), after the P0 remediation proved the mechanism
 **Linear:** LUM-65
@@ -27,6 +27,8 @@ Ship password recovery in **two passes**:
 **Amendment (2026-08-09) — redeem is not gated on enablement.** `POST /password-reset/redeem` requires only `auth_enabled()`. Three of `email_reset_enabled()`'s four conjuncts (public origin, ALTCHA HMAC, passing Send test) are preconditions for *minting and sending* a link, not for redeeming one already delivered. Gating redeem on all four meant routine relay maintenance silently invalidated every outstanding link.
 
 **SMS is out of product scope for this ADR.** Cloud CAPTCHAs are rejected. Bundling an MTA in Lumogis Compose is rejected. Household mailbox SMTP is not the system mailer.
+
+**Amendment (2026-12-25) — a link dies with every account-wide sign-out.** The cancel moved from the password change into the one door of ADR 243 (`revoke_credentials_in_transaction`, whenever sessions are revoked), so "sign out everywhere", disabling, demotion and deletion cancel open links too, and the same function drops the reset mail still waiting for that address. `redeem` and `mint` lock the `users` row before the reset tables (the order a sign-out takes them) and refuse a disabled account with the same answer as a dead link. Unchanged on purpose: whoever still reads the member's mailbox can ask for a new link.
 
 ## Alternatives Considered
 
@@ -66,3 +68,4 @@ Ship password recovery in **two passes**:
 - 2026-08-09: **Reopened after finalisation.** A post-closure security review (adversarial second pass) and a high-effort code review found 13 further defects, three of them introduced by the remediation itself: a resolver differential that let a hostname's AAAA record bypass the SSRF guard, a `try/except` that could not un-abort a Postgres transaction (breaking CLI lockout recovery), and an expiry check on the wrong branch. All closed; amendments recorded above. The lesson is the one this ticket keeps teaching at successive layers: **the fakes model SQL faithfully and transaction semantics not at all**, so each round's green suite was structurally incapable of seeing that round's defect.
 - 2026-08-09: **Finalised** — P0s, P1s and P2s closed. Atomicity amended to `isolated_transaction()` on a dedicated connection, proved against a real Postgres; redeem de-gated from `email_reset_enabled()`; generalisation filed as LUM-816.
 - 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-25: Amended: every account-wide sign-out cancels open links and waiting reset mail; a disabled account can't redeem or get one.

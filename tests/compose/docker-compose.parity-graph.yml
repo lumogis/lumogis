@@ -8,7 +8,7 @@
 # daily stack on 8001) — LUM-929.
 #
 # Also (LUM-929): the KG's own environment is set here because it reads
-# `env_file: .env` — auth off, the parity webhook literal, FalkorDB, and Postgres
+# `env_file: .env` — the parity webhook literal, FalkorDB, and Postgres
 # as literals (the graph overlay interpolates ${POSTGRES_HOST:-postgres} from `.env`, which
 # a test-template `.env` points at 127.0.0.1:5433). The live tree is mounted at /app
 # so the shared `lumogis-graph:dev` image tag is never rebuilt.
@@ -24,7 +24,6 @@ services:
     ports:
       - "127.0.0.1:${KG_HOST_PORT:-8001}:8001"
     environment:
-      AUTH_ENABLED: "false"
       GRAPH_WEBHOOK_SECRET: parity-webhook-secret-not-real
       GRAPH_BACKEND: falkordb
       FALKORDB_URL: redis://falkordb:6379

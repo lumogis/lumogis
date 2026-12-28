@@ -14,6 +14,7 @@ which returns ``True`` for a missing row.
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 import uuid
@@ -65,6 +66,36 @@ def _insert_entity(ms, *, name, owner, scope="personal", published_from=None) ->
         (name, owner, scope, published_from),
     )
     return str(row["entity_id"])
+
+
+def live_falkordb_store(prefix: str):
+    """Yield a ``FalkorDBStore`` on a fresh per-test graph named ``<prefix><8 hex>`` (LUM-1083).
+
+    The one body behind every live FalkorDB graph fixture: connect to ``FALKORDB_URL``,
+    ping, skip (or fail under ``LUMOGIS_REQUIRE_INTEGRATION_DB=1``, via
+    ``require_postgres``) when it is unreachable, and delete the graph afterwards.
+    Each suite keeps its own fixture name and prefix and wraps this with
+    ``yield from live_falkordb_store("<prefix>")``.
+    """
+    from adapters.falkordb_store import FalkorDBStore
+
+    url = os.environ.get("FALKORDB_URL", "")
+    name = f"{prefix}{uuid.uuid4().hex[:8]}"
+    try:
+        if not url:
+            raise RuntimeError("FALKORDB_URL not set")
+        store = FalkorDBStore(url=url, graph_name=name)
+        if not store.ping():
+            raise RuntimeError("FalkorDB ping failed")
+    except Exception as exc:  # pragma: no cover - env-dependent
+        require_postgres(exc, what="FalkorDB")
+    try:
+        yield store
+    finally:
+        try:
+            store._graph().delete()
+        except Exception:
+            pass
 
 
 @pytest.fixture
@@ -129,6 +160,59 @@ def _version(ms, entity_id) -> int:
     return int(
         ms.fetch_one("SELECT version FROM entities WHERE entity_id = %s", (entity_id,))["version"]
     )
+
+
+# Relation type written for each evidence type (``services/entities.py``).
+_REL = {
+    "DOCUMENT": "MENTIONED_IN_DOCUMENT",
+    "SESSION": "MENTIONED_IN_SESSION",
+    "NOTE": "MENTIONED_IN_NOTE",
+    "MEMORY": "MENTIONED_IN_MEMORY",
+}
+
+
+def _rel(ms, uid, entity, evidence, *, rtype=None, etype="DOCUMENT") -> int:
+    """Insert one ``entity_relations`` row; returns its id.
+
+    ``rtype`` defaults to the relation type written for ``etype``.
+    """
+    row = ms.fetch_one(
+        "INSERT INTO entity_relations (source_id, relation_type, evidence_type, evidence_id, "
+        "user_id) VALUES (%s, %s, %s, %s, %s) RETURNING id",
+        (entity, rtype or _REL[etype], etype, evidence, uid),
+    )
+    return int(row["id"])
+
+
+def _doc(ms, owner, path, *, scope="personal", published_from=None) -> int:
+    """Insert one ``file_index`` row; returns its id."""
+    row = ms.fetch_one(
+        "INSERT INTO file_index (file_path, file_hash, file_type, chunk_count, user_id, "
+        "scope, published_from) VALUES (%s, %s, '.md', 1, %s, %s, %s) RETURNING id",
+        (path, "h-" + uuid.uuid4().hex, owner, scope, published_from),
+    )
+    return int(row["id"])
+
+
+def _chat(ms, owner, summary, *, scope="personal", published_from=None) -> str:
+    """Insert one ``sessions`` row with a summary; returns its id."""
+    sid = str(uuid.uuid4())
+    ms.execute(
+        "INSERT INTO sessions (session_id, summary, user_id, scope, published_from) "
+        "VALUES (%s, %s, %s, %s, %s)",
+        (sid, summary, owner, scope, published_from),
+    )
+    return sid
+
+
+def _session(ms, uid, *entities) -> str:
+    """Insert one ``sessions`` row naming ``entities``; returns its id."""
+    sid = str(uuid.uuid4())
+    ms.execute(
+        "INSERT INTO sessions (session_id, user_id, entity_ids) VALUES (%s, %s, %s)",
+        (sid, uid, [str(e) for e in entities]),
+    )
+    return sid
 
 
 @pytest.fixture

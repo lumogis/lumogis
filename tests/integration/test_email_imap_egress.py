@@ -297,6 +297,12 @@ def test_unlisted_hostname_variant_is_denied(imap_egress_stack):
 # real change and assert it IS applied. That is what distinguishes "correctly did
 # not reload" from "was never running".
 
+# NOT COVERED (LUM-572 plan, dropped in shipping): the `LUMOGIS_EGRESS_ALLOW_WATCH=0`
+# case. It needs a second stack lifecycle (the fixture is module-scoped with one env,
+# and the compose healthcheck branches on that variable). The flag's only effect is
+# the entrypoint skipping the watcher (docker/egress-proxy/entrypoint.sh), so the
+# risk is low; add a parameterised fixture if the watcher gains more switches.
+
 _ALLOW_FILE = "lumogis-email-imap.txt"
 # The watcher tests' settle IS the module invariant — one value, so the two cannot
 # drift apart and quietly disagree about how long "applied" takes (LUM-765).

@@ -138,6 +138,19 @@ def visible_filter(
     )
 
 
+def owned_or_visible_filter(user: UserContext, qualifier: str = "") -> tuple[str, tuple]:
+    """``(owner's own row) OR visible_filter`` for tables with a single shared row (LUM-1040).
+
+    ``visible_filter``'s personal arm is ``scope = 'personal' AND user_id = me``, so a
+    member whose ``allows_shared`` is false would lose sight of their **own** row once it
+    is ``shared`` (a project has no personal copy, unlike chats and notes). Same
+    ``qualifier`` contract as :func:`visible_filter`.
+    """
+    clause, params = visible_filter(user, qualifier=qualifier)
+    p = f"{qualifier}." if qualifier else ""
+    return (f"(({p}user_id = %s) OR {clause})", (user.user_id, *params))
+
+
 def not_hidden_sql(viewer_id: str, qualifier: str = "") -> tuple[str, tuple]:
     """Return ``(SQL clause, params)``: the entry is not hidden by ``viewer_id`` (LUM-966).
 

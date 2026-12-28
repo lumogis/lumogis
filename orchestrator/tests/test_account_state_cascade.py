@@ -27,6 +27,7 @@ from tests.test_password_reset_service import _ResetFakeStore
 import config
 from services import mcp_tokens as _mcp_tokens
 from services import password_reset
+from services import system_mail
 from services import users as users_svc
 
 pytest_plugins = ("tests.test_auth_phase1",)
@@ -161,7 +162,7 @@ def caches(monkeypatch):
 
     calls: dict[str, list] = {"tv": [], "sid": [], "perm": []}
     monkeypatch.setattr(auth, "invalidate_token_version_cache", lambda u: calls["tv"].append(u))
-    monkeypatch.setattr(auth, "invalidate_sid_cache", lambda s: calls["sid"].append(s))
+    monkeypatch.setattr(auth, "invalidate_session_family_cache", lambda f: calls["sid"].append(f))
     monkeypatch.setattr(permissions, "clear_cache_for_user", lambda u: calls["perm"].append(u))
     return calls
 
@@ -189,8 +190,10 @@ def test_set_disabled_still_revokes_everything(world, users_store, audits, cache
     users_store.stmt_log.clear()
     users_svc.set_disabled(world.M, True, by_admin_user_id=world.A)
 
-    # D9: the tv bump takes the users row lock first.
-    assert users_store.stmt_log[0].startswith("update users set token_version = token_version + 1")
+    # LUM-188: the admin rows are locked first, so one admin always stays.
+    assert users_store.stmt_log[0].startswith("select id from users where role = 'admin'")
+    # D9: then the tv bump takes the users row lock, before any other table.
+    assert users_store.stmt_log[1].startswith("update users set token_version = token_version + 1")
     assert world.token_revoked(world.M)
     assert world.session_revoked(world.M)
     assert world.tv(world.M) == world._tv0[world.M] + 1
@@ -207,13 +210,12 @@ def test_set_disabled_still_revokes_everything(world, users_store, audits, cache
 # ---------------------------------------------------------------------------
 
 
-def test_delete_user_revokes_and_retains_mcp_tokens(world, users_store, audits):
+def test_delete_user_revokes_then_deletes_mcp_tokens(world, users_store, audits):
     assert users_svc.delete_user(world.M, by_admin_user_id=world.A) is True
 
     assert world.M not in users_store.rows
-    # ADR 017: the forensic row is kept, revoked.
-    assert world.tok[world.M] in users_store.mcp_tokens
-    assert world.token_revoked(world.M)
+    # LUM-188: the member's token rows go; the revocation stays in the admin's Activity.
+    assert world.tok[world.M] not in users_store.mcp_tokens
     mcp = _actions(audits, MCP_AUDIT)
     assert [a[1] for a in mcp] == [world.A]
     assert not [s for s in users_store.auth_sessions.values() if s["user_id"] == world.M]
@@ -226,10 +228,21 @@ def test_delete_user_deletes_member_instructions(world, users_store, audits):
     users_store.stmt_log.clear()
     assert users_svc.delete_user(world.M, by_admin_user_id=world.A) is True
     log = users_store.stmt_log
-    mi = [i for i, q in enumerate(log) if q.startswith("delete from member_instructions")]
+    mi = [i for i, q in enumerate(log) if "delete from member_instructions where user_id" in q]
     users = [i for i, q in enumerate(log) if q.startswith("delete from users")]
-    assert len(mi) == 1 and len(users) == 1
+    assert mi and len(users) == 1
     assert mi[0] < users[0]
+
+
+def test_delete_user_deletes_projects(world, users_store, audits):
+    """LUM-1040: the member's own projects go with the account, in the same transaction."""
+    users_store.stmt_log.clear()
+    assert users_svc.delete_user(world.M, by_admin_user_id=world.A) is True
+    log = users_store.stmt_log
+    pj = [i for i, q in enumerate(log) if "delete from projects where user_id" in q]
+    users = [i for i, q in enumerate(log) if q.startswith("delete from users")]
+    assert pj and len(users) == 1
+    assert pj[0] < users[0]
 
 
 def test_delete_route_threads_admin_id(world, users_store, audits):
@@ -242,7 +255,8 @@ def test_delete_route_threads_admin_id(world, users_store, audits):
             headers={"Authorization": f"Bearer {_mint(world.A, 'admin')}"},
         )
     assert r.status_code == 200
-    assert r.json() == {"ok": True}
+    assert r.json()["ok"] is True
+    assert r.json()["receipt"]["erased_user_id"] == world.M
     assert [a[1] for a in _actions(audits, MCP_AUDIT)] == [world.A]
 
 
@@ -388,6 +402,72 @@ def test_password_change_via_email_reset_redeem_revokes_mcp_tokens(
 
 
 # ---------------------------------------------------------------------------
+# 8b. reset links and waiting reset mail go with every sign-out
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def reset_world(monkeypatch, auth_env, audits, caches) -> World:
+    """``World`` on the fake that models the reset-token and mail-outbox tables."""
+    store = _ResetFakeStore()
+    monkeypatch.setitem(config._instances, "metadata_store", store)
+    w = World(store)
+    w.snapshot()
+    return w
+
+
+def _ask_for_reset(store: _ResetFakeStore, user_id: str) -> str:
+    """A link plus its waiting mail; the mail's address differs in case from the account's."""
+    minted = password_reset.mint(store, user_id)
+    system_mail.enqueue_password_reset(
+        store,
+        to_addr=store.rows[user_id]["email"].upper(),
+        reset_url="https://h.example/reset",
+    )
+    return minted.token_id
+
+
+def _link_open(store: _ResetFakeStore, token_id: str) -> bool:
+    return store.reset_tokens[token_id]["used_at"] is None
+
+
+def _mail_waiting(store: _ResetFakeStore, user_id: str) -> bool:
+    email = store.rows[user_id]["email"].lower()
+    return any(r["to_addr"].lower() == email for r in store.outbox.values())
+
+
+@pytest.mark.parametrize("change", ["logout_all", "disable", "demote", "password"])
+def test_reset_link_and_waiting_mail_die_with_the_sign_out(reset_world, change):
+    w, store = reset_world, reset_world.store
+    target = w.B if change == "demote" else w.M
+    other = w.A
+    link, other_link = _ask_for_reset(store, target), _ask_for_reset(store, other)
+    assert _link_open(store, link) and _mail_waiting(store, target)
+
+    if change == "logout_all":
+        users_svc.revoke_all_credentials(target)
+    elif change == "disable":
+        users_svc.set_disabled(target, True, by_admin_user_id=w.A)
+    elif change == "demote":
+        users_svc.update_role(target, "user", by_admin_user_id=w.A)
+    else:
+        users_svc.admin_reset_user_password(target, "brandnewpassword12", by_admin_user_id=w.A)
+
+    assert not _link_open(store, link)
+    assert not _mail_waiting(store, target)
+    assert _link_open(store, other_link) and _mail_waiting(store, other)
+
+
+def test_promotion_leaves_the_reset_link_and_its_mail(reset_world):
+    w, store = reset_world, reset_world.store
+    link = _ask_for_reset(store, w.M)
+
+    users_svc.update_role(w.M, "admin", by_admin_user_id=w.A)
+
+    assert _link_open(store, link) and _mail_waiting(store, w.M)
+
+
+# ---------------------------------------------------------------------------
 # 9. logout-all
 # ---------------------------------------------------------------------------
 
@@ -486,7 +566,7 @@ def test_finish_runs_caches_before_audits(world, monkeypatch, caches, audits, ca
     users_svc.finish_credential_revocation(rev)  # must not raise
 
     assert caches["tv"] == [world.M]
-    assert caches["sid"] == [world.sid[world.M]]
+    assert caches["sid"] == [r["family_id"] for r in rev.sessions] != []
     assert "mcp cascade audit failed" in caplog.text
 
 
@@ -703,7 +783,7 @@ def test_delete_route_returns_404_when_target_vanishes_between_check_and_call(wo
     import main
     from tests.test_auth_phase2 import _mint
 
-    monkeypatch.setattr(users_svc, "delete_user", lambda *a, **k: False)
+    monkeypatch.setattr("services.user_erasure.erase_member", lambda *a, **k: None)
     with TestClient(main.app) as client:
         r = client.delete(
             f"/api/v1/admin/users/{world.M}",
@@ -763,3 +843,169 @@ def test_patch_role_on_missing_user_404(world):
             headers={"Authorization": f"Bearer {_mint(world.A, 'admin')}"},
         )
     assert r.status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# Speaker tokens end with the admin who made them (LUM-1149)
+# ---------------------------------------------------------------------------
+
+
+def _seed_speaker_token(store: FakeUsersStore, maker: str, label: str = "Kitchen") -> str:
+    tid = str(uuid.uuid4())
+    store.speaker_tokens[tid] = {
+        "id": tid,
+        "created_by": maker,
+        "label": label,
+        "revoked_at": None,
+        "revoked_by": None,
+    }
+    return tid
+
+
+@pytest.fixture
+def speaker(monkeypatch):
+    """What the speaker side says after the commit: its audits and its notifications."""
+    from services.notifications import dispatcher
+    from services.speaker import tokens
+
+    rec = type("Speaker", (), {"audits": [], "notes": [], "fail_for": set()})()
+
+    def emit(note):
+        if note.user_id in rec.fail_for:
+            raise RuntimeError("push down")
+        rec.notes.append(note)
+
+    monkeypatch.setattr(dispatcher, "emit", emit)
+    monkeypatch.setattr(
+        tokens, "_audit", lambda action, **kw: rec.audits.append((action, kw["actor"], kw))
+    )
+    return rec
+
+
+def _ended(store: FakeUsersStore, tid: str) -> bool:
+    return store.speaker_tokens[tid]["revoked_at"] is not None
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda w: users_svc.update_role(w.B, "user", by_admin_user_id=w.A),
+        lambda w: users_svc.set_disabled(w.B, True, by_admin_user_id=w.A),
+        lambda w: users_svc.delete_user(w.B, by_admin_user_id=w.A),
+    ],
+    ids=["demote", "disable", "delete"],
+)
+def test_speaker_tokens_end_when_their_admin_goes(world, users_store, speaker, change):
+    theirs = _seed_speaker_token(users_store, world.B, "Hall")
+    mine = _seed_speaker_token(users_store, world.A, "Kitchen")
+
+    change(world)
+
+    assert _ended(users_store, theirs)
+    assert users_store.speaker_tokens[theirs]["revoked_by"] == world.A
+    assert not _ended(users_store, mine)
+    assert [(a, actor, kw["summary"]) for a, actor, kw in speaker.audits] == [
+        ("__speaker_token__.revoked", world.A, {"id": theirs, "label": "Hall", "cascade": True})
+    ]
+    assert [n.user_id for n in speaker.notes] == [world.A]
+
+
+def test_speaker_tokens_survive_a_password_change_and_logout_all(world, users_store, speaker):
+    tid = _seed_speaker_token(users_store, world.B)
+
+    users_svc.change_own_password(world.B, PW, "brandnewpassword12")
+    users_svc.revoke_all_credentials(world.B)
+    users_svc.revoke_credentials_in_transaction(config.get_metadata_store(), world.B)
+
+    assert not _ended(users_store, tid)
+    assert speaker.notes == []
+
+
+def test_a_new_owners_address_ends_the_speaker_tokens(world, users_store, speaker):
+    tid = _seed_speaker_token(users_store, world.B)
+
+    users_svc.cli_reset_password(
+        email="b@home.lan", user_id=None, new_password=PW, new_email="new@home.lan"
+    )
+
+    assert _ended(users_store, tid)
+    assert users_store.speaker_tokens[tid]["revoked_by"] == world.B
+    assert speaker.audits and speaker.notes
+
+
+def test_speaker_token_message_reaches_every_remaining_admin_and_names_nothing(
+    world, users_store, speaker
+):
+    c = users_svc.create_user("c@home.lan", PW, "admin").id
+    _seed_speaker_token(users_store, world.B, "Secret Room")
+    _seed_speaker_token(users_store, world.B, "Attic")
+    speaker.fail_for = {world.A}  # one admin's failure does not stop the next
+
+    users_svc.set_disabled(world.B, True, by_admin_user_id=world.A)
+
+    assert [n.user_id for n in speaker.notes] == [c]  # once for both tokens
+    note = speaker.notes[0]
+    assert note.notification_type.value == "speaker_token_ended"
+    assert note.body == (
+        "A speaker token has stopped working. "
+        "If your speakers no longer answer, make a new one in Lumogis."
+    )
+    assert note.metadata == {"target_path": "/settings/home-assistant"}
+    said = note.title + note.body + str(note.metadata)
+    for secret in ("Secret Room", "Attic", world.B, "b@home.lan"):
+        assert secret not in said
+
+
+def test_finish_survives_a_failing_speaker_announcement(
+    world, users_store, speaker, monkeypatch, caplog
+):
+    from services.speaker import tokens
+
+    tid = _seed_speaker_token(users_store, world.B)
+
+    def boom(*_a, **_k):
+        raise RuntimeError("audit store down")
+
+    monkeypatch.setattr(tokens, "announce_ended", boom)
+    users_svc.set_disabled(world.B, True, by_admin_user_id=world.A)  # must not raise
+
+    assert _ended(users_store, tid)
+    assert users_store.rows[world.B]["disabled"] is True
+    assert "speaker token announcement failed" in caplog.text
+
+
+def test_purge_tick_runs_every_job_when_one_fails(monkeypatch):
+    from services.speaker import requests
+    from services.speaker import store
+    from services.speaker import tokens
+
+    ran: list[str] = []
+
+    def job(name, fail=False):
+        def _run():
+            ran.append(name)
+            if fail:
+                raise RuntimeError("db down")
+
+        _run.__name__ = name
+        return _run
+
+    monkeypatch.setattr(store, "purge_old", job("purge", fail=True))
+    monkeypatch.setattr(requests, "expire_and_purge", job("expire"))
+    monkeypatch.setattr(tokens, "end_orphans", job("orphans", fail=True))
+    store.purge_tick()
+    assert ran == ["purge", "expire", "orphans"]
+
+
+def test_the_at_turn_purge_never_ends_tokens(monkeypatch):
+    from services.speaker import requests
+    from services.speaker import store
+    from services.speaker import tokens
+
+    ran: list[str] = []
+    monkeypatch.setattr(store, "_last_purge", float("-inf"))
+    monkeypatch.setattr(store, "purge_old", lambda: ran.append("purge"))
+    monkeypatch.setattr(requests, "expire_and_purge", lambda: ran.append("expire"))
+    monkeypatch.setattr(tokens, "end_orphans", lambda: ran.append("orphans"))
+    store.purge_tick_if_due()
+    assert ran == ["purge", "expire"]

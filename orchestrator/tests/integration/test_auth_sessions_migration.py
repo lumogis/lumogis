@@ -168,7 +168,7 @@ def test_jwt_sid_revocation_gate_observes_revoked_auth_session_row(isolated_sche
     monkeypatch.setenv("AUTH_SECRET", "jwt-sid-int-test-secret-do-not-use-prod-value!!")
     monkeypatch.setenv("LUMOGIS_REQUIRE_SID_REVOCATION_CHECK", "true")
 
-    from auth import invalidate_sid_cache
+    from auth import invalidate_session_family_cache
     from auth import jwt_revocation_failure_reason
     from auth import mint_access_token
     from auth import verify_token
@@ -210,7 +210,7 @@ def test_jwt_sid_revocation_gate_observes_revoked_auth_session_row(isolated_sche
             "UPDATE auth_sessions SET revoked_at = NOW() WHERE id = %s",
             (sid,),
         )
-        invalidate_sid_cache(sid)
+        invalidate_session_family_cache(sid)  # a login row is its own family
         assert jwt_revocation_failure_reason(payload) == "invalid token"
     finally:
         cfg._instances.pop("metadata_store", None)

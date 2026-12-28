@@ -115,7 +115,7 @@ is unchanged — CalDAV is read-only, `connector_access_denied` does not
 arise. Per-user permissions inherit from the future
 `per_user_connector_permissions` chunk for free.
 
-**v1 known limitation (documented, not fixed):** CalDAV
+**v1 known limitation (closed by [ADR 382](382-lum-1132-calendar-events.md)):** CalDAV
 `Signal.url=""` (`adapters/calendar_adapter._event_to_signal`)
 disables URL-based deduplication in `feed_monitor._is_duplicate` and
 collapses the `process_signal` `_score_cache` (keyed on

@@ -1,0 +1,207 @@
+[
+  {
+    "id": "damaged-workspace",
+    "folder_id": "workspace",
+    "marker": "damaged",
+    "mark": {
+      "mark_id": "11111111-1111-4111-8111-111111111111"
+    },
+    "snapshots": false,
+    "expect": "damaged"
+  },
+  {
+    "id": "damaged-backups",
+    "folder_id": "backups",
+    "marker": "damaged",
+    "mark": {
+      "mark_id": "11111111-1111-4111-8111-111111111111"
+    },
+    "snapshots": false,
+    "expect": "damaged"
+  },
+  {
+    "id": "damaged-no-row",
+    "folder_id": "workspace",
+    "marker": "damaged",
+    "mark": null,
+    "snapshots": false,
+    "expect": "damaged"
+  },
+  {
+    "id": "match-workspace",
+    "folder_id": "workspace",
+    "marker": {
+      "folder": "workspace",
+      "mark_id": "11111111-1111-4111-8111-111111111111"
+    },
+    "mark": {
+      "mark_id": "11111111-1111-4111-8111-111111111111"
+    },
+    "snapshots": false,
+    "expect": "ok"
+  },
+  {
+    "id": "match-backups",
+    "folder_id": "backups",
+    "marker": {
+      "folder": "backups",
+      "mark_id": "11111111-1111-4111-8111-111111111111"
+    },
+    "mark": {
+      "mark_id": "11111111-1111-4111-8111-111111111111"
+    },
+    "snapshots": false,
+    "expect": "ok"
+  },
+  {
+    "id": "mismatch-id-workspace",
+    "folder_id": "workspace",
+    "marker": {
+      "folder": "workspace",
+      "mark_id": "22222222-2222-4222-8222-222222222222"
+    },
+    "mark": {
+      "mark_id": "11111111-1111-4111-8111-111111111111"
+    },
+    "snapshots": false,
+    "expect": "foreign"
+  },
+  {
+    "id": "mismatch-folder-workspace",
+    "folder_id": "workspace",
+    "marker": {
+      "folder": "uploads",
+      "mark_id": "11111111-1111-4111-8111-111111111111"
+    },
+    "mark": {
+      "mark_id": "11111111-1111-4111-8111-111111111111"
+    },
+    "snapshots": false,
+    "expect": "foreign"
+  },
+  {
+    "id": "backups-adopt-other-id",
+    "folder_id": "backups",
+    "marker": {
+      "folder": "backups",
+      "mark_id": "22222222-2222-4222-8222-222222222222"
+    },
+    "mark": {
+      "mark_id": "11111111-1111-4111-8111-111111111111"
+    },
+    "snapshots": false,
+    "expect": "ok"
+  },
+  {
+    "id": "backups-wrong-folder-marker",
+    "folder_id": "backups",
+    "marker": {
+      "folder": "workspace",
+      "mark_id": "11111111-1111-4111-8111-111111111111"
+    },
+    "mark": {
+      "mark_id": "11111111-1111-4111-8111-111111111111"
+    },
+    "snapshots": false,
+    "expect": "foreign"
+  },
+  {
+    "id": "backups-remark-with-snapshots",
+    "folder_id": "backups",
+    "marker": "absent",
+    "mark": {
+      "mark_id": "11111111-1111-4111-8111-111111111111"
+    },
+    "snapshots": true,
+    "expect": "ok"
+  },
+  {
+    "id": "backups-absent-empty",
+    "folder_id": "backups",
+    "marker": "absent",
+    "mark": {
+      "mark_id": "11111111-1111-4111-8111-111111111111"
+    },
+    "snapshots": false,
+    "expect": "missing"
+  },
+  {
+    "id": "workspace-absent-with-row",
+    "folder_id": "workspace",
+    "marker": "absent",
+    "mark": {
+      "mark_id": "11111111-1111-4111-8111-111111111111"
+    },
+    "snapshots": false,
+    "expect": "missing"
+  },
+  {
+    "id": "uploads-absent-with-row",
+    "folder_id": "uploads",
+    "marker": "absent",
+    "mark": {
+      "mark_id": "11111111-1111-4111-8111-111111111111"
+    },
+    "snapshots": false,
+    "expect": "missing"
+  },
+  {
+    "id": "workspace-absent-with-snapshots-still-missing",
+    "folder_id": "workspace",
+    "marker": "absent",
+    "mark": {
+      "mark_id": "11111111-1111-4111-8111-111111111111"
+    },
+    "snapshots": true,
+    "expect": "missing"
+  },
+  {
+    "id": "marker-without-row-backups-adopt",
+    "folder_id": "backups",
+    "marker": {
+      "folder": "backups",
+      "mark_id": "11111111-1111-4111-8111-111111111111"
+    },
+    "mark": null,
+    "snapshots": false,
+    "expect": "ok"
+  },
+  {
+    "id": "marker-without-row-backups-other-folder",
+    "folder_id": "backups",
+    "marker": {
+      "folder": "workspace",
+      "mark_id": "11111111-1111-4111-8111-111111111111"
+    },
+    "mark": null,
+    "snapshots": false,
+    "expect": "foreign"
+  },
+  {
+    "id": "marker-without-row-workspace",
+    "folder_id": "workspace",
+    "marker": {
+      "folder": "workspace",
+      "mark_id": "11111111-1111-4111-8111-111111111111"
+    },
+    "mark": null,
+    "snapshots": false,
+    "expect": "foreign"
+  },
+  {
+    "id": "no-row-no-marker-workspace",
+    "folder_id": "workspace",
+    "marker": "absent",
+    "mark": null,
+    "snapshots": false,
+    "expect": "ok"
+  },
+  {
+    "id": "no-row-no-marker-backups",
+    "folder_id": "backups",
+    "marker": "absent",
+    "mark": null,
+    "snapshots": false,
+    "expect": "ok"
+  }
+]

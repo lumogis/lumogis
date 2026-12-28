@@ -30,9 +30,12 @@ import {
   type EmailInlineImage,
 } from "../../api/emailSend";
 import type { EmailSignalRow, TriageStatus } from "../../api/emailSources";
+import { replyAddress } from "./replyAddress";
+import type { CategoryItem } from "../../api/meEmailLabels";
 import { AttachmentList } from "./AttachmentList";
 import { EmailBody } from "./EmailBody";
 import { NEEDS_YOU_IMPORTANCE } from "./lanes";
+import { MoveMenu } from "./MoveMenu";
 import { formatDateTime } from "../../util/formatTimestamp";
 import { SNOOZE_PRESETS } from "./triage";
 
@@ -102,6 +105,10 @@ export interface EmailSignalCardProps {
    * NO `from_addr` — you choose the recipients, so a message whose sender failed
    * to parse is still forwardable. */
   onForward?: (signal: EmailSignalRow) => void;
+  /** LUM-1147: when supplied, with the categories, the card of the viewer's own
+   * mail (`sendable`) offers Move. */
+  onMove?: (signal: EmailSignalRow, to: string) => void;
+  moveTargets?: CategoryItem[];
   /** LUM-821: which mailbox this message arrived in, or `""` to show nothing.
    *
    * The lanes are cross-mailbox (ADR — unified read, per-mailbox act), so on a
@@ -157,6 +164,8 @@ export function EmailSignalCard({
   onReply,
   onReplyAll,
   onForward,
+  onMove,
+  moveTargets = [],
   mailboxLabel = "",
   pending = false,
   attachmentClient,
@@ -220,7 +229,7 @@ export function EmailSignalCard({
   // UNION, so a signal another member shared is visible here while living in their
   // account — Reply would open a composer that fails at send, and Reply all 404s
   // outright. Offering an action that cannot work is worse than not offering it.
-  const canReply = sendable && Boolean(onReply) && Boolean((signal.from_addr ?? "").trim());
+  const canReply = sendable && Boolean(onReply) && Boolean(replyAddress(signal));
   const canForward = sendable && Boolean(onForward);
   // LUM-649: the Important dot uses the SAME additive formula as deriveLane, so a
   // card's dot never disagrees with the lane the learned nudge placed it in.
@@ -230,6 +239,15 @@ export function EmailSignalCard({
   const triaged = signal.triage_status ?? null;
   const isDone = triaged === "done";
   const isSnoozed = triaged === "snoozed";
+  const move =
+    sendable && onMove ? (
+      <MoveMenu
+        taxonomy={moveTargets}
+        current={signal.category}
+        disabled={pending}
+        onMove={(to) => onMove(signal, to)}
+      />
+    ) : null;
 
   return (
     <li
@@ -294,7 +312,19 @@ export function EmailSignalCard({
       {signal.content_summary ? (
         <p className="m-0 mt-1 text-sm text-muted-foreground">{signal.content_summary}</p>
       ) : null}
-      {signal.category_label ? (
+      {signal.top_category_label ? (
+        <div className="mt-2 flex flex-wrap gap-1">
+          <Badge variant="secondary" data-category-slug={signal.top_category}>
+            {signal.top_category_label}
+          </Badge>
+          {(signal.labels ?? []).map((l) => (
+            <Badge key={l.slug} variant="outline" data-category-slug={l.slug}>
+              {l.label}
+            </Badge>
+          ))}
+        </div>
+      ) : signal.category_label ? (
+        // Search results don't say which category a label is in.
         <Badge variant="secondary" className="mt-2" data-category-slug={signal.category}>
           {signal.category_label}
         </Badge>
@@ -306,15 +336,18 @@ export function EmailSignalCard({
         aria-label="Triage actions"
       >
         {isDone || isSnoozed ? (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={pending}
-            onClick={() => onClearTriage(signal.signal_id)}
-          >
-            {isSnoozed ? "Un-snooze" : "Reopen"}
-          </Button>
+          <>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={pending}
+              onClick={() => onClearTriage(signal.signal_id)}
+            >
+              {isSnoozed ? "Un-snooze" : "Reopen"}
+            </Button>
+            {move}
+          </>
         ) : (
           <>
             {canReply ? (
@@ -378,6 +411,7 @@ export function EmailSignalCard({
                 ))}
               </DropdownMenuContent>
             </DropdownMenu>
+            {move}
             <Button
               type="button"
               variant="ghost"
@@ -442,7 +476,10 @@ export function EmailSignalCard({
           // the route and reading a 404 — a probing implementation invites
           // someone to "fix" that 404 later.
           <p className="m-0 mt-2 border-t pt-2 text-sm text-muted-foreground" role="note">
-            Shared by {senderLabel(signal)} · only they can open this message
+            {/* Personal mail is always the reader's own, so its mailbox is gone. */}
+            {signal.scope === "personal"
+              ? "This mailbox was removed, so the full message can't be opened here"
+              : `Shared by ${senderLabel(signal)} · only they can open this message`}
           </p>
         )
       ) : null}

@@ -3,7 +3,7 @@
 //
 // React Query hooks for document library (LUM-160).
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import type { ApiClient } from "../../api/client";
 import {
@@ -39,6 +39,25 @@ export function useDocuments(client: ApiClient, options: { pollWhileBusy?: boole
       const docs = q.state.data?.documents ?? [];
       const busy = docs.some(
         (d) => d.status === "indexing" || isShareTransient(d.share_status),
+      );
+      return busy ? 2000 : false;
+    },
+  });
+}
+
+export const LIBRARY_PAGE_SIZE = 50;
+
+/** The Library's list, a page at a time, searched by name and filtered on the server. */
+export function useDocumentPages(client: ApiClient, { q, shared }: { q: string; shared: boolean }) {
+  return useInfiniteQuery({
+    queryKey: [...documentsQueryKey, "pages", q, shared],
+    queryFn: ({ pageParam, signal }) =>
+      listDocuments(client, signal, { q, shared, offset: pageParam, limit: LIBRARY_PAGE_SIZE }),
+    initialPageParam: 0,
+    getNextPageParam: (last, _all, offset) => (last.has_more ? offset + LIBRARY_PAGE_SIZE : undefined),
+    refetchInterval: (query) => {
+      const busy = query.state.data?.pages.some((p) =>
+        p.documents.some((d) => d.status === "indexing" || isShareTransient(d.share_status)),
       );
       return busy ? 2000 : false;
     },

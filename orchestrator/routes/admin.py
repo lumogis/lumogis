@@ -5,12 +5,14 @@
 import datetime
 import json
 import logging
+import math
 import os
 import re
 import uuid
 import zipfile
 from pathlib import Path
 
+import httpx
 import psycopg2.errors
 from auth import UserContext
 from auth import auth_enabled
@@ -38,9 +40,11 @@ from fastapi import Response
 from fastapi import status
 from fastapi.responses import FileResponse
 from fastapi.responses import JSONResponse
+from models.privacy_mode import InstancePrivacyMode
 from permissions import get_all_permissions
 from permissions import set_connector_mode
 from pydantic import BaseModel
+from services.integrity.checks import conversation_source_exists
 from services.ollama_pull_jobs import (
     QDRANT_INIT_WARNING_MSG,  # noqa: F401 — re-exported (tests import from routes.admin)
 )
@@ -57,11 +61,10 @@ import config
 from services import admin_ollama as admin_ollama_svc
 from services import connector_credentials
 from services import host_env
+from services import permission_connectors
 from services import stack_control
 
 _DASHBOARD_HTML = Path(__file__).parent.parent / "dashboard" / "index.html"
-_GRAPH_MGM_HTML = Path(__file__).parent.parent / "static" / "graph_mgm.html"
-_GRAPH_VENDOR_DIR = _GRAPH_MGM_HTML.parent / "vendor"
 _PROJECT_ENV_FILE = Path("/project/.env")
 
 router = APIRouter()
@@ -105,8 +108,7 @@ class SettingsUpdate(BaseModel):
     default_model: str | None = None
     optional_models: dict[str, bool] | None = None
     reranker_enabled: bool | None = None
-    privacy_mode: str | None = None
-    privacy_mode_locked: bool | None = None
+    privacy_mode: InstancePrivacyMode | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -147,7 +149,7 @@ _SETTING_META: dict[str, dict] = {
         "type": "float",
         "default": 0.3,
         "description": (
-            "Edges with a quality score below this are hidden from queries and the visualization. "
+            "Edges with a quality score below this are hidden from graph answers. "
             "Lower = more edges visible (more noise). Default: 0.3."
         ),
     },
@@ -175,16 +177,6 @@ _SETTING_META: dict[str, dict] = {
             "Maximum co-occurrence edge writes per ingestion event. "
             "Prevents slow ingestion on very dense documents. Default: 100."
         ),
-    },
-    "graph_viz_max_nodes": {
-        "type": "int",
-        "default": 150,
-        "description": "Maximum nodes returned by the visualization API. Default: 150.",
-    },
-    "graph_viz_max_edges": {
-        "type": "int",
-        "default": 300,
-        "description": "Maximum edges returned by the visualization API. Default: 300.",
     },
     "decay_half_life_relates_to": {
         "type": "int",
@@ -222,8 +214,6 @@ _SETTING_RANGES: dict[str, tuple] = {
     "graph_cooccurrence_threshold": (1, None),
     "graph_min_mention_count": (1, None),
     "graph_max_cooccurrence_pairs": (1, None),
-    "graph_viz_max_nodes": (1, None),
-    "graph_viz_max_edges": (1, None),
     "decay_half_life_relates_to": (1, None),
     "decay_half_life_mentions": (1, None),
     "decay_half_life_discussed_in": (1, None),
@@ -236,6 +226,9 @@ _KNOWN_SETTING_KEYS = frozenset(_SETTING_META.keys())
 def _cast_setting_value(key: str, raw: str):
     """Parse and validate a raw string value for a setting key.
 
+    Checks each key alone; Web keeps entity_quality_lower below
+    entity_quality_upper (LUM-960).
+
     Returns the typed Python value on success.
     Raises HTTPException(400) on type mismatch or out-of-range value.
     """
@@ -244,6 +237,8 @@ def _cast_setting_value(key: str, raw: str):
     try:
         if dtype == "float":
             value = float(raw)
+            if not math.isfinite(value):
+                raise ValueError(f"{raw!r} is not a finite number")
         elif dtype == "int":
             value = int(raw)
         elif dtype == "bool":
@@ -406,51 +401,6 @@ def kg_settings_delete(key: str):
 
 
 # ---------------------------------------------------------------------------
-# Graph Management Page
-# ---------------------------------------------------------------------------
-
-
-@router.get("/graph/mgm", dependencies=[Depends(require_admin)])
-def graph_mgm():
-    """Serve the Knowledge Graph Management Page SPA."""
-    if not _GRAPH_MGM_HTML.exists():
-        raise HTTPException(
-            status_code=404,
-            detail=(
-                "Graph management page not found. "
-                "Check that orchestrator/static/graph_mgm.html exists."
-            ),
-        )
-    return FileResponse(_GRAPH_MGM_HTML, media_type="text/html")
-
-
-# The two vendored scripts the graph pages load (LUM-941). Filenames carry the
-# version, so a response never changes; a bump gets a new name.
-_GRAPH_ASSETS: frozenset[str] = frozenset({"cytoscape-3.28.1.min.js", "alpine-3.14.8.min.js"})
-# No ``public``: a shared cache must not store a response to an Authorization request.
-_GRAPH_ASSET_HEADERS = {"Cache-Control": "max-age=31536000, immutable"}
-
-
-@router.get(
-    "/graph/assets/{name}",
-    dependencies=[Depends(require_admin)],
-    include_in_schema=False,
-)
-def graph_asset(name: str):
-    """Serve a vendored script for the graph pages (same gate as ``/graph/mgm``).
-
-    The allowlist check runs before any path is built, so no request input
-    reaches the filesystem except an exact allowlisted literal.
-    """
-    if name not in _GRAPH_ASSETS:
-        raise HTTPException(status_code=404, detail="graph asset not found")
-    path = _GRAPH_VENDOR_DIR / name
-    if not path.is_file():
-        raise HTTPException(status_code=404, detail="graph asset not found")
-    return FileResponse(path, media_type="text/javascript", headers=_GRAPH_ASSET_HEADERS)
-
-
-# ---------------------------------------------------------------------------
 # GET /kg/job-status
 # ---------------------------------------------------------------------------
 
@@ -461,7 +411,10 @@ def kg_job_status():
 
     Reads _job_last_reconciliation and _job_last_weekly directly from kg_settings
     via MetadataStore (bypasses the 30s TTL cache).  Derives deduplication status
-    from the deduplication_runs table.  Returns graceful nulls on any missing data.
+    from the deduplication_runs table: the counts sum each member's latest finished
+    run, ``last_failed`` is true when one of those runs failed, and ``running`` is true
+    while any member has a non-stale unfinished run.
+    Returns graceful nulls on any missing data.
     Never fails the entire endpoint because one field is unavailable.
     """
     meta = config.get_metadata_store()
@@ -490,26 +443,21 @@ def kg_job_status():
     dedup_last_auto_merged: int | None = None
     dedup_last_queued: int | None = None
     dedup_last_candidate_count: int | None = None
+    dedup_last_failed: bool = False
     try:
-        # Most recent finished run
-        run_row = meta.fetch_one(
-            "SELECT started_at, finished_at, auto_merged, queued_for_review, candidate_count "
-            "FROM deduplication_runs "
-            "WHERE user_id = 'default' AND finished_at IS NOT NULL "
-            "ORDER BY finished_at DESC LIMIT 1"
-        )
-        if run_row:
-            dedup_last_run = run_row["finished_at"].isoformat() if run_row["finished_at"] else None
-            dedup_last_auto_merged = run_row.get("auto_merged")
-            dedup_last_queued = run_row.get("queued_for_review")
-            dedup_last_candidate_count = run_row.get("candidate_count")
+        from services.deduplication import dedup_run_in_progress
+        from services.deduplication import latest_dedup_summary
 
-        # Check for in-progress run
-        in_progress = meta.fetch_one(
-            "SELECT run_id FROM deduplication_runs "
-            "WHERE user_id = 'default' AND finished_at IS NULL LIMIT 1"
-        )
-        dedup_running = in_progress is not None
+        # Sum of each member's latest finished run (latest batch only).
+        summary = latest_dedup_summary(meta)
+        dedup_last_run = summary["last_run"]
+        dedup_last_auto_merged = summary["last_auto_merged"]
+        dedup_last_queued = summary["last_queued_for_review"]
+        dedup_last_candidate_count = summary["last_candidate_count"]
+        dedup_last_failed = summary["last_failed"]
+
+        # Any member's unfinished, non-stale run.
+        dedup_running = dedup_run_in_progress(meta)
     except Exception:
         _log.warning("kg_job_status: failed to read deduplication_runs", exc_info=True)
 
@@ -526,6 +474,7 @@ def kg_job_status():
             "last_auto_merged": dedup_last_auto_merged,
             "last_queued_for_review": dedup_last_queued,
             "last_candidate_count": dedup_last_candidate_count,
+            "last_failed": dedup_last_failed,
         },
     }
 
@@ -535,32 +484,76 @@ def kg_job_status():
 # ---------------------------------------------------------------------------
 
 
+_KG_TRIGGER_TIMEOUT_S = 10.0
+_WEEKLY_STARTED = {"status": "started", "message": "Weekly KG quality job started in background."}
+_WEEKLY_BUSY = (
+    "A deduplication job is already running. The weekly quality job includes "
+    "deduplication and cannot run concurrently. Try again when it completes."
+)
+
+
+def _trigger_weekly_on_graph_service(request: Request) -> None:
+    """Start the check where it runs in ``service`` mode. Raises 409 or 503.
+
+    The graph service checks the caller's own token itself; Core only passes it on,
+    to the operator-set ``KG_SERVICE_URL``.
+    """
+    headers = {}
+    if authorization := request.headers.get("Authorization"):
+        headers["Authorization"] = authorization
+    if admin_token := os.environ.get("GRAPH_ADMIN_TOKEN", ""):
+        headers["X-Graph-Admin-Token"] = admin_token
+    try:
+        outcome = httpx.post(
+            f"{config.get_kg_service_url()}/kg/trigger-weekly",
+            headers=headers,
+            timeout=_KG_TRIGGER_TIMEOUT_S,
+            follow_redirects=False,
+        ).status_code
+    except Exception as exc:  # noqa: BLE001 - its text can hold a header value
+        outcome = type(exc).__name__
+    if outcome == 202:
+        return
+    if outcome == 409:
+        raise HTTPException(status_code=409, detail=_WEEKLY_BUSY)
+    _log.warning("kg/trigger-weekly: the graph service did not start the check (%s)", outcome)
+    raise HTTPException(
+        status_code=503,
+        detail={
+            "code": "graph_unavailable",
+            "message": "The knowledge graph isn't answering. Check that it is running "
+            "and try again.",
+        },
+    )
+
+
 @router.post("/kg/trigger-weekly", status_code=202, dependencies=[Depends(require_admin)])
-def kg_trigger_weekly(background_tasks: BackgroundTasks):
-    """Trigger the weekly KG quality maintenance job as a background task.
+def kg_trigger_weekly(background_tasks: BackgroundTasks, request: Request):
+    """Trigger the weekly KG quality maintenance job.
+
+    With ``GRAPH_MODE=service`` the graph service runs it and Core forwards the request;
+    otherwise it runs in Core as a background task.
 
     Returns 202 immediately.
-    Returns 409 if a deduplication job is already running (the weekly job
-    includes deduplication and cannot safely run concurrently).
+    Returns 409 if a deduplication job is already running for any member (the
+    weekly job includes deduplication and cannot safely run concurrently).
+    Returns 503 if the graph service should run it and does not answer.
     """
+    if config.get_graph_mode() == "service":
+        _trigger_weekly_on_graph_service(request)
+        return _WEEKLY_STARTED
+
+    from services.deduplication import dedup_run_in_progress
+
     meta = config.get_metadata_store()
 
     try:
-        in_progress = meta.fetch_one(
-            "SELECT run_id FROM deduplication_runs "
-            "WHERE user_id = 'default' AND finished_at IS NULL LIMIT 1"
-        )
+        in_progress = dedup_run_in_progress(meta)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"DB error: {exc}") from exc
 
-    if in_progress is not None:
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                "A deduplication job is already running. The weekly quality job includes "
-                "deduplication and cannot run concurrently. Try again when it completes."
-            ),
-        )
+    if in_progress:
+        raise HTTPException(status_code=409, detail=_WEEKLY_BUSY)
 
     def _run():
         try:
@@ -572,7 +565,7 @@ def kg_trigger_weekly(background_tasks: BackgroundTasks):
 
     background_tasks.add_task(_run)
     _log.info("kg/trigger-weekly: weekly quality job triggered via API")
-    return {"status": "started", "message": "Weekly KG quality job started in background."}
+    return _WEEKLY_STARTED
 
 
 # ---------------------------------------------------------------------------
@@ -671,6 +664,9 @@ def kg_stop_entities_post(body: StopEntityRequest):
     """Add or remove a phrase from the stop entity list.
 
     Writes atomically via temp file + os.replace().
+
+    Read-modify-write without a lock: two admins adding at the same moment can
+    lose one phrase (last write wins).
     """
     action = (body.action or "").strip().lower()
     if action not in ("add", "remove"):
@@ -781,6 +777,8 @@ def update_permission(
     caller = get_user(request)
     response.headers["Deprecation"] = "true"
     response.headers["Link"] = f'</api/v1/me/permissions/{connector}>; rel="successor-version"'
+    if body.mode.upper() == "DO" and permission_connectors.do_mode_refused(connector):
+        raise HTTPException(status_code=403, detail={"error": "hard_limited_connector"})
     try:
         set_connector_mode(
             user_id=caller.user_id,
@@ -829,14 +827,17 @@ def _safe_get_setting(key: str, store) -> str | None:
 def _safe_is_enabled(name: str) -> bool:
     """is_model_enabled with fallback to False on any unexpected error.
 
-    Plan llm_provider_keys_per_user_migration Pass 3.11: explicitly passes
-    ``user_id=None`` so the auth-on path returns False for cloud models —
-    the household ``models[].enabled`` field becomes "household toggle on"
-    only, since "is this model enabled for the household as a whole" no
-    longer has a per-user-free answer when keys are user-scoped.
+    Plan llm_provider_keys_per_user_migration Pass 3.11: under sign-in on it
+    passes ``user_id=None`` so cloud models read off — the household
+    ``models[].enabled`` field becomes "household toggle on" only, since "is
+    this model enabled for the household as a whole" has no per-user-free
+    answer when keys are user-scoped. LUM-928: under sign-in off it passes the
+    single user ``"default"``, whose keys chat uses (``household_view_user_id``).
     """
+    from services.llm_connector_map import household_view_user_id
+
     try:
-        return config.is_model_enabled(name, user_id=None)
+        return config.is_model_enabled(name, user_id=household_view_user_id())
     except Exception:
         return False
 
@@ -964,28 +965,34 @@ def _get_settings_response(
     if auth_enabled():
         api_key_status = None
     else:
+        from services.credential_tiers import SERVING_TIERS
+        from services.llm_connector_map import household_view_user_id
+        from services.llm_connector_map import key_tier
+
         api_key_envs = set()
         for cfg in all_models.values():
             env_key = cfg.get("api_key_env")
             if env_key:
                 api_key_envs.add(env_key)
 
+        # LUM-928: the key walk chat uses (the single sign-in-off user's tiers,
+        # then env), the same one ``models[].enabled`` reads. Not app_settings.
+        view_user = household_view_user_id()
         api_key_status = {}
         for env_key in sorted(api_key_envs):
-            stored = _safe_get_setting(env_key, store)
-            env_val = os.environ.get(env_key, "")
-            api_key_status[env_key] = "set" if (stored or env_val) else "not_set"
+            served = key_tier(view_user, env_key) in SERVING_TIERS
+            api_key_status[env_key] = "set" if served else "not_set"
 
     # Build per-model info including optional toggle state
     models = []
     optional_models: dict[str, bool] = {}
-    for name, cfg in all_models.items():
+    for name, cfg in config.offered_models(all_models).items():
         is_optional = bool(cfg.get("optional", False))
         enabled = _safe_is_enabled(name)
         entry: dict = {
             "name": name,
             "label": name.replace("-", " ").title(),
-            "is_local": config.is_ollama_config(cfg),
+            "is_local": config.is_local_config(cfg),
             "api_key_env": cfg.get("api_key_env"),
             "optional": is_optional,
             "enabled": enabled,
@@ -1046,6 +1053,83 @@ def _get_settings_response(
     return response
 
 
+def _check_legacy_api_keys(
+    api_keys: dict[str, str] | None, known_api_keys: set[str]
+) -> list[tuple[str, str]]:
+    """Validate the legacy dashboard's ``api_keys``; return the keys to write.
+
+    Plan llm_provider_keys_per_user_migration Pass 3.11: refused with sign-in
+    on — each user writes their own key via
+    ``/api/v1/me/connector-credentials/llm_<vendor>`` (admins may write on
+    behalf at the matching admin route). LUM-928: with sign-in off the keys go
+    to the encrypted system tier, never to ``app_settings``; a blank value
+    deletes the system key (the old "empty clears the key" meaning). An empty
+    ``api_keys: {}`` body is a no-op in both modes. Names not in ``models.yaml``
+    are ignored, as before. Everything that can refuse the request is checked
+    here, before any side effect: a name with no ``llm_*`` connector (422) and a
+    missing credential key (503).
+    """
+    if not api_keys:
+        return []
+    if auth_enabled():
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "legacy_global_api_keys_disabled",
+                "message": (
+                    "Global LLM API keys are disabled when AUTH_ENABLED=true. "
+                    "Each user manages their own keys at "
+                    "/api/v1/me/connector-credentials/llm_<vendor>; admins may "
+                    "write on behalf at "
+                    "/api/v1/admin/users/{user_id}/connector-credentials/llm_<vendor>. "
+                    "See docs/connect-and-verify.md."
+                ),
+            },
+        )
+    from services._credential_internals import _get_multifernet
+    from services.connector_credentials import CredentialUnavailable
+    from services.llm_connector_map import connector_for_api_key_env
+
+    pending = [(k, v) for k, v in api_keys.items() if k in known_api_keys]
+    for k, _v in pending:
+        if connector_for_api_key_env(k) is None:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "api_key_env_unmapped",
+                    "api_key_env": k,
+                    "message": (
+                        f"{k} cannot be saved here: Lumogis has no encrypted store for "
+                        f"this vendor's key. Set {k} in .env instead."
+                    ),
+                },
+            )
+    if any(v.strip() for _k, v in pending):
+        try:
+            _get_multifernet()
+        except CredentialUnavailable as exc:
+            raise HTTPException(status_code=503, detail={"code": "credential_unavailable"}) from exc
+    return pending
+
+
+def _write_legacy_api_keys(pending: list[tuple[str, str]], user: UserContext) -> bool:
+    """Write keys checked by :func:`_check_legacy_api_keys`; True if any were.
+
+    One at a time: there is no transaction across the tier service, so an
+    unexpected error on a later key leaves the earlier ones saved.
+    """
+    from services.connector_credentials import CredentialUnavailable
+
+    from services import llm_key_migration
+
+    for k, v in pending:
+        try:
+            llm_key_migration.save_legacy_llm_key(k, v, actor=f"admin:{user.user_id}")
+        except CredentialUnavailable as exc:
+            raise HTTPException(status_code=503, detail={"code": "credential_unavailable"}) from exc
+    return bool(pending)
+
+
 @router.get("/settings", dependencies=[Depends(require_admin)])
 def get_settings(user: UserContext = Depends(get_user)):
     """Return current settings for the dashboard (ingest paths, API key status, models)."""
@@ -1062,6 +1146,11 @@ def update_settings(body: SettingsUpdate, user: UserContext = Depends(get_user))
     for cfg in all_models.values():
         if cfg.get("api_key_env"):
             known_api_keys.add(cfg["api_key_env"])
+
+    # LUM-928: LLM keys are checked before any side effect (a 422 or a 503 here
+    # applies nothing) and written after the rest of the body has been
+    # validated, just before the other settings are stored.
+    pending_keys = _check_legacy_api_keys(body.api_keys, known_api_keys)
 
     updates = {}
     compose_validation_ok: bool | None = None
@@ -1091,39 +1180,13 @@ def update_settings(body: SettingsUpdate, user: UserContext = Depends(get_user))
                 compose_override_written = False
                 compose_validation_ok = None
     if body.default_model is not None:
-        if body.default_model not in model_names:
+        # LUM-878: chat "Auto" is accepted by name (it is not a configured model).
+        if body.default_model not in model_names and body.default_model != "auto":
             raise HTTPException(
                 status_code=400,
                 detail=f"Unknown model '{body.default_model}'. Available: {model_names}",
             )
         updates["default_model"] = body.default_model
-    # Plan llm_provider_keys_per_user_migration Pass 3.11: legacy global
-    # LLM key writes are disabled under ``AUTH_ENABLED=true`` — each user
-    # writes their own key via ``/api/v1/me/connector-credentials/llm_<vendor>``
-    # (admins may write on behalf at the matching admin route). The legacy
-    # ``app_settings`` rows still resolve under auth-off so single-user
-    # installs are unchanged. An empty ``api_keys: {}`` body is a no-op
-    # under both modes (no writes attempted, no 422).
-    if body.api_keys is not None and body.api_keys:
-        if auth_enabled():
-            raise HTTPException(
-                status_code=422,
-                detail={
-                    "code": "legacy_global_api_keys_disabled",
-                    "message": (
-                        "Global LLM API keys are disabled when AUTH_ENABLED=true. "
-                        "Each user manages their own keys at "
-                        "/api/v1/me/connector-credentials/llm_<vendor>; admins may "
-                        "write on behalf at "
-                        "/api/v1/admin/users/{user_id}/connector-credentials/llm_<vendor>. "
-                        "See docs/connect-and-verify.md."
-                    ),
-                },
-            )
-        for k, v in body.api_keys.items():
-            if known_api_keys and k not in known_api_keys:
-                continue
-            updates[k] = v
     if body.optional_models is not None:
         optional_names = {n for n, cfg in all_models.items() if cfg.get("optional")}
         for name, enabled in body.optional_models.items():
@@ -1144,26 +1207,15 @@ def update_settings(body: SettingsUpdate, user: UserContext = Depends(get_user))
             except Exception as exc:
                 _log.warning("Could not write RERANKER_BACKEND to /project/.env: %s", exc)
 
-    if body.privacy_mode is not None or body.privacy_mode_locked is not None:
-        from models.privacy_mode import InstancePrivacyMode
-        from services.privacy_mode import effective_privacy_mode
-        from services.privacy_mode import validate_instance_privacy_patch
+    if body.privacy_mode is not None:
+        from services.privacy_mode import household_level_updates
 
-        current = effective_privacy_mode(None)
-        new_mode = InstancePrivacyMode(body.privacy_mode) if body.privacy_mode is not None else None
-        validate_instance_privacy_patch(
-            current_mode=current.instance_mode,
-            current_locked=current.instance_locked,
-            new_mode=new_mode,
-            new_locked=body.privacy_mode_locked,
-        )
-        if body.privacy_mode is not None:
-            updates["privacy_mode"] = body.privacy_mode
-        if body.privacy_mode_locked is not None:
-            updates["privacy_mode_locked"] = "true" if body.privacy_mode_locked else "false"
+        updates.update(household_level_updates(body.privacy_mode))
 
+    keys_changed = _write_legacy_api_keys(pending_keys, user)
     if updates:
         put_settings(store, updates)
+    if updates or keys_changed:
         config.invalidate_llm_cache()
         _sync_librechat_config()
 
@@ -1330,6 +1382,7 @@ def prune_index():
     so the dashboard retries after the folder is back.
     """
     from services import data_folders
+    from services import external_document_index
 
     folder_items, folder_warnings = data_folders.live_status()
     problem_codes = {"data_folder_problem", "library_folder_missing"}
@@ -1352,7 +1405,14 @@ def prune_index():
     store = config.get_metadata_store()
     vs = config.get_vector_store()
     rows = store.fetch_all("SELECT file_path, chunk_count FROM file_index")
-    stale = [r for r in rows if not Path(r["file_path"]).exists()]
+    # Paperless, mail and imported documents never had a file here.
+    stale = [
+        r
+        for r in rows
+        if not external_document_index.is_external_path(r["file_path"])
+        and not r["file_path"].startswith(external_document_index.IMPORTED_SCHEME)
+        and not Path(r["file_path"]).exists()
+    ]
     pruned_chunks = 0
     for row in stale:
         vs.delete_where(
@@ -1701,14 +1761,14 @@ def status_page(request: Request):
 
     # MCP server status (Area 4) — surfaced here so the dashboard can show
     # endpoint URL + auth state without needing a dedicated endpoint.
-    # `mcp_enabled` reflects whether the mcp package is installed and the
-    # FastMCP server constructed successfully; `mcp_auth_required` reflects
+    # `mcp_enabled` reflects whether AI apps can connect (the mcp package is
+    # installed and LUMOGIS_MCP_ENABLED is on); `mcp_auth_required` reflects
     # whether MCP_AUTH_TOKEN is set (i.e. whether external clients must
     # present a Bearer token on /mcp/* requests).
     try:
         import mcp_server as _mcp_server
 
-        mcp_enabled = _mcp_server.mcp is not None
+        mcp_enabled = _mcp_server.is_serving()
     except Exception:
         mcp_enabled = False
     mcp_auth_required = bool(os.environ.get("MCP_AUTH_TOKEN", "").strip())
@@ -1835,6 +1895,7 @@ def graph_health():
             status_code=503,
         )
 
+    # LUM-985: still "default" only; household-wide counts are not in scope (see LUM-985 closure)
     user_id = "default"
 
     # ── duplicate_candidate_count ────────────────────────────────────────────
@@ -1987,6 +2048,9 @@ _ACTION_TABLE: dict[str, set] = {
 
 def _fetch_unified_queue(meta, admin_user_id: str, limit: int) -> list[dict]:
     """Fetch items from all four queue sources and return sorted by priority DESC.
+
+    At most ``limit`` items. Places are shared (``_share_places``), so that one kind
+    with many waiting items never hides the others.
 
     **Admin god-mode surface (plan §2.8 + §2.16).** Reads across every
     user — the unified review queue is one of the four enumerated
@@ -2163,7 +2227,19 @@ def _fetch_unified_queue(meta, admin_user_id: str, limit: int) -> list[dict]:
     for item in items:
         item.pop("_sort_ts", None)
 
-    return items[:limit]
+    return _share_places(items, limit)
+
+
+def _share_places(items: list[dict], limit: int) -> list[dict]:
+    """Pick ``limit`` of the sorted items: a quarter for each kind first, then by priority."""
+    taken: dict[str, int] = {}
+    first: list[int] = []
+    rest: list[int] = []
+    for index, item in enumerate(items):
+        kind = item["item_type"]
+        taken[kind] = taken.get(kind, 0) + 1
+        (first if taken[kind] <= limit // 4 else rest).append(index)
+    return [items[i] for i in sorted((first + rest)[:limit])]
 
 
 @router.get("/review-queue", dependencies=[Depends(require_admin)])
@@ -2438,7 +2514,7 @@ def review_queue_decide(body: DecideRequest, ctx: UserContext = Depends(require_
         cand_b = str(rq_row["candidate_b_id"])
 
         if action == "merge":
-            # winner = candidate_a, loser = candidate_b (convention: a was first-seen)
+            # winner = candidate_a (the entry with more mentions), loser = candidate_b
             from services.entity_merge import MergeChangesSharing
             from services.entity_merge import MergeNotPersonal
             from services.entity_merge import merge_entities
@@ -2729,150 +2805,85 @@ def entities_merge(body: MergeRequest, request: Request):
 
 @router.post("/entities/deduplicate", dependencies=[Depends(require_admin)])
 def entities_deduplicate(background_tasks: BackgroundTasks):
-    """Launch a probabilistic deduplication job (Pass 4b).
+    """Launch the duplicate search (Pass 4b) for every member. It only asks, never merges.
 
-    Auth: same unauthenticated pattern as POST /backup, POST /restore,
-    and POST /entities/merge — intentionally open for this single-user,
-    LAN-only deployment.  When multi-user isolation lands (Phase 6), this
-    endpoint must be gated behind an admin token.
+    Admin-only (``require_admin``). Runs ``run_deduplication_job`` once per current
+    member who owns personal entries, one after the other, in a background task.
 
-    Concurrency: if a deduplication run is already in progress for user
-    'default' (finished_at IS NULL), returns 409 to prevent duplicate jobs.
-    For scheduler overlap, APScheduler max_instances=1 already prevents a
-    second scheduler instance from starting.  This endpoint is the operator
-    escape hatch for ad-hoc runs outside the weekly schedule.
+    Concurrency: returns 409 while any member has an unfinished run younger than the
+    stale window (6 hours; a killed process leaves its row open). For scheduler overlap,
+    APScheduler max_instances=1 already prevents a second scheduler instance from
+    starting.  This endpoint is the operator escape hatch for ad-hoc runs outside the
+    weekly schedule.
 
     Response:
-      202  {"status": "started", "run_id": "<uuid>"}  — job launched in background
+      202  {"status": "started", "run_id": "<uuid>", "run_ids": ["<uuid>", ...]}
+           ``run_ids`` holds one run per member; ``run_id`` is the first member's run
+           only, kept for existing callers. Poll ``run_ids``.
       409  {"detail": "deduplication already running"} — run already in progress
+      500  {"detail": "DB error: ..."} — members could not be listed or runs inserted
     """
-    meta = config.get_metadata_store()
-    user_id = "default"
+    from services.deduplication import dedup_run_in_progress
+    from services.deduplication import entity_members
+    from services.deduplication import start_dedup_runs
 
-    # Check for an in-progress run (finished_at IS NULL)
+    meta = config.get_metadata_store()
+
     try:
-        # ADMIN-BYPASS: admin-only manual dedup trigger (plan §2.8);
-        # `deduplication_runs` is in plan §2.10's excluded-from-scope list.
-        in_progress = meta.fetch_one(
-            "SELECT run_id FROM deduplication_runs "
-            "WHERE user_id = %s AND finished_at IS NULL "
-            "LIMIT 1",
-            (user_id,),
-        )
+        in_progress = dedup_run_in_progress(meta)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"DB error: {exc}") from exc
 
-    if in_progress is not None:
+    if in_progress:
         raise HTTPException(status_code=409, detail="deduplication already running")
 
-    # Insert the run row now so the 202 response can include the run_id,
-    # and so a concurrent request immediately sees finished_at IS NULL.
+    members = entity_members(meta)
+    if members is None:
+        raise HTTPException(status_code=500, detail="DB error: could not list members")
+
+    # Insert every member's run row now so the 202 response can include the run ids,
+    # and so a concurrent request immediately sees an unfinished run.
     try:
-        run_row = meta.fetch_one(
-            "INSERT INTO deduplication_runs (user_id) VALUES (%s) RETURNING run_id",
-            (user_id,),
-        )
-        run_id = str(run_row["run_id"])
+        run_ids = start_dedup_runs(meta, members)
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"DB error inserting run: {exc}") from exc
+        raise HTTPException(status_code=500, detail=f"DB error inserting runs: {exc}") from exc
 
-    def _run_in_background(pre_created_run_id: str) -> None:
+    def _run_in_background(batch_members: list[str], batch_run_ids: list[str]) -> None:
+        # Imported when the task runs, so a test patching the module attribute takes effect.
+        from services.deduplication import close_unfinished_runs
+        from services.deduplication import run_deduplication_job
+
         try:
-            from services.deduplication import _SPLINK_MODEL_PATH
-            from services.deduplication import _build_candidates
-            from services.deduplication import _route_pair
-            from services.deduplication import _score_candidates_with_splink
-            from services.deduplication import _update_run
-
-            ms2 = config.get_metadata_store()
-            vs2 = config.get_vector_store()
-
-            # ADMIN-BYPASS: admin-triggered dedup batch (plan §2.8). Mirrors
-            # services/deduplication.py's personal-only narrowing — but the
-            # admin path is intentionally exempt: operator may want to
-            # rebuild dedup state across all data the user owns. For
-            # consistency with the scheduler path we keep this as-is and
-            # rely on `services/deduplication.py` for the canonical run.
-            entity_rows = ms2.fetch_all(
-                "SELECT entity_id, name, entity_type, aliases, mention_count "
-                # ADMIN-BYPASS: see comment above — admin-triggered dedup batch.
-                "FROM entities WHERE user_id = %s AND is_staged = FALSE",
-                (user_id,),
-            )
-            entity_map = {str(r["entity_id"]): r for r in entity_rows}
-
-            # ADMIN-BYPASS: see above; `known_distinct_entity_pairs` is in
-            # plan §2.10's excluded-from-scope list.
-            distinct_rows = ms2.fetch_all(
-                "SELECT entity_id_a, entity_id_b FROM known_distinct_entity_pairs "
-                "WHERE user_id = %s",
-                (user_id,),
-            )
-            known_distinct = {
-                (str(dr["entity_id_a"]), str(dr["entity_id_b"])) for dr in distinct_rows
-            }
-
-            candidates, cos_sims = _build_candidates(
-                list(entity_map.values()), vs2, user_id, known_distinct
-            )
-            scored = _score_candidates_with_splink(
-                candidates, entity_map, cos_sims, _SPLINK_MODEL_PATH
+            for member_id, run_id in zip(batch_members, batch_run_ids):
+                try:
+                    run_deduplication_job(user_id=member_id, run_id=run_id)
+                except Exception as exc:
+                    # run_deduplication_job never raises; keep the guard so one member
+                    # cannot stop the rest, and finish that member's row.
+                    _log.error(
+                        "entities/deduplicate: background job failed run_id=%s: %s",
+                        run_id,
+                        exc,
+                        exc_info=True,
+                    )
+                    try:
+                        meta.execute(
+                            "UPDATE deduplication_runs SET finished_at = NOW(), "
+                            "error_message = %s WHERE run_id = %s",
+                            (str(exc)[:1000], run_id),
+                        )
+                    except Exception:
+                        pass
+        finally:
+            close_unfinished_runs(
+                meta, batch_run_ids, "deduplication batch stopped before this member's run"
             )
 
-            auto_merged = 0
-            queued = 0
-            for item in scored:
-                e_a = entity_map.get(item["entity_id_a"])
-                e_b = entity_map.get(item["entity_id_b"])
-                if e_a is None or e_b is None:
-                    continue
-                outcome = _route_pair(
-                    ms2,
-                    pre_created_run_id,
-                    user_id,
-                    e_a,
-                    e_b,
-                    item["match_probability"],
-                    item.get("features") or {},
-                )
-                if outcome == "auto_merged":
-                    auto_merged += 1
-                elif outcome == "queued":
-                    queued += 1
-
-            _update_run(
-                ms2,
-                pre_created_run_id,
-                candidate_count=len(scored),
-                auto_merged=auto_merged,
-                queued_for_review=queued,
-                known_distinct=len(known_distinct),
-            )
-            _log.info(
-                "entities/deduplicate: background job complete run_id=%s auto_merged=%d queued=%d",
-                pre_created_run_id,
-                auto_merged,
-                queued,
-            )
-        except Exception as exc:
-            _log.error(
-                "entities/deduplicate: background job failed run_id=%s: %s",
-                pre_created_run_id,
-                exc,
-                exc_info=True,
-            )
-            try:
-                meta2 = config.get_metadata_store()
-                meta2.execute(
-                    "UPDATE deduplication_runs SET finished_at = NOW(), error_message = %s "
-                    "WHERE run_id = %s",
-                    (str(exc)[:1000], pre_created_run_id),
-                )
-            except Exception:
-                pass
-
-    background_tasks.add_task(_run_in_background, run_id)
-    return JSONResponse(status_code=202, content={"status": "started", "run_id": run_id})
+    background_tasks.add_task(_run_in_background, members, run_ids)
+    return JSONResponse(
+        status_code=202,
+        content={"status": "started", "run_id": run_ids[0], "run_ids": run_ids},
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -2973,6 +2984,9 @@ def restore(body: RestoreRequest):
 
     WARNING: this is additive.  Existing rows are kept; duplicate keys are
     silently skipped via ON CONFLICT DO NOTHING.
+
+    A chat or note search entry is restored only if the item it belongs to is in
+    the database; the others are counted in ``skipped_conversations``.
     """
     zip_path = Path(body.zip_path).resolve()
     allowed_dir = _BACKUP_DIR.resolve()
@@ -2989,6 +3003,7 @@ def restore(body: RestoreRequest):
     embedder = config.get_embedder()
 
     restored: dict[str, int] = {}
+    skipped_conversations = 0
 
     with zipfile.ZipFile(zip_path, "r") as zf:
         names = set(zf.namelist())
@@ -3021,6 +3036,15 @@ def restore(body: RestoreRequest):
                         _log.debug("Restore: skipped row in %s (conflict or error)", table)
                 restored[table] = count
                 _log.info("Restore: %s — %d rows inserted", table, count)
+                if rows and "id" in rows[0]:
+                    # Restored ids bypass the sequence: move it past them, never back.
+                    # In every table of _BACKUP_TABLES that has an id, it is a serial number.
+                    meta.execute(
+                        "SELECT setval(s, GREATEST(nextval(s), "
+                        f"(SELECT MAX(id) FROM {table}))) "  # noqa: S608
+                        "FROM (SELECT pg_get_serial_sequence(%s, 'id') AS s) AS q",
+                        (table,),
+                    )
             except Exception:
                 _log.exception("Restore: failed to restore table '%s'", table)
 
@@ -3039,7 +3063,8 @@ def restore(body: RestoreRequest):
                             collection="documents",
                             id=pt["id"],
                             vector=vec,
-                            payload=pt["payload"],
+                            # Embedded without headings: the renewal does it again.
+                            payload={**pt["payload"], "embed_space": ""},
                         )
                         count += 1
                     except Exception:
@@ -3060,11 +3085,18 @@ def restore(body: RestoreRequest):
                 count = 0
                 for pt in points:
                     try:
+                        # The renewal of the search index makes these findable, so none
+                        # for what was deleted since the backup, or can't be deleted.
+                        if coll == "conversations" and not conversation_source_exists(
+                            pt.get("payload") or {}
+                        ):
+                            skipped_conversations += 1
+                            continue
                         vs.upsert(
                             collection=coll,
                             id=pt["id"],
                             vector=[0.0] * dim,
-                            payload=pt.get("payload") or {},
+                            payload={**(pt.get("payload") or {}), "embed_space": ""},
                         )
                         count += 1
                     except Exception:
@@ -3074,7 +3106,9 @@ def restore(body: RestoreRequest):
             except Exception:
                 _log.exception("Restore: failed to restore Qdrant collection '%s'", coll)
 
-    return {"status": "ok", "restored": restored}
+    if skipped_conversations:
+        _log.info("Restore: conversations — %d points without their item", skipped_conversations)
+    return {"status": "ok", "restored": restored, "skipped_conversations": skipped_conversations}
 
 
 # ---------------------------------------------------------------------------

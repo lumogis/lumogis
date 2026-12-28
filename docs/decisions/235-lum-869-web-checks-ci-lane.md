@@ -50,3 +50,4 @@ All six steps ran locally in the job's order and exited 0 (lint clean, 1,406 tes
 
 - 2026-11-07: Finalised by retrospective.
 - 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-22: The lane runs on Node 24 instead of 22 (LUM-868). Node 24 is supported until 2028-04-30, Node 22 only until 2027-04-30.

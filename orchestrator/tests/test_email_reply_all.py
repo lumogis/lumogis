@@ -36,13 +36,16 @@ def test_cc_is_the_originals_to_plus_cc_in_order():
         _h(to=f"{ME}, alice@x.com", cc="bob@x.com, carol@x.com"),
         own_addr=ME,
         sender_addr=SENDER,
+        reply_addrs=[SENDER],
     )
     assert r.cc == ["alice@x.com", "bob@x.com", "carol@x.com"]
     assert r.to == [SENDER]
 
 
 def test_the_users_own_address_is_removed():
-    r = reply_all_recipients(_h(to=f"{ME}, alice@x.com"), own_addr=ME, sender_addr=SENDER)
+    r = reply_all_recipients(
+        _h(to=f"{ME}, alice@x.com"), own_addr=ME, sender_addr=SENDER, reply_addrs=[SENDER]
+    )
     assert r.cc == ["alice@x.com"]
     assert r.dropped_self is True
 
@@ -52,6 +55,7 @@ def test_own_address_matching_is_case_and_display_name_insensitive():
         _h(to='"Me, Myself" <ME@Example.COM>, alice@x.com'),
         own_addr="me@example.com",
         sender_addr=SENDER,
+        reply_addrs=[SENDER],
     )
     assert r.cc == ["alice@x.com"]
     assert r.dropped_self is True
@@ -59,7 +63,9 @@ def test_own_address_matching_is_case_and_display_name_insensitive():
 
 def test_the_sender_is_not_duplicated_into_cc():
     """They are already in `to`; a duplicate is one the user deletes by hand."""
-    r = reply_all_recipients(_h(to=f"{SENDER}, alice@x.com"), own_addr=ME, sender_addr=SENDER)
+    r = reply_all_recipients(
+        _h(to=f"{SENDER}, alice@x.com"), own_addr=ME, sender_addr=SENDER, reply_addrs=[SENDER]
+    )
     assert r.cc == ["alice@x.com"]
 
 
@@ -68,6 +74,7 @@ def test_duplicates_between_to_and_cc_collapse():
         _h(to='"Alice Smith" <alice@x.com>', cc="alice@x.com"),
         own_addr=ME,
         sender_addr=SENDER,
+        reply_addrs=[SENDER],
     )
     assert r.cc == ["alice@x.com"]
 
@@ -75,7 +82,10 @@ def test_duplicates_between_to_and_cc_collapse():
 def test_a_display_name_containing_a_comma_is_one_recipient():
     """The split(',') regression."""
     r = reply_all_recipients(
-        _h(to='"Doe, Jane" <jane@x.com>, bob@x.com'), own_addr=ME, sender_addr=SENDER
+        _h(to='"Doe, Jane" <jane@x.com>, bob@x.com'),
+        own_addr=ME,
+        sender_addr=SENDER,
+        reply_addrs=[SENDER],
     )
     # ONE recipient, and returned BARE — the display form would be rejected by
     # the send path's _ADDR_RE, which permits neither spaces nor angle brackets.
@@ -84,7 +94,10 @@ def test_a_display_name_containing_a_comma_is_one_recipient():
 
 def test_group_syntax_yields_no_empty_recipients():
     r = reply_all_recipients(
-        _h(to="undisclosed-recipients:;, alice@x.com"), own_addr=ME, sender_addr=SENDER
+        _h(to="undisclosed-recipients:;, alice@x.com"),
+        own_addr=ME,
+        sender_addr=SENDER,
+        reply_addrs=[SENDER],
     )
     assert r.cc == ["alice@x.com"]
 
@@ -94,13 +107,14 @@ def test_a_folded_header_is_parsed_as_one_list():
         _h(to="alice@x.com,\r\n bob@x.com,\r\n\tcarol@x.com"),
         own_addr=ME,
         sender_addr=SENDER,
+        reply_addrs=[SENDER],
     )
     assert r.cc == ["alice@x.com", "bob@x.com", "carol@x.com"]
 
 
 def test_over_the_cap_truncates_and_reports_the_count():
     many = ", ".join(f"u{i}@x.com" for i in range(email_reply_all.MAX_CC + 10))
-    r = reply_all_recipients(_h(to=many), own_addr=ME, sender_addr=SENDER)
+    r = reply_all_recipients(_h(to=many), own_addr=ME, sender_addr=SENDER, reply_addrs=[SENDER])
     assert len(r.cc) == email_reply_all.MAX_CC
     assert r.truncated == 10
 
@@ -108,7 +122,10 @@ def test_over_the_cap_truncates_and_reports_the_count():
 def test_large_thread_is_flagged_but_not_truncated():
     n = email_reply_all.LARGE_THREAD_CC + 5
     r = reply_all_recipients(
-        _h(to=", ".join(f"u{i}@x.com" for i in range(n))), own_addr=ME, sender_addr=SENDER
+        _h(to=", ".join(f"u{i}@x.com" for i in range(n))),
+        own_addr=ME,
+        sender_addr=SENDER,
+        reply_addrs=[SENDER],
     )
     assert len(r.cc) == n
     assert r.truncated == 0
@@ -116,7 +133,7 @@ def test_large_thread_is_flagged_but_not_truncated():
 
 
 def test_missing_to_and_cc_headers_yield_an_empty_cc_not_an_error():
-    r = reply_all_recipients({}, own_addr=ME, sender_addr=SENDER)
+    r = reply_all_recipients({}, own_addr=ME, sender_addr=SENDER, reply_addrs=[SENDER])
     assert r.cc == []
     assert r.to == [SENDER]
     assert r.large_thread is False
@@ -124,7 +141,7 @@ def test_missing_to_and_cc_headers_yield_an_empty_cc_not_an_error():
 
 def test_a_reply_to_yourself_yields_an_empty_cc():
     """Every other recipient is the user — correct, not a failure."""
-    r = reply_all_recipients(_h(to=ME), own_addr=ME, sender_addr=SENDER)
+    r = reply_all_recipients(_h(to=ME), own_addr=ME, sender_addr=SENDER, reply_addrs=[SENDER])
     assert r.cc == []
     assert r.dropped_self is True
 
@@ -138,7 +155,9 @@ def test_normalisation_is_the_same_function_first_contact_uses():
 
 
 def test_an_unparseable_address_is_dropped_rather_than_sent():
-    r = reply_all_recipients(_h(to="not-an-address, alice@x.com"), own_addr=ME, sender_addr=SENDER)
+    r = reply_all_recipients(
+        _h(to="not-an-address, alice@x.com"), own_addr=ME, sender_addr=SENDER, reply_addrs=[SENDER]
+    )
     assert "alice@x.com" in r.cc
     assert all("@" in c for c in r.cc)
 
@@ -162,6 +181,7 @@ def test_every_returned_address_is_accepted_by_the_send_path():
         ),
         own_addr=ME,
         sender_addr=SENDER,
+        reply_addrs=[SENDER],
     )
 
     assert r.cc, "nothing to assert on"

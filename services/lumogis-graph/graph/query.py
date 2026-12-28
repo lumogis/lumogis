@@ -34,6 +34,7 @@ import logging
 import math
 import re
 import time
+from collections.abc import Collection
 from datetime import datetime
 from datetime import timezone
 
@@ -44,9 +45,6 @@ from visibility import visible_filter
 from visibility import visible_qdrant_filter
 
 import config
-from graph.memory_types import MEMORY_TYPE_CORRECTION
-from graph.memory_types import MEMORY_TYPE_RELATIONSHIP
-from graph.memory_types import MEMORY_TYPE_USER_PREFERENCE
 from graph.temporal import ensure_utc
 from graph.temporal import temporal_feature_enabled
 from graph.temporal import to_graph_ts
@@ -57,6 +55,8 @@ _log = logging.getLogger(__name__)
 _MAX_DEPTH = 4
 _MAX_LIMIT = 20
 _DEFAULT_LIMIT = 10
+# Paths shortest_path looks through for one that is still valid (temporal flag on).
+_VALID_PATH_CANDIDATES = 25
 
 # Soft wall-clock budget for CONTEXT_BUILDING Phase B (embed + Qdrant) in-process.
 _CONTEXT_SEMANTIC_PHASE_B_BUDGET_S = 0.035
@@ -67,12 +67,21 @@ _CONTEXT_SEMANTIC_PHASE_B_BUDGET_S = 0.035
 # ---------------------------------------------------------------------------
 
 
+# Which entry a surface form belongs to when two entries answer to it (LUM-968: a
+# split leaves two entries that share every name). MUST equal
+# ``orchestrator/services/entities.py`` ``ENTRY_FOR_FORM_ORDER_SQL``; a Core test
+# checks it (this service cannot import Core). One ``%s``: the surface form.
+ENTRY_FOR_FORM_ORDER_SQL = (
+    "ORDER BY (lower(name) = lower(%s)) DESC, mention_count DESC, entity_id LIMIT 1"
+)
+
+
 def resolve_entity_by_name(name: str, user_id: str) -> dict | None:
     """Return a Postgres entity row matching name or alias (case-insensitive).
 
-    Searches canonical name first, then each alias value. Returns the row
-    with the highest mention_count when multiple candidates share the same
-    normalized name. Returns None if no match is found.
+    When several entries answer to the name, the one with that exact canonical
+    name wins, then the one with more mentions, then the lowest id
+    (:data:`ENTRY_FOR_FORM_ORDER_SQL`). Returns None if no match is found.
 
     Visibility: applies :func:`visibility.visible_filter` so the resolved
     entity may be the caller's personal row OR a shared/system row in the
@@ -85,19 +94,46 @@ def resolve_entity_by_name(name: str, user_id: str) -> dict | None:
     """
     ms = config.get_metadata_store()
     where_clause, where_params = visible_filter(UserContext(user_id=user_id))
+    # LUM-196: an entry the member hid is not found by name (as for context seeds).
+    hidden_clause, hidden_params = not_hidden_sql(user_id)
     return ms.fetch_one(
         "SELECT entity_id, name, entity_type, aliases, context_tags, mention_count, scope, "
         "       published_from "
         "FROM entities "
-        f"WHERE {where_clause} AND ("
+        f"WHERE {where_clause} AND {hidden_clause} AND ("
         "  lower(name) = lower(%s) "
         "  OR lower(%s) = ANY(SELECT lower(a) FROM unnest(aliases) a)"
         ") "
-        "AND (is_staged IS NOT TRUE) "
-        "ORDER BY mention_count DESC "
-        "LIMIT 1",
-        (*where_params, name, name),
+        "AND (is_staged IS NOT TRUE) " + ENTRY_FOR_FORM_ORDER_SQL,
+        (*where_params, *hidden_params, name, name, name),
     )
+
+
+def _hidden_entity_ids(user_id: str) -> set[str] | None:
+    """Ids of the entries ``user_id`` hid: the owner's source row and its household copy.
+
+    The same set as ``coalesce(published_from, entity_id) = entity_hidden.entity_key``
+    (:func:`visibility.not_hidden_sql`), written to start from the member's few
+    ``entity_hidden`` rows and use the primary key and the ``published_from`` index,
+    because this runs on every chat turn that has graph seeds. Empty set when the
+    member hid nothing; ``None`` when the lookup failed (callers then name no
+    neighbours at all, so a hidden entry is never named). LUM-196.
+    """
+    ms = config.get_metadata_store()
+    try:
+        # SCOPE-EXEMPT: entity_hidden is a per-member view table; this returns the
+        # ids (source and household copies) of entries the member hid.
+        rows = ms.fetch_all(
+            "SELECT e.entity_id::text AS id FROM entity_hidden h "
+            "JOIN entities e ON e.published_from = h.entity_key "
+            "OR (e.published_from IS NULL AND e.entity_id = h.entity_key) "
+            "WHERE h.user_id = %s",
+            (user_id,),
+        )
+        return {str(r["id"]) for r in rows}
+    except Exception:
+        _log.warning("component=graph_context_building hidden_lookup_failed=true", exc_info=True)
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -139,8 +175,13 @@ def ego_network(
     depth: int = 1,
     limit: int = _DEFAULT_LIMIT,
     as_of: datetime | None = None,
+    exclude_ids: Collection[str] = (),
 ) -> dict:
     """Return direct RELATES_TO neighbors of an entity (depth=1).
+
+    ``exclude_ids`` keeps those entries out of the neighbours (the entries the
+    member hid, from :func:`_hidden_entity_ids`; LUM-196). Callers that name
+    neighbours to a member pass it; the raw read does not apply it itself.
 
     Only edges with co_occurrence_count >= ``config.get_cooccurrence_threshold()``
     are returned,
@@ -167,6 +208,8 @@ def ego_network(
     center_vis, center_params = visible_cypher_fragment(user, alias="center")
     neighbor_vis, _ = visible_cypher_fragment(user, alias="neighbor")
     temporal_frag, temporal_params = _temporal_validity_fragment(as_of)
+    exclude_frag = "  AND NOT neighbor.lumogis_id IN $exclude_ids " if exclude_ids else ""
+    exclude_params = {"exclude_ids": sorted(exclude_ids)} if exclude_ids else {}
     cypher = (
         f"MATCH (center)-[r:RELATES_TO]-(neighbor) "
         f"WHERE center.lumogis_id = $eid "
@@ -175,6 +218,7 @@ def ego_network(
         f"  AND r.co_occurrence_count >= {cooc_threshold} "
         f"  AND (r.edge_quality IS NULL "
         f"       OR r.edge_quality >= {eq_threshold}) "
+        f"{exclude_frag}"
         f"{temporal_frag}"
         f"RETURN neighbor.lumogis_id AS neighbor_id, "
         f"       neighbor.name AS neighbor_name, "
@@ -184,7 +228,9 @@ def ego_network(
         f"LIMIT {limit}"
     )
     try:
-        rows = gs.query(cypher, {"eid": entity_id, **center_params, **temporal_params})
+        rows = gs.query(
+            cypher, {"eid": entity_id, **center_params, **temporal_params, **exclude_params}
+        )
     except Exception:
         _log.exception("ego_network: FalkorDB query failed entity_id=%s", entity_id)
         rows = []
@@ -240,24 +286,33 @@ def shortest_path(
     # an unrelated cross-user node is acceptable when the caller already
     # resolved both endpoints through resolve_entity_by_name (which is itself
     # visibility-gated). Tightening interior nodes is a follow-up.
-    # LUM-104 note: the algo.SPpaths procedure call exposes no per-edge
-    # predicate seam, so interior edges are likewise not validity-filtered
-    # (r.invalid_at / r.expired_at) — same accepted limitation as the interior
-    # scope check above; hint-layer output only (ADR-066).
+    # LUM-569: SPpaths takes no per-edge predicate, so with the temporal flag on
+    # it returns the _VALID_PATH_CANDIDATES shortest paths and the first without a
+    # superseded or expired edge wins. If all of them have one, the answer is
+    # "no path", never a path through a fact that is no longer true.
     user = UserContext(user_id=user_id)
     a_vis, a_params = visible_cypher_fragment(user, alias="a")
     b_vis, _ = visible_cypher_fragment(user, alias="b")
+    path_count, valid_only, first_only = 1, "", ""
+    if temporal_feature_enabled():
+        path_count = _VALID_PATH_CANDIDATES
+        valid_only = (
+            "WITH path WHERE all(r IN relationships(path) "
+            "WHERE r.invalid_at IS NULL AND r.expired_at IS NULL) "
+        )
+        first_only = " ORDER BY path_length LIMIT 1"
     cypher = (
         "MATCH (a), (b) "
         f"WHERE a.lumogis_id = $from_id AND {a_vis} "
         f"  AND b.lumogis_id = $to_id   AND {b_vis} "
         "WITH a, b "
         f"CALL algo.SPpaths({{sourceNode: a, targetNode: b, "
-        f"maxLen: {max_depth}, pathCount: 1, relDirection: 'both'}}) "
+        f"maxLen: {max_depth}, pathCount: {path_count}, relDirection: 'both'}}) "
         "YIELD path "
+        f"{valid_only}"
         "RETURN [n IN nodes(path) | n.lumogis_id] AS node_ids, "
         "       [n IN nodes(path) | n.name] AS node_names, "
-        "       length(path) AS path_length"
+        f"       length(path) AS path_length{first_only}"
     )
     try:
         rows = gs.query(
@@ -442,21 +497,38 @@ def _handle_ego(gs, input_: dict, user_id: str, limit: int) -> str:
             }
         )
 
-    result = ego_network(gs, entity["entity_id"], user_id, depth=_DEPTH_USED, limit=limit)
+    hidden = _hidden_entity_ids(user_id)
+    if hidden is None:
+        # Fail closed: never name an entry the member hid. The stable ``error`` key
+        # tells this apart from "not found", which has none (LUM-196).
+        return json.dumps(
+            {
+                "found": False,
+                "mode": "ego",
+                "entity": name,
+                "error": "unavailable",
+                "message": "The knowledge graph can't answer right now.",
+            }
+        )
+    result = ego_network(
+        gs, entity["entity_id"], user_id, depth=_DEPTH_USED, limit=limit, exclude_ids=hidden
+    )
     edges = result["edges"]
 
     if not edges:
         summary = (
-            f"{entity['name']} is in the graph but has no connected entities "
-            f"above the co-occurrence threshold yet."
+            f"{entity['name']} is in the graph, but no other entry is named in enough of "
+            "the same sources yet."
         )
     else:
         neighbor_names = [e["neighbor_name"] for e in edges[:5] if e.get("neighbor_name")]
-        tail = "…" if len(edges) > len(neighbor_names) else ""
+        end = "…" if neighbor_names and len(edges) > len(neighbor_names) else "."
         summary = (
-            f"{entity['name']} is connected to {len(edges)} entity/entities"
-            + (f": {', '.join(neighbor_names)}{tail}" if neighbor_names else "")
-            + "."
+            f"{entity['name']} is named in the same sources as {len(edges)} other "
+            + ("entry" if len(edges) == 1 else "entries")
+            + (f": {', '.join(neighbor_names)}" if neighbor_names else "")
+            + end
+            + " This does not say how they are related."
         )
 
     return json.dumps(
@@ -475,6 +547,8 @@ def _handle_ego(gs, input_: dict, user_id: str, limit: int) -> str:
 
 
 def _handle_path(gs, input_: dict, user_id: str) -> str:
+    # Intermediate entries on a path are not Hide-filtered (only the two ends are,
+    # by the resolver).
     from_name = (input_.get("from_entity") or "").strip()
     to_name = (input_.get("to_entity") or "").strip()
     if not from_name or not to_name:
@@ -563,8 +637,9 @@ def _handle_path(gs, input_: dict, user_id: str) -> str:
             "path": node_names,
             "node_ids": result.get("node_ids") or [],
             "summary": (
-                f"{from_entity['name']} connects to {to_entity['name']} "
-                f"in {result['path_length']} hop(s): {path_str}."
+                f"The graph links {from_entity['name']} to {to_entity['name']} in "
+                f"{result['path_length']} step(s): {path_str}. "
+                "This does not say how they are related."
             ),
             "duration_ms": result["duration_ms"],
         }
@@ -650,14 +725,12 @@ def _detect_entities_in_query(query: str, user_id: str) -> list[dict]:
     """
     ms = config.get_metadata_store()
     where_clause, where_params = visible_filter(UserContext(user_id=user_id))
-    # LUM-966: an entry the member hid is never a context seed. (It can still be
-    # *named as a neighbour* in another seed's "relates to" line: ego expansion
-    # reads names from FalkorDB. Neighbour filtering is LUM-966 Later.)
+    # An entry the member hid is never a seed, and ``ego_network(exclude_ids=...)``
+    # keeps it out of other seeds' neighbour lines (LUM-196).
     hidden_clause, hidden_params = not_hidden_sql(user_id)
     try:
         candidates = ms.fetch_all(
-            "SELECT entity_id, name, entity_type, aliases, mention_count, updated_at, "
-            "memory_type, last_verified_at "
+            "SELECT entity_id, name, entity_type, aliases, mention_count, updated_at "
             "FROM entities "
             f"WHERE {where_clause} AND {hidden_clause} AND mention_count >= %s "
             "AND (is_staged IS NOT TRUE) "
@@ -721,15 +794,6 @@ def recency_from_updated_at(updated_at) -> float:
     return 1.0 / (1.0 + age_days)
 
 
-def _mention_log_term(mc: int) -> float:
-    """Shared log(1+mentions) primitive for ranking and LUM-124 confidence (see plan D3.4)."""
-    return math.log(1.0 + max(int(mc), 0))
-
-
-def _mention_gain_bounded(mc: int) -> float:
-    return min(1.0, _mention_log_term(mc) / math.log(51.0))
-
-
 _DISPLAY_ENTITY_TYPES = frozenset({"PERSON", "ORG", "PROJECT", "CONCEPT", "FILE"})
 
 
@@ -744,78 +808,6 @@ def _normalize_entity_type_display(raw: object) -> str:
     return u if u in _DISPLAY_ENTITY_TYPES else "UNKNOWN"
 
 
-def _parse_ts_to_utc(val: object) -> datetime | None:
-    if val is None:
-        return None
-    if isinstance(val, datetime):
-        ts = val
-        if ts.tzinfo is None:
-            ts = ts.replace(tzinfo=timezone.utc)
-        return ts.astimezone(timezone.utc)
-    try:
-        raw = str(val).replace("Z", "+00:00")
-        ts = datetime.fromisoformat(raw)
-        if ts.tzinfo is None:
-            ts = ts.replace(tzinfo=timezone.utc)
-        return ts.astimezone(timezone.utc)
-    except Exception:
-        return None
-
-
-def _fmt_rfc3339_z(dt: datetime) -> str:
-    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def _hint_memory_type_literal(row: dict) -> str:
-    raw = row.get("memory_type")
-    if isinstance(raw, str):
-        r = raw.strip().lower()
-        if r == MEMORY_TYPE_CORRECTION:
-            return MEMORY_TYPE_CORRECTION
-        if r == MEMORY_TYPE_USER_PREFERENCE:
-            return MEMORY_TYPE_USER_PREFERENCE
-        if r == MEMORY_TYPE_RELATIONSHIP:
-            return MEMORY_TYPE_RELATIONSHIP
-    return MEMORY_TYPE_RELATIONSHIP
-
-
-def _last_seen_token(row: dict) -> str:
-    lv = _parse_ts_to_utc(row.get("last_verified_at"))
-    if lv is not None:
-        return _fmt_rfc3339_z(lv)
-    up = _parse_ts_to_utc(row.get("updated_at"))
-    if up is not None:
-        return _fmt_rfc3339_z(up)
-    return "unknown"
-
-
-def _context_confidence(row: dict, *, now: datetime) -> float:
-    """Scalar confidence in [0, 1] per LUM-124 plan (mention saturation × decay)."""
-    anchor = _parse_ts_to_utc(row.get("last_verified_at")) or _parse_ts_to_utc(
-        row.get("updated_at")
-    )
-    mc = int(row.get("mention_count") or 0)
-    g = _mention_gain_bounded(mc)
-    if anchor is None:
-        raw = max(0.0, min(1.0, 0.6 * g))
-        return raw
-    age_sec = max(0.0, (now - anchor).total_seconds())
-    age_days = age_sec / 86400.0
-    half = float(config.get_entity_half_life_days(row.get("entity_type")))
-    if half <= 0:
-        decay = 1.0
-    else:
-        decay = 2.0 ** (-age_days / half)
-    return max(0.0, min(1.0, g * decay))
-
-
-def _graph_context_hint_suffix(row: dict, *, now: datetime) -> str:
-    lit = _hint_memory_type_literal(row)
-    conf = _context_confidence(row, now=now)
-    tok = _last_seen_token(row)
-    return f" (hint: type={lit}; confidence={conf:.2f}; last_seen={tok})"
-
-
 def _final_entity_score(row: dict, user_id: str, *, explicit: bool, sem_score: float) -> float:
     alpha = config.get_context_entity_rank_alpha()
     beta = config.get_context_entity_rank_beta()
@@ -823,7 +815,7 @@ def _final_entity_score(row: dict, user_id: str, *, explicit: bool, sem_score: f
     delta = config.get_context_entity_rank_delta()
     bonus = config.get_context_entity_explicit_bonus() if explicit else 0.0
     mc = int(row.get("mention_count") or 0)
-    mention_term = beta * _mention_log_term(mc)
+    mention_term = beta * math.log(1.0 + max(mc, 0))
     sem_norm = max(0.0, min(1.0, float(sem_score)))
     domain_term = gamma * domain_boost(row["entity_id"], user_id)
     recency_term = delta * recency_from_updated_at(row.get("updated_at"))
@@ -836,8 +828,7 @@ def _fetch_entity_row_for_context(entity_id: str, user_id: str) -> dict | None:
     hidden_clause, hidden_params = not_hidden_sql(user_id)  # LUM-966: Hide
     try:
         return ms.fetch_one(
-            "SELECT entity_id, name, entity_type, aliases, mention_count, updated_at, "
-            "memory_type, last_verified_at "
+            "SELECT entity_id, name, entity_type, aliases, mention_count, updated_at "
             f"FROM entities WHERE {where_clause} AND {hidden_clause} AND entity_id = %s "
             "AND (is_staged IS NOT TRUE)",
             (*where_params, *hidden_params, entity_id),
@@ -877,8 +868,6 @@ def _rank_and_truncate_entity_map(merged: dict[str, dict], user_id: str) -> list
                 "aliases": row.get("aliases") or [],
                 "mention_count": row.get("mention_count"),
                 "updated_at": row.get("updated_at"),
-                "memory_type": row.get("memory_type"),
-                "last_verified_at": row.get("last_verified_at"),
             }
         )
     return out
@@ -972,13 +961,15 @@ def on_context_building(
 
     t0 = time.monotonic()
     uid = (user_id or "default").strip() or "default"
-    now = datetime.now(timezone.utc)
 
     entities = select_context_entities(query, uid)
     if not entities:
         _log.debug("component=graph_context_building injection=skipped reason=no_entity_match")
         return
 
+    hidden = _hidden_entity_ids(uid)
+    if hidden is None:
+        return  # fail closed: name no neighbours rather than one the member hid
     max_edges = config.get_context_max_edges()
     lines: list[str] = []
     for entity in entities:
@@ -988,37 +979,31 @@ def on_context_building(
             uid,
             depth=1,
             limit=max_edges,
+            exclude_ids=hidden,
         )
-        edges = result["edges"]
-        nm_disp = _strip_ascii_controls(str(entity.get("name") or ""))
-        et_disp = _normalize_entity_type_display(entity.get("entity_type"))
-        suffix = _graph_context_hint_suffix(entity, now=now)
-
-        mem_raw = entity.get("memory_type")
-        is_correction = (
-            isinstance(mem_raw, str) and mem_raw.strip().lower() == MEMORY_TYPE_CORRECTION
-        )
-
-        if not edges:
-            if not is_correction:
-                _log.debug(
-                    "component=graph_context_building entity_id=%s injection=skipped "
-                    "reason=no_qualifying_edges",
-                    entity["entity_id"],
-                )
-                continue
-            lines.append(f"[Graph] {nm_disp} ({et_disp}) [no related entities].{suffix}")
-            continue
-
         neighbor_parts = []
-        for e in edges:
-            n = e.get("neighbor_name")
+        for e in result["edges"]:
+            n = _strip_ascii_controls(str(e.get("neighbor_name") or ""))
             if not n:
                 continue
-            s = e.get("strength")
-            neighbor_parts.append(f"{n} ({s})" if s is not None else n)
+            strength = e.get("strength")
+            if strength is not None:
+                n = f"{n} ({strength} source{'' if strength == 1 else 's'})"
+            neighbor_parts.append(n)
+
+        if not neighbor_parts:
+            _log.debug(
+                "component=graph_context_building entity_id=%s injection=skipped "
+                "reason=no_qualifying_edges",
+                entity["entity_id"],
+            )
+            continue
+
+        nm_disp = _strip_ascii_controls(str(entity.get("name") or ""))
+        et_disp = _normalize_entity_type_display(entity.get("entity_type"))
         lines.append(
-            f"[Graph] {nm_disp} ({et_disp}) relates to: {', '.join(neighbor_parts)}.{suffix}"
+            f"[Graph] {nm_disp} ({et_disp}) is named in the same sources as: "
+            f"{', '.join(neighbor_parts)}."
         )
 
     if lines:

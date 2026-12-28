@@ -53,6 +53,8 @@ from datetime import timezone
 
 import pytest
 from fastapi.testclient import TestClient
+from tests._auth_session_fake import family_state_row
+from tests._auth_session_fake import is_family_state_query
 
 # ---------------------------------------------------------------------------
 # Fake metadata store: handles users + a small, configurable per-user table
@@ -65,6 +67,7 @@ _PER_USER_TABLES_WITH_SCOPE = {
     "file_index",
     "entities",
     "sessions",
+    "projects",  # LUM-1040
     "audio_memos",
     "signals",
     "review_queue",
@@ -215,6 +218,8 @@ class _RoundtripStore:
         if q.startswith("select refresh_token_jti from users where id ="):
             row = self.users.get(p[0])
             return {"refresh_token_jti": row["refresh_token_jti"]} if row else None
+        if is_family_state_query(q):
+            return family_state_row(self.auth_sessions, p)
         if "select token_version from users where id =" in q:
             row = self.users.get(str(p[0]))
             if row is None:
@@ -248,7 +253,7 @@ class _RoundtripStore:
         # Parent-collision pre-check:
         #   SELECT <pk> AS pk FROM <table> WHERE <pk> = ANY(%s)
         m = re.match(
-            r"select (\w+) as pk from (\w+)\s+where (\w+)\s*=\s*any\(%s\)",
+            r"select (\w+) as pk from (\w+)\s+where (\w+)(?:::text)?\s*=\s*any\(%s\)",
             q,
         )
         if m:

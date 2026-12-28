@@ -13,11 +13,13 @@ from typing import Literal
 
 import ollama_client
 from fastapi import HTTPException
+from models.api_v1 import StandardModelStatus
 from ollama_client import _prettify_name
 from services.ollama_pull_jobs import finalize_ollama_pull
 
 import config
 from services import default_model as default_model_svc
+from services import standard_model
 
 _log = logging.getLogger(__name__)
 
@@ -84,9 +86,15 @@ class SuggestedModel:
 # Ollama library's download sizes for these tags.
 SUGGESTED_MODELS: tuple[SuggestedModel, ...] = (
     SuggestedModel(
+        "gemma4:12b-it-qat",
+        7_200_000_000,
+        "The standard model. Needs 32 GB of memory and an NVIDIA graphics card with at "
+        "least 8 GB; 12 GB is better.",
+    ),
+    SuggestedModel(
         "llama3.2:3b",
         2_000_000_000,
-        "Small and quick. New installs start with this one.",
+        "Small and quick, but its answers will often be wrong.",
     ),
     SuggestedModel(
         "qwen3:4b",
@@ -104,6 +112,59 @@ SUGGESTED_MODELS: tuple[SuggestedModel, ...] = (
         "Larger and slower; best on a computer with 16 GB of memory.",
     ),
 )
+
+
+def _installed(tag: str | None) -> bool | None:
+    """Whether Ollama has ``tag``; ``None`` when it does not answer."""
+    if tag is None:
+        return False
+    try:
+        return ollama_client.model_present(tag)
+    except Exception:  # noqa: BLE001 - the page shows "unknown"
+        return None
+
+
+def _model_label(cfg: dict) -> str:
+    return cfg.get("label") or friendly_model_name(cfg.get("model", ""))
+
+
+def build_standard_status(all_models: dict | None = None) -> StandardModelStatus:
+    """The standard model block of the AI models page."""
+    if all_models is None:
+        all_models = config.get_all_models_config()
+    current = standard_model.current()
+    choice = standard_model.choice()
+    check = standard_model.computer_check()
+    gemma_tag = all_models.get(standard_model.GEMMA, {}).get("model")
+    small_tag = all_models.get(standard_model.SMALL, {}).get("model")
+
+    gemma_installed = _installed(gemma_tag)
+    reachable = gemma_installed is not None
+    small_installed = _installed(small_tag) if reachable else None
+
+    on_card = None
+    if reachable and check.graphics_card and gemma_tag:
+        on_card = ollama_client.loaded_vram_bytes(gemma_tag)
+
+    chat_default_label = None
+    default = default_model_svc.household_default_model(all_models, fallback=False)
+    if default in all_models and default != current and config.is_local_config(all_models[default]):
+        chat_default_label = _model_label(all_models[default])
+
+    return StandardModelStatus(
+        model_id=current,
+        label=_model_label(all_models.get(current, {})),
+        source=choice.source if choice else None,
+        reason=choice.reason if choice else None,
+        notice=standard_model.notice(is_admin=True, all_models=all_models),
+        check_reason=check.reason,
+        memory_bytes=check.memory_bytes,
+        on_card_bytes=on_card,
+        card_too_small=on_card is not None and on_card < standard_model.MIN_ON_CARD_BYTES,
+        gemma_installed=gemma_installed,
+        small_installed=small_installed,
+        chat_default_label=chat_default_label,
+    )
 
 
 def validate_model_name(name: str) -> str:
@@ -168,6 +229,8 @@ def build_ollama_discovery() -> dict[str, Any]:
         "default_model": default_model,
         "machine_memory_bytes": total,
         "suggestions": suggestions,
+        # The legacy route returns this dict as it is, so it matches v1's without nulls.
+        "standard": build_standard_status(all_models).model_dump(exclude_none=True),
     }
 
 
@@ -191,9 +254,12 @@ def delete_model(name: str, *, actor_user_id: str = "default") -> dict[str, str]
     """Remove a locally pulled Ollama model and refresh LibreChat config.
 
     When the household default names this model it is cleared (and audited), so new
-    chats never start on a model that is gone (LUM-1061).
+    chats never start on a model that is gone (LUM-1061). The home's standard model is
+    refused: background work would keep asking for a model that is gone (LUM-1085).
     """
     validated = validate_model_name(name)
+    if standard_model.is_standard_tag(validated):
+        raise HTTPException(status_code=409, detail="standard_model")
     # Before the delete: a dynamic alias leaves the model list with its model.
     try:
         default_hit = default_model_svc.stored_default_names_ollama_model(validated)

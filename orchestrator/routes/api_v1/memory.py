@@ -14,6 +14,10 @@ Degradation contract (plan §Error handling):
 * If the vector store raises → return ``hits=[], degraded=True,
   reason="vector_store_unavailable"`` and emit a ``Warning: 199`` HTTP
   header so reverse-proxy log scrapers can spot soft failures.
+
+Each hit carries ``excerpt`` + ``highlights`` (LUM-1082): a plain-text window around the
+question's content words. ``snippet`` keeps its raw meaning (Markdown, up to 2,000
+characters) for older clients and for the full passage.
 """
 
 from __future__ import annotations
@@ -81,6 +85,11 @@ def search(
             headers={"Warning": '199 - "vector_store unavailable"'},
         )
 
+    from services import chat_search
+    from services import query_words
+
+    words = query_words.question_words(q, limit=chat_search.MAX_WORDS)
+    excerpt_failed = False
     hits: list[MemorySearchHit] = []
     for r in results:
         meta = getattr(r, "metadata", None) or {}
@@ -93,16 +102,26 @@ def search(
             from services.documents import display_name_for_path
 
             title = display_name_for_path(user_id, file_path) or None
+        snippet = (getattr(r, "chunk_text", "") or "")[:2_000]
+        try:
+            ex, spans = chat_search.passage_excerpt(snippet, words)
+        except Exception:  # noqa: BLE001 - an excerpt must never break search
+            ex, spans = "", []
+            if not excerpt_failed:
+                excerpt_failed = True
+                _log.warning("memory.search: excerpt failed", exc_info=True)  # once per request
         hits.append(
             MemorySearchHit(
                 id=file_path,
                 score=float(getattr(r, "score", 0.0)),
                 title=title,
-                snippet=getattr(r, "chunk_text", "")[:2_000],
+                snippet=snippet,
                 source=meta.get("source"),
                 created_at=_coerce_datetime(meta.get("created_at")),
                 scope=meta.get("scope", "personal"),
                 owner_user_id=meta.get("owner_user_id"),
+                excerpt=ex,
+                highlights=spans,
             )
         )
     return MemorySearchResponse(hits=hits)

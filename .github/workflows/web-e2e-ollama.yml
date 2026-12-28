@@ -230,7 +230,7 @@ jobs:
       - uses: actions/setup-node@v4
         if: steps.gate.outputs.run_stack == 'true'
         with:
-          node-version: "20"
+          node-version: "24"
 
       - name: Install web deps + Playwright Chromium
         if: steps.gate.outputs.run_stack == 'true'

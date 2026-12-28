@@ -21,6 +21,7 @@ than the few who run both systems.
 from __future__ import annotations
 
 from contextlib import contextmanager
+from contextlib import nullcontext
 
 import pytest
 from tests.test_auth_phase1 import FakeUsersStore
@@ -251,6 +252,24 @@ def test_another_users_source_is_still_404_not_422(env):
 # --- door 2: the cleanup approval -------------------------------------------
 
 
+def _approval_store(writes: list):
+    """A job with one category; `writes` records what schedules it (the job UPDATE)."""
+
+    def fetch_one(self, query, params):
+        if not query.startswith("UPDATE email_cleanup_job"):
+            return None
+        writes.append((query, params))
+        return {"id": params[-1]}
+
+    methods = {
+        "fetch_one": fetch_one,
+        "fetch_all": lambda self, q, p: [{"category": "receipts"}],
+        "execute": lambda self, q, p: None,
+        "transaction": lambda self: nullcontext(),
+    }
+    return type("S", (), methods)()
+
+
 def test_approving_a_moving_cleanup_with_paperless_is_refused(env, monkeypatch):
     """**The second arming point.** `approve()` schedules rather than performs the
     move, but it is the sole writer of `'executing'` and therefore the moment of
@@ -260,14 +279,18 @@ def test_approving_a_moving_cleanup_with_paperless_is_refused(env, monkeypatch):
 
     monkeypatch.setattr(ecg, "has_external_consumer", lambda uid: True)
     monkeypatch.setattr(
-        email_cleanup, "_owned_job", lambda ms, j, u, s: {"id": j, "state": "ready"}
+        email_cleanup,
+        "_owned_job",
+        lambda ms, j, u, s: {"id": j, "source_id": s, "state": "ready"},
     )
+    monkeypatch.setattr("services.email_taxonomy.enabled_slugs", lambda uid: {"receipts"})
+    monkeypatch.setattr("services.email_taxonomy.category_of", lambda uid, slug: "admin")
     env(paperless=True)
     executed: list = []
     monkeypatch.setattr(
         email_cleanup.config,
         "get_metadata_store",
-        lambda: type("S", (), {"execute": lambda self, *a: executed.append(a)})(),
+        lambda: _approval_store(executed),
     )
 
     with pytest.raises(email_cleanup.CleanupError) as exc:
@@ -284,13 +307,17 @@ def test_the_cleanup_acknowledgement_lets_it_through(env, monkeypatch):
 
     monkeypatch.setattr(ecg, "has_external_consumer", lambda uid: True)
     monkeypatch.setattr(
-        email_cleanup, "_owned_job", lambda ms, j, u, s: {"id": j, "state": "ready"}
+        email_cleanup,
+        "_owned_job",
+        lambda ms, j, u, s: {"id": j, "source_id": s, "state": "ready"},
     )
+    monkeypatch.setattr("services.email_taxonomy.enabled_slugs", lambda uid: {"receipts"})
+    monkeypatch.setattr("services.email_taxonomy.category_of", lambda uid, slug: "admin")
     executed: list = []
     monkeypatch.setattr(
         email_cleanup.config,
         "get_metadata_store",
-        lambda: type("S", (), {"execute": lambda self, *a: executed.append(a)})(),
+        lambda: _approval_store(executed),
     )
 
     out = email_cleanup.approve(
@@ -314,12 +341,16 @@ def test_approving_NOTHING_MOVABLE_is_not_gated(env, monkeypatch):
     called = []
     monkeypatch.setattr(ecg, "has_external_consumer", lambda uid: called.append(uid) or True)
     monkeypatch.setattr(
-        email_cleanup, "_owned_job", lambda ms, j, u, s: {"id": j, "state": "ready"}
+        email_cleanup,
+        "_owned_job",
+        lambda ms, j, u, s: {"id": j, "source_id": s, "state": "ready"},
     )
+    monkeypatch.setattr("services.email_taxonomy.enabled_slugs", lambda uid: {"receipts"})
+    monkeypatch.setattr("services.email_taxonomy.category_of", lambda uid, slug: "admin")
     monkeypatch.setattr(
         email_cleanup.config,
         "get_metadata_store",
-        lambda: type("S", (), {"execute": lambda self, *a: None})(),
+        lambda: _approval_store([]),
     )
 
     out = email_cleanup.approve("j1", "default", _SID, [{"category": "receipts", "move": False}])

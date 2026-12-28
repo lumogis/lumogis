@@ -3,12 +3,18 @@
 //
 // "Read aloud" with the browser's own on-device voices (LUM-1047). One player per page
 // (P10): starting one answer stops the other, and the page stops it on a chat change and on
-// unmount. No server, no cloud voice: `utterance.voice` is always a `localService` voice,
-// and when there is none the button is not rendered.
+// unmount. No cloud voice: `utterance.voice` is always a `localService` voice. LUM-1042: a
+// device with NO on-device voice uses the household's own voice (`POST /api/v1/voice/speak`)
+// when Core has one; with an on-device voice, Read aloud is exactly what it was. With neither,
+// the button is not rendered.
 
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 
+import { speakText } from "@/api/voice";
+import type { ApiClient } from "@/api/client";
 import { notifyError } from "@/copy/feedback";
+import { contextConstructor, playBuffer } from "@/features/voice/browserCapture";
+import { createSpeechQueue } from "@/features/voice/speechQueue";
 
 import { chunkForSpeech, pickLocalVoice, speechTextFrom } from "./readAloud";
 
@@ -33,9 +39,21 @@ function synth(): SpeechSynthesis | undefined {
   return typeof window !== "undefined" ? window.speechSynthesis : undefined;
 }
 
+// The household's voice, while it plays (LUM-1042): cancelling it stops the queue and the context.
+let homeStop: (() => void) | null = null;
+// Voice mode's own close, registered while it is open: one player per page (decision D-G).
+let voiceModeStop: (() => void) | null = null;
+
+/** Voice mode registers its `close` here while open, and clears it (null) when it closes. */
+export function setVoiceModeStop(fn: (() => void) | null): void {
+  voiceModeStop = fn;
+}
+
 export function stopReadAloud(): void {
   run += 1;
   synth()?.cancel();
+  homeStop?.();
+  homeStop = null;
   setPlaying(null);
 }
 
@@ -62,7 +80,10 @@ export function useLocalVoiceAvailable(): boolean {
   return available;
 }
 
-export function useReadAloud(id: string): { speaking: boolean; start(el: HTMLElement): void; stop(): void } {
+export function useReadAloud(
+  id: string,
+  { client, homeVoice }: { client: ApiClient; homeVoice: boolean },
+): { speaking: boolean; start(el: HTMLElement): void; stop(): void } {
   // Only this answer's own state: other bubbles do not re-render when it starts or stops.
   const speaking = useSyncExternalStore(subscribe, () => playingId === id, () => false);
 
@@ -77,10 +98,18 @@ export function useReadAloud(id: string): { speaking: boolean; start(el: HTMLEle
 
   const start = useCallback(
     (el: HTMLElement) => {
+      // One player: starting here closes voice mode (its answer keeps streaming as text).
+      voiceModeStop?.();
       const s = synth();
+      if (!hasLocalVoice() && homeVoice) {
+        startHome(id, el, client);
+        return;
+      }
       if (s === undefined) return;
       run += 1;
       const token = run;
+      homeStop?.();
+      homeStop = null;
       s.cancel();
       const voice = pickLocalVoice(s.getVoices(), navigator.language);
       if (voice === null) {
@@ -122,7 +151,7 @@ export function useReadAloud(id: string): { speaking: boolean; start(el: HTMLEle
         s.speak(u);
       });
     },
-    [id],
+    [id, client, homeVoice],
   );
 
   const stop = useCallback(() => {
@@ -130,4 +159,49 @@ export function useReadAloud(id: string): { speaking: boolean; start(el: HTMLEle
   }, [id]);
 
   return { speaking, start, stop };
+}
+
+/** Read an answer with the household's voice: one fetch ahead, played in order. */
+function startHome(id: string, el: HTMLElement, client: ApiClient): void {
+  run += 1;
+  const token = run;
+  homeStop?.();
+  homeStop = null;
+  synth()?.cancel();
+  const chunks = chunkForSpeech(speechTextFrom(el));
+  const Ctor = contextConstructor();
+  if (chunks.length === 0 || Ctor === undefined) {
+    setPlaying(null);
+    if (chunks.length > 0) notifyError({ message: READ_ALOUD_FAILED_COPY, details: null, code: null, status: null });
+    return;
+  }
+  // Created inside the tap, so iOS unlocks it.
+  const ctx = new Ctor();
+  void ctx.resume().catch(() => undefined);
+  const queue = createSpeechQueue({
+    initialMode: "home",
+    speak: (text, signal) => speakText(client, text, signal),
+    decode: (buf) => ctx.decodeAudioData(buf),
+    play: (buf, signal, o) => playBuffer(ctx, buf, signal, o),
+    clock: () => ctx.currentTime,
+  });
+  const finish = (): void => {
+    if (homeStop === stopHome) homeStop = null;
+    void ctx.close().catch(() => undefined);
+  };
+  const stopHome = (): void => {
+    queue.cancel();
+    finish();
+  };
+  homeStop = stopHome;
+  setPlaying(id);
+  queue.onIdle(() => {
+    if (token !== run) return;
+    // The household's voice failed for every sentence: say so once, as the on-device path does.
+    if (queue.mode !== "home") notifyError({ message: READ_ALOUD_FAILED_COPY, details: null, code: null, status: null });
+    finish();
+    setPlaying(null);
+  });
+  for (const c of chunks) queue.enqueue(c);
+  queue.end();
 }

@@ -95,12 +95,18 @@ export function answerNotes(
   };
   for (const item of info) {
     const file = byId.get(item.attachment_id);
-    if (file?.kind === "image" && !item.image_sent) {
+    // A Library photo is never sent as an image (Core reads its text only), so the photo notes do not apply.
+    if (file?.kind === "image" && file.source !== "library" && !item.image_sent) {
       // A model that can see photos still gets only a few per request (a count and a budget cap).
       if (modelAcceptsImages === true) add(SEEN_LIMIT);
       else add(item.text === "none" ? BLIND_NO_TEXT : BLIND_WITH_TEXT);
     }
     if (item.text === "partial") add(`${file?.filename ?? "A file"} is long, so Lumogis used the parts that fit.`);
+    // A Library document is read again each turn. "none" means it was gone, or there was no room
+    // left for it after the other files; either way the answer was made without it.
+    if (file?.source === "library" && item.text === "none") {
+      add(`${file.filename} was not available to Lumogis for this answer, so it answered without it.`);
+    }
   }
   return notes;
 }
@@ -108,7 +114,11 @@ export function answerNotes(
 // --- a chip on a sent message ------------------------------------------------------------
 
 /** What a sent attachment's Library state says; `kept` has no label (the chip is a link). */
-export function libraryLabel(state: MessageAttachment["library"]): string | null {
+export function libraryLabel(state: MessageAttachment["library"], source: MessageAttachment["source"] = "upload"): string | null {
+  if (source === "library") {
+    // A document attached from the Library is never "filing" or "not filed"; it is there or it is not.
+    return state === "removed" ? "No longer available" : null;
+  }
   switch (state) {
     case "kept":
       return null;

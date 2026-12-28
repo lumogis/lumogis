@@ -52,6 +52,9 @@ def test_the_unit_lane_does_not_inherit_operator_env():
 def test_auth_is_off_by_default_in_the_unit_lane():
     """The specific property whose absence produced the 296 failures.
 
+    Only this lane: conftest sets a test-only seam. In the product sign-in is always
+    on (LUM-31, ``test_sign_in_always_required.py``).
+
     Deliberately asserted through ``auth.auth_enabled()`` rather than by reading
     the variable: what broke was the *resolved* posture, and the resolution rule
     (absent → ``false``) is the thing that makes neutralising the variable

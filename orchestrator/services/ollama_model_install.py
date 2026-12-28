@@ -62,6 +62,7 @@ from models.setup import ModelDownloadItem
 from models.setup import ModelDownloadStatus
 
 import config
+from services import standard_model
 
 _log = logging.getLogger(__name__)
 
@@ -114,12 +115,13 @@ _item_started_at = 0.0
 _app_state: Any = None
 _last_logged: tuple[str, str, str] | None = None
 _hold_release_logged = False
+_warmed_up = False
 
 
 def _reset_for_tests() -> None:
     """Return to the never-started state (tests only)."""
     global _state, _worker, _failures, _next_attempt_at, _failed_since, _item_started_at
-    global _app_state, _last_logged, _hold_release_logged
+    global _app_state, _last_logged, _hold_release_logged, _warmed_up
     with _lock:
         _state = "idle"
         _items.clear()
@@ -132,6 +134,7 @@ def _reset_for_tests() -> None:
         _app_state = None
         _last_logged = None
         _hold_release_logged = False
+        _warmed_up = False
 
 
 def applicable() -> bool:
@@ -420,26 +423,59 @@ def _finish(outcome: Literal["ready", "failed", "waiting_for_ollama"]) -> None:
 
 def _run_cycle() -> None:
     """One pass over the configured models, search first. A failed model does not stop
-    the pass: the next one is still tried. Retries re-run only models that are not ready."""
+    the pass: the next one is still tried. Retries re-run only models that are not ready.
+
+    A choice loaded during a download can change the list, so the pass goes round again
+    until the list is the one it has just processed."""
+    standard_model.ensure_loaded()
     models = config.get_ollama_startup_models()
-    with _lock:
-        _sync_items_locked(models)
-        todo = [i for i in _items if i.state != "ready"]
-    failed = False
-    for item in todo:
-        outcome = _install_one(item)
-        if outcome == "unreachable":
-            _finish("waiting_for_ollama")
-            return
-        if outcome == "failed":
-            failed = True
+    while True:
+        with _lock:
+            _sync_items_locked(models)
+            todo = [i for i in _items if i.state != "ready"]
+        failed = False
+        for item in todo:
+            outcome = _install_one(item)
+            if outcome == "unreachable":
+                _finish("waiting_for_ollama")
+                return
+            if outcome == "failed":
+                failed = True
+        latest = config.get_ollama_startup_models()
+        if latest == models:
+            break
+        models = latest
     _finish("failed" if failed else "ready")
+
+
+def _warm_up_once() -> None:
+    """Load the bigger standard model once after a start, when it is ready.
+
+    Its first answer after Ollama starts can take over a minute and a half, and a Home
+    Assistant speaker gives up after 25 seconds. Nothing waits for this, and a failure only
+    means that the first question is slow.
+    """
+    global _warmed_up
+    if standard_model.current() != standard_model.GEMMA:
+        return
+    with _lock:
+        if _warmed_up or _state != "ready":
+            return
+        _warmed_up = True
+    started = time.monotonic()
+    try:
+        ollama_client.warm_up(config.get_model_config(standard_model.GEMMA)["model"])
+    except Exception as exc:  # noqa: BLE001 - a slow first question, nothing worse
+        _log.warning("event=standard_model_warm_up state=failed detail=%s", type(exc).__name__)
+        return
+    _log.info("event=standard_model_warm_up state=done seconds=%d", int(time.monotonic() - started))
 
 
 def _worker_main() -> None:
     global _worker
     try:
         _run_cycle()
+        _warm_up_once()
     except Exception:
         _log.exception("event=ollama_model_install_worker_error")
         _finish("failed")
@@ -477,7 +513,8 @@ def kick(*, force: bool = False) -> bool:
 
 
 def _retry_tick() -> None:
-    kick()
+    # A choice that could not be loaded at boot may name a model a finished pass skipped.
+    kick(force=applicable() and standard_model.ensure_loaded())
 
 
 def start(scheduler: Any, app_state: Any) -> None:

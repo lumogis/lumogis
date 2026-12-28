@@ -67,6 +67,8 @@ from models.webhook import DocumentSharedPayload
 from models.webhook import EntityCreatedPayload
 from models.webhook import EntityDeletedPayload
 from models.webhook import EntityMergedPayload
+from models.webhook import EntityUnsharedPayload
+from models.webhook import EvidenceRemovedPayload
 from models.webhook import NoteCapturedPayload
 from models.webhook import SessionEndedPayload
 from models.webhook import WebhookEnvelope
@@ -362,6 +364,10 @@ _EVENT_REGISTRATION: list[tuple[str, WebhookEvent, type[BaseModel]]] = [
     # LUM-586: document-share entity cascade → shared-graph projection. Fired by
     # services/document_entity_cascade via hooks.fire_background(Event.DOCUMENT_SHARED).
     (Event.DOCUMENT_SHARED, WebhookEvent.DOCUMENT_SHARED, DocumentSharedPayload),
+    # LUM-1083: a shared entity row was deleted and committed; the graph removes its node.
+    (Event.ENTITY_UNSHARED, WebhookEvent.ENTITY_UNSHARED, EntityUnsharedPayload),
+    # LUM-969: an item or its household copy is gone; the graph removes its node.
+    (Event.EVIDENCE_REMOVED, WebhookEvent.EVIDENCE_REMOVED, EvidenceRemovedPayload),
 ]
 
 # Populated by `register_core_callbacks()`. Useful for tests; also lets the

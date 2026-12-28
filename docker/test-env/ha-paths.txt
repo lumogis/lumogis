@@ -1,0 +1,21 @@
+# Paths that make `scripts/test-env.sh run --with auto` add the Home Assistant
+# fixture (throwaway Home Assistant plus a Frigate stub). One extended regex per
+# line, matched against repo-relative paths changed since the merge base.
+# Only files that define or exercise the fixture belong here. The command
+# string is never matched, and scripts/test-env.sh is not listed: the script's
+# own wiring is covered Docker-free by tests/unit/test_test_env.sh.
+^docker/test-env/compose\.ha\.yml$
+^docker/test-env/prepare_ha\.py$
+^docker/test-env/ha/
+^docker/test-env/house/
+^orchestrator/tests/integration/_ha_guard\.py$
+^orchestrator/tests/integration/test_home_assistant_fixture_live\.py$
+^orchestrator/services/house/
+^orchestrator/tests/integration/_ha_fixtures\.py$
+^orchestrator/tests/integration/test_house_live\.py$
+^docker/test-env/house/lumogis_stub\.py$
+^clients/home-assistant/
+^orchestrator/services/speaker/
+^orchestrator/tests/integration/test_house_control_live\.py$
+^orchestrator/tests/integration/test_ha_component_live\.py$
+^orchestrator/tests/integration/test_ha_voice_claim_live\.py$

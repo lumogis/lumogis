@@ -168,6 +168,16 @@ def _validate_connector_or_warn(
         )
 
 
+def _refuse_hard_limited_do(connector: str, mode: str | None) -> None:
+    """403 when ``mode`` is DO and the connector has a hard-limited action (LUM-914).
+
+    Only DO: a connector left in DO by an older version can be put back to ASK.
+    Call it before any write, so a combined mode + scopes request changes nothing.
+    """
+    if mode == "DO" and permission_connectors.do_mode_refused(connector):
+        raise HTTPException(status_code=403, detail={"error": "hard_limited_connector"})
+
+
 def _public_from_effective(row: dict[str, Any]) -> ConnectorPermissionPublic:
     return ConnectorPermissionPublic(
         connector=row["connector"],
@@ -382,6 +392,7 @@ def put_my_permission(
     """
     caller = get_user(request)
     _validate_connector_or_warn(connector, response, write_path=True)
+    _refuse_hard_limited_do(connector, body.mode)
     # LUM-612: mode and scopes are both optional; a field left None is untouched
     # (a mode-only PUT doesn't wipe scopes and vice-versa); {} is a no-op.
     if body.mode is not None:
@@ -524,6 +535,7 @@ def admin_put_user_permission(
         )
         raise HTTPException(status_code=404, detail="user not found")
     _validate_connector_or_warn(connector, response, write_path=True)
+    _refuse_hard_limited_do(connector, body.mode)
     # LUM-612: mode + scopes both optional (a field left None is untouched).
     if body.mode is not None:
         permissions.set_connector_mode(

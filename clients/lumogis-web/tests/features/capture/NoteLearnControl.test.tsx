@@ -40,6 +40,11 @@ async function open(over: Record<string, unknown> = {}, detail: Record<string, u
 
 const learnPosts = (): number => h.log.filter((l) => l === "POST /api/v1/captures/srv-1/learn").length;
 const control = (): HTMLElement | null => screen.queryByTestId("note-learn");
+/** The button starts disabled until the editor's engine is ready, so wait for that too. */
+async function readyButton(name: string): Promise<HTMLElement> {
+  await waitFor(() => expect(screen.getByRole("button", { name })).toBeEnabled());
+  return screen.getByRole("button", { name });
+}
 const words = (): string => screen.getByTestId("note-learn-text").textContent ?? "";
 
 describe("the Learn control", () => {
@@ -49,7 +54,7 @@ describe("the Learn control", () => {
     ["failed", "Try again", "Lumogis couldn't learn from this note."],
   ])("%s offers %s", async (status, button, text) => {
     await open({}, { learn_status: status });
-    expect(await screen.findByRole("button", { name: button })).toBeEnabled();
+    await readyButton(button);
     expect(words()).toBe(text);
   });
 
@@ -68,7 +73,7 @@ describe("the Learn control", () => {
   it("asks once, shows Learning…, then follows the note until it is Learned", async () => {
     await open({}, { learn_status: "never" });
     const reads = h.detailCalls.length;
-    const button = await screen.findByRole("button", { name: "Learn from this note" });
+    const button = await readyButton("Learn from this note");
     h.detailPatch["srv-1"] = { learn_status: "learning" };
     fireEvent.click(button);
     expect(await screen.findByRole("button", { name: "Learning…" })).toBeDisabled();
@@ -86,14 +91,14 @@ describe("the Learn control", () => {
   ])("an %s answer is said under the control and the button stays", async (answer, text) => {
     await open({}, { learn_status: "never" });
     h.learnStatus = answer;
-    fireEvent.click(await screen.findByRole("button", { name: "Learn from this note" }));
+    fireEvent.click(await readyButton("Learn from this note"));
     expect(await screen.findByTestId("note-learn-answer")).toHaveTextContent(text);
     expect(screen.getByRole("button", { name: "Learn from this note" })).toBeEnabled();
   });
 
   it("is disabled while the screen is ahead of the server", async () => {
     await open({}, { learn_status: "never" });
-    await screen.findByRole("button", { name: "Learn from this note" });
+    await readyButton("Learn from this note");
     fireEvent.change(screen.getByLabelText("Note"), { target: { value: "Met Ada and Grace" } });
     expect(screen.getByRole("button", { name: "Learn from this note" })).toBeDisabled();
     await waitFor(() => expect(screen.getByRole("button", { name: "Learn from this note" })).toBeEnabled());
@@ -101,7 +106,7 @@ describe("the Learn control", () => {
 
   it("is disabled offline", async () => {
     await open({}, { learn_status: "never" });
-    await screen.findByRole("button", { name: "Learn from this note" });
+    await readyButton("Learn from this note");
     setNavigatorOnline(false);
     await waitFor(() => expect(screen.getByRole("button", { name: "Learn from this note" })).toBeDisabled());
   });

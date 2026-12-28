@@ -64,18 +64,25 @@ describe("PWA manifest (Phase 3A)", () => {
     expect(icons.every((i) => !String(i.src).includes("://"))).toBe(true);
   });
 
-  it("includes a New note shortcut and GET share_target to /capture", async () => {
+  it("includes a New note shortcut and a POST share_target that takes photos (LUM-978)", async () => {
     const raw = await readFile(manifestPath, "utf8");
     const parsed = JSON.parse(raw) as {
       shortcuts?: Array<{ name?: string; url?: string }>;
-      share_target?: { action?: string; method?: string; params?: Record<string, string> };
+      share_target?: {
+        action?: string;
+        method?: string;
+        enctype?: string;
+        params?: { title?: string; text?: string; url?: string; files?: Array<{ name: string; accept: string[] }> };
+      };
     };
 
     const noteShortcut = parsed.shortcuts?.find((s) => s.url === "/capture/new");
     expect(noteShortcut?.name).toBe("New note");
 
-    expect(parsed.share_target?.action).toBe("/capture");
-    expect(parsed.share_target?.method).toBe("GET");
+    expect(parsed.share_target?.action).toBe("/capture/share");
+    expect(parsed.share_target?.method).toBe("POST");
+    expect(parsed.share_target?.enctype).toBe("multipart/form-data");
+    expect(parsed.share_target?.params?.files?.[0]?.name).toBe("photos");
     expect(parsed.share_target?.params?.text).toBe("text");
     expect(parsed.share_target?.params?.title).toBe("title");
     expect(parsed.share_target?.params?.url).toBe("url");

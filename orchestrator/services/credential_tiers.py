@@ -260,6 +260,20 @@ def _validate_tier_actor(actor: str, *, call_site: str) -> str:
         raise
 
 
+def _evict_llm_adapters(connector: str) -> None:
+    """Drop every cached LLM adapter after a household/system ``llm_*`` key change.
+
+    LUM-928: ``config.get_llm_provider`` caches adapters with the resolved key
+    built in. Per-user writes evict through the change listener, which needs a
+    ``user_id``; a shared key sits in every user's cache slot, so the whole LLM
+    cache drops. These writes are rare and admin-only. Dropping closes the
+    adapters' HTTP clients, so a stream in flight on one may end with an error
+    — the same as the settings flush.
+    """
+    if connector.startswith("llm_"):
+        config.invalidate_llm_cache()
+
+
 # ---------------------------------------------------------------------------
 # Household tier — CRUD.
 # ---------------------------------------------------------------------------
@@ -365,6 +379,7 @@ def household_put_payload(
         connector,
         actor_clean,
     )
+    _evict_llm_adapters(connector)
     return record
 
 
@@ -398,6 +413,7 @@ def household_delete_payload(connector: str, *, actor: str) -> bool:
         connector,
         actor_clean,
     )
+    _evict_llm_adapters(connector)
     return True
 
 
@@ -497,6 +513,7 @@ def system_put_payload(
         connector,
         actor_clean,
     )
+    _evict_llm_adapters(connector)
     return record
 
 
@@ -528,6 +545,7 @@ def system_delete_payload(connector: str, *, actor: str) -> bool:
         connector,
         actor_clean,
     )
+    _evict_llm_adapters(connector)
     return True
 
 

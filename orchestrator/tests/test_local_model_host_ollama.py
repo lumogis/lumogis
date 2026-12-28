@@ -104,3 +104,25 @@ def test_default_docker_install_unchanged(monkeypatch):
     monkeypatch.delenv("OLLAMA_URL", raising=False)
     assert config.is_ollama_config({"base_url": "http://ollama:11434/v1"})
     assert not config.is_ollama_config(_CLOUD)
+
+
+@pytest.mark.parametrize("url", ["http://ollama:11434", "http://host.docker.internal:11434"])
+def test_loader_points_the_bundled_address_at_ollama_url(monkeypatch, tmp_path, url):
+    path = tmp_path / "models.yaml"
+    path.write_text(
+        "models:\n"
+        "  llama: {adapter: openai, model: a, base_url: 'http://ollama:11434/v1'}\n"
+        "  slash: {adapter: openai, model: b, base_url: 'http://ollama:11434/v1/'}\n"
+        "  own: {adapter: openai, model: c, base_url: 'http://ollama:11435/v1'}\n"
+    )
+    monkeypatch.setenv("MODELS_CONFIG", str(path))
+    monkeypatch.setenv("OLLAMA_URL", url)
+    monkeypatch.setattr(config, "_OLLAMA_BASE_URL", url + "/v1")
+    monkeypatch.setattr(config, "_models_config", None)
+
+    models = config._load_models_yaml()
+
+    assert models["llama"]["base_url"] == url + "/v1"
+    assert models["slash"]["base_url"] == url + "/v1"
+    assert models["own"]["base_url"] == "http://ollama:11435/v1"
+    assert config.is_local_model("llama")

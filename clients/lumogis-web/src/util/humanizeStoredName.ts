@@ -4,6 +4,9 @@
 // Derive a human filename from stored document names / paths (never show raw
 // hash prefixes or workspace upload paths as primary titles).
 
+// Core drops the stored upload id from display names since LUM-1082. This copy remains for
+// citations built from raw paths and for older servers; retire it once citations carry Core's
+// names too.
 const HASH_PREFIX_RE = /^[a-f0-9]{32}_/i;
 const WORKSPACE_UPLOAD_RE = /\/workspace\/uploads\/[^/]+\//gi;
 

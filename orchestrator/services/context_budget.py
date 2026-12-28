@@ -24,6 +24,11 @@ _log = logging.getLogger(__name__)
 
 _DEFAULT_BUDGET = 2048
 
+# A plain chat turn's history share of the model's budget (unused attachment room goes
+# back to history). The chat context builder and the chat router (Auto's "too long for
+# the local model") both read it through :func:`history_budget`, so they cannot drift.
+HISTORY_SHARE_PLAIN = 0.58
+
 
 def get_budget(model_alias: str) -> int:
     """Read context_budget from models.yaml; Ollama models are capped at the ceiling.
@@ -57,6 +62,14 @@ def get_budget(model_alias: str) -> int:
         _DEFAULT_BUDGET,
     )
     return _DEFAULT_BUDGET
+
+
+def history_budget(model: str, *, member_tokens: int) -> int:
+    """Tokens a plain chat turn on ``model`` keeps for its history.
+
+    The member's personal-instructions block (``member_tokens``) comes off this share.
+    """
+    return max(0, int(HISTORY_SHARE_PLAIN * get_budget(model)) - member_tokens)
 
 
 @dataclass
@@ -105,7 +118,11 @@ def truncate_messages(messages: list[dict], max_tokens: int) -> list[dict]:
     """Trim conversation history from the middle to fit within max_tokens.
 
     Keeps the first message (system prompt) and last N turns.
-    Drops middle turns until the total fits.
+    Drops middle turns until the total fits, and never keeps an answer whose question
+    was dropped.
+
+    NOTE (LUM-1188): a history the caller already cut (the Web sends at most 200
+    messages) may start with an answer; that first message is kept as it is.
     """
     if not messages:
         return messages
@@ -128,6 +145,11 @@ def truncate_messages(messages: list[dict], max_tokens: int) -> list[dict]:
         if len(rest) <= 2:
             break
         rest.pop(0)
+
+    # An answer behind a dropped question reads as the answer to the one before it.
+    if len(rest) + 1 < len(messages):
+        while len(rest) > 1 and rest[0].get("role") == "assistant":
+            rest.pop(0)
 
     truncated = keep_first + rest
     if len(truncated) < len(messages):

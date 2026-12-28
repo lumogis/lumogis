@@ -37,12 +37,18 @@ export function InviteRedemptionPage(): JSX.Element {
   const [error, setError] = useState<DescribedError | null>(null);
   const [busy, setBusy] = useState(false);
   const [peekDone, setPeekDone] = useState(false);
+  // The check never reached the server, so the invite may still be good.
+  const [canRetry, setCanRetry] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     const meta = document.createElement("meta");
     meta.name = "referrer";
     meta.content = "no-referrer";
     document.head.appendChild(meta);
+    // WEB-006: out of the address and history on load, whatever the check says. `token` is
+    // already held in state, and Try again uses that, since a reload no longer can.
+    window.history.replaceState({}, "", "/invite");
     return () => {
       document.head.removeChild(meta);
     };
@@ -61,20 +67,28 @@ export function InviteRedemptionPage(): JSX.Element {
         if (cancelled) return;
         setAllowsShared(peek.allows_shared);
         setPeekDone(true);
-        window.history.replaceState({}, "", "/invite");
       } catch (e) {
         if (cancelled) return;
         // peekInvite throws a plain Error when the server answered (any
         // non-2xx), and a TypeError when the request never got there.
         const d = describeError(e, { action: "check the invite" });
-        setError(e instanceof TypeError ? d : { ...d, message: INVITE_INVALID_COPY });
+        const unreached = e instanceof TypeError;
+        setError(unreached ? d : { ...d, message: INVITE_INVALID_COPY });
+        setCanRetry(unreached);
         setPeekDone(true);
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [token]);
+  }, [token, attempt]);
+
+  function retryPeek(): void {
+    setError(null);
+    setCanRetry(false);
+    setPeekDone(false);
+    setAttempt((n) => n + 1);
+  }
 
   async function onSubmit(e: FormEvent): Promise<void> {
     e.preventDefault();
@@ -108,6 +122,11 @@ export function InviteRedemptionPage(): JSX.Element {
     return (
       <AuthCard title="Join household">
         <ErrorAlert error={error} />
+        {canRetry ? (
+          <Button type="button" variant="outline" className="mt-4" onClick={retryPeek}>
+            Try again
+          </Button>
+        ) : null}
       </AuthCard>
     );
   }

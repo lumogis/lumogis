@@ -30,12 +30,13 @@ def _advisory_key2(document_id: int) -> int:
 
 
 @contextmanager
-def share_document_lock(document_id: int):
+def share_document_lock(document_id: int, *, required: bool = False):
     """Block until the per-document share lock is held, then release on exit.
 
     Falls back to a no-op (yields without a lock) if a dedicated connection
     cannot be opened — the projection is still idempotent, we only lose the
-    serialisation guarantee, which is logged.
+    serialisation guarantee, which is logged. With ``required=True`` it raises instead:
+    creating or taking back a household copy must not run unserialised (LUM-891).
     """
     key2 = _advisory_key2(document_id)
     conn = None
@@ -63,6 +64,10 @@ def share_document_lock(document_id: int):
                 conn.close()
             except Exception:
                 pass
+        if required:
+            from services.family_folder import GateBusy
+
+            raise GateBusy("the document lock could not be taken") from exc
         yield  # degrade to no lock — projection is idempotent regardless
         return
 

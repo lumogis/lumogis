@@ -6,7 +6,7 @@ Run these checks after you have used Lumogis for several days (ingest, chat, and
 
 **Prerequisites:** Docker Compose stack running (`docker compose up -d`), documents indexed under your configured ingest roots, and at least one chat or search session. See [`docs/deployment/quickstart.md`](docs/deployment/quickstart.md).
 
-When **`AUTH_ENABLED=true`**, browser UI checks use your logged-in session. Raw `curl` calls to `/health` and `/graph/health` need the same credentials (session cookie or bearer token) unless you use **Settings → Health and backups** in Lumogis Web (admins), which shows the health of the install for you.
+Browser UI checks use your logged-in session. Raw `curl` calls to `/health` and `/graph/health` need the same credentials (session cookie or bearer token) unless you use **Settings → Health and backups** in Lumogis Web (admins), which shows the health of the install for you.
 
 ---
 
@@ -66,7 +66,7 @@ Run these on the computer that runs Lumogis. Replace `http://localhost` with you
 curl -fsS http://127.0.0.1:8000/healthz
 
 # Indexing counts, drift, and Postgres status
-# (authenticate when AUTH_ENABLED=true — or use Settings → Health and backups)
+# (needs a bearer token, or use Settings → Health and backups)
 curl -fsS http://localhost/health | python3 -m json.tool
 
 # Knowledge-graph quality metrics (Postgres-backed; available even when FalkorDB is off)

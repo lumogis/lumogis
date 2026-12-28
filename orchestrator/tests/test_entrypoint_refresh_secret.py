@@ -150,10 +150,11 @@ def test_missing_key_auth_on_appends_and_exports(tmp_path, has_trailing_newline)
     assert r.text.startswith("FOO=bar\n")  # the append never glued onto the last line
 
 
-def test_missing_key_auth_off_leaves_file_untouched(tmp_path):
+def test_missing_key_is_generated_whatever_auth_enabled_says(tmp_path):
+    """LUM-31: sign-in is always on."""
     r = run_block(tmp_path, "FOO=bar\n", {"AUTH_ENABLED": "false"})
-    assert r.text == "FOO=bar\n"
-    assert r.exported == ""
+    assert _is_hex64(_file_value(r.text))
+    assert r.exported == _file_value(r.text)
 
 
 # 32 -------------------------------------------------------------------------

@@ -1,7 +1,7 @@
 # ADR-281: Chats are saved on the server and summarised after a quiet period
 **Status:** Finalised (canonical copy: `docs/decisions/281-lum-994-chats-saved-on-server.md`)
 **Created:** 2026-11-23
-**Last updated:** 2026-11-23 (verification)
+**Last updated:** 2026-12-25 (amended)
 **Decided by:** claude-opus-5-5 (exploration (LUM-994)), plan review R1/R2 arbitration
 **Finalised by:** verification 2026-11-23 (headless; Passes 1–3 implemented on `agent/lum-994`)
 **Amends:** ADR 074 (LUM-162 conversation history UI), ADR 156 (LUM-395 server-side conversation persistence)
@@ -80,3 +80,4 @@ The **server conversation is the source of truth**. `POST /api/v1/chat/completio
 - 2026-11-23: Revised during plan review (round 2) — critique R2 (Sonnet 5.5): an empty answer is saved as an error; legacy-route messages count as summarised (open-tab uploads contradicted no-catch-up); no queueing without a summary model; queue shared with ingest; retention of cited paths and of removed members' chats (LUM-188) stated.
 - 2026-11-23: Revised during plan review (round 1) — critique (Sonnet 5.5) showed "delete is final everywhere" was false for chats with no summary (purge returned early), and that a background catch-up of old chats would ingest old transcripts into memory without consent. Recorded: the purge fix, the legacy third list arm, the `stale_history` guard, the separate `chat_summary` job kind (rollback safety), no retroactive summaries (headless default; Thomas may choose "last N days" instead), and seed provenance.
 - 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-25: Amended. Everything a chat saves (question, answer, sources, title, thinking, steps, name hints) first loses the characters Postgres refuses: zero characters and lone surrogates. Before, one of them in a cited document or in the answer made both attempts to save the answer fail, and the answer stayed empty (LUM-1188). Whatever writes chat text later must do the same.

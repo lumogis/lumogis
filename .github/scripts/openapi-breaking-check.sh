@@ -20,6 +20,13 @@ case "$fail_on" in
     ;;
 esac
 
+# On a push, and on a pull request into `dev`, ci.yml sets OPENAPI_BREAKING_REPORT_ONLY=1:
+# findings are listed, not fatal. The base of a push is only the commit before it (on the public
+# repository that is the last release, so every intended change of a release turned it red). The
+# pull request into the release line compares everything since the last release, and turns red.
+# Red stops a merge only where branch protection requires this check, so look at it there.
+report_only="${OPENAPI_BREAKING_REPORT_ONLY:-}"
+
 if [[ "$fail_on" == "off" ]]; then
   echo "::warning::OpenAPI breaking gate bypassed (OPENAPI_BREAKING_FAIL_ON=off)"
   exit 0
@@ -81,6 +88,10 @@ oasdiff breaking "$base_tmp" "$HEAD_FILE" --format githubactions --fail-on "$fai
 rc=$?
 set -e
 
+if [[ "$rc" -eq 1 && "$report_only" == "1" ]]; then
+  echo "::notice::OpenAPI breaking check: findings listed above, not fatal here (OPENAPI_BREAKING_REPORT_ONLY=1). A pull request into a release branch turns red on them."
+  exit 0
+fi
 if [[ "$rc" -eq 1 ]]; then
   exit 1
 fi

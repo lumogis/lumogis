@@ -73,7 +73,7 @@ tool. (A tool may call Core's public API back over HTTP if it needs to — see
 | `license_mode` | `"community" \| "commercial"` | — | Per-tool tier. |
 | `input_schema` | JSON Schema | — | Arguments the LLM must produce. Core does **not** validate input against this (the LLM is guided by it); your handler should validate. |
 | `output_schema` | JSON Schema | — | **Core validates your `output` against this when it is non-trivial** — see [§4](#4-invocation). Declare `{"type": "object"}` / `{"type": "string"}` / `{}` for "any" (skips validation). |
-| `is_write` | bool | `false` | Declare `true` if the tool mutates state. Feeds Core's Ask/Do permission model. Declare honestly. |
+| `is_write` | bool | `true` | Declare `true` if the tool mutates state and `false` if it only reads. Feeds Core's Ask/Do permission model: a tool that leaves it out counts as a write and is asked about first (earlier versions of Core took it for a read). Declare honestly. |
 | `idempotent` | bool | `true` | Whether a retry is safe. Advisory in v1. |
 | `timeout_ms` | int \| null | `null` | Requested per-invoke budget. **Core clamps it to its own ceiling** — you cannot request an unbounded budget. |
 | `invoke` | `{method, path}` | `{method:"POST", path:null}` | How Core reaches this tool. `method` is `POST` in v1. `path` defaults to `/tools/{name}`; set it to map a different LLM `name` onto a fixed route (or many tools onto one endpoint). |
@@ -271,6 +271,12 @@ data in `arguments` (including `arguments.user_id`) and returns real content in
   community-dispatch gate (**ADR 172**) enforce this for untrusted
   capabilities; declare honest **`external_endpoints`** and expect dispatch to be
   refused until an operator opts in.
+  In chat, declaring endpoints also makes **every** tool of the capability, reads
+  included, sensitive: it is not run in an answer that holds text from documents, the
+  web or earlier answers until chat can ask for approval. A capability that calls
+  outside hosts from only some tools should be split into two capabilities, so its
+  local-only reads keep working. Still declare honestly: the egress proxy allow list
+  depends on it.
 
 A capability that quietly relays household data to the cloud breaks the one
 promise Lumogis makes to its users. Don't ship one.
@@ -334,7 +340,8 @@ plugins.
 ## 10. MCP surface (optional)
 
 When the MCP SDK is installed, Core also mounts a Model Context Protocol server at
-`/mcp`. It is an alternative surface for MCP clients, not part of this HTTP
+`/mcp`. It is switched off by default: until `LUMOGIS_MCP_ENABLED=true` is set,
+every request to it answers 404. It is an alternative surface for MCP clients, not part of this HTTP
 contract. If it is not installed, `/mcp` is absent and capabilities work
 unchanged. See the MCP sections of the reference manual for that surface.
 

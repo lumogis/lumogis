@@ -11,6 +11,7 @@ move-before-label ordering, control-char label rejection, and deleted-slug skip.
 from __future__ import annotations
 
 import pytest
+from tests._folder_fake import FolderCalls
 
 from services import email_organize as eo
 
@@ -19,7 +20,7 @@ _URL2 = "imap://11111111-1111-1111-1111-111111111111/100/6"
 _SID = "11111111-1111-1111-1111-111111111111"
 
 
-class _RecordingAdapter:
+class _RecordingAdapter(FolderCalls):
     def __init__(self):
         self.calls = []
         self.reversed = []
@@ -32,9 +33,11 @@ class _RecordingAdapter:
     def close_session(self, client):
         pass
 
-    def apply_organize(self, *, uidvalidity, uid, op, label, slug="", mailbox="INBOX", client=None):
+    def apply_organize(
+        self, *, uidvalidity, uid, op, path="", slug="", extra=(), mailbox="INBOX", client=None
+    ):
         self.calls.append(op)
-        target = f"Lumogis/{label}"
+        target = path or f"Lumogis_{slug}"
         kind = "gmail" if op == "label" else None
         return {
             "op": op,
@@ -44,7 +47,9 @@ class _RecordingAdapter:
             "label_kind": kind,
         }
 
-    def reverse_writeback(self, *, op, mailbox, message_id, target=None, flag=None, client=None):
+    def reverse_writeback(
+        self, *, op, mailbox, message_id, target=None, flag=None, added=None, client=None
+    ):
         self.reversed.append((op, target))
 
 
@@ -58,6 +63,12 @@ class _FakeStore:
         self._next_id = 1
 
     def fetch_one(self, q, params=None):
+        if q.startswith("SELECT category, extra_labels FROM signals"):
+            return next(
+                ({"extra_labels": None, **s} for s in self._signals if s["url"] == params[0]), None
+            )
+        if "INSERT INTO email_mailbox_folder" in q:  # RETURNING: the row was written
+            return {"slug": params[2]}
         if "organize_label_enabled" in q:
             return dict(self._opt_in)
         # VERIFY-PLAN: updated to match implementation. LUM-729's FP-076 bound
@@ -82,7 +93,7 @@ class _FakeStore:
             done = {r["signal_url"] for r in self._ledger if r["op"] == op}
             rows = [s for s in self._signals if s["url"] not in done]
             # move query is category-scoped in SQL (params: op, sid, since, cats, limit).
-            if "s.category = ANY(%s)" in q and len(params) == 5:
+            if "s.category = ANY(%s)" in q:
                 cats = set(params[3])
                 rows = [s for s in rows if s["category"] in cats]
             return rows
@@ -144,11 +155,12 @@ def test_label_only_applies_label(monkeypatch):
             "organize_folder_enabled": False,
             "organize_folder_categories": [],
             "organize_since": "x",
-        }
+        },
+        signals=[{"url": _URL, "category": "bills_finance"}],
     )
     adapter = _RecordingAdapter()
     _wire(store, adapter, monkeypatch)
-    eo.organize_signal(signal_url=_URL, source_id=_SID, category="bills_finance", user_id="u")
+    eo.reconcile_tick(source_id=_SID, user_id="u")
     assert adapter.calls == ["label"]
     assert store._ledger[0]["op"] == "label"
 
@@ -160,16 +172,18 @@ def test_folder_sort_only_selected_and_label_before_move(monkeypatch):
             "organize_folder_enabled": True,
             "organize_folder_categories": ["promotional_bulk"],
             "organize_since": "x",
-        }
+        },
+        signals=[{"url": _URL, "category": "promotional_bulk"}],
     )
     adapter = _RecordingAdapter()
     _wire(store, adapter, monkeypatch)
     # selected category → label THEN move (ordering)
-    eo.organize_signal(signal_url=_URL, source_id=_SID, category="promotional_bulk", user_id="u")
+    eo.reconcile_tick(source_id=_SID, user_id="u")
     assert adapter.calls == ["label", "move"]
     # non-selected category → label only (no move)
     adapter.calls.clear()
-    eo.organize_signal(signal_url=_URL2, source_id=_SID, category="bills_finance", user_id="u")
+    store._signals.append({"url": _URL2, "category": "bills_finance"})
+    eo.reconcile_tick(source_id=_SID, user_id="u")
     assert adapter.calls == ["label"]
 
 
@@ -180,11 +194,12 @@ def test_folder_sort_never_moves_other(monkeypatch):
             "organize_folder_enabled": True,
             "organize_folder_categories": ["other"],  # stripped by cache filter
             "organize_since": "x",
-        }
+        },
+        signals=[{"url": _URL, "category": "other"}],
     )
     adapter = _RecordingAdapter()
     _wire(store, adapter, monkeypatch)
-    eo.organize_signal(signal_url=_URL, source_id=_SID, category="other", user_id="u")
+    eo.reconcile_tick(source_id=_SID, user_id="u")
     assert adapter.calls == []  # 'other' never sorted
 
 
@@ -195,12 +210,13 @@ def test_idempotent_no_double_apply(monkeypatch):
             "organize_folder_enabled": False,
             "organize_folder_categories": [],
             "organize_since": "x",
-        }
+        },
+        signals=[{"url": _URL, "category": "bills_finance"}],
     )
     adapter = _RecordingAdapter()
     _wire(store, adapter, monkeypatch)
-    eo.organize_signal(signal_url=_URL, source_id=_SID, category="bills_finance", user_id="u")
-    eo.organize_signal(signal_url=_URL, source_id=_SID, category="bills_finance", user_id="u")
+    eo.reconcile_tick(source_id=_SID, user_id="u")
+    eo.reconcile_tick(source_id=_SID, user_id="u")
     assert adapter.calls == ["label"]  # second is a no-op (active ledger row)
     assert len(store._ledger) == 1
 
@@ -212,11 +228,12 @@ def test_deleted_custom_slug_skipped(monkeypatch):
             "organize_folder_enabled": False,
             "organize_folder_categories": [],
             "organize_since": "x",
-        }
+        },
+        signals=[{"url": _URL, "category": "gone_slug"}],
     )
     adapter = _RecordingAdapter()
     _wire(store, adapter, monkeypatch)
-    eo.organize_signal(signal_url=_URL, source_id=_SID, category="gone_slug", user_id="u")
+    eo.reconcile_tick(source_id=_SID, user_id="u")
     assert adapter.calls == []  # label_map has no entry → skip, no KeyError
 
 
@@ -279,12 +296,13 @@ def test_undo_reverses_move_before_label(monkeypatch):
             "organize_folder_categories": ["promotional_bulk"],
             "organize_since": "x",
         },
+        signals=[{"url": _URL, "category": "promotional_bulk"}],
         undo_scope="all",
     )
     adapter = _RecordingAdapter()
     _wire(store, adapter, monkeypatch)
     # seed a label+move pair
-    eo.organize_signal(signal_url=_URL, source_id=_SID, category="promotional_bulk", user_id="u")
+    eo.reconcile_tick(source_id=_SID, user_id="u")
     assert {r["op"] for r in store._ledger} == {"label", "move"}
     out = eo.undo_tick(source_id=_SID, user_id="u")
     assert out["reversed"] == 2

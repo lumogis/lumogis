@@ -44,7 +44,7 @@ def _summary(**kwargs) -> DocumentSummary:
 
 
 def test_list_documents_empty(client):
-    with patch("services.documents.list_documents", return_value=[]):
+    with patch("services.documents.list_document_page", return_value=([], False)):
         resp = client.get("/api/v1/documents")
     assert resp.status_code == 200
     assert resp.json()["documents"] == []
@@ -52,8 +52,8 @@ def test_list_documents_empty(client):
 
 def test_list_documents_derived_indexed(client):
     with patch(
-        "services.documents.list_documents",
-        return_value=[_summary(status=DocumentStatus.indexed, chunk_count=3)],
+        "services.documents.list_document_page",
+        return_value=([_summary(status=DocumentStatus.indexed, chunk_count=3)], False),
     ):
         resp = client.get("/api/v1/documents")
     body = resp.json()
@@ -67,7 +67,7 @@ def test_list_documents_derived_indexing(client):
         status=DocumentStatus.indexing,
         chunk_count=0,
     )
-    with patch("services.documents.list_documents", return_value=[row]):
+    with patch("services.documents.list_document_page", return_value=([row], False)):
         resp = client.get("/api/v1/documents")
     body = resp.json()["documents"][0]
     assert body["document_id"] is None
@@ -110,6 +110,22 @@ def test_delete_returns_partial(client):
         resp = client.delete("/api/v1/documents/1")
     assert resp.status_code == 200
     assert resp.json()["partial"] is True
+
+
+def test_delete_answers_503_without_database_text_when_nothing_was_deleted(client):
+    failed = PurgeResult(errors=["postgres: could not connect to db-host as lumogis"])
+    done = PurgeResult(
+        postgres_deleted=True,
+        qdrant_deleted=True,
+        graph_deleted=True,
+        qdrant_entities_deleted=True,
+    )
+    with patch("services.documents.delete_document", side_effect=[failed, done]):
+        first = client.delete("/api/v1/documents/1")
+        second = client.delete("/api/v1/documents/1")
+    assert first.status_code == 503
+    assert first.json() == {"detail": {"error": "document_delete_unavailable"}}
+    assert second.status_code == 200 and second.json()["deleted"] is True
 
 
 def test_reingest_source_unavailable(client):

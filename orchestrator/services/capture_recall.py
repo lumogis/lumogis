@@ -10,7 +10,7 @@ fails, the save has already committed; the note is marked ``catching_up``, its
 old wording is removed from recall, and :func:`sweep_recall_catch_up` finishes
 the job later.
 
-Imports run one way: ``routes → capture_recall → note_learn → captures``.
+Imports run one way: ``routes → capture_recall → note_links / note_learn → captures``.
 
 All SQL uses parameterised placeholders only.
 """
@@ -40,9 +40,12 @@ from services.point_ids import note_conversation_point_id
 
 import config
 from services import captures
+from services import graph_items
 from services import media_storage
 from services import note_learn
+from services import note_links
 from services import projection
+from services import users
 
 _log = logging.getLogger(__name__)
 
@@ -183,12 +186,15 @@ def _household_scopes(ms: MetadataStore, *, user_id: str, note_id: str) -> list[
 
 
 def _purge_copy_points(user_id: str, note_id: str, scopes: list[str]) -> bool:
-    """Delete each household copy's point by id. True only when all are gone."""
+    """Delete each household copy's point by id. True only when all are gone.
+
+    The Family point always goes: an interrupted share can leave it without a row.
+    """
     results = [
         purge_conversation_point(
             user_id, projection.projection_point_id("conversations", note_id, scope)
         )
-        for scope in scopes
+        for scope in sorted({"shared", *scopes})
     ]
     return all(results)
 
@@ -290,12 +296,20 @@ def _mark_catching_up(
         )
 
 
-def _push_back(ms: MetadataStore, *, user_id: str, capture_id: str, error: str) -> None:
-    """Mark a note behind after its sync or delete raised. Never raises."""
+def _push_back(
+    ms: MetadataStore, *, user_id: str, capture_id: str, error: str, links_too: bool = False
+) -> None:
+    """Mark a note behind after its sync or delete raised. Never raises.
+
+    ``links_too``: the failed run had already purged the note's page points, whose rows
+    still read ``current``; mark them behind too so the sweep rewrites them.
+    """
     try:
         with ms.transaction():
             row = _lock_capture(ms, user_id=user_id, capture_id=capture_id)
             if row is not None:
+                if links_too:
+                    captures.mark_link_points_due(ms, user_id=user_id, capture_id=capture_id)
                 _mark_catching_up(
                     ms,
                     user_id=user_id,
@@ -327,6 +341,29 @@ def _set_note_text(ms: MetadataStore, *, user_id: str, note_id: str, text: str) 
     )
 
 
+def _sync_link_points(
+    ms: MetadataStore, row: dict, *, user_id: str, capture_id: str
+) -> Optional[str]:
+    """The page points of the note's links (LUM-1102), after the note's own point.
+
+    Skipped while the embedder pause is open (a hung embedder must not hold an autosave
+    once per link); a failed page embed opens the pause the way ``_write_point`` does.
+    """
+    global _embedder_open_until
+    if _embedder_pause_left() > 0 and ms.fetch_one(
+        "SELECT 1 AS x FROM capture_links WHERE capture_id = %s::uuid AND user_id = %s "
+        "AND recall_state = 'catching_up' LIMIT 1",
+        (capture_id, user_id),
+    ):
+        return _PAUSED
+    error = note_links.sync_link_points(
+        ms, user_id=user_id, capture_id=capture_id, in_chat=bool(row["in_chat"])
+    )
+    if error is not None and error.startswith("link_embed_failed:"):
+        _embedder_open_until = time.monotonic() + _EMBEDDER_PAUSE_SECONDS
+    return error
+
+
 def sync_note_recall(ms: MetadataStore, *, user_id: str, capture_id: str) -> RecallOutcome:
     """Make chat match the capture row. Safe to run at any time, any number of times.
 
@@ -345,6 +382,7 @@ def sync_note_recall(ms: MetadataStore, *, user_id: str, capture_id: str) -> Rec
     # The row lock and a pooled connection are held across the embed, so saves of
     # one note land in order. The embedder pause bounds a failing embedder, not a
     # slow one: weigh that before saving on every pause in typing (LUM-977 2b).
+    copies_removed = False
     with _no_orphan_point(user_id) as inserted_notes, ms.transaction():
         row = _lock_capture(ms, user_id=user_id, capture_id=capture_id)
         if row is None:
@@ -353,7 +391,7 @@ def sync_note_recall(ms: MetadataStore, *, user_id: str, capture_id: str) -> Rec
         prior_attempts = int(row.get("recall_attempts") or 0)
         was_behind = row["recall_state"] == "catching_up"
         text = captures.capture_recall_text(
-            captures.get_capture(ms, user_id=user_id, capture_id=capture_id)
+            captures.get_capture(ms, user_id=user_id, capture_id=capture_id, with_links=False)
         )
         note_id = str(row["note_id"]) if row.get("note_id") is not None else None
         note = _personal_note(ms, user_id=user_id, note_id=note_id) if note_id else None
@@ -396,11 +434,15 @@ def sync_note_recall(ms: MetadataStore, *, user_id: str, capture_id: str) -> Rec
             scopes = _household_scopes(ms, user_id=user_id, note_id=note_id)
             copies_gone = _purge_copy_points(user_id, note_id, scopes)
             if not row["in_chat"]:
-                # ``unproject_note`` deletes the row first and swallows a failed
-                # point delete, so it runs only once the points are gone.
+                # The row goes only once the points are gone. The index can also go
+                # down between that and ``unproject_note``, which then keeps the row.
                 if copies_gone:
-                    for scope in scopes:
-                        projection.unproject_note(note_id, scope)
+                    try:
+                        for scope in scopes:
+                            projection.unproject_note(note_id, scope)
+                            copies_removed = True
+                    except projection.UnshareIncomplete:
+                        copies_gone = False
                 if note is not None and note["text"] != text:
                     _set_note_text(ms, user_id=user_id, note_id=note_id, text=text)
                     text_changed = True
@@ -422,6 +464,9 @@ def sync_note_recall(ms: MetadataStore, *, user_id: str, capture_id: str) -> Rec
                 error = "copy_point_delete_failed"
 
         if error is None:
+            error = _sync_link_points(ms, row, user_id=user_id, capture_id=capture_id)
+
+        if error is None:
             _mark_current(ms, user_id=user_id, capture_id=capture_id)
         else:
             _mark_catching_up(
@@ -431,6 +476,9 @@ def sync_note_recall(ms: MetadataStore, *, user_id: str, capture_id: str) -> Rec
                 prior_attempts=prior_attempts,
                 error=error,
             )
+
+    if copies_removed:  # after the commit (LUM-969)
+        graph_items.fire_item_removed(user_id=user_id, evidence_type="NOTE", evidence_ids=[note_id])
 
     # A note that was behind may have lost its copy points, so refresh then too.
     if wanted and error is None and (text_changed or was_behind):
@@ -448,7 +496,90 @@ def sync_note_recall(ms: MetadataStore, *, user_id: str, capture_id: str) -> Rec
                         error=error,
                     )
 
+    if wanted and error is None and row.get("share_when_ready"):
+        if not _share_as_asked(ms, user_id=user_id, capture_id=capture_id, note_id=note_id):
+            error = "household_share_failed"
+            with ms.transaction():
+                if _lock_capture(ms, user_id=user_id, capture_id=capture_id) is not None:
+                    _mark_catching_up(
+                        ms,
+                        user_id=user_id,
+                        capture_id=capture_id,
+                        prior_attempts=prior_attempts,
+                        error=error,
+                    )
+
     return RecallOutcome("current" if error is None else "catching_up", text_changed)
+
+
+def _share_as_asked(ms: MetadataStore, *, user_id: str, capture_id: str, note_id: str) -> bool:
+    """Share a note that was created for Family, now that it has words (LUM-891).
+
+    The wish is read again under the row lock: the member may have taken the note back
+    since. It is cleared together with the share, so it is acted on once.
+    """
+    actor = UserContext(user_id=user_id, is_authenticated=True)
+    try:
+        with ms.transaction():
+            row = _lock_capture(ms, user_id=user_id, capture_id=capture_id)
+            if row is None or not row["share_when_ready"] or not row["in_chat"]:
+                return True
+            note = ms.fetch_one(
+                "SELECT * FROM notes WHERE note_id = %s::uuid AND user_id = %s "
+                "AND scope = 'personal' AND published_from IS NULL",
+                (note_id, user_id),
+            )
+            if note is None or not (note["text"] or "").strip():
+                return True  # the words went away again; the next sync decides
+            member = users.get_user_by_id(user_id)
+            if member and member.role != "admin" and not users.get_allows_shared(user_id):
+                # An earlier try may have left the point. The wish is the only record of it.
+                if not _purge_copy_points(user_id, note_id, []):
+                    raise RuntimeError("the household point could not be deleted")
+                captures.forget_share_wish(ms, user_id=user_id, note_id=note_id)
+                return True  # an admin took Family access away since
+            projection.project_note(note, target_scope="shared", actor=actor)
+            # An embedder or search index that is down is logged there, not raised.
+            if not config.get_vector_store().count_where(
+                "conversations",
+                {
+                    "must": [
+                        {"key": "published_from", "match": {"value": note_id}},
+                        {"key": "scope", "match": {"value": "shared"}},
+                    ]
+                },
+            ):
+                raise RuntimeError("the household copy is not searchable")
+            captures.forget_share_wish(ms, user_id=user_id, note_id=note_id)
+        return True
+    except Exception:  # noqa: BLE001 - the note stays the member's own and is tried again
+        _log.exception("capture recall: could not share capture_id=%s", capture_id)
+        try:
+            if not _household_scopes(ms, user_id=user_id, note_id=note_id):
+                _purge_copy_points(user_id, note_id, [])  # it may be there without its row
+        except Exception:  # noqa: BLE001 - goes with the next try, take-back or delete
+            _log.warning("capture recall: point not checked note_id=%s", note_id, exc_info=True)
+        return False
+
+
+def take_back_share_wish(ms: MetadataStore, *, user_id: str, note_id: str) -> None:
+    """The member unshares a note that may still wait for its share.
+
+    Raises :class:`RecallDeleteUnavailable` when the search index cannot confirm that an
+    interrupted share left nothing behind; the wish then stays, as the record of it.
+    """
+    with ms.transaction():
+        row = ms.fetch_one(
+            # Compared as text: this runs before the route has checked that it is an id.
+            "SELECT id FROM captures WHERE note_id::text = %s AND user_id = %s "
+            "AND share_when_ready FOR UPDATE",
+            (note_id.lower(), user_id),
+        )
+        if not row:
+            return
+        if not _purge_copy_points(user_id, note_id.lower(), []):
+            raise RecallDeleteUnavailable(str(row["id"]))
+        captures.forget_share_wish(ms, user_id=user_id, note_id=note_id)
 
 
 def sweep_recall_catch_up(
@@ -548,15 +679,16 @@ def delete_note(ms: MetadataStore, *, user_id: str, capture_id: str) -> None:
     """Delete a note everywhere: recall points, note rows, capture, files, and the
     entries only this note mentioned.
 
-    Recall points go first, the personal one before the household copies. If any
+    Recall points go first (the note's page points, then the personal one, then the
+    household copies). If any
     cannot be deleted, nothing else is: a deleted note must not stay in chat, and
     once its rows are gone nothing would retry. Points already deleted are
     restored by the sweep.
     Entries go through ``entity_deletions`` (:func:`note_learn.remove_note_entries`).
     A database error, a member-lock timeout included, rolls everything back and
     raises :class:`RecallDeleteUnavailable`.
-    NOTE (LUM-977): the graph's Note node (it holds no text) is left, as are the
-    graph edges of links an earlier Learn again pruned.
+    The graph removes the note's ``Note`` nodes after the commit (LUM-969).
+    NOTE (LUM-977): the graph edges of links an earlier Learn again pruned are left.
     """
     try:
         UUID(capture_id)
@@ -566,6 +698,7 @@ def delete_note(ms: MetadataStore, *, user_id: str, capture_id: str) -> None:
         ) from exc
 
     points_touched = False
+    links_purged = False
     storage_keys: list[str] = []
     had_note = False
     tombstones: list = []
@@ -578,19 +711,34 @@ def delete_note(ms: MetadataStore, *, user_id: str, capture_id: str) -> None:
                 )
             note_id = str(row["note_id"]) if row.get("note_id") is not None else None
             had_note = note_id is not None
+            # Page points first, outside the ``note_id`` branch: a note out of chat that
+            # was never synced has link rows and no ``note_id`` (LUM-1102). Rows cascade
+            # with the capture row.
+            if ms.fetch_one(
+                "SELECT 1 AS x FROM capture_links WHERE capture_id = %s::uuid "
+                "AND user_id = %s LIMIT 1",
+                (capture_id, user_id),
+            ):
+                points_touched = True
+                links_purged = True
+                if not note_links.purge_link_points(user_id, capture_id, ms=ms):
+                    raise RecallDeleteUnavailable(capture_id)
             if note_id is not None:
                 wanted = bool(row["in_chat"]) and bool(
                     captures.capture_recall_text(
-                        captures.get_capture(ms, user_id=user_id, capture_id=capture_id)
+                        captures.get_capture(
+                            ms, user_id=user_id, capture_id=capture_id, with_links=False
+                        )
                     ).strip()
                 )
                 # Not wanted and current means there is no point to delete.
-                if wanted or row["recall_state"] != "current":
+                may_have_points = wanted or row["recall_state"] != "current"
+                if may_have_points:
                     points_touched = True
                     if not _purge_personal_point(user_id, note_id):
                         raise RecallDeleteUnavailable(capture_id)
                 scopes = _household_scopes(ms, user_id=user_id, note_id=note_id)
-                if scopes:
+                if may_have_points or scopes or row.get("share_when_ready"):
                     points_touched = True
                     if not _purge_copy_points(user_id, note_id, scopes):
                         raise RecallDeleteUnavailable(capture_id)
@@ -627,6 +775,7 @@ def delete_note(ms: MetadataStore, *, user_id: str, capture_id: str) -> None:
                 user_id=user_id,
                 capture_id=capture_id,
                 error=f"delete_failed:{type(exc).__name__}",
+                links_too=links_purged,
             )
         if isinstance(exc, (psycopg2.Error, PoolExhaustedError)):
             _log.warning(
@@ -635,6 +784,10 @@ def delete_note(ms: MetadataStore, *, user_id: str, capture_id: str) -> None:
             raise RecallDeleteUnavailable(capture_id) from exc
         raise
 
+    # A Learn keys the graph's Note node by the capture id, reconcile by the note id.
+    graph_items.fire_item_removed(
+        user_id=user_id, evidence_type="NOTE", evidence_ids=[capture_id, note_id]
+    )
     note_learn.after_note_entries_removed(tombstones, capture_id=capture_id)
     for key in storage_keys:
         try:

@@ -179,7 +179,7 @@ def _max_cooccurrence_pairs() -> int:
     return config.get_graph_max_cooccurrence_pairs()
 
 
-# These module-level names are read at import time by query.py and viz_routes.py.
+# These module-level names are read at import time by query.py.
 # They keep their values from the first import; callers that need hot-reload
 # should call the config.get_*() functions directly.  The writer and reconciler
 # call the schema functions (not these constants) so they already hot-reload.

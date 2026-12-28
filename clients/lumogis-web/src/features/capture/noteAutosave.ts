@@ -160,7 +160,8 @@ export function createNoteEngine(
   let serverId: string | undefined = init.identity.serverCaptureId;
   let errorText: string | undefined;
   let gone = false;
-  let rowWritten = false;
+  // A note opened from this device, not on the server yet, is in the store already.
+  let rowWritten = !init.isNew && !init.identity.serverCaptureId;
   let suspended = false;
   let disposed = false;
   let attachmentAdded = false;

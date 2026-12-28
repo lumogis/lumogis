@@ -305,16 +305,59 @@ orchestrator_health_url() {
   printf 'http://127.0.0.1:%s/healthz\n' "$port"
 }
 
-# Wait for /healthz then verify migrations applied and boot did not log migration errors.
-wait_for_stack_ready() {
+# --- Health and migration gates ----------------------------------------------
+# One probe of the orchestrator. Default: curl on the host port. With
+# LUMOGIS_HEALTH_PROBE=docker (the in-app updater, which runs with --network none
+# and cannot reach the host port) it reads Docker's own health status instead,
+# resolving the container on every attempt because `up` replaces it. Returns 0
+# when healthy, 1 to keep waiting, 2 when the container is crash-looping (the
+# reason is in _HEALTH_FATAL), so a Core that dies on boot fails the gate at once.
+_HEALTH_BASE_RESTARTS=""
+_HEALTH_FATAL=""
+_stack_healthy() {
+  local health_url="$1" cid out status restarts health
+  if [[ "${LUMOGIS_HEALTH_PROBE:-}" != "docker" ]]; then
+    # Never pass curl's own exit code on: its 2 (failed to initialise) would read
+    # as "crash-looping" below.
+    curl -sf --connect-timeout 2 "$health_url" >/dev/null 2>&1 || return 1
+    return 0
+  fi
+  cid="$(docker compose ps -q orchestrator 2>/dev/null | head -1)" || cid=""
+  [[ -n "$cid" ]] || return 1
+  out="$(docker inspect --format '{{.State.Status}} {{.RestartCount}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$cid" 2>/dev/null)" || return 1
+  read -r status restarts health <<<"$out"
+  [[ "$restarts" =~ ^[0-9]+$ ]] || restarts=0
+  if [[ -z "$_HEALTH_BASE_RESTARTS" ]]; then _HEALTH_BASE_RESTARTS="$restarts"; fi
+  if [[ "$status" == "exited" || "$status" == "dead" ]]; then
+    _HEALTH_FATAL="the orchestrator container is $status"
+    return 2
+  fi
+  if (( restarts >= _HEALTH_BASE_RESTARTS + 3 )); then
+    _HEALTH_FATAL="the orchestrator container restarted $((restarts - _HEALTH_BASE_RESTARTS)) times while starting"
+    return 2
+  fi
+  [[ "$health" == "healthy" ]]
+}
+
+# Wait for the orchestrator to answer /healthz (or to be healthy in Docker).
+wait_for_health() {
   local health_url="$1"
   local health_retries="$2"
 
-  log "waiting for health: $health_url"
-  local i
+  log "waiting for health: ${health_url:-the orchestrator container}"
+  _HEALTH_BASE_RESTARTS=""
+  _HEALTH_FATAL=""
+  local i rc
   for i in $(seq 1 "$health_retries"); do
-    if curl -sf --connect-timeout 2 "$health_url" >/dev/null 2>&1; then
-      break
+    if _stack_healthy "$health_url"; then
+      return 0
+    else
+      rc=$?
+    fi
+    if [[ "$rc" -eq 2 ]]; then
+      warn "$_HEALTH_FATAL"
+      warn "check logs: docker compose logs --tail=200 orchestrator"
+      die "health gate failed — consider 'make rollback' (restores previous images)"
     fi
     if [[ "$i" -eq "$health_retries" ]]; then
       warn "orchestrator did not become healthy within $((health_retries * 3))s"
@@ -323,7 +366,12 @@ wait_for_stack_ready() {
     fi
     sleep 3
   done
+}
 
+# Verify migrations applied and boot did not log migration errors. `docker compose
+# logs` shows only the current container, which `up` just created, so the grep
+# never reads lines from an earlier one.
+check_migrations() {
   log "checking migration status"
   local dry_out
   if ! dry_out="$(docker compose exec -T orchestrator python3 /app/db_migrations.py --dry-run 2>&1)"; then
@@ -339,4 +387,77 @@ wait_for_stack_ready() {
     '\[entrypoint\] WARNING: migration runner exited non-zero|\[migrations\] ERROR while applying'; then
     die "orchestrator boot logs report migration errors — inspect: docker compose logs orchestrator"
   fi
+}
+
+# Wait for /healthz then verify migrations applied and boot did not log migration errors.
+wait_for_stack_ready() {
+  wait_for_health "$1" "$2"
+  check_migrations
+}
+
+# --- Put the previous image names back (in-app update, LUM-1088) -------------
+# The pull moves the compose image names (`:release`) onto new images. This puts
+# each moved name back on the image the rollback tag holds, so every later `up`
+# (a graph toggle, a restart, a retry) starts the old images again. Only used by
+# the in-app updater; `make rollback` still pins an override.
+#
+# The state file is validated whole (_rollback_state_lines, also the updater's
+# capture check) before anything is tagged: each line is
+# svc<TAB>img<TAB>ref with svc a service name, ref one of our rollback tags and
+# img a name `docker compose config --images` lists. Any bad line -> return 2,
+# nothing tagged. Then, per line: a digest-pinned name (`@`) is skipped (a pull
+# cannot move it and `docker tag` refuses to create one), and so is a name that
+# already resolves to the ref's image ID. Returns 0 when every line was skipped or
+# re-tagged, 1 (naming the services) when a tag failed.
+_rollback_state_lines() {
+  local state_file="$1" svc img ref images line_img found
+  local lines=()
+  [[ -s "$state_file" ]] || { warn "no rollback state at $state_file"; return 2; }
+  images="$(docker compose config --images 2>/dev/null)" || { warn "docker compose config --images failed"; return 2; }
+  while IFS=$'\t' read -r svc img ref; do
+    [[ -z "$svc$img$ref" ]] && continue
+    if [[ ! "$svc" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || [[ ! "$ref" =~ $ROLLBACK_REF_RE ]]; then
+      warn "refusing the rollback state: bad line for '$svc'"
+      return 2
+    fi
+    found=""
+    while IFS= read -r line_img; do
+      if [[ "$line_img" == "$img" ]]; then found=1; break; fi
+    done <<<"$images"
+    if [[ -z "$found" ]]; then
+      warn "refusing the rollback state: $svc image is not one of this install's images"
+      return 2
+    fi
+    lines+=("$svc"$'\t'"$img"$'\t'"$ref")
+  done <"$state_file"
+  [[ "${#lines[@]}" -gt 0 ]] || { warn "rollback state holds no usable line"; return 2; }
+  printf '%s\n' "${lines[@]}"
+}
+
+restore_image_names() {
+  local state_file="$1" svc img ref entries failed="" id_img id_ref
+  entries="$(_rollback_state_lines "$state_file")" || return 2
+
+  while IFS=$'\t' read -r svc img ref; do
+    if [[ "$img" == *@* ]]; then
+      log "$svc: pinned by digest, not moved"
+      continue
+    fi
+    id_img="$(docker image inspect --format '{{.Id}}' "$img" 2>/dev/null)" || id_img=""
+    id_ref="$(docker image inspect --format '{{.Id}}' "$ref" 2>/dev/null)" || id_ref=""
+    if [[ -n "$id_img" && "$id_img" == "$id_ref" ]]; then
+      log "$svc: image name unchanged by the pull"
+      continue
+    fi
+    if docker tag "$ref" "$img" >/dev/null 2>&1; then
+      log "$svc: put $img back on the previous image"
+    else
+      failed="${failed}${failed:+, }$svc"
+    fi
+  done <<<"$entries"
+  if [[ -n "$failed" ]]; then
+    warn "could not put the previous image names back for: $failed"
+    return 1
+  fi
+  return 0
 }

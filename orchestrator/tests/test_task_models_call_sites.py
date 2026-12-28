@@ -219,7 +219,7 @@ def test_default_config_call_sites_request_todays_model(
         ),
         user_id="u1",
     )
-    assert llm.models == ["llama"]
+    assert llm.models == ["llama", "llama"]  # the summary, then which category
     assert budgets.get == ["llama"] and budgets.trunc == [8192 - 500]
 
     tp = _tp()
@@ -267,7 +267,7 @@ def test_signal_budget_and_call_use_same_model(monkeypatch, budgets, pipeline):
     monkeypatch.setenv("OLLAMA_CONTEXT_LENGTH", "32768")
     seen = {}
 
-    def fake(title, content, *, user_id=None, model_override=None, categories=None):
+    def fake(title, content, *, user_id=None, model_override=None, task=None):
         seen["override"] = model_override
         return {}
 
@@ -275,6 +275,89 @@ def test_signal_budget_and_call_use_same_model(monkeypatch, budgets, pipeline):
     sp.process_signal(_signal(), user_id="u1")
     assert budgets.get == ["big"] and seen["override"] == "big"
     assert budgets.trunc == [32768 - 500]
+
+
+def _calendar_signal():
+    """A calendar event as the real adapter builds it."""
+    from adapters.calendar_adapter import CalendarAdapter
+    from models.calendar import CalendarOccurrence
+
+    source = SimpleNamespace(id="cal-1", user_id="u1")
+    occ = CalendarOccurrence(
+        uid="evt-1",
+        occurrence="",
+        title="Doctor",
+        location="",
+        description="",
+        starts_at=datetime.now(timezone.utc),
+        ends_at=datetime.now(timezone.utc),
+        all_day=False,
+        object_url="",
+    )
+    return CalendarAdapter(source).to_signal(occ, timezone.utc)
+
+
+@pytest.mark.parametrize("call", ["process_signal", "score_importance"])
+def test_calendar_events_stay_on_box_when_feeds_go_to_the_cloud(monkeypatch, pipeline, call):
+    install(monkeypatch, models={"claude": dict(CLOUD)}, tasks={"signal_enrichment": ["claude"]})
+    grant_key(monkeypatch, present=True)
+    set_policy(monkeypatch, "allow_cloud")
+    seen: list[tuple] = []
+    monkeypatch.setattr(
+        sp,
+        "_call_llm",
+        lambda title, content, *, user_id=None, model_override=None, task="signal_enrichment": (
+            seen.append((task, model_override)) or {}
+        ),
+    )
+    for signal in (_calendar_signal(), _signal(url="https://example.com/rss")):
+        if call == "process_signal":
+            sp.process_signal(signal, user_id="u1")
+        else:
+            sp.score_importance(signal)
+    assert seen == [("calendar_enrichment", "llama"), ("signal_enrichment", "claude")]
+
+
+def test_call_llm_without_override_uses_the_model_of_its_task(monkeypatch, llm):
+    install(monkeypatch, models={"big": dict(BIG)}, tasks={"calendar_enrichment": ["big"]})
+    set_policy(monkeypatch, "allow_cloud")
+    sp._call_llm("t", "c", user_id="u1", task="calendar_enrichment")
+    assert llm.models == ["big"]
+
+
+# The code default `llama` repointed away from this computer.
+_OFF_BOX = {
+    "cloud_model": dict(CLOUD),
+    "hosted_ollama": {**LLAMA, "base_url": "https://8.8.8.8/ollama/v1"},  # a public address
+}
+
+
+@pytest.mark.parametrize("call", ["process_signal", "score_importance"])
+@pytest.mark.parametrize("target", list(_OFF_BOX))
+def test_calendar_events_never_use_an_off_box_default(
+    monkeypatch, llm, pipeline, caplog, call, target
+):
+    install(monkeypatch, models={"llama": dict(_OFF_BOX[target])}, tasks={})
+    grant_key(monkeypatch, present=True)
+    set_policy(monkeypatch, "allow_cloud")
+    stored: list = []
+    monkeypatch.setattr(sp, "_persist", stored.append)
+    llm.text = '{"importance_score": 0.5, "content_summary": "x"}'
+
+    def run(signal):
+        if call == "process_signal":
+            sp.process_signal(signal, user_id="u1")
+        else:
+            sp.score_importance(signal)
+
+    run(_calendar_signal())
+    assert llm.models == []
+    assert [s.source_type for s in stored] == (["caldav"] if call == "process_signal" else [])
+    assert "task calendar_enrichment) is not on-box" in caplog.text
+    assert "Doctor" not in caplog.text
+
+    run(_signal(url="https://example.com/rss"))
+    assert llm.models == ["llama"]
 
 
 def test_dynamic_alias_gets_the_ollama_ceiling(monkeypatch, llm, budgets, caplog):
@@ -357,7 +440,6 @@ def test_per_user_local_only_restriction_skips_cloud_entry(monkeypatch):
         "_load_instance_mode",
         lambda store: privacy_mode.InstancePrivacyMode.ALLOW_CLOUD,
     )
-    monkeypatch.setattr(privacy_mode, "_load_instance_locked", lambda store: False)
     monkeypatch.setattr(config, "get_metadata_store", lambda: SimpleNamespace())
     assert task_models.resolve_task_model("signal_enrichment", user_id="u1") == "llama"
     exp = task_models.explain_task("signal_enrichment", user_id="u1")
@@ -455,10 +537,10 @@ def _standard_install(monkeypatch, *, ollama_tags, ollama_down=False):
 
 
 def _default_pull() -> list[str]:
-    """OLLAMA_EXTRA_MODELS as shipped in .env.example and as Core defaults it (LUM-1009:
-    the default moved from the entrypoint into ``config.DEFAULT_OLLAMA_EXTRA_MODELS``)."""
+    """The chat model a standard install downloads: Core's default, which .env.example shows
+    commented out (unset, the home's standard model is downloaded)."""
     env = (_REPO / ".env.example").read_text()
-    shipped = re.search(r"^OLLAMA_EXTRA_MODELS=(.*)$", env, re.M).group(1)
+    shipped = re.search(r"^# OLLAMA_EXTRA_MODELS=(\S+)$", env, re.M).group(1)
     assert shipped.strip() == config.DEFAULT_OLLAMA_EXTRA_MODELS, "the two defaults drifted"
     return [t.strip() for t in shipped.replace(",", " ").split() if t.strip()]
 

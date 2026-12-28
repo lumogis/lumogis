@@ -128,6 +128,12 @@ describe("EmailSignalCard read affordance", () => {
     expect(screen.getByText(/only they can open this message/)).toBeTruthy();
   });
 
+  it("does not call your own mail shared when its mailbox was removed", () => {
+    render(<EmailSignalCard signal={row()} {...handlers} bodyClient={client} readable={false} />);
+    expect(screen.getByRole("note").textContent).toMatch(/This mailbox was removed/);
+    expect(screen.queryByText(/Shared by/)).toBeNull();
+  });
+
   it("reads as loading before the body is fetched, not as an empty message (LUM-860)", () => {
     // The disclosure's content is in the DOM while closed and shows in the
     // same frame it opens, before the fetch starts. It must not claim

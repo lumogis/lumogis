@@ -56,4 +56,22 @@ describe("MessageAttachments (LUM-1017 W6)", () => {
     renderChips([att({ filename: "<b>x</b>.pdf", library: "not_filed" })]);
     expect(screen.getByText("<b>x</b>.pdf")).toBeInTheDocument();
   });
+
+  // LUM-1030 W3: a document attached from the Library.
+  it("a Library attachment that is kept links to its document", () => {
+    renderChips([att({ source: "library", library: "kept", document_id: 5 })]);
+    expect(screen.getByRole("link", { name: /letter\.pdf/ })).toHaveAttribute("href", "/documents/5");
+  });
+
+  it("a Library attachment that is gone says it is no longer available, with no link", () => {
+    renderChips([att({ source: "library", library: "removed", document_id: null })]);
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(screen.getByText("letter.pdf").closest("li")).toHaveTextContent("No longer available");
+    expect(screen.getByText("letter.pdf").closest("li")).not.toHaveTextContent("Removed from Library");
+  });
+
+  it("an upload that was removed still says Removed from Library", () => {
+    renderChips([att({ source: "upload", library: "removed", document_id: 7 })]);
+    expect(screen.getByText("letter.pdf").closest("li")).toHaveTextContent("Removed from Library");
+  });
 });

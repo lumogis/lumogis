@@ -10,6 +10,8 @@ no audit. The owner-only path in `routes/scope.py` is asserted untouched.
 
 from __future__ import annotations
 
+import contextlib
+
 import authz
 import pytest
 import routes.admin_sharing as admin_sharing
@@ -109,14 +111,17 @@ def test_admin_allowed_list_returns_items(app, monkeypatch):
                 "resource_id": "42",
                 "source_owner_id": "bob",
                 "label": "insurance.pdf",
+                "owner_deleted": True,
             }
         ],
     )
+    monkeypatch.setattr(admin_sharing.kept_items, "list_kept_projects", lambda: [])
     resp = TestClient(app).get("/api/v1/admin/shared-items")
     assert resp.status_code == 200, resp.text
     items = resp.json()["items"]
     assert items[0]["resource_id"] == "42"
     assert items[0]["source_owner_id"] == "bob"
+    assert items[0]["can_transfer"] is True
 
 
 def test_delete_unknown_resource_type_400(app, monkeypatch):
@@ -153,6 +158,24 @@ def test_delete_incomplete_teardown_500(app, monkeypatch):
     resp = TestClient(app).delete("/api/v1/admin/shared-items/notes/n1")
     assert resp.status_code == 500
     assert resp.json()["detail"]["error"] == "unshare_incomplete"
+
+
+def test_delete_moved_item_409(app, monkeypatch):
+    _auth_as(monkeypatch, ADMIN)
+
+    def raise_moved(*, actor, resource, pk):
+        raise admin_sharing.svc.SharedItemMoved(resource, pk)
+
+    monkeypatch.setattr(admin_sharing.svc, "admin_unshare", raise_moved)
+    resp = TestClient(app).delete("/api/v1/admin/shared-items/notes/n1")
+    assert resp.status_code == 409
+    assert resp.json()["detail"] == {
+        "error": "shared_item_changed",
+        "message": (
+            "The member who shared this has been deleted, so nothing was removed. "
+            "Check the list again."
+        ),
+    }
 
 
 def test_delete_audit_failure_500(app, monkeypatch):
@@ -192,6 +215,9 @@ class _OwnerScopedStore:
             if user_id == self.owner:
                 return {"note_id": note_id, "user_id": user_id, "scope": "personal", "text": "t"}
         return None
+
+    def transaction(self):
+        return contextlib.nullcontext()
 
 
 def test_owner_route_still_owner_only(monkeypatch):

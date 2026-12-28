@@ -11,7 +11,8 @@ import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { formatBytes } from "../../api/emailAttachments";
 
-export type SendStatus = "idle" | "sending" | "sent" | "failed";
+/** "partial": sent, but the mail server refused some of the addresses. */
+export type SendStatus = "idle" | "sending" | "sent" | "failed" | "partial";
 
 export interface SendConfirmCardProps {
   to: string;
@@ -43,10 +44,19 @@ export interface SendConfirmCardProps {
   /** Present on a failed result — drives the reactive degrade + message. */
   failureCode?: string | null;
   failureMessage?: string | null;
+  /** Said with a failure when an earlier try may have sent the mail. */
+  earlierWarning?: string | null;
   onSend: () => void;
   onSaveDraft: () => void;
   /** Back to editing (keeps the composed text). */
   onBack: () => void;
+  onClose: () => void;
+}
+
+/** The addresses in the server's "recipients refused: a, b", in bold. */
+function Refused({ error }: { error?: string | null }): JSX.Element {
+  const list = error?.split("recipients refused: ")[1];
+  return list ? <strong>{list}</strong> : <>some addresses</>;
 }
 
 export function SendConfirmCard({
@@ -64,9 +74,11 @@ export function SendConfirmCard({
   savedDraft,
   failureCode,
   failureMessage,
+  earlierWarning,
   onSend,
   onSaveDraft,
   onBack,
+  onClose,
 }: SendConfirmCardProps): JSX.Element {
   // LUM-831: "your address" is gone. Every caller now supplies either the
   // resolved sending address or the mailbox NAME, so the last screen before
@@ -141,9 +153,17 @@ export function SendConfirmCard({
 
       {status === "failed" ? (
         <Alert variant="destructive">
-          {saveDraftUnavailable
-            ? "This mailbox has no Drafts folder."
-            : `Couldn’t send${failureMessage ? `: ${failureMessage}` : "."}`}
+          {/* One block: the Alert would otherwise lay the parts out as columns. */}
+          <div>
+            <p>
+              {saveDraftUnavailable
+                ? "This mailbox has no Drafts folder."
+                : failureCode === "no_answer"
+                  ? failureMessage
+                  : `Couldn’t send${failureMessage ? `: ${failureMessage}` : "."}`}
+            </p>
+            {earlierWarning ? <p>{earlierWarning}</p> : null}
+          </div>
         </Alert>
       ) : null}
 
@@ -153,7 +173,25 @@ export function SendConfirmCard({
         </p>
       ) : null}
 
-      {status !== "sent" ? (
+      {status === "partial" ? (
+        <>
+          <Alert variant="destructive">
+            {/* One paragraph: the Alert would otherwise lay the parts out as columns. */}
+            <p>
+              Sent, but the mail server refused <Refused error={failureMessage} />. Everyone else
+              got it. You find the text under Approvals, where you can save a draft for the missing
+              address.
+            </p>
+          </Alert>
+          <div>
+            <Button type="button" onClick={onClose}>
+              Close
+            </Button>
+          </div>
+        </>
+      ) : null}
+
+      {status !== "sent" && status !== "partial" ? (
         <div className="flex flex-wrap gap-2">
           <Button type="button" disabled={busy} onClick={onSend}>
             {status === "failed" ? "Retry" : "Send"}

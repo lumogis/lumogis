@@ -19,15 +19,17 @@ from tests.test_auth_phase1 import FakeUsersStore
 
 import config
 from services import password_reset
+from services import system_mail
 from services import users as users_service
 
 
 class _ResetFakeStore(FakeUsersStore):
-    """``FakeUsersStore`` + the ``password_reset_tokens`` statements we issue."""
+    """``FakeUsersStore`` + the reset-token and system-mail statements we issue."""
 
     def __init__(self) -> None:
         super().__init__()
         self.reset_tokens: dict[str, dict] = {}
+        self.outbox: dict[str, dict] = {}
 
     @staticmethod
     def _norm(query: str) -> str:
@@ -58,6 +60,22 @@ class _ResetFakeStore(FakeUsersStore):
                 "used_at": None,
             }
             return
+        if q.startswith("insert into system_mail_outbox"):
+            mid, to_addr, subject, body = p
+            self.outbox[mid] = {"to_addr": to_addr, "sent_at": None}
+            return
+        if q.startswith(
+            "delete from system_mail_outbox where sent_at is null and lower(to_addr) = "
+            "(select lower(email) from users where id = %s)"
+        ):
+            (user_id,) = p
+            user = self.rows.get(user_id)
+            if user is None:
+                return
+            for mid, row in list(self.outbox.items()):
+                if row["sent_at"] is None and row["to_addr"].lower() == user["email"].lower():
+                    del self.outbox[mid]
+            return
         return super().execute(query, params)
 
     def fetch_all(self, query: str, params: tuple | None = None) -> list[dict]:
@@ -76,6 +94,19 @@ class _ResetFakeStore(FakeUsersStore):
     def fetch_one(self, query: str, params: tuple | None = None) -> dict | None:
         q = self._norm(query)
         p = params or ()
+        if q.startswith("select disabled, email from users where id = %s"):
+            row = self.rows.get(p[0])
+            return None if row is None else {"disabled": row["disabled"], "email": row["email"]}
+        if q.startswith("select user_id from password_reset_tokens where token_prefix"):
+            (prefix,) = p
+            for row in self.reset_tokens.values():
+                if (
+                    row["token_prefix"] == prefix
+                    and row["used_at"] is None
+                    and row["expires_at"] > self._now()
+                ):
+                    return {"user_id": row["user_id"]}
+            return None
         if q.startswith("update password_reset_tokens set used_at = now() where token_prefix"):
             (prefix,) = p
             for row in self.reset_tokens.values():
@@ -212,6 +243,61 @@ def test_redeem_when_token_belongs_to_another_user_then_only_that_user_changes(
 
     assert store.rows[bob]["password_hash"] == bob_hash_before
     assert store.rows[bob]["token_version"] == 1
+
+
+def test_redeem_when_account_is_disabled_then_invalid_and_password_unchanged(
+    store: _ResetFakeStore,
+) -> None:
+    """The flag alone decides: the link is still unused when it is presented."""
+    user_id = _make_user(store)
+    minted = password_reset.mint(store, user_id)
+    store.rows[user_id]["disabled"] = True
+    before_hash = store.rows[user_id]["password_hash"]
+
+    with pytest.raises(password_reset.ResetTokenInvalidError):
+        password_reset.redeem(minted.plaintext, "a-brand-new-password")
+
+    assert store.rows[user_id]["password_hash"] == before_hash
+    assert store.reset_tokens[minted.token_id]["used_at"] is None
+
+
+def test_mint_when_account_is_disabled_then_raises_and_stores_nothing(
+    store: _ResetFakeStore,
+) -> None:
+    user_id = _make_user(store)
+    store.rows[user_id]["disabled"] = True
+
+    with pytest.raises(LookupError):
+        password_reset.mint(store, user_id)
+
+    assert store.reset_tokens == {}
+
+
+def test_mint_when_the_address_has_changed_then_raises_and_stores_nothing(
+    store: _ResetFakeStore,
+) -> None:
+    user_id = _make_user(store)
+    store.rows[user_id]["email"] = "new-owner@example.com"
+
+    with pytest.raises(LookupError):
+        password_reset.mint(store, user_id, email="alice@example.com")
+
+    assert store.reset_tokens == {}
+
+
+def test_mint_when_called_again_then_the_older_waiting_mail_is_dropped(
+    store: _ResetFakeStore,
+) -> None:
+    user_id = _make_user(store)
+    password_reset.mint(store, user_id)
+    system_mail.enqueue_password_reset(
+        store, to_addr="alice@example.com", reset_url="https://h.example/r"
+    )
+    assert len(store.outbox) == 1
+
+    password_reset.mint(store, user_id)
+
+    assert store.outbox == {}
 
 
 @pytest.mark.parametrize(

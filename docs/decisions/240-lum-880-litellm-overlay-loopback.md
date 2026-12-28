@@ -1,7 +1,7 @@
 # ADR-240: The LiteLLM overlay publishes its port on loopback only (LUM-880)
 **Status:** Finalised
 **Created:** 2026-11-07
-**Last updated:** 2026-11-07
+**Last updated:** 2026-12-25
 **Decided by:** as-shipped implementation (retrospective)
 **Finalised by:** retrospective 2026-11-07 (claude-opus-5-5)
 **Plan:** none — shipped before formal plan / verify cycle for this chunk
@@ -20,6 +20,10 @@ The overlay publishes port 4000 on `127.0.0.1` only, and LiteLLM keeps running w
 - No master key is set. With `proxy_url` set, `get_llm_provider` sends the provider key that `effective_api_key` resolves (the member's saved key, or the environment value when auth is off) as the request key. LiteLLM with a master key would reject that key, so every proxied call would fail. Supporting a master key needs a change in Core.
 - `docs/extending/extending-the-stack.md` states the exposure, what not to do, why there is no master key, and that other containers on the compose network can still reach the proxy.
 - `orchestrator/tests/test_litellm_overlay_loopback.py` fails if any `ports` entry of the `litellm` service binds beyond `127.0.0.1`.
+
+### Amendment 2026-12-25: Activepieces too
+
+`docker-compose.activepieces.yml` publishes port 8080 on `127.0.0.1` only as well. Activepieces holds the database login and runs flows unsandboxed. It gets no database user of its own: with the port on loopback only someone already on the Lumogis computer reaches it, and that person can read `.env`. `orchestrator/tests/test_overlay_loopback.py` guards the binding.
 
 ## Alternatives considered
 
@@ -54,3 +58,4 @@ The new test fails on the old `"4000:4000"` binding and passes on the fix. `dock
 
 - 2026-11-07: Finalised by retrospective.
 - 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-25: Amended: the Activepieces overlay binds loopback too.

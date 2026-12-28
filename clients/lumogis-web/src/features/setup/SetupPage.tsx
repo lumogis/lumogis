@@ -4,12 +4,13 @@
 // LUM-981 — "Create the admin account". Mounted outside <RequireAuth> at /setup. The first
 // person to open a new Lumogis creates the household admin here; Core allows it only once.
 
-import { useState, type FormEvent, type JSX } from "react";
+import { useEffect, useState, type FormEvent, type JSX } from "react";
 import { Navigate, useNavigate } from "react-router-dom";
 
-import { SetupClaimError, claimSetup } from "../../api/setup";
+import { SetupClaimError, claimSetup, getSmallModel } from "../../api/setup";
 import { useAuth } from "../../auth/AuthProvider";
-import { SIGN_IN_DOC_URL, docUrl } from "../../copy/docLinks";
+import { GPU_SETUP_DOCS_URL, SIGN_IN_DOC_URL, docUrl } from "../../copy/docLinks";
+import { SETUP_GUIDE_LINK, SETUP_QUESTION, SMALL_TEXT, SMALL_TITLE } from "../../copy/standardModel";
 import { AUTH_LINK_CLASS, AuthCard } from "../auth/AuthCard";
 import { LoadingPlaceholder, SkeletonText } from "@/components/page/LoadingState";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -113,6 +114,18 @@ export function SetupPage(): JSX.Element {
   const [done, setDone] = useState(false);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [mismatch, setMismatch] = useState(false);
+  // LUM-1085: this home will start on the small model.
+  const [smallModel, setSmallModel] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void getSmallModel().then((small) => {
+      if (!cancelled) setSmallModel(small);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   if (status === "loading" && !done) {
     return (
@@ -156,11 +169,25 @@ export function SetupPage(): JSX.Element {
     <AuthCard
       title="Create the admin account"
       titleId="lumogis-setup-title"
-      description="This is the first account on this Lumogis. It becomes the household admin, and you can invite everyone else afterwards. It can only be created once."
+      description="This is the first account on this Lumogis. It becomes the household admin, and you can invite everyone else afterwards. It can only be created once. If you used this Lumogis without signing in before, your documents, chats and settings move to this account."
     >
       <div className="mb-4 empty:hidden">
         <ModelDownloadStatus variant="card" />
       </div>
+      {smallModel ? (
+        <Alert role={undefined} data-testid="setup-small-model" className="mb-4">
+          <AlertDescription className="text-foreground">
+            <h2 className="m-0 text-sm font-semibold">{SMALL_TITLE}</h2>
+            <p className="m-0 mt-1">{SMALL_TEXT}</p>
+            <p className="m-0 mt-1">
+              {SETUP_QUESTION}{" "}
+              <a href={GPU_SETUP_DOCS_URL} target="_blank" rel="noopener noreferrer" className={AUTH_LINK_CLASS}>
+                {SETUP_GUIDE_LINK}
+              </a>
+            </p>
+          </AlertDescription>
+        </Alert>
+      ) : null}
       <form
         className="flex flex-col gap-4"
         onSubmit={(e) => void onSubmit(e)}

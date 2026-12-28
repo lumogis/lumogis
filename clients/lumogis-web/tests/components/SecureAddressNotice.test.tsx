@@ -76,6 +76,14 @@ describe("SecureAddressNotice", () => {
     expect(probes).toEqual([`${URL_}/api/v1/health`]);
   });
 
+  it("lets the long address wrap, so it cannot widen a phone screen", async () => {
+    // Class string only (jsdom has no layout); the phone overflow checks in the e2e specs are the proof.
+    const { fetchImpl } = serve(URL_, true);
+    mount(fetchImpl, HOME);
+    const link = await screen.findByRole("link", { name: `Open ${URL_}` });
+    expect(link.className.split(/\s+/)).toContain("[overflow-wrap:anywhere]");
+  });
+
   it("stays hidden when this device cannot open the address", async () => {
     const { fetchImpl, probes } = serve(URL_, false);
     mount(fetchImpl, HOME);

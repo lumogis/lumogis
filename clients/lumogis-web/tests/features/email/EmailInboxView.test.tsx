@@ -3,7 +3,7 @@
 // LUM-642 — the /email destination: three lanes, household-union email scoping
 // (incl. cross-member shared email), three route states, filters, search link.
 import { type ReactNode } from "react";
-import { render, screen, waitFor, waitForElementToBeRemoved } from "@testing-library/react";
+import { render, screen, waitFor, waitForElementToBeRemoved, within, act, fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -14,14 +14,29 @@ const mocks = vi.hoisted(() => ({
   listSignals: vi.fn(),
   setTriage: vi.fn(),
   clearTriage: vi.fn(),
+  bulkTriage: vi.fn(),
   postSignalFeedback: vi.fn(),
   listMyCredentials: vi.fn(),
+  fetchHiddenMail: vi.fn(),
+  getTaxonomy: vi.fn(),
+  searchEmail: vi.fn(),
+}));
+vi.mock("../../../src/api/emailSearch", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  searchEmail: mocks.searchEmail,
+}));
+vi.mock("../../../src/api/meEmailLabels", () => ({ getTaxonomy: mocks.getTaxonomy }));
+vi.mock("../../../src/api/hiddenMail", () => ({
+  HIDDEN_MAIL_KEY: ["email", "hidden-mail"],
+  fetchHiddenMail: mocks.fetchHiddenMail,
 }));
 vi.mock("../../../src/api/emailSources", () => ({
   listSources: mocks.listSources,
   listSignals: mocks.listSignals,
   setTriage: mocks.setTriage,
   clearTriage: mocks.clearTriage,
+  bulkTriage: mocks.bulkTriage,
+  MAX_BULK_TRIAGE: 200,
 }));
 vi.mock("../../../src/api/relevanceProfile", () => ({
   postSignalFeedback: mocks.postSignalFeedback,
@@ -65,11 +80,11 @@ function sig(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function renderView() {
+function renderView(route = "/email") {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const ui: ReactNode = (
     <QueryClientProvider client={qc}>
-      <MemoryRouter><EmailInboxView /></MemoryRouter>
+      <MemoryRouter initialEntries={[route]}><EmailInboxView /></MemoryRouter>
     </QueryClientProvider>
   );
   return render(ui);
@@ -80,6 +95,40 @@ afterEach(() => {
 });
 
 describe("EmailInboxView", () => {
+  it("opened as /email?q=… searches the mail for those words (LUM-173)", async () => {
+    mocks.listSources.mockResolvedValue({ sources: [imapSource("src-A")], total: 1 });
+    mocks.listSignals.mockResolvedValue({ signals: [], total: 0 });
+    mocks.searchEmail.mockResolvedValue({
+      hits: [], counts: { all: 0, subject: 0, sender: 0, body: 0, capped: false },
+      fields: "all", truncated: false, searched_from: null,
+    });
+    renderView("/email?q=plumbing");
+    await waitFor(() =>
+      expect(mocks.searchEmail).toHaveBeenCalledWith(expect.anything(), "plumbing", expect.anything()),
+    );
+    expect(screen.getByLabelText("Search mail")).toHaveValue("plumbing");
+  });
+
+  it("the triage keys leave the hidden rows alone while search results show (LUM-173)", async () => {
+    mocks.listSources.mockResolvedValue({ sources: [imapSource("src-A")], total: 1 });
+    mocks.listSignals.mockResolvedValue({ signals: [sig({ notified: true })], total: 1 });
+    mocks.searchEmail.mockResolvedValue({
+      hits: [], counts: { all: 0, subject: 0, sender: 0, body: 0, capped: false },
+      fields: "all", truncated: false, searched_from: null,
+    });
+    renderView("/email?q=plumbing");
+    await waitFor(() => expect(mocks.searchEmail).toHaveBeenCalled());
+    await waitFor(() => expect(mocks.listSignals).toHaveBeenCalled());
+    await waitFor(() => expect(screen.queryByTestId("lane-needs_you")).toBeNull());
+    await act(async () => {
+      fireEvent.keyDown(document.body, { key: "j" });
+    });
+    await act(async () => {
+      fireEvent.keyDown(document.body, { key: "e" });
+    });
+    expect(mocks.bulkTriage).not.toHaveBeenCalled();
+  });
+
   it("renders lanes and sorts by notified/importance; queries email-only", async () => {
     mocks.listSources.mockResolvedValue({ sources: [imapSource("src-A")], total: 1 });
     mocks.listSignals.mockResolvedValue({
@@ -134,6 +183,22 @@ describe("EmailInboxView", () => {
     await waitFor(() => expect(screen.getByText(/Connect a mailbox in Settings/)).toBeInTheDocument());
   });
 
+  // LUM-824: removing the last mailbox must not put its mail out of reach.
+  it.each([
+    ["hidden mail", [], [{ source_id: "gone", name: "Old", count: 2, removed: true }], true],
+    ["ordinary mail", [sig()], [], true],
+    ["no mail", [], [], false],
+  ])("with no mailbox and %s held, search shows: %#", async (_what, signals, mailboxes, shown) => {
+    mocks.listSources.mockResolvedValue({ sources: [], total: 0 });
+    mocks.listSignals.mockResolvedValue({ signals, total: signals.length });
+    mocks.fetchHiddenMail.mockResolvedValue({ mailboxes });
+    renderView();
+    await screen.findByText("No mailbox connected yet");
+    await waitFor(() => expect(mocks.fetchHiddenMail).toHaveBeenCalled());
+    if (shown) expect(await screen.findByRole("searchbox", { name: "Search mail" })).toBeInTheDocument();
+    else expect(screen.queryByRole("searchbox")).toBeNull();
+  });
+
   it("shows an error state (distinct from loading) with a retry", async () => {
     mocks.listSources.mockRejectedValue(new Error("boom"));
     mocks.listSignals.mockResolvedValue({ signals: [], total: 0 });
@@ -143,11 +208,17 @@ describe("EmailInboxView", () => {
   });
 
   it("filters by category and free text, and offers server-side search", async () => {
+    const cat = (slug: string, label: string, parent = "") => ({
+      slug, label, parent, enabled: true, is_custom: false, is_protected: false, sort: 0, hint: "",
+    });
+    mocks.getTaxonomy.mockResolvedValue({
+      categories: [cat("admin", "Admin"), cat("updates", "Updates"), cat("school", "School", "admin")],
+    });
     mocks.listSources.mockResolvedValue({ sources: [imapSource("src-A")], total: 1 });
     mocks.listSignals.mockResolvedValue({
       signals: [
-        sig({ signal_id: "sch", title: "School pickup", category: "school", category_label: "School", importance_score: 0.9 }),
-        sig({ signal_id: "bill", title: "Electric bill", category: "finance", category_label: "Finance", importance_score: 0.9 }),
+        sig({ signal_id: "sch", title: "School pickup", category: "school", category_label: "School", top_category: "admin", top_category_label: "Admin", labels: [{ slug: "school", label: "School" }], importance_score: 0.9 }),
+        sig({ signal_id: "bill", title: "Electric bill", category: "updates", category_label: "Updates", top_category: "updates", top_category_label: "Updates", labels: [], importance_score: 0.9 }),
       ],
       total: 2,
     });
@@ -158,14 +229,16 @@ describe("EmailInboxView", () => {
     expect(screen.getByRole("link", { name: /Search all email/ })).toHaveAttribute("href", "/search");
 
     // category filter
-    await userEvent.click(screen.getByRole("button", { name: "School" }));
-    expect(screen.getByRole("button", { name: "School" })).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByRole("button", { name: "All" })).toHaveAttribute("aria-pressed", "false");
+    await userEvent.click(await screen.findByRole("button", { name: "Admin 1" }));
+    expect(screen.getByRole("button", { name: "Admin 1" })).toHaveAttribute("aria-pressed", "true");
+    const all = () =>
+      within(screen.getByRole("group", { name: "Category filters" })).getByRole("button", { name: "All" });
+    expect(all()).toHaveAttribute("aria-pressed", "false");
     expect(screen.getByText("School pickup")).toBeInTheDocument();
     expect(screen.queryByText("Electric bill")).not.toBeInTheDocument();
 
     // reset + text filter
-    await userEvent.click(screen.getByRole("button", { name: "All" }));
+    await userEvent.click(all());
     await userEvent.type(screen.getByLabelText("Filter loaded email"), "electric");
     expect(screen.getByText("Electric bill")).toBeInTheDocument();
     expect(screen.queryByText("School pickup")).not.toBeInTheDocument();

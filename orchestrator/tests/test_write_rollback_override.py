@@ -8,6 +8,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _WRITE_SCRIPT = _REPO_ROOT / "scripts" / "update" / "write_rollback_override.py"
 
@@ -158,6 +160,37 @@ def test_cli_env_file_option(tmp_path: Path):
     )
     assert proc.returncode == 0
     assert _CAPTURE_LINE in out.read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------
+# The old image checks its own migrations, not the newer ones in the checkout
+# ---------------------------------------------------------------------------
+
+_MIG_LINE = "      LUMOGIS_MIGRATIONS_DIR: /opt/lumogis/postgres/migrations"
+
+
+def test_override_pins_migrations_dir_on_the_orchestrator_only(tmp_path: Path):
+    body = _override(tmp_path, _ORCH + _WEB, "POSTGRES_PASSWORD=x\n")
+    assert body.count("LUMOGIS_MIGRATIONS_DIR") == 1
+    assert body.index("  orchestrator:") < body.index(_MIG_LINE) < body.index("  lumogis-web:")
+    assert body.count("    environment:") == 1
+    assert "LUMOGIS_MIGRATIONS_DIR" not in _override(tmp_path, _WEB, "")
+
+
+def test_override_leaves_migrations_dir_alone_when_set(tmp_path: Path):
+    body = _override(tmp_path, _ORCH, "LUMOGIS_MIGRATIONS_DIR=/mnt/migrations\n")
+    assert "LUMOGIS_MIGRATIONS_DIR" not in body
+
+
+@pytest.mark.parametrize("value", ["", " # the default", '"" # the default'])
+def test_override_pins_migrations_dir_when_the_setting_is_blank(tmp_path: Path, value: str):
+    assert _MIG_LINE in _override(tmp_path, _ORCH, f"LUMOGIS_MIGRATIONS_DIR={value}\n")
+
+
+def test_override_migrations_pin_is_the_folder_baked_into_the_image():
+    import db_migrations
+
+    assert wro._MIGRATIONS_PIN == str(db_migrations.BAKED_MIGRATIONS_DIR)
 
 
 # ---------------------------------------------------------------------------

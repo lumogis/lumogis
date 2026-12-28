@@ -145,18 +145,6 @@ def test_c2_block_before_note_on_plain_turn_with_hits(client, captured, monkeypa
     assert _norm(captured[-1]["system_note"]) == _norm(_BLOCK + "\n\n" + note)
 
 
-def test_c3_block_on_scoped_document_turn(client, captured, monkeypatch):
-    import routes.api_v1.chat as v1_chat
-
-    monkeypatch.setattr(v1_chat, "resolve_document_file_path", lambda u, i: "/w/u/aaaa_boiler.pdf")
-    _rows(monkeypatch, {})
-    _post(client, document_id=3)
-    note = captured[-1]["system_note"]
-    _rows(monkeypatch, {"default": _ALICE})
-    _post(client, document_id=3)
-    assert _norm(captured[-1]["system_note"]) == _norm(_BLOCK + "\n\n" + note)
-
-
 def test_c4_block_on_attachment_turn(client, captured, monkeypatch):
     import routes.api_v1.chat as v1_chat
 
@@ -271,7 +259,8 @@ def test_c10_nothing_else_reads_member_instructions():
         "routes/api_v1/chat.py",
         "services/user_export.py",
         "db_default_user_remap.py",
-        "services/users.py",
+        # LUM-1040: the project block reuses ``MemberBlock`` and the wrapper-tag list.
+        "services/projects.py",
     }
     found = set()
     for path in root.rglob("*.py"):

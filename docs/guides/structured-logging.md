@@ -55,9 +55,7 @@ handles per-request correlation:
   the client / reverse proxy stored.
 - **`user_id` / `mcp_token_id` / `mcp_user_id`** — bound at *log time*
   by reading the live `Request` from a contextvar. This means:
-  - In single-user mode (`AUTH_ENABLED=false`), every line carries
-    `user_id="default"` (the dev-mode default user).
-  - In family-LAN mode, every line carries the JWT subject user_id.
+  - Every line of a signed-in request carries the JWT subject user_id.
   - On `/mcp/*`, the `mcp_token_id` and `mcp_user_id` set by
     `auth._check_mcp_bearer` are also bound when present.
 

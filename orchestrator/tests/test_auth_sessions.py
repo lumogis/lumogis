@@ -39,6 +39,18 @@ def test_require_tv_claim_rejects_legacy_jwt(users_store, auth_env, monkeypatch)
         assert resp.status_code == 401
 
 
+def _seed_session(users_store, user_id: str) -> str:
+    """A live ``auth_sessions`` row, so a minted access token passes the ``sid`` check."""
+    sid = "lumogis-test-access-session"
+    users_store.auth_sessions[sid] = {
+        "id": sid,
+        "user_id": user_id,
+        "family_id": sid,
+        "revoked_at": None,
+    }
+    return sid
+
+
 def test_password_change_invalidates_prior_access_token_with_tv_claim(
     users_store,
     auth_env,
@@ -54,7 +66,7 @@ def test_password_change_invalidates_prior_access_token_with_tv_claim(
         token = auth_mod.mint_access_token(
             admin.id,
             "admin",
-            session_id="lumogis-test-access-session",
+            session_id=_seed_session(users_store, admin.id),
             token_version=int(admin.token_version),
         )
         headers = {"Authorization": f"Bearer {token}"}

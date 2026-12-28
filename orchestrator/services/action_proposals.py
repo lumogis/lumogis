@@ -231,27 +231,24 @@ def cancel_proposal(proposal_id: int, *, user_id: str) -> dict:
     if not row:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail={"error": "not_found"})
 
-    # LUM-695: the user abandoned this send, so give them their disk back now
-    # rather than at the next sweep tick. The sweep would catch it anyway (a
-    # `rejected` proposal is terminal), but an hour of waiting for space the
-    # user already released is a needless cost.
-    _discard_staged_attachments(proposal_id)
+    # The composer may still hold these files, so they are given back, not deleted.
+    _release_staged_attachments(proposal_id)
     return {"proposal_id": int(row["id"]), "status": str(row["status"])}
 
 
-def _discard_staged_attachments(proposal_id: int) -> None:
-    """Delete any staged files bound to ``proposal_id``. Never raises.
+def _release_staged_attachments(proposal_id: int) -> None:
+    """Unbind any staged files from ``proposal_id``. Never raises.
 
-    The proposal is already cancelled; a cleanup failure must not turn that into
-    an error the user sees, and the proposal-state sweep is the backstop.
+    The proposal is already cancelled; a failure here must not turn that into an
+    error the user sees, and the proposal-state sweep takes the files later.
     """
     try:
         from services import email_attachment_staging as staging
 
-        staging.discard_for_proposal(int(proposal_id))
+        staging.release_for_proposal(int(proposal_id))
     except Exception:  # noqa: BLE001
         _log.warning(
-            "action_proposals: staged attachment cleanup failed for cancelled "
+            "action_proposals: staged attachment release failed for cancelled "
             "proposal %s; the sweep will reclaim them",
             proposal_id,
         )

@@ -5,9 +5,9 @@
 Contract under test:
   - GET /capabilities returns the static CapabilityManifest as JSON.
   - All required identity fields are populated.
-  - `management_url` is plumbed through from `KG_MANAGEMENT_URL` and
-    has a sane default referencing this service's `/mgm` page.
-  - All advertised tools are community (AGPL-3.0-only, ADR 229).
+  - `management_url` is opt-in: absent by default, plumbed through from
+    `KG_MANAGEMENT_URL` when that is set.
+  - All advertised tools are community (AGPL-3.0-only, ADR 239).
   - Tool names are exactly the canonical set (no drift) — every advertised
     tool MUST resolve to a real invoke endpoint (LUM-41). The five aspirational
     graph.* tools with no endpoint are deferred (child ticket under LUM-78).
@@ -47,8 +47,7 @@ def test_capabilities_returns_complete_manifest():
     assert body["maturity"] == "experimental"
     assert body["health_endpoint"] == "/health"
     assert body["capabilities_endpoint"] == "/capabilities"
-    assert isinstance(body["management_url"], str) and body["management_url"]
-    assert body["management_url"].endswith("/mgm")
+    assert body.get("management_url") is None
 
     tool_names = {t["name"] for t in body["tools"]}
     assert tool_names == _EXPECTED_TOOL_NAMES, (
@@ -78,13 +77,13 @@ def test_capabilities_graph_query_declares_real_invoke_path():
 
 
 def test_capabilities_tools_are_all_community():
-    """The knowledge graph is AGPL-3.0-only (ADR 229): every graph.* tool is community."""
+    """The knowledge graph is AGPL-3.0-only (ADR 239): every graph.* tool is community."""
     r = _client_with_capabilities().get("/capabilities")
     body = r.json()
     for tool in body["tools"]:
         assert tool["license_mode"] == "community", (
             f"tool {tool['name']!r} is not community — "
-            "every graph.* tool must be community under ADR 229"
+            "every graph.* tool must be community under ADR 239"
         )
 
 

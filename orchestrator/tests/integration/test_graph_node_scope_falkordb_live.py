@@ -4,18 +4,19 @@
 
 Before LUM-961 the personal graph writers never set ``scope`` on a node, so
 ``visible_cypher_fragment`` hid every personal node from every filtered read:
-``/graph/stats`` reported ``node_count`` 0 for a member who had ingested
-documents. The hermetic suite (``services/lumogis-graph/tests/
+a per-member node count (the old ``/graph/stats`` route) reported 0 for a member
+who had ingested documents. The hermetic suite (``services/lumogis-graph/tests/
 test_writer_node_scope_lum961.py``) proves each writer stamps ``scope``; only a
 real FalkorDB shows the stamped node is actually *returned* by the real readers.
 
 Everything is written through the real writer (``plugins.graph.writer``) into a
-dedicated per-test graph, and read through the real ``get_stats`` route handler
-and ``plugins.graph.query.mention_sources`` — neither re-implements a reader.
-Both build their own ``UserContext(user_id=…)`` with ``allows_shared=None``,
-which resolves through ``services.users.get_allows_shared`` →
-``SELECT allows_shared FROM users``. The fake metadata store below answers that
-lookup per member, so the production path is the one under test.
+dedicated per-test graph, and read through ``visible_cypher_fragment`` (the
+visibility fragment every graph reader uses) and
+``plugins.graph.query.mention_sources``. The count helper builds a
+``UserContext(user_id=…)`` with ``allows_shared`` unset, which resolves through
+``services.users.get_allows_shared`` → ``SELECT allows_shared FROM users``. The
+fake metadata store below answers that lookup per member, so the production
+path is the one under test.
 
 Skips when FalkorDB is absent, and fails instead when
 ``LUMOGIS_REQUIRE_INTEGRATION_DB=1`` (CI ``lint-and-test``).
@@ -24,13 +25,11 @@ Skips when FalkorDB is absent, and fails instead when
 from __future__ import annotations
 
 import importlib.util
-import os
-import sys
 import uuid
 
 import pytest
 from auth import UserContext
-from tests.integration._pgguard import require_postgres
+from tests.integration._kg_live import live_falkordb_store
 from visibility import visible_cypher_fragment
 
 if importlib.util.find_spec("plugins.graph") is None:
@@ -40,7 +39,6 @@ if importlib.util.find_spec("plugins.graph") is None:
     )
 
 import plugins.graph.query as graph_query
-import plugins.graph.viz_routes as viz_routes
 import plugins.graph.writer as graph_writer
 
 import config
@@ -68,38 +66,17 @@ class _FakeMS:
 
 @pytest.fixture
 def falkordb_graph():
-    from adapters.falkordb_store import FalkorDBStore
-
-    url = os.environ.get("FALKORDB_URL", "")
-    name = f"lum961_scope_{uuid.uuid4().hex[:8]}"
-    try:
-        if not url:
-            raise RuntimeError("FALKORDB_URL not set")
-        gs = FalkorDBStore(url=url, graph_name=name)
-        if not gs.ping():
-            raise RuntimeError("FalkorDB ping failed")
-    except Exception as exc:  # pragma: no cover - env-dependent
-        require_postgres(exc, what="FalkorDB")
-    try:
-        yield gs
-    finally:
-        try:
-            gs._graph().delete()
-        except Exception:
-            pass
+    yield from live_falkordb_store("lum961_scope_")
 
 
 @pytest.fixture
 def world(falkordb_graph, monkeypatch):
-    """The per-test graph, wired into config, and a ``stats(uid)`` helper."""
+    """The per-test graph, wired into config, and a ``counts(uid)`` helper."""
     ms = _FakeMS()
     gs = falkordb_graph
     monkeypatch.setattr(config, "get_metadata_store", lambda: ms)
     monkeypatch.setattr(config, "get_graph_store", lambda *a, **k: gs)
     # ``_update_cooccurrence_edges`` reads the store without an ``ms`` argument.
-    holder = {"uid": "alice"}
-    route_module = sys.modules[viz_routes.get_stats.__module__]
-    monkeypatch.setattr(route_module, "_require_auth", lambda request: holder["uid"])
 
     class World:
         pass
@@ -107,11 +84,19 @@ def world(falkordb_graph, monkeypatch):
     w = World()
     w.gs, w.ms = gs, ms
 
-    def stats(uid: str) -> dict:
-        holder["uid"] = uid
-        return viz_routes.get_stats(None)
+    def counts(uid: str) -> dict:
+        """Per-label node counts the member's visibility fragment returns, plus ``node_count``."""
+        ctx = UserContext(user_id=uid, role="user", is_authenticated=True)
+        frag, params = visible_cypher_fragment(ctx, alias="n")
+        rows = gs.query(
+            f"MATCH (n) WHERE {frag} RETURN labels(n)[0] AS l, count(n) AS c",
+            params,
+        )
+        out = {r["l"]: r["c"] for r in rows}
+        out["node_count"] = sum(r["c"] for r in rows)
+        return out
 
-    w.stats = stats
+    w.counts = counts
     return w
 
 
@@ -174,11 +159,11 @@ def _seed_personal(w, owner: str = "alice") -> dict[str, str]:
     return ids
 
 
-def test_owner_sees_own_personal_nodes_via_stats_route(world):
+def test_owner_sees_own_personal_nodes_via_visibility_count(world):
     ids = _seed_personal(world)
     # The entity's Document stub MERGEs onto the project_document node: 5, not 6.
     # Before LUM-961 this was 0.
-    assert world.stats("alice")["node_count"] == 5
+    assert world.counts("alice")["node_count"] == 5
     assert _visible(world.gs, "alice") == {
         ("Document", ids["doc"]),
         ("Person", ids["entity"]),
@@ -190,7 +175,7 @@ def test_owner_sees_own_personal_nodes_via_stats_route(world):
 
 def test_other_member_sees_none_of_the_owners_personal_nodes(world):
     ids = _seed_personal(world)
-    assert world.stats("bob")["node_count"] == 0
+    assert world.counts("bob")["node_count"] == 0
     assert _visible(world.gs, "bob") == set()
     # mention_sources builds its own UserContext(user_id=…): unauthenticated (no admin
     # bypass), allows_shared=None → resolved through the fake's users lookup, as in prod.
@@ -242,16 +227,16 @@ def _publish_note_and_session(w, owner: str, scope: str = "shared") -> dict[str,
 
 def test_shared_projection_visible_to_household_not_to_opted_out_member(world):
     proj = _publish_note_and_session(world, "alice")
-    assert world.stats("bob")["node_count"] == 2  # allows_shared True
-    assert world.stats("dana")["node_count"] == 0  # allows_shared False
-    assert world.stats("alice")["node_count"] == 4  # her 2 personal nodes + the 2 projections
+    assert world.counts("bob")["node_count"] == 2  # allows_shared True
+    assert world.counts("dana")["node_count"] == 0  # allows_shared False
+    assert world.counts("alice")["node_count"] == 4  # her 2 personal nodes + the 2 projections
     assert _visible(world.gs, "bob") == {("Note", proj["note"]), ("Session", proj["session"])}
     assert _visible(world.gs, "dana") == set()
 
 
 def test_system_projection_visible_to_opted_out_member(world):
     proj = _publish_note_and_session(world, "alice", scope="system")
-    assert world.stats("dana")["node_count"] == 2
+    assert world.counts("dana")["node_count"] == 2
     assert _visible(world.gs, "dana") == {("Note", proj["note"]), ("Session", proj["session"])}
 
 

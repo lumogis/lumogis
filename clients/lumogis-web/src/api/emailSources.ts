@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Proptagon Pty Ltd
 // Email IMAP source + signal list façade (LUM-170 / LUM-627).
 import type { ApiClient } from "./client";
+import type { RuleMatch } from "./meEmailLabels";
 
 export type ImportScope = "just_new" | "last_7d" | "last_30d" | "custom";
 
@@ -224,6 +225,12 @@ export interface EmailSignalRow {
   url: string;
   category: string;
   category_label: string;
+  // LUM-1146: the category of the mail and its labels (main one first), in the
+  // owner's words. Empty for mail that was not sorted.
+  top_category?: string;
+  top_category_label?: string;
+  labels?: { slug: string; label: string }[];
+  extra_labels?: string[];
   scope: string;
   published_at: string | null;
   content_summary: string;
@@ -231,6 +238,8 @@ export interface EmailSignalRow {
   // against an older backend).
   from_addr?: string;
   from_display?: string;
+  /** Where the sender asked for replies, when that is not from_addr. */
+  reply_to?: string[];
   importance_score?: number;
   relevance_score?: number;
   notified?: boolean;
@@ -308,11 +317,14 @@ export function syncSourceNow(client: ApiClient, sourceId: string): Promise<{ st
 
 // LUM-701 — remove a mailbox. Ingested signals are kept (historical record);
 // only the source row + its credentials/background footprint are removed.
+// Mail from hidden senders stays hidden unless `showHiddenMail` says otherwise.
 export function deleteSource(
   client: ApiClient,
   sourceId: string,
+  opts: { showHiddenMail?: boolean } = {},
 ): Promise<{ status: string; source_id: string }> {
-  return client.delete(`/sources/${encodeURIComponent(sourceId)}`);
+  const query = opts.showHiddenMail ? "?show_hidden_mail=true" : "";
+  return client.delete(`/sources/${encodeURIComponent(sourceId)}${query}`);
 }
 
 // LUM-639: toggle an IMAP mailbox between metadata and full-ingest mode.
@@ -435,6 +447,8 @@ export interface EmailOrganizeUpdate {
   organize_label: boolean;
   organize_folder: boolean;
   organize_folder_categories?: string[];
+  /** Omitted or null = every category is labelled. */
+  organize_label_categories?: string[] | null;
   apply_to_existing?: boolean;
   /** LUM-729 — sent only after the user has seen the starvation warning. Omitted
    *  on a first attempt, which is what makes the gate mean anything. */
@@ -450,6 +464,72 @@ export interface OrganizeLogEntry {
   label_kind: string | null;
   applied_at: string;
   reversed_at: string | null;
+}
+
+/** The mailbox's current choices; a switch that is off has no list. */
+export interface EmailOrganizeChoices {
+  organize_label: boolean;
+  organize_label_categories: string[] | null;
+  organize_folder: boolean;
+  organize_folder_categories: string[];
+  /** Mails still in the folders of earlier versions, and whether they are being moved. */
+  old_folder_mails?: number;
+  old_folder_moving?: boolean;
+}
+
+/** Categories filed as soon as the mail arrives; the others wait until it is marked Done. */
+export const FILED_AT_ONCE: ReadonlySet<string> = new Set(["updates", "promotional_bulk"]);
+/** People is never moved out of the inbox. */
+export const PEOPLE_CATEGORY = "family_personal";
+
+/** The folder of one category or label in a mailbox. `ask` and `refused` wait for the user. */
+export interface MailboxFolder {
+  slug: string;
+  path: string;
+  status: "made" | "chosen" | "wanted" | "ask" | "refused";
+}
+
+function foldersBase(sourceId: string): string {
+  return `/me/email-sources/${encodeURIComponent(sourceId)}/folders`;
+}
+
+export function getMailboxFolders(
+  client: ApiClient,
+  sourceId: string,
+): Promise<{ folders: MailboxFolder[] }> {
+  return client.getJson(foldersBase(sourceId));
+}
+
+/** The mailbox's own folders, to pick one from. */
+export function getAvailableFolders(
+  client: ApiClient,
+  sourceId: string,
+): Promise<{ folders: string[] }> {
+  return client.getJson(`${foldersBase(sourceId)}/available`);
+}
+
+/** `existing`: use the folder of that name; otherwise make a new one with it. */
+export function setMailboxFolder(
+  client: ApiClient,
+  sourceId: string,
+  slug: string,
+  body: { path: string; existing: boolean },
+): Promise<MailboxFolder> {
+  return client.putJson(`${foldersBase(sourceId)}/${encodeURIComponent(slug)}`, body);
+}
+
+export function moveOldFolders(
+  client: ApiClient,
+  sourceId: string,
+): Promise<{ moving: boolean }> {
+  return client.postJson(`${foldersBase(sourceId)}/move-old`, {});
+}
+
+export function getEmailOrganize(
+  client: ApiClient,
+  sourceId: string,
+): Promise<EmailOrganizeChoices> {
+  return client.getJson(`/me/email-sources/${encodeURIComponent(sourceId)}/organize`);
 }
 
 export function setEmailOrganize(
@@ -525,12 +605,35 @@ export type CleanupState =
 export interface CleanupProposal {
   category: string;
   label: string | null;
+  top_category?: string;
+  top_category_label?: string;
   count: number;
   label_visible: boolean;
+  can_label: boolean;
   can_move: boolean;
 }
 
+export interface CleanupAction {
+  category: string;
+  label: boolean;
+  move: boolean;
+}
+
+export type CleanupReason = "rule" | "known" | "pattern" | "model" | "earlier" | "moved" | "none" | "";
+
+export interface CleanupItem {
+  signal_id: string;
+  from_display: string;
+  from_addr: string;
+  title: string;
+  reason: CleanupReason;
+  /** The rule that sorted it, when the reason is a rule that still exists. */
+  rule: { match: RuleMatch } | null;
+}
+
 export interface CleanupJob {
+  job_id: string;
+  created_at?: string | null;
   state: CleanupState;
   kind: "window" | "spam";
   progress: number;
@@ -538,6 +641,17 @@ export interface CleanupJob {
   counts?: { scanned: number; classified: number; labeled: number; executed: number };
   proposals?: CleanupProposal[];
   spam_count?: number;
+  /** The approved choices also apply to new mail. */
+  remember?: boolean;
+  /** Mails whose label or move could not be done. */
+  not_changed?: number;
+  /** Open folder questions that hold up approved mail. */
+  folders_waiting?: number;
+  /** Labels and moves taken back by an undo, and those still in place. */
+  reversed?: number;
+  unreversed?: number;
+  /** Open and not already undoing, or finished with something left to take back. */
+  undoable?: boolean;
 }
 
 export interface CleanupSpamStatus {
@@ -559,26 +673,40 @@ export function startCleanup(
   return client.postJson(cleanupBase(sourceId), window);
 }
 
-export function getCleanupJob(
+/** The mailbox's open clean-up, else its newest one. */
+export function getLatestCleanup(
   client: ApiClient,
   sourceId: string,
-  jobId: string,
-): Promise<CleanupJob> {
-  return client.getJson(`${cleanupBase(sourceId)}/${encodeURIComponent(jobId)}`);
+): Promise<{ job: CleanupJob | null }> {
+  return client.getJson(cleanupBase(sourceId));
 }
 
 export function approveCleanup(
   client: ApiClient,
   sourceId: string,
   jobId: string,
-  actions: { category: string; move: boolean }[],
+  actions: CleanupAction[],
+  remember = false,
   /** LUM-729 — sent only after the user has seen the starvation warning. */
   acknowledgeExternalConsumer = false,
 ): Promise<{ approved: number }> {
   return client.postJson(`${cleanupBase(sourceId)}/${encodeURIComponent(jobId)}/approve`, {
     actions,
+    remember,
     ...(acknowledgeExternalConsumer ? { acknowledge_external_consumer: true } : {}),
   });
+}
+
+export function getCleanupItems(
+  client: ApiClient,
+  sourceId: string,
+  jobId: string,
+  category: string,
+  offset: number,
+  limit = 50,
+): Promise<{ items: CleanupItem[]; total: number }> {
+  const q = new URLSearchParams({ category, limit: String(limit), offset: String(offset) });
+  return client.getJson(`${cleanupBase(sourceId)}/${encodeURIComponent(jobId)}/items?${q}`);
 }
 
 export function undoCleanup(

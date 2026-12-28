@@ -64,6 +64,9 @@ services:
       # egress ceiling see one value. The port is the host's HTTPS port, which
       # becomes part of the address when it is not 443.
       CADDY_HOME_DIR: /caddy-home
+      # LUM-56 web search (off by default): Core copies SearXNG's settings.yml into this
+      # volume at start; the searxng service (docker-compose.searxng.yml) mounts it read-only.
+      SEARXNG_CONFIG_DIR: /searxng-config
       LUMOGIS_HOME_DNS_URL: ${LUMOGIS_HOME_DNS_URL:-https://dns.homes.lumogis.app}
       LUMOGIS_HOME_DNS_ACME_STAGING: ${LUMOGIS_HOME_DNS_ACME_STAGING:-false}
       LUMOGIS_SECURE_ADDRESS_PORT: ${CADDY_HTTPS_HOST_PORT:-443}
@@ -93,6 +96,15 @@ services:
       # LUM-331: the household's secure-address Caddy site (written here, read by
       # caddy at /etc/caddy/home.d). The entrypoint makes it the runtime user's.
       - caddy-home:/caddy-home
+      # LUM-56: the SearXNG settings file Core writes (entrypoint makes it the runtime user's).
+      - searxng-config:/searxng-config
+    # LUM-56: `websearch` is shared only with the optional searxng service. Mapping form, so
+    # an overlay that adds networks merges instead of replacing.
+    networks:
+      default: {}
+      websearch: {}
+      # LUM-1124: shared only with the optional text cleaner; no way out (see the end of the file).
+      cleaner: {}
     depends_on:
       qdrant:
         condition: service_healthy
@@ -117,6 +129,9 @@ services:
     # Stock upstream image (LUM-980). The old local build only added curl for the
     # health check; bash's /dev/tcp does the same with nothing installed.
     image: qdrant/qdrant:v1.14.1
+    environment:
+      # Qdrant reports usage to its maker unless it is told not to.
+      QDRANT__TELEMETRY_DISABLED: "true"
     # Loopback-only host publish — Qdrant HTTP API has no auth (ADR-053 FalkorDB precedent).
     ports:
       - "127.0.0.1:${QDRANT_HOST_PORT:-6334}:6333"
@@ -225,6 +240,11 @@ services:
     pull_policy: build
     build:
       context: ./stack-control
+      # In-app update: the updater scripts live in scripts/update/, outside this
+      # context. A named context lets the Dockerfile COPY just those files without
+      # moving the build root (the repo-root .dockerignore excludes both folders).
+      additional_contexts:
+        update: ./scripts/update
     env_file: .env
     environment:
       RESTART_SECRET: ${RESTART_SECRET:-}
@@ -289,8 +309,6 @@ services:
       - "${CADDY_HTTPS_HOST_PORT:-443}:443/udp"
     environment:
       CADDY_DOMAIN: ${CADDY_DOMAIN:-:80}
-      # Read only by the preflight above.
-      AUTH_ENABLED: ${AUTH_ENABLED:-false}
       # Upstream proxies Caddy believes for the client IP (space-separated
       # CIDRs). Default trusts none. See .env.example (LUM-887 / ID-007).
       LUMOGIS_CADDY_TRUSTED_PROXIES: ${LUMOGIS_CADDY_TRUSTED_PROXIES:-127.0.0.1/32}
@@ -315,15 +333,26 @@ services:
       lumogis-web:
         condition: service_healthy
 
-  # Pin a recent release: Docker Hub :latest can lag; Gemma 4+ needs Ollama ≥ ~0.20.
+  # Pinned: Docker Hub :latest can lag. Another version can give the embedding model other
+  # vectors; Lumogis notices and renews its search index in the background.
   ollama:
-    image: ollama/ollama:0.20.3
+    image: ollama/ollama:0.40.25
     volumes:
       - ollama_data:/root/.ollama
     environment:
       # LUM-974: Ollama's /v1 API ignores a per-request context size, so the size is
       # set here. Core reads the same variable as the ceiling for every Ollama budget.
       OLLAMA_CONTEXT_LENGTH: ${OLLAMA_CONTEXT_LENGTH:-8192}
+      # Ollama otherwise contacts ollama.com by itself. Set 0 in .env to use Ollama's
+      # online models. Model downloads are not affected.
+      OLLAMA_NO_CLOUD: ${OLLAMA_NO_CLOUD:-1}
+      # MiB of earlier chats kept in normal memory, for each chat model. Ollama's default
+      # is up to 8192, also with a graphics card; 1024 holds one chat of 6144 tokens, the
+      # longest prompt Core plans by default.
+      LLAMA_ARG_CACHE_RAM: ${LLAMA_ARG_CACHE_RAM:-1024}
+      # Saved states of the open chat, for models such as Gemma, in normal memory and not
+      # covered above (about 170 MiB each with Gemma 4 12B). Ollama's default is 32.
+      LLAMA_ARG_CTX_CHECKPOINTS: ${LLAMA_ARG_CTX_CHECKPOINTS:-4}
     healthcheck:
       test: ["CMD-SHELL", "ollama list > /dev/null 2>&1 || exit 1"]
       interval: 15s
@@ -391,6 +420,16 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+# LUM-56: a plain bridge (not internal): SearXNG reaches the search engines through it.
+# Only orchestrator and the optional searxng service join it.
+networks:
+  websearch: {}
+  # LUM-1124: internal, so the text cleaner on it can't reach the internet or the home network.
+  # Core is on it too and keeps its own way out through `default`.
+  cleaner:
+    internal: true
+    enable_ipv6: false
+
 volumes:
   caddy_data:
   caddy_config:
@@ -401,4 +440,5 @@ volumes:
   hf_cache:      # HuggingFace model cache — persists across container rebuilds (BGE reranker)
   email_staging: # LUM-695 outbound attachment staging (writable; outside /data)
   caddy-home:    # LUM-331 the household's secure-address Caddy site (Core rw, caddy ro)
+  searxng-config: # LUM-56 SearXNG's settings file (Core rw, searxng ro)
   # ntfy_data:   # uncomment if ntfy service above is enabled

@@ -15,9 +15,12 @@ following contract on ``PUT /api/v1/admin/settings`` and on the
   - PUT with ``api_keys: {}`` (empty dict) is a no-op (no 422), so
     clients that always include the field can save other settings.
 * Under ``AUTH_ENABLED=false``:
-  - Legacy behaviour preserved end-to-end: ``api_key_status`` is present
-    in the GET response, and PUTs with ``api_keys: {...}`` write to
-    ``app_settings`` exactly as before.
+  - ``api_key_status`` is present in the GET response and follows the key
+    walk chat uses (LUM-928), not ``app_settings``.
+  - PUTs with ``api_keys: {...}`` write the encrypted system tier and delete
+    any plaintext ``app_settings`` copy (LUM-928); a name in ``models.yaml``
+    with no ``llm_*`` connector answers 422 ``api_key_env_unmapped`` before
+    anything is written.
 
 The dashboard relies on the **absence** of ``api_key_status`` (rather
 than a new flag) to decide whether to render the legacy form, so the
@@ -33,57 +36,44 @@ from contextlib import contextmanager
 import jwt
 import pytest
 from fastapi.testclient import TestClient
-from tests.test_auth_phase1 import FakeUsersStore  # noqa: E402
+from tests._app_settings_fake import AppSettingsTiersStore
 
 _TEST_FERNET_KEY = "OlGLYckGIbBSt54y8XVmgb441LgKJWvvYoHnpQ_cv9A="
 
 
-class _SettingsFakeStore(FakeUsersStore):
-    """Tiny store that backs ``put_settings`` / ``get_setting`` from
-    ``services/app_settings.py`` so the legacy auth-off path actually
-    persists. Inherits the FakeUsersStore so JWT auth works.
-    """
+# LUM-928: the legacy PUT writes the system tier, so the store serves the tier
+# SQL as well as ``app_settings`` and the users table.
+_SettingsFakeStore = AppSettingsTiersStore
 
-    def __init__(self) -> None:
-        super().__init__()
-        self.app_settings: dict[str, str] = {}
-
-    @staticmethod
-    def _norm(query: str) -> str:
-        return " ".join(query.split()).lower()
-
-    def fetch_one(self, query: str, params: tuple | None = None) -> dict | None:
-        q = self._norm(query)
-        p = params or ()
-        if q.startswith("select value from app_settings where key"):
-            (key,) = p
-            v = self.app_settings.get(key)
-            return {"value": v} if v is not None else None
-        return super().fetch_one(query, params)
-
-    def fetch_all(self, query: str, params: tuple | None = None) -> list[dict]:
-        return super().fetch_all(query, params)
-
-    def execute(self, query: str, params: tuple | None = None):  # noqa: ANN001
-        q = self._norm(query)
-        if "insert into app_settings" in q and "on conflict" in q:
-            key, value = params  # type: ignore[misc]
-            self.app_settings[key] = value
-            return None
-        return super().execute(query, params)
+_VENDOR_ENVS = (
+    "ANTHROPIC_API_KEY",
+    "OPENAI_API_KEY",
+    "XAI_API_KEY",
+    "PERPLEXITY_API_KEY",
+    "GEMINI_API_KEY",
+    "MISTRAL_API_KEY",
+    "CUSTOM_API_KEY",
+)
 
 
 @pytest.fixture
-def store(monkeypatch):
+def store(monkeypatch, caplog):
     import config as _config
+    from services import _credential_internals as ci
     from services import connector_credentials as ccs
 
+    caplog.set_level("DEBUG")  # so the no-secret checks see every log line
+    # P1/G-cases must not pass on an env key.
+    for var in _VENDOR_ENVS:
+        monkeypatch.delenv(var, raising=False)
     s = _SettingsFakeStore()
     _config._instances["metadata_store"] = s
     ccs.reset_for_tests()
+    ci.reset_for_tests()
     yield s
     _config._instances.pop("metadata_store", None)
     ccs.reset_for_tests()
+    ci.reset_for_tests()
 
 
 @pytest.fixture
@@ -110,6 +100,8 @@ def auth_on_env(monkeypatch):
 @pytest.fixture
 def auth_off_env(monkeypatch):
     monkeypatch.delenv("AUTH_ENABLED", raising=False)
+    monkeypatch.setenv("LUMOGIS_CREDENTIAL_KEY", _TEST_FERNET_KEY)
+    monkeypatch.delenv("LUMOGIS_CREDENTIAL_KEYS", raising=False)
     yield
 
 
@@ -238,11 +230,287 @@ def test_get_settings_under_auth_off_includes_api_key_status(store, auth_off_env
     assert isinstance(body["api_key_status"], dict)
 
 
-def test_put_settings_with_api_keys_under_auth_off_writes_app_settings(store, auth_off_env):
+_MODELS = {
+    "claude": {"adapter": "anthropic", "api_key_env": "ANTHROPIC_API_KEY"},
+    "chatgpt": {"adapter": "openai", "api_key_env": "OPENAI_API_KEY"},
+    "grok": {"adapter": "openai", "api_key_env": "XAI_API_KEY"},
+    "custom": {
+        "adapter": "openai",
+        "base_url": "https://c.example/v1",
+        "api_key_env": "CUSTOM_API_KEY",
+    },
+    "llama": {"adapter": "openai", "base_url": "http://ollama:11434/v1"},
+}
+
+
+@pytest.fixture
+def models(monkeypatch):
+    import config as _config
+
+    monkeypatch.setattr(_config, "get_all_models_config", lambda: dict(_MODELS))
+    monkeypatch.setattr(_config, "_models_config", dict(_MODELS))
+
+
+def _system(connector="llm_anthropic"):
+    from services import credential_tiers as ct
+
+    return ct.system_get_payload(connector)
+
+
+def _no_secret_logged(caplog, *secrets):
+    for secret in secrets:
+        assert secret not in caplog.text, secret
+
+
+def test_put_settings_with_api_keys_under_auth_off_writes_the_system_tier(
+    store, auth_off_env, caplog
+):
+    """P1, P2, P9 — LUM-928: the key lands encrypted; no plaintext copy survives."""
+    with _client() as client:
+        # Seeded after start-up, so the boot move does not take it first.
+        store.app_settings["ANTHROPIC_API_KEY"] = "sk-stale-copy"
+        resp = client.put("/settings", json={"api_keys": {"ANTHROPIC_API_KEY": "sk-legacy-test"}})
+        system = _system()
+    assert resp.status_code == 200, resp.text
+    assert system == {"api_key": "sk-legacy-test"}
+    assert "ANTHROPIC_API_KEY" not in store.app_settings
+    assert resp.json()["api_key_status"]["ANTHROPIC_API_KEY"] == "set"
+    audit = [a for a in store.audit_log_rows if '"tier": "system"' in a["input_summary"]][-1]
+    assert '"actor": "admin:default"' in audit["input_summary"]
+    _no_secret_logged(caplog, "sk-legacy-test", "sk-stale-copy")
+
+
+def test_put_settings_blank_key_deletes_the_system_key(store, auth_off_env, caplog):
+    """P3."""
+    with _client() as client:
+        client.put("/settings", json={"api_keys": {"ANTHROPIC_API_KEY": "sk-legacy-test"}})
+        resp = client.put("/settings", json={"api_keys": {"ANTHROPIC_API_KEY": ""}})
+        system = _system()
+    assert resp.status_code == 200, resp.text
+    assert system is None
+    assert resp.json()["api_key_status"]["ANTHROPIC_API_KEY"] == "not_set"
+    _no_secret_logged(caplog, "sk-legacy-test")
+
+
+def test_put_settings_unmapped_key_is_refused_and_nothing_applies(
+    store, auth_off_env, models, caplog
+):
+    """P4 — a vendor with no encrypted home: 422, and the rest of the body is not applied."""
     with _client() as client:
         resp = client.put(
             "/settings",
-            json={"api_keys": {"ANTHROPIC_API_KEY": "sk-legacy-test"}},
+            json={"api_keys": {"CUSTOM_API_KEY": "sk-custom"}, "default_model": "claude"},
         )
+    assert resp.status_code == 422, resp.text
+    detail = resp.json()["detail"]
+    assert detail["code"] == "api_key_env_unmapped"
+    assert detail["api_key_env"] == "CUSTOM_API_KEY"
+    assert "default_model" not in store.app_settings
+    assert "CUSTOM_API_KEY" not in store.app_settings
+    assert store.system == {}
+    _no_secret_logged(caplog, "sk-custom")
+
+
+def test_put_settings_ignores_a_name_not_in_models_yaml(store, auth_off_env, models):
+    """P5 — unchanged behaviour."""
+    with _client() as client:
+        resp = client.put("/settings", json={"api_keys": {"NOT_A_MODEL_KEY": "x"}})
     assert resp.status_code == 200, resp.text
-    assert store.app_settings.get("ANTHROPIC_API_KEY") == "sk-legacy-test"
+    assert store.system == {} and "NOT_A_MODEL_KEY" not in store.app_settings
+
+
+def test_put_settings_without_a_credential_key_is_503_and_nothing_applies(
+    store, auth_off_env, monkeypatch, caplog
+):
+    """P7."""
+    from services import _credential_internals as ci
+
+    monkeypatch.delenv("LUMOGIS_CREDENTIAL_KEY", raising=False)
+    ci.reset_for_tests()
+    with _client() as client:
+        resp = client.put(
+            "/settings",
+            json={"api_keys": {"ANTHROPIC_API_KEY": "sk-legacy-test"}, "default_model": "claude"},
+        )
+    assert resp.status_code == 503, resp.text
+    assert resp.json()["detail"] == {"code": "credential_unavailable"}
+    assert store.system == {}
+    assert "default_model" not in store.app_settings
+    _no_secret_logged(caplog, "sk-legacy-test")
+
+
+def test_put_settings_drops_a_cached_adapter(store, auth_off_env):
+    """P8."""
+    import config as _config
+
+    with _client() as client:
+        _config._instances["llm:_global:claude"] = object()
+        resp = client.put("/settings", json={"api_keys": {"ANTHROPIC_API_KEY": "sk-legacy-test"}})
+    assert resp.status_code == 200, resp.text
+    assert "llm:_global:claude" not in _config._instances
+
+
+def test_put_settings_second_key_failure_leaves_the_first_saved(store, auth_off_env, monkeypatch):
+    """P10 — keys are written one at a time; there is no transaction across them."""
+    from services import credential_tiers as ct
+
+    real_put = ct.system_put_payload
+
+    def put(connector, payload, *, actor):
+        if connector == "llm_openai":
+            raise RuntimeError("boom")
+        return real_put(connector, payload, actor=actor)
+
+    monkeypatch.setattr(ct, "system_put_payload", put)
+    import main
+
+    with TestClient(main.app, raise_server_exceptions=False) as client:
+        resp = client.put(
+            "/settings",
+            json={"api_keys": {"ANTHROPIC_API_KEY": "sk-a-test", "OPENAI_API_KEY": "sk-o-test"}},
+        )
+        system = _system()
+    assert resp.status_code == 500
+    assert system == {"api_key": "sk-a-test"}
+    assert "ANTHROPIC_API_KEY" not in store.app_settings
+    assert "OPENAI_API_KEY" not in store.app_settings
+
+
+def _status(client) -> dict:
+    resp = client.get("/settings")
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
+def test_api_key_status_follows_the_key_walk(store, auth_off_env, models, monkeypatch):
+    """G1–G4 — system, env and household keys count; a plaintext row does not."""
+    from services import credential_tiers as ct
+
+    with _client() as client:
+        store.app_settings["ANTHROPIC_API_KEY"] = "sk-plain"  # G4 (after start-up)
+        assert _status(client)["api_key_status"]["ANTHROPIC_API_KEY"] == "not_set"
+        ct.system_put_payload("llm_anthropic", {"api_key": "sk-s"}, actor="admin:root")
+        assert _status(client)["api_key_status"]["ANTHROPIC_API_KEY"] == "set"  # G1
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-env")
+        assert _status(client)["api_key_status"]["OPENAI_API_KEY"] == "set"  # G2
+        ct.household_put_payload("llm_xai", {"api_key": "sk-h"}, actor="admin:root")
+        status = _status(client)["api_key_status"]
+    assert status["XAI_API_KEY"] == "set"  # G3
+
+
+def test_setup_needed_sees_a_system_key(store, auth_off_env):
+    """G5 — ``status_page`` derives ``setup_needed`` from this same field."""
+    from auth import UserContext
+    from routes.admin import _get_settings_response
+
+    from services import credential_tiers as ct
+
+    with _client():
+        before = _get_settings_response(UserContext())["api_key_status"]
+        assert not any(v == "set" for v in before.values())
+        ct.system_put_payload("llm_anthropic", {"api_key": "sk-s"}, actor="admin:root")
+        after = _get_settings_response(UserContext())["api_key_status"]
+    assert after["ANTHROPIC_API_KEY"] == "set"
+
+
+def test_a_web_saved_key_counts_for_the_dashboard(store, auth_off_env, monkeypatch):
+    """G6 — with sign-in off the dashboard looks through "default", chat's user."""
+    import services.privacy_mode as privacy_mode
+
+    from services import connector_credentials as ccs
+
+    # Cloud models allowed: the key is under test, not privacy mode.
+    monkeypatch.setattr(privacy_mode, "blocks_remote_models", lambda user_id: False)
+
+    with _client() as client:
+        ccs.put_payload("default", "llm_anthropic", {"api_key": "sk-web"}, actor="self")
+        body = _status(client)
+        assert body["api_key_status"]["ANTHROPIC_API_KEY"] == "set"
+        assert {m["name"]: m["enabled"] for m in body["models"]}["claude"] is True
+        ccs.set_enabled("default", "llm_anthropic", enabled=False, actor="self")
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-env")
+        body = _status(client)
+    assert body["api_key_status"]["ANTHROPIC_API_KEY"] == "not_set"
+    assert {m["name"]: m["enabled"] for m in body["models"]}["claude"] is False
+
+
+def test_household_default_and_librechat_count_the_web_saved_key(
+    store, auth_off_env, models, monkeypatch, tmp_path
+):
+    """L1 — the household default and the LibreChat list see what chat can use."""
+    import librechat_config
+    import ollama_client
+    import yaml
+
+    from services import connector_credentials as ccs
+    from services import default_model
+
+    monkeypatch.setattr(ollama_client, "list_local_models", lambda: [])
+    monkeypatch.setattr(ollama_client, "get_curated_catalog", lambda: [])
+    out = tmp_path / "librechat.yaml"
+    monkeypatch.setattr(librechat_config, "_LIBRECHAT_CONFIG_PATH", out)
+    import services.privacy_mode as privacy_mode
+
+    monkeypatch.setattr(privacy_mode, "blocks_remote_models", lambda user_id: False)
+
+    def listed() -> set[str]:
+        assert librechat_config.generate_librechat_yaml() is True
+        specs = yaml.safe_load(out.read_text())["modelSpecs"]["list"]
+        return {spec["name"] for spec in specs}
+
+    assert default_model._safe_is_enabled("claude") is False
+    assert "claude" not in listed()
+    ccs.put_payload("default", "llm_anthropic", {"api_key": "sk-web"}, actor="self")
+    assert default_model._safe_is_enabled("claude") is True
+    assert "claude" in listed()
+
+
+def test_put_settings_keys_wait_for_the_rest_of_the_body(store, auth_off_env, models):
+    """P11 — a request refused for another field (400) saves no key and deletes none."""
+    from services import credential_tiers as ct
+
+    with _client() as client:
+        ct.system_put_payload("llm_anthropic", {"api_key": "sk-keep-me"}, actor="admin:root")
+        resp = client.put(
+            "/settings",
+            json={
+                "api_keys": {"ANTHROPIC_API_KEY": "", "OPENAI_API_KEY": "sk-new-test"},
+                "default_model": "no-such-model",
+            },
+        )
+        anthropic, openai = _system(), _system("llm_openai")
+    assert resp.status_code == 400, resp.text
+    assert anthropic == {"api_key": "sk-keep-me"}
+    assert openai is None
+
+
+def test_put_settings_503_deletes_nothing_either(store, auth_off_env, models, monkeypatch):
+    """P12 — a blank key next to a non-blank one: the credential-key check runs first."""
+    from services import _credential_internals as ci
+    from services import credential_tiers as ct
+
+    with _client() as client:
+        ct.system_put_payload("llm_anthropic", {"api_key": "sk-keep-me"}, actor="admin:root")
+        monkeypatch.delenv("LUMOGIS_CREDENTIAL_KEY", raising=False)
+        ci.reset_for_tests()
+        resp = client.put(
+            "/settings",
+            json={"api_keys": {"ANTHROPIC_API_KEY": "", "OPENAI_API_KEY": "sk-new-test"}},
+        )
+        record = ct.system_get_record("llm_anthropic")
+    assert resp.status_code == 503, resp.text
+    assert record is not None
+
+
+def test_put_settings_ignores_keys_when_no_model_needs_one(store, auth_off_env, monkeypatch):
+    """Review nit 4 — with no cloud model configured every key name is ignored."""
+    import config as _config
+
+    local_only = {"llama": {"adapter": "openai", "base_url": "http://ollama:11434/v1"}}
+    monkeypatch.setattr(_config, "get_all_models_config", lambda: dict(local_only))
+    monkeypatch.setattr(_config, "_models_config", dict(local_only))
+    with _client() as client:
+        resp = client.put("/settings", json={"api_keys": {"OPENAI_API_KEY": "sk-o-test"}})
+        system = _system("llm_openai")
+    assert resp.status_code == 200, resp.text
+    assert system is None

@@ -134,7 +134,8 @@ def execute(
             raw if isinstance(raw, ActionResult) else ActionResult(success=True, output=str(raw))
         )
     except PermanentActionError as exc:
-        _log.warning("Action %r handler permanent failure: %s", name, exc)
+        # The code only: the text can name addresses.
+        _log.warning("Action %r handler permanent failure: %s", name, exc.code)
         result = ActionResult(
             success=False, output="", error=str(exc), permanent=True, code=exc.code
         )

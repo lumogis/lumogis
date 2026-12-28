@@ -42,7 +42,9 @@ def rss(monkeypatch):
     stub.parsed: list[str] = []
     stub.result_for = {}
 
-    def _parse(text):
+    def _parse(stream, response_headers=None):
+        # A stream, not text: feedparser fetches or opens text that names a place.
+        text = stream.read().decode("utf-8")
         stub.parsed.append(text)
         return stub.result_for.get(text, _StubFeed())
 

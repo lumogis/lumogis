@@ -157,20 +157,16 @@ def test_non_email_signals_never_store_body_text(store):
     assert store.body_writes() == []
 
 
-def test_suppressed_sender_mail_stores_no_body_text(store, monkeypatch):
-    """A silenced sender gets no ``signals`` row, so it must get no body row.
-
-    Written after ``_persist`` for the same reason attachment rows are: the
-    suppression path returns before it.
-    """
+def test_hidden_sender_mail_stores_its_body_text(store, monkeypatch):
+    """Hidden mail is kept so that search, message text included, still finds it."""
     from services import email_sender_rules
 
     monkeypatch.setattr(email_sender_rules, "should_suppress", lambda *a: True)
 
     signal_processor.process_signal(_signal(), user_id="u1")
 
-    assert store.body_writes() == []
-    assert store.signal_writes() == []
+    assert len(store.body_writes()) == 1
+    assert len(store.signal_writes()) == 1
 
 
 # ---------------------------------------------------------------------------

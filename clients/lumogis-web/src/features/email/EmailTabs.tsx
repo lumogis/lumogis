@@ -3,8 +3,8 @@
 //
 // LUM-742 — moving between the two email routes.
 //
-// Two items, not three. "Filed" is a section inside Attachments rather than a
-// peer: a third tab would make the history look as important as the pending
+// "Filed" is a section inside Attachments rather than a
+// peer: a tab of its own would make the history look as important as the pending
 // queue, and it is not — you look at pending often and at history only when
 // something seems missing.
 //
@@ -18,7 +18,7 @@ import { useNavigate } from "react-router-dom";
 import { SegmentedControl } from "../../components/SegmentedControl";
 
 export interface EmailTabsProps {
-  active: "triage" | "attachments";
+  active: "triage" | "attachments" | "sorted";
   /** Pending attachments across every mailbox. Omit or pass 0 to hide it. */
   pendingCount?: number;
 }
@@ -29,13 +29,14 @@ export function EmailTabs({ active, pendingCount = 0 }: EmailTabsProps): JSX.Ele
     <SegmentedControl
       ariaLabel="Email views"
       value={active}
-      onChange={(v) => navigate(v === "triage" ? "/email" : "/email/attachments")}
+      onChange={(v) => navigate(v === "triage" ? "/email" : `/email/${v}`)}
       options={[
         { value: "triage", label: "Triage" },
         {
           value: "attachments",
           label: pendingCount > 0 ? `Attachments (${pendingCount})` : "Attachments",
         },
+        { value: "sorted", label: "Recently sorted" },
       ]}
     />
   );

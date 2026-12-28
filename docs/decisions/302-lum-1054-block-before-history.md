@@ -1,7 +1,7 @@
 # ADR-302: The looked-up block goes above the chat history
 **Status:** Finalised
 **Created:** 2026-12-02
-**Last updated:** 2026-12-02
+**Last updated:** 2026-12-25 (amended)
 **Decided by:** Thomas at planning (2026-12-01, "move the block before the history"); measured in Pass 0; gate re-worded by Thomas after the first live run (2026-12-02); finalised by verification
 **Linear:** LUM-1054
 **Amends:** [ADR 282](282-lum-1006-chat-context-injection-shape.md) (where the block sits; its Alternatives "the block at the top of the chat, where Ollama's front truncation drops it first" and its Consequence "front truncation drops it last"), [ADR 039](039-document-injection-sanitisation.md) (the envelope is no longer "just before the question"). Meets [ADR 300](300-lum-1044-hybrid-hits-dense-gate.md)'s revisit condition "ADR 282's block placement changes".
@@ -108,3 +108,4 @@ ADR 282 rejected "the block at the top of the chat, where Ollama's front truncat
 - 2026-12-02: First live run missed the "at most 1 of 10 above the fresh-answer bar" gate (3/10); Thomas chose to gate on clear copies (above 0.70); confirmed on a fresh run.
 - 2026-12-02: Finalised by verification. The implementation matches the Decision. Deviations: the live gate (above), and the coverage-matrix row id 1.8.42 (dev already had 1.8.41).
 - 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-25: Amended. The floor of the shortened history is the first message plus the last two, or plus only the last question when that question has no answer: an answer whose question was dropped is dropped too, because behind the first question it reads as that question's answer (LUM-1188).

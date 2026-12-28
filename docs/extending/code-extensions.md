@@ -22,6 +22,7 @@ A vector store implements all of these (`ports/vector_store.py` documents each o
 | `search` | Nearest neighbours above a score threshold |
 | `delete` | Delete one vector by id |
 | `delete_where` | Delete every point matching a payload filter |
+| `set_payload` | Change payload fields on every point matching a payload filter |
 | `count` | Number of points in a collection |
 | `count_where` | Number of points matching a payload filter |
 
@@ -57,6 +58,8 @@ class MyStore(VectorStore):
     def delete(self, collection: str, id: str) -> None: ...
 
     def delete_where(self, collection: str, filter: dict) -> None: ...
+
+    def set_payload(self, collection: str, payload: dict, filter: dict) -> None: ...
 
     def count(self, collection: str) -> int: ...
 
@@ -98,6 +101,14 @@ A chat tool is a function the chat model can call while it answers. It is declar
 | `is_write` | `True` if the tool changes anything |
 | `definition` | The function definition the model sees: `name`, `description`, `parameters` (JSON Schema) |
 | `handler` | The function that runs |
+| `available` | Optional: a function returning whether the tool can be used now. It is checked when the model's tool list is built and again when the tool is called, so a tool that needs something set up (a connected service) is offered only while it is |
+| `unavailable_reason` | Optional: the fixed words shown for a tool that is not available |
+| `egress` | Optional, default `False`. `True` if the tool sends data outside the household (a page fetch, an external API); declare it honestly |
+| `arg_policy` | Optional. Per argument name, `"sensitive"` (the whole value counts) or `"closed_set"` (the handler checks it against a list the household controls) |
+| `result_is_core_text` | Optional, default `False`. Only for a tool whose result is built entirely from Lumogis's own words and validated ids; never for a result that carries document or device text. Core tools only |
+| `runs_as` | Optional, default none. A fixed account the tool always acts as, whoever asked: its Ask/Do setting and its log entry. Core tools only |
+
+A tool that writes or sets `egress` is not run in an answer that holds text from documents, the web or earlier answers, or when Lumogis has no record of what the member wrote; the model is told the action needs approval. A read that sets neither is unaffected.
 
 The handler is called as `handler(input_, user_id=...)` and returns a string. `user_id` is keyword-only and required: use it to keep one member's data away from another's. When `is_write` is `True` the call goes through the connector's Ask/Do check, and it is blocked in Ask mode. Only a connector with a registered action, or a capability service, can be switched to Do, so a write tool on any other connector stays blocked.
 

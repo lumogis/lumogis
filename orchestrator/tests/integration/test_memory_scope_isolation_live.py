@@ -62,7 +62,9 @@ from types import SimpleNamespace
 import pytest
 from auth import UserContext
 from models.memory import SessionSummary
+from services.conversations import ConversationNotFoundError
 from services.point_ids import note_conversation_point_id
+from tests.integration._kg_live import live_falkordb_store
 from visibility import visible_cypher_fragment
 from visibility import visible_qdrant_filter
 
@@ -122,6 +124,7 @@ def household(live_stores, monkeypatch):
         ids = list(users.values())
         for sql in (
             "DELETE FROM sessions WHERE user_id = ANY(%s)",
+            "DELETE FROM web_conversations WHERE user_id = ANY(%s)",
             "DELETE FROM notes WHERE user_id = ANY(%s)",
             "DELETE FROM memories WHERE user_id = ANY(%s)",
             "DELETE FROM purged_conversations WHERE user_id = ANY(%s)",
@@ -600,26 +603,7 @@ def test_weekly_review_shows_each_member_only_what_they_may_see(household, tmp_p
 
 @pytest.fixture
 def falkordb_graph():
-    from adapters.falkordb_store import FalkorDBStore
-    from tests.integration._pgguard import require_postgres
-
-    url = os.environ.get("FALKORDB_URL", "")
-    name = f"lum36_scope_{uuid.uuid4().hex[:8]}"
-    try:
-        if not url:
-            raise RuntimeError("FALKORDB_URL not set")
-        gs = FalkorDBStore(url=url, graph_name=name)
-        if not gs.ping():
-            raise RuntimeError("FalkorDB ping failed")
-    except Exception as exc:  # pragma: no cover - env-dependent
-        require_postgres(exc, what="FalkorDB")
-    try:
-        yield gs
-    finally:
-        try:
-            gs._graph().delete()
-        except Exception:
-            pass
+    yield from live_falkordb_store("lum36_scope_")
 
 
 def test_cypher_fragment_admits_the_same_rows_in_falkordb(household, falkordb_graph):
@@ -651,3 +635,146 @@ def test_cypher_fragment_admits_the_same_rows_in_falkordb(household, falkordb_gr
     assert visible(bob) == {("e-bob", "personal")} | shared_and_system
     assert visible(dana) == {("e-sys", "system")}  # opted out of shared
     assert visible(root, "admin") == shared_and_system  # no personal god-mode
+
+
+# ---------------------------------------------------------------------------
+# A chat summary is saved only by the chat's owner (LUM-1139)
+# ---------------------------------------------------------------------------
+
+
+def _session_updated_at(h, sid: str):
+    return h.ms.fetch_one("SELECT updated_at FROM sessions WHERE session_id = %s::uuid", (sid,))[
+        "updated_at"
+    ]
+
+
+def _points_of(h, sid: str, uid: str, query: str) -> list[dict]:
+    """Payloads of the ``conversations`` points of ``uid`` for chat ``sid``."""
+    from config import get_embedder
+
+    hits = h.vs.search(
+        CONV,
+        get_embedder().embed(query),
+        limit=50,
+        threshold=-1.0,
+        filter={"must": [_session_payload(sid), {"key": "user_id", "match": {"value": uid}}]},
+    )
+    return [hit["payload"] for hit in hits]
+
+
+def _bob_writes(h, sid: str, **kw) -> None:
+    memory.store_session(
+        SessionSummary(session_id=sid, summary="bob text", topics=["x"], entities=[]),
+        user_id=h.u["bob"],
+        entity_ids=["e-bob"],
+        **kw,
+    )
+
+
+def test_a_member_cannot_overwrite_another_members_summary(household):
+    h = household
+    alice = h.u["alice"]
+    sid, query = _store_personal_session(h, alice, "victim")
+    row_before = dict(_session_row(h, sid))
+    updated_before = _session_updated_at(h, sid)
+    point_before = _points_of(h, sid, alice, query)
+    assert len(point_before) == 1
+
+    _bob_writes(h, sid)
+
+    assert dict(_session_row(h, sid)) == row_before
+    assert _session_updated_at(h, sid) == updated_before
+    assert _points_of(h, sid, alice, query) == point_before
+    assert _points_of(h, sid, h.u["bob"], "bob text Topics: x") == []
+    with pytest.raises(ConversationNotFoundError):
+        _bob_writes(h, sid, strict=True)
+
+
+def test_a_member_cannot_summarise_another_members_saved_chat(household):
+    h = household
+    cid = str(uuid.uuid4())
+    h.ms.execute(
+        "INSERT INTO web_conversations (conversation_id, user_id) VALUES (%s::uuid, %s)",
+        (cid, h.u["alice"]),
+    )
+    _bob_writes(h, cid)
+    assert h.ms.fetch_one("SELECT 1 AS x FROM sessions WHERE session_id = %s::uuid", (cid,)) is None
+    assert _points_of(h, cid, h.u["bob"], "bob text Topics: x") == []
+
+
+def test_the_database_guard_holds_when_the_check_is_skipped(household, monkeypatch):
+    h = household
+    alice = h.u["alice"]
+    sid, query = _store_personal_session(h, alice, "victim-race")
+    row_before = dict(_session_row(h, sid))
+    updated_before = _session_updated_at(h, sid)
+    # The probe "misses": another member's row appears after it (the race).
+    monkeypatch.setattr("services.conversations.assert_writable_conversation_id", lambda u, c: None)
+
+    _bob_writes(h, sid)
+
+    assert dict(_session_row(h, sid)) == row_before
+    assert _session_updated_at(h, sid) == updated_before
+    assert _points_of(h, sid, h.u["bob"], "bob text Topics: x") == []
+    assert len(_points_of(h, sid, alice, query)) == 1
+    with pytest.raises(ConversationNotFoundError):
+        _bob_writes(h, sid, strict=True)
+
+
+def test_own_summary_is_still_updated(household):
+    h = household
+    alice = h.u["alice"]
+    sid, _ = _store_personal_session(h, alice, "mine")
+    memory.store_session(
+        SessionSummary(session_id=sid, summary="new text", topics=["y"], entities=[]),
+        user_id=alice,
+    )
+    row = _session_row(h, sid)
+    assert row["summary"] == "new text"
+    assert row["user_id"] == alice
+    assert row["scope"] == "personal"
+    points = _points_of(h, sid, alice, "new text Topics: y")
+    assert [p["summary"] for p in points] == ["new text"]
+
+
+def test_discussed_in_reaches_only_the_callers_session_node(household, falkordb_graph):
+    gw = pytest.importorskip("plugins.graph.writer")
+    h, gs = household, falkordb_graph
+    alice, bob = h.u["alice"], h.u["bob"]
+    sid = str(uuid.uuid4())
+    gw.project_session(
+        gs,
+        session_id=sid,
+        summary="a",
+        topics=[],
+        entities=[],
+        entity_ids=[],
+        user_id=alice,
+        ms=h.ms,
+    )
+    gs.query(
+        "CREATE (:Entity {lumogis_id: 'e-bob', user_id: $uid, scope: 'personal'})",
+        {"uid": bob},
+    )
+    gw.project_session(
+        gs,
+        session_id=sid,
+        summary="b",
+        topics=[],
+        entities=[],
+        entity_ids=["e-bob"],
+        user_id=bob,
+        ms=h.ms,
+    )
+
+    owners = gs.query(
+        "MATCH (:Entity)-[:DISCUSSED_IN]->(s:Session {lumogis_id: $sid}) RETURN s.user_id AS uid",
+        {"sid": sid},
+    )
+    assert {r["uid"] for r in owners} == {bob}
+    harm = gs.query(
+        "MATCH (e {lumogis_id: 'e-bob'})-[:DISCUSSED_IN]->"
+        "(s:Session {lumogis_id: $sid, user_id: $alice}) RETURN count(*) AS n",
+        {"sid": sid, "alice": alice},
+    )
+    assert harm[0]["n"] == 0

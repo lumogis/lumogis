@@ -14,11 +14,13 @@
 // its own red card at the very bottom.
 
 import { pageDocs } from "../../copy/helpDocs";
-import { ChevronRight, LogOut } from "lucide-react";
-import { Link, useOutletContext } from "react-router-dom";
+import { LogOut } from "lucide-react";
+import { useOutletContext } from "react-router-dom";
 
-import { useAuth, useUser } from "../../auth/AuthProvider";
+import { useUser } from "../../auth/AuthProvider";
+import { useRequestSignOut } from "../auth/signOutRequest";
 import { PageHeader } from "../../components/page/PageHeader";
+import { Row, RowList } from "../../components/page/RowList";
 import { Button } from "../../components/ui/button";
 import { help } from "../../copy/help";
 import { DevToolsSwitch } from "./DevToolsSwitch";
@@ -27,7 +29,7 @@ import { useSettingsRowValues } from "./useSettingsRowValues";
 
 export function SettingsHome({ viewer }: { viewer: Viewer }): JSX.Element {
   const user = useUser();
-  const { logout } = useAuth();
+  const requestSignOut = useRequestSignOut();
   const groups = listedGroups(viewer);
   const values = useSettingsRowValues(
     viewer,
@@ -41,38 +43,31 @@ export function SettingsHome({ viewer }: { viewer: Viewer }): JSX.Element {
           <h2 id={`settings-home-${group.id}`} className="m-0 px-1 text-xs font-medium tracking-wide text-muted-foreground uppercase">
             {group.title}
           </h2>
-          <ul className="m-0 flex list-none flex-col divide-y divide-border overflow-hidden rounded-xl border border-border bg-card p-0" role="list">
+          <RowList>
             {entries.map((e) => {
-              const Icon = e.icon;
               const page = (help[e.helpKey] as { page?: string }).page;
               const value = values[e.slug];
               const addRow = isAddRow(e, viewer);
               const name = addRow ? rowTitle(e, viewer) : value !== undefined ? `${e.title}, ${value}` : undefined;
               return (
-                <li key={e.slug}>
-                  <Link
-                    to={`/settings/${e.slug}`}
-                    aria-label={name}
-                    className="flex min-h-14 items-center gap-3 px-4 py-2.5 text-foreground no-underline outline-none hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset"
-                  >
-                    <Icon className="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                    <span className="flex min-w-0 flex-1 flex-col">
-                      <span className="text-sm font-medium">{e.title}</span>
-                      {page && value === undefined ? (
-                        <span className="truncate text-xs text-muted-foreground">{page}</span>
-                      ) : null}
-                    </span>
-                    {value !== undefined ? (
+                <Row
+                  key={e.slug}
+                  to={`/settings/${e.slug}`}
+                  icon={e.icon}
+                  title={e.title}
+                  ariaLabel={name}
+                  description={page && value === undefined ? page : undefined}
+                  trailing={
+                    value !== undefined ? (
                       <span className="max-w-[45%] truncate text-sm text-muted-foreground" data-testid={`settings-row-value-${e.slug}`}>
                         {value}
                       </span>
-                    ) : null}
-                    <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                  </Link>
-                </li>
+                    ) : null
+                  }
+                />
               );
             })}
-          </ul>
+          </RowList>
         </section>
       ))}
       {viewer.isAdmin ? <DevToolsSwitch className="px-1" /> : null}
@@ -83,7 +78,7 @@ export function SettingsHome({ viewer }: { viewer: Viewer }): JSX.Element {
             <Button
               type="button"
               variant="ghost"
-              onClick={() => void logout()}
+              onClick={() => requestSignOut()}
               className="min-h-14 w-full justify-center rounded-none text-base text-destructive hover:bg-destructive/10 hover:text-destructive"
             >
               <LogOut aria-hidden="true" />

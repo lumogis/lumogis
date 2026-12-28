@@ -36,8 +36,10 @@ service. Nothing here runs until an admin turns it on.
   an admin's Turn off always wins over a reply that arrives later. The Caddy
   block is written to `home.caddy.pending`, validated by stack-control, then
   placed under the lock (re-checking the generation) and reloaded. Network and
-  Caddy calls never run while `_lock` is held; `_progress_lock` keeps the jobs
-  and a route's background task from running the sequence twice at once.
+  Caddy calls never run while `_lock` is held; `_progress_lock` keeps the jobs,
+  a route's background task and the owed delete after Turn off from overlapping.
+  A 401 from the name service during the turn-on sequence re-registers once and
+  continues from the A record; a second 401 is the sticky `registration_refused`.
 
 **Detection and re-apply.** `detect_now` (`POST …/detect`) runs the
 host-address helper on demand, one at a time, and only records the result;

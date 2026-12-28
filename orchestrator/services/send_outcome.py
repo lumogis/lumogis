@@ -15,7 +15,7 @@ when a row gets written:
 
 * full success → row written for every recipient, action succeeds → ``sent``
 * **partial refusal → row written for the ACCEPTED recipients, and THEN
-  ``PermanentActionError("recipients_refused")`` dead-letters the proposal** →
+  ``PermanentActionError("partly_refused")`` dead-letters the proposal** →
   ``partially_sent``
 * total refusal → the adapter raised before ``_finalize_send``, no row → ``not_sent``
 * SMTP/auth/config failure → raised before ``_finalize_send``, no row → ``not_sent``
@@ -24,6 +24,11 @@ The partial is why a binary resolver is a **bug, not a simplification**: it read
 the row, says "sent", the surface offers no recovery, and the recipients who were
 refused silently never get the message. That is the worst outcome this feature
 can produce, so ``partially_sent`` names the refused set and keeps recovery open.
+
+**The row can be missing for a sent mail** (it could not be written, or the process
+ended first). The proposal's error then still names a partial, and a send cut off
+midway or left without an answer by the mail server is ``unknown``, not
+``not_sent``.
 
 **Precedence: proposal_id, then heuristic, then unknown.** Migration 072 added
 ``email_sent_log.proposal_id``, so post-migration rows resolve by exact id. Rows
@@ -48,6 +53,8 @@ from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
 
+from services.proposal_queue import STALE_EXECUTING_ERROR
+
 import config
 
 _log = logging.getLogger(__name__)
@@ -62,7 +69,7 @@ HEURISTIC_WINDOW_MINUTES = 10
 # reader of it and the coupling must break loudly if the wording changes.
 #
 # `dead_letter` persists `ActionResult.error` (= `str(exc)`) and NOT
-# `ActionResult.code`, so the machine token `recipients_refused` never reaches
+# `ActionResult.code`, so the machine token `partly_refused` never reaches
 # the row — this prose prefix is the only thing on the proposal that says a
 # partial happened. `error` is stored as `LEFT(%s, 1000)`: the prefix is at the
 # front so classification always survives, though a pathological recipient list
@@ -86,6 +93,10 @@ RECIPIENTS_REFUSED_PREFIX = "recipients refused: "
 # real adapter's message, so a reworded string fails here loudly.
 ALL_RECIPIENTS_REFUSED_PREFIX = "all recipients refused: "
 
+# The adapter's text for ``no_answer``: the line dropped or timed out while the
+# message was being sent, so the server may have it.
+NO_ANSWER_ERROR = "no answer from the mail server, so the message may have been sent"
+
 SENT = "sent"
 PARTIALLY_SENT = "partially_sent"
 NOT_SENT = "not_sent"
@@ -99,6 +110,7 @@ class SendOutcome:
     ``delivered_to`` is populated for ``sent`` and ``partially_sent`` (the
     addresses the sent log records as ACCEPTED). ``refused`` is populated for
     ``partially_sent`` only — the payload's recipients minus the delivered set.
+    Without a sent-log row, ``delivered_to`` of a partial is empty: not known.
     """
 
     state: str
@@ -239,7 +251,8 @@ def _lookup_by_heuristic(
         "SELECT to_addrs, cc_addrs, bcc_addrs, sent_at FROM email_sent_log "
         # SCOPE-EXEMPT: email_sent_log is per-user (no scope column) — a send
         # is only ever evidence for the member whose mailbox made it.
-        "WHERE user_id = %s AND source_id = %s AND subject = %s "
+        # A row with a proposal id belongs to that proposal.
+        "WHERE user_id = %s AND source_id = %s AND subject = %s AND proposal_id IS NULL "
         "AND sent_at BETWEEN %s AND %s "
         "ORDER BY sent_at DESC LIMIT 1",
         (
@@ -251,6 +264,12 @@ def _lookup_by_heuristic(
         ),
     )
     return row, True
+
+
+def _partial_without_row(proposal: dict) -> SendOutcome | None:
+    """A partial known from the error alone. Who did get the mail is not guessed."""
+    refused = refused_from_error(proposal.get("error"))
+    return SendOutcome(state=PARTIALLY_SENT, refused=refused) if refused else None
 
 
 def resolve_send_outcome(proposal: dict, *, user_id: str) -> SendOutcome:
@@ -286,6 +305,11 @@ def resolve_send_outcome(proposal: dict, *, user_id: str) -> SendOutcome:
             )
             looked = looked or ran
         if row is None:
+            partial = _partial_without_row(proposal)
+            if partial:
+                return partial
+            if proposal.get("error") in (STALE_EXECUTING_ERROR, NO_ANSWER_ERROR):
+                return SendOutcome(state=UNKNOWN)
             # `not_sent` is a POSITIVE claim — "we checked the send log and this
             # message is not in it". Where no lookup was possible at all (a
             # pre-migration reply or forward, whose payload names a signal
@@ -324,4 +348,4 @@ def resolve_send_outcome(proposal: dict, *, user_id: str) -> SendOutcome:
             proposal.get("proposal_id") or proposal.get("id"),
             exc_info=True,
         )
-        return SendOutcome(state=UNKNOWN)
+        return _partial_without_row(proposal) or SendOutcome(state=UNKNOWN)

@@ -313,6 +313,9 @@ test.describe("email subscriptions (LUM-738)", () => {
     const rec = installMocks(page);
     await openSubscriptionsPanel(page);
     await page.getByRole("button", { name: "Hide future mail" }).click();
+    const dialog = page.getByRole("alertdialog");
+    await expect(dialog).toContainText("Search still finds it");
+    await dialog.getByRole("button", { name: "Hide future mail" }).click();
     await expect(page.getByRole("button", { name: "Stop hiding" })).toBeVisible();
     expect(rec.hiddenAddrs()).toEqual(["news@retailer.example"]);
     await expect(page.getByRole("button", { name: /restore/i })).toHaveCount(0);

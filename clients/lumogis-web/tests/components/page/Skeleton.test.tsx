@@ -40,7 +40,9 @@ describe("Skeleton primitives (LUM-212)", () => {
     const span = container.querySelector("span");
     expect(span).not.toBeNull();
     expect(span).toHaveAttribute("aria-hidden", "true");
-    expect(span).toHaveStyle({ width: "50%", height: "2rem" });
+    // The inline style as written: jsdom resolves rem to px in the computed style.
+    expect(span?.style.width).toBe("50%");
+    expect(span?.style.height).toBe("2rem");
   });
 
   it("SkeletonText renders the requested number of lines, last one shortened", () => {

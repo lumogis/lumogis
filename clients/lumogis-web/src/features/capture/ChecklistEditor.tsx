@@ -213,7 +213,7 @@ export function ChecklistEditor({
   );
 
   return (
-    <div data-testid="checklist" className="min-h-40 px-1 py-1">
+    <div data-testid="checklist" className="min-h-24 px-1 py-1">
       <ul className="m-0 list-none p-0">{open.map((i) => row(i, open))}</ul>
       {!locked ? (
         <Button

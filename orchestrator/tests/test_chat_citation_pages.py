@@ -115,7 +115,7 @@ def test_saved_ref_pages_survive_recheck(monkeypatch):
         role = "assistant"
         source_refs = [ref]
 
-    monkeypatch.setattr("services.document_scope.visible_document_ids", lambda user, ids: set())
+    monkeypatch.setattr("services.document_scope.visible_documents", lambda user, ids: {})
     conversations._recheck_source_documents(UserContext(user_id="u"), [Msg()])
     assert ref["document_id"] is None and "snippet" not in ref
     assert (ref["page_start"], ref["page_end"]) == (4, 5)

@@ -30,10 +30,50 @@ test.describe("documents library", () => {
   });
 });
 
+test.describe("documents library paging and name search", () => {
+  test.skip(!hasSmokeCreds, smokeCredsSkipMessage);
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
+  test("Show more brings the next page, and an empty name search keeps the controls", async ({ page }) => {
+    const row = (id: number, name: string) => ({
+      document_id: id,
+      display_name: name,
+      file_path: `/library/${name}`,
+      file_type: "pdf",
+      chunk_count: 1,
+      entity_count: 0,
+      scope: "personal",
+      status: "indexed",
+      indexed_at: "2026-07-06T12:00:00+00:00",
+      error_message: null,
+    });
+    await page.route(/\/api\/v1\/documents(\?.*)?$/, async (route) => {
+      const params = new URL(route.request().url()).searchParams;
+      const body = params.get("q")
+        ? { documents: [], has_more: false }
+        : params.get("offset") === "50"
+          ? { documents: [row(2, "older.pdf")], has_more: false }
+          : { documents: [row(1, "newer.pdf")], has_more: true };
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
+    });
+    await loginWithSmokeCredentials(page);
+    await page.goto("/documents");
+
+    await page.getByRole("button", { name: "Show more" }).click({ timeout: 15_000 });
+    await expect(page.getByText("older.pdf")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Show more" })).toHaveCount(0);
+
+    await page.getByRole("searchbox", { name: "Search documents by name" }).fill("zzz");
+    await expect(page.getByTestId("documents-no-match")).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId("documents-shared-filter")).toBeVisible();
+    expect(await page.evaluate(() => document.body.scrollWidth - document.body.clientWidth)).toBeLessThanOrEqual(1);
+  });
+});
+
 // ---------------------------------------------------------------------------
 // LUM-157 — household document sharing lifecycle.
 //
-// Hybrid pattern (same as document_chat.spec.ts / ingest_upload_progress.spec.ts):
+// Hybrid pattern (same as library_attachment.spec.ts / ingest_upload_progress.spec.ts):
 // real smoke login + stateful page.route mocks for the documents + publish routes,
 // so the full owner UI flow — confirm-then-share, "Shared" badge, "Shared with
 // household" filter, and unshare-reverts — is asserted deterministically without a
@@ -89,19 +129,23 @@ function detail(
 async function mockShareRoutes(page: Page, state: ShareMockState): Promise<void> {
 
   // List — the shared doc (current lifecycle state) + a control personal doc.
-  await page.route("**/api/v1/documents", async (route: Route) => {
+  await page.route(/\/api\/v1\/documents(\?.*)?$/, async (route: Route) => {
     if (route.request().method() !== "GET") {
       await route.continue();
       return;
     }
+    // "Shared with the household" is filtered on the server.
+    const sharedOnly = new URL(route.request().url()).searchParams.get("shared") === "true";
+    const rows = [
+      summary(SHARED_DOC_ID, SHARED_DOC_NAME, state.sharedStatus),
+      summary(OTHER_DOC_ID, OTHER_DOC_NAME, "personal"),
+    ];
     await route.fulfill({
       status: 200,
       contentType: "application/json",
       body: JSON.stringify({
-        documents: [
-          summary(SHARED_DOC_ID, SHARED_DOC_NAME, state.sharedStatus),
-          summary(OTHER_DOC_ID, OTHER_DOC_NAME, "personal"),
-        ],
+        documents: sharedOnly ? rows.filter((r) => r.share_status === "shared") : rows,
+        has_more: false,
       }),
     });
   });
@@ -166,19 +210,21 @@ test.describe("LUM-157 household document sharing (/documents)", () => {
     await mockShareRoutes(page, state);
     await loginWithSmokeCredentials(page);
 
-    const sharedRow = () => page.locator(`tr[data-document-id="${SHARED_DOC_ID}"]`);
-    const otherRow = () => page.locator(`tr[data-document-id="${OTHER_DOC_ID}"]`);
+    const sharedRow = () => page.locator(`li[data-document-id="${SHARED_DOC_ID}"]`);
+    const otherRow = () => page.locator(`li[data-document-id="${OTHER_DOC_ID}"]`);
     const filter = () => page.getByTestId("documents-shared-filter");
+    const showShared = () => filter().getByRole("button", { name: "Shared with the household" }).click();
+    const showAll = () => filter().getByRole("button", { name: "All" }).click();
 
-    // Library: both docs listed; the target starts "Personal".
+    // Library: both docs listed; the target starts "Only you".
     await page.goto("/documents");
     await expect(page.getByTestId("documents-page")).toBeVisible({ timeout: 15_000 });
-    await expect(sharedRow()).toContainText("Personal");
+    await expect(sharedRow()).toContainText("Only you");
 
     // Filter before sharing: nothing shared yet → empty-shared message, both hidden.
-    await filter().check();
-    await expect(page.getByTestId("documents-shared-empty")).toBeVisible();
-    await filter().uncheck();
+    await showShared();
+    await expect(page.getByTestId("documents-no-match")).toBeVisible();
+    await showAll();
 
     // Detail: owner sees the interactive toggle, unchecked + "Personal".
     await page.goto(`/documents/${SHARED_DOC_ID}`);
@@ -199,13 +245,13 @@ test.describe("LUM-157 household document sharing (/documents)", () => {
       page.getByText("Everyone in your household can find and read this."),
     ).toBeVisible();
 
-    // Library badge now reads "Shared"; the filter keeps only the shared doc.
+    // Library row now reads "Shared with the household"; the filter keeps only the shared doc.
     await page.goto("/documents");
-    await expect(sharedRow()).toContainText("Shared", { timeout: 15_000 });
-    await filter().check();
+    await expect(sharedRow()).toContainText("Shared with the household", { timeout: 15_000 });
+    await showShared();
     await expect(sharedRow()).toBeVisible();
     await expect(otherRow()).toHaveCount(0);
-    await filter().uncheck();
+    await showAll();
 
     // Unshare: switch is checked (no confirm on unshare) → reverts to "Personal".
     await page.goto(`/documents/${SHARED_DOC_ID}`);
@@ -219,9 +265,9 @@ test.describe("LUM-157 household document sharing (/documents)", () => {
 
     // Library reverts; the filter now shows the empty-shared state again.
     await page.goto("/documents");
-    await expect(sharedRow()).toContainText("Personal", { timeout: 15_000 });
-    await filter().check();
-    await expect(page.getByTestId("documents-shared-empty")).toBeVisible();
+    await expect(sharedRow()).toContainText("Only you", { timeout: 15_000 });
+    await showShared();
+    await expect(page.getByTestId("documents-no-match")).toBeVisible();
   });
 });
 
@@ -283,7 +329,7 @@ async function mockExternalLibrary(page: Page): Promise<void> {
     ),
   ];
 
-  await page.route("**/api/v1/documents", async (route: Route) => {
+  await page.route(/\/api\/v1\/documents(\?.*)?$/, async (route: Route) => {
     if (route.request().method() !== "GET") {
       await route.continue();
       return;

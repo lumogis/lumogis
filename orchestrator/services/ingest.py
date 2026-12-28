@@ -7,6 +7,7 @@ filesystem watcher for real-time ingestion of files dropped into the inbox.
 """
 
 import errno
+import functools
 import hashlib
 import json
 import logging
@@ -51,6 +52,7 @@ from watchdog.events import FileSystemEventHandler
 from watchdog.observers import Observer
 
 import config
+from services import embed_text
 
 _log = logging.getLogger(__name__)
 
@@ -165,6 +167,15 @@ def _prune_document_vectors_for_path(
     if written:
         personal["must_not"] = [{"key": "chunk_index", "match": {"any": sorted(written)}}]
     vs.delete_where(collection="documents", filter=personal)
+    # A point indexed before sign-in existed moved to the account but kept the id of the
+    # ``default`` user (LUM-31), so the new write lay beside it, not over it.
+    vs.delete_where(
+        collection="documents",
+        filter={
+            "must": [*base, {"key": "scope", "match": {"value": "personal"}}],
+            "must_not": [{"key": "id_user", "match": {"value": user_id}}],
+        },
+    )
     vs.delete_where(
         collection="documents",
         filter={
@@ -180,6 +191,20 @@ def _prune_document_vectors_for_path(
         point_id_for_chunk=point_id_for_chunk,
         keep=written,
     )
+
+
+def _row_deleted(document_id: int) -> bool:
+    """True only when the database says the Library row a re-read started from is gone.
+
+    Its path's points are then not this read's to clear: a member erasure keeps the
+    household's copy under the same member and path. ``finish_if_deleted`` decides.
+    """
+    row = config.get_metadata_store().fetch_one(
+        # SCOPE-EXEMPT: existence check by the id of the caller's own row.
+        "SELECT EXISTS (SELECT 1 FROM file_index WHERE id = %s) AS there",
+        (document_id,),
+    )
+    return row is not None and row.get("there") is False
 
 
 def _embed_batch_halving(embedder, texts: list[str]) -> list[list[float]]:
@@ -309,10 +334,7 @@ def _ingest_chunked_text(
         # (each heading's own line is already in the first chunk's text).
         # NB: the chunker may have shortened the prefix for a chunk with an
         # extreme path; the full sanitised path is used here regardless.
-        if heading_path_s:
-            embed_input = " > ".join(heading_path_s) + "\n\n" + sanitized_text
-        else:
-            embed_input = sanitized_text
+        embed_input = embed_text.document_chunk(heading_path_s, sanitized_text)
         iso_ingested = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         safe_source = sanitize_attribute_source_token(str(logical_path))
 
@@ -328,6 +350,10 @@ def _ingest_chunked_text(
 
         sanitized_rows.append((i, sanitized_text, heading_path_s, embed_input, payload_origin))
 
+    # Taken before embedding, which can take minutes: a space that changes meanwhile
+    # must not be named on vectors the earlier one made. Other stores have no spaces.
+    embedding_space = getattr(vs, "embedding_space", None)
+    space = embedding_space() if embedding_space else None
     if sanitized_rows:
         vectors = _embed_texts(embedder, [row[3] for row in sanitized_rows])
     else:
@@ -347,7 +373,11 @@ def _ingest_chunked_text(
             "user_id": user_id,
             "scope": "personal",
             "heading_path": heading_path_s,
+            # Whose id the point id was made from; see _prune_document_vectors_for_path.
+            "id_user": user_id,
         }
+        if embedding_space:
+            payload["embed_space"] = space or ""
         if config.is_injection_sanitiser_enabled():
             payload["origin"] = origin_meta
         if heading_path_s:
@@ -438,11 +468,19 @@ def _emit_document_ingested_and_entities(
         return []
 
 
+@dataclass
+class _Read:
+    """The Library row a read writes to, once there is one."""
+
+    document_id: int | None = None
+
+
 def ingest_file(
     file_path: str,
     *,
     user_id: str,
     force: bool = False,
+    known_id: int | None = None,
     reread_older: bool = False,
     count_tokens: TokenCounter | None = None,
     on_progress: Callable[[str, int | None, str | None], None] | None = None,
@@ -452,6 +490,10 @@ def ingest_file(
     ``reread_older`` (LUM-972, set only by the admin Rescan) re-reads an unchanged
     file that an older ingest pipeline indexed (``file_index.ingest_version`` below
     :data:`INGEST_VERSION`). The start-up scan never sets it.
+
+    ``known_id`` is the Library row the caller decided to re-read. If it is gone the
+    document was deleted since, and nothing is read. A document deleted during the
+    read stays deleted.
 
     Phase 3: ``user_id`` is keyword-only and required. The watcher and
     the ``POST /ingest`` route both resolve a real owner before calling
@@ -467,8 +509,6 @@ def ingest_file(
         _log.debug("No extractor for %s, skipping %s", ext, file_path)
         return IngestResult(file_path=file_path, chunk_count=0, skipped=True)
 
-    new_hash = _file_hash(file_path)
-
     meta = config.get_metadata_store()
     # Personal duplicate detection: a file already ingested under THIS user's
     # personal scope short-circuits re-extraction. Shared/system projection
@@ -479,12 +519,15 @@ def ingest_file(
     )
     existing = meta.fetch_one(
         (
-            "SELECT file_hash, chunk_count, ingest_version FROM file_index "
+            "SELECT id, file_hash, chunk_count, ingest_version FROM file_index "
             f"WHERE file_path = %s AND {where_clause}"
         ),
         (file_path, *where_params),
     )
-    old_chunk_count = int(existing["chunk_count"]) if existing else 0
+    if known_id is not None and (not existing or existing.get("id") != known_id):
+        return IngestResult(file_path=file_path, chunk_count=0, skipped=True)
+    # After that check: a deleted upload's file is gone with it.
+    new_hash = _file_hash(file_path)
     if (
         not force
         and existing
@@ -493,6 +536,45 @@ def ingest_file(
     ):
         _log.info("Skipping unchanged: %s", file_path)
         return IngestResult(file_path=file_path, chunk_count=0, skipped=True)
+
+    read = _Read(existing.get("id") if existing else None)
+    try:
+        return _index_file(
+            file_path,
+            user_id=user_id,
+            ext=ext,
+            new_hash=new_hash,
+            existing=existing,
+            count_tokens=count_tokens,
+            on_progress=on_progress,
+            read=read,
+        )
+    finally:
+        if read.document_id is not None:
+            from services import document_purge
+
+            document_purge.finish_if_deleted(
+                user_id=user_id, document_id=read.document_id, logical_path=file_path
+            )
+
+
+def _index_file(
+    file_path: str,
+    *,
+    user_id: str,
+    ext: str,
+    new_hash: str,
+    existing: dict | None,
+    count_tokens: TokenCounter | None,
+    on_progress: Callable[[str, int | None, str | None], None] | None,
+    read: _Read,
+) -> IngestResult:
+    """Extract, index and record one file for :func:`ingest_file`."""
+    meta = config.get_metadata_store()
+    where_clause, where_params = visible_filter(
+        UserContext(user_id=user_id), scope_filter="personal"
+    )
+    old_chunk_count = int(existing["chunk_count"]) if existing else 0
 
     def _progress(stage: str, msg: str | None = None) -> None:
         if on_progress is not None:
@@ -524,15 +606,30 @@ def ingest_file(
             # tries again. A changed file with some readable pages is still indexed.
             _log.warning("ingest_partial_ocr_kept_old_index path=%s", file_path)
             return IngestResult(file_path=file_path, chunk_count=0, skipped=True)
+
+    def _still_ours() -> bool:
+        return not (existing and _row_deleted(existing.get("id")))
+
+    def _prune(written: set[int]) -> None:
+        if _still_ours():
+            _prune_document_vectors_for_path(
+                user_id=user_id,
+                file_path=file_path,
+                written=written,
+                chunk_count_fallback=old_chunk_count,
+                point_id_for_chunk=_point_id,
+            )
+
     if not chunks:
         # The file really is empty now (or has no text): clear whatever it had
         # (partial block_ingest can leave points without a file_index row).
-        _delete_document_vectors_for_path(
-            user_id=user_id,
-            file_path=file_path,
-            chunk_count_fallback=old_chunk_count,
-            point_id_for_chunk=_point_id,
-        )
+        if _still_ours():
+            _delete_document_vectors_for_path(
+                user_id=user_id,
+                file_path=file_path,
+                chunk_count_fallback=old_chunk_count,
+                point_id_for_chunk=_point_id,
+            )
         if existing:
             meta.execute(
                 (
@@ -544,7 +641,7 @@ def ingest_file(
             )
             return IngestResult(file_path=file_path, chunk_count=0, ocr_used=ocr_used)
         _log.info("No text extracted from %s", file_path)
-        return IngestResult(file_path=file_path, chunk_count=0, skipped=True)
+        return IngestResult(file_path=file_path, chunk_count=0, skipped=True, no_text=True)
 
     _progress("embedding")
     chunk_count_written, drops_blocked_high = _ingest_chunked_text(
@@ -553,13 +650,7 @@ def ingest_file(
         file_type=ext,
         chunks=chunks,
         point_id_for_chunk=_point_id,
-        prune_stale=lambda written: _prune_document_vectors_for_path(
-            user_id=user_id,
-            file_path=file_path,
-            written=written,
-            chunk_count_fallback=old_chunk_count,
-            point_id_for_chunk=_point_id,
-        ),
+        prune_stale=_prune,
     )
 
     has_index_row = existing is not None
@@ -615,22 +706,36 @@ def ingest_file(
             removed_document_entity_ids=removed,
         )
 
-    meta.execute(
-        "INSERT INTO file_index (file_path, file_hash, file_type, chunk_count, user_id, scope, "
-        "ingest_version, ocr_used) "
-        "VALUES (%s, %s, %s, %s, %s, 'personal', %s, %s) "
-        # LUM-157: file_index_user_path_uniq is PARTIAL (WHERE published_from IS
-        # NULL) since migration 046, so the ON CONFLICT arbiter must name that
-        # index predicate. Source ingest rows always have published_from NULL.
-        "ON CONFLICT (user_id, file_path) WHERE published_from IS NULL DO UPDATE SET "
-        "file_hash = EXCLUDED.file_hash, "
-        "chunk_count = EXCLUDED.chunk_count, "
-        "file_type = EXCLUDED.file_type, "
-        "ingest_version = EXCLUDED.ingest_version, "
-        "ocr_used = EXCLUDED.ocr_used, "
-        "updated_at = NOW()",
-        (file_path, new_hash, ext, chunk_count_written, user_id, written_version, ocr_used),
-    )
+    if existing:
+        # By id, never an upsert: a document deleted during the read stays deleted.
+        row = meta.fetch_one(
+            # SCOPE-EXEMPT: the owner's own source row, the one this read started from.
+            "UPDATE file_index SET file_hash = %s, chunk_count = %s, file_type = %s, "
+            "ingest_version = %s, ocr_used = %s, updated_at = NOW() "
+            "WHERE id = %s RETURNING id",
+            (new_hash, chunk_count_written, ext, written_version, ocr_used, existing.get("id")),
+        )
+        if row is None:
+            return IngestResult(file_path=file_path, chunk_count=0, skipped=True)
+    else:
+        row = meta.fetch_one(
+            "INSERT INTO file_index (file_path, file_hash, file_type, chunk_count, user_id, "
+            "scope, ingest_version, ocr_used) "
+            "VALUES (%s, %s, %s, %s, %s, 'personal', %s, %s) "
+            # LUM-157: file_index_user_path_uniq is PARTIAL (WHERE published_from IS
+            # NULL) since migration 046, so the ON CONFLICT arbiter must name that
+            # index predicate. Source ingest rows always have published_from NULL.
+            "ON CONFLICT (user_id, file_path) WHERE published_from IS NULL DO UPDATE SET "
+            "file_hash = EXCLUDED.file_hash, "
+            "chunk_count = EXCLUDED.chunk_count, "
+            "file_type = EXCLUDED.file_type, "
+            "ingest_version = EXCLUDED.ingest_version, "
+            "ocr_used = EXCLUDED.ocr_used, "
+            "updated_at = NOW() "
+            "RETURNING id",
+            (file_path, new_hash, ext, chunk_count_written, user_id, written_version, ocr_used),
+        )
+        read.document_id = row.get("id") if row else None
 
     _log.info(
         "Ingested %s: %d chunks written (planned=%d blocked_high_skips=%d)",
@@ -657,6 +762,46 @@ def ingest_file(
     )
 
 
+class SourceRemovedError(RuntimeError):
+    """The source was removed, so nothing of its documents is read in."""
+
+
+def _for_a_live_source(path_of: Callable[..., str]):
+    """Refuse a removed source, and delete what was written if it is removed meanwhile.
+
+    A removal deletes the source and then looks for documents; the writer here
+    writes and then looks for the source. Whichever comes second sees the other.
+    """
+
+    def decorate(ingest):
+        @functools.wraps(ingest)
+        def run(**kwargs) -> IngestResult:
+            from services import document_purge
+
+            user_id, source_id = kwargs.get("user_id"), kwargs.get("source_id")
+            if document_purge.source_removed(user_id, source_id):
+                raise SourceRemovedError(f"source {source_id} was removed")
+            try:
+                return ingest(**kwargs)
+            finally:
+                document_purge.forget_if_source_removed(
+                    user_id=user_id, source_id=source_id, logical_path=path_of(**kwargs)
+                )
+
+        return run
+
+    return decorate
+
+
+def _paperless_path(*, source_id: str, external_document_id: str, **_) -> str:
+    return f"paperless://{source_id}/documents/{external_document_id}"
+
+
+def _attachment_path(*, source_id: str, signal_id: str, part_index: int, **_) -> str:
+    return f"email-attachment://{source_id}/{signal_id}/{part_index}"
+
+
+@_for_a_live_source(_paperless_path)
 def ingest_external_document(
     *,
     user_id: str,
@@ -664,20 +809,21 @@ def ingest_external_document(
     external_kind: str,
     external_document_id: str,
     content: str,
-    poll_watermark: str,
+    poll_watermark: str | None,
     stored_source_poll_cursor: str | None,
     title: str = "",
 ) -> IngestResult:
     """Ingest OCR text from an external REST source (paperless-ngx v0.1).
 
-    ``poll_watermark`` is the paperless ``added`` ISO timestamp for this row.
+    ``poll_watermark`` is the paperless ``added`` ISO timestamp for this row, or
+    ``None`` to leave ``sources.poll_cursor`` where it is (a restored document).
     ``stored_source_poll_cursor`` is the current ``sources.poll_cursor`` watermark
     (``None`` when unset). Documents with ``poll_watermark`` strictly before the
     stored cursor are skipped (clock-skew guard).
     """
     if not isinstance(user_id, str) or not user_id:
         raise TypeError("ingest_external_document: user_id is required")
-    logical_path = f"paperless://{source_id}/documents/{external_document_id}"
+    logical_path = _paperless_path(source_id=source_id, external_document_id=external_document_id)
     norm = unicodedata.normalize("NFC", content)
     new_hash = hashlib.sha256(norm.encode("utf-8")).hexdigest()
 
@@ -726,36 +872,190 @@ def ingest_external_document(
             user_id, source_id, external_kind, external_document_id, i
         )
 
-    chunks = chunk_elements(
-        elements_from_text(content), resolve_token_counter(config.get_embedder())
+    library = meta.fetch_one(
+        "SELECT id FROM file_index "
+        # SCOPE-EXEMPT: the owner's own private row.
+        "WHERE user_id = %s AND file_path = %s AND scope = 'personal'",
+        (user_id, logical_path),
     )
-    if not chunks:
-        # Same no-index-row partial ingest contract as ingest_file (block_ingest).
-        _delete_document_vectors_for_path(
-            user_id=user_id,
-            file_path=logical_path,
-            chunk_count_fallback=old_chunk_count,
-            point_id_for_chunk=_point_id,
+    library_id = document_id = library["id"] if library else None
+
+    def _still_ours() -> bool:
+        return library_id is None or not _row_deleted(library_id)
+
+    def _prune(written: set[int]) -> None:
+        if _still_ours():
+            _prune_document_vectors_for_path(
+                user_id=user_id,
+                file_path=logical_path,
+                written=written,
+                chunk_count_fallback=old_chunk_count,
+                point_id_for_chunk=_point_id,
+            )
+
+    try:
+        chunks = chunk_elements(
+            elements_from_text(content), resolve_token_counter(config.get_embedder())
         )
-        _log.info("No chunks for external document %s", logical_path)
-        with meta.transaction():
-            if existing:
-                # SCOPE-EXEMPT: same table contract as the SELECT above.
+        if not chunks:
+            # Same no-index-row partial ingest contract as ingest_file (block_ingest).
+            if _still_ours():
+                _delete_document_vectors_for_path(
+                    user_id=user_id,
+                    file_path=logical_path,
+                    chunk_count_fallback=old_chunk_count,
+                    point_id_for_chunk=_point_id,
+                )
+            _log.info("No chunks for external document %s", logical_path)
+            with meta.transaction():
+                if existing:
+                    # SCOPE-EXEMPT: same table contract as the SELECT above.
+                    meta.execute(
+                        (
+                            "UPDATE external_documents SET chunk_count = 0, "
+                            "content_hash = %s, logical_path = %s, updated_at = NOW() "
+                            "WHERE user_id = %s AND source_id = %s::uuid AND external_kind = %s "
+                            "AND external_id = %s"
+                        ),
+                        (
+                            new_hash,
+                            logical_path,
+                            user_id,
+                            source_id,
+                            external_kind,
+                            external_document_id,
+                        ),
+                    )
                 meta.execute(
                     (
-                        "UPDATE external_documents SET chunk_count = 0, "
-                        "content_hash = %s, logical_path = %s, updated_at = NOW() "
-                        "WHERE user_id = %s AND source_id = %s::uuid AND external_kind = %s "
-                        "AND external_id = %s"
+                        "UPDATE sources SET poll_cursor = %s WHERE id = %s::uuid "
+                        "AND (poll_cursor IS NULL OR poll_cursor < %s)"
+                    ),
+                    (poll_watermark, source_id, poll_watermark),
+                )
+            return IngestResult(
+                file_path=logical_path,
+                chunk_count=0,
+                skipped=not existing,
+                advance_external_poll_cursor=True,
+            )
+
+        chunk_count_written, drops_blocked_high = _ingest_chunked_text(
+            user_id=user_id,
+            logical_path=logical_path,
+            file_type=".paperless",
+            chunks=chunks,
+            point_id_for_chunk=_point_id,
+            prune_stale=_prune,
+        )
+
+        has_row = existing is not None
+
+        if drops_blocked_high > 0:
+            # A first read gets a row too, so that removing the source finds its points.
+            # The empty hash makes the next poll read it again.
+            # SCOPE-EXEMPT: same table contract as the SELECT above.
+            meta.execute(
+                (
+                    "INSERT INTO external_documents "
+                    "(user_id, source_id, external_kind, external_id, "
+                    "content_hash, chunk_count, logical_path) "
+                    "VALUES (%s, %s::uuid, %s, %s, %s, %s, %s) "
+                    "ON CONFLICT (user_id, source_id, external_kind, external_id) DO UPDATE SET "
+                    "chunk_count = EXCLUDED.chunk_count, "
+                    "logical_path = EXCLUDED.logical_path, "
+                    "updated_at = NOW()"
+                ),
+                (
+                    user_id,
+                    source_id,
+                    external_kind,
+                    external_document_id,
+                    "",
+                    chunk_count_written,
+                    logical_path,
+                ),
+            )
+            if has_row:
+                _log.warning(
+                    "external_ingest_blocked_high_no_hash_advance logical_path=%s drops=%s",
+                    logical_path,
+                    drops_blocked_high,
+                )
+            else:
+                _log.warning(
+                    "external_ingest_blocked_high_new_row logical_path=%s",
+                    logical_path,
+                )
+            removed = _emit_document_ingested_and_entities(
+                logical_path=logical_path,
+                chunk_count_written=chunk_count_written,
+                user_id=user_id,
+                text=content,
+                ingestion_source_kind="external",
+            )
+            return IngestResult(
+                file_path=logical_path,
+                chunk_count=chunk_count_written,
+                advance_external_poll_cursor=False,
+                removed_document_entity_ids=removed,
+            )
+
+        with meta.transaction():
+            # First, and the row locked: a deletion locks file_index before
+            # external_documents, so the other order can deadlock.
+            gone = library_id is not None and not meta.fetch_one(
+                # SCOPE-EXEMPT: the owner's own row, named by the id read above.
+                "SELECT 1 AS x FROM file_index WHERE id = %s FOR UPDATE",
+                (library_id,),
+            )
+            if not gone:  # deleted meanwhile: only the cursor moves
+                meta.execute(
+                    (
+                        "INSERT INTO external_documents "
+                        "(user_id, source_id, external_kind, external_id, "
+                        "content_hash, chunk_count, logical_path) "
+                        "VALUES (%s, %s::uuid, %s, %s, %s, %s, %s) "
+                        "ON CONFLICT (user_id, source_id, external_kind, external_id) "
+                        "DO UPDATE SET "
+                        "content_hash = EXCLUDED.content_hash, "
+                        "chunk_count = EXCLUDED.chunk_count, "
+                        "logical_path = EXCLUDED.logical_path, "
+                        "updated_at = NOW()"
                     ),
                     (
-                        new_hash,
-                        logical_path,
                         user_id,
                         source_id,
                         external_kind,
                         external_document_id,
+                        new_hash,
+                        chunk_count_written,
+                        logical_path,
                     ),
+                )
+                # LUM-724: INSIDE the transaction, with the ledger row and the cursor.
+                # Outside it, a failure between the two commits an advanced poll_cursor
+                # with no `file_index` row — the document is never re-polled, so it is
+                # invisible in the library FOREVER with no path to repair short of the
+                # backfill script. `strict=True` so the whole transaction rolls back.
+                from services import external_document_index as ext_index
+
+                is_mail = external_kind == "email"
+                fallback = (
+                    "(no subject)" if is_mail else f"Paperless document {external_document_id}"
+                )
+                record_id = ext_index.record(
+                    user_id=user_id,
+                    logical_path=logical_path,
+                    file_hash=new_hash,
+                    # A subject has no extension, whatever dots it holds.
+                    file_type="" if is_mail else ext_index.file_type_for(title),
+                    chunk_count=chunk_count_written,
+                    # Paperless text IS OCR output, so claiming otherwise would misreport
+                    # provenance on a surface that displays it.
+                    ocr_used=True,
+                    display_name=(title or "").strip() or fallback,
+                    strict=True,
                 )
             meta.execute(
                 (
@@ -764,59 +1064,21 @@ def ingest_external_document(
                 ),
                 (poll_watermark, source_id, poll_watermark),
             )
-        return IngestResult(
-            file_path=logical_path,
-            chunk_count=0,
-            skipped=not existing,
-            advance_external_poll_cursor=True,
+        if gone:
+            return IngestResult(
+                file_path=logical_path,
+                chunk_count=0,
+                skipped=True,
+                advance_external_poll_cursor=True,
+            )
+        document_id = record_id  # only once committed
+
+        _log.info(
+            "Ingested external %s: %d chunks (blocked_high_skips=%d)",
+            logical_path,
+            chunk_count_written,
+            drops_blocked_high,
         )
-
-    chunk_count_written, drops_blocked_high = _ingest_chunked_text(
-        user_id=user_id,
-        logical_path=logical_path,
-        file_type=".paperless",
-        chunks=chunks,
-        point_id_for_chunk=_point_id,
-        prune_stale=lambda written: _prune_document_vectors_for_path(
-            user_id=user_id,
-            file_path=logical_path,
-            written=written,
-            chunk_count_fallback=old_chunk_count,
-            point_id_for_chunk=_point_id,
-        ),
-    )
-
-    has_row = existing is not None
-
-    if drops_blocked_high > 0:
-        if has_row:
-            # SCOPE-EXEMPT: same table contract as the SELECT above.
-            meta.execute(
-                (
-                    "UPDATE external_documents SET chunk_count = %s, "
-                    "logical_path = %s, updated_at = NOW() "
-                    "WHERE user_id = %s AND source_id = %s::uuid AND external_kind = %s "
-                    "AND external_id = %s"
-                ),
-                (
-                    chunk_count_written,
-                    logical_path,
-                    user_id,
-                    source_id,
-                    external_kind,
-                    external_document_id,
-                ),
-            )
-            _log.warning(
-                "external_ingest_blocked_high_no_hash_advance logical_path=%s drops=%s",
-                logical_path,
-                drops_blocked_high,
-            )
-        else:
-            _log.warning(
-                "external_ingest_blocked_high_before_row logical_path=%s",
-                logical_path,
-            )
         removed = _emit_document_ingested_and_entities(
             logical_path=logical_path,
             chunk_count_written=chunk_count_written,
@@ -827,81 +1089,19 @@ def ingest_external_document(
         return IngestResult(
             file_path=logical_path,
             chunk_count=chunk_count_written,
-            advance_external_poll_cursor=False,
+            advance_external_poll_cursor=True,
             removed_document_entity_ids=removed,
         )
+    finally:
+        if document_id is not None:
+            from services import document_purge
 
-    with meta.transaction():
-        meta.execute(
-            (
-                "INSERT INTO external_documents "
-                "(user_id, source_id, external_kind, external_id, "
-                "content_hash, chunk_count, logical_path) "
-                "VALUES (%s, %s::uuid, %s, %s, %s, %s, %s) "
-                "ON CONFLICT (user_id, source_id, external_kind, external_id) DO UPDATE SET "
-                "content_hash = EXCLUDED.content_hash, "
-                "chunk_count = EXCLUDED.chunk_count, "
-                "logical_path = EXCLUDED.logical_path, "
-                "updated_at = NOW()"
-            ),
-            (
-                user_id,
-                source_id,
-                external_kind,
-                external_document_id,
-                new_hash,
-                chunk_count_written,
-                logical_path,
-            ),
-        )
-        meta.execute(
-            (
-                "UPDATE sources SET poll_cursor = %s WHERE id = %s::uuid "
-                "AND (poll_cursor IS NULL OR poll_cursor < %s)"
-            ),
-            (poll_watermark, source_id, poll_watermark),
-        )
-        # LUM-724: INSIDE the transaction, with the ledger row and the cursor.
-        # Outside it, a failure between the two commits an advanced poll_cursor
-        # with no `file_index` row — the document is never re-polled, so it is
-        # invisible in the library FOREVER with no path to repair short of the
-        # backfill script. `strict=True` so the whole transaction rolls back.
-        from services import external_document_index as ext_index
-
-        ext_index.record(
-            user_id=user_id,
-            logical_path=logical_path,
-            file_hash=new_hash,
-            file_type=ext_index.file_type_for(title),
-            chunk_count=chunk_count_written,
-            # Paperless text IS OCR output, so claiming otherwise would misreport
-            # provenance on a surface that displays it.
-            ocr_used=True,
-            display_name=(title or "").strip() or f"Paperless document {external_document_id}",
-            strict=True,
-        )
-
-    _log.info(
-        "Ingested external %s: %d chunks (blocked_high_skips=%d)",
-        logical_path,
-        chunk_count_written,
-        drops_blocked_high,
-    )
-    removed = _emit_document_ingested_and_entities(
-        logical_path=logical_path,
-        chunk_count_written=chunk_count_written,
-        user_id=user_id,
-        text=content,
-        ingestion_source_kind="external",
-    )
-    return IngestResult(
-        file_path=logical_path,
-        chunk_count=chunk_count_written,
-        advance_external_poll_cursor=True,
-        removed_document_entity_ids=removed,
-    )
+            document_purge.finish_if_deleted(
+                user_id=user_id, document_id=document_id, logical_path=logical_path
+            )
 
 
+@_for_a_live_source(_attachment_path)
 def ingest_email_attachment(
     *,
     user_id: str,
@@ -942,7 +1142,7 @@ def ingest_email_attachment(
     if not isinstance(user_id, str) or not user_id:
         raise TypeError("ingest_email_attachment: user_id is required")
 
-    logical_path = f"email-attachment://{source_id}/{signal_id}/{part_index}"
+    logical_path = _attachment_path(source_id=source_id, signal_id=signal_id, part_index=part_index)
 
     def _point_id(i: int) -> str:
         return email_attachment_chunk_point_id(user_id, signal_id, part_index, i)
@@ -1068,7 +1268,6 @@ class _PerformanceGuard:
 
 _INBOX_IGNORE_SUFFIXES = (".tmp", ".part", ".crdownload")
 _inbox_poll_last_scan: str = "never"
-_poll_stability_failures: dict[str, int] = {}
 _inbox_containment_violations: int = 0
 
 _observer: Observer | None = None
@@ -1108,6 +1307,38 @@ def _is_transient_ingest_error(exc: BaseException) -> bool:
     return False
 
 
+def services_answer() -> bool:
+    """Whether Postgres, Qdrant and Ollama all answer."""
+    try:
+        return bool(
+            config.get_metadata_store().ping()
+            and config.get_vector_store().ping()
+            and config.get_embedder().ping()
+        )
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def remember_read_state(document_id: int, file_hash: str, path: str, st: tuple[int, int]) -> bool:
+    """Store the file's time and size from before a read, if the document has all of it.
+
+    ``False`` when the file's content is not what the document holds: it was blocked or
+    partly unreadable, or the file changed meanwhile.
+    """
+    if _file_hash(path) != file_hash:
+        return False
+    now = os.stat(path)
+    if (now.st_mtime_ns, now.st_size) != st:
+        return False  # changed since: the hash says nothing about the old time and size
+    config.get_metadata_store().execute(
+        "UPDATE file_index SET source_mtime_ns = %s, source_size = %s "
+        # SCOPE-EXEMPT: the owner's own source row, named by id.
+        "WHERE id = %s AND file_hash = %s",
+        (st[0], st[1], document_id, file_hash),
+    )
+    return True
+
+
 def wait_for_stable_file(path: Path, *, budget_ms: int, poll_ms: int = 100) -> bool:
     """Return True when two consecutive (size, mtime_ns) samples match within budget."""
     deadline = time.monotonic() + (budget_ms / 1000.0)
@@ -1123,34 +1354,6 @@ def wait_for_stable_file(path: Path, *, budget_ms: int, poll_ms: int = 100) -> b
         prev = sample
         time.sleep(poll_ms / 1000.0)
     return False
-
-
-def inbox_poll_should_ingest(path: Path, *, user_id: str) -> bool:
-    """Poll-mode fast path: skip unchanged indexed files (mtime vs ``file_index.updated_at``)."""
-    try:
-        st = path.stat()
-    except FileNotFoundError:
-        return False
-
-    file_path = str(path)
-    meta = config.get_metadata_store()
-    where_clause, where_params = visible_filter(
-        UserContext(user_id=user_id), scope_filter="personal"
-    )
-    existing = meta.fetch_one(
-        f"SELECT updated_at FROM file_index WHERE file_path = %s AND {where_clause}",
-        (file_path, *where_params),
-    )
-    if not existing:
-        return True
-    updated_at = existing.get("updated_at")
-    if updated_at is None:
-        return True
-    if hasattr(updated_at, "timestamp"):
-        db_ts = updated_at.timestamp()
-    else:
-        return True
-    return st.st_mtime > db_ts + 1.0
 
 
 def _validate_inbox_containment(resolved: Path) -> bool:
@@ -1245,10 +1448,12 @@ def _ingest_file_safe(
     source: _IngestSafeSource,
     reread_older: bool = False,
     count_tokens: TokenCounter | None = None,
+    known_id: int | None = None,
 ) -> IngestResult | None:
-    """Containment, size guard, stability wait, then ``ingest_file`` with quarantine on failure.
+    """Containment, size guard, stability wait, then ``ingest_file``.
 
-    Quarantine is for the inbox sources (``watcher``, ``poll``) only. A library
+    Quarantine is for the inbox sources (``watcher``, ``poll``) only, and only for a file
+    that keeps failing while the services answer (``inbox_look.failed_too_often``). A library
     folder (``source == "folder"``) holds the household's own files: a failed read
     is logged and re-raised (``ingest_folder`` counts it) and the file stays where
     it is, to be retried by the next Rescan (LUM-972).
@@ -1290,31 +1495,17 @@ def _ingest_file_safe(
         return None
 
     budget_ms = config.get_inbox_stability_delay_ms()
-    path_key = str(resolved)
     if not wait_for_stable_file(resolved, budget_ms=budget_ms):
-        if source == "poll":
-            failures = _poll_stability_failures.get(path_key, 0) + 1
-            _poll_stability_failures[path_key] = failures
-            if failures >= 3:
-                _quarantine_inbox_file(
-                    resolved,
-                    user_id=user_id,
-                    source=source,
-                    reason="stability_timeout",
-                )
-                _poll_stability_failures.pop(path_key, None)
-            else:
-                _log.warning(
-                    "Inbox file not stable after %dms (poll attempt %d/3): %s",
-                    budget_ms,
-                    failures,
-                    resolved,
-                )
-        else:
-            _log.warning("File not stable after %dms: %s", budget_ms, resolved)
+        _log.warning("File not stable after %dms: %s", budget_ms, resolved)
         return None
-
-    _poll_stability_failures.pop(path_key, None)
+    try:
+        st = resolved.stat()
+    except OSError:
+        return None
+    if st.st_size > max_bytes:  # it grew during the wait
+        _log.warning("Skipping oversized file %s (%d bytes > %d)", resolved, st.st_size, max_bytes)
+        return None
+    state = (st.st_mtime_ns, st.st_size)
 
     try:
         return ingest_file(
@@ -1322,9 +1513,11 @@ def _ingest_file_safe(
             user_id=user_id,
             reread_older=reread_older,
             count_tokens=count_tokens,
+            known_id=known_id,
         )
     except Exception as exc:
-        if _is_transient_ingest_error(exc):
+        transient = _is_transient_ingest_error(exc)
+        if transient:
             global _transient_ingest_failures
             _transient_ingest_failures += 1
             _log.error(
@@ -1332,11 +1525,23 @@ def _ingest_file_safe(
                 resolved,
                 type(exc).__name__,
             )
-            return None
         if source == "folder":
+            if transient:
+                return None
             _log.exception("ingest_folder_file_failed path=%s err=%s", resolved, type(exc).__name__)
             raise
-        _log.exception("Terminal ingest failure for %s", resolved)
+        from services import inbox_look
+
+        if not inbox_look.failed_too_often(str(resolved), state, exc):
+            if not transient:
+                _log.warning(
+                    "Inbox file not read, will be tried again: %s (%s)",
+                    resolved,
+                    type(exc).__name__,
+                    exc_info=True,
+                )
+            return None
+        _log.error("Inbox file failed repeatedly: %s", resolved, exc_info=exc)
         _quarantine_inbox_file(
             resolved,
             user_id=user_id,
@@ -1353,19 +1558,27 @@ def enqueue_inbox_file(
     user_id: str,
     source: Literal["watcher", "poll"],
 ) -> None:
-    """Single seam from watcher/poll into ``ingest_file`` (LUM-330)."""
-    _ingest_file_safe(
-        path,
-        user_id=user_id,
-        containment_root=config.get_inbox_path(),
-        source=source,
-    )
+    """Single seam from the watcher into the inbox read (LUM-330)."""
+    from services import inbox_look
+
+    inbox_look.read(path, user_id=user_id, source=source)
 
 
 def watcher_status() -> dict[str, str]:
     """Public liveness subset for ``GET /healthz`` (no absolute paths)."""
     mode = config.get_inbox_mode()
-    owner = config.get_inbox_owner_user_id()
+    try:
+        owner = config.get_inbox_owner_user_id()
+        ingest_owner = config.get_ingest_paths_owner_user_id()
+    except Exception:  # an owner of ``default`` is looked up in Postgres (LUM-31)
+        # Liveness must not depend on the database: report trouble, do not fail.
+        _log.warning("watcher status: the owner of new files could not be looked up")
+        return {
+            "inbox_mode": mode,
+            "inbox_watcher": "degraded",
+            "ingest_paths_watch": "degraded",
+            "ingest_paths_watch_roots": str(_ingest_paths_scheduled_roots),
+        }
     inbox_path = config.get_inbox_path()
     status: dict[str, str] = {
         "inbox_mode": mode,
@@ -1391,8 +1604,15 @@ def watcher_status() -> dict[str, str]:
         except Exception:
             status["inbox_watcher"] = "degraded"
 
+    from services import family_folder
+
+    if family_folder.is_decided():
+        from services import family_watch
+
+        status["ingest_paths_watch"] = family_watch.state()
+        status["ingest_paths_watch_roots"] = str(family_watch.watched_folders())
+        return status
     ingest_watch_mode = config.get_ingest_paths_watch_mode()
-    ingest_owner = config.get_ingest_paths_owner_user_id()
     status["ingest_paths_watch_roots"] = str(_ingest_paths_scheduled_roots)
     if not ingest_owner or ingest_watch_mode == "off":
         status["ingest_paths_watch"] = "off"
@@ -1420,30 +1640,20 @@ def inbox_operator_status() -> dict[str, str]:
 
 def _run_inbox_poll() -> None:
     global _inbox_poll_last_scan
-    owner = config.get_inbox_owner_user_id()
-    if not owner:
+    from services import inbox_look
+
+    try:
+        inbox_look.look()
+    except Exception:  # noqa: BLE001 - the next look tries again
+        _log.warning("inbox_poll: the look failed", exc_info=True)
         return
-    inbox = config.get_inbox_path()
-    if not inbox.is_dir():
-        return
-    extractors = config.get_extractors()
-    for entry in os.scandir(inbox):
-        if not entry.is_file():
-            continue
-        if _should_ignore_inbox_basename(entry.name):
-            continue
-        if Path(entry.name).suffix.lower() not in extractors:
-            continue
-        path = Path(entry.path)
-        if not inbox_poll_should_ingest(path, user_id=owner):
-            continue
-        enqueue_inbox_file(path, user_id=owner, source="poll")
     _inbox_poll_last_scan = datetime.now(timezone.utc).isoformat()
 
 
 def schedule_inbox_poll() -> None:
-    """Register APScheduler inbox poll job (``poll`` mode only)."""
-    if config.get_inbox_mode() != "poll":
+    """Register the APScheduler job that looks through the inbox (``event`` and ``poll``)."""
+    mode = config.get_inbox_mode()
+    if mode == "off":
         return
     if not config.get_inbox_owner_user_id():
         _log.warning("INBOX_OWNER_USER_ID unset — inbox poll job not scheduled")
@@ -1452,7 +1662,9 @@ def schedule_inbox_poll() -> None:
     if not scheduler.running:
         _log.info("inbox_poll: scheduler not running yet, skipping")
         return
-    interval = config.get_inbox_poll_interval_s()
+    from services import inbox_look
+
+    interval = config.get_inbox_poll_interval_s() if mode == "poll" else inbox_look.LOOK_INTERVAL_S
     scheduler.add_job(
         _run_inbox_poll,
         trigger="interval",
@@ -1462,6 +1674,7 @@ def schedule_inbox_poll() -> None:
         replace_existing=True,
         max_instances=1,
         coalesce=True,
+        next_run_time=datetime.now(timezone.utc),
     )
     _log.info("Scheduled inbox poll job every %ds", interval)
 
@@ -1477,7 +1690,7 @@ def unschedule_inbox_poll() -> None:
 
 
 class _InboxHandler(FileSystemEventHandler):
-    """Watches inbox directory and routes drops through ``enqueue_inbox_file``."""
+    """Watches the inbox, so that a file is read sooner than at the next look."""
 
     def __init__(self, owner_user_id: str) -> None:
         super().__init__()
@@ -1485,19 +1698,32 @@ class _InboxHandler(FileSystemEventHandler):
             raise TypeError("_InboxHandler: owner_user_id is required (set INBOX_OWNER_USER_ID)")
         self._owner_user_id = owner_user_id
 
-    def _handle_path(self, path: str) -> None:
-        if _should_ignore_inbox_basename(Path(path).name):
-            return
-        ext = Path(path).suffix.lower()
-        if ext not in config.get_extractors():
-            return
-        _log.info("Watcher detected file: %s (owner=%s)", path, self._owner_user_id)
-        enqueue_inbox_file(path, user_id=self._owner_user_id, source="watcher")
+    def _handle_path(self, path: str, *, arrived: bool = True) -> None:
+        from services import inbox_look
+
+        # An exception would end the watcher's thread until the next restart.
+        try:
+            if _should_ignore_inbox_basename(Path(path).name):
+                return
+            ext = Path(path).suffix.lower()
+            if ext not in config.get_extractors():
+                return
+            _log.info("Watcher detected file: %s (owner=%s)", path, self._owner_user_id)
+            if arrived:
+                inbox_look.dropped(path)
+            enqueue_inbox_file(path, user_id=self._owner_user_id, source="watcher")
+        except Exception:  # noqa: BLE001 - the next look tries again
+            _log.warning("Watcher could not handle %s", path, exc_info=True)
 
     def on_created(self, event):
         if event.is_directory:
             return
         self._handle_path(event.src_path)
+
+    def on_closed(self, event):
+        if event.is_directory:
+            return
+        self._handle_path(event.src_path, arrived=False)
 
     def on_moved(self, event):
         if event.is_directory:
@@ -1586,32 +1812,38 @@ class _IngestPathHandler(FileSystemEventHandler):
         self._root = root.expanduser().resolve(strict=False)
 
     def _handle_path(self, path: str) -> None:
-        from services.path_containment import _resolved_path_under_root
+        try:
+            from services.path_containment import _resolved_path_under_root
 
-        if _should_ignore_inbox_basename(Path(path).name):
-            return
-        ext = Path(path).suffix.lower()
-        if ext not in config.get_extractors():
-            return
-        resolved = Path(path).resolve(strict=False)
-        if not _resolved_path_under_root(resolved, self._root):
-            _log.error(
-                "Ingest path containment violation: %s is not under %s",
+            if _should_ignore_inbox_basename(Path(path).name):
+                return
+            ext = Path(path).suffix.lower()
+            if ext not in config.get_extractors():
+                return
+            resolved = Path(path).resolve(strict=False)
+            if not _resolved_path_under_root(resolved, self._root):
+                _log.error(
+                    "Ingest path containment violation: %s is not under %s",
+                    resolved,
+                    self._root,
+                )
+                return
+            _log.info(
+                "Ingest path watcher detected file: %s (owner=%s)",
                 resolved,
-                self._root,
+                self._owner_user_id,
             )
-            return
-        _log.info(
-            "Ingest path watcher detected file: %s (owner=%s)",
-            resolved,
-            self._owner_user_id,
-        )
-        enqueue_ingest_watch_file(resolved, user_id=self._owner_user_id)
+            enqueue_ingest_watch_file(resolved, user_id=self._owner_user_id)
+        except Exception:  # noqa: BLE001 - an exception would end the watcher's thread
+            _log.warning("library watcher: a file was not handled", exc_info=True)
 
     def on_created(self, event):
         if event.is_directory:
             return
         self._handle_path(event.src_path)
+
+    def on_closed(self, event):
+        self.on_created(event)
 
     def on_moved(self, event):
         if event.is_directory:
@@ -1626,6 +1858,13 @@ def start_ingest_path_watchers() -> None:
     """Start per-root ingest path observers and enqueue initial folder scans."""
     global _ingest_paths_observer, _ingest_paths_scheduled_roots
 
+    from services import family_folder
+
+    if family_folder.is_decided():  # LUM-891: the mirror watches the library folders
+        from services import family_watch
+
+        family_watch.start()
+        return
     if not config.get_ingest_paths_watch_enabled():
         return
     if config.get_ingest_paths_watch_mode() != "event":
@@ -1685,7 +1924,9 @@ def _inflight_ingest_folder_paths(owner_user_id: str, *, reread_older: bool = Fa
 
     When ``reread_older`` is true only jobs that themselves carry the flag count
     (LUM-972): a pending or running start-up scan (no flag) must not swallow a
-    re-reading Rescan. The clause is static SQL chosen here, never built from input.
+    re-reading Rescan. A plain scan is not swallowed by a continuation
+    (``resume_after``), which has already passed the earlier files. The clause is
+    static SQL chosen here, never built from input.
     """
     sql = (
         "SELECT payload->>'path' AS path FROM user_batch_jobs "
@@ -1694,6 +1935,8 @@ def _inflight_ingest_folder_paths(owner_user_id: str, *, reread_older: bool = Fa
     )
     if reread_older:
         sql += " AND payload->>'reread_older' = 'true'"
+    else:
+        sql += " AND payload->>'resume_after' IS NULL"
     rows = config.get_metadata_store().fetch_all(sql, (owner_user_id,))
     return {r["path"] for r in rows if r.get("path")}
 
@@ -1720,7 +1963,8 @@ def enqueue_library_rescan(
     NOTE (LUM-884): with no ``INGEST_PATHS_OWNER_USER_ID``, two different admins
     clicking Rescan index the library twice (once per admin, because
     ``file_index`` is unique per ``(user_id, file_path)``). Set the owner to
-    avoid it; LUM-891 reworks library-folder ownership.
+    avoid it. Once an admin has decided about the family folder this function is not
+    used any more: ``services.family_sync`` keeps one owner per file (LUM-891).
     """
     if not isinstance(owner_user_id, str) or not owner_user_id:
         raise TypeError("enqueue_library_rescan: owner_user_id (keyword-only) is required")
@@ -1768,6 +2012,14 @@ def enqueue_initial_ingest_scan() -> bool:
     global _initial_ingest_scan_enqueued
     if _initial_ingest_scan_enqueued:
         return True
+    from services import family_folder
+
+    if family_folder.is_decided():
+        from services import family_sync
+
+        family_sync.request_sync()
+        _initial_ingest_scan_enqueued = True
+        return True
     if not config.get_ingest_paths_watch_enabled():
         return False
     owner = config.get_ingest_paths_owner_user_id()
@@ -1784,7 +2036,15 @@ def enqueue_initial_ingest_scan() -> bool:
 
 
 def stop_ingest_path_watchers() -> None:
-    """Stop ingest-path filesystem observers. Call during shutdown."""
+    """Stop watching the library folders. Call during shutdown."""
+    from services import family_watch
+
+    family_watch.stop()
+    stop_legacy_library_watchers()
+
+
+def stop_legacy_library_watchers() -> None:
+    """Stop the per-file observers used until an admin decides about the family folder."""
     global _ingest_paths_observer, _ingest_paths_scheduled_roots
     global _initial_ingest_scan_enqueued
     _initial_ingest_scan_enqueued = False
@@ -1796,7 +2056,7 @@ def stop_ingest_path_watchers() -> None:
         _log.info("Ingest path watchers stopped")
 
 
-# A re-reading scan stops after this long and queues a continuation, so one job
+# A scan stops after this long and queues a continuation, so one job
 # never holds the only batch worker past BATCH_QUEUE_STUCK_AFTER_SECONDS (1800 s).
 _REREAD_SLICE_S = 300.0
 
@@ -1830,7 +2090,7 @@ def ingest_folder(
     folder must always declare an owner; "default" is no longer
     accepted.
 
-    LUM-972: ``reread_older`` re-reads files an older pipeline indexed. Such a scan
+    LUM-972: ``reread_older`` re-reads files an older pipeline indexed. Every scan
     runs in slices of ``_REREAD_SLICE_S``: after the slice it queues one
     continuation job carrying ``resume_after`` (the last relative path processed)
     and returns; the next slice skips, without hashing, every path sorting at or
@@ -1870,8 +2130,7 @@ def ingest_folder(
     last_was_read = False
     # NOTE (LUM-972, known, low): with several library folders a continuation job
     # queues behind the other roots' jobs, so /healthz ``index_scan`` can read
-    # "ready" between slices of a re-read. Recorded; not worth a second status
-    # model for an admin-triggered, once-per-update scan.
+    # "ready" between slices. Recorded; not worth a second status model for it.
 
     for idx, rel in enumerate(todo):
         fpath = str(root / rel)
@@ -1917,7 +2176,7 @@ def ingest_folder(
             report_folder_scan_progress(done=processed, total=expected_total)
 
         # Every slice has processed at least one file by now, so the chain advances.
-        if reread_older and idx < len(todo) - 1 and time.monotonic() - started > _REREAD_SLICE_S:
+        if idx < len(todo) - 1 and time.monotonic() - started > _REREAD_SLICE_S:
             from services.batch_queue import enqueue
 
             from services import batch_handlers as _batch_handlers_registered  # noqa: F401
@@ -1925,10 +2184,10 @@ def ingest_folder(
             enqueue(
                 user_id=user_id,
                 kind="ingest_folder",
-                payload={"path": str(root), "reread_older": True, "resume_after": rel},
+                payload={"path": str(root), "reread_older": reread_older, "resume_after": rel},
             )
             _log.info(
-                "ingest_folder_reread_continues root=%s done=%d after=%s",
+                "ingest_folder_continues root=%s done=%d after=%s",
                 root,
                 processed,
                 rel,

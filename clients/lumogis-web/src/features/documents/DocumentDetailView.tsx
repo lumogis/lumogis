@@ -3,13 +3,16 @@
 //
 // Per-document detail view (LUM-160 / LUM-500).
 
+import { describeError, type DescribedError } from "../../copy/errors";
 import { pageDocs } from "../../copy/helpDocs";
+import { navigateToChatWithDocument, parseDocumentId } from "../chat/attachDocument";
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { ChevronDown } from "lucide-react";
 
 import { useAuth } from "../../auth/AuthProvider";
 import { MetadataCaption } from "../../components/MetadataCaption";
+import { ErrorAlert } from "../../components/page/ErrorAlert";
 import { ErrorState } from "../../components/page/ErrorState";
 import { LoadingPlaceholder, SkeletonText } from "../../components/page/LoadingState";
 import { PageHeader } from "../../components/page/PageHeader";
@@ -51,11 +54,11 @@ import {
   originOf,
 } from "./documentOrigin";
 
-function parseDocumentId(raw: string | undefined): number | null {
-  if (!raw) return null;
-  const n = Number.parseInt(raw, 10);
-  return Number.isFinite(n) && n > 0 ? n : null;
-}
+// Without these a 409 reads as "something changed at the same time".
+const FOLDER_REFUSALS = {
+  in_family_folder: "This document is in the family folder. Move or delete the file there instead.",
+  in_library_folder: "This document follows a library folder. Delete the file there instead.",
+};
 
 function categorizeDeleteErrors(errors: string[]): string[] {
   const msgs: string[] = [];
@@ -67,9 +70,15 @@ function categorizeDeleteErrors(errors: string[]): string[] {
   return msgs;
 }
 
+/** One instance per document: what the page remembers (an unfinished delete, an open
+ * confirm) must not carry over when the browser history jumps to another document. */
 export function DocumentDetailView(): JSX.Element {
   const { documentId: rawId } = useParams<{ documentId: string }>();
   const documentId = parseDocumentId(rawId);
+  return <DocumentDetailPage key={documentId} documentId={documentId} />;
+}
+
+function DocumentDetailPage({ documentId }: { documentId: number | null }): JSX.Element {
   const navigate = useNavigate();
   const { client, tokens } = useAuth();
   const { data: doc, isLoading, error } = useDocument(client, documentId);
@@ -77,6 +86,7 @@ export function DocumentDetailView(): JSX.Element {
   const reingestMutation = useReingestDocument(client);
   const [deleteErrors, setDeleteErrors] = useState<string[] | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleteFailure, setDeleteFailure] = useState<DescribedError | null>(null);
 
   useDocumentsSseInvalidation(tokens);
 
@@ -104,7 +114,7 @@ export function DocumentDetailView(): JSX.Element {
     );
   }
 
-  if (error || !doc) {
+  if (!doc || (error && deleteErrors === null)) {
     return (
       <ErrorState
         title="Document not found"
@@ -116,12 +126,17 @@ export function DocumentDetailView(): JSX.Element {
   }
 
   const runDelete = async () => {
-    const res = await deleteMutation.mutateAsync(documentId);
-    if (!res.partial) {
-      navigate("/documents");
-      return;
+    setDeleteFailure(null);
+    try {
+      const res = await deleteMutation.mutateAsync(documentId);
+      if (!res.partial) {
+        navigate("/documents");
+        return;
+      }
+      setDeleteErrors(res.errors);
+    } catch (err) {
+      setDeleteFailure(describeError(err, { action: "delete this document", codes: FOLDER_REFUSALS }));
     }
-    setDeleteErrors(res.errors);
   };
 
   const handleReingest = async (force: boolean) => {
@@ -148,6 +163,19 @@ export function DocumentDetailView(): JSX.Element {
     });
   }
 
+  // LUM-1030: a new saved chat with this document attached; only once it has passages to read.
+  const askAction =
+    doc.chunk_count > 0 ? (
+      <Button
+        type="button"
+        size="sm"
+        data-testid="document-ask"
+        onClick={() => navigateToChatWithDocument(navigate, documentId)}
+      >
+        Ask about this document
+      </Button>
+    ) : null;
+
   return (
     <section data-testid="document-detail">
       <p className="mb-2">
@@ -158,8 +186,16 @@ export function DocumentDetailView(): JSX.Element {
       <PageHeader
         title={title}
         docs={pageDocs("library")}
-        action={actions.length > 0 ? <RowActions label={`More actions for ${title}`} items={actions} /> : undefined}
+        action={
+          askAction !== null || actions.length > 0 ? (
+            <div className="flex items-center gap-2">
+              {askAction}
+              {actions.length > 0 ? <RowActions label={`More actions for ${title}`} items={actions} /> : null}
+            </div>
+          ) : undefined
+        }
       />
+      <ErrorAlert error={deleteFailure} className="mb-4" />
       {deleteErrors !== null && (
         <Alert variant="destructive" className="mb-4">
           <AlertDescription>

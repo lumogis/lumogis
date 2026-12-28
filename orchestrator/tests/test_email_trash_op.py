@@ -115,9 +115,7 @@ def adapter_factory(monkeypatch):
 
 def test_trash_moves_to_trash_role_folder_and_reverse_token(adapter_factory):
     fc = FakeClient(caps=("MOVE",), folders=_GMAIL_FOLDERS)
-    rev = adapter_factory(fc).apply_organize(
-        uidvalidity=100, uid=5, op="trash", label="", mailbox="INBOX"
-    )
+    rev = adapter_factory(fc).apply_organize(uidvalidity=100, uid=5, op="trash", mailbox="INBOX")
     # Moved to the \Trash-role folder (server-reported name), not a hard-coded string.
     assert ("move", [5], "[Gmail]/Trash") in fc.calls
     # Reverse token is op:"move" back to the source mailbox — undo restores it.
@@ -133,7 +131,7 @@ def test_trash_from_junk_mailbox_restores_to_junk(adapter_factory):
     # The spam-empty pass passes mailbox=<junk folder>; the reverse token must carry it.
     fc = FakeClient(caps=("MOVE",), folders=_GMAIL_FOLDERS)
     rev = adapter_factory(fc).apply_organize(
-        uidvalidity=100, uid=7, op="trash", label="", mailbox="[Gmail]/Spam"
+        uidvalidity=100, uid=7, op="trash", mailbox="[Gmail]/Spam"
     )
     assert rev["mailbox"] == "[Gmail]/Spam" and rev["target"] == "[Gmail]/Trash"
 
@@ -141,7 +139,7 @@ def test_trash_from_junk_mailbox_restores_to_junk(adapter_factory):
 def test_trash_no_trash_folder_raises(adapter_factory):
     fc = FakeClient(caps=("MOVE",), folders=[((), b"/", "INBOX")])  # no \Trash special-use
     with pytest.raises(PermanentActionError) as exc:
-        adapter_factory(fc).apply_organize(uidvalidity=100, uid=5, op="trash", label="")
+        adapter_factory(fc).apply_organize(uidvalidity=100, uid=5, op="trash")
     assert exc.value.code == "no_trash_folder"
 
 

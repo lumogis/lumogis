@@ -47,31 +47,43 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Navigate } from "react-router-dom";
 import { PersistQueryClientProvider } from "@tanstack/react-query-persist-client";
 import {
+  forgetTabState,
+  holdsCopiedSignIn,
   isCrossTabSignOut,
+  isSessionOver,
+  markOwnSignIn,
   pingSignedOut,
+  readSessionMarks,
   reconcileSignedInMember,
+  restorePushForMember,
   sessionScopedQueryClient,
   teardownPushForLogout,
   wipeMemberClientState,
+  type SessionMarks,
 } from "./clientStateBoundary";
+import { hideAndReload } from "./reloadPage";
 
 import { ApiClient, ApiError } from "../api/client";
 import { AUTH_ERROR_LITERALS, type LoginResponse, type UserPublic } from "../api/auth";
 import { getSetupStatus } from "../api/setup";
+import { clearPendingSignOut, markSignOutPending, sendSignOut } from "../api/pendingSignOut";
 import { AccessTokenStore } from "../api/tokens";
 import { Alert, AlertDescription } from "../components/ui/alert";
 import { Button } from "../components/ui/button";
+import { Checkbox } from "../components/ui/checkbox";
 import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
 import { AUTH_LINK_CLASS, AuthCard } from "../features/auth/AuthCard";
 import { SIGN_IN_DOC_URL } from "../copy/docLinks";
 import { describeError } from "../copy/errors";
+import { STARTUP_COPY, STARTUP_HELP_URL } from "../copy/startup";
 import { ViewerRoleProvider } from "../components/page/viewerRole";
 import {
   createQueryPersistenceOptions,
@@ -89,7 +101,7 @@ export interface AuthValue {
   starting: boolean;
   client: ApiClient;
   tokens: AccessTokenStore;
-  login(email: string, password: string): Promise<LoginAttemptResult>;
+  login(email: string, password: string, keepSignedIn?: boolean): Promise<LoginAttemptResult>;
   adoptSession(response: LoginResponse): void;
   logout(): Promise<void>;
   /** The setup page calls this on a 409: setup is over, show the sign-in form. */
@@ -151,11 +163,27 @@ export function AuthProvider({
 
 type Gate = "booting" | "no_session" | "needs_setup" | "starting" | "probing";
 
-/** D16: the server half of logout is bounded so a hung Core cannot leave "Sign out" dead. */
-const LOGOUT_POST_TIMEOUT_MS = 3000;
+/** Boot: is there a session, a setup to do, or (Core or its database not answering) neither yet? */
+async function askCore(client: ApiClient): Promise<Gate> {
+  // A copied cookie is never used: one renewal on either side would later end the sign-in
+  // for the browser and the app (LUM-1215).
+  const outcome = holdsCopiedSignIn() ? "no_own_sign_in" : await client.refreshSession();
+  if (outcome === "refreshed") return "probing";
+  const setup = await getSetupStatus();
+  if (setup === "needed") return "needs_setup";
+  // The setup answer needs no database, so it cannot turn an outage into "signed out".
+  return setup === "unreachable" || outcome === "unavailable" ? "starting" : "no_session";
+}
 
 /** While `starting`, how often Core is asked again. */
 const STARTING_POLL_MS = 5000;
+
+/** After this long without an answer the starting page stops promising (LUM-1058). A normal
+ *  Core start takes seconds (5 s measured); the entrypoint's waits for Postgres and the
+ *  remap are up to 120 s each, and the copy names the slow-start case. Waiting for the 300 s
+ *  healthcheck tolerance would leave a household guessing in the case this is for (a disk
+ *  not mounted after a reboot). Re-check it if a normal start gets much slower. */
+export const STARTING_STALLED_MS = 150_000;
 
 function AuthProviderCore({
   children,
@@ -177,6 +205,7 @@ function AuthProviderCore({
 
   const reconciledUserIdRef = useRef<string | null>(null);
   const previousUserInTabRef = useRef<string | null>(null);
+  const sessionMarksRef = useRef<SessionMarks | null>(null);
   const reconcileRunRef = useRef(0);
   const meIdRef = useRef<string | null>(null);
   const signOutWaitersRef = useRef<Array<() => void>>([]);
@@ -257,45 +286,58 @@ function AuthProviderCore({
     return () => window.removeEventListener("storage", onStorage);
   }, []);
 
+  // LUM-933: a tab in the back/forward cache, or a frozen one, misses those events. When it comes
+  // back and its session is over, drop the session and load the page again: the boot then finds
+  // whoever is signed in now, and the sign-in reconcile clears what the member left behind. No wipe
+  // here, because this browser's drafts may by now be the present member's; only this tab's own
+  // state goes, so the reconcile does not take that member for a stranger.
+  useEffect(() => {
+    const check = (): void => {
+      const id = reconciledUserIdRef.current;
+      if (id === null || !isSessionOver(id, sessionMarksRef.current, readSessionMarks())) return;
+      reconciledUserIdRef.current = null;
+      client.setSessionUserId(null);
+      tokens.clear();
+      forgetTabState();
+      hideAndReload();
+    };
+    const onPageShow = (ev: PageTransitionEvent): void => {
+      if (ev.persisted) check();
+    };
+    const onVisible = (): void => {
+      if (document.visibilityState === "visible") check();
+    };
+    window.addEventListener("pageshow", onPageShow);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.removeEventListener("pageshow", onPageShow);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [client, tokens]);
+
   useEffect(() => {
     if (skipRefreshOnMount) return;
     let cancelled = false;
     void (async () => {
-      const ok = await client.tryRefresh();
-      if (cancelled) return;
-      if (ok) {
-        setGate("probing");
-        return;
-      }
-      const setup = await getSetupStatus();
-      if (cancelled) return;
-      setGate(setup === "needed" ? "needs_setup" : setup === "not_needed" ? "no_session" : "starting");
+      const next = await askCore(client);
+      if (!cancelled) setGate(next);
     })();
     return () => {
       cancelled = true;
     };
   }, [client, skipRefreshOnMount]);
 
-  // `starting`: Core did not answer the setup question. Ask again (refresh first, in case a
+  // `starting`: Core or its database did not answer. Ask again (refresh first, in case a
   // session exists after all) until it answers, then leave.
   useEffect(() => {
     if (gate !== "starting") return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const tick = async (): Promise<void> => {
-      const ok = await client.tryRefresh();
+      const next = await askCore(client);
       if (cancelled) return;
-      if (ok) {
-        setGate("probing");
-        return;
-      }
-      const setup = await getSetupStatus();
-      if (cancelled) return;
-      if (setup === "unreachable") {
-        timer = setTimeout(() => void tick(), STARTING_POLL_MS);
-        return;
-      }
-      setGate(setup === "needed" ? "needs_setup" : "no_session");
+      if (next === "starting") timer = setTimeout(() => void tick(), STARTING_POLL_MS);
+      else setGate(next);
     };
     timer = setTimeout(() => void tick(), STARTING_POLL_MS);
     return () => {
@@ -312,8 +354,16 @@ function AuthProviderCore({
     refetchOnWindowFocus: "always",
   });
 
-  const meId = meQuery.isSuccess ? (meQuery.data?.id ?? null) : null;
+  // Only a 401 says "signed out". Any other failure (an outage, a dropped connection) keeps
+  // the member we know, or asks again when we do not know them yet.
+  const meRejected = meQuery.error instanceof ApiError && meQuery.error.status === 401;
+  const meUnanswered = meQuery.isError && !meRejected && meQuery.data === undefined;
+  const meId = meRejected ? null : (meQuery.data?.id ?? null);
   meIdRef.current = meId;
+
+  useEffect(() => {
+    if (gate === "probing" && meUnanswered) setGate("starting");
+  }, [gate, meUnanswered]);
 
   // Sign-in reconcile: covers login, adoptSession and boot-refresh success, because all
   // three resolve through ['auth','me']. Children do not render until it has finished.
@@ -334,7 +384,11 @@ function AuthProviderCore({
       if (cancelled || run !== reconcileRunRef.current || meIdRef.current !== meId) return;
       previousUserInTabRef.current = meId;
       client.setSessionUserId(meId);
+      sessionMarksRef.current = readSessionMarks();
       markReconciled(meId);
+      if (await restorePushForMember(client, meId)) {
+        void queryClient.invalidateQueries({ queryKey: ["notifications", "web-push-subscriptions"] });
+      }
     })();
     return () => {
       cancelled = true;
@@ -344,11 +398,11 @@ function AuthProviderCore({
   const status: AuthStatus = useMemo(() => {
     if (gate === "booting" || gate === "starting") return "loading";
     if (gate === "needs_setup" || gate === "no_session") return "anonymous";
-    if (meQuery.isPending) return "loading";
-    if (meQuery.isError) return "anonymous";
+    if (meQuery.isPending || meUnanswered) return "loading";
+    if (meRejected) return "anonymous";
     if (meQuery.data) return reconciledUserId === meQuery.data.id ? "authenticated" : "loading";
     return "anonymous";
-  }, [gate, meQuery.isPending, meQuery.isError, meQuery.data, reconciledUserId]);
+  }, [gate, meQuery.isPending, meRejected, meUnanswered, meQuery.data, reconciledUserId]);
 
   // Exposed only once reconciled, so nothing sees a member before the previous one's
   // state is gone.
@@ -369,13 +423,13 @@ function AuthProviderCore({
   );
 
   const login = useCallback<AuthValue["login"]>(
-    async (email, password) => {
+    async (email, password, keepSignedIn = true) => {
       const url = "/api/v1/auth/login";
       const res = await fetch(url, {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({ email, password, keep_signed_in: keepSignedIn }),
       });
       if (!res.ok) {
         let detail = "login failed";
@@ -388,6 +442,8 @@ function AuthProviderCore({
         return { ok: false, status: res.status, detail };
       }
       const body = (await res.json()) as LoginResponse;
+      markOwnSignIn();
+      clearPendingSignOut(); // the new cookie replaced the one a pending sign-out was for
       if (pendingSignOutRef.current) await pendingSignOutRef.current;
       startSession(body);
       return { ok: true, user: body.user };
@@ -397,6 +453,8 @@ function AuthProviderCore({
 
   const adoptSession = useCallback<AuthValue["adoptSession"]>(
     (response) => {
+      markOwnSignIn();
+      clearPendingSignOut();
       const pending = pendingSignOutRef.current;
       // Known edge (LUM-886 verify): `InviteRedemptionPage` writes the invite onboarding
       // hint right after this returns; if a sign-out wipe is still pending, its full-mode
@@ -411,22 +469,13 @@ function AuthProviderCore({
   const logout = useCallback<AuthValue["logout"]>(() => {
     if (logoutInFlightRef.current) return logoutInFlightRef.current;
     const p = (async () => {
+      // Marked before anything slow, so closing the tab now does not lose the sign-out.
+      markSignOutPending();
       // Push teardown first: the access token is still in memory, and it never goes
       // through the refresh / onAuthExpired path.
       await teardownPushForLogout(client);
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), LOGOUT_POST_TIMEOUT_MS);
-      try {
-        await fetch("/api/v1/auth/logout", {
-          method: "POST",
-          credentials: "include",
-          signal: controller.signal,
-        });
-      } catch {
-        /* idempotent; a hung or failed server call must not keep this session alive */
-      } finally {
-        clearTimeout(timer);
-      }
+      // A hung or failed call must not keep this session alive; it stays pending (LUM-933).
+      await sendSignOut((input, init) => fetch(input, init));
       pingSignedOut();
       await beginSignOut();
     })().finally(() => {
@@ -492,21 +541,72 @@ function LoadingSplash(): JSX.Element {
   );
 }
 
+function subscribeOnline(onChange: () => void): () => void {
+  window.addEventListener("online", onChange);
+  window.addEventListener("offline", onChange);
+  return () => {
+    window.removeEventListener("online", onChange);
+    window.removeEventListener("offline", onChange);
+  };
+}
+
+/** The timer lives here, not in the provider: the splash mounts when the gate becomes
+ *  `starting` and unmounts when it leaves, so the time counted is unbroken unreachability.
+ *  `RequireAuth` wraps all shell routes once, so moving between pages keeps this element;
+ *  a reload starts a new count (the page cannot know how long Core was down before). */
 function StartingSplash(): JSX.Element {
+  const [stalled, setStalled] = useState(false);
+  const online = useSyncExternalStore(
+    subscribeOnline,
+    () => navigator.onLine,
+    () => true,
+  );
+  useEffect(() => {
+    const t = setTimeout(() => setStalled(true), STARTING_STALLED_MS);
+    return () => clearTimeout(t);
+  }, []);
+
+  if (!stalled) {
+    return (
+      <main role="status" aria-live="polite" className="p-8 text-center">
+        {STARTUP_COPY.starting}
+      </main>
+    );
+  }
+  if (!online) {
+    return (
+      <main role="status" aria-live="polite" className="mx-auto max-w-prose p-8 text-center">
+        <p>{STARTUP_COPY.offline}</p>
+      </main>
+    );
+  }
   return (
-    <main role="status" aria-live="polite" className="p-8 text-center">
-      Lumogis is still starting. This page will continue on its own.
+    <main role="status" aria-live="polite" className="mx-auto max-w-prose p-8 text-center">
+      <p className="font-medium">{STARTUP_COPY.stalledTitle}</p>
+      <p>{STARTUP_COPY.stalledBody}</p>
+      <p>{STARTUP_COPY.logIntro}</p>
+      <p>
+        <code className="font-mono break-all">{STARTUP_COPY.logCommand}</code>
+      </p>
+      <p>
+        <a href={STARTUP_HELP_URL} target="_blank" rel="noopener noreferrer" className="underline">
+          {STARTUP_COPY.helpLink}
+        </a>
+      </p>
     </main>
   );
 }
 
 interface LoginFormProps {
-  onSubmit(email: string, password: string): Promise<LoginAttemptResult>;
+  onSubmit: AuthValue["login"];
 }
 
 function LoginForm({ onSubmit }: LoginFormProps): JSX.Element {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  // Not remembered on purpose: a shared computer must not inherit the last choice.
+  const [keepSignedIn, setKeepSignedIn] = useState(true);
+  const [newHomeScreenApp] = useState(holdsCopiedSignIn);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [flash, setFlash] = useState<string | null>(null);
@@ -538,7 +638,7 @@ function LoginForm({ onSubmit }: LoginFormProps): JSX.Element {
           setBusy(true);
           setError(null);
           setSignInOff(false);
-          const result = await onSubmit(email, password);
+          const result = await onSubmit(email, password, keepSignedIn);
           if (!result.ok) {
             setError(humaniseLoginError(result.status, result.detail));
             setSignInOff(
@@ -551,6 +651,12 @@ function LoginForm({ onSubmit }: LoginFormProps): JSX.Element {
         {flash !== null && (
           <p role="status" className="m-0 text-sm text-muted-foreground">
             {flash}
+          </p>
+        )}
+        {newHomeScreenApp && keepSignedIn && (
+          <p className="m-0 text-sm text-muted-foreground">
+            This app has its own sign-in. You only do this once. Your iPhone or iPad can save the password when it
+            asks.
           </p>
         )}
         <div className="flex flex-col gap-1.5">
@@ -577,6 +683,26 @@ function LoginForm({ onSubmit }: LoginFormProps): JSX.Element {
             onChange={(e) => setPassword(e.target.value)}
             disabled={busy}
           />
+        </div>
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center gap-2">
+            <Checkbox
+              id="lumogis-login-keep"
+              checked={keepSignedIn}
+              onCheckedChange={(checked) => setKeepSignedIn(checked === true)}
+              disabled={busy}
+              aria-describedby={keepSignedIn ? undefined : "lumogis-login-keep-hint"}
+            />
+            <Label htmlFor="lumogis-login-keep" className="font-normal">
+              Keep me signed in
+            </Label>
+          </div>
+          {!keepSignedIn && (
+            <p id="lumogis-login-keep-hint" className="m-0 text-sm text-muted-foreground">
+              This sign-in ends when you close the browser, or after 24 hours with Lumogis closed. On a shared computer,
+              use Sign out to be sure.
+            </p>
+          )}
         </div>
         {error !== null && (
           <Alert variant="destructive">

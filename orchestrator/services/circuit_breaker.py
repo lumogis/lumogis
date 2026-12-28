@@ -241,8 +241,18 @@ class CircuitBreakingLLMProvider:
         self._inner = inner
         self._breaker = breaker
 
-    def chat(self, messages, tools=None, system=None, max_tokens=4096, temperature=None):
+    def chat(
+        self,
+        messages,
+        tools=None,
+        system=None,
+        max_tokens=4096,
+        temperature=None,
+        response_schema=None,
+        thinking=None,
+    ):
         from services.egress_guard import EgressBlockedError
+        from services.model_errors import is_model_gone
 
         self._breaker.allow()
         try:
@@ -253,9 +263,13 @@ class CircuitBreakingLLMProvider:
                 max_tokens=max_tokens,
                 # Only when set (LUM-1063), so an inner provider without the keyword works.
                 **({"temperature": temperature} if temperature is not None else {}),
+                **({"response_schema": response_schema} if response_schema is not None else {}),
+                **({"thinking": thinking} if thinking is not None else {}),
             )
         except Exception as exc:
-            if not isinstance(exc, EgressBlockedError):
+            # A missing model costs nothing to ask again, and an open circuit would
+            # replace its clear message with the general one.
+            if not (isinstance(exc, EgressBlockedError) or is_model_gone(exc)):
                 self._breaker.record_failure()
             raise
         self._breaker.record_success()
@@ -263,6 +277,7 @@ class CircuitBreakingLLMProvider:
 
     def chat_stream(self, messages, tools=None, system=None, max_tokens=4096, thinking=False):
         from services.egress_guard import EgressBlockedError
+        from services.model_errors import is_model_gone
 
         self._breaker.allow()
         failed = False
@@ -277,7 +292,7 @@ class CircuitBreakingLLMProvider:
                 yield event
         except Exception as exc:
             failed = True
-            if not isinstance(exc, EgressBlockedError):
+            if not (isinstance(exc, EgressBlockedError) or is_model_gone(exc)):
                 self._breaker.record_failure()
             raise
         finally:

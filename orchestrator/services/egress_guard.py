@@ -18,10 +18,10 @@ import time
 from urllib.parse import urlparse
 
 import features
-from models.privacy_mode import InstancePrivacyMode
-from services.privacy_mode import effective_privacy_mode
+from models.privacy_mode import OutboundUse
 
 import config
+from services import privacy_mode
 
 _log = logging.getLogger(__name__)
 
@@ -325,8 +325,14 @@ def _outbound_private_host_allowlist() -> frozenset[str]:
     return frozenset(p.lower() for p in parts if p)
 
 
-def _cloud_policy_allows(user_id: str | None) -> bool:
-    return effective_privacy_mode(user_id).effective == InstancePrivacyMode.ALLOW_CLOUD
+def _cloud_policy_allows(user_id: str | None, *, approved_calls: bool = False) -> bool:
+    """May the online AI hosts be reached?
+
+    ``approved_calls`` also counts the level that only lets approved text out (LUM-1125).
+    """
+    if privacy_mode.allows(user_id, OutboundUse.ONLINE_AI):
+        return True
+    return approved_calls and privacy_mode.allows(user_id, OutboundUse.ONLINE_AI_CLEANED)
 
 
 def _dynamic_ollama_hosts() -> frozenset[str]:
@@ -410,6 +416,18 @@ def _ceiling_extra_hosts() -> frozenset[str]:
     except Exception:
         _log.warning("ceiling: household SMTP host enumeration failed", exc_info=True)
 
+    # LUM-908 — the household's Home Assistant and Frigate (household tier, admin-set).
+    # A connection saved after boot needs a Core restart under the ceiling, like a mailbox.
+    try:
+        from services.house.connection import house_hosts
+
+        for host in house_hosts():
+            h = _normalise_ceiling_host(host)
+            if h:
+                extra.add(h)
+    except Exception:
+        _log.warning("ceiling: house host enumeration failed", exc_info=True)
+
     # P0 — OAuth2 token-endpoint hosts (LUM-686): folded so an on-demand access-token
     # refresh (inside oauth_egress_scope) is not self-blocked by the ceiling. Only
     # for providers whose client_id is configured; DNS-free, best-effort.
@@ -429,6 +447,7 @@ def _ceiling_extra_hosts() -> frozenset[str]:
     for env_name in (
         "STACK_CONTROL_URL",
         "STT_SIDECAR_URL",
+        "TTS_SIDECAR_URL",
         "CALENDAR_CALDAV_URL",
     ):
         _add_env_host(extra, os.environ.get(env_name))
@@ -451,12 +470,18 @@ def _ceiling_extra_hosts() -> frozenset[str]:
     return frozenset(_normalise_ceiling_host(h) or h for h in extra)
 
 
-def build_allowlist(*, user_id: str | None, for_ceiling: bool) -> frozenset[str]:
+def build_allowlist(
+    *, user_id: str | None, for_ceiling: bool, online: bool = False
+) -> frozenset[str]:
     """Return normalized hostnames/IPs permitted for outbound sockets.
 
     ``for_ceiling=True`` (LUM-571) unions in :func:`_ceiling_extra_hosts` so the
     process-wide ceiling is a superset of every scope; ``for_ceiling=False``
     (the LLM/IMAP per-call scope path) is unchanged.
+
+    ``online`` marks the scope of an online model, which is only ever reached through
+    ``services.online_call_lock``. At "Online AI, cleaned" that scope and the ceiling hold
+    the online AI hosts, or an approved question could not leave; a local model's does not.
     """
     hosts: set[str] = set(_LOOPBACK_HOSTS)
 
@@ -469,7 +494,7 @@ def build_allowlist(*, user_id: str | None, for_ceiling: bool) -> frozenset[str]
     hosts.update(_outbound_private_host_allowlist())
     hosts.update(_dynamic_ollama_hosts())
 
-    cloud_allowed = _cloud_policy_allows(user_id)
+    cloud_allowed = _cloud_policy_allows(user_id, approved_calls=for_ceiling or online)
     for name, cfg in config.get_all_models_config().items():
         adapter = cfg.get("adapter", "")
         if config.is_local_model(name):
@@ -559,14 +584,27 @@ def _reraise_if_egress_blocked(exc: BaseException, *, user_id: str | None) -> No
 class EgressGuardingLLMProvider:
     """LLMProvider decorator that enters tethered.scope() around each call."""
 
-    def __init__(self, inner, *, user_id: str | None) -> None:
+    def __init__(self, inner, *, user_id: str | None, online: bool = False) -> None:
         self._inner = inner
         self._user_id = user_id
+        self._online = online
 
-    def chat(self, messages, tools=None, system=None, max_tokens=4096, temperature=None):
+    def _allowlist(self) -> list[str]:
+        return list(build_allowlist(user_id=self._user_id, for_ceiling=False, online=self._online))
+
+    def chat(
+        self,
+        messages,
+        tools=None,
+        system=None,
+        max_tokens=4096,
+        temperature=None,
+        response_schema=None,
+        thinking=None,
+    ):
         import tethered
 
-        allow = list(build_allowlist(user_id=self._user_id, for_ceiling=False))
+        allow = self._allowlist()
         with tethered.scope(
             allow=allow,
             allow_localhost=False,
@@ -580,6 +618,8 @@ class EgressGuardingLLMProvider:
                     max_tokens=max_tokens,
                     # Only when set (LUM-1063), so an inner provider without the keyword works.
                     **({"temperature": temperature} if temperature is not None else {}),
+                    **({"response_schema": response_schema} if response_schema is not None else {}),
+                    **({"thinking": thinking} if thinking is not None else {}),
                 )
             except Exception as exc:
                 _reraise_if_egress_blocked(exc, user_id=self._user_id)
@@ -609,7 +649,7 @@ class EgressGuardingLLMProvider:
         """
         import tethered
 
-        allow = list(build_allowlist(user_id=self._user_id, for_ceiling=False))
+        allow = self._allowlist()
 
         def _scope():
             return tethered.scope(
@@ -654,8 +694,8 @@ class EgressGuardingLLMProvider:
                     close()
 
 
-def wrap_llm_provider_egress(inner, *, user_id: str | None):
+def wrap_llm_provider_egress(inner, *, user_id: str | None, online: bool = False):
     """Wrap an LLM adapter in scoped egress guarding when the flag is on."""
     if not egress_guard_enabled():
         return inner
-    return EgressGuardingLLMProvider(inner, user_id=user_id)
+    return EgressGuardingLLMProvider(inner, user_id=user_id, online=online)

@@ -1,17 +1,18 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Proptagon Pty Ltd
-"""The two files a household installs Lumogis from (LUM-980).
+"""The files a household installs Lumogis from (LUM-980).
 
 ``scripts/release/build_release_compose.py`` turns the repo's docker-compose.yml
 (which builds) into the release docker-compose.yml (which only pulls), and ships
-``docker/release/example.env`` beside it. These tests pin that contract: nothing
-built, nothing read from a checkout, stack-control told where the install folder
-is, and an example.env that agrees with .env.example and the entrypoint.
+``docker/release/example.env`` and the graphics card file beside it. These tests pin
+that contract: nothing built, nothing read from a checkout, stack-control told where
+the install folder is, and an example.env that agrees with .env.example and the entrypoint.
 """
 
 from __future__ import annotations
 
 import importlib.util
+import os
 import re
 import shutil
 import subprocess
@@ -42,6 +43,8 @@ _IMAGES = {
 _GRAPH_SERVICES = {"falkordb", "lumogis-graph"}
 # LUM-995: and this one, under the ``stt`` profile (test_release_compose_stt.py).
 _STT_SERVICES = {"lumogis-stt"}
+# LUM-56: and this one, under the ``websearch`` profile (test_release_compose_websearch.py).
+_WEBSEARCH_SERVICES = {"searxng"}
 # Release example.env values that differ from the first entry of the same key in
 # .env.example (which is empty or commented). Each key must still appear there.
 _RELEASE_ONLY_VALUES = {
@@ -54,9 +57,15 @@ _BAKED = {"./postgres/init.sql", "./docker/caddy/Caddyfile", "./docker/caddy/pre
 
 @pytest.fixture(autouse=True)
 def _overlays_beside_compose(tmp_path):
-    """The builder reads the graph overlays (LUM-989) and the speech-to-text overlay
-    (LUM-995) next to ``--compose``."""
-    for name in (*gen.GRAPH_OVERLAYS, gen.STT_OVERLAY):
+    """The builder reads the graph overlays (LUM-989), the speech-to-text overlay
+    (LUM-995) and the graphics card file next to ``--compose``."""
+    for name in (
+        *gen.GRAPH_OVERLAYS,
+        gen.STT_OVERLAY,
+        gen.WEBSEARCH_OVERLAY,
+        gen.CLEANER_OVERLAY,
+        gen.GPU_OVERLAY,
+    ):
         shutil.copyfile(_ROOT / name, tmp_path / name)
 
 
@@ -111,12 +120,11 @@ def test_release_compose_services_match_repo(generated):
     _, doc, _ = generated
     repo = _repo_services()
     kept = {n for n, s in repo.items() if not s.get("profiles")}
-    assert set(doc["services"]) == kept | _GRAPH_SERVICES | _STT_SERVICES
+    optional = _GRAPH_SERVICES | _STT_SERVICES | _WEBSEARCH_SERVICES | {"lumogis-cleaner"}
+    assert set(doc["services"]) == kept | optional
     for name, svc in doc["services"].items():
         deps = svc.get("depends_on") or {}
-        assert set(deps) <= kept | _GRAPH_SERVICES | _STT_SERVICES, (
-            f"{name} depends on a dropped service"
-        )
+        assert set(deps) <= kept | optional, f"{name} depends on a dropped service"
 
 
 def test_release_compose_stack_control_gets_host_dir(generated):
@@ -154,6 +162,148 @@ def test_release_compose_is_deterministic_and_fingerprinted(generated, tmp_path,
     printed = capsys.readouterr().out.strip()
     assert f"# lumogis-compose: {printed}" in text
     assert (out / "example.env").read_bytes() == _EXAMPLE_ENV.read_bytes()
+    assert sorted(p.name for p in out.iterdir()) == [
+        "docker-compose.gpu.yml",
+        "docker-compose.yml",
+        "example.env",
+        "update-manifest.json",
+    ]
+
+
+def test_sha256sums_lists_only_install_files():
+    """The smoke downloads four files and checks SHA256SUMS against them; a fifth
+    name (the update manifest) would fail every release after the one that adds it."""
+    text = (_ROOT / ".github" / "workflows" / "release-assets.yml").read_text(encoding="utf-8")
+    lines = [ln for ln in text.splitlines() if "> SHA256SUMS" in ln]
+    assert len(lines) == 1, lines
+    m = re.search(r"sha256sum (.+?) > SHA256SUMS", lines[0])
+    assert m and m.group(1).split() == [
+        "docker-compose.yml",
+        "example.env",
+        "docker-compose.gpu.yml",
+        "image-digests.txt",
+    ]
+
+
+def test_card_file_is_attested_staged_and_published():
+    """A listed file that is not attested, staged and uploaded never reaches a household."""
+    jobs = yaml.safe_load(
+        (_ROOT / ".github" / "workflows" / "release-assets.yml").read_text(encoding="utf-8")
+    )["jobs"]
+    path = "dist/release/docker-compose.gpu.yml"
+    stage = {s.get("name", s.get("uses", "")): s for s in jobs["stage"]["steps"]}
+    assert path in stage["Attest the install files"]["with"]["subject-path"].split()
+    staged = next(s for n, s in stage.items() if "upload-artifact" in str(s.get("uses", n)))
+    assert path in staged["with"]["path"].split()
+    upload = next(
+        s for s in jobs["publish"]["steps"] if s.get("name") == "Upload the files to the Release"
+    )
+    assert path in upload["run"].split()
+    assert "gpu-file" in jobs["smoke"]["with"]["expect"].split(",")
+
+
+# ---------------------------------------------------------------------------
+# docker-compose.gpu.yml
+# ---------------------------------------------------------------------------
+
+
+def test_card_file_is_released_as_written_under_a_header(generated):
+    out, _, _ = generated
+    released = (out / "docker-compose.gpu.yml").read_text(encoding="utf-8")
+    source = (_ROOT / "docker-compose.gpu.yml").read_text(encoding="utf-8")
+    assert released == gen.GPU_HEADER + source
+    assert gen.GPU_HEADER.count("\n") == 2
+    assert all(line.startswith("#") for line in gen.GPU_HEADER.splitlines())
+
+
+@pytest.mark.parametrize(
+    "overlay, reason",
+    [
+        ({"services": {"ollama": {"image": "x"}}}, "must not set image"),
+        ({"services": {"ollama": {"build": "."}}}, "must not set build"),
+        ({"services": {"ollama": {"volumes": ["x:/x"]}}}, "must not set volumes"),
+        ({"services": {"newthing": {"environment": {}}}}, "not in the release file"),
+        ({"services": {}, "volumes": {"x": None}}, "top-level 'volumes'"),
+    ],
+)
+def test_check_rejects_a_card_file_that_brings_something(tmp_path, capsys, overlay, reason):
+    shutil.copyfile(_ROOT / "docker-compose.yml", tmp_path / "docker-compose.yml")
+    (tmp_path / gen.GPU_OVERLAY).write_text(yaml.safe_dump(overlay), encoding="utf-8")
+    argv = ["--compose", str(tmp_path / "docker-compose.yml"), "--out", str(tmp_path / "out")]
+    assert gen.main([*argv, "--check"]) == 1
+    assert reason in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()
+
+
+def test_a_missing_card_file_stops_the_build(tmp_path, capsys):
+    shutil.copyfile(_ROOT / "docker-compose.yml", tmp_path / "docker-compose.yml")
+    (tmp_path / gen.GPU_OVERLAY).unlink()
+    argv = ["--compose", str(tmp_path / "docker-compose.yml"), "--out", str(tmp_path / "out")]
+    assert gen.main(argv) == 2
+    assert gen.GPU_OVERLAY in capsys.readouterr().err
+
+
+_CARD_SETTINGS = {
+    "LLAMA_ARG_FIT_TARGET": "1536",
+    "OLLAMA_FLASH_ATTENTION": "1",
+    "OLLAMA_KV_CACHE_TYPE": "q8_0",
+    "OLLAMA_KEEP_ALIVE": "30m",
+}
+
+
+def _config(folder: Path, *args: str) -> dict:
+    """``docker compose config`` with only the folder's .env deciding the settings."""
+    env = {"PATH": os.environ["PATH"], "HOME": os.environ.get("HOME", "/tmp")}
+    res = subprocess.run(
+        ["docker", "compose", *args, "config"],
+        cwd=folder,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if res.returncode != 0 and "unknown command" in (res.stderr or ""):
+        pytest.skip("docker compose plugin not available")
+    assert res.returncode == 0, res.stderr
+    return yaml.safe_load(res.stdout)["services"]
+
+
+@pytest.mark.skipif(shutil.which("docker") is None, reason="docker CLI not available")
+def test_release_install_switches_the_card_on_from_env(generated, tmp_path):
+    """The documented .env line, through Compose itself."""
+    out, _, _ = generated
+    for name in ("docker-compose.yml", "docker-compose.gpu.yml"):
+        shutil.copyfile(out / name, tmp_path / name)
+    env = _EXAMPLE_ENV.read_text(encoding="utf-8")
+    line = "# COMPOSE_FILE=docker-compose.yml:docker-compose.gpu.yml"
+    assert line in env.splitlines()
+    env = env.replace(line, line[2:])
+    (tmp_path / ".env").write_text(env, encoding="utf-8")
+    services = _config(tmp_path)
+    ollama = services["ollama"]["environment"]
+    assert {k: ollama.get(k) for k in _CARD_SETTINGS} == _CARD_SETTINGS
+    assert ollama["OLLAMA_NO_CLOUD"] == "1"  # the base file's settings stay
+    assert "OLLAMA_MAX_LOADED_MODELS" not in ollama
+    assert services["ollama"]["deploy"]["resources"]["reservations"]["devices"]
+    assert services["orchestrator"]["environment"]["LUMOGIS_GRAPHICS_CARD"] == "nvidia"
+    assert "deploy" not in services["orchestrator"]
+
+    (tmp_path / ".env").write_text(
+        env + "\nOLLAMA_CARD_RESERVE_MB=900\nOLLAMA_KEEP_ALIVE=5m\n", encoding="utf-8"
+    )
+    ollama = _config(tmp_path)["ollama"]["environment"]
+    assert ollama["LLAMA_ARG_FIT_TARGET"] == "900"
+    assert ollama["OLLAMA_KEEP_ALIVE"] == "5m"
+
+
+@pytest.mark.skipif(shutil.which("docker") is None, reason="docker CLI not available")
+def test_without_the_card_file_nothing_says_there_is_a_card(generated, tmp_path):
+    out, _, _ = generated
+    shutil.copyfile(out / "docker-compose.yml", tmp_path / "docker-compose.yml")
+    (tmp_path / ".env").write_text(_EXAMPLE_ENV.read_text(encoding="utf-8"), encoding="utf-8")
+    services = _config(tmp_path)
+    assert "LUMOGIS_GRAPHICS_CARD" not in services["orchestrator"]["environment"]
+    assert not set(_CARD_SETTINGS) & set(services["ollama"]["environment"])
 
 
 def test_fingerprint_ignores_version_but_tracks_services():
@@ -311,6 +461,21 @@ def test_ghcr_overlay_covers_every_lumogis_image():
             "    pull_policy: !reset null\n"
         )
         assert block in text, name
+
+
+def test_release_compose_keeps_ollama_off_its_online_service(generated):
+    _, doc, _ = generated
+    for name, default in (
+        ("OLLAMA_NO_CLOUD", "1"),
+        ("LLAMA_ARG_CACHE_RAM", "1024"),
+        ("LLAMA_ARG_CTX_CHECKPOINTS", "4"),
+    ):
+        expected = f"${{{name}:-{default}}}"
+        assert doc["services"]["ollama"]["environment"][name] == expected
+        assert _repo_services()["ollama"]["environment"][name] == expected
+        for path in (_EXAMPLE_ENV, _ENV_EXAMPLE):
+            lines = path.read_text(encoding="utf-8").splitlines()
+            assert f"# {name}={default}" in lines, path.name
 
 
 def test_release_compose_sets_ollama_context_length(generated):

@@ -78,6 +78,16 @@ export function parseModelDownload(raw: unknown): ModelDownload | null {
  * (an older Core, `OLLAMA_SKIP_WAIT`, a bad answer, a network error).
  */
 export async function getModelDownload(): Promise<ModelDownload | null> {
+  return parseModelDownload((await readStatusBody())?.models);
+}
+
+/** LUM-1085: before setup, whether this home will start on the small model. False when unknown. */
+export async function getSmallModel(): Promise<boolean> {
+  return (await readStatusBody())?.small_model === true;
+}
+
+/** The public setup status body, or null for any failure. */
+async function readStatusBody(): Promise<{ models?: unknown; small_model?: unknown } | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), SETUP_STATUS_TIMEOUT_MS);
   try {
@@ -87,8 +97,7 @@ export async function getModelDownload(): Promise<ModelDownload | null> {
       signal: controller.signal,
     });
     if (!res.ok) return null;
-    const body = (await res.json()) as { models?: unknown };
-    return parseModelDownload(body.models);
+    return (await res.json()) as { models?: unknown; small_model?: unknown };
   } catch {
     return null;
   } finally {

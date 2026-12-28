@@ -9,6 +9,7 @@
 
 import { test, expect, type Page } from "@playwright/test";
 
+import { INSTALL_COPY } from "../../src/copy/install";
 import { resetOnboardingCompletedAt } from "./e2e-postgres";
 import {
   hasSmokeCreds,
@@ -109,6 +110,14 @@ for (const vp of VIEWPORTS) {
       await dialog.getByRole("button", { name: /^next$/i }).click({ force: true });
       // LUM-988: the phone step sits before Done (default Playwright desktop, so it shows).
       await expect(dialog.getByRole("heading", { name: "Use Lumogis on your phone" })).toBeVisible();
+      // The step's title shows at once, but its address and QR code load after it, and the
+      // centred dialog grows and moves its buttons. A forced click on Next before that lands
+      // where the button was (CI run 50431860994, both attempts), so wait for the step to settle:
+      // a QR code when an address is known, the "can't open localhost" line on a loopback page
+      // (CI opens Web at localhost, so it never draws a code: run 50442081229).
+      await expect(
+        dialog.getByRole("img", { name: /^QR code for / }).or(dialog.getByText(INSTALL_COPY.tourNoAddress)),
+      ).toBeVisible({ timeout: 15_000 });
       await dialog.getByRole("button", { name: /^next$/i }).click({ force: true });
       await expect(dialog.getByRole("heading", { name: "Done" })).toBeVisible();
 

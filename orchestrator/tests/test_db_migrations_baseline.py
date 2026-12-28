@@ -20,10 +20,12 @@ superuser (they create throwaway databases); they skip otherwise, like
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import db_migrations
 import psycopg2
+import pytest
 from tests._fresh_db import _conn_kwargs
 from tests._fresh_db import fresh_db  # noqa: F401 — fixture
 from tests._fresh_db import superuser  # noqa: F401 — fixture
@@ -212,3 +214,26 @@ def test_dry_run_reports_baseline_without_applying(fresh_db, monkeypatch, capsys
     assert db_migrations.main(["--dry-run"]) == 0
     assert "baseline would be applied" in capsys.readouterr().out
     assert not _has_table(db, "file_index")
+
+
+def test_migrations_that_commit_themselves_can_run_twice(fresh_db):
+    """A file with its own COMMIT can be applied and not yet recorded (the runner
+    records after it), so it has to survive a second run."""
+    repeated = []
+    conn = psycopg2.connect(**_conn_kwargs(fresh_db()))
+    conn.autocommit = True
+    try:
+        with conn.cursor() as cur:
+            cur.execute(_INIT_SQL.read_text(encoding="utf-8"))
+            for path in sorted(_MIGRATIONS.glob("*.sql")):
+                sql = path.read_text(encoding="utf-8")
+                cur.execute(sql)
+                if re.search(r"^\s*COMMIT\s*;", sql, re.IGNORECASE | re.MULTILINE):
+                    try:
+                        cur.execute(sql)
+                    except psycopg2.Error as exc:
+                        pytest.fail(f"{path.name} fails when run again: {exc}")
+                    repeated.append(path.name)
+    finally:
+        conn.close()
+    assert "054-connector-credentials-multi-instance.sql" in repeated

@@ -72,22 +72,24 @@ pull_rollback_registry_refs "$STATE_FILE"
 
 # The override is derived from the state file every time, so a deleted or stale
 # one cannot block a rollback (LUM-984).
+# Later (in-app update): the pinned override lives only in this shell, so a later
+# `docker compose up` (a graph toggle, a restart) starts the new images again. The
+# in-app updater puts the names back with restore_image_names (common.sh); this
+# script could do the same for checkouts.
 WRITE_OVERRIDE="$ROOT/scripts/update/write_rollback_override.py"
 write_rollback_override_from_state "$STATE_FILE" "$OVERRIDE_FILE" "$WRITE_OVERRIDE"
 compose_with_rollback_override "$OVERRIDE_FILE"
 
 log "restarting stack on previous images (compose override pinned)"
 docker compose up -d \
-  || die "starting the previous images failed (see above). Some services may already run the previous images and others the new ones; 'docker compose ps' shows which. Fix the cause and run 'make rollback' again; if data changed under the new version, restore with: make restore SNAPSHOT=<id>"
+  || die "starting the previous images failed (see above). Some services may already run the previous images and others the new ones; 'docker compose ps' shows which. Fix the cause and run 'make rollback' again; if data changed under the new version, see docs/deployment/upgrading.md, 'Putting the data back after make rollback'."
 
 # --- Health + migration gate ----------------------------------------------
 wait_for_stack_ready "$(orchestrator_health_url)" "$HEALTH_RETRIES"
 # The stack is back on the recorded images and healthy: no update is unfinished.
 finish_update_marker "$STATE_FILE"
 log "rollback complete — orchestrator healthy"
-# LUM-1021: after a rollback that crosses a migration, this restore runs the older
-# restore.sh over the newer schema, and tables the newer release added can stop
-# pg_restore --clean. Going back for Release installs restores first, with the newer
-# image's restore.sh --reset-schema (docs/deployment/upgrading.md § Going back);
-# make rollback does not have that order yet.
-log "if data changed under the new version, restore with: make restore SNAPSHOT=<id>"
+# LUM-1021: a plain `make restore` is not enough after a rollback that crosses a
+# migration: tables the newer release added can stop pg_restore --clean, and `up -d`
+# would start the newer images again. The guide has the steps.
+log "if data changed under the new version, see docs/deployment/upgrading.md, 'Putting the data back after make rollback'"

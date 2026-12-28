@@ -111,6 +111,9 @@ def test_cascade_still_projects_rows_in_inprocess_without_graph_consumer(monkeyp
     monkeypatch.setattr(hooks, "fire_background", lambda ev, **k: fired.append((ev, k)))
 
     class _MS:
+        def fetch_one(self, *_a, **_k):
+            return None  # no admin has decided about the family folder
+
         def fetch_all(self, *_a, **_k):
             return [{"entity_id": "e1", "name": "Ada", "entity_type": "PERSON"}]
 

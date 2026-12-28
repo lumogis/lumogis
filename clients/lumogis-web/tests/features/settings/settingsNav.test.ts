@@ -10,6 +10,8 @@ import { describe, expect, it } from "vitest";
 
 import type { MeShellState, ShellQuery } from "../../../src/api/meShell";
 import { help } from "../../../src/copy/help";
+import { AdminStopPhrasesView } from "../../../src/features/admin/AdminStopPhrasesView";
+import { MeWontLearnView } from "../../../src/features/me/MeWontLearnView";
 import { mergeQuery } from "../../../src/features/settings/legacyQuery";
 import {
   GROUPS,
@@ -36,7 +38,6 @@ const OLD_ADMIN = [
 ].map((s) => `/admin/${s}`);
 const REMOVED_SLUGS: Record<string, string> = {
   "ai-services": "/settings/models",
-  privacy: "/settings/models",
   "search-ranking": "/settings/models",
   "data-check": "/settings/health#data-check",
   "email-labels": "/settings/email#labels",
@@ -52,6 +53,7 @@ function flags(over: Partial<MeShellState> = {}): MeShellState {
     voice_available: false,
     online_ai_allowed: false,
     knowledge_graph_on: false,
+    web_search_available: false,
     feeds_on: false,
     paperless_on: false,
     mailbox_count: 0,
@@ -60,7 +62,7 @@ function flags(over: Partial<MeShellState> = {}): MeShellState {
   };
 }
 const ready = (over: Partial<MeShellState> = {}): ShellQuery => ({ state: "ready", flags: flags(over) });
-const ALL_ON = { email_connected: true, feeds_on: true, paperless_on: true, knowledge_graph_on: true };
+const ALL_ON = { email_connected: true, feeds_on: true, paperless_on: true, knowledge_graph_on: true, speaker_linked: true, connected_apps_on: true };
 
 function rows(viewer: Viewer): string[] {
   return listedGroups(viewer).flatMap((g) => g.entries.map((e) => rowTitle(e, viewer)));
@@ -76,10 +78,10 @@ describe("settingsNav", () => {
   });
 
   it.each([
-    ["admin, all flags false", { isAdmin: true, devTools: false, shell: ready() }, 20],
-    ["admin, all flags true", { isAdmin: true, devTools: false, shell: ready(ALL_ON) }, 22],
-    ["member, all flags false", { isAdmin: false, devTools: false, shell: ready() }, 15],
-    ["member, email + KG on", { isAdmin: false, devTools: false, shell: ready({ email_connected: true, knowledge_graph_on: true }) }, 16],
+    ["admin, all flags false", { isAdmin: true, devTools: false, shell: ready() }, 24],
+    ["admin, all flags true", { isAdmin: true, devTools: false, shell: ready(ALL_ON) }, 28],
+    ["member, all flags false", { isAdmin: false, devTools: false, shell: ready() }, 16],
+    ["member, email + KG on", { isAdmin: false, devTools: false, shell: ready({ email_connected: true, knowledge_graph_on: true }) }, 17],
   ] as const)("lists the right rows for %s (%i)", (_name, viewer, count) => {
     expect(rows(viewer)).toHaveLength(count);
   });
@@ -92,7 +94,9 @@ describe("settingsNav", () => {
       "Email · Add your mailbox",
       "Feeds and web pages · Add",
       "Connected services",
-      "Connected AI apps",
+      "Web search",
+      "Home Assistant",
+      "Text cleaner",
     ]);
   });
 
@@ -107,6 +111,9 @@ describe("settingsNav", () => {
       "Connected services",
       "Connected AI apps",
       "Knowledge graph",
+      "Web search",
+      "Home Assistant",
+      "Text cleaner",
     ]);
   });
 
@@ -117,7 +124,6 @@ describe("settingsNav", () => {
       "Email",
       "Feeds and web pages · Add",
       "Connected services",
-      "Connected AI apps",
       "Knowledge graph",
     ]);
   });
@@ -139,6 +145,17 @@ describe("settingsNav", () => {
     expect(titles).not.toContain("Paperless");
     expect(titles).not.toContain("Knowledge graph");
     expect(titles.some((t) => t.includes("· Add"))).toBe(false);
+  });
+
+  it("LUM-1192: lists Connected AI apps only when the server says AI apps can connect", () => {
+    const entry = SETTINGS.find((e) => e.slug === "connected-apps")!;
+    const who = (shell?: ShellQuery): Viewer => ({ isAdmin: true, devTools: false, shell });
+    expect(isListed(entry, who(ready({ connected_apps_on: true })))).toBe(true);
+    for (const shell of [ready({ connected_apps_on: false }), ready(), { state: "loading" } as const, { state: "error" } as const, undefined]) {
+      expect(isListed(entry, who(shell)), JSON.stringify(shell)).toBe(false);
+    }
+    // Still opens from its address, so earlier keys can be removed there.
+    expect(mayOpen(entry, { isAdmin: false })).toBe(true);
   });
 
   it("sends every removed slug to its new page and section", () => {
@@ -167,8 +184,10 @@ describe("settingsNav", () => {
     expect(map["/me/email-labels"]).toBe("/settings/email#labels");
     expect(map["/me/relevance"]).toBe("/settings/email#what-matters");
     expect(map["/admin/integrity"]).toBe("/settings/health#data-check");
-    expect(map["/admin/privacy-mode"]).toBe("/settings/models");
-    expect(map["/me/privacy-mode"]).toBe("/settings/models");
+    expect(map["/admin/privacy-mode"]).toBe("/settings/privacy");
+    expect(map["/me/privacy-mode"]).toBe("/settings/privacy");
+    // LUM-1092: /settings/privacy is a page of its own now, not a removed slug.
+    expect(map["/settings/privacy"]).toBeUndefined();
     expect(map["/admin/search-settings"]).toBe("/settings/models");
     expect(map["/me/sources"]).toBe("/settings/feeds");
   });
@@ -237,5 +256,81 @@ describe("settingsNav", () => {
     expect(mayOpen(SETTINGS.find((e) => e.slug === "connected-apps")!, member)).toBe(true);
     // A page whose part is not set up still opens from its address (it is where you set it up).
     expect(mayOpen(SETTINGS.find((e) => e.slug === "knowledge-graph")!, member)).toBe(true);
+  });
+
+  it("LUM-960: Names Lumogis won't learn has a Mine list and a Household list", () => {
+    const entry = SETTINGS.find((e) => e.slug === "wont-learn")!;
+    expect(entry.scope?.mine).toBe(MeWontLearnView);
+    expect(entry.scope?.household).toBe(AdminStopPhrasesView);
+  });
+
+  it("LUM-1092: Privacy is the first row of Privacy and data for an admin and a member", () => {
+    for (const isAdmin of [true, false]) {
+      const group = listedGroups({ isAdmin, devTools: false, shell: ready() }).find((g) => g.group.id === "data");
+      expect(group?.entries[0]?.slug).toBe("privacy");
+      expect(group?.entries[0]?.title).toBe("Privacy");
+    }
+    expect(SETTINGS.find((e) => e.slug === "privacy")?.audience).toBe("everyone");
+  });
+
+  it("LUM-1038: What went online is a Privacy and data page with a Mine and a Household view", () => {
+    const entry = SETTINGS.find((e) => e.slug === "online")!;
+    expect(entry.group).toBe("data");
+    expect(entry.title).toBe("What went online");
+    expect(entry.audience).toBe("everyone");
+    expect(entry.scope).toBeDefined();
+  });
+});
+
+describe("Home Assistant page (LUM-908)", () => {
+  const entry = SETTINGS.find((e) => e.slug === "home-assistant")!;
+
+  it("is an admin-only Apps page that needs no shell flag, so an admin can set it up from nothing", () => {
+    expect(entry.group).toBe("apps");
+    expect(entry.title).toBe("Home Assistant");
+    expect(entry.audience).toBe("admin");
+    expect(entry.helpKey).toBe("homeAssistant");
+    expect(entry.requires).toBeUndefined();
+    expect(isListed(entry, { isAdmin: true, devTools: false, shell: ready() })).toBe(true);
+  });
+
+  it("a member is not shown it", () => {
+    expect(isListed(entry, { isAdmin: false, devTools: false, shell: ready() })).toBe(false);
+  });
+});
+
+describe("Web search page (LUM-56)", () => {
+  const entry = SETTINGS.find((e) => e.slug === "web-search")!;
+
+  it("is an admin-only Apps page that needs no shell flag, so an admin finds it while web search is off", () => {
+    expect(entry.group).toBe("apps");
+    expect(entry.title).toBe("Web search");
+    expect(entry.audience).toBe("admin");
+    expect(entry.helpKey).toBe("webSearch");
+    expect(entry.requires).toBeUndefined();
+    expect(isListed(entry, { isAdmin: true, devTools: false, shell: ready() })).toBe(true);
+  });
+
+  it("a member is neither shown it nor allowed to open it", () => {
+    const member: Viewer = { isAdmin: false, devTools: false, shell: ready() };
+    expect(isListed(entry, member)).toBe(false);
+    expect(mayOpen(entry, member)).toBe(false);
+  });
+});
+
+describe("Text cleaner page (LUM-1124)", () => {
+  const entry = SETTINGS.find((e) => e.slug === "text-cleaner")!;
+  const admin = (shell: ShellQuery): Viewer => ({ isAdmin: true, devTools: false, shell });
+
+  it("is listed for an admin, whatever the shell says", () => {
+    expect(isListed(entry, admin(ready()))).toBe(true);
+    expect(isListed(entry, admin({ state: "loading" }))).toBe(true);
+    expect(isListed(entry, admin({ state: "error" }))).toBe(true);
+  });
+
+  it("a member is neither shown it nor allowed to open it, whatever the shell says", () => {
+    const member: Viewer = { isAdmin: false, devTools: false, shell: ready() };
+    expect(isListed(entry, member)).toBe(false);
+    expect(mayOpen(entry, member)).toBe(false);
   });
 });

@@ -4,6 +4,7 @@
 // Document library API client (LUM-160).
 
 import type { ApiClient } from "./client";
+import type { TextSpan } from "./conversations";
 
 export type DocumentStatus = "indexing" | "indexed" | "failed";
 
@@ -50,6 +51,38 @@ export interface DocumentDetail extends DocumentSummary {
 
 export interface DocumentListResponse {
   documents: DocumentSummary[];
+  /** More rows after this page. Optional: an older server does not send it. */
+  has_more?: boolean;
+}
+
+export interface DocumentProjectRef {
+  project_id: string;
+  name: string;
+}
+
+/** One document found by name, content or both (`GET /api/v1/documents/search`). */
+export interface DocumentSearchHit {
+  document_id: number;
+  display_name: string;
+  file_path: string;
+  file_type: string;
+  scope: "personal" | "shared" | "system";
+  is_owner: boolean;
+  indexed_at: string | null;
+  matched_in: ("name" | "content")[];
+  /** Code-point offsets into `display_name`. */
+  name_highlights: TextSpan[];
+  excerpt: string;
+  /** Code-point offsets into `excerpt`. */
+  highlights: TextSpan[];
+  projects: DocumentProjectRef[];
+}
+
+export interface DocumentSearchResponse {
+  hits: DocumentSearchHit[];
+  /** True when only file names were searched. */
+  degraded: boolean;
+  reason: "embedder_not_ready" | "vector_store_unavailable" | null;
 }
 
 export interface DocumentDeleteResponse {
@@ -76,11 +109,42 @@ export function isShared(status: ShareStatus | undefined): boolean {
   return status === "shared" || status === "partial";
 }
 
+export interface ListDocumentsOptions {
+  /** LUM-1040: keep documents whose name contains this (the Library picker's search). */
+  q?: string;
+  limit?: number;
+  offset?: number;
+  /** Only documents shared with the household. */
+  shared?: boolean;
+}
+
 export async function listDocuments(
   client: ApiClient,
   signal?: AbortSignal,
+  options: ListDocumentsOptions = {},
 ): Promise<DocumentListResponse> {
-  return client.getJson<DocumentListResponse>("/api/v1/documents", { signal });
+  const query = new URLSearchParams();
+  if (options.limit !== undefined) query.set("limit", String(options.limit));
+  const q = options.q?.trim();
+  if (q) query.set("q", q);
+  if (options.offset) query.set("offset", String(options.offset));
+  if (options.shared) query.set("shared", "true");
+  const qs = query.toString();
+  return client.getJson<DocumentListResponse>(`/api/v1/documents${qs ? `?${qs}` : ""}`, {
+    signal,
+  });
+}
+
+export async function searchDocuments(
+  client: ApiClient,
+  params: { q: string; limit: number; projectId?: string },
+  signal?: AbortSignal,
+): Promise<DocumentSearchResponse> {
+  const query = new URLSearchParams({ q: params.q, limit: String(params.limit) });
+  if (params.projectId) query.set("project_id", params.projectId);
+  return client.getJson<DocumentSearchResponse>(`/api/v1/documents/search?${query.toString()}`, {
+    signal,
+  });
 }
 
 export async function getDocument(

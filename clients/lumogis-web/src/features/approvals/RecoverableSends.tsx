@@ -115,6 +115,20 @@ function OutcomeBadge({ item }: { item: RecoverableSendItem }): JSX.Element {
   }
 }
 
+/** What dismissing means. A sent mail has no Save to Drafts button to point at. */
+function dismissWarning(outcome: SendOutcomeState): string {
+  if (outcome === "sent") {
+    return "It was sent. Dismissing only removes it from this list, so the text will no longer be kept here.";
+  }
+  const what =
+    outcome === "partially_sent"
+      ? "It didn’t reach everyone"
+      : outcome === "unknown"
+        ? "It may not have been sent"
+        : "It didn’t send";
+  return `${what}, and dismissing removes it from this list, so the text will no longer be kept here. Use Save to Drafts first if you want to keep it.`;
+}
+
 /** Attachment availability, stated from what is actually still on disk. */
 function Attachments({ item }: { item: RecoverableSendItem }): JSX.Element | null {
   const { count, available, expires_at } = item.attachments;
@@ -223,6 +237,11 @@ function RecoverableSendRow({
       {item.subject ? <p className="m-0 font-medium">{item.subject}</p> : null}
 
       <OutcomeBadge item={item} />
+      {item.outcome === "partially_sent" ? (
+        <p className="m-0 text-sm text-muted-foreground">
+          A draft will go only to the addresses that did not get it.
+        </p>
+      ) : null}
 
       {/* Seeing the text is the reassurance. It is read-only and always
           present — a summary would defeat the point. */}
@@ -276,8 +295,7 @@ function RecoverableSendRow({
           <AlertDialogHeader>
             <AlertDialogTitle>Dismiss this message?</AlertDialogTitle>
             <AlertDialogDescription>
-              It didn&rsquo;t send, and dismissing removes it from this list, so the text will no
-              longer be kept here. Use Save to Drafts first if you want to keep it.
+              {dismissWarning(item.outcome as SendOutcomeState)}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

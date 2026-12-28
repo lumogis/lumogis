@@ -83,6 +83,19 @@ release_backup_lock() {
   flock -u 9 2>/dev/null || true
 }
 
+# Call only while holding the backup lock: a killed backup holds no flock, so
+# whatever is under .tmp then is its leftover. Never fails the run.
+clear_snapshot_tmp() {
+  local tmp_root
+  tmp_root="$(snapshot_tmp_dir)"
+  [[ -n "$(find "$tmp_root" -mindepth 1 -print -quit 2>/dev/null || true)" ]] || return 0
+  if find "$tmp_root" -mindepth 1 -delete; then
+    log_info "removed the leftover of an interrupted backup under $tmp_root"
+  else
+    log_warn "could not remove everything under $tmp_root"
+  fi
+}
+
 sha256_file() {
   sha256sum "$1" | awk '{print $1}'
 }
@@ -168,23 +181,24 @@ preflight_disk_headroom() {
   return 0
 }
 
+# Free space a backup needs for the databases: their size in the newest good
+# snapshot, at least 256 MiB, plus a quarter. Not the live database size: the
+# dump is compressed, so that would refuse backups that fit.
 estimate_data_usage_bytes() {
-  local total=0
-  local pg_path="${POSTGRES_DATA_PATH:-/var/lib/postgresql/data}"
-  local qdrant_path="${QDRANT_DATA_PATH:-/qdrant/storage}"
-  if [[ -d "$pg_path" ]]; then
-    pg_used="$(du -sb "$pg_path" 2>/dev/null | awk '{printf "%.0f", $1}' || echo 0)"
-    total=$((total + pg_used))
+  local floor=$((256 * 1024 * 1024)) total=0 snap_root id part bytes
+  snap_root="$(snapshots_dir)"
+  if [[ -d "$snap_root" ]]; then
+    while IFS= read -r id; do
+      [[ "$(read_manifest_field "${snap_root}/${id}/manifest.json" '.verify_status')" == "ok" ]] || continue
+      for part in postgres.dump qdrant falkordb; do
+        [[ -e "${snap_root}/${id}/${part}" ]] || continue
+        bytes="$(du -sb "${snap_root}/${id}/${part}" | awk '{printf "%.0f", $1}')"
+        total=$((total + bytes))
+      done
+      break
+    done < <(find "$snap_root" -mindepth 1 -maxdepth 1 -type d ! -name '.tmp' -printf '%f\n' | LC_ALL=C sort -r)
   fi
-  if [[ -d "$qdrant_path" ]]; then
-    q_used="$(du -sb "$qdrant_path" 2>/dev/null | awk '{printf "%.0f", $1}' || echo 0)"
-    if (( q_used > total )); then
-      total=$q_used
-    fi
-  fi
-  if (( total == 0 )); then
-    total=$((256 * 1024 * 1024))
-  fi
+  if ((total < floor)); then total=$floor; fi
   echo $((total + total / 4))
 }
 
@@ -258,25 +272,25 @@ compute_protected_snapshot_ids() {
   done
 }
 
+# Retention is count-based. After a loss the marker check (lib/marks.sh) cannot see
+# (the database and the data folder lost together, one wiped disk), good snapshots
+# rotate out over the following runs. A size-drop guard was considered and not built:
+# it needs a threshold, and a household that deletes much of its library on purpose
+# would then keep snapshots for ever (LUM-1058).
 prune_snapshots() {
   local keep_daily keep_weekly max_failed
   keep_daily="$(env_default BACKUP_KEEP_DAILY 7)"
   keep_weekly="$(env_default BACKUP_KEEP_WEEKLY 4)"
   max_failed="$(env_default BACKUP_MAX_FAILED_SNAPSHOTS 3)"
 
-  local snap_root tmp_root
+  local snap_root
   snap_root="$(snapshots_dir)"
-  tmp_root="$(snapshot_tmp_dir)"
-
-  if [[ -d "$tmp_root" ]] && [[ -n "$(ls -A "$tmp_root" 2>/dev/null || true)" ]]; then
-    log_warn "prune skipped: in-progress backup under $tmp_root"
-    return 0
-  fi
 
   if ! acquire_backup_lock; then
     log_warn "prune skipped: backup lock held"
     return 0
   fi
+  clear_snapshot_tmp
 
   local -a successful=()
   local -a failed=()
@@ -414,8 +428,7 @@ restore_quiesce_violation() {
 # would copy into the data directory while FalkorDB is still running. A running
 # engine saves its in-memory graph over the restored dump.rdb when it is stopped
 # or restarted, so the restored graph would be lost without an error (LUM-999).
-# The redis GRAPH import fallback (no data directory mounted) needs FalkorDB up,
-# so it is not refused.
+# With no data directory mounted the graph is not restored, so nothing is refused.
 restore_falkordb_violation() {
   local manifest="$1"
   [[ "$(jq -r '.stores.falkordb.skipped // false' "$manifest")" == "true" ]] && return 1

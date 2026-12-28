@@ -53,6 +53,8 @@ class WebhookEvent(str, Enum):
     NOTE_CAPTURED = "on_note_captured"
     AUDIO_TRANSCRIBED = "on_audio_transcribed"
     DOCUMENT_SHARED = "on_document_shared"
+    ENTITY_UNSHARED = "on_entity_unshared"
+    EVIDENCE_REMOVED = "on_evidence_removed"
 
 
 class DocumentIngestedPayload(BaseModel):
@@ -118,9 +120,9 @@ class SharedEntityRef(BaseModel):
     ``src_entity_id`` is the owner's personal ``entities.entity_id`` (the graph
     node the KG service sweeps incident edges from); ``proj_entity_id`` is the
     deterministic uuid5 PK of the ``scope='shared'`` projection row (the shared
-    graph node the KG service MERGEs). ``name`` / ``entity_type`` mirror the
-    projection so the KG side can materialise the node without a Postgres
-    round-trip.
+    graph node the KG service MERGEs). ``name`` / ``entity_type`` are advisory
+    since LUM-1083: the KG side reads the shared row itself and writes the row's
+    values, so a stale payload can never put an old name into the graph.
     """
 
     src_entity_id: str
@@ -142,6 +144,35 @@ class DocumentSharedPayload(BaseModel):
     user_id: str
     target_scope: Literal["shared", "system"] = "shared"
     entities: list[SharedEntityRef]
+
+
+class UnsharedEntityRef(BaseModel):
+    """One shared/system entity row an unshare removed (LUM-1083). Ids only, never names."""
+
+    src_entity_id: str  # the owner's personal entities.entity_id (published_from)
+    proj_entity_id: str  # the deleted shared row's entity_id (= the :Entity node's lumogis_id)
+
+
+class EntityUnsharedPayload(BaseModel):
+    """A shared entity row was deleted and committed; make the shared node match (LUM-1083)."""
+
+    user_id: str  # the shared row's user_id (the sharer)
+    target_scope: Literal["shared", "system"] = "shared"
+    refs: list[UnsharedEntityRef]
+
+
+class RemovedEvidenceRef(BaseModel):
+    """One item that was deleted or unshared (LUM-969). Ids only, never names."""
+
+    evidence_type: Literal["DOCUMENT", "SESSION", "NOTE", "AUDIO"]
+    evidence_id: str  # the source item's id; a document's is its file path
+
+
+class EvidenceRemovedPayload(BaseModel):
+    """An item or its household copy is gone; remove the nodes without a row (LUM-969)."""
+
+    user_id: str  # the member who owns the item
+    refs: list[RemovedEvidenceRef]
 
 
 def _require_aware_utc(v: datetime) -> datetime:
@@ -203,6 +234,8 @@ _PAYLOAD_BY_EVENT: dict[WebhookEvent, type[BaseModel]] = {
     WebhookEvent.NOTE_CAPTURED: NoteCapturedPayload,
     WebhookEvent.AUDIO_TRANSCRIBED: AudioTranscribedPayload,
     WebhookEvent.DOCUMENT_SHARED: DocumentSharedPayload,
+    WebhookEvent.ENTITY_UNSHARED: EntityUnsharedPayload,
+    WebhookEvent.EVIDENCE_REMOVED: EvidenceRemovedPayload,
 }
 """Single source of truth for envelope.payload validation.
 

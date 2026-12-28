@@ -6,43 +6,47 @@ permissions:
 on:
   pull_request:
     branches: [master, main]
-  # LUM-788 — `dev` is here because CI is free now. Every job runs on the
-  # maintainer's laptop, GitHub bills only hosted runners, so the cost policy
-  # that kept `dev` uncovered no longer applies.
-  #
-  # It mattered: `dev` sat red on `ruff format --check` from before the LUM-793
-  # merge until 2026-08-04, and nothing looked.
-  #
-  # The cost that remains is the laptop's CPU while its owner is using it. If
-  # that bites, scope the Docker-heavy lanes (doctor-integration,
-  # backup-integration, egress-containment, web-docker-build) off `dev` rather
-  # than dropping the trigger — the lint and unit lanes are the cheap ones and
-  # they catch the most.
+  # `dev` is checked on push as well: it once stayed red on `ruff format --check`
+  # for weeks because nothing looked.
   push:
     branches: [main, master, dev]
+  workflow_call:
 
 # Cancel superseded PR runs (saves Actions minutes — CI is the heaviest always-on
 # workflow); never cancel an in-flight main run so the gate stays authoritative.
 #
 # `dev` cancels too: it is the messy integration line, pushes land in bursts,
-# and a superseded run holds one of three runners for nothing. `main` and
+# and a superseded run holds a runner for nothing. `main` and
 # `master` are the release line and never cancel.
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/dev' }}
 
 jobs:
+  # The checks a published tree must pass: licences, listed folders, runner names, links.
+  # Only in a public repository, because the development tree also holds files that are
+  # never published.
+  public-tree:
+    if: github.event.repository.private == false
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - run: pip install "PyYAML>=6,<7"
+
+      - run: python scripts/check_public_tree.py .
+
   lint-and-test:
-    # LUM-788 — self-hosted runner on the maintainer's laptop. GitHub bills only
-    # hosted runners, so this job costs nothing. It is the single heaviest job in
-    # the workflow (10.0 of ~36.6 billable job-minutes per run, measured on run
-    # 30824437823), which is why it moved first.
-    #
-    # Trade-off: the laptop must be awake when a job fires. If it is not, this job
-    # QUEUES rather than fails, and the rest of the workflow still runs on hosted
-    # runners. Revert by restoring `runs-on: ubuntu-latest` — one line, no other
-    # change needed.
-    runs-on: ubuntu-latest
+    # Every job picks its runner this way: the repository variable CI_RUNNER (a JSON
+    # value, e.g. a list of labels) names a runner of our own where one is registered
+    # (LUM-788: it costs no hosted minutes); without it the job runs on GitHub's
+    # machines. With our own runner asleep, jobs QUEUE rather than fail.
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
 
     # LUM-718 — a real Postgres for orchestrator/tests/integration/. Without one
     # every test in that directory skips, and the lane reports green while
@@ -130,14 +134,29 @@ jobs:
       - name: LUM-1012 — stale CI stack sweep contract tests
         run: bash .github/scripts/test-sweep-stale-ci-stacks.sh
 
+      - name: LUM-1099 — web-e2e stack script contract tests
+        run: bash .github/scripts/test-web-e2e-stack.sh
+
       - name: LUM-1025 — web-e2e memory watchdog contract tests
         run: bash .github/scripts/test-run-with-memory-watchdog.sh
+
+      - name: ADR numbering — no new duplicate numbers
+        run: make adr-check
+
+      - name: LUM-1059 — egress proof lock contract tests
+        run: bash .github/scripts/test-with-egress-lock.sh
 
       - name: LUM-485 — backup retention prune unit test
         run: make test-backup-retention
 
+      - name: Backup free-disk estimate unit test
+        run: make test-backup-disk-estimate
+
       - name: LUM-892 — backup files store unit tests (rsync)
         run: make test-backup-files
+
+      - name: LUM-1058 — backup refuses on a wrong data folder marker
+        run: make test-backup-marks
 
       - name: LUM-999 — restore refuses while FalkorDB runs
         run: make test-backup-restore-falkordb
@@ -160,8 +179,12 @@ jobs:
           shellcheck .github/scripts/web-e2e-paths.sh
           shellcheck .github/scripts/sweep-stale-ci-stacks.sh
           shellcheck .github/scripts/test-sweep-stale-ci-stacks.sh
+          shellcheck .github/scripts/web-e2e-stack.sh
+          shellcheck .github/scripts/test-web-e2e-stack.sh
           shellcheck .github/scripts/run-with-memory-watchdog.sh
           shellcheck .github/scripts/test-run-with-memory-watchdog.sh
+          shellcheck .github/scripts/with-egress-lock.sh
+          shellcheck .github/scripts/test-with-egress-lock.sh
           shellcheck .github/scripts/test-security-audit-paths.sh
           shellcheck scripts/audit_local.sh
           shellcheck scripts/ensure_audit_venv.sh
@@ -194,7 +217,7 @@ jobs:
           pip install -r orchestrator/requirements.txt
           pip install -r orchestrator/requirements-dev.txt
           pip install -r stack-control/requirements-dev.txt
-          # lumogis-graph ships in both trees (ADR 229); the guard only covers checkouts without it.
+          # lumogis-graph ships in both trees (ADR 239); the guard only covers checkouts without it.
           if [[ -f services/lumogis-graph/requirements.txt ]]; then
             pip install -r services/lumogis-graph/requirements.txt
             pip install -r services/lumogis-graph/requirements-dev.txt
@@ -338,7 +361,8 @@ jobs:
         if: github.event_name == 'pull_request'
         run: |
           git fetch origin "${{ github.base_ref }}"
-          if grep -qE '^(clients/lumogis-mcp/|scripts/install-cursor-mcp\.sh|Makefile|tests/fixtures/coding_bank\.json|orchestrator/(mcp_server|auth)\.py|orchestrator/(services|routes)/mcp_tokens\.py)' < <(git diff --name-only "origin/${{ github.base_ref }}"...HEAD); then
+          changed="$(git -c core.quotePath=false diff --no-renames --name-only "origin/${{ github.base_ref }}"...HEAD)"
+          if grep -qE '^(clients/lumogis-mcp/|scripts/install-cursor-mcp\.sh|Makefile|tests/fixtures/coding_bank\.json|orchestrator/(mcp_server|auth)\.py|orchestrator/(services|routes)/mcp_tokens\.py|orchestrator/services/mcp_tool_runner\.py|orchestrator/models/mcp_(read|write)\.py)' <<<"$changed"; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
@@ -355,13 +379,25 @@ jobs:
           cd stack-control && python -m pytest test_main.py -q \
             --cov=. --cov-report=lcov:"$GITHUB_WORKSPACE/coverage-stack-control.lcov"
 
+      # The second run is the tests marked `integration`, on the job's FalkorDB; the
+      # first one skips them.
       - name: Test lumogis-graph
+        env:
+          FALKORDB_URL: redis://127.0.0.1:${{ job.services.falkordb.ports['6379'] }}
         run: |
           if [[ ! -f services/lumogis-graph/requirements.txt ]]; then
             echo "lumogis-graph not in checkout; skipping"
             exit 0
           fi
-          cd services/lumogis-graph && python -m pytest -q
+          cd services/lumogis-graph
+          python -m pytest -q
+          KG_INTEGRATION_FALKORDB=1 GRAPH_BACKEND=falkordb python -m pytest -q -rs -m integration
+
+      # The finders are fakes here; cleaner-image.yml runs the real models.
+      - name: Test lumogis-cleaner
+        run: |
+          python -m pip install -q regex
+          make test-cleaner
 
       # LUM-379 — report changed-line coverage via diff-cover (advisory; no --fail-under).
       # PR-only (needs a base to diff against). lcov SF paths are emitted relative to each
@@ -392,7 +428,7 @@ jobs:
         run: make exec-bit-check
 
   compose-policy:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
     steps:
       - uses: actions/checkout@v4
 
@@ -443,8 +479,15 @@ jobs:
         run: python -m pytest -p no:cacheprovider -q scripts/tests/test_check_compose_policy.py
 
   # LUM-618 — live container-network egress containment proof (Docker + Squid).
+  #
+  # After `lint-and-test` (LUM-1138): GitHub's runner makes that job a network for its service
+  # containers and keeps it for the whole job (about 30 minutes). Docker can give it
+  # 172.31.0.0/16, and then this proof can't start. `!cancelled()`: a red test must not hide this
+  # result. The same goes for `egress-guard`.
   egress-containment:
-    runs-on: ubuntu-latest
+    needs: lint-and-test
+    if: ${{ !cancelled() }}
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 20
     concurrency:
       group: egress-containment-${{ github.event.pull_request.number || github.ref }}
@@ -465,15 +508,27 @@ jobs:
         run: pip install -r orchestrator/requirements.txt -r orchestrator/requirements-dev.txt
 
       # NO `docker system prune` HERE. See the note above `doctor-integration`.
+      # The wrapper serialises this proof with `egress-guard` and removes this lane's
+      # leftovers by exact project name (LUM-1059).
+      #
+      # LUMOGIS_REQUIRE_DOCKER=1: the test skips without Docker, and a skipped lane
+      # would report green with nothing proved.
       - name: Egress containment (allowed spliced / denied refused / no-route)
-        run: make egress-containment-test
+        env:
+          LUMOGIS_REQUIRE_DOCKER: "1"
+        run: .github/scripts/with-egress-lock.sh -- make egress-containment-test
 
   # LUM-572 — Layer-1 scoped egress guard against a real container environment.
   #
-  # `if: pull_request` is deliberate. ci.yml triggers on BOTH pull_request and
-  # push-to-main, so an unguarded job charges Actions minutes twice per promotion
-  # (once on the PR, once post-merge). These lanes are Docker-heavy; the PR run is
-  # the one that can still block a bad merge, so it is the one worth paying for.
+  # Runs on every PR and push like the rest of CI (LUM-1059; self-hosted runners
+  # cost no Actions minutes, LUM-788). Every live egress proof runs through
+  # .github/scripts/with-egress-lock.sh: the proofs mount the real squid.conf,
+  # which matches sources by fixed addresses in 172.31.0.0/24, the compose
+  # projects have fixed names, and the runners share one Docker daemon. The
+  # per-ref `cancel-in-progress` below only dedups within a ref; the lock
+  # serialises across refs and jobs. Why not `concurrency.queue: max`: actionlint
+  # v1.7.12 rejects the key. Revisit when it accepts it (the lock goes, the sweep
+  # stays).
   #
   # LUMOGIS_REQUIRE_DOCKER=1 turns "Docker unavailable" into a hard failure. The
   # LUM-718/753 skip-escalation machinery is path-scoped to
@@ -481,9 +536,13 @@ jobs:
   # tree, so without this a broken runner would green this lane forever — the
   # exact failure shape these lanes exist to catch.
   egress-guard:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    needs: lint-and-test # see egress-containment
+    if: ${{ !cancelled() }}
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 30
+    env:
+      # Per-run tag (LUM-1059), the dev-lumogis-ci-<lane>-<run>-<attempt> convention.
+      EGRESS_GUARD_IMAGE: ghcr.io/lumogis/lumogis-orchestrator:dev-lumogis-ci-egress-guard-${{ github.run_id }}-${{ github.run_attempt }}
     concurrency:
       group: egress-guard-${{ github.event.pull_request.number || github.ref }}
       cancel-in-progress: true
@@ -502,14 +561,15 @@ jobs:
         with:
           context: .
           file: orchestrator/Dockerfile
-          # The name docker-compose.yml gives a local build in project `lumogis`
-          # (LUM-980), which tests/compose/docker-compose.egress-guard-test.yml defaults to.
-          tags: ghcr.io/lumogis/lumogis-orchestrator:dev-lumogis
+          # A per-run tag (LUM-1059), so two refs building at once on the shared
+          # daemon never swap images, and a checkout's own `dev-lumogis` image
+          # (LUM-980) is never overwritten. The proof reads it through ORCHESTRATOR_IMAGE.
+          tags: ${{ env.EGRESS_GUARD_IMAGE }}
           load: true
 
       # The tests run on the host and import orchestrator modules. The laptop
-      # runner's system python3 has no pytest; this job only runs on pull
-      # requests, so that went unseen until the 0.17.0 RC PR.
+      # runner's system python3 has no pytest; that went unseen while this job ran
+      # only on pull requests (until LUM-1059).
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -524,7 +584,8 @@ jobs:
       - name: Scoped egress guard (real allowlist / blocked off-list / reachable control)
         env:
           LUMOGIS_REQUIRE_DOCKER: "1"
-        run: make egress-guard-test
+          ORCHESTRATOR_IMAGE: ${{ env.EGRESS_GUARD_IMAGE }}
+        run: .github/scripts/with-egress-lock.sh -- make egress-guard-test
 
       # LUM-625/763 — the Layer-2 audit proof, now wired in.
       #
@@ -538,15 +599,23 @@ jobs:
       #
       # `!cancelled()` (not `always()`) so a failure in the guard step above does
       # not hide this lane's result — the two prove different layers and each is
-      # worth its own verdict on the PR — while a cancelled run still stops.
+      # worth its own verdict in the run — while a cancelled run still stops.
       - name: Email IMAP egress audit (spliced-to-upstream vs proxy-answered)
         if: ${{ !cancelled() }}
         env:
           LUMOGIS_REQUIRE_DOCKER: "1"
-        run: make egress-imap-test
+        run: .github/scripts/with-egress-lock.sh -- make egress-imap-test
+
+      # Remove the per-run image tag. Under the lock, so the wrapper's sweep first
+      # removes a cancelled proof's containers that still use the image. `|| true`: a
+      # lock timeout (75) or an already-missing tag never fails the job. BuildKit's
+      # layer cache does not depend on tags, so the warm build is unaffected.
+      - name: Untag the per-run orchestrator image
+        if: always()
+        run: .github/scripts/with-egress-lock.sh --wait 120 --subnet-wait 0 -- docker image rm "$EGRESS_GUARD_IMAGE" || true
 
   web-docker-build:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
     permissions:
       contents: read
       actions: write # BuildKit GHA cache export (LUM-445)
@@ -610,7 +679,7 @@ jobs:
           load: true
           set: |
             *.cache-from=type=gha
-            *.cache-to=type=gha,mode=max
+            *.cache-to=type=gha,mode=max,ignore-error=true
 
       - name: Skip web Docker build (path contract)
         if: steps.paths.outputs.should_build != 'true'
@@ -625,7 +694,7 @@ jobs:
   # only Node, and a lint failure should not wait on an image build.
   # `npm run lint` already carries --max-warnings 0 (package.json), so no flag here.
   web-checks:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 20
     concurrency:
       group: web-checks-${{ github.event.pull_request.number || github.ref }}
@@ -650,7 +719,7 @@ jobs:
       - uses: actions/setup-node@v4
         if: steps.paths.outputs.should_run == 'true'
         with:
-          node-version: "22"
+          node-version: "24"
           cache: npm
           cache-dependency-path: clients/lumogis-web/package-lock.json
 
@@ -697,8 +766,11 @@ jobs:
           echo 'No Lumogis Web paths changed; lint, vitest, build and verify:pwa-dist were not run.' >>"$GITHUB_STEP_SUMMARY"
 
   openapi-check:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: read # reads the pull request's labels
     concurrency:
       group: openapi-check-${{ github.event.pull_request.number || github.ref }}
       cancel-in-progress: true
@@ -737,7 +809,7 @@ jobs:
       - uses: actions/setup-node@v4
         if: steps.paths.outputs.should_run == 'true'
         with:
-          node-version: "20"
+          node-version: "24"
 
       - name: Install web deps and run OpenAPI check
         # LUM-874: install into the runner's on-disk temp dir, not the VM's
@@ -773,8 +845,21 @@ jobs:
           # LUM-312 — post burn-in: tightened from ERR to WARN so potential-breaking
           # (WARN-level) findings also fail CI, not just definite breaking changes.
           OPENAPI_BREAKING_FAIL_ON: WARN
+          # On a push, and on a pull request into `dev`, the findings are listed and the check
+          # stays green; a pull request into a release branch turns red (see the script).
+          OPENAPI_BREAKING_REPORT_ONLY: ${{ (github.event_name == 'push' || github.base_ref == 'dev') && '1' || '' }}
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number || '' }}
         run: |
           set -euo pipefail
+          # An intended breaking change: the label `api-change-ok` on the pull request makes
+          # the findings report-only. Read live, so "Re-run jobs" sees a label added later.
+          # If the labels can't be read, the check stays red.
+          if [[ -n "$PR_NUMBER" ]] && curl -fsS -H "Authorization: Bearer $GH_TOKEN" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/labels?per_page=100" \
+              | python3 -I -c 'import json, sys; sys.exit(not any(x["name"] == "api-change-ok" for x in json.load(sys.stdin)))'; then
+            export OPENAPI_BREAKING_REPORT_ONLY=1
+          fi
           FIXDIR="scripts/fixtures/openapi-breaking-check"
           oasdiff breaking "$FIXDIR/base.json" "$FIXDIR/after-compatible.json" --format githubactions --fail-on ERR
           set +e
@@ -854,7 +939,7 @@ jobs:
           exit 0
 
   doctor-integration:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 25
     # LUM-1012 follow-up (in-code): this job has the same shape backup-integration had before
     # LUM-1012 (fixed project `lumogis-test`, per-ref concurrency), so a dev and a main run can
@@ -919,7 +1004,7 @@ jobs:
       #   1. It destroys the layer cache before every build, so this job rebuilt
       #      the orchestrator image from zero and spent 25 minutes re-downloading
       #      torch (526 MB) over a domestic uplink before being cancelled.
-      #   2. The three runners share ONE Docker daemon. `egress-containment`
+      #   2. The runners share ONE Docker daemon. `egress-containment`
       #      pruned at 15:10:20 while `backup-integration` was mid-pull, and that
       #      job died on `failed commit on ref "layer-sha256:...": no such file
       #      or directory` — containerd's ingest directory deleted underneath it.
@@ -976,7 +1061,7 @@ jobs:
           exit 0
 
   backup-integration:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 45
     env:
       # LUM-1012: one compose project per run; `lumogis-ci-` is reserved for CI (stale sweep below).
@@ -1093,7 +1178,7 @@ jobs:
           exit 0
 
   security-audit:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 25
     concurrency:
       group: security-audit-${{ github.event.pull_request.number || github.ref }}
@@ -1131,7 +1216,7 @@ jobs:
       - uses: actions/setup-node@v4
         if: steps.paths.outputs.should_run == 'true'
         with:
-          node-version: "20"
+          node-version: "24"
 
       - name: Install tools and run dependency audit (blocking)
         # LUM-874: install into the runner's on-disk temp dir, not the VM's
@@ -1146,6 +1231,11 @@ jobs:
           cd clients/lumogis-web && npm ci
           cd "$GITHUB_WORKSPACE"
           make audit-local || (echo "retry: make audit-local" && sleep 5 && make audit-local)
+
+      # Not gated by path: every run checks the dates of the shipped online models.
+      - name: Online model dates
+        if: ${{ !cancelled() }}
+        run: python3 scripts/check_online_models.py
 
       - name: Bandit orchestrator (advisory)
         if: steps.paths.outputs.should_run == 'true'
@@ -1204,3 +1294,41 @@ jobs:
         run: |
           echo 'SKIP_SECURITY_AUDIT: no paths matched contract'
           exit 0
+
+  # The one result a pull request must have. It names every other job, so a new job is
+  # added here too (a test compares the two). Only public-tree may be skipped, and only
+  # in a private repository.
+  ci-ok:
+    if: always()
+    needs:
+      - public-tree
+      - lint-and-test
+      - compose-policy
+      - egress-containment
+      - egress-guard
+      - web-docker-build
+      - web-checks
+      - openapi-check
+      - doctor-integration
+      - backup-integration
+      - security-audit
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
+    timeout-minutes: 5
+    steps:
+      - name: Every job passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+
+          bad = []
+          for job, need in json.loads(os.environ["NEEDS"]).items():
+              result = need["result"]
+              private_skip = job == "public-tree" and os.environ["PRIVATE"] == "true"
+              if result != "success" and not (private_skip and result == "skipped"):
+                  bad.append(f"{job}: {result}")
+          if bad:
+              sys.exit("::error::not every job passed: " + ", ".join(bad))
+          PY

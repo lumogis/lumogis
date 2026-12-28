@@ -17,6 +17,7 @@ headings, list items, tables or pages; nothing leaves that document.
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 
 from models.ingest import DocElement
 from models.ingest import ExtractResult
@@ -49,21 +50,43 @@ _TABLE_SEP_CELL_RE = re.compile(r"^:?-{3,}:?$")
 def extract_elements(path: str, ext: str) -> ExtractResult:
     """Run the extractor registered for ``ext`` and normalise its result.
 
+    No zero character from any reader gets past here, so none reaches the index.
+
     Raises ``KeyError`` when no extractor is registered (as a direct registry
     lookup would) and ``TypeError`` for an unsupported return type.
     """
     fn = config.get_extractors()[ext]
     result = fn(path)
     if isinstance(result, ExtractResult):
-        return result
+        return replace(result, elements=_without_zero_characters(result.elements))
     if isinstance(result, str):
         return ExtractResult(elements=elements_from_text(result))
     if isinstance(result, list):
         for item in result:
             if not isinstance(item, DocElement):
                 raise TypeError(f"extractor returned a list containing {type(item).__name__}")
-        return ExtractResult(elements=list(result))
+        return ExtractResult(elements=_without_zero_characters(result))
     raise TypeError(f"extractor returned {type(result).__name__}")
+
+
+def _without_zero_characters(elements) -> list[DocElement]:
+    """For elements an extractor built itself; only one that holds such a character is remade."""
+    out: list[DocElement] = []
+    for el in elements:
+        rows = el.rows or ()
+        if "\x00" not in el.text and not any("\x00" in str(c) for row in rows for c in row):
+            out.append(el)
+            continue
+        text = el.text.replace("\x00", "")
+        # Left without text: dropped, as ``DocElement`` refuses a blank heading.
+        if el.kind != "table" and not text.strip():
+            continue
+        out.append(replace(el, text=text, rows=None if el.rows is None else _clean_rows(rows)))
+    return out
+
+
+def _clean_rows(rows) -> tuple[tuple[str, ...], ...]:
+    return tuple(tuple(str(c).replace("\x00", "") for c in row) for row in rows)
 
 
 # ---------------------------------------------------------------------------
@@ -227,7 +250,8 @@ def elements_from_text(text: str) -> list[DocElement]:
     ``\\f`` starts the next page. Pages count from 1 **only if** the text holds a
     form feed, else ``page`` is ``None``.
     """
-    if not text or not text.strip():
+    text = (text or "").replace("\x00", "")
+    if not text.strip():
         return []
     if "\f" not in text:
         return _parse_segment(text, None)

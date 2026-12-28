@@ -14,6 +14,7 @@ POST /permissions/{connector}/elevate — explicit routine Do elevation
 
 import logging
 
+from actions.executor import is_hard_limited
 from auth import UserContext
 from authz import require_user
 from fastapi import APIRouter
@@ -25,16 +26,6 @@ from pydantic import BaseModel
 _log = logging.getLogger(__name__)
 
 router = APIRouter(tags=["actions"])
-
-_HARD_LIMITED = frozenset(
-    {
-        "financial_transaction",
-        "mass_communication",
-        "permanent_deletion",
-        "first_contact",
-        "code_commit",
-    }
-)
 
 
 class ElevateRequest(BaseModel):
@@ -171,13 +162,10 @@ def elevate_permission(
     action_type) triple. Now gated by ``require_user`` and the
     elevation is recorded against the calling user's row.
     """
-    if body.action_type in _HARD_LIMITED:
+    if is_hard_limited(body.action_type):
         raise HTTPException(
             status_code=403,
-            detail=(
-                f"Action type {body.action_type!r} can never be elevated to routine Do. "
-                f"Hard-limited types: {sorted(_HARD_LIMITED)}"
-            ),
+            detail=f"Action type {body.action_type!r} can never be elevated to routine Do.",
         )
     from permissions import elevate_to_routine
 

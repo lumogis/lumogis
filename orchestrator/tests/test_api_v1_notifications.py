@@ -144,6 +144,13 @@ class _NotifyStore:
             self.rows.append(row)
             return {"id": row["id"]}
 
+        if ql.startswith("delete from webpush_subscriptions where user_id = %s and endpoint = %s"):
+            for i, r in enumerate(self.rows):
+                if str(r["user_id"]) == str(p[0]) and r["endpoint"] == p[1]:
+                    self.deleted.append(r["id"])
+                    return self.rows.pop(i)
+            return None
+
         if ql.startswith("delete from webpush_subscriptions where id ="):
             if len(p) >= 2 and "and user_id" in ql:
                 for i, r in enumerate(self.rows):
@@ -585,3 +592,64 @@ def test_subscribe_idempotent_explicit_prefs_overrides(
     assert int(r["id"]) == int(first["id"])
     assert r["notify_on_signals"] is False
     assert r["notify_on_shared_scope"] is False
+
+
+def _delete_by_endpoint(client, endpoint: str, headers: dict | None = None):
+    return client.request(
+        "DELETE",
+        "/api/v1/notifications/subscriptions",
+        json={"endpoint": endpoint},
+        headers=headers or {},
+    )
+
+
+def test_unsubscribe_by_endpoint_returns_the_removed_row_without_secrets(
+    client, webpush_env, notify_store
+):
+    sub = {**VALID_SUB, "notify_on_signals": True, "notify_on_shared_scope": False}
+    created = client.post("/api/v1/notifications/subscribe", json=sub).json()
+    resp = _delete_by_endpoint(client, VALID_SUB["endpoint"])
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["id"] == created["id"]
+    assert body["notify_on_signals"] is True
+    assert body["notify_on_shared_scope"] is False
+    assert body["endpoint_origin"] == "https://push.example.com"
+    assert "/abc" not in json.dumps(body)
+    assert notify_store.rows == []
+
+
+def test_unsubscribe_by_endpoint_normalises_like_subscribe(client, webpush_env, notify_store):
+    # Both sides go through AnyHttpUrl, which adds the slash and lower-cases the host.
+    raw = "https://Push.Example.com"
+    client.post("/api/v1/notifications/subscribe", json={**VALID_SUB, "endpoint": raw})
+    assert _delete_by_endpoint(client, raw).status_code == 200
+    assert notify_store.rows == []
+
+
+def test_unsubscribe_by_endpoint_unknown_returns_404(client, webpush_env, notify_store):
+    resp = _delete_by_endpoint(client, "https://push.example.com/none")
+    assert resp.status_code == 404
+    assert resp.json()["detail"]["error"] == "subscription_not_found"
+
+
+def test_unsubscribe_by_endpoint_works_while_push_is_not_configured(
+    client, webpush_env, notify_store, monkeypatch
+):
+    client.post("/api/v1/notifications/subscribe", json=VALID_SUB)
+    monkeypatch.delenv("WEBPUSH_VAPID_PRIVATE_KEY")
+    assert _delete_by_endpoint(client, VALID_SUB["endpoint"]).status_code == 200
+
+
+def test_unsubscribe_by_endpoint_is_scoped_to_the_caller(
+    client, webpush_env, notify_store, monkeypatch
+) -> None:
+    h_alice = _auth_header(monkeypatch, "wp-alice-del")
+    h_bob = _auth_header(monkeypatch, "wp-bob-del")
+    client.post("/api/v1/notifications/subscribe", json=VALID_SUB, headers=h_alice)
+    client.post("/api/v1/notifications/subscribe", json=VALID_SUB, headers=h_bob)
+
+    assert _delete_by_endpoint(client, VALID_SUB["endpoint"]).status_code == 401
+    assert _delete_by_endpoint(client, VALID_SUB["endpoint"], h_bob).status_code == 200
+    assert [r["user_id"] for r in notify_store.rows] == ["wp-alice-del"]
+    assert _delete_by_endpoint(client, VALID_SUB["endpoint"], h_bob).status_code == 404

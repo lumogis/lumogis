@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from models.notifications import ChannelId
 from models.notifications import NotificationTier
 from models.notifications import NotificationType
 
@@ -25,6 +26,33 @@ TYPE_TO_TIER: dict[NotificationType, NotificationTier] = {
     # and applied by the time this fires. Marking it action-required would imply an
     # approval that does not exist, and is how a notice earns being muted.
     NotificationType.EGRESS_ALLOWLIST_WIDENED: NotificationTier.INFORMATIONAL,
+    # LUM-1038: the weekly "what went online" line. INFORMATIONAL: push (and the in-app
+    # event, which Web does not show until the notification inbox, LUM-174).
+    NotificationType.PRIVACY_WEEKLY: NotificationTier.INFORMATIONAL,
+    # LUM-907: a speaker asked an admin to approve a house command. ACTION_REQUIRED fixes the
+    # preference matrix's row; it is not a delivery guarantee (a member who switched the type off,
+    # or quiet hours, skip it).
+    NotificationType.SPEAKER_REQUEST: NotificationTier.ACTION_REQUIRED,
+    # LUM-1111: the answer was already spoken; the member may say it wasn't them.
+    NotificationType.SPEAKER_ANSWERED_YOU: NotificationTier.INFORMATIONAL,
+    # LUM-1111: an admin has to turn personal answers on again.
+    NotificationType.SPEAKER_WRONG_PERSON: NotificationTier.ACTION_REQUIRED,
+    # LUM-1149: an admin has to make a new speaker token.
+    NotificationType.SPEAKER_TOKEN_ENDED: NotificationTier.ACTION_REQUIRED,
+}
+
+# Channels a type can never use, whatever the tier default or a stored preference says.
+# The public ntfy.sh topic is readable by anyone who knows its name and Android delivery
+# runs through FCM, so a type that tells a member something about their own chats stays off
+# it. Enforced in ``preferences.is_channel_enabled_for_emit`` and mirrored in the
+# preference matrix and the PATCH validator, so all three agree.
+TYPE_EXCLUDED_CHANNELS: dict[NotificationType, frozenset[ChannelId]] = {
+    NotificationType.PRIVACY_WEEKLY: frozenset({ChannelId.NTFY}),
+    # LUM-907: the topic of an ntfy channel is public to anyone who knows its name.
+    NotificationType.SPEAKER_REQUEST: frozenset({ChannelId.NTFY}),
+    # LUM-1111: it says that a member was at home and asked something.
+    NotificationType.SPEAKER_ANSWERED_YOU: frozenset({ChannelId.NTFY}),
+    NotificationType.SPEAKER_WRONG_PERSON: frozenset({ChannelId.NTFY}),
 }
 
 NTFY_PRIORITY_BY_TIER: dict[NotificationTier, float] = {
@@ -32,6 +60,10 @@ NTFY_PRIORITY_BY_TIER: dict[NotificationTier, float] = {
     NotificationTier.ACTION_REQUIRED: 0.75,
     NotificationTier.INFORMATIONAL: 0.5,
 }
+
+
+def channel_allowed_for_type(notification_type: NotificationType, channel: ChannelId) -> bool:
+    return channel not in TYPE_EXCLUDED_CHANNELS.get(notification_type, frozenset())
 
 
 def tier_for_type(

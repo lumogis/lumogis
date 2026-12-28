@@ -450,3 +450,20 @@ def test_another_users_rule_cannot_be_deleted(store):
 
     assert mod.delete_rule("u1", "r1") is False
     assert len(store.rows) == 1
+
+
+def test_a_category_rule_covers_its_labels_but_not_unsure_mail(store, monkeypatch):
+    from services import email_taxonomy
+
+    categories = email_taxonomy.defaults()
+    everything = frozenset(c["slug"] for c in categories)
+    monkeypatch.setattr(
+        email_taxonomy,
+        "_cached",
+        lambda user_id: {"categories": categories, "enabled": everything},
+    )
+    store.rows.append(_rule(id="admin", match_type="category", match_value="admin"))
+    store.rows.append(_rule(id="people", match_type="category", match_value="family_personal"))
+
+    assert mod.matches("u1", SOURCE, from_addr="a@b.example", category="school")["id"] == "admin"
+    assert mod.matches("u1", SOURCE, from_addr="a@b.example", category="other") is None

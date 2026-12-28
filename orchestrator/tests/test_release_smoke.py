@@ -16,6 +16,7 @@ import hashlib
 import importlib.util
 import json
 import socket
+import subprocess
 import sys
 from email.parser import BytesParser
 from email.policy import HTTP
@@ -135,6 +136,10 @@ class World:
         self.entities = 3
         self.search_empty = False
         self.voice_text = "The quick brown fox jumps over the lazy dog."
+        self.speak_text = "the freezer list has peas and bread"
+        self.tts_backend = "speaches"
+        self.tts_state = "ready"
+        self.speak_status = 200
         self.jobs = ["queued", "embedding", "done"]
         self.job_stage_failed = False
         self.chat_model = "llama3.2:3b"
@@ -201,6 +206,7 @@ class World:
         ]
         (self.files / "example.env").write_text("\n".join(env) + "\n")
         (self.files / "image-digests.txt").write_text("\n".join(digest_lines) + "\n")
+        (self.files / "docker-compose.gpu.yml").write_text("services: {}\n")
         self.write_sums()
         self.bin = tmp_path / "bin"
         fakes.install_fake_tools(self.bin)
@@ -219,7 +225,14 @@ class World:
 
     def write_sums(self) -> None:
         lines = []
-        for name in ("docker-compose.yml", "example.env", "image-digests.txt"):
+        for name in (
+            "docker-compose.yml",
+            "example.env",
+            "docker-compose.gpu.yml",
+            "image-digests.txt",
+        ):
+            if not (self.files / name).exists():
+                continue
             lines.append(f"{hashlib.sha256((self.files / name).read_bytes()).hexdigest()}  {name}")
         (self.files / "SHA256SUMS").write_text("\n".join(lines) + "\n")
 
@@ -319,6 +332,7 @@ class World:
                 {
                     "status": "ok",
                     "speech_to_text": {"model_state": "ready", "backend": "whisper_sidecar"},
+                    "text_to_speech": {"model_state": self.tts_state, "backend": self.tts_backend},
                 },
             )
         )
@@ -340,9 +354,21 @@ class World:
                 },
             )
         )
-        r[("POST", "/api/v1/voice/transcribe")] = authed(
-            lambda q: (200, {"text": self.voice_text, "provider": "speaches", "model": "base.en"})
-        )
+
+        def transcribe(q):
+            body = q["body"]
+            body = body.decode("latin-1") if isinstance(body, bytes) else body
+            text = self.speak_text if "lumogis-speak" in body else self.voice_text
+            return 200, {"text": text, "provider": "speaches", "model": "base.en"}
+
+        r[("POST", "/api/v1/voice/transcribe")] = authed(transcribe)
+
+        def speak(q):
+            if self.speak_status != 200:
+                return self.speak_status, {"detail": {"code": "tts_processing_error"}}
+            return 200, b"ID3" + b"\x00" * 4096
+
+        r[("POST", "/api/v1/voice/speak")] = authed(speak)
         r[("GET", "/api/v1/auth/me")] = authed(lambda q: (200, {"email": "smoke@example.com"}))
 
         def restart(q):
@@ -351,7 +377,7 @@ class World:
 
         r[("POST", "/settings/restart")] = authed(restart)
 
-    def ctx(self, suite: str = "install", expect: str = "stt,signin,graph-switch", **kw):
+    def ctx(self, suite: str = "install", expect: str = "stt,signin,graph-switch,gpu-file", **kw):
         return smoke.Ctx(
             suite=suite,
             arch="amd64",
@@ -397,7 +423,7 @@ def test_encode_multipart_round_trips():
 
 
 def test_files_check_passes_on_matching_sums(world):
-    assert "3 files" in smoke.verify_files(world.files)
+    assert "4 files" in smoke.verify_files(world.files)
 
 
 def test_files_check_fails_on_checksum_mismatch(world):
@@ -405,6 +431,32 @@ def test_files_check_fails_on_checksum_mismatch(world):
     p.write_bytes(p.read_bytes() + b"x")
     with pytest.raises(smoke.CheckFailed, match="example.env"):
         smoke.verify_files(world.files)
+
+
+def test_files_check_requires_the_card_file_when_expected(world):
+    (world.files / "docker-compose.gpu.yml").unlink()
+    world.write_sums()
+    with pytest.raises(smoke.CheckFailed, match="docker-compose.gpu.yml not listed"):
+        smoke.verify_files(world.files, {"gpu-file"})
+    # A release from before the card file is smoked without that feature.
+    assert "3 files" in smoke.verify_files(world.files, {"stt"})
+
+
+def test_files_check_covers_the_card_file(world):
+    assert "4 files" in smoke.verify_files(world.files, {"gpu-file"})
+    (world.files / "docker-compose.gpu.yml").write_text("services: {ollama: {}}\n")
+    with pytest.raises(smoke.CheckFailed, match="docker-compose.gpu.yml differs"):
+        smoke.verify_files(world.files, {"gpu-file"})
+
+
+def test_the_suite_passes_its_expected_features_to_the_files_check(world):
+    (world.files / "docker-compose.gpu.yml").unlink()
+    world.write_sums()
+    ctx = world.ctx()
+    smoke.suite_install(ctx)
+    res = json.loads(ctx.out.read_text())
+    files = next(c for c in res["checks"] if c["id"] == "FILES-001")
+    assert files["result"] == "fail" and "docker-compose.gpu.yml" in files["detail"]
 
 
 def test_script_is_stdlib_only():
@@ -620,6 +672,43 @@ def test_voice_waits_for_model_ready_and_checks_words(world):
     assert run_install(world)["VOICE"]["result"] == "pass"
 
 
+def test_voice_speak_round_trips_lumogis_own_voice(world):
+    res = run_install(world)
+    assert res["VOICE-SPEAK"]["result"] == "pass"
+    assert "freezer" in res["VOICE-SPEAK"]["detail"]
+
+
+def test_voice_speak_not_applicable_when_off_in_example_env(world):
+    world.tts_backend = "none"
+    res = run_install(world)
+    assert res["VOICE-SPEAK"]["result"] == "na"
+    assert "off in example.env" in res["VOICE-SPEAK"]["detail"]
+
+
+def test_voice_speak_fails_when_the_round_trip_loses_the_words(world):
+    world.speak_text = "something else entirely"
+    res = run_install(world)
+    assert res["VOICE-SPEAK"]["result"] == "fail"
+    assert "round trip did not contain 'freezer'" in res["VOICE-SPEAK"]["detail"]
+
+
+def test_voice_speak_names_the_status_and_code_of_a_failed_synthesis(world):
+    world.speak_status = 503
+    res = run_install(world)
+    assert res["VOICE-SPEAK"]["result"] == "fail"
+    assert "speech synthesis failed: HTTP 503 tts_processing_error" in res["VOICE-SPEAK"]["detail"]
+
+
+def test_voice_speak_waiting_names_the_voice_download(world, monkeypatch):
+    world.tts_state = "installing"
+    ctx = world.ctx()
+    monkeypatch.setattr(ctx, "wait", lambda *a, **k: (_ for _ in ()).throw(smoke.WaitTimeout("x")))
+    ctx.status["VOICE-PROFILE"] = "pass"
+    with pytest.raises(smoke.CheckFailed) as ei:
+        smoke.voice_speak(ctx)
+    assert "voice model download did not finish" in str(ei.value)
+
+
 def test_voice_wrong_text_fails_with_text_in_detail(world):
     world.voice_text = "hello world"
     res = run_install(world)
@@ -632,6 +721,7 @@ def test_voice_na_without_stt_when_not_expected(tmp_path, monkeypatch):
         smoke.suite_install(w.ctx(expect="signin"))
         res = results(w)
         assert res["VOICE-PROFILE"]["result"] == "na" and res["VOICE"]["result"] == "na"
+        assert res["VOICE-SPEAK"]["result"] == "na"
     finally:
         w.close()
 
@@ -1233,10 +1323,9 @@ def upgrade_world(tmp_path, monkeypatch) -> World:
         env = smoke.read_env(w.work / ".env")
         if env.get("LUMOGIS_VERSION") == "0.13.1":
             return 404, {"detail": "not found"}  # 0.13.1 has no setup route
-        if env.get("AUTH_ENABLED") != "true":
-            return 200, {"needs_setup": False}
-        return 200, {"needs_setup": not w.claimed}
+        return 200, {"needs_setup": not w.claimed}  # whatever AUTH_ENABLED says (LUM-31)
 
+    w.core.routes[("GET", "/api/v1/auth/me")] = lambda q: (200, {}) if q["auth"] else (401, {})
     w.core.routes[("GET", "/api/v1/setup/status")] = setup_status
     return w
 
@@ -1330,7 +1419,7 @@ def test_going_back_restore_failure_stops_before_version_switch(tmp_path, monkey
         w.close()
 
 
-def test_upgrade_pull_keeps_sign_in_off_secrets_and_pin(tmp_path, monkeypatch):
+def test_upgrade_pull_from_sign_in_off_opens_setup_and_keeps_env(tmp_path, monkeypatch):
     w = upgrade_world(tmp_path, monkeypatch)
     try:
         ctx = w.ctx("upgrade", expect="signin", previous_dir=w.prev, previous_version="0.13.1")
@@ -1341,9 +1430,30 @@ def test_upgrade_pull_keeps_sign_in_off_secrets_and_pin(tmp_path, monkeypatch):
             w.ctx("upgrade", expect="signin", previous_dir=w.prev, previous_version="0.13.1")
         )
         res = results(w)
-        assert res["UPGRADE-PULL"]["detail"].startswith("current_version 0.14.0")
+        assert "setup open for the first account" in res["UPGRADE-PULL"]["detail"]
+        assert "without touching .env" in res["UPGRADE-SIGNIN"]["detail"]
         pulls = [a for a in w.argvs() if a[:2] == ["compose", "pull"]]
         assert pulls
+    finally:
+        w.close()
+
+
+@pytest.mark.parametrize(
+    ("path", "answer", "message"),
+    [
+        ("/api/v1/auth/me", (200, {}), "without sign-in"),
+        ("/api/v1/setup/status", (200, {"needs_setup": False}), "setup is not open"),
+    ],
+)
+def test_upgrade_from_sign_in_off_fails_when_open_or_unclaimable(
+    tmp_path, monkeypatch, path, answer, message
+):
+    w = upgrade_world(tmp_path, monkeypatch)
+    try:
+        w.core.routes[("GET", path)] = lambda q: answer
+        _, res = run_upgrade(w)
+        assert res["UPGRADE-PULL"]["result"] == "fail"
+        assert message in res["UPGRADE-PULL"]["detail"]
     finally:
         w.close()
 
@@ -1892,7 +2002,7 @@ def _own_returns(fn: ast.FunctionDef) -> list[ast.Return]:
 
 def test_every_ctx_wait_predicate_explains_itself():
     preds = _wait_predicates()
-    assert len(preds) == 11
+    assert len(preds) == 16  # the text cleaner's two (LUM-1128) are the last
     for name, fn in preds:
         returns = _own_returns(fn)
         for r in returns:
@@ -2202,3 +2312,170 @@ def test_secure_flow_probe_url_follows_compose_precedence(world, monkeypatch, pr
     _registering(world)
     run_secure(world, monkeypatch)
     assert probe.calls[0][1] == "https://runner.example"
+
+
+# ---- web search (LUM-56) -----------------------------------------------------------
+
+
+def websearch_routes(
+    w: World, *, enable=(202, {"state": "starting"}), states=("starting", "on"), config_written=True
+):
+    seq = list(states)
+
+    def status(_q):
+        state = seq.pop(0) if len(seq) > 1 else seq[0]
+        return 200, {"state": state, "failed_code": None, "config_written": config_written}
+
+    w.core.routes[("GET", "/api/v1/admin/web-search")] = status
+    w.core.routes[("POST", "/api/v1/admin/web-search/enable")] = lambda q: enable
+    w.core.routes[("POST", "/api/v1/admin/web-search/disable")] = lambda q: (
+        202,
+        {"state": "stopping"},
+    )
+
+
+def _with_searxng(w: World) -> None:
+    compose = w.files / "docker-compose.yml"
+    compose.write_text(compose.read_text() + "\n  searxng:\n    image: x\n", encoding="utf-8")
+
+
+# ---- text cleaner (LUM-1128) ---------------------------------------------------------
+
+
+def cleaner_routes(w: World, states, *, block=None):
+    seq = list(states)
+
+    def status(_q):
+        state = seq.pop(0) if len(seq) > 1 else seq[0]
+        return 200, {
+            "state": state,
+            "failed_code": None,
+            "turn_on": {"available": block is None, "block": block},
+        }
+
+    path = "/api/v1/admin/text-cleaner"
+    w.core.routes[("GET", path)] = status
+    w.core.routes[("POST", path + "/enable")] = lambda q: (202, {"state": "starting"})
+    w.core.routes[("POST", path + "/disable")] = lambda q: (202, {"state": "stopping"})
+
+
+@pytest.mark.parametrize("said,passes", [("FOUND\n", True), ("MISSED\n", False), ("", False)])
+def test_cleaner_on_wants_the_made_up_name_found(tmp_path, monkeypatch, said, passes):
+    w = graph_world(tmp_path, monkeypatch)
+    try:
+        cleaner_routes(w, ["off", "starting", "on"])
+        ctx = started_graph_ctx(w)
+        asked = []
+
+        def fake_exec(service, *argv, timeout=120):
+            asked.append((service, argv[:2]))
+            return subprocess.CompletedProcess(argv, 0, said, "")
+
+        monkeypatch.setattr(ctx.compose, "exec", fake_exec)
+        if passes:
+            assert smoke.cleaner_on(ctx).startswith("text cleaner on")
+        else:
+            with pytest.raises(smoke.CheckFailed, match="made-up name"):
+                smoke.cleaner_on(ctx)
+        assert asked == [("orchestrator", ("python", "-c"))]
+    finally:
+        w.close()
+
+
+def test_cleaner_probe_speaks_the_real_interface(monkeypatch, capsys):
+    from ports.text_cleaner import CleanItem
+
+    import config
+
+    class Cleaner:
+        def find(self, text, *, names=(), terms=(), language="auto"):
+            start = text.index("Marta Lindqvist")
+            return (CleanItem(start, start + 15, "PERSON", False),)
+
+    monkeypatch.setattr(config, "get_text_cleaner", Cleaner)
+    exec(smoke._CLEANER_PROBE, {})
+    assert capsys.readouterr().out == "FOUND\n"
+
+
+def test_cleaner_failure_and_too_little_memory(tmp_path, monkeypatch):
+    w = graph_world(tmp_path, monkeypatch)
+    try:
+        ctx = started_graph_ctx(w)
+        cleaner_routes(w, ["off", "start_failed"])
+        with pytest.raises(smoke.CheckFailed, match="start_failed"):
+            smoke.cleaner_on(ctx)
+        cleaner_routes(w, ["off"], block="low_memory")
+        with pytest.raises(smoke.NotApplicable, match="14 GB"):
+            smoke.cleaner_on(ctx)
+        cleaner_routes(w, ["stopping", "off"])
+        assert smoke.cleaner_off(ctx).startswith("text cleaner off")
+    finally:
+        w.close()
+
+
+def test_cleaner_ids_are_planned_and_not_required():
+    assert {"CLEANER-ON", "CLEANER-OFF"} <= set(smoke.PLANNED["graph"])
+    assert {"CLEANER-ON", "CLEANER-OFF"} <= smoke.NOT_REQUIRED
+
+
+def test_websearch_ids_are_planned_and_not_required():
+    assert {"WEBSEARCH-ON", "WEBSEARCH-OFF"} <= set(smoke.PLANNED["graph"])
+    assert {"WEBSEARCH-ON", "WEBSEARCH-OFF"} <= smoke.NOT_REQUIRED
+
+
+def test_websearch_on_posts_confirm_and_waits_for_the_settings_file(tmp_path, monkeypatch):
+    w = graph_world(tmp_path, monkeypatch)
+    try:
+        _with_searxng(w)
+        websearch_routes(w)
+        ctx = started_graph_ctx(w)
+        (w.work / ".env").open("a").write("COMPOSE_PROFILES=stt,websearch\n")
+        assert smoke.websearch_on(ctx).startswith("web search on")
+        enable = next(r for r in w.core.requests if r["path"].endswith("/web-search/enable"))
+        assert json.loads(enable["body"]) == {"confirm": True}
+    finally:
+        w.close()
+
+
+def test_websearch_on_fails_when_the_settings_file_is_never_written(tmp_path, monkeypatch):
+    w = graph_world(tmp_path, monkeypatch)
+    try:
+        _with_searxng(w)
+        websearch_routes(w, config_written=False)
+        ctx = started_graph_ctx(w)
+        with pytest.raises(Exception):  # the wait runs out (fake time): never "on"
+            smoke.websearch_on(ctx)
+    finally:
+        w.close()
+
+
+def test_websearch_on_refusal_is_a_failure(tmp_path, monkeypatch):
+    w = graph_world(tmp_path, monkeypatch)
+    try:
+        _with_searxng(w)
+        websearch_routes(w, enable=(409, {"detail": "busy"}))
+        ctx = started_graph_ctx(w)
+        with pytest.raises(smoke.CheckFailed, match="answered 409"):
+            smoke.websearch_on(ctx)
+    finally:
+        w.close()
+
+
+def test_websearch_na_without_searxng_in_the_staged_compose(tmp_path, monkeypatch):
+    w = graph_world(tmp_path, monkeypatch)
+    try:
+        ctx = started_graph_ctx(w)
+        with pytest.raises(smoke.NotApplicable):
+            smoke.websearch_on(ctx)
+    finally:
+        w.close()
+
+
+def test_websearch_off_waits_for_off(tmp_path, monkeypatch):
+    w = graph_world(tmp_path, monkeypatch)
+    try:
+        websearch_routes(w, states=("stopping", "off"))
+        ctx = started_graph_ctx(w)
+        assert smoke.websearch_off(ctx) == "web search off; services healthy"
+    finally:
+        w.close()

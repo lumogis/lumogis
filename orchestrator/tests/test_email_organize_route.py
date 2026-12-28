@@ -48,6 +48,8 @@ class _Store(FakeUsersStore):
             # transition and needs the value before the write. Other routes still
             # use the narrow read, so both shapes arrive here.
             return {"id": _SID, "folder_on": bool(self.src["organize_folder_enabled"])}
+        if q.startswith("select organize_label_enabled, organize_label_categories"):
+            return dict(self.src)
         return super().fetch_one(query, params)
 
     def fetch_all(self, query, params=None):
@@ -66,6 +68,7 @@ class _Store(FakeUsersStore):
             self.src["organize_label_enabled"] = p[0]
             self.src["organize_folder_enabled"] = p[1]
             self.src["organize_folder_categories"] = p[2]
+            self.src["organize_label_categories"] = p[3]
             return
         if "update sources set organize_undo_scope" in q:
             self.src["organize_undo_scope"] = p[0]
@@ -166,3 +169,39 @@ def test_log_returns_owner_entries(env):
         resp = client.get(f"/me/email-sources/{_SID}/organize/log")
     assert resp.status_code == 200
     assert resp.json()["entries"][0]["op"] == "label"
+
+
+def test_get_shows_no_list_behind_a_switch_that_is_off(env):
+    env.src.update(organize_label_categories=["school"], organize_folder_categories=["school"])
+    with _client() as client:
+        resp = client.get(f"/me/email-sources/{_SID}/organize")
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {
+        "organize_label": False,
+        "organize_label_categories": None,
+        "organize_folder": False,
+        "organize_folder_categories": [],
+        "old_folder_mails": 0,
+        "old_folder_moving": False,
+    }
+
+
+def test_get_on_unowned_source_is_404(env):
+    with _client() as client:
+        resp = client.get("/me/email-sources/99999999-9999-9999-9999-999999999999/organize")
+    assert resp.status_code == 404
+
+
+@pytest.mark.parametrize(
+    "body, stored",
+    [
+        ({"organize_label": True}, None),  # an older client: every category
+        ({"organize_label": True, "organize_label_categories": ["school", ""]}, '["school"]'),
+        ({"organize_label": False, "organize_label_categories": ["school"]}, None),
+    ],
+)
+def test_patch_label_list(env, body, stored):
+    with _client() as client:
+        resp = client.patch(f"/me/email-sources/{_SID}/organize", json=body)
+    assert resp.status_code == 202, resp.text
+    assert env.src["organize_label_categories"] == stored

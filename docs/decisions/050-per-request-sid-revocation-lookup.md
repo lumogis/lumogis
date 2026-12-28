@@ -41,3 +41,4 @@ Alternatives: unconditional DB lookup (Option 1), Bloom/Cuckoo filters, **`LISTE
 - **2026-05-17:** Draft revised during **plan review R1** — **`users.py`** / **`delete_user`** invalidation, **`_TTLSidLRU`**, exception-no-**`put`** rule; dropped **`invalidate_sid_cache_for_user`** from Decision text.
 - **2026-05-16:** Draft created in exploration — Option 2 (TTL LRU mirroring **`_TTLVersionLRU`**).
 - 2026-12-07: References reworded for the public tree (no change to the decision).
+- **2026-12-23:** Amended by [ADR 391](391-lum-955-session-family-revocation.md): the check asks whether the token's refresh family is still live, and is on by default.

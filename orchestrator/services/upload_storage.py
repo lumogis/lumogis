@@ -10,6 +10,7 @@ every ``unlink`` of a member's file passes first.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from fastapi import UploadFile
@@ -18,6 +19,10 @@ from services.media_storage import _reject_unsafe_path_component
 import config
 
 READ_CHUNK_BYTES = 1024 * 1024
+# The member folder of the time before sign-in existed, under uploads and captures.
+BEFORE_SIGN_IN_FOLDER = "default"
+CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
+_MAX_STEM_BYTES = 200
 
 
 class UploadTooLarge(Exception):
@@ -31,6 +36,17 @@ def sanitize_upload_basename(filename: str | None) -> str:
         leaf = "upload"
     _reject_unsafe_path_component(leaf, field="filename")
     return leaf
+
+
+def safe_stored_basename(filename: str | None) -> str:
+    """The sanitised leaf, without control characters and short enough for the filesystem."""
+    leaf = sanitize_upload_basename(CONTROL_CHARS.sub("", filename or ""))
+    path = Path(leaf)
+    # In bytes: 33 for the id prefix, the stem and the suffix must fit 255.
+    suffix = path.suffix.encode("utf-8")[:16].decode("utf-8", errors="ignore")
+    stem = path.stem if suffix else leaf
+    cut = stem.encode("utf-8")[:_MAX_STEM_BYTES].decode("utf-8", errors="ignore")
+    return (cut or "upload") + suffix
 
 
 def stored_upload_path(*, user_id: str, file_id: str, basename: str) -> Path:
@@ -50,6 +66,25 @@ def stored_upload_path(*, user_id: str, file_id: str, basename: str) -> Path:
     if not candidate.is_relative_to(root):
         raise ValueError(f"path traversal detected for upload destination {candidate!r}")
     return candidate
+
+
+async def read_capped(
+    file: UploadFile, *, max_bytes: int, chunk_bytes: int = READ_CHUNK_BYTES
+) -> bytes:
+    """Return the body of ``file``, holding at most ``max_bytes`` plus one chunk.
+
+    Raises ``UploadTooLarge`` once more than ``max_bytes`` have been read. This
+    bounds memory only: the multipart parser has already spooled the whole body to
+    a temporary file before a route runs.
+    """
+    chunks: list[bytes] = []
+    total = 0
+    while chunk := await file.read(chunk_bytes):
+        total += len(chunk)
+        if total > max_bytes:
+            raise UploadTooLarge(f"upload exceeds {max_bytes} bytes")
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 async def stream_to_path(
@@ -83,17 +118,43 @@ async def stream_to_path(
 
 
 def is_under_member_uploads(path: str | Path, user_id: str) -> bool:
-    """True only for a file inside ``<uploads>/<user_id>/`` after symlinks and ``..``.
+    """True only for a file that is the member's to read or delete, after symlinks and ``..``.
 
-    Called before every ``unlink`` of a stored upload, so a bad row (or a bad path)
-    can never delete anything outside the member's own folder. Never raises.
+    That is a file inside ``<uploads>/<user_id>/``, or one inside ``<uploads>/default/``
+    that no other account's row names: files uploaded before sign-in existed stayed there
+    when their rows moved to an account (LUM-31), and no account is called ``default``.
+    Pass only a path taken from a row of this member. Called before every ``unlink`` of a
+    stored upload, so a bad row (or a bad path) can never delete anything else. Never raises.
     """
     try:
         if not path:
             return False
         _reject_unsafe_path_component(user_id, field="user_id")
-        member_root = (config.resolve_uploads_path() / user_id).resolve(strict=False)
+        root = config.resolve_uploads_path()
         resolved = Path(path).resolve(strict=False)
-        return resolved != member_root and resolved.is_relative_to(member_root)
-    except (ValueError, OSError, RuntimeError, TypeError):
+        if is_inside(resolved, root / user_id):
+            return True
+        return is_inside(resolved, root / BEFORE_SIGN_IN_FOLDER) and not _named_by_another(
+            {str(path), str(resolved)}, user_id
+        )
+    except Exception:  # noqa: BLE001 - "not yours" is the safe answer, a failed lookup included
         return False
+
+
+def is_inside(resolved: Path, folder: Path) -> bool:
+    folder = folder.resolve(strict=False)
+    return resolved != folder and resolved.is_relative_to(folder)
+
+
+def _named_by_another(paths: set[str], user_id: str) -> bool:
+    """Whether a document or chat file of another account names one of ``paths``."""
+    wanted = sorted(paths)
+    return bool(
+        config.get_metadata_store().fetch_one(
+            # SCOPE-EXEMPT: existence only, so that one account cannot reach another's file.
+            "SELECT 1 AS x FROM file_index WHERE file_path = ANY(%s) AND user_id <> %s "
+            "UNION ALL SELECT 1 FROM chat_attachments "
+            "WHERE stored_path = ANY(%s) AND user_id <> %s LIMIT 1",
+            (wanted, user_id, wanted, user_id),
+        )
+    )

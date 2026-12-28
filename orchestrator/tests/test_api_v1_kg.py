@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Proptagon Pty Ltd
-"""``/api/v1/kg/*`` — entity card, related, search in every GRAPH_MODE."""
+"""``/api/v1/kg/*`` — entity card, connections, search in every GRAPH_MODE."""
 
 from __future__ import annotations
 
@@ -159,41 +159,6 @@ def test_get_entity_unknown_returns_404(client, kg_store):
     assert resp.json()["detail"]["error"] == "entity_not_found"
 
 
-def test_related_unknown_entity_returns_404(client, kg_store):
-    resp = client.get("/api/v1/kg/entities/00000000-0000-4000-8000-000000000000/related")
-    assert resp.status_code == 404
-
-
-def test_related_returns_co_occurs(client, kg_store):
-    _seed_alice(kg_store)
-    bob_id = "22222222-2222-4222-9222-222222222222"
-    kg_store.entities.append(
-        {
-            "entity_id": bob_id,
-            "name": "Bob",
-            "entity_type": "person",
-            "aliases": [],
-            "mention_count": 1,
-            "scope": "personal",
-            "user_id": "default",
-        }
-    )
-    kg_store.edges.append(
-        {
-            "a": "11111111-1111-4111-9111-111111111111",
-            "b": bob_id,
-            "w": 0.42,
-        }
-    )
-    resp = client.get("/api/v1/kg/entities/11111111-1111-4111-9111-111111111111/related")
-    assert resp.status_code == 200
-    body = resp.json()
-    assert len(body["related"]) == 1
-    assert body["related"][0]["entity_id"] == bob_id
-    assert body["related"][0]["relation"] == "CO_OCCURS"
-    assert body["related"][0]["weight"] == pytest.approx(0.42)
-
-
 def test_search_finds_substring(client, kg_store):
     _seed_alice(kg_store)
     resp = client.get("/api/v1/kg/search", params={"q": "ali"})
@@ -220,28 +185,14 @@ def graph_mode(request):
 
 
 def test_kg_routes_serve_in_every_graph_mode(client, kg_store, graph_mode):
-    """LUM-964: card, related and search answer identically in every graph mode."""
+    """LUM-964: card and search answer identically in every graph mode."""
     _seed_alice(kg_store)
-    bob_id = "22222222-2222-4222-9222-222222222222"
-    kg_store.entities.append(
-        {
-            "entity_id": bob_id,
-            "name": "Bob",
-            "entity_type": "person",
-            "aliases": [],
-            "mention_count": 1,
-            "scope": "personal",
-            "user_id": "default",
-        }
-    )
-    kg_store.edges.append({"a": "11111111-1111-4111-9111-111111111111", "b": bob_id, "w": 0.42})
     alice = "11111111-1111-4111-9111-111111111111"
 
     card = client.get(f"/api/v1/kg/entities/{alice}")
-    related = client.get(f"/api/v1/kg/entities/{alice}/related")
     search = client.get("/api/v1/kg/search", params={"q": "ali"})
 
-    for resp in (card, related, search):
+    for resp in (card, search):
         assert resp.status_code == 200
         assert "kg_unavailable" not in resp.text
     assert card.json() == {
@@ -258,12 +209,6 @@ def test_kg_routes_serve_in_every_graph_mode(client, kg_store, graph_mode):
         "version": None,
         "hidden": False,
     }
-    rel = related.json()["related"]
-    assert len(rel) == 1
-    assert rel[0]["entity_id"] == bob_id
-    assert rel[0]["name"] == "Bob"
-    assert rel[0]["relation"] == "CO_OCCURS"
-    assert rel[0]["weight"] == pytest.approx(0.42)
     found = search.json()["entities"]
     assert len(found) == 1
     assert found[0]["entity_id"] == alice
@@ -272,10 +217,9 @@ def test_kg_routes_serve_in_every_graph_mode(client, kg_store, graph_mode):
 
 def test_kg_routes_404_in_every_graph_mode(client, kg_store, graph_mode):
     missing = "00000000-0000-4000-8000-000000000000"
-    for path in (f"/api/v1/kg/entities/{missing}", f"/api/v1/kg/entities/{missing}/related"):
-        resp = client.get(path)
-        assert resp.status_code == 404
-        assert resp.json()["detail"]["error"] == "entity_not_found"
+    resp = client.get(f"/api/v1/kg/entities/{missing}")
+    assert resp.status_code == 404
+    assert resp.json()["detail"]["error"] == "entity_not_found"
 
 
 # ---------------------------------------------------------------------------
@@ -615,6 +559,32 @@ def test_patch_passes_deltas_to_service(client, kg_store, monkeypatch):
     }
 
 
+def test_patch_accepts_more_than_50_removals(client, kg_store, monkeypatch):
+    from services import entity_edit
+
+    seen = {}
+
+    def _fn(user, entity_id, **kw):
+        seen.update(kw)
+        return _row()
+
+    monkeypatch.setattr(entity_edit, "rename_entity", _fn)
+    names = [f"a{i}" for i in range(120)]
+    assert _patch(client, aliases_remove=names).status_code == 200
+    assert seen["aliases_remove"] == names
+    assert _patch(client, aliases_remove=[f"b{i}" for i in range(1000)]).status_code == 200
+
+
+def test_patch_refuses_more_than_1000_removals(client, kg_store, monkeypatch):
+    from services import entity_edit
+
+    called = []
+    monkeypatch.setattr(entity_edit, "rename_entity", lambda *a, **k: called.append(1))
+    resp = _patch(client, aliases_remove=[f"a{i}" for i in range(1001)])
+    assert resp.status_code == 422
+    assert not called
+
+
 @pytest.mark.parametrize(
     "exc_factory, status_code, code, extra",
     [
@@ -806,6 +776,7 @@ def test_card_includes_version(client, kg_store):
     [
         ("GET", "/api/v1/kg/entities", None),
         ("GET", f"/api/v1/kg/entities/{_EID}/mentions", None),
+        ("GET", f"/api/v1/kg/entities/{_EID}/connections", None),
         ("PATCH", f"/api/v1/kg/entities/{_EID}", {"name": "X", "version": 1}),
     ],
 )
@@ -818,6 +789,7 @@ def test_new_routes_401_unauthenticated(client, kg_store, monkeypatch, method, p
 
     monkeypatch.setattr(entity_browser, "list_entities", _boom)
     monkeypatch.setattr(entity_browser, "list_mentions", _boom)
+    monkeypatch.setattr(entity_browser, "list_connections", _boom)
     monkeypatch.setattr(entity_edit, "rename_entity", _boom)
     monkeypatch.setenv("AUTH_SECRET", "test-kg-lum161-secret-do-not-use-0123456789")
     monkeypatch.setenv("AUTH_ENABLED", "true")

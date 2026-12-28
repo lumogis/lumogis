@@ -309,8 +309,9 @@ for (const vp of VIEWPORTS) {
       await expect(page.getByTestId("note-card")).toHaveCount(0);
     });
 
-    test("PM6 a share opens a filled-in new note, is kept even if closed at once, and is never created twice", async ({ page }) => {
+    test("PM6 a share is saved on a tap, opens a filled-in new note, is kept even if closed at once, and is never created twice", async ({ page }) => {
       await open(page, "/capture?title=Shared%20page&text=Worth%20reading&url=https%3A%2F%2Fexample.com%2Fp");
+      await page.getByRole("button", { name: "Save note" }).click();
       await expect(page.getByLabel("Title", { exact: true })).toHaveValue("Shared page");
       await expect(page.getByLabel("Note", { exact: true })).toHaveValue("Worth reading\nhttps://example.com/p");
       await page.getByRole("button", { name: "Back" }).click();
@@ -486,6 +487,35 @@ for (const vp of VIEWPORTS) {
       await expect(page.getByRole("button", { name: /milk written offline, not synced/ })).toBeVisible();
       mock.serverDown = false;
       await context.setOffline(false);
+    });
+
+    test("PM14 the note sits in a frame like its card; Use in chat and the bar follow the text and move down as it grows", async ({
+      page,
+    }) => {
+      mock.seed({ title: "Boiler", text: "Service due every March.\nLast visit: 14 March." });
+      await open(page);
+      await page.getByRole("button", { name: /Boiler/ }).click();
+      const frame = page.getByTestId("note-frame");
+      await expect(frame).toBeVisible();
+      // The same surface as the cards: a border and a radius.
+      const look = await frame.evaluate((el) => {
+        const cs = getComputedStyle(el);
+        return { border: cs.borderTopWidth, radius: cs.borderTopLeftRadius };
+      });
+      expect(look.border).toBe("1px");
+      expect(parseFloat(look.radius)).toBeGreaterThan(0);
+      const body = page.getByLabel("Note", { exact: true });
+      const sw = page.getByRole("switch", { name: "Use in chat" });
+      const gap = async (): Promise<number> => (await sw.boundingBox())!.y - (await body.boundingBox())!.y;
+      const before = await gap();
+      // Just under a two-line body, not at the bottom of the window.
+      expect(before).toBeLessThan(260);
+      await body.press("End");
+      await body.pressSequentially("\nmore\nmore\nmore\nmore\nmore\nmore\nmore\nmore\nmore\nmore");
+      await expect.poll(gap).toBeGreaterThan(before + 150);
+      await page.getByRole("button", { name: "About Use in chat" }).click();
+      await expect(page.getByText(/For example, ask/)).toBeVisible();
+      await expectNoPageHorizontalOverflow(page);
     });
   });
 }

@@ -1,7 +1,7 @@
 # Minimal deps for running the test suite locally (no Docker required).
 #
 # Heavy runtime adapters (qdrant-client, anthropic, openai,
-# sentence-transformers, trafilatura, feedparser, caldav, pdfminer.six,
+# sentence-transformers, trafilatura, feedparser, pdfminer.six,
 # python-docx, pdf2image, pytesseract, apscheduler) are NOT listed here
 # because:
 #   - adapter stores (Qdrant, Postgres) are replaced by in-memory mocks in conftest.py
@@ -51,3 +51,9 @@ argon2-cffi>=23.1.0,<24
 # Deliberately added rather than skip-guarded — a silently skipped egress test is the
 # failure mode LUM-788 is about. Keep the pin in lockstep with requirements-core.txt.
 IMAPClient>=3.1,<4
+# Same reason for the calendar libraries: caldav dropped a package our adapter needed and
+# every calendar test stayed green, because they faked the event (LUM-1132). The tests now
+# run the real libraries. Keep in lockstep with requirements-core.txt.
+caldav>=3.7,<4
+icalendar>=7.0
+recurring-ical-events>=3.10

@@ -15,7 +15,7 @@ The **Backups** section of **Settings → Health and backups** (admins) shows th
 
 | Covered | Not covered |
 | --- | --- |
-| Database (accounts, settings, document index) | Your library folder (`INGEST_PATHS` / `FILESYSTEM_ROOT`): your own folder, back it up with your usual tools |
+| Database (accounts, settings, document index) | Your library folders, including the family folder (`INGEST_PATHS` / `FILESYSTEM_ROOT`): your own folders, back them up with your usual tools |
 | Search index | The `.env` settings file: it holds the secrets Lumogis generated on first start, including the key that decrypts saved passwords. Keep a copy, and keep the file readable only by you |
 | Knowledge graph (when on) | Downloaded AI models: downloaded again when needed |
 | Uploaded documents (`ai-workspace/uploads`) | |
@@ -25,7 +25,7 @@ The **Backups** section of **Settings → Health and backups** (admins) shows th
 
 The file copy is the workspace folder (`WORKSPACE_HOST_DIR`, default `./ai-workspace`) minus `backups/` and `mcp/`. Anything Lumogis writes under the workspace is covered; a path you moved outside it (`LUMOGIS_UPLOADS_PATH`, `LUMOGIS_INBOX_PATH`, `CAPTURE_MEDIA_ROOT`, `STOP_ENTITIES_PATH`) is listed as not covered, with its location.
 
-The stop-entities list is the phrase list an admin edits on the knowledge graph settings page. In earlier releases it lived inside the orchestrator container and was lost on every recreate; on its first boot the orchestrator copies the shipped list to `config/stop_entities.txt` once and never overwrites it after that. `make update` and `make build` first copy a list that was edited inside the old container (`make rescue-stop-entities` runs that step alone). A restore puts your list back over the shipped one, which is moved to `restore-displaced/`.
+The stop-entities list is the phrase list an admin edits under Settings → Names Lumogis won't learn, in the Household view. In earlier releases it lived inside the orchestrator container and was lost on every recreate; on its first boot the orchestrator copies the shipped list to `config/stop_entities.txt` once and never overwrites it after that. `make update` and `make build` first copy a list that was edited inside the old container (`make rescue-stop-entities` runs that step alone). A restore puts your list back over the shipped one, which is moved to `restore-displaced/`.
 
 `quarantine/` (inbox files that failed to ingest) is backed up and restored on purpose: it is household data waiting for a person, and restored files go back to `quarantine/`, never into the inbox.
 
@@ -38,7 +38,7 @@ The card also warns when documents or captures the database knows about are **mi
 | `make backup` | Run one DR snapshot now |
 | `make backup-verify` | Re-verify the latest snapshot and refresh manifest status |
 | `make backup-prune` | Apply retention (7 daily + 4 weekly successful snapshots) |
-| `make restore SNAPSHOT=YYYYMMDD-HHMMSS` | Restore a snapshot (interactive `--yes` required) |
+| `make restore SNAPSHOT=YYYYMMDD-HHMMSS` | Restore a snapshot. It starts at once, without asking you to confirm |
 
 Without `make` (an install from the release files), the same commands are `docker compose run --rm backup /scripts/backup/backup.sh run` and `docker compose run --rm --no-deps -it backup /scripts/backup/restore.sh YYYYMMDD-HHMMSS --yes`, with the orchestrator, Lumogis Web and FalkorDB stopped for a restore: see [Upgrading](../deployment/upgrading.md#backup-and-restore).
 
@@ -96,8 +96,8 @@ Captures live in `<workspace>/captures` (`ai-workspace/captures` by default). Be
 ## Restore procedure
 
 1. **Stop** `orchestrator`, `lumogis-web` and, when the knowledge graph is on, `falkordb`: `docker compose stop orchestrator lumogis-web falkordb`. Restore probes `/healthz` on the first two and pings FalkorDB, and **refuses** if any of them still responds (override only for maintainer scripts: `RESTORE_SKIP_QUIESCE=1`). FalkorDB must be stopped *before* the restore: a running FalkorDB saves its current graph over the restored `dump.rdb` when it stops, and the restored graph is lost without an error.
-2. Run `make restore SNAPSHOT=<id>` and confirm with `--yes`. It runs the backup container with `--no-deps`, so Compose does not start FalkorDB again for it; Postgres and Qdrant stay running. Restoring a snapshot an **older** release took, over a newer database, needs `--reset-schema`. Follow [Upgrading § Going back](../deployment/upgrading.md#going-back).
-3. If the snapshot manifest includes FalkorDB (not `skipped`), restore copies `dump.rdb` **even when graph is currently disabled** — match the snapshot, not today's `GRAPH_MODE`.
+2. Run `make restore SNAPSHOT=<id>`. It starts at once, without asking you to confirm. It runs the backup container with `--no-deps`, so Compose does not start FalkorDB again for it; Postgres and Qdrant stay running. Restoring a snapshot an **older** release took, over a newer database, needs `--reset-schema`. Follow [Upgrading § Going back](../deployment/upgrading.md#going-back).
+3. If the snapshot manifest includes FalkorDB (not `skipped`), restore copies `dump.rdb` **even when graph is currently disabled** — match the snapshot, not today's `GRAPH_MODE`. An install without the graph files (a git checkout without `docker-compose.falkordb.yml`) skips the graph with a warning and restores everything else.
 4. Start the stack again with `docker compose up -d`. FalkorDB loads the restored `dump.rdb` as it starts. Never *restart* a running FalkorDB to load a restored dump.
 5. Start orchestrator + web; check `/healthz` and a sample search.
 
@@ -107,9 +107,32 @@ Restore order: Postgres → Qdrant (recreate collections from manifest meta, upl
 
 A snapshot made before file backup (schema 1) restores the databases only; restore logs `snapshot holds no files` and, after the stack starts, the card warns about documents missing from disk.
 
-**Data folder markers.** Core refuses to start when a data folder it marked no longer has its `.lumogis-folder` marker, or holds another database's marker. A snapshot holds the workspace markers and the database's record of them, so restoring **the database and the workspace together, before `docker compose up -d`**, brings them back in step. If only one of the two comes back, Core refuses to start until the other does, or until you set `LUMOGIS_MOUNT_CHECK_RESET=<ids>` in `.env` for one start when you are starting fresh on purpose. A refused start changes nothing, so it is safe to run the restore after one. On a new machine the backups folder is not part of a snapshot, so Core accepts the backups folder as it finds it (it says so in its log). See [Troubleshooting](troubleshooting.md#lumogis-did-not-start-a-data-folder-does-not-look-right).
+**Data folder markers.** Core refuses to start when a data folder it marked no longer has its `.lumogis-folder` marker, or holds another database's marker. A snapshot holds the workspace markers and the database's record of them, so restoring **the database and the workspace together, before `docker compose up -d`**, brings them back in step. If only one of the two comes back, Core refuses to start until the other does, or until you set `LUMOGIS_MOUNT_CHECK_RESET=<ids>` in `.env` for one start when you are starting fresh on purpose. A refused start changes nothing, so it is safe to run the restore after one. On a new machine the backups folder is not part of a snapshot, so Core accepts the backups folder as it finds it (it says so in its log). See [Troubleshooting](troubleshooting.md#lumogis-did-not-start-a-data-folder-does-not-look-right). A backup run applies the same check before it copies anything: while Core would refuse a folder the backup can see, the backup and its clean-up stop and log the reason, and the existing snapshots are kept. The check cannot help when the database and the data folder are lost together (one wiped disk holding both): that looks like a fresh install to Core and to the backup, so copy your snapshots off the machine as well.
 
 **Backup capture notes:** FalkorDB dumps wait for `BGSAVE` and require `LASTSAVE` to advance before copying `dump.rdb`. Qdrant backup **fails** if `/collections` is unreachable (no silent empty-vector snapshot).
+
+## On a new machine
+
+1. **Install the release that took the snapshot.** `lumogis_version` in the snapshot's `manifest.json` names it. Use that release's `docker-compose.yml` (`https://github.com/lumogis/lumogis/releases/download/v<version>/docker-compose.yml`). A snapshot from a git checkout says `dev`: use the same or a newer checkout.
+2. Copy your old `.env`, and `docker-compose.override.yml` if you have one. Check the folder paths in them. For a release install, set `LUMOGIS_VERSION=<version>` in `.env`.
+3. Copy your snapshots into the backup folder (`ai-workspace/backups/snapshots/` unless `BACKUP_HOST_DIR` says otherwise).
+4. Start only the databases: `docker compose up -d --wait postgres qdrant`.
+5. Restore:
+
+   ```bash
+   docker compose run --rm --no-deps -it backup /scripts/backup/restore.sh <YYYYMMDD-HHMMSS> --yes
+   ```
+
+   The database is empty, so there is no `--reset-schema` (releases before 0.15.0 don't know it). In a git checkout newer than the snapshot, add `--reset-schema`.
+6. Start Lumogis: `docker compose up -d`. For a release install, keep `LUMOGIS_VERSION` pinned. To get updates again, which updates Lumogis to the newest release: back up (`docker compose run --rm backup /scripts/backup/backup.sh run`), set `LUMOGIS_VERSION=release`, download the current `docker-compose.yml` (`https://github.com/lumogis/lumogis/releases/latest/download/docker-compose.yml`), then directly run `docker compose pull && docker compose up -d`.
+
+A snapshot does not hold these; copy them yourself:
+
+- your library folders
+- `.env` and `docker-compose.override.yml`
+- AI models (downloaded again)
+- attachments waiting to be sent
+- LibreChat's own database, if you use it
 
 ## Legacy POST /backup
 

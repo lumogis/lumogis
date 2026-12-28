@@ -11,13 +11,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiClient } from "../../src/api/client";
 import { AccessTokenStore } from "../../src/api/tokens";
 import {
+  __resetClientStateBoundaryForTests,
+  forgetPushRestore,
+  holdsCopiedSignIn,
   isCrossTabSignOut,
+  isSessionOver,
   LAST_SIGNED_IN_USER_KEY,
+  markOwnSignIn,
+  OWN_SIGN_IN_KEY,
   pingSignedOut,
   reconcileSignedInMember,
   sessionScopedQueryClient,
   SIGNED_OUT_PING_KEY,
   TAB_OWNER_KEY,
+  PUSH_RESTORE_KEY,
+  restorePushForMember,
   teardownPushForLogout,
   wipeMemberClientState,
 } from "../../src/auth/clientStateBoundary";
@@ -28,7 +36,8 @@ import { getLastOpenConversationId, setLastOpenConversationId } from "../../src/
 import { clear as clearIdb, get as getIdb, keys as idbKeys } from "idb-keyval";
 import { createFakeCaptureServer } from "../pwa/fakeCaptureServer";
 import { jsonResponse } from "../helpers/jsonResponse";
-import { installServiceWorker, removeServiceWorker } from "../helpers/serviceWorkerStub";
+import { restorePlatform, stubPlatform } from "../helpers/platformStub";
+import { allowNotifications, installServiceWorker, removeServiceWorker } from "../helpers/serviceWorkerStub";
 
 const ME = ["auth", "me"] as const;
 const THREADS_KEY = "lumogis-chat-threads";
@@ -63,6 +72,13 @@ describe("wipeMemberClientState", () => {
     expect(await getDraft(makeCaptureDraftKey("__quickcapture__"))).toBeUndefined();
     expect(localStorage.getItem("lumogis:query-cache")).toBeNull();
     expect(localStorage.getItem("lumogis:email:activated")).toBeNull();
+  });
+
+  it("LUM-1038: removes the hide-until marker of the weekly online line", async () => {
+    localStorage.setItem("lumogis:online-week-seen", "2099-01-01T00:00:00.000Z");
+    const r = await wipeMemberClientState(newQc());
+    expect(r.complete).toBe(true);
+    expect(localStorage.getItem("lumogis:online-week-seen")).toBeNull();
   });
 
   it("LUM-994: forgets the open chat id on a sign-out wipe and on a member-switch (keep-mode) wipe", async () => {
@@ -367,7 +383,10 @@ describe("teardownPushForLogout", () => {
     return { client, calls, onAuthExpired, tokens };
   }
 
-  it("calls subscribe, then DELETE, then unsubscribe", async () => {
+  const ROW = { id: 7, notify_on_signals: true, notify_on_shared_scope: false };
+  const saved = (): unknown => JSON.parse(localStorage.getItem(PUSH_RESTORE_KEY) ?? "null");
+
+  it("sends DELETE by endpoint, then unsubscribes, and keeps the member's choices", async () => {
     const push = installServiceWorker();
     const order: string[] = [];
     push.unsubscribe.mockImplementation(async () => {
@@ -376,15 +395,19 @@ describe("teardownPushForLogout", () => {
     });
     const { client } = setup((c) => {
       order.push(`${c.method} ${c.path}`);
-      if (c.path === "/api/v1/notifications/subscribe") return jsonResponse(200, { id: 7, already_existed: true });
-      return new Response(null, { status: 204 });
+      return jsonResponse(200, ROW);
     });
     await teardownPushForLogout(client);
-    expect(order).toEqual([
-      "POST /api/v1/notifications/subscribe",
-      "DELETE /api/v1/notifications/subscriptions/7",
-      "unsubscribe",
-    ]);
+    expect(order).toEqual(["DELETE /api/v1/notifications/subscriptions", "unsubscribe"]);
+    expect(saved()).toEqual({ "u-a": { notify_on_signals: true, notify_on_shared_scope: false } });
+  });
+
+  it("remembers nothing when the member had already removed this browser in Settings (404)", async () => {
+    const push = installServiceWorker();
+    const { client } = setup(() => jsonResponse(404, {}));
+    await teardownPushForLogout(client);
+    expect(saved()).toBeNull();
+    expect(push.unsubscribe).toHaveBeenCalledTimes(1);
   });
 
   it("on a 401 refreshes once through tryRefresh and never fires onAuthExpired", async () => {
@@ -393,31 +416,29 @@ describe("teardownPushForLogout", () => {
     let ctx = setup((c) => (c.path.endsWith("/auth/refresh") ? jsonResponse(401, {}) : jsonResponse(401, {})));
     await teardownPushForLogout(ctx.client);
     expect(ctx.calls.filter((c) => c.path === "/api/v1/auth/refresh")).toHaveLength(1);
-    expect(ctx.calls.some((c) => c.method === "DELETE")).toBe(false);
+    expect(ctx.calls.filter((c) => c.method === "DELETE")).toHaveLength(1);
     expect(ctx.onAuthExpired).not.toHaveBeenCalled();
     expect(push.unsubscribe).toHaveBeenCalledTimes(1);
 
     // (b) refresh succeeds as the same member
     push = installServiceWorker();
-    let subscribes = 0;
+    let deletes = 0;
     ctx = setup((c) => {
       if (c.path === "/api/v1/auth/refresh") return jsonResponse(200, { access_token: "tok-2", user: { id: "u-a" } });
-      if (c.path === "/api/v1/notifications/subscribe") {
-        subscribes += 1;
-        return subscribes === 1 ? jsonResponse(401, {}) : jsonResponse(200, { id: 7, already_existed: true });
-      }
-      return new Response(null, { status: 204 });
+      deletes += 1;
+      return deletes === 1 ? jsonResponse(401, {}) : jsonResponse(200, ROW);
     });
     await teardownPushForLogout(ctx.client);
     expect(ctx.calls.map((c) => `${c.method} ${c.path}`)).toEqual([
-      "POST /api/v1/notifications/subscribe",
+      "DELETE /api/v1/notifications/subscriptions",
       "POST /api/v1/auth/refresh",
-      "POST /api/v1/notifications/subscribe",
-      "DELETE /api/v1/notifications/subscriptions/7",
+      "DELETE /api/v1/notifications/subscriptions",
     ]);
+    expect(saved()).toHaveProperty("u-a");
+    localStorage.removeItem(PUSH_RESTORE_KEY);
     expect(push.unsubscribe).toHaveBeenCalledTimes(1);
 
-    // (c) refresh succeeds as a DIFFERENT member: no second subscribe, no DELETE, token never stored
+    // (c) refresh succeeds as a DIFFERENT member: no second DELETE, nothing remembered, token never stored
     push = installServiceWorker();
     const seen: Array<string | null> = [];
     ctx = setup((c) => {
@@ -426,17 +447,17 @@ describe("teardownPushForLogout", () => {
     });
     ctx.tokens.subscribe(() => seen.push(ctx.tokens.get()));
     await teardownPushForLogout(ctx.client);
-    expect(ctx.calls.filter((c) => c.path === "/api/v1/notifications/subscribe")).toHaveLength(1);
-    expect(ctx.calls.some((c) => c.method === "DELETE")).toBe(false);
+    expect(ctx.calls.filter((c) => c.method === "DELETE")).toHaveLength(1);
+    expect(saved()).toBeNull();
     expect(seen).not.toContain("tok-b");
     expect(push.unsubscribe).toHaveBeenCalledTimes(1);
   });
 
-  it("skips DELETE on 503 and still unsubscribes", async () => {
+  it("a 503 remembers nothing and still unsubscribes", async () => {
     const push = installServiceWorker();
-    const { client, calls } = setup(() => jsonResponse(503, { detail: "webpush_not_configured" }));
+    const { client } = setup(() => jsonResponse(503, {}));
     await teardownPushForLogout(client);
-    expect(calls.some((c) => c.method === "DELETE")).toBe(false);
+    expect(saved()).toBeNull();
     expect(push.unsubscribe).toHaveBeenCalledTimes(1);
   });
 
@@ -470,9 +491,7 @@ describe("teardownPushForLogout", () => {
 
   it("closes shown notifications", async () => {
     const push = installServiceWorker();
-    const { client } = setup((c) =>
-      c.path.endsWith("/subscribe") ? jsonResponse(200, { id: 1, already_existed: true }) : new Response(null, { status: 204 }),
-    );
+    const { client } = setup(() => jsonResponse(200, ROW));
     await teardownPushForLogout(client);
     for (const n of push.notifications) expect(n.close).toHaveBeenCalledTimes(1);
   });
@@ -482,6 +501,204 @@ describe("teardownPushForLogout", () => {
     const { client } = setup(() => jsonResponse(500, {}));
     await teardownPushForLogout(client, { browserTimeoutMs: 30 });
     expect(push.unsubscribe).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("restorePushForMember (LUM-933)", () => {
+  const CHOICES = { notify_on_signals: true, notify_on_shared_scope: false };
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function setup(onSubscribe: (client: ApiClient) => Response = () => jsonResponse(201, { id: 1, already_existed: false })) {
+    localStorage.setItem(PUSH_RESTORE_KEY, JSON.stringify({ "u-a": CHOICES }));
+    const tokens = new AccessTokenStore();
+    tokens.set("tok");
+    const bodies: unknown[] = [];
+    const paths: string[] = [];
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(input), "http://x").pathname;
+      paths.push(path);
+      if (path.endsWith("/vapid-public-key")) return jsonResponse(200, { public_key: "AQI" });
+      bodies.push(JSON.parse(String(init?.body)));
+      return onSubscribe(client);
+    }) as typeof fetch;
+    const client: ApiClient = new ApiClient({ tokens, fetchImpl });
+    client.setSessionUserId("u-a");
+    return { client, bodies, paths };
+  }
+
+  it("subscribes again with the member's own choices and forgets the entry", async () => {
+    const push = installServiceWorker();
+    allowNotifications();
+    const { client, bodies } = setup();
+    expect(await restorePushForMember(client, "u-a")).toBe(true);
+    expect(bodies).toEqual([
+      expect.objectContaining({ endpoint: "https://push.example/e1", keys: { p256dh: "pk", auth: "ak" }, ...CHOICES }),
+    ]);
+    expect(localStorage.getItem(PUSH_RESTORE_KEY)).toBeNull();
+    expect(push.unsubscribe).not.toHaveBeenCalled();
+  });
+
+  it("a different member inherits nothing, and the first member's entry stays", async () => {
+    const push = installServiceWorker();
+    allowNotifications();
+    const { client, paths } = setup();
+    client.setSessionUserId("u-b");
+    expect(await restorePushForMember(client, "u-b")).toBe(false);
+    expect(paths).toEqual([]);
+    expect(push.subscribe).not.toHaveBeenCalled();
+    expect(localStorage.getItem(PUSH_RESTORE_KEY)).toContain("u-a");
+  });
+
+  it.each(["default", "denied"] as const)("does nothing, and never asks, while permission is %s", async (permission) => {
+    const push = installServiceWorker();
+    allowNotifications(permission);
+    const { client, paths } = setup();
+    expect(await restorePushForMember(client, "u-a")).toBe(false);
+    expect(paths).toEqual([]);
+    expect(push.subscribe).not.toHaveBeenCalled();
+  });
+
+  it("keeps the entry when the server refuses, so the next load tries again", async () => {
+    installServiceWorker();
+    allowNotifications();
+    const { client } = setup(() => jsonResponse(503, {}));
+    expect(await restorePushForMember(client, "u-a")).toBe(false);
+    expect(localStorage.getItem(PUSH_RESTORE_KEY)).toContain("u-a");
+  });
+
+  it("unsubscribes the browser when the member signs out while it runs", async () => {
+    const push = installServiceWorker();
+    allowNotifications();
+    const { client } = setup((c) => {
+      c.setSessionUserId(null);
+      return jsonResponse(201, { id: 1, already_existed: false });
+    });
+    expect(await restorePushForMember(client, "u-a")).toBe(false);
+    expect(push.unsubscribe).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a restore that is still running (LUM-933)", () => {
+  const CHOICES = { notify_on_signals: true, notify_on_shared_scope: false };
+
+  afterEach(() => {
+    __resetClientStateBoundaryForTests();
+    vi.unstubAllGlobals();
+  });
+
+  /** A's restore, held at `stage` until released (a fetch also ends when it is aborted). */
+  function heldRestore(stage: "vapid" | "worker" | "post") {
+    const push = installServiceWorker();
+    allowNotifications();
+    localStorage.setItem(PUSH_RESTORE_KEY, JSON.stringify({ "u-a": CHOICES }));
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const reached = { [stage]: false } as Record<string, boolean>;
+    const hold = async (signal?: AbortSignal | null): Promise<void> => {
+      reached[stage] = true;
+      await Promise.race([
+        gate,
+        new Promise<never>((_resolve, reject) => {
+          signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+        }),
+      ]);
+    };
+    if (stage === "worker") {
+      push.subscribe.mockImplementationOnce(async () => {
+        await hold();
+        return push.sub;
+      });
+    }
+    const posts: string[] = [];
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(input), "http://x").pathname;
+      if (path.endsWith("/vapid-public-key")) {
+        if (stage === "vapid") await hold();
+        return jsonResponse(200, { public_key: "AQI" });
+      }
+      posts.push(path);
+      if (stage === "post") await hold(init?.signal);
+      return jsonResponse(201, { id: 1, already_existed: false });
+    }) as typeof fetch;
+    const client = new ApiClient({ tokens: new AccessTokenStore(), fetchImpl });
+    client.setSessionUserId("u-a");
+    const done = restorePushForMember(client, "u-a");
+    return { push, client, posts, done, release, atStage: () => vi.waitFor(() => expect(reached[stage]).toBe(true)) };
+  }
+
+  const signInB = (client: ApiClient) => {
+    client.setSessionUserId(null);
+    return reconcileSignedInMember("u-b", {
+      queryClient: new QueryClient(),
+      previousUserIdInTab: "u-a",
+      keepQueryKey: ["auth", "me"],
+      browserTimeoutMs: 50,
+    }).then(() => client.setSessionUserId("u-b"));
+  };
+
+  it("cleans up before the next member's sign-in finishes, never after", async () => {
+    const r = heldRestore("post");
+    await r.atStage();
+    await signInB(r.client);
+    expect(r.push.unsubscribe).toHaveBeenCalled(); // A's row may exist: the browser dropped it
+    r.push.unsubscribe.mockClear(); // from here on the subscription is B's
+    r.release();
+    expect(await r.done).toBe(false);
+    expect(r.push.unsubscribe).not.toHaveBeenCalled();
+  });
+
+  it.each(["vapid", "worker"] as const)(
+    "one stuck at the %s step past the bound leaves the next member's subscription alone",
+    async (stage) => {
+      const r = heldRestore(stage);
+      await r.atStage();
+      await signInB(r.client);
+      r.push.unsubscribe.mockClear();
+      r.release();
+      expect(await r.done).toBe(false);
+      expect(r.posts).toEqual([]);
+      expect(r.push.unsubscribe).not.toHaveBeenCalled();
+    },
+  );
+
+  it("sends nothing once the member changed notifications by hand", async () => {
+    const r = heldRestore("vapid");
+    await r.atStage();
+    const forgotten = forgetPushRestore(r.client);
+    expect(localStorage.getItem(PUSH_RESTORE_KEY)).toBeNull();
+    r.release();
+    await forgotten;
+    expect(await r.done).toBe(false);
+    expect(r.posts).toEqual([]);
+  });
+
+  it("forgetPushRestore drops only the signed-in member's entry", async () => {
+    localStorage.setItem(PUSH_RESTORE_KEY, JSON.stringify({ "u-a": CHOICES, "u-b": CHOICES }));
+    const client = new ApiClient({ tokens: new AccessTokenStore() });
+    client.setSessionUserId("u-a");
+    await forgetPushRestore(client);
+    expect(JSON.parse(localStorage.getItem(PUSH_RESTORE_KEY)!)).toEqual({ "u-b": CHOICES });
+  });
+});
+
+describe("isSessionOver (LUM-933)", () => {
+  const at = { marker: "u-a", tabOwner: "u-a", ping: "p1" };
+
+  it.each([
+    ["nothing changed", at, at, false],
+    ["another member signed in", at, { ...at, marker: "u-b" }, true],
+    ["this tab was used by another member", at, { ...at, tabOwner: "u-b" }, true],
+    ["someone pressed Sign out", at, { ...at, ping: "p2" }, true],
+    ["the first Sign out on this device", { ...at, ping: null }, at, true],
+    ["the marker was cleared", at, { ...at, marker: null }, false],
+    ["an incomplete wipe left the previous member's marker", { ...at, marker: "u-b" }, { ...at, marker: "u-b" }, false],
+    ["storage was unreadable at sign-in", null, at, false],
+    ["storage is unreadable now", at, null, false],
+  ])("%s", (_name, then, now, over) => {
+    expect(isSessionOver("u-a", then, now)).toBe(over);
   });
 });
 
@@ -549,5 +766,51 @@ describe("sessionScopedQueryClient (LUM-897)", () => {
     await wipeMemberClientState(one);
     two.setQueryData(["k"], "v");
     expect(two.getQueryData(["k"])).toBe("v");
+  });
+});
+
+describe("the iPhone Home Screen app's own sign-in (LUM-1215)", () => {
+  beforeEach(() => localStorage.clear());
+  afterEach(() => restorePlatform());
+
+  it("holds a copied sign-in until one was made in the app", () => {
+    stubPlatform("iphone", { standalone: true });
+    expect(holdsCopiedSignIn()).toBe(true);
+    // The browser tab writes this one too, so it says nothing about where the sign-in was made.
+    localStorage.setItem(LAST_SIGNED_IN_USER_KEY, "u1");
+    expect(holdsCopiedSignIn()).toBe(true);
+    markOwnSignIn();
+    expect(localStorage.getItem(OWN_SIGN_IN_KEY)).toBe("1");
+    expect(holdsCopiedSignIn()).toBe(false);
+  });
+
+  it.each([
+    ["iphone", false],
+    ["android", true],
+    ["desktop", true],
+    ["android", false],
+  ] as const)("does nothing on %s (installed: %s)", (device, standalone) => {
+    stubPlatform(device, { standalone });
+    expect(holdsCopiedSignIn()).toBe(false);
+    markOwnSignIn();
+    expect(localStorage.getItem(OWN_SIGN_IN_KEY)).toBeNull();
+  });
+
+  it("keeps the mark at sign-out", async () => {
+    localStorage.setItem(OWN_SIGN_IN_KEY, "1");
+    await wipeMemberClientState(newQc());
+    expect(localStorage.getItem(OWN_SIGN_IN_KEY)).toBe("1");
+  });
+
+  it("leaves things as before when storage cannot be read or written", () => {
+    stubPlatform("iphone", { standalone: true });
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new DOMException("denied", "SecurityError");
+    });
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("denied", "SecurityError");
+    });
+    expect(holdsCopiedSignIn()).toBe(false);
+    expect(() => markOwnSignIn()).not.toThrow();
   });
 });

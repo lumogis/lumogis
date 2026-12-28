@@ -2,12 +2,10 @@
 # Copyright (C) 2026 Proptagon Pty Ltd
 """Live two-member proof that ``/api/v1/kg/*`` serves in every graph mode (LUM-964).
 
-Real Postgres, real SQL (``visible_filter`` + the ``/related`` ``e_where``
-rewrite). Proves that:
+Real Postgres, real SQL (``visible_filter``). Proves that:
 
-* the three routes answer the same in ``disabled``, ``inprocess`` and ``service``;
-* a member never sees another member's personal entity;
-* ``/related`` returns only the caller's own ``edge_scores`` rows.
+* the card and search routes answer the same in ``disabled``, ``inprocess`` and ``service``;
+* a member never sees another member's personal entity.
 
 Visibility here comes from the ``users`` table, not from the dependency
 override: the handlers rebuild ``UserContext(user_id=...)`` and
@@ -89,39 +87,6 @@ def seeded(live_pg):
         ms.execute("DELETE FROM entities WHERE user_id IN (%s, %s)", (alice, bob))
 
 
-def test_related_returns_only_callers_scores(seeded, kg_app, monkeypatch, graph_mode):
-    s = seeded
-    resp = _as(kg_app, monkeypatch, s["bob"]).get(f"/api/v1/kg/entities/{s['B1']}/related")
-    assert resp.status_code == 200
-    related = resp.json()["related"]
-    assert len(related) == 1
-    assert related[0]["entity_id"] == s["B2"]
-    assert related[0]["name"] == f"Lum964 Bob Two {s['suffix']}"
-    assert related[0]["relation"] == "CO_OCCURS"
-    assert related[0]["weight"] == pytest.approx(0.5)
-
-
-def test_related_excludes_other_members_scores(seeded, kg_app, monkeypatch, graph_mode):
-    s = seeded
-    bob = _as(kg_app, monkeypatch, s["bob"])
-    resp = bob.get(f"/api/v1/kg/entities/{s['S1']}/related")
-    assert resp.status_code == 200
-    assert resp.json()["related"] == []
-
-    alice = _as(kg_app, monkeypatch, s["alice"])
-    resp = alice.get(f"/api/v1/kg/entities/{s['S1']}/related")
-    assert resp.status_code == 200
-    rel = resp.json()["related"]
-    assert [r["entity_id"] for r in rel] == [s["S2"]]
-    assert rel[0]["weight"] == pytest.approx(0.7)
-
-    resp = alice.get(f"/api/v1/kg/entities/{s['A1']}/related")
-    assert resp.status_code == 200
-    rel = resp.json()["related"]
-    assert [r["entity_id"] for r in rel] == [s["A2"]]
-    assert rel[0]["weight"] == pytest.approx(0.9)
-
-
 def test_other_members_personal_entity_hidden_in_every_mode(
     seeded, kg_app, monkeypatch, graph_mode
 ):
@@ -131,13 +96,11 @@ def test_other_members_personal_entity_hidden_in_every_mode(
     card = bob.get(f"/api/v1/kg/entities/{s['A1']}")
     assert card.status_code == 404
     assert card.json()["detail"]["error"] == "entity_not_found"
-    related = bob.get(f"/api/v1/kg/entities/{s['A1']}/related")
-    assert related.status_code == 404
     search = bob.get("/api/v1/kg/search", params={"q": s["suffix"], "limit": 50})
     assert search.status_code == 200
     ids = {e["entity_id"] for e in search.json()["entities"]}
     assert ids == {s["B1"], s["B2"], s["S1"], s["S2"]}
-    for resp in (card, related, search):
+    for resp in (card, search):
         assert "kg_unavailable" not in resp.text
 
 

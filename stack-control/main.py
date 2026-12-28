@@ -15,14 +15,19 @@ import json
 import logging
 import os
 import re
-import stat
 import subprocess
 import threading
-from datetime import datetime, timezone
+from contextlib import contextmanager
+from datetime import datetime
+from datetime import timezone
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI
+from fastapi import HTTPException
+from fastapi import Request
 from pydantic import BaseModel
+from pydantic import ConfigDict
+from pydantic import field_validator
 
 logging.basicConfig(level=logging.INFO)
 _log = logging.getLogger(__name__)
@@ -224,11 +229,23 @@ def restart(request: Request, body: RestartRequest = RestartRequest()):
         if unknown:
             raise HTTPException(status_code=400, detail=f"Unknown services: {unknown}")
 
+    # fail_safe=False: Restart is the household's recovery tool, so a failing
+    # `docker ps` is logged and the restart proceeds (the other routes refuse).
+    with _stack_exclusive(fail_safe=False) as refusal:
+        if refusal == "busy":
+            raise HTTPException(status_code=409, detail="busy")
+        if refusal == "update":
+            raise HTTPException(status_code=409, detail="update_in_progress")
+        return _restart_locked(services, body.recreate)
+
+
+def _restart_locked(services: list[str], recreate: bool) -> dict:
+
     # `compose restart` does not reload env_file — only recreating applies a new .env.
     # `--no-deps` is critical: without it, --force-recreate propagates to ALL dependency
     # services (postgres, qdrant, stack-control itself), killing this very container
     # mid-command and leaving dependents in "Created" (never-started) state.
-    if body.recreate:
+    if recreate:
         args = ["up", "-d", "--no-build", "--no-deps", "--force-recreate"] + services
     else:
         args = ["restart"] + services
@@ -486,6 +503,80 @@ def _is_rfc1918(value: str) -> bool:
     return any(addr in net for net in _RFC1918)
 
 
+# ---------------------------------------------------------------------------
+# LUM-1088 — one lock for everything that changes containers
+#
+# `_stack_lock` is a short-lived, per-process guard (the updater's forward `up -d`
+# replaces this process, and the lock with it). `_updater_running()` is the
+# durable guard: Docker's own state, which also sees the updater's labelled
+# safety-backup and restore containers. A new route that changes containers must
+# take BOTH, through `_stack_exclusive()`.
+# ---------------------------------------------------------------------------
+
+_stack_lock = threading.Lock()
+
+UPDATER_NAME_SUFFIX = "-lumogis-updater"
+UPDATER_LABEL = "lumogis.updater=1"
+UPDATER_PROJECT_LABEL = "lumogis.updater.project"
+_UPDATER_LIVE_STATES = ("created", "running", "restarting", "paused")
+_UPDATER_DEAD_STATES = ("exited", "dead")
+
+# Answer of every `{ok, code}` route that is refused because the stack is being
+# changed. `ok: false` is what Core's callers already handle; `busy` means nothing
+# ran. Core's home-DNS upkeep puts the household's previous Caddy snippet back on
+# `ok: false` and retries on its next pass, which is safe because nothing changed
+# here. A future reader of `ok: false` must not take `busy` for "Caddy is broken".
+_BUSY_ANSWER = {"ok": False, "code": "busy"}
+
+
+def _updater_filters(states: tuple[str, ...]) -> list[str]:
+    args = ["--filter", f"label={UPDATER_LABEL}"]
+    if _COMPOSE_PROJECT:
+        args += ["--filter", f"label={UPDATER_PROJECT_LABEL}={_COMPOSE_PROJECT}"]
+    for state in states:
+        args += ["--filter", f"status={state}"]
+    return args
+
+
+def _updater_running(*, fail_safe: bool = True) -> bool:
+    """Whether an updater (or its labelled restore / safety-backup container) is alive.
+
+    Not ``-a``: an exited leftover must never wedge the stack. When ``docker ps``
+    itself fails the answer is ``fail_safe`` (True = "assume running").
+    """
+    result = _run(["docker", "ps", "-q", *_updater_filters(_UPDATER_LIVE_STATES)], 10)
+    if result is None or result.returncode != 0:
+        _log.warning("lum1088: could not list updater containers; assuming %s", fail_safe)
+        return fail_safe
+    return bool(result.stdout.split())
+
+
+def _remove_leftover_updaters() -> None:
+    """Remove exited / dead updater containers (the next update starts clean)."""
+    listed = _run(["docker", "ps", "-aq", *_updater_filters(_UPDATER_DEAD_STATES)], 10)
+    if listed is None or listed.returncode != 0:
+        return
+    ids = [i for i in listed.stdout.split() if re.fullmatch(r"[0-9a-f]{12,64}", i)]
+    if ids:
+        _run(["docker", "rm", *ids], 30)
+
+
+@contextmanager
+def _stack_exclusive(*, fail_safe: bool = True):
+    """Yield ``None`` when the caller may change containers, else why not.
+
+    ``"busy"``: another stack-changing request holds the lock. ``"update"``: an
+    updater container exists. The lock is held for the whole ``with`` body.
+    """
+    if not _stack_lock.acquire(blocking=False):
+        yield "busy"
+        return
+    try:
+        yield "update" if _updater_running(fail_safe=fail_safe) else None
+    finally:
+        _stack_lock.release()
+
+
 def _own_image_id() -> str | None:
     """This sidecar's own image ID (``sha256:…``), present locally by definition.
 
@@ -530,39 +621,45 @@ def host_lan_address(request: Request):
 def caddy_apply(request: Request):
     """Validate ``home.caddy.pending`` inside the Caddy container before Core uses it."""
     _check_token(request)
-    running = _caddy_exec(["true"])
-    if running is None or running.returncode != 0:
-        return {"ok": False, "code": "caddy_unreachable"}
-    present = _caddy_exec(["test", "-f", CADDY_PENDING_FILE])
-    if present is None or present.returncode != 0:
-        # Core wrote the file, so Caddy not seeing it means the shared volume is missing.
-        return {"ok": False, "code": "caddy_volume_missing"}
-    check = _caddy_exec(["/etc/caddy/validate-home.sh"])
-    if check is None:
-        return {"ok": False, "code": "caddy_unreachable"}
-    if check.returncode in (126, 127):
-        return {"ok": False, "code": "caddy_image_outdated"}
-    if check.returncode != 0:
-        return {"ok": False, "code": "caddy_snippet_rejected"}
-    return {"ok": True, "code": "validated"}
+    with _stack_exclusive() as refusal:
+        if refusal:
+            return _BUSY_ANSWER
+        running = _caddy_exec(["true"])
+        if running is None or running.returncode != 0:
+            return {"ok": False, "code": "caddy_unreachable"}
+        present = _caddy_exec(["test", "-f", CADDY_PENDING_FILE])
+        if present is None or present.returncode != 0:
+            # Core wrote the file, so Caddy not seeing it means the shared volume is missing.
+            return {"ok": False, "code": "caddy_volume_missing"}
+        check = _caddy_exec(["/etc/caddy/validate-home.sh"])
+        if check is None:
+            return {"ok": False, "code": "caddy_unreachable"}
+        if check.returncode in (126, 127):
+            return {"ok": False, "code": "caddy_image_outdated"}
+        if check.returncode != 0:
+            return {"ok": False, "code": "caddy_snippet_rejected"}
+        return {"ok": True, "code": "validated"}
 
 
 @app.post("/caddy/reload")
 def caddy_reload(request: Request):
     """Graceful ``caddy reload`` of the main Caddyfile. Never returns stderr."""
     _check_token(request)
-    result = _caddy_exec(
-        ["caddy", "reload", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]
-    )
-    if result is None or result.returncode != 0:
-        detail = _redact((result.stderr if result else "")[-800:])
-        _log.warning("lum331: caddy reload failed: %s", detail)
-        return {"ok": False, "code": "reload_failed"}
-    # The full Caddyfile (household import included) is live again, so a start
-    # without the household site is over: clear preflight.sh's marker, or Core
-    # would re-apply the site on every upkeep run.
-    _caddy_exec(["rm", "-f", CADDY_REJECTED_MARKER])
-    return {"ok": True, "code": "reloaded"}
+    with _stack_exclusive() as refusal:
+        if refusal:
+            return _BUSY_ANSWER
+        result = _caddy_exec(
+            ["caddy", "reload", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]
+        )
+        if result is None or result.returncode != 0:
+            detail = _redact((result.stderr if result else "")[-800:])
+            _log.warning("lum331: caddy reload failed: %s", detail)
+            return {"ok": False, "code": "reload_failed"}
+        # The full Caddyfile (household import included) is live again, so a start
+        # without the household site is over: clear preflight.sh's marker, or Core
+        # would re-apply the site on every upkeep run.
+        _caddy_exec(["rm", "-f", CADDY_REJECTED_MARKER])
+        return {"ok": True, "code": "reloaded"}
 
 
 @app.post("/caddy/restart")
@@ -577,12 +674,17 @@ def caddy_restart(request: Request):
     restart on purpose); takes no input.
     """
     _check_token(request)
-    result = _run(_compose_cmd(["restart", "caddy"]), _CADDY_RESTART_TIMEOUT_SEC, _compose_env())
-    if result is None or result.returncode != 0:
-        detail = _redact((result.stderr if result else "")[-800:])
-        _log.warning("lum1004: caddy restart failed: %s", detail)
-        return {"ok": False, "code": "restart_failed"}
-    return {"ok": True, "code": "restarted"}
+    with _stack_exclusive() as refusal:
+        if refusal:
+            return _BUSY_ANSWER
+        result = _run(
+            _compose_cmd(["restart", "caddy"]), _CADDY_RESTART_TIMEOUT_SEC, _compose_env()
+        )
+        if result is None or result.returncode != 0:
+            detail = _redact((result.stderr if result else "")[-800:])
+            _log.warning("lum1004: caddy restart failed: %s", detail)
+            return {"ok": False, "code": "restart_failed"}
+        return {"ok": True, "code": "restarted"}
 
 
 @app.get("/caddy/home-status")
@@ -607,20 +709,26 @@ def caddy_home_status(request: Request):
 # to the redacted log).
 #
 # Each sequence is one request so that Core being recreated by its own last step
-# cannot cut it short. The request holds one worker thread for up to about 1700 s
-# (the image pull dominates); one lock admits one sequence at a time.
+# cannot cut it short. The request holds one worker thread for up to about 1750 s
+# (the image pull dominates); the stack lock (below, LUM-1088) admits one at a time.
 # ---------------------------------------------------------------------------
 
 GRAPH_SERVICES = ("falkordb", "lumogis-graph")
 # Services that read the graph settings from .env at creation: the backup job
 # (GRAPH_MODE, FALKORDB_URL pick its stores) and Core (registry discovery).
 GRAPH_RECREATE = ("backup", "orchestrator")
-_GRAPH_PULL_TIMEOUT_SEC = 1500
+# Pulled before the start: its tag moves with each release. FalkorDB is left out on
+# purpose. Its tag is fixed per release (`up` fetches a new one), and it comes from
+# another registry, whose failure would cancel the graph's pull.
+GRAPH_PULL_SERVICES = ("lumogis-graph",)
+# The pull of a `pull_first` sequence (graph, text cleaner). With the start and recreate
+# limits it stays below the 1800 s Core waits. After a pull that ran out of time, Docker's
+# containerd image store goes on where it stopped; the older overlay2 store starts again.
+_PULL_FIRST_TIMEOUT_SEC = 1200
+_GRAPH_START_TIMEOUT_SEC = 420
 _GRAPH_STOP_TIMEOUT_SEC = 120
 _GRAPH_RM_TIMEOUT_SEC = 60
 _GRAPH_RECREATE_TIMEOUT_SEC = 120
-
-_graph_lock = threading.Lock()
 
 
 def _graph_step(label: str, args: list[str], timeout: float) -> str | None:
@@ -653,17 +761,22 @@ def _graph_step(label: str, args: list[str], timeout: float) -> str | None:
     return None
 
 
-def _graph_sequence(steps: list[tuple[str, list[str], float]], ok_code: str) -> dict:
-    if not _graph_lock.acquire(blocking=False):
-        return {"ok": False, "code": "busy"}
-    try:
+def _graph_sequence(
+    steps: list[tuple[str, list[str], float]],
+    ok_code: str,
+    *,
+    pull_first: list[str] | None = None,
+) -> dict:
+    with _stack_exclusive() as refusal:
+        if refusal:
+            return _BUSY_ANSWER
+        if pull_first:
+            _graph_step("pull", pull_first, _PULL_FIRST_TIMEOUT_SEC)  # logs its own failure
         for label, args, timeout in steps:
             failure = _graph_step(label, args, timeout)
             if failure is not None:
                 return {"ok": False, "code": failure}
         return {"ok": True, "code": ok_code}
-    finally:
-        _graph_lock.release()
 
 
 _GRAPH_RECREATE_STEP = (
@@ -675,14 +788,20 @@ _GRAPH_RECREATE_STEP = (
 
 @app.post("/graph/start")
 def graph_start(request: Request):
-    """Start FalkorDB and lumogis-graph, then recreate backup and Core."""
+    """Pull the graph image, start FalkorDB and lumogis-graph, then recreate backup and Core.
+
+    ``up`` alone starts an image that is already here, and after an update made while the
+    graph was off that is the old one. A failed pull is not the end: without internet the
+    image that is here will do, and without one the start step fails.
+    """
     _check_token(request)
     return _graph_sequence(
         [
-            ("start", ["up", "-d", "--no-build", *GRAPH_SERVICES], _GRAPH_PULL_TIMEOUT_SEC),
+            ("start", ["up", "-d", "--no-build", *GRAPH_SERVICES], _GRAPH_START_TIMEOUT_SEC),
             _GRAPH_RECREATE_STEP,
         ],
         "started",
+        pull_first=["pull", *GRAPH_PULL_SERVICES],
     )
 
 
@@ -702,3 +821,240 @@ def graph_stop(request: Request):
         ],
         "stopped",
     )
+
+
+# ---------------------------------------------------------------------------
+# LUM-56 — web search (SearXNG) on / off for installs from the Release files
+#
+# The same shape as the graph's two sequences, through the same stack lock. Core has
+# already edited .env (COMPOSE_PROFILES, WEB_SEARCH_SEARXNG_URL and the secret).
+# ---------------------------------------------------------------------------
+
+WEBSEARCH_SERVICES = ("searxng",)
+# Core reads WEB_SEARCH_SEARXNG_URL from .env at creation.
+WEBSEARCH_RECREATE = ("orchestrator",)
+# The start step also downloads the image the first time.
+_WEBSEARCH_START_TIMEOUT_SEC = 1500
+
+_WEBSEARCH_RECREATE_STEP = (
+    "recreate",
+    ["up", "-d", "--no-build", "--no-deps", "--force-recreate", *WEBSEARCH_RECREATE],
+    _GRAPH_RECREATE_TIMEOUT_SEC,
+)
+
+
+@app.post("/websearch/start")
+def websearch_start(request: Request):
+    """Start SearXNG, then recreate Core so it reads the new URL.
+
+    ``--no-deps`` is required: searxng depends on orchestrator, whose .env just changed,
+    so a plain ``up searxng`` would recreate Core inside this step and then wait out its
+    start period.
+    """
+    _check_token(request)
+    return _graph_sequence(
+        [
+            (
+                "start",
+                ["up", "-d", "--no-build", "--no-deps", *WEBSEARCH_SERVICES],
+                _WEBSEARCH_START_TIMEOUT_SEC,
+            ),
+            _WEBSEARCH_RECREATE_STEP,
+        ],
+        "started",
+    )
+
+
+@app.post("/websearch/stop")
+def websearch_stop(request: Request):
+    """Stop and remove SearXNG (its config volume is kept), then recreate Core."""
+    _check_token(request)
+    return _graph_sequence(
+        [
+            ("stop", ["stop", *WEBSEARCH_SERVICES], _GRAPH_STOP_TIMEOUT_SEC),
+            ("rm", ["rm", "-f", *WEBSEARCH_SERVICES], _GRAPH_RM_TIMEOUT_SEC),
+            _WEBSEARCH_RECREATE_STEP,
+        ],
+        "stopped",
+    )
+
+
+# ---------------------------------------------------------------------------
+# LUM-1124 — text cleaner on / off for installs from the Release files
+#
+# Web search's two sequences for another service. Core has already edited .env
+# (COMPOSE_PROFILES and TEXT_CLEANER_URL) and reads the address when it is created.
+# ---------------------------------------------------------------------------
+
+CLEANER_SERVICES = ("lumogis-cleaner",)
+_CLEANER_START_TIMEOUT_SEC = 300
+
+
+@app.post("/cleaner/start")
+def cleaner_start(request: Request):
+    """Pull and start the text cleaner, then recreate Core so it reads the address.
+
+    ``up`` alone starts an image that is already here, and after an update made while the
+    cleaner was off that is the old one. So it pulls first. A failed pull is not the end:
+    without internet the image that is here will do, and without one the start step fails.
+    """
+    _check_token(request)
+    return _graph_sequence(
+        [
+            (
+                "start",
+                ["up", "-d", "--no-build", "--no-deps", *CLEANER_SERVICES],
+                _CLEANER_START_TIMEOUT_SEC,
+            ),
+            _WEBSEARCH_RECREATE_STEP,
+        ],
+        "started",
+        pull_first=["pull", *CLEANER_SERVICES],
+    )
+
+
+@app.post("/cleaner/stop")
+def cleaner_stop(request: Request):
+    """Stop and remove the text cleaner, then recreate Core."""
+    _check_token(request)
+    return _graph_sequence(
+        [
+            ("stop", ["stop", *CLEANER_SERVICES], _GRAPH_STOP_TIMEOUT_SEC),
+            ("rm", ["rm", "-f", *CLEANER_SERVICES], _GRAPH_RM_TIMEOUT_SEC),
+            _WEBSEARCH_RECREATE_STEP,
+        ],
+        "stopped",
+    )
+
+
+# ---------------------------------------------------------------------------
+# LUM-1088 — in-app update
+#
+# Core decides (eligibility, release notes, the record) and asks for one thing
+# here: start the updater. The updater is a short-lived container of THIS image
+# (it carries Docker, Compose and /opt/lumogis/update/), outside the Compose
+# project, so recreating every service, this one included, cannot stop it. It
+# gets the install folder read-only and the state folder read-write, no network,
+# and the Docker socket. Only validated values reach the command line.
+# ---------------------------------------------------------------------------
+
+# One rule for every version in this feature: plain X.Y.Z (mirrored in Core and
+# in scripts/update/release-update.sh).
+VERSION_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
+_RUN_ID = re.compile(r"^[0-9a-f]{16}$")
+_PROJECT_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+# A ``:`` or ``,`` would change how ``-v`` parses, and HOST_PROJECT_DIR comes from
+# the household's ``${PWD}``: anything outside this set is refused.
+_HOST_DIR = re.compile(r"^/[A-Za-z0-9._@+/ -]*$")
+_UPDATE_HEALTH_RANGE = (120, 3600)
+_UPDATER_RUN_TIMEOUT_SEC = 60
+_UPDATER_STOP_TIMEOUT_SEC = 30
+_UPDATER_ENTRYPOINT = "/opt/lumogis/update/release-update.sh"
+_STATE_DIR_NAME = ".lumogis-state"
+
+
+class UpdateStartRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    target_version: str
+    run_id: str
+    health_timeout_sec: int = 600
+
+    @field_validator("target_version")
+    @classmethod
+    def _version_ok(cls, value: str) -> str:
+        if not VERSION_RE.fullmatch(value):
+            raise ValueError("target_version must be X.Y.Z")
+        return value
+
+    @field_validator("run_id")
+    @classmethod
+    def _run_id_ok(cls, value: str) -> str:
+        if not _RUN_ID.fullmatch(value):
+            raise ValueError("run_id must be 16 lower-case hex digits")
+        return value
+
+    @field_validator("health_timeout_sec")
+    @classmethod
+    def _timeout_ok(cls, value: int) -> int:
+        lo, hi = _UPDATE_HEALTH_RANGE
+        if not lo <= value <= hi:
+            raise ValueError(f"health_timeout_sec must be {lo}-{hi}")
+        return value
+
+
+def _update_host_dir() -> str | None:
+    """The install folder's host path, or None when the updater cannot be given it.
+
+    Needs ``HOST_PROJECT_DIR`` (the release compose sets it to ``${PWD}``), a path
+    that is safe inside a ``-v`` argument, mounted here at the same path, and an
+    existing ``.lumogis-state`` folder (Core creates it before asking).
+    """
+    host = os.environ.get("HOST_PROJECT_DIR", "").strip()
+    if not host or not _HOST_DIR.fullmatch(host) or ".." in host.split("/"):
+        return None
+    if not os.path.isdir(host) or not os.path.isdir(os.path.join(host, _STATE_DIR_NAME)):
+        return None
+    return host
+
+
+def _updater_argv(
+    image: str, host_dir: str, target: str, run_id: str, health_retries: int
+) -> list[str]:
+    """The exact ``docker run`` for the updater: constants and validated values only."""
+    project = _COMPOSE_PROJECT
+    state = f"{host_dir}/{_STATE_DIR_NAME}"
+    return [
+        "docker", "run", "-d", "--rm",
+        "--name", f"{project}{UPDATER_NAME_SUFFIX}",
+        "--label", UPDATER_LABEL,
+        "--label", f"{UPDATER_PROJECT_LABEL}={project}",
+        "--network", "none",
+        "--user", "0:0",
+        "--security-opt", "no-new-privileges",
+        "--stop-timeout", str(_UPDATER_STOP_TIMEOUT_SEC),
+        "--entrypoint", _UPDATER_ENTRYPOINT,
+        "-v", "/var/run/docker.sock:/var/run/docker.sock",
+        "-v", f"{host_dir}:{host_dir}:ro",
+        "-v", f"{state}:{state}",
+        "-w", host_dir,
+        "-e", f"COMPOSE_PROJECT_NAME={project}",
+        "-e", f"LUMOGIS_UPDATE_TARGET={target}",
+        "-e", f"LUMOGIS_UPDATE_RUN_ID={run_id}",
+        "-e", f"LUMOGIS_UPDATE_STATE_DIR={state}",
+        "-e", "LUMOGIS_HEALTH_PROBE=docker",
+        "-e", f"LUMOGIS_HEALTH_RETRIES={health_retries}",
+        image,
+    ]  # fmt: skip
+
+
+@app.post("/update/start")
+def update_start(request: Request, body: UpdateStartRequest):
+    """Launch the updater container. Answers ``{ok, code}``; never returns stderr."""
+    _check_token(request)
+    if not _stack_lock.acquire(blocking=False):
+        return _BUSY_ANSWER
+    try:
+        if not _COMPOSE_PROJECT or not _PROJECT_NAME.fullmatch(_COMPOSE_PROJECT):
+            return {"ok": False, "code": "no_install_folder"}
+        host_dir = _update_host_dir()
+        if host_dir is None:
+            return {"ok": False, "code": "no_install_folder"}
+        _remove_leftover_updaters()
+        if _updater_running():
+            return _BUSY_ANSWER
+        image = _own_image_id()
+        if image is None:
+            return {"ok": False, "code": "image_missing"}
+        argv = _updater_argv(
+            image, host_dir, body.target_version, body.run_id, body.health_timeout_sec // 3
+        )
+        result = _run(argv, _UPDATER_RUN_TIMEOUT_SEC)
+        if result is None or result.returncode != 0:
+            detail = _redact((result.stderr if result else "")[-400:])
+            _log.warning("lum1088: updater did not start: %s", detail)
+            return {"ok": False, "code": "launch_failed"}
+        _log.info("lum1088: updater started for run %s", body.run_id)
+        return {"ok": True, "code": "started", "run_id": body.run_id}
+    finally:
+        _stack_lock.release()

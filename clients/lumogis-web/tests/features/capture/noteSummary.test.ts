@@ -29,6 +29,7 @@ const item = (over: Partial<CaptureListItem> = {}): CaptureListItem => ({
   learned: false,
   attachment_count: 0,
   transcript_count: 0,
+  link_not_read: false,
   created_at: "2026-12-08T10:00:00Z",
   updated_at: "2026-12-08T10:00:00Z",
   ...over,
@@ -66,8 +67,20 @@ const summary = (over: Partial<NoteSummary> = {}): NoteSummary => ({
   pinned: false,
   recallState: "current",
   learned: false,
+  linkPageTitle: null,
+  linkNotRead: false,
   updatedAt: "2026-12-08T10:00:00Z",
   ...over,
+});
+
+describe("link pages (LUM-1102)", () => {
+  it("the card shows the server's first read page title and the quiet mark, never from a device-only note", () => {
+    const s = fromServer(item({ link_page_title: "Heat pumps explained", link_not_read: false }));
+    expect(s).toMatchObject({ linkPageTitle: "Heat pumps explained", linkNotRead: false });
+    expect(fromServer(item({ link_not_read: true })).linkNotRead).toBe(true);
+    expect(fromServer(item()).linkPageTitle).toBeNull();
+    expect(fromDevice(row())).toMatchObject({ linkPageTitle: null, linkNotRead: false });
+  });
 });
 
 describe("Learned", () => {

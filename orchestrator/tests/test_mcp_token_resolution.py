@@ -47,10 +47,13 @@ from datetime import datetime
 from datetime import timezone
 
 import pytest
+from auth import invalidate_session_family_cache
 from fastapi import APIRouter
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
+from tests._auth_session_fake import family_state_row
+from tests._auth_session_fake import is_family_state_query
 
 _TEST_SECRET = "mcp-resolution-test-secret-please-32-bytes-minimum"
 
@@ -74,7 +77,7 @@ class _ResolutionStore:
         self.audit: list[dict] = []
         self.verify_calls: int = 0
         self.users_tv: dict[str, int] = {}
-        self.auth_sessions_rows: dict[tuple[str, str], dict] = {}
+        self.auth_sessions: dict[str, dict] = {}
 
     def ping(self) -> bool:
         return True
@@ -132,12 +135,8 @@ class _ResolutionStore:
         if "select token_version from users where id =" in q:
             uid = str(p[0])
             return {"token_version": int(self.users_tv.get(uid, 1))}
-        if "select revoked_at from auth_sessions where id =" in q and len(p) == 2:
-            sid, uid = str(p[0]), str(p[1])
-            row = self.auth_sessions_rows.get((sid, uid))
-            if row is None:
-                return None
-            return {"revoked_at": row["revoked_at"]}
+        if is_family_state_query(q):
+            return family_state_row(self.auth_sessions, p)
         if q.startswith("insert into audit_log"):
             row_id = len(self.audit) + 1
             self.audit.append(
@@ -502,11 +501,113 @@ def test_mcp_bearer_jwt_revoked_sid_returns_401_when_sid_gate_enabled(
 
     sid = uuid.uuid4().hex
     store.users_tv["alice"] = 1
-    store.auth_sessions_rows[(sid, "alice")] = {"revoked_at": datetime.now(timezone.utc)}
+    row = {"user_id": "alice", "family_id": sid, "revoked_at": None}
+    store.auth_sessions[sid] = row
 
     token = _mint_jwt_with_sid("alice", sid=sid, token_version=1)
     monkeypatch.setenv("MCP_AUTH_TOKEN", token)
 
     client = TestClient(mini_app)
-    resp = client.get("/mcp/probe", headers={"Authorization": f"Bearer {token}"})
+    headers = {"Authorization": f"Bearer {token}"}
+    assert client.get("/mcp/probe", headers=headers).status_code == 200
+
+    row["revoked_at"] = datetime.now(timezone.utc)
+    invalidate_session_family_cache(sid)
+    assert client.get("/mcp/probe", headers=headers).status_code == 401
+
+
+def test_mcp_session_check_db_failure_is_503(store, auth_env, mini_app, monkeypatch):
+    """A database outage refuses the request as unavailable, not as signed out."""
+    sid = uuid.uuid4().hex
+    store.users_tv["alice"] = 1
+    store.auth_sessions[sid] = {"user_id": "alice", "family_id": sid, "revoked_at": None}
+    token = _mint_jwt_with_sid("alice", sid=sid, token_version=1)
+    monkeypatch.setenv("MCP_AUTH_TOKEN", token)
+    inner = store.fetch_one
+
+    def down(query, params=None):
+        if "family_live" in query:
+            raise RuntimeError("postgres down")
+        return inner(query, params)
+
+    monkeypatch.setattr(store, "fetch_one", down)
+    resp = TestClient(mini_app).get("/mcp/probe", headers={"Authorization": f"Bearer {token}"})
+    assert (resp.status_code, resp.json()) == (503, {"error": "auth check unavailable"})
+
+
+# ---------------------------------------------------------------------------
+# A bearer with a byte above 0x7f is a refusal, not a server error (LUM-1139)
+# ---------------------------------------------------------------------------
+#
+# Starlette decodes a header as latin-1, so ``b"Bearer t\xebst"`` reaches the compare as
+# the non-ASCII ``str`` "tëst"; ``hmac.compare_digest`` raises ``TypeError`` on that.
+# Tests 21, 22 and 22b fail on the str compare; 23 and 24 guard the other branches.
+
+_ODD = b"Bearer t\xebst"
+
+
+def test_non_ascii_bearer_is_401_with_legacy_secret_in_dev_mode(
+    store, dev_env, mini_app, monkeypatch
+):
+    monkeypatch.setenv("MCP_AUTH_TOKEN", "shared-secret")
+    resp = TestClient(mini_app).get("/mcp/probe", headers={"Authorization": _ODD})
     assert resp.status_code == 401
+    assert resp.json()["error"] == "invalid mcp token"
+
+
+def test_non_ascii_bearer_is_401_with_legacy_secret_in_multi_user(
+    store, auth_env, mini_app, monkeypatch
+):
+    monkeypatch.setenv("MCP_AUTH_TOKEN", "shared-secret")
+    resp = TestClient(mini_app).get("/mcp/probe", headers={"Authorization": _ODD})
+    assert resp.status_code == 401
+    assert resp.json()["error"] == "invalid mcp token"
+
+
+def test_a_non_ascii_shared_secret_sent_as_utf8_is_accepted_in_dev_mode(
+    store, dev_env, mini_app, monkeypatch
+):
+    monkeypatch.setenv("MCP_AUTH_TOKEN", "tëst")
+    monkeypatch.setenv("MCP_DEFAULT_USER_ID", "shared-default")
+    header = b"Bearer " + "tëst".encode("utf-8")
+    resp = TestClient(mini_app).get("/mcp/probe", headers={"Authorization": header})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["resolved_user_id"] == "shared-default"
+
+
+def test_a_non_ascii_shared_secret_is_found_then_refused_in_multi_user(
+    store, auth_env, mini_app, monkeypatch
+):
+    monkeypatch.setenv("MCP_AUTH_TOKEN", "tëst")
+    header = b"Bearer " + "tëst".encode("utf-8")
+    resp = TestClient(mini_app).get("/mcp/probe", headers={"Authorization": header})
+    assert resp.status_code == 401
+    assert "legacy MCP_AUTH_TOKEN not accepted" in resp.json()["error"]
+
+
+def test_non_ascii_bearer_is_401_without_legacy_secret(store, auth_env, mini_app):
+    resp = TestClient(mini_app).get("/mcp/probe", headers={"Authorization": _ODD})
+    assert resp.status_code == 401
+    assert resp.json()["error"] == "invalid mcp token"
+
+
+@pytest.mark.parametrize("env_fixture", ["dev_env", "auth_env"])
+def test_non_ascii_lmcp_bearer_is_401(store, mini_app, request, env_fixture):
+    request.getfixturevalue(env_fixture)
+    # At least ``mcp_tokens._LOOKUP_PREFIX_LEN`` characters after ``lmcp_``, or ``verify``
+    # stops at its length check and never reaches the prefix lookup and the hash.
+    header = b"Bearer lmcp_" + b"\xeb" * 20
+    resp = TestClient(mini_app).get("/mcp/probe", headers={"Authorization": header})
+    assert resp.status_code == 401
+    assert resp.json()["error"] == "invalid mcp token"
+
+
+def test_a_non_ascii_secret_ending_in_a_whitespace_byte_still_matches(
+    store, dev_env, mini_app, monkeypatch
+):
+    """``à`` is C3 A0 in UTF-8; read as latin-1 the last byte is a no-break space."""
+    monkeypatch.setenv("MCP_AUTH_TOKEN", "secretà")
+    monkeypatch.setenv("MCP_DEFAULT_USER_ID", "shared-default")
+    header = b"Bearer " + "secretà".encode("utf-8")
+    resp = TestClient(mini_app).get("/mcp/probe", headers={"Authorization": header})
+    assert resp.status_code == 200, resp.text

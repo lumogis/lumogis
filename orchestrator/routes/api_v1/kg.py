@@ -2,7 +2,7 @@
 # Copyright (C) 2026 Proptagon Pty Ltd
 """Knowledge-graph endpoints for the v1 façade.
 
-Fifteen routes backed by Postgres (entity cards, relations, search, and the
+Seventeen routes backed by Postgres (entity cards, relations, search, and the
 "What Lumogis knows" browser):
 
 * ``GET /api/v1/kg/entities`` — the entries the caller may see, by kind (LUM-161).
@@ -10,6 +10,8 @@ Fifteen routes backed by Postgres (entity cards, relations, search, and the
   scoped by :func:`visibility.visible_filter`.
 * ``GET /api/v1/kg/entities/{entity_id}/mentions`` — items that mention an entry
   and that the caller can open (LUM-161).
+* ``GET /api/v1/kg/entities/{entity_id}/connections`` — the other entries that
+  appear in the same documents, chats or notes, and why (LUM-196).
 * ``PATCH /api/v1/kg/entities/{entity_id}`` — rename an entry, edit its other
   names, or change its kind; the router's one write route. The write goes through
   :mod:`services.entity_edit` (LUM-161).
@@ -21,6 +23,9 @@ Fifteen routes backed by Postgres (entity cards, relations, search, and the
   (LUM-965).
 * ``POST /api/v1/kg/entities/{entity_id}/mentions/move`` — move mentions between
   two of the caller's own entries (LUM-965).
+* ``GET /api/v1/kg/entities/{entity_id}/split-suggestions`` and ``POST
+  /api/v1/kg/entities/{entity_id}/split`` — split an entry that is really two:
+  suggested groups of its mentions, then the split itself (LUM-968).
 * ``DELETE /api/v1/kg/entities/{entity_id}`` — delete the caller's own entry; its
   names go on the member's list of names Lumogis won't learn (LUM-966).
 * ``POST`` / ``DELETE /api/v1/kg/entities/{entity_id}/hide`` — hide (and show again)
@@ -28,7 +33,6 @@ Fifteen routes backed by Postgres (entity cards, relations, search, and the
 * ``GET /api/v1/kg/name-rules`` and ``POST /api/v1/kg/name-rules/remove`` — the list
   of names Lumogis won't learn, kind corrections and hidden entries; removing a
   name is the undo of a delete (LUM-966).
-* ``GET /api/v1/kg/entities/{entity_id}/related``
 * ``GET /api/v1/kg/search`` — substring search wrapping
   :func:`services.entities.search_by_name`.
 
@@ -58,6 +62,7 @@ from fastapi import Query
 from fastapi import Request
 from fastapi import status
 from models.api_v1 import EntityCard
+from models.api_v1 import EntityConnectionsResponse
 from models.api_v1 import EntityDeleteResponse
 from models.api_v1 import EntityEditRequest
 from models.api_v1 import EntityHideResponse
@@ -72,15 +77,17 @@ from models.api_v1 import EntityMoveMentionsRequest
 from models.api_v1 import EntityMoveMentionsResponse
 from models.api_v1 import EntityNotBlocked
 from models.api_v1 import EntitySearchResponse
+from models.api_v1 import EntitySplitRequest
+from models.api_v1 import EntitySplitResponse
+from models.api_v1 import EntitySplitSuggestionsResponse
 from models.api_v1 import EntityUndoMergeResponse
 from models.api_v1 import NameRulesResponse
-from models.api_v1 import RelatedEntitiesResponse
-from models.api_v1 import RelatedEntity
 from models.api_v1 import RemoveNameRuleRequest
 from models.api_v1 import RemoveNameRuleResponse
 from services.entity_browser import EntityStoreUnavailable
 from services.entity_browser import _derive_entity_share_fields
 from services.entity_browser import _fetch_shared_entity_source_ids
+from services.sql_like import escape_like
 from visibility import _effective_allows_shared
 from visibility import not_hidden_sql
 from visibility import visible_filter
@@ -88,6 +95,7 @@ from visibility import visible_filter
 import config
 from services import entity_browser
 from services import entity_edit
+from services import entity_split
 
 _log = logging.getLogger(__name__)
 
@@ -180,6 +188,27 @@ def entity_mentions(
     user = _viewer_or_503(request)
     try:
         result = entity_browser.list_mentions(user, entity_id, limit=limit, offset=offset)
+    except EntityStoreUnavailable as exc:
+        raise _error(status.HTTP_503_SERVICE_UNAVAILABLE, "store_unavailable") from exc
+    if result is None:
+        raise _error(status.HTTP_404_NOT_FOUND, "entity_not_found")
+    return result
+
+
+@router.get("/entities/{entity_id}/connections", response_model=EntityConnectionsResponse)
+def entity_connections(
+    entity_id: str,
+    request: Request,
+    limit: int = Query(25, ge=1, le=50),
+) -> EntityConnectionsResponse:
+    """Entries that appear with this one in items **the caller can open** (LUM-196).
+
+    Postgres only and the same in every ``GRAPH_MODE``: it never reads FalkorDB or
+    ``edge_scores``.
+    """
+    user = _viewer_or_503(request)
+    try:
+        result = entity_browser.list_connections(user, entity_id, limit=limit)
     except EntityStoreUnavailable as exc:
         raise _error(status.HTTP_503_SERVICE_UNAVAILABLE, "store_unavailable") from exc
     if result is None:
@@ -288,6 +317,21 @@ def _merge_error(exc: Exception) -> HTTPException:
         return _error(status.HTTP_422_UNPROCESSABLE_ENTITY, "staged_entry", which=which)
     if isinstance(exc, entity_edit.MentionsNotFound):
         return _error(status.HTTP_422_UNPROCESSABLE_ENTITY, "relation_not_found")
+    if isinstance(exc, entity_edit.EntityNameInUse):
+        return _error(
+            status.HTTP_409_CONFLICT,
+            "name_in_use",
+            conflicting_entity_id=exc.conflicting_entity_id,
+            conflicting_name=exc.conflicting_name,
+            name=exc.surface_form,
+            conflicting_is_staged=exc.conflicting_is_staged,
+        )
+    if isinstance(exc, entity_edit.EntityNameInvalid):
+        return _error(status.HTTP_422_UNPROCESSABLE_ENTITY, exc.reason)
+    if isinstance(exc, entity_edit.EntitySplitTakesAll):
+        return _error(status.HTTP_422_UNPROCESSABLE_ENTITY, "split_takes_all")
+    if isinstance(exc, entity_edit.EntityNotAnOtherName):
+        return _error(status.HTTP_422_UNPROCESSABLE_ENTITY, "not_an_other_name", name=exc.name)
     if isinstance(exc, entity_edit.EntityHideOwn):
         return _error(status.HTTP_422_UNPROCESSABLE_ENTITY, "own_entry")
     if isinstance(exc, entity_edit.NameRuleNotFound):
@@ -318,6 +362,10 @@ _MERGE_ERRORS = (
     entity_edit.EntitySameEntry,
     entity_edit.EntityStaged,
     entity_edit.MentionsNotFound,
+    entity_edit.EntityNameInUse,
+    entity_edit.EntityNameInvalid,
+    entity_edit.EntitySplitTakesAll,
+    entity_edit.EntityNotAnOtherName,
     entity_edit.EntityHideOwn,
     entity_edit.NameRuleNotFound,
     entity_edit.MergeNotFound,
@@ -420,6 +468,52 @@ def move_entity_mentions(
     except _MERGE_ERRORS as exc:
         raise _merge_error(exc) from exc
     return EntityMoveMentionsResponse(moved=moved, source=_card(src, user), target=_card(dst, user))
+
+
+@router.get(
+    "/entities/{entity_id}/split-suggestions", response_model=EntitySplitSuggestionsResponse
+)
+def entity_split_suggestions(entity_id: str, request: Request) -> EntitySplitSuggestionsResponse:
+    """Suggested groups of the owner's mentions of an entry, for splitting it (LUM-968)."""
+    user = _viewer_or_503(request)
+    try:
+        out = entity_split.split_suggestions(user, entity_id)
+    except _MERGE_ERRORS as exc:
+        raise _merge_error(exc) from exc
+    return EntitySplitSuggestionsResponse(**out)
+
+
+@router.post(
+    "/entities/{entity_id}/split",
+    response_model=EntitySplitResponse,
+    dependencies=[Depends(require_same_origin)],
+)
+def split_entity(entity_id: str, body: EntitySplitRequest, request: Request) -> EntitySplitResponse:
+    """Split off a new entry that takes the chosen mentions (LUM-968).
+
+    The new entry keeps every name of this one; the pair is remembered as "not
+    the same". The graph follows at the next reconcile.
+    """
+    user = _viewer_or_503(request)
+    try:
+        out = entity_edit.split_entry(
+            user,
+            entity_id,
+            version=body.version,
+            name=body.name,
+            relation_ids=body.relation_ids,
+            other_names=body.other_names,
+            remove_from_original=body.remove_from_original,
+        )
+    except _MERGE_ERRORS as exc:
+        raise _merge_error(exc) from exc
+    return EntitySplitResponse(
+        original=_card(out.original_row, user),
+        new=_card(out.new_row, user),
+        moved=out.moved,
+        shared_copy=out.shared_copy,
+        search_ready=out.search_ready,
+    )
 
 
 @router.delete(
@@ -561,89 +655,6 @@ def get_entity(entity_id: str, request: Request) -> EntityCard:
 # in" lives on ``GET /entities/{id}/mentions`` (LUM-161). Do not fill it.
 
 
-@router.get("/entities/{entity_id}/related", response_model=RelatedEntitiesResponse)
-def related_entities(
-    entity_id: str,
-    request: Request,
-    limit: int = Query(20, ge=1, le=50),
-) -> RelatedEntitiesResponse:
-    user = _viewer(request)
-    user_id = user.user_id
-    ms = config.get_metadata_store()
-    where_clause, where_params = visible_filter(user, scope_filter=None)
-
-    # Confirm the source entity is visible — otherwise we'd leak related
-    # rows for an entity the caller cannot itself see (404 mirrors get_entity).
-    try:
-        head = ms.fetch_one(
-            "SELECT entity_id FROM entities WHERE "
-            + where_clause
-            + " AND entity_id::text = %s LIMIT 1",
-            (*where_params, entity_id),
-        )
-    except Exception:  # noqa: BLE001
-        _log.warning(
-            "kg.related_entities: head visibility query failed for entity_id=%s",
-            entity_id,
-            exc_info=True,
-        )
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail={"error": "entity_not_found"},
-        )
-    if head is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail={"error": "entity_not_found"},
-        )
-
-    # Co-occurrence-based related lookup using edge_scores (entity_id_a/b).
-    # The shipped `entity_relations` table only stores entity→evidence edges,
-    # not entity→entity. `edge_scores` is the canonical entity-to-entity
-    # graph (PPMI / edge_quality from the weekly quality job, see
-    # postgres/init.sql §edge_scores). Rows are only the caller's own
-    # co-occurrence scores (per scoring member), and exist only after the
-    # weekly quality job has run (the graph service's job in `service` mode,
-    # Core's in `inprocess`, none in `disabled`).
-    e_where, e_params = visible_filter(user, scope_filter=None, qualifier="e")
-    h_where, h_params = not_hidden_sql(user_id, qualifier="e")
-    try:
-        rows = ms.fetch_all(
-            "SELECT e.entity_id AS entity_id, e.name AS name, "
-            "       'CO_OCCURS' AS relation, es.edge_quality AS weight "
-            "FROM edge_scores es "
-            "JOIN entities e ON e.entity_id::text = "
-            "  CASE WHEN es.entity_id_a::text = %s THEN es.entity_id_b::text "
-            "       ELSE es.entity_id_a::text END "
-            "WHERE (es.entity_id_a::text = %s OR es.entity_id_b::text = %s) "
-            # SCOPE-EXEMPT: edge_scores has no scope column; per scoring member (LUM-964).
-            "AND es.user_id = %s AND " + e_where + " AND " + h_where + " "
-            "ORDER BY es.edge_quality DESC NULLS LAST "
-            "LIMIT %s",
-            (entity_id, entity_id, entity_id, user_id, *e_params, *h_params, limit),
-        )
-    except Exception:  # noqa: BLE001 — edge_scores may be empty / missing in fresh installs.
-        # Soft-fail with [] so the SPA renders an empty state, not a 500.
-        _log.info(
-            "kg.related_entities: edge_scores query failed; returning empty. entity_id=%s",
-            entity_id,
-            exc_info=True,
-        )
-        return RelatedEntitiesResponse(related=[])
-
-    return RelatedEntitiesResponse(
-        related=[
-            RelatedEntity(
-                entity_id=str(r["entity_id"]),
-                name=r["name"],
-                relation=r["relation"],
-                weight=r.get("weight"),
-            )
-            for r in rows
-        ]
-    )
-
-
 @router.get("/search", response_model=EntitySearchResponse)
 def search(
     request: Request,
@@ -660,23 +671,30 @@ def search(
     ms = config.get_metadata_store()
     where_clause, where_params = visible_filter(user, scope_filter=None)
     hidden_clause, hidden_params = not_hidden_sql(user_id)
-    pattern = f"%{q.strip()}%"
+    term = q.strip()
+    pattern = f"%{escape_like(term)}%"
     try:
         rows = ms.fetch_all(
             "SELECT entity_id, name, entity_type, aliases, mention_count, scope, "
             "       user_id, published_from "
-            "FROM entities WHERE " + where_clause + " AND " + hidden_clause + " AND name ILIKE %s "
+            "FROM entities WHERE " + where_clause + " AND " + hidden_clause + " "
+            # LUM-173 (from LUM-987): an entry is also found by its other names.
+            "AND (name ILIKE %s ESCAPE '\\' OR EXISTS "
+            "(SELECT 1 FROM unnest(aliases) AS al WHERE al ILIKE %s ESCAPE '\\')) "
             # LUM-581 collapse: hide the caller's OWN shared projection rows so
             # they see one entity (the personal source, marked share_status
             # 'shared'), not a duplicate. A projection carries the publisher's
             # user_id, so other members' shared rows (user_id != caller) are kept.
             "AND NOT (published_from IS NOT NULL AND user_id = %s) "
-            "ORDER BY mention_count DESC "
+            "ORDER BY (lower(name) = lower(%s) OR EXISTS "
+            "(SELECT 1 FROM unnest(aliases) AS al WHERE lower(al) = lower(%s))) DESC, "
+            "mention_count DESC "
             "LIMIT %s",
-            (*where_params, *hidden_params, pattern, user_id, limit),
+            (*where_params, *hidden_params, pattern, pattern, user_id, term, term, limit),
         )
-    except Exception:  # noqa: BLE001 — DB outage → empty answer
-        _log.warning("kg.search: DB query failed q=%r", q, exc_info=True)
+    except Exception as exc:  # noqa: BLE001 — DB outage → empty answer
+        # The type only: searched words are not logged (LUM-173).
+        _log.warning("kg.search: DB query failed (%s)", type(exc).__name__)
         return EntitySearchResponse(entities=[])
 
     shared_source_ids = _fetch_shared_entity_source_ids(user_id)

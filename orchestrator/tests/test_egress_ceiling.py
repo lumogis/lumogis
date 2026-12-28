@@ -238,6 +238,13 @@ def test_ceiling_includes_infra_hosts(ceiling_env, monkeypatch):
         assert host not in scope, host
 
 
+def test_ceiling_includes_tts_host(ceiling_env, monkeypatch):
+    monkeypatch.setenv("STT_SIDECAR_URL", "http://lumogis-stt:8000")
+    monkeypatch.setenv("TTS_SIDECAR_URL", "http://10.0.0.9:8000")
+    ceiling = eg.build_allowlist(user_id=None, for_ceiling=True)
+    assert "lumogis-stt" in ceiling and "10.0.0.9" in ceiling
+
+
 def test_ceiling_excludes_cloud_when_local_only(ceiling_env):
     ceiling = eg.build_allowlist(user_id=None, for_ceiling=True)
     assert "api.anthropic.com" not in ceiling

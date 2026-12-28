@@ -19,6 +19,7 @@ import {
 import { ApiError } from "../../api/client";
 import { describeError, type DescribedError } from "../../copy/errors";
 import { useAuth } from "../../auth/AuthProvider";
+import { forgetPushRestore } from "../../auth/clientStateBoundary";
 import { ErrorAlert } from "../../components/page/ErrorAlert";
 import { ErrorDetails } from "../../components/page/ErrorDetails";
 import { PageSection } from "../../components/page/PageSection";
@@ -109,19 +110,25 @@ export function PushOptIn(): JSX.Element {
   );
 
   const patchMut = useMutation({
-    mutationFn: ({
+    mutationFn: async ({
       id,
       patch,
     }: {
       id: number;
       patch: { notify_on_signals?: boolean; notify_on_shared_scope?: boolean };
-    }) => patchWebPushSubscription(client, id, patch),
+    }) => {
+      await forgetPushRestore(client);
+      return patchWebPushSubscription(client, id, patch);
+    },
     onSuccess: () => qc.invalidateQueries({ queryKey: SUBS_QK }),
     onError: (e: unknown) => setActionNote(errorNote(e, "save that change")),
   });
 
   const deleteMut = useMutation({
-    mutationFn: (id: number) => deleteWebPushSubscription(client, id),
+    mutationFn: async (id: number) => {
+      await forgetPushRestore(client);
+      return deleteWebPushSubscription(client, id);
+    },
     onSuccess: () => qc.invalidateQueries({ queryKey: SUBS_QK }),
     onError: (e: unknown) => setActionNote(errorNote(e, "remove that browser")),
   });
@@ -131,6 +138,7 @@ export function PushOptIn(): JSX.Element {
     setBusy(true);
     setActionNote(null);
     try {
+      await forgetPushRestore(client);
       let vapidResp: Awaited<ReturnType<typeof getVapidPublicKey>>;
       try {
         vapidResp = await getVapidPublicKey(client);

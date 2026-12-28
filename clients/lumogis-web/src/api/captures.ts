@@ -20,6 +20,8 @@ export type CaptureTranscribeRequest = components["schemas"]["CaptureTranscribeR
 export type OlderNotesOffer = components["schemas"]["OlderNotesOffer"];
 export type OlderNotesAnswer = components["schemas"]["OlderNotesAnswer"];
 export type NoteLearnResponse = components["schemas"]["NoteLearnResponse"];
+export type CaptureLinkSummary = components["schemas"]["CaptureLinkSummary"];
+export type CaptureLinksReadResponse = components["schemas"]["CaptureLinksReadResponse"];
 /** Computed by the server; clients never work out "changed" themselves. */
 export type NoteLearnStatus = NonNullable<CaptureDetail["learn_status"]>;
 
@@ -266,6 +268,21 @@ export async function patchCapture(
 export async function learnCapture(client: ApiClient, captureId: string): Promise<NoteLearnResponse> {
   return client.postJson<Record<string, never>, NoteLearnResponse>(
     `/api/v1/captures/${encodeURIComponent(captureId)}/learn`,
+    {},
+  );
+}
+
+/**
+ * "Read the page" for one link of a note: queued in the background. The server decides whether
+ * the link may be tried again (`can_retry`); the note's `links` tell how it went.
+ */
+export async function readNoteLink(
+  client: ApiClient,
+  captureId: string,
+  linkId: string,
+): Promise<CaptureLinksReadResponse> {
+  return client.postJson<Record<string, never>, CaptureLinksReadResponse>(
+    `/api/v1/captures/${encodeURIComponent(captureId)}/links/${encodeURIComponent(linkId)}/read`,
     {},
   );
 }

@@ -2,7 +2,8 @@
 .env.local
 .env.*.local
 .git/
-.cursor/
+.cursor
+CLAUDE.local.md
 venv/
 .venv/
 __pycache__/
@@ -19,7 +20,9 @@ ai-workspace/inbox/*
 ai-workspace/outbox/*
 ai-workspace/backups/
 branding/
-docs/
+docs/*
+# LUM-366: the graph guide is read at run time (services/graph_guide.py).
+!docs/LUMOGIS_SCHEMA.md
 docker/
 !docker/backup/
 !docker/backup/**

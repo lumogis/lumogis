@@ -1,5 +1,17 @@
+# NVIDIA graphics card for Lumogis. Use it beside docker-compose.yml by adding
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.gpu.yml
+# to .env. It needs the NVIDIA Container Toolkit (docs/guides/gpu-setup.md).
 services:
   ollama:
+    environment:
+      # Graphics memory Ollama leaves free, in MB, so the search model and the part
+      # that reads photos fit beside the chat model.
+      LLAMA_ARG_FIT_TARGET: ${OLLAMA_CARD_RESERVE_MB:-1536}
+      # Together these use less graphics memory for what the model is reading.
+      OLLAMA_FLASH_ATTENTION: ${OLLAMA_FLASH_ATTENTION:-1}
+      OLLAMA_KV_CACHE_TYPE: ${OLLAMA_KV_CACHE_TYPE:-q8_0}
+      # How long a model stays loaded after its last answer.
+      OLLAMA_KEEP_ALIVE: ${OLLAMA_KEEP_ALIVE:-30m}
     deploy:
       resources:
         reservations:
@@ -7,3 +19,8 @@ services:
             - driver: nvidia
               count: 1
               capabilities: [gpu]
+  orchestrator:
+    environment:
+      # Tells Lumogis that a graphics card is switched on, which the choice of the
+      # standard model needs. It gives Core no device.
+      LUMOGIS_GRAPHICS_CARD: nvidia

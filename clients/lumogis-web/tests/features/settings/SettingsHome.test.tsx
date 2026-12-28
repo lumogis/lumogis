@@ -35,7 +35,7 @@ import { SettingsHome } from "../../../src/features/settings/SettingsHome";
 function flags(over: Partial<MeShellState> = {}): MeShellState {
   return {
     email_connected: false, can_act: false, pending_approvals: 0, voice_available: false,
-    online_ai_allowed: false, knowledge_graph_on: false, feeds_on: false, paperless_on: false,
+    online_ai_allowed: false, knowledge_graph_on: false, web_search_available: false, feeds_on: false, paperless_on: false,
     mailbox_count: 0, account_label: null, ...over,
   };
 }
@@ -96,5 +96,24 @@ describe("SettingsHome row values", () => {
     expect(signOut).toHaveAccessibleName("Sign out");
     expect(signOut.className).toMatch(/text-destructive/);
     expect(home.lastElementChild?.contains(signOut)).toBe(true);
+  });
+
+  // LUM-1081 (D5): SettingsHome moved onto RowList/Row; its e2e selectors run in the full
+  // suite only, so the DOM shape is held here.
+  it("every row is one ring-inset min-h-14 link in a role=list, values keep their test ids", async () => {
+    renderHome(flags());
+    await screen.findByRole("link", { name: "AI models, Llama 3.2 · at home only" });
+    const home = screen.getByTestId("settings-home");
+    const lists = within(home).getAllByRole("list");
+    expect(lists.length).toBeGreaterThan(0);
+    for (const list of lists) expect(list).toHaveAttribute("role", "list");
+    const items = within(home).getAllByRole("listitem");
+    for (const item of items) {
+      const links = within(item).getAllByRole("link");
+      expect(links).toHaveLength(1);
+      expect(links[0].className).toContain("min-h-14");
+      expect(links[0].className).toContain("ring-inset");
+    }
+    expect(screen.getByTestId("settings-row-value-models")).toHaveTextContent("Llama 3.2 · at home only");
   });
 });

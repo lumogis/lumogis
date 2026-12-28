@@ -88,21 +88,30 @@ export async function mockPhoneData(page: Page): Promise<void> {
         total: 1,
       });
     }
-    if (path.endsWith("/related")) return json(route, 200, { related: [] });
+    if (path.endsWith("/connections")) {
+      return json(route, 200, { connections: [], total: 0, truncated: false });
+    }
     if (path.endsWith("/history")) return json(route, 200, { items: [] });
     if (path === `/api/v1/kg/entities/${PHONE_ENTRY_ID}`) return json(route, 200, entityCard(PHONE_ENTRY_ID, LONG_NAME));
     return route.continue();
   });
-  await page.route("**/api/v1/memory/search**", (route) =>
+  await page.route("**/api/v1/documents/search**", (route) =>
     json(route, 200, {
       hits: [
         {
-          id: "mem-phone-1",
-          title: LONG_NAME,
-          snippet: `${LONG_NAME} ${LONG_NAME}`,
+          document_id: PHONE_DOCUMENT_ID,
+          display_name: `${LONG_NAME}.pdf`,
+          file_path: `/library/${LONG_NAME}.pdf`,
+          file_type: "pdf",
           scope: "personal",
-          source: "conversation",
-          score: 0.82,
+          is_owner: true,
+          indexed_at: "2026-11-01T12:00:00+00:00",
+          matched_in: ["name", "content"],
+          name_highlights: [{ start: 0, end: 4 }],
+          // A long unbroken token in a line-clamp box, so the sweeps measure the worst case.
+          excerpt: `${LONG_NAME} ${LONG_NAME}`,
+          highlights: [{ start: 0, end: 4 }],
+          projects: [{ project_id: "p-phone", name: LONG_NAME }],
         },
       ],
       degraded: false,
@@ -111,7 +120,7 @@ export async function mockPhoneData(page: Page): Promise<void> {
   );
 
   // Documents (the Library and one document page).
-  await page.route("**/api/v1/documents", async (route) => {
+  await page.route(/\/api\/v1\/documents(\?.*)?$/, async (route) => {
     if (route.request().method() !== "GET") return route.continue();
     return json(route, 200, { documents: [documentSummary(PHONE_DOCUMENT_ID), documentSummary(PHONE_DOCUMENT_ID + 1)] });
   });

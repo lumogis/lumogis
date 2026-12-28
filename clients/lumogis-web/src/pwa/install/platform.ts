@@ -19,7 +19,7 @@ export interface PlatformEnv {
   standalone: boolean;
 }
 
-/** Read the live environment. jsdom has no `matchMedia`, so it is guarded (as `design/theme.ts` does). */
+/** Read the live environment. `matchMedia` is guarded because not every environment has it (as `design/theme.ts` does). */
 export function readPlatformEnv(): PlatformEnv {
   const nav = navigator as Navigator & { standalone?: boolean };
   const displayStandalone =

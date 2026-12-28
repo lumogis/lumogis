@@ -7,16 +7,51 @@
 // `html` tokens show as their raw text; images show as text (no <img>, so no
 // tracking-pixel fetch); links open only for http(s) and show their host in
 // `title`; headings stay bold paragraphs. An unknown token shows its raw text.
+// The one element not built from the answer's own text is an internal router link to an
+// entry page (LUM-1037): its target comes from an id Core sent, never from the answer.
 
 import type { ReactNode } from "react";
 import { marked, type Token, type Tokens } from "marked";
+import { Link } from "react-router-dom";
 
 import { CodeBlock } from "./CodeBlock";
+import { splitLeafWithLinks, type PlannedLink } from "./entryLinks";
 
 const SAFE_LINK = /^https?:\/\//i;
 const ALIGN = { left: "text-left", center: "text-center", right: "text-right" } as const;
 
 type Tk = Token | Tokens.Generic;
+
+/**
+ * LUM-1037: the links planned for one block (`planEntryLinks`) and a counter that walks the
+ * block's linkable leaves in the same order `entryLinks.linkableText` does. Passed only into
+ * the places that link: paragraph text, strong / em / del, list items, quotes, body cells.
+ */
+export interface LinkCtx {
+  planned: PlannedLink[];
+  leaf: { n: number };
+}
+
+function leafNodes(text: string, links: LinkCtx | undefined, key: string): ReactNode {
+  if (!links) return text;
+  const n = links.leaf.n++;
+  const mine = links.planned.filter((l) => l.leaf === n);
+  if (mine.length === 0) return text;
+  return splitLeafWithLinks(text, mine).map((part, i) =>
+    typeof part === "string" ? (
+      part
+    ) : (
+      <Link
+        key={`${key}.l${i}`}
+        to={`/entities/${encodeURIComponent(part.entity_id)}`}
+        className="text-accent-text underline decoration-dotted underline-offset-2"
+        data-testid="answer-entry-link"
+      >
+        {part.text}
+      </Link>
+    ),
+  );
+}
 
 function host(href: string): string | undefined {
   try {
@@ -37,22 +72,26 @@ export function isClosedFence(raw: string, fenced: boolean): boolean {
   return last.length >= marker.length && last === marker[0]!.repeat(last.length);
 }
 
-export function renderInline(tokens: Tk[] | undefined, keyPrefix: string): ReactNode[] {
-  return (tokens ?? []).map((t, i) => renderInlineToken(t, `${keyPrefix}.${i}`));
+export function renderInline(tokens: Tk[] | undefined, keyPrefix: string, links?: LinkCtx): ReactNode[] {
+  return (tokens ?? []).map((t, i) => renderInlineToken(t, `${keyPrefix}.${i}`, links));
 }
 
-function renderInlineToken(t: Tk, key: string): ReactNode {
+function renderInlineToken(t: Tk, key: string, links?: LinkCtx): ReactNode {
   const tok = t as Tokens.Generic;
   switch (t.type) {
     case "text":
     case "escape":
-      return tok.tokens ? <span key={key}>{renderInline(tok.tokens, key)}</span> : (tok.text as string);
+      return tok.tokens ? (
+        <span key={key}>{renderInline(tok.tokens, key, links)}</span>
+      ) : (
+        leafNodes(tok.text as string, links, key)
+      );
     case "strong":
-      return <strong key={key}>{renderInline(tok.tokens, key)}</strong>;
+      return <strong key={key}>{renderInline(tok.tokens, key, links)}</strong>;
     case "em":
-      return <em key={key}>{renderInline(tok.tokens, key)}</em>;
+      return <em key={key}>{renderInline(tok.tokens, key, links)}</em>;
     case "del":
-      return <del key={key}>{renderInline(tok.tokens, key)}</del>;
+      return <del key={key}>{renderInline(tok.tokens, key, links)}</del>;
     case "codespan":
       return (
         <code key={key} className="rounded bg-muted px-1 py-0.5 font-mono text-[0.85em]">
@@ -90,16 +129,16 @@ function renderInlineToken(t: Tk, key: string): ReactNode {
 }
 
 /** The block tokens of an answer (or of a list item / quote) as React elements. */
-export function renderTokens(tokens: Tk[], keyPrefix = "b"): ReactNode[] {
+export function renderTokens(tokens: Tk[], keyPrefix = "b", links?: LinkCtx): ReactNode[] {
   const out: ReactNode[] = [];
   tokens.forEach((t, i) => {
-    const node = renderBlock(t, `${keyPrefix}${i}`);
+    const node = renderBlock(t, `${keyPrefix}${i}`, links);
     if (node !== null) out.push(node);
   });
   return out;
 }
 
-function renderBlock(t: Tk, key: string): ReactNode {
+function renderBlock(t: Tk, key: string, links?: LinkCtx): ReactNode {
   const tok = t as Tokens.Generic;
   switch (t.type) {
     case "space":
@@ -108,13 +147,15 @@ function renderBlock(t: Tk, key: string): ReactNode {
     case "paragraph":
       return (
         <p key={key} className="m-0">
-          {renderInline(tok.tokens, key)}
+          {renderInline(tok.tokens, key, links)}
         </p>
       );
     case "text":
       // A bare text block (inside a list item or quote): inline content.
       return (
-        <span key={key}>{tok.tokens ? renderInline(tok.tokens, key) : (tok.text as string)}</span>
+        <span key={key}>
+          {tok.tokens ? renderInline(tok.tokens, key, links) : leafNodes(tok.text as string, links, key)}
+        </span>
       );
     case "checkbox":
       // A task item's box, as a glyph in text, never an <input>.
@@ -135,7 +176,7 @@ function renderBlock(t: Tk, key: string): ReactNode {
     case "blockquote":
       return (
         <blockquote key={key} className="m-0 flex flex-col gap-2 border-l-2 border-border pl-3 text-muted-foreground">
-          {renderTokens((tok.tokens ?? []) as Tk[], `${key}.`)}
+          {renderTokens((tok.tokens ?? []) as Tk[], `${key}.`, links)}
         </blockquote>
       );
     case "hr":
@@ -153,7 +194,7 @@ function renderBlock(t: Tk, key: string): ReactNode {
         >
           {items.map((item, j) => (
             <li key={`${key}.${j}`} className="[&>*+*]:mt-1">
-              {renderTokens(item.tokens as Tk[], `${key}.${j}.`)}
+              {renderTokens(item.tokens as Tk[], `${key}.${j}.`, links)}
             </li>
           ))}
         </List>
@@ -180,7 +221,7 @@ function renderBlock(t: Tk, key: string): ReactNode {
                 <tr key={ri}>
                   {r.map((c, j) => (
                     <td key={j} className={`border border-border px-2 py-1 ${cls(c.align)}`}>
-                      {renderInline(c.tokens as Tk[], `${key}r${ri}c${j}`)}
+                      {renderInline(c.tokens as Tk[], `${key}r${ri}c${j}`, links)}
                     </td>
                   ))}
                 </tr>

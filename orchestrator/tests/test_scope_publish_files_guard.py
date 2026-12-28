@@ -11,6 +11,8 @@ owner/personal fetch (404) still fail-fast before either path.
 
 from __future__ import annotations
 
+from unittest.mock import MagicMock
+
 import pytest
 import routes.scope as scope_mod
 from auth import UserContext
@@ -42,6 +44,12 @@ class _FileStore:
                 "ocr_used": False,
             }
         return None
+
+    def fetch_all(self, query: str, params=None):
+        return []
+
+    def new_lock_connection(self):
+        return MagicMock()
 
 
 class _EmptyStore:

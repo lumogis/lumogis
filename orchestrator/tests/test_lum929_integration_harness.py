@@ -425,10 +425,10 @@ def _load_yaml(rel: str) -> dict:
     return yaml.safe_load((REPO / rel).read_text(encoding="utf-8"))
 
 
-def test_parity_overlay_sets_mode_auth_and_graph_mount():
+def test_parity_overlay_sets_mode_and_graph_mount():
     doc = _load_yaml("tests/compose/docker-compose.parity.yml")
     env = doc["services"]["orchestrator"]["environment"]
-    assert env["AUTH_ENABLED"] == "false"
+    assert "AUTH_ENABLED" not in env  # sign-in is always on (LUM-31)
     assert env["GRAPH_MODE"].startswith("${GRAPH_MODE")
     assert env["GRAPH_BACKEND"] == "falkordb"
     assert env["INBOX_OWNER_USER_ID"] == ""

@@ -27,7 +27,8 @@ export function MetadataCaption({
         type="button"
         variant="secondary"
         size="sm"
-        className="h-auto shrink-0 px-1.5 py-0.5 text-xs"
+        data-testid="metadata-copy"
+        className="h-auto shrink-0 px-1.5 py-0.5 text-xs pointer-coarse:min-h-[44px] pointer-coarse:min-w-[44px]"
         onClick={() => void copy(value)}
         aria-label={`${label}: ${value}`}
       >

@@ -1,0 +1,200 @@
+{
+ "_note": "LUM-975 synthetic inputs for the structured-output ship check. No personal data.",
+ "entity": [
+  {
+   "id": "smoke",
+   "kind": "smoke_document",
+   "note": "the release smoke document, scored by EXPECTED_ENTITIES"
+  },
+  {
+   "id": "school",
+   "text": "Maren Voss from Greywater School wrote to Tobias Hale about the spring trip to Gull Rock. Priya Anand will drive the minibus from Port Elowen.",
+   "expected_names": [
+    "Maren Voss",
+    "Greywater School",
+    "Tobias Hale",
+    "Gull Rock",
+    "Priya Anand",
+    "Port Elowen"
+   ]
+  }
+ ],
+ "relation": [
+  {
+   "id": "team",
+   "text": "Ada Lovelace works at Acme Corp. Acme Corp depends on the Billing Service. Ada owns the Billing Service.",
+   "entities": [
+    "Ada Lovelace",
+    "Acme Corp",
+    "Billing Service"
+   ],
+   "expected_pairs": [
+    [
+     "Ada Lovelace",
+     "Acme Corp"
+    ],
+    [
+     "Acme Corp",
+     "Billing Service"
+    ]
+   ]
+  },
+  {
+   "id": "project",
+   "text": "The Harbour Project replaces the Old Ledger. Tobias Hale is part of the Harbour Project.",
+   "entities": [
+    "Harbour Project",
+    "Old Ledger",
+    "Tobias Hale"
+   ],
+   "expected_pairs": [
+    [
+     "Harbour Project",
+     "Old Ledger"
+    ],
+    [
+     "Tobias Hale",
+     "Harbour Project"
+    ]
+   ]
+  }
+ ],
+ "signal": [
+  {
+   "id": "rates",
+   "title": "Reserve bank holds the cash rate",
+   "content": "The reserve bank left its cash rate unchanged at 4.35 per cent on Tuesday, citing sticky services inflation. Markets now expect no cut before the middle of next year."
+  },
+  {
+   "id": "school-notice",
+   "title": "Spring term dates announced",
+   "content": "Greywater School has published the spring term dates. Term starts on 14 January and ends on 4 April. Parents are asked to confirm the trip form by the end of the month."
+  }
+ ],
+ "email": [
+  {
+   "id": "fees",
+   "title": "School fees due Friday",
+   "content": "Dear parent, the spring term fees of 1,240 are due on Friday. Please pay by bank transfer and quote the pupil number. Greywater School office."
+  },
+  {
+   "id": "receipt",
+   "title": "Your receipt from Harbour Hardware",
+   "content": "Thank you for your purchase. Receipt 4471: paint brushes and white spirit, total 38.20. Paid by card."
+  }
+ ],
+ "session": [
+  {
+   "id": "fees-chat",
+   "messages": [
+    {
+     "role": "user",
+     "content": "When are the school fees due?"
+    },
+    {
+     "role": "assistant",
+     "content": "The spring term fees of 1,240 are due on Friday."
+    },
+    {
+     "role": "user",
+     "content": "Can I pay in two parts?"
+    },
+    {
+     "role": "assistant",
+     "content": "The school office accepts two payments if you ask before Friday."
+    },
+    {
+     "role": "user",
+     "content": "Please remind me on Thursday to write to them."
+    },
+    {
+     "role": "assistant",
+     "content": "I will remind you on Thursday to write to the school office."
+    }
+   ]
+  },
+  {
+   "id": "trip-chat",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Plan a packing list for the Gull Rock trip."
+    },
+    {
+     "role": "assistant",
+     "content": "Bring waterproofs, a spare jumper, sandwiches and a refillable bottle."
+    },
+    {
+     "role": "user",
+     "content": "What time does the minibus leave Port Elowen?"
+    },
+    {
+     "role": "assistant",
+     "content": "The notice says the minibus leaves at 8:15 from the harbour car park."
+    }
+   ]
+  }
+ ],
+ "temporal_extract": [
+  {
+   "id": "moved",
+   "text": "On 3 March 2026 Anna moved to Lisbon.",
+   "reference_time": "2026-07-03T06:00:00Z",
+   "expected_date": "2026-03-03"
+  },
+  {
+   "id": "started",
+   "text": "Tobias started the new job on 12 September 2025 and says it is going well.",
+   "reference_time": "2026-07-03T06:00:00Z",
+   "expected_date": "2025-09-12"
+  }
+ ],
+ "judge": [
+  {
+   "id": "lisbon",
+   "episode": "On 3 March 2026 Anna moved from Porto to Lisbon and no longer lives in Porto.",
+   "reference_time": "2026-07-03T06:00:00Z",
+   "candidates": [
+    {
+     "edge_uid": "uid1",
+     "fact_texts": [
+      "Anna LIVES_IN Porto"
+     ]
+    },
+    {
+     "edge_uid": "uid2",
+     "fact_texts": [
+      "Tobias WORKS_WITH Marcus"
+     ]
+    }
+   ],
+   "expected": {
+    "uid1": "supersedes",
+    "uid2": "not_supersedes"
+   }
+  },
+  {
+   "id": "job",
+   "episode": "Tobias left Acme Corp in May and joined Harbour Hardware.",
+   "reference_time": "2026-07-03T06:00:00Z",
+   "candidates": [
+    {
+     "edge_uid": "uid1",
+     "fact_texts": [
+      "Tobias WORKS_AT Acme Corp"
+     ]
+    },
+    {
+     "edge_uid": "uid2",
+     "fact_texts": [
+      "Anna LIVES_IN Lisbon"
+     ]
+    }
+   ],
+   "expected": {
+    "uid1": "supersedes",
+    "uid2": "not_supersedes"
+   }
+  }
+ ]
+}

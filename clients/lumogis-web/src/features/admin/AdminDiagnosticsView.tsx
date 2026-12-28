@@ -40,7 +40,7 @@ const SKIP_LABELS: Record<AdminDiagnosticsTaskSkipReason, string> = {
   no_tools: "no tool support",
   no_credentials: "no key",
   optional_disabled: "switched off",
-  privacy_mode: "blocked by privacy mode",
+  privacy_mode: "blocked by privacy level",
   error: "check failed",
 };
 
@@ -59,6 +59,8 @@ function taskRules(t: AdminDiagnosticsTask): string[] {
 
 function usesNow(t: AdminDiagnosticsTask): string {
   if (t.resolved_model === null) return "Skipped (no on-box model)";
+  // chat_cloud's empty code default: the chat router picks the first usable online model.
+  if (t.resolved_model === "" && t.resolved_from === "default") return "First online model (default)";
   let text = t.resolved_model;
   if (t.resolved_from === "default") {
     const why = skipLabel(t.default_skip_reason);

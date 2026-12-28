@@ -57,6 +57,8 @@ services:
     environment:
       - PLAYWRIGHT_ENABLED=true
     shm_size: "1gb"
+    networks:
+      playwright: {}
 
   orchestrator:
     environment:
@@ -64,3 +66,12 @@ services:
       PLAYWRIGHT_URL: "http://playwright:3000"
     depends_on:
       - playwright
+    networks:
+      playwright: {}
+
+# The browser loads pages from anywhere, so it shares a network with Core only and can't reach
+# the databases or model services. Not internal: it needs the internet. It can still reach
+# addresses on the home network, and the text of a page goes on to the model that summarises
+# signals, which may be an online one.
+networks:
+  playwright: {}

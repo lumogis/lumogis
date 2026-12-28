@@ -21,28 +21,32 @@ import json
 import logging
 import os
 import uuid
+from typing import Literal
 
 from models.entities import ExtractedEntity
 from models.mcp_write import _MAX_METADATA_BYTES
 from models.mcp_write import _MAX_NAME
 from models.mcp_write import RELATION_TYPES
 from models.mcp_write import ExtractedRelation
+from models.structured_tasks import RelationReply
 from services.banks import MCP_MEMORY_SOURCE
 from services.entities import extract_entities
 from services.entities import store_entities
 from services.entity_name_rules import NameRulesUnavailable
-from services.llm_json import strip_code_fence
+from services.mcp_tool_runner import ToolInputError
 
 import config
 from services import entity_edges
 from services import entity_name_rules
-from services import llm_truncation
+from services import entity_quality
 from services import memories
+from services import structured_output
 from services import task_models
 
 _log = logging.getLogger(__name__)
 
 _EVIDENCE_TYPE = "MEMORY"
+_ADD_RELATION_EVIDENCE = "mcp:add_relation:"
 
 _EXTRACT_RELATIONS_PROMPT = (
     "Extract directed relations between the given entities from the text. "
@@ -51,6 +55,25 @@ _EXTRACT_RELATIONS_PROMPT = (
     "relation_type MUST be one of: " + ", ".join(sorted(RELATION_TYPES)) + ". "
     "Use only the provided entity names verbatim. Entities: "
 )
+
+# Used only while ``_RELATIONS_CONSTRAIN`` is on (LUM-975): the same task asked for as an
+# object, because the grammar's top level must be one.
+_EXTRACT_RELATIONS_PROMPT_ENVELOPE = (
+    "Extract directed relations between the given entities from the text. "
+    'Respond ONLY with a JSON object {"relations": [...]} holding objects '
+    '{"src_name": str, "dst_name": str, "relation_type": str}. '
+    "relation_type MUST be one of: " + ", ".join(sorted(RELATION_TYPES)) + ". "
+    "Use only the provided entity names verbatim. "
+    'Example: {"relations":[{"src_name":"Ada","dst_name":"Acme","relation_type":"PART_OF"}]}. '
+    "Entities: "
+)
+
+# Structured-output levers (LUM-975): shipped at today's behaviour, changed only from
+# recorded live numbers, with the line above replaced by ``# measured: ...``.
+# unmeasured: switch on only from Pass 4 numbers
+_RELATIONS_CONSTRAIN = False
+# unmeasured: switch on only from Pass 4 numbers
+_RELATIONS_RETRY: Literal["none", "resample", "reask"] = "none"
 
 
 def default_bank() -> str:
@@ -91,7 +114,12 @@ def add_memory(
         # not stored (fail closed). The memory itself IS stored, so return it
         # without an error: a client retry would duplicate it.
         _log.warning("add_memory: entities deferred: name rules unavailable")
-        return {"memory_id": memory_id, "entity_ids": [], "relation_ids": []}
+        return {
+            "memory_id": memory_id,
+            "entity_ids": [],
+            "relation_ids": [],
+            "entities_skipped": True,
+        }
 
     # Relation half — NEW lightweight prompt; fail-soft.
     relation_ids: list[str] = []
@@ -120,7 +148,12 @@ def add_memory(
             # Log only the relation_type (not src/dst names, which are user content).
             _log.warning("add_memory: skipping a %s relation: %s", rel.relation_type, exc)
 
-    return {"memory_id": memory_id, "entity_ids": entity_ids, "relation_ids": relation_ids}
+    return {
+        "memory_id": memory_id,
+        "entity_ids": entity_ids,
+        "relation_ids": relation_ids,
+        "entities_skipped": False,
+    }
 
 
 def add_entity(
@@ -132,23 +165,38 @@ def add_entity(
     aliases: list[str] | None = None,
     context_tags: list[str] | None = None,
 ) -> dict:
-    """Write a single explicit entity (quality gate bypassed)."""
+    """Write a single explicit entity (quality gate bypassed).
+
+    A name or other name the member's entry already has joins that entry and
+    keeps its stored kind (LUM-1007); the reply carries the stored name and kind.
+    """
     entity = ExtractedEntity(
         name=name,
         entity_type=entity_type,
         aliases=aliases or [],
         context_tags=context_tags or [],
     )
+    decisions: list[str] = []
     ids = store_entities(
         [entity],
         evidence_id="mcp:add_entity:" + uuid.uuid4().hex,
         evidence_type=_EVIDENCE_TYPE,
         user_id=user_id,
         skip_quality_gate=True,
+        decisions=decisions,
     )
     if not ids:
         raise RuntimeError("add_entity: entity write produced no id")
-    return {"entity_id": ids[0]}
+    row = config.get_metadata_store().fetch_one(
+        "SELECT name, entity_type FROM entities WHERE entity_id = %s AND user_id = %s",
+        (ids[0], user_id),
+    )
+    return {
+        "entity_id": ids[0],
+        "entity_type": (row or {}).get("entity_type") or entity_type,
+        "name": (row or {}).get("name") or entity.name,
+        "joined_existing": decisions != ["new"],
+    }
 
 
 def add_relation(
@@ -159,19 +207,31 @@ def add_relation(
     dst: str,
     relation_type: str,
 ) -> dict:
-    """Create a typed edge, resolving/creating both endpoints first."""
-    evidence = "mcp:add_relation:" + uuid.uuid4().hex
+    """Create a typed edge, resolving/creating both endpoints first.
+
+    Stating a relation again reuses the earlier statement. One that only a memory
+    states gets its own row, so it outlives that memory (LUM-1131).
+    """
+    evidence = _ADD_RELATION_EVIDENCE + uuid.uuid4().hex
     src_id = _resolve_or_create_entity(src, user_id=user_id, evidence_id=evidence)
     dst_id = _resolve_or_create_entity(dst, user_id=user_id, evidence_id=evidence)
+    stated = entity_edges.find_stated_evidence(
+        user_id=user_id,
+        bank=bank,
+        src_entity_id=src_id,
+        dst_entity_id=dst_id,
+        relation_type=relation_type,
+        evidence_prefix=_ADD_RELATION_EVIDENCE,
+    )
     relation_id = entity_edges.store_edge(
         user_id=user_id,
         bank=bank,
         src_entity_id=src_id,
         dst_entity_id=dst_id,
         relation_type=relation_type,
-        evidence_id=evidence,
+        evidence_id=stated or evidence,
     )
-    return {"relation_id": relation_id}
+    return {"relation_id": relation_id, "already_existed": stated is not None}
 
 
 def extract_relations(
@@ -190,19 +250,42 @@ def extract_relations(
             return []
         provider = config.get_llm_provider(job_model, user_id=user_id)
         names = ", ".join(e.name for e in entities)
-        response = provider.chat(
-            messages=[
-                {"role": "user", "content": _EXTRACT_RELATIONS_PROMPT + names + "\n\n" + text}
-            ],
-            system="You are a precise relation extractor. Respond only with a valid JSON array.",
-            max_tokens=512,
+        name_list = [e.name for e in entities]
+
+        def _patch(schema: dict) -> None:
+            props = schema["properties"]["relations"]["items"]["properties"]
+            # The enum narrows what an injected instruction can make the model name; the
+            # relation_type allowlist below is still the Cypher injection control.
+            longest = max((len(n) for n in name_list), default=120)
+            for key in ("src_name", "dst_name"):
+                structured_output.restrict_string(
+                    props[key], name_list, fallback_max_length=longest
+                )
+
+        prompt = (
+            _EXTRACT_RELATIONS_PROMPT_ENVELOPE
+            if _RELATIONS_CONSTRAIN
+            else _EXTRACT_RELATIONS_PROMPT
         )
-        response = llm_truncation.require_complete(response, task="relation_extraction")
-        data = json.loads(strip_code_fence(response.text))
-        if not isinstance(data, list):
+        result = structured_output.structured_call(
+            "relation_extraction",
+            RelationReply,
+            provider=provider,
+            model=job_model,
+            messages=[{"role": "user", "content": prompt + names + "\n\n" + text}],
+            system=(
+                "You are a precise relation extractor. Respond only with a valid JSON "
+                + ("object." if _RELATIONS_CONSTRAIN else "array.")
+            ),
+            max_tokens=512,
+            constrain=_RELATIONS_CONSTRAIN,
+            schema_patch=_patch,
+            retry=_RELATIONS_RETRY,
+        )
+        if not result.ok:
             return []
         out: list[ExtractedRelation] = []
-        for item in data:
+        for item in result.value.relations:
             try:
                 out.append(ExtractedRelation(**item))  # validates relation_type allowlist
             except Exception as exc:  # noqa: BLE001 — drop off-allowlist / malformed items
@@ -214,7 +297,8 @@ def extract_relations(
 
 
 class EndpointBlocked(Exception):
-    """An LLM-chosen relation endpoint is a name the member deleted (LUM-966).
+    """An LLM-chosen relation endpoint is a name the member deleted (LUM-966) or a
+    calendar word (LUM-1007).
 
     Carries no name: a name is user content and must not reach a log line.
     """
@@ -231,6 +315,7 @@ def _resolve_or_create_entity(
     stored at the corrected kind. ``add_memory`` passes ``True`` (the endpoints
     are LLM-chosen); the explicit ``add_relation`` keeps ``False``.
     """
+    name = entity_name_rules.tidy_name(name)
     ms = config.get_metadata_store()
     row = ms.fetch_one(
         "SELECT entity_id FROM entities "
@@ -244,6 +329,8 @@ def _resolve_or_create_entity(
         return str(row["entity_id"])
     entity = ExtractedEntity(name=name, entity_type="CONCEPT")
     if apply_rules:
+        if entity_quality.is_calendar_expression(name, "CONCEPT"):
+            raise EndpointBlocked("relation endpoint is a calendar word")
         kept = entity_name_rules.apply_name_rules([entity], user_id)
         if not kept:
             raise EndpointBlocked("relation endpoint is a name the member deleted")
@@ -261,9 +348,12 @@ def _resolve_or_create_entity(
 
 
 def forget(*, user_id: str, memory_id: str) -> dict:
-    """Soft-archive a memory + its typed edges (LUM-526). Reversible; no delete."""
+    """Soft-archive a memory + its typed edges (LUM-526). Reversible; no delete.
+
+    A relation that another memory (or ``add_relation``) also states stays active.
+    """
     if memories.get_memory(memory_id, user_id=user_id) is None:
-        raise ValueError("memory not found")
+        raise ToolInputError("memory not found")
     active_edges = entity_edges.fetch_active_edges_for_memory(memory_id, user_id=user_id)
     memories.archive_memory(memory_id, user_id=user_id)
     entity_edges.archive_edges_for_memory(memory_id, user_id=user_id)
@@ -287,6 +377,8 @@ def update_observation(
     transaction, so a partial failure leaves both active (recoverable) rather
     than the old archived with no replacement. The new memory carries
     ``metadata.supersedes = <old id>`` so the link survives a partial failure.
+    A relation the new text still states stays active through the new memory's own
+    row; one it no longer states goes away with the old memory (LUM-1131).
     If the memory archive succeeds but the edge archive raises, the old memory
     is archived while its edges stay active (harmless — recall filters by the
     memory's validity; re-``forget`` reconciles); this is the same best-effort
@@ -294,16 +386,20 @@ def update_observation(
     """
     old = memories.get_memory(memory_id, user_id=user_id)
     if old is None:
-        raise ValueError("memory not found")
+        raise ToolInputError("memory not found")
     if old.valid_until is not None:
-        raise ValueError("cannot supersede an already-superseded memory; update the current one")
+        raise ToolInputError(
+            "cannot supersede an already-superseded memory; update the current one"
+        )
     new_metadata = dict(metadata or {})
     new_metadata["supersedes"] = memory_id
     # The input model bounds caller metadata at _MAX_METADATA_BYTES *before* the
     # supersedes pointer is added; re-check so the injected pointer can't push a
     # near-limit payload over the cap (Postgres jsonb would store it silently).
     if len(json.dumps(new_metadata)) > _MAX_METADATA_BYTES:
-        raise ValueError(f"metadata + supersedes pointer exceeds {_MAX_METADATA_BYTES}-byte limit")
+        raise ToolInputError(
+            f"metadata + supersedes pointer exceeds {_MAX_METADATA_BYTES}-byte limit"
+        )
     new = add_memory(
         user_id=user_id, bank=old.bank, content=content, tags=tags, metadata=new_metadata
     )
@@ -316,6 +412,7 @@ def update_observation(
         "new_memory_id": new["memory_id"],
         "entity_ids": new["entity_ids"],
         "relation_ids": new["relation_ids"],
+        "entities_skipped": new["entities_skipped"],
     }
 
 
@@ -351,7 +448,7 @@ def checkpoint(*, user_id: str, bank: str, summary: str) -> dict:
         content=summary,
         metadata=_mcp_memory_metadata({"kind": "checkpoint"}),
     )
-    result: dict = {"memory_id": memory_id}
+    result: dict = {"memory_id": memory_id, "entity_id": None}
     try:
         session = ExtractedEntity(
             name=_session_label(summary, memory_id),

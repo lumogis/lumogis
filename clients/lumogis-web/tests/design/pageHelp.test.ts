@@ -12,8 +12,15 @@ import { describe, expect, it } from "vitest";
 
 import { SRC_DIR, stripComments } from "../helpers/sourceFiles";
 
-/** Routes that render no page of their own. */
-const NOT_PAGES = new Set(["Navigate", "LegacyRedirect", "SettingsLayout", "SettingsIndex", "RequireAuth"]);
+/** Routes that render no page of their own (DocumentChatRedirect: a redirect into /chat, LUM-1030). */
+const NOT_PAGES = new Set([
+  "Navigate",
+  "LegacyRedirect",
+  "DocumentChatRedirect",
+  "SettingsLayout",
+  "SettingsIndex",
+  "RequireAuth",
+]);
 /** Routes outside the app shell: they render an AuthCard, not a PageHeader. */
 const SIGNED_OUT_PAGES = new Set([
   "InviteRedemptionPage",
@@ -24,6 +31,7 @@ const SIGNED_OUT_PAGES = new Set([
 /** Pages exempt from the strict PageHeader rule below, each with the reason. */
 const NO_PAGE_HEADER: Record<string, string> = {
   ChatPage: "centred home hero; an open chat's title is a toolbar h2 (LUM-1015)",
+  ProjectPage: "a chat-style page under /chat/ whose title is the editable project name; it has the (i) with the chat docs link (LUM-1040)",
   NoteEditorPage: "a full-screen note with its own top bar (Back, status, menu); /capture, its grid, has the page header (LUM-977)",
 };
 /** Components whose (i) lives in a neighbouring file. */

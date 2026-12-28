@@ -15,6 +15,10 @@ The app carries the two ``@app.middleware("http")`` layers ``main.py`` registers
 ``send`` themselves; ``auth_middleware`` is a pass-through with ``AUTH_ENABLED=false``,
 which this test sets).
 
+LUM-1055: both tests also prove the model's own stream is closed after the client goes away
+(the model generator's ``finally`` runs once it is released), through the heartbeat path with
+no middleware and through both ``@app.middleware("http")`` layers.
+
 Versions the design was proved on (record them at ``/verify-plan``): starlette 1.10,
 uvicorn 0.54 (ASGI ``spec_version`` 2.3), anyio 4.16. The test runs whatever the
 environment installs; the docker image installs ``fastapi`` / ``uvicorn[standard]``
@@ -54,12 +58,16 @@ def test_disconnect_through_http_middleware_real_socket(monkeypatch):
 
     release = threading.Event()
     closed = threading.Event()
+    model_closed = threading.Event()
     calls: list[str] = []
 
     def body():
-        yield "data: Hi\n\n"
-        release.wait(30)  # the model is between tokens: the worker thread is blocked here
-        yield "data: late\n\n"
+        try:
+            yield "data: Hi\n\n"
+            release.wait(30)  # the model is between tokens: the worker thread is blocked here
+            yield "data: late\n\n"
+        finally:
+            model_closed.set()  # LUM-1055: the model's stream is closed after the Stop
 
     app = FastAPI()
     app.middleware("http")(correlation_middleware)
@@ -85,6 +93,8 @@ def test_disconnect_through_http_middleware_real_socket(monkeypatch):
         # the client is gone while the body is still blocked: the answer must be saved now
         assert closed.wait(2), "finaliser did not run within 2 s of the disconnect"
         assert calls == ["closed"]
+        release.set()
+        assert model_closed.wait(3), "the abandoned model stream was not closed"
     finally:
         release.set()
         server.should_exit = True
@@ -104,10 +114,14 @@ def test_heartbeat_pings_reach_a_silent_stream_and_a_dead_client_is_noticed(monk
     monkeypatch.setattr(v1_chat, "_HEARTBEAT_S", 0.05)
     release = threading.Event()  # never set before the end: the model stays silent
     closed = threading.Event()
+    model_closed = threading.Event()
 
     def silent_model():
-        release.wait(30)
-        yield "data: late\n\n"
+        try:
+            release.wait(30)
+            yield "data: late\n\n"
+        finally:
+            model_closed.set()  # LUM-1055
 
     app = FastAPI()
 
@@ -130,6 +144,8 @@ def test_heartbeat_pings_reach_a_silent_stream_and_a_dead_client_is_noticed(monk
                 buf += chunk
         assert closed.wait(3), "the turn was not saved after the client went away"
         assert not release.is_set()  # the model's next() was abandoned, not waited for
+        release.set()
+        assert model_closed.wait(3), "the abandoned model stream was not closed"
     finally:
         release.set()
         server.should_exit = True

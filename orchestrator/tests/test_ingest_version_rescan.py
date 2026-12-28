@@ -19,7 +19,7 @@ USER = "alice"
 
 
 def _row(version=None, chunks=3):
-    row = {"file_hash": "same", "chunk_count": chunks}
+    row = {"id": 7, "file_hash": "same", "chunk_count": chunks}
     if version is not None:
         row["ingest_version"] = version
     return row
@@ -29,6 +29,11 @@ def _file(tmp_path):
     p = tmp_path / "a.txt"
     p.write_text("hello world", encoding="utf-8")
     return str(p)
+
+
+def _rereads(h):
+    """The writes of a re-read: the whole row, by id."""
+    return [w for w in h.file_index_writes() if w[0].startswith("update file_index set file_hash")]
 
 
 @pytest.fixture(autouse=True)
@@ -43,7 +48,9 @@ def test_unchanged_v1_row_reread_only_with_flag(monkeypatch, tmp_path):
     assert h.events == []
     res = ing.ingest_file(path, user_id=USER, reread_older=True)
     assert not res.skipped and res.chunk_count >= 1
-    ((sql, params),) = [w for w in h.file_index_writes() if w[0].startswith("insert")]
+    ((sql, params),) = [
+        w for w in h.file_index_writes() if w[0].startswith("update file_index set file_hash")
+    ]
     assert ing.INGEST_VERSION in params
 
 
@@ -62,7 +69,9 @@ def test_unchanged_v2_row_reread_with_flag_after_lum1052(monkeypatch, tmp_path):
     h = Harness(monkeypatch, existing=_row(2), extractors={".txt": lambda p: "hello world"})
     res = ing.ingest_file(_file(tmp_path), user_id=USER, reread_older=True)
     assert not res.skipped
-    ((sql, params),) = [w for w in h.file_index_writes() if w[0].startswith("insert")]
+    ((sql, params),) = [
+        w for w in h.file_index_writes() if w[0].startswith("update file_index set file_hash")
+    ]
     assert ing.INGEST_VERSION in params
 
 
@@ -91,9 +100,12 @@ def test_partial_ocr_written_below_current_version(monkeypatch, tmp_path, caplog
     # the next re-reading read, complete this time, writes the current version
     h.ms.fetch_one.return_value = _row(1)
     h.ms.execute.reset_mock()
+    h.ms.fetch_one.reset_mock()
     ing.ingest_file(path, user_id=USER, reread_older=True)
-    ((sql, params),) = [w for w in h.file_index_writes() if w[0].startswith("insert")]
-    assert params[-2:] == (ing.INGEST_VERSION, True)
+    ((sql, params),) = [
+        w for w in h.file_index_writes() if w[0].startswith("update file_index set file_hash")
+    ]
+    assert params[-3:] == (ing.INGEST_VERSION, True, 7)  # by id
 
 
 def test_rescan_route_sets_reread_older(monkeypatch, tmp_path):

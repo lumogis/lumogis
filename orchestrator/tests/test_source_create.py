@@ -227,7 +227,7 @@ def test_the_cap_does_not_count_mailboxes(env):
     params = env.count_params[0]
     types = params[1]
     assert "imap" not in types
-    assert set(types) == {"paperless", "rss", "page"}
+    assert set(types) == {"paperless", "rss", "page", "caldav"}
 
 
 def test_a_paused_source_still_counts_against_the_cap(env):

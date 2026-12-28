@@ -153,3 +153,22 @@ describe("chat attachment requests", () => {
     ]);
   });
 });
+
+describe("messageForAttachmentError, a Library document (LUM-1030 W2)", () => {
+  it("names each way attaching a Library document is refused", () => {
+    expect(messageForAttachmentError(coded(404, "document_not_found"))).toBe("That document is no longer in your Library.");
+    expect(messageForAttachmentError(coded(409, "document_not_indexed"))).toBe(
+      "That document is still being read. Try again when it is ready.",
+    );
+    expect(messageForAttachmentError(coded(422, "duplicate_document"))).toBe("That document is already attached.");
+  });
+});
+
+describe("attachLibraryDocument (LUM-1030)", () => {
+  it("posts the document id to /library", async () => {
+    const postJson = vi.fn().mockResolvedValue({ attachment_id: "lib1" });
+    const { attachLibraryDocument } = await import("../../src/api/chatAttachments");
+    await attachLibraryDocument({ postJson } as never, 5);
+    expect(postJson).toHaveBeenCalledWith("/api/v1/chat/attachments/library", { document_id: 5 });
+  });
+});

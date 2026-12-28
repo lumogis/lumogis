@@ -47,7 +47,12 @@ from pydantic import field_validator
 # intentionally NOT imported there (no cycle). `mcp:write` gates the write
 # tools; read tools are ungated, so `["mcp:read"]` means "read-only" and a bare
 # `["mcp:write"]` is functionally read+write.
-McpScope = Literal["mcp:read", "mcp:write"]
+#
+# `capture:write` (LUM-978) is not an MCP scope: a token holding it may only save
+# notes and add their photos over REST (`auth._capture_token_context`), and `/mcp`
+# refuses it. It is never combined with an `mcp:` scope.
+CAPTURE_WRITE_SCOPE = "capture:write"
+McpScope = Literal["mcp:read", "mcp:write", "capture:write"]
 KNOWN_MCP_SCOPES: tuple[str, ...] = get_args(McpScope)
 
 
@@ -135,6 +140,8 @@ class MintMcpTokenRequest(BaseModel):
             raise ValueError(
                 "scopes must be omitted (defaults to read-only) or a non-empty allowlist subset"
             )
+        if CAPTURE_WRITE_SCOPE in v and len(set(v)) > 1:
+            raise ValueError("capture:write cannot be combined with another scope")
         return [s for s in KNOWN_MCP_SCOPES if s in v]
 
 

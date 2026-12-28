@@ -83,9 +83,9 @@ export function MeSharedItemsView(): JSX.Element {
   return (
     <section data-testid="me-shared-items">
       <p className="mb-4 text-sm text-muted-foreground">
-        Everything you&apos;ve shared with your household. Stopping a share removes the
+        The documents, chats, notes and entries you&apos;ve shared with your household. Stopping a share removes the
         household copy; your private original stays with you and you can share
-        it again anytime.
+        it again anytime. A shared project is managed on its own page.
       </p>
 
       <ErrorAlert error={err} className="mb-4" />

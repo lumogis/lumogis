@@ -317,13 +317,6 @@ def test_R12_search_carries_the_hide_clause(client, store):
     assert params.count("alice") >= 3
 
 
-def test_R13_related_carries_the_hide_clause(client, store):
-    client.get(f"/api/v1/kg/entities/{A}/related")
-    (sql, params) = [(s, p) for s, p in store.log if "FROM edge_scores" in s][0]
-    assert "NOT EXISTS (SELECT 1 FROM entity_hidden h WHERE h.user_id = %s" in sql
-    assert "coalesce(e.published_from, e.entity_id)" in sql
-
-
 def test_R11_the_browser_list_and_its_counts_carry_the_hide_clause(store):
     from services import entity_browser
 

@@ -1,0 +1,64 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Proptagon Pty Ltd
+#
+# Web search (optional, off by default): a self-hosted SearXNG that Core asks for results
+# when a member turns on "Search the web" in a chat. Nothing here runs unless it is added:
+#   * Release install: Settings → Web search → Turn on (adds the `websearch` profile).
+#   * Git checkout: add this file to COMPOSE_FILE (docker-compose.yml:docker-compose.searxng.yml),
+#     set WEB_SEARCH_SEARXNG_URL=http://searxng:8080 and a long random WEB_SEARCH_SEARXNG_SECRET.
+#
+# Core copies config/searxng/settings.yml into the `searxng-config` volume at every start.
+# ANY CHANGE to that file must also change LUMOGIS_SEARXNG_SETTINGS_SHA below (a test enforces
+# it): the value changes this service's definition, so `docker compose up -d` recreates SearXNG.
+#
+# Upgrading the image: pick a dated tag on Docker Hub, take the multi-arch manifest-list
+# digest (`docker buildx imagetools inspect docker.io/searxng/searxng:<tag>` → "Digest:"),
+# confirm it lists linux/amd64 and linux/arm64, and replace tag and digest together.
+services:
+  searxng:
+    image: docker.io/searxng/searxng:2026.12.16-8394d4f5b@sha256:dd79ab04f65f3a68b5fcf5530b6fb51958b2e1e965c9e771318571e600fcd5f2
+    # No env_file and no ports: SearXNG answers Core only, on the `websearch` network.
+    environment:
+      SEARXNG_SECRET: "${WEB_SEARCH_SEARXNG_SECRET:-}"
+      SEARXNG_SETTINGS_PATH: /lumogis-searxng/settings.yml
+      SEARXNG_BASE_URL: "http://searxng:8080/"
+      LUMOGIS_SEARXNG_SETTINGS_SHA: "2d7fbc2101981150ac746b0ca4f9da634d43923ce22a1f12300b6c463cc325cc"
+      GRANIAN_WORKERS: "2"
+      GRANIAN_ACCESS_LOG: "false"
+    # The image's own entrypoint writes a template config and a cache folder, so both are
+    # tmpfs owned by the searxng user (977). Running as 977 needs no capability at all.
+    user: "977:977"
+    volumes:
+      - type: volume
+        source: searxng-config
+        target: /lumogis-searxng
+        read_only: true
+        volume:
+          nocopy: true
+    networks:
+      - websearch
+    mem_limit: ${WEB_SEARCH_MEM_LIMIT:-512m}
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /etc/searxng:uid=977,gid=977
+      - /var/cache/searxng:uid=977,gid=977
+    logging:
+      driver: json-file
+      options:
+        max-size: "1m"
+        max-file: "2"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    depends_on:
+      orchestrator:
+        condition: service_healthy

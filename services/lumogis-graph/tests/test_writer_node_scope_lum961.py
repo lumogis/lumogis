@@ -426,7 +426,7 @@ COVERED: Counter = Counter(
 # Orchestrator callers that are deliberately not stamped: the user import
 # restores archive node properties verbatim (archives from the fixed writer
 # already carry ``scope``; inventing one for older archives would be guessing).
-EXEMPT: Counter = Counter({("services/user_export.py", "_import_user_impl"): 2})
+EXEMPT: Counter = Counter({("services/user_export.py", "_import_graph_node"): 1})
 
 # A labelled node pattern after MERGE/CREATE: ``MERGE (n:Person``, ``MERGE (s:{label}`` (an
 # f-string placeholder) and a path ending in one, ``MERGE (a)-[:R]->(n:Person``. Edge-only

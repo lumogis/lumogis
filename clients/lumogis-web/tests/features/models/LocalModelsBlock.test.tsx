@@ -11,10 +11,16 @@ import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { LocalModelsBlock } from "../../../src/features/models/LocalModelsBlock";
+import { useModelPull } from "../../../src/features/models/useModelPull";
 import { jsonResponse } from "../../helpers/jsonResponse";
 import { discovery, makeWorld, renderInApp } from "./modelsFixtures";
 
 afterEach(() => cleanup());
+
+/** The block with the page's download state, as ModelsView gives it. */
+function AdminBlock(): JSX.Element {
+  return <LocalModelsBlock isAdmin pull={useModelPull()} />;
+}
 
 const JOB = "550e8400-e29b-41d4-a716-446655440000";
 
@@ -37,7 +43,7 @@ function job(status: "running" | "succeeded" | "failed", over: Record<string, un
 describe("LocalModelsBlock (admin)", () => {
   it("lists each model with its friendly name, size, memory and fit badge; no search model", async () => {
     const { fetchImpl } = makeWorld("admin");
-    renderInApp(<LocalModelsBlock isAdmin />, fetchImpl);
+    renderInApp(<AdminBlock />, fetchImpl);
     const list = await screen.findByRole("list", { name: "Models on this computer" });
     const rows = within(list).getAllByRole("listitem");
     expect(rows).toHaveLength(3);
@@ -57,14 +63,14 @@ describe("LocalModelsBlock (admin)", () => {
     const { fetchImpl } = makeWorld("admin", (u) =>
       u.includes("/ollama/discovery") ? jsonResponse(200, { ...d, local, suggestions: [], machine_memory_bytes: undefined }) : null,
     );
-    renderInApp(<LocalModelsBlock isAdmin />, fetchImpl);
+    renderInApp(<AdminBlock />, fetchImpl);
     const list = await screen.findByRole("list", { name: "Models on this computer" });
     expect(list).not.toHaveTextContent(/Fits|Tight|Too big/);
   });
 
   it("offers the four suggestions, installed ones without a Download button, and Other model", async () => {
     const { fetchImpl, calls } = makeWorld("admin");
-    renderInApp(<LocalModelsBlock isAdmin />, fetchImpl);
+    renderInApp(<AdminBlock />, fetchImpl);
     const add = await screen.findByRole("list", { name: "Models you can add" });
     const rows = await within(add).findAllByRole("listitem");
     expect(rows).toHaveLength(4);
@@ -85,7 +91,7 @@ describe("LocalModelsBlock (admin)", () => {
       if (u.includes(`/pull/jobs/${JOB}`)) return jsonResponse(200, polls++ < 50 ? job("running") : job("succeeded"));
       return null;
     });
-    renderInApp(<LocalModelsBlock isAdmin />, fetchImpl);
+    renderInApp(<AdminBlock />, fetchImpl);
     const user = userEvent.setup();
     await user.type(await screen.findByLabelText("Other model"), "mistral:7b");
     const area = screen.getByLabelText("Other model").closest("div")!.parentElement!;
@@ -100,7 +106,7 @@ describe("LocalModelsBlock (admin)", () => {
       if (u.includes(`/pull/jobs/${JOB}`)) return jsonResponse(200, job("succeeded", { qdrant_init_warning: "Search index rebuilt." }));
       return null;
     });
-    renderInApp(<LocalModelsBlock isAdmin />, fetchImpl);
+    renderInApp(<AdminBlock />, fetchImpl);
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "Download Gemma 3 · 4B" }));
     expect(await screen.findByText("Search index rebuilt.")).toBeInTheDocument();
@@ -110,7 +116,7 @@ describe("LocalModelsBlock (admin)", () => {
     const { fetchImpl } = makeWorld("admin", (u) =>
       u.includes("/pull/async") ? jsonResponse(409, { detail: "ollama pull already in progress" }) : null,
     );
-    renderInApp(<LocalModelsBlock isAdmin />, fetchImpl);
+    renderInApp(<AdminBlock />, fetchImpl);
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "Download Gemma 3 · 4B" }));
     expect(await screen.findByText(/already downloading/)).toBeInTheDocument();
@@ -122,7 +128,7 @@ describe("LocalModelsBlock (admin)", () => {
       if (u.includes(`/pull/jobs/${JOB}`)) return jsonResponse(200, job("running"));
       return null;
     });
-    renderInApp(<LocalModelsBlock isAdmin />, fetchImpl);
+    renderInApp(<AdminBlock />, fetchImpl);
     expect(await screen.findByText(/Downloading gemma3:4b/)).toBeInTheDocument();
   });
 
@@ -130,7 +136,7 @@ describe("LocalModelsBlock (admin)", () => {
     const { fetchImpl, calls } = makeWorld("admin", (u) =>
       u.includes("/ollama/delete") ? jsonResponse(200, { status: "deleted", name: "llama3.2:3b" }) : null,
     );
-    renderInApp(<LocalModelsBlock isAdmin />, fetchImpl);
+    renderInApp(<AdminBlock />, fetchImpl);
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "Remove Llama 3.2 · 3B" }));
     const dialog = await screen.findByRole("alertdialog");
@@ -142,7 +148,7 @@ describe("LocalModelsBlock (admin)", () => {
 
   it("a model that is not the default gets no default sentence, and Cancel sends nothing", async () => {
     const { fetchImpl, calls } = makeWorld("admin");
-    renderInApp(<LocalModelsBlock isAdmin />, fetchImpl);
+    renderInApp(<AdminBlock />, fetchImpl);
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "Remove Qwen 3 · 4B" }));
     const dialog = await screen.findByRole("alertdialog");
@@ -151,11 +157,36 @@ describe("LocalModelsBlock (admin)", () => {
     expect(calls.some((c) => c.url.includes("/ollama/delete"))).toBe(false);
   });
 
+  it("the standard model has no Remove button and says why", async () => {
+    const { fetchImpl } = makeWorld("admin", (u) =>
+      u.includes("/ollama/discovery")
+        ? jsonResponse(200, discovery({ standard: { model_id: "llama", label: "Llama 3.2 · 3B" } }))
+        : null,
+    );
+    renderInApp(<AdminBlock />, fetchImpl);
+    const list = await screen.findByRole("list", { name: "Models on this computer" });
+    const rows = within(list).getAllByRole("listitem");
+    expect(rows[0]).toHaveTextContent("This is the standard model. To remove it, choose the other one first.");
+    expect(within(rows[0]).queryByRole("button")).toBeNull();
+    expect(within(rows[1]).getByRole("button", { name: "Remove Llama 3.1 · 8B" })).toBeInTheDocument();
+  });
+
+  it("says why when the server refuses to remove the standard model (409)", async () => {
+    const { fetchImpl } = makeWorld("admin", (u) =>
+      u.includes("/ollama/delete") ? jsonResponse(409, { detail: "standard_model" }) : null,
+    );
+    renderInApp(<AdminBlock />, fetchImpl);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Remove Llama 3.2 · 3B" }));
+    await user.click(await screen.findByRole("button", { name: "Remove model" }));
+    expect(await screen.findByText(/This is the standard model\. To remove it/)).toBeInTheDocument();
+  });
+
   it("shows an error when the models cannot be listed", async () => {
     const { fetchImpl } = makeWorld("admin", (u) =>
       u.includes("/ollama/discovery") ? jsonResponse(503, { detail: "down" }) : null,
     );
-    renderInApp(<LocalModelsBlock isAdmin />, fetchImpl);
+    renderInApp(<AdminBlock />, fetchImpl);
     expect(await screen.findByText(/couldn't list the local AI models/)).toBeInTheDocument();
   });
 });

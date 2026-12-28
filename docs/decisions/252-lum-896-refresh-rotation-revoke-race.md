@@ -73,3 +73,4 @@ As built: `orchestrator/services/auth_sessions.py` (`rotate_refresh`), unit test
 
 - 2026-11-10: Finalised by retrospective.
 - 2026-12-07: References reworded for the public tree (no change to the decision).
+- **2026-12-23:** Amended by [ADR 391](391-lum-955-session-family-revocation.md): access tokens end with their refresh family; the check is on by default.

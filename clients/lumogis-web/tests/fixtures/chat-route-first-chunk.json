@@ -1,0 +1,40 @@
+{
+  "choices": [
+    {
+      "delta": {
+        "content": "",
+        "role": "assistant"
+      },
+      "finish_reason": null,
+      "index": 0
+    }
+  ],
+  "created": 1797213338,
+  "id": "chatcmpl-lumogis",
+  "lumogis": {
+    "context": {
+      "history_dropped": 0,
+      "history_share": 1.68
+    },
+    "context_citations": [
+      {
+        "chunk_index": 0,
+        "file_path": "email-attachment://acct/1/statement.pdf",
+        "score": 0.9,
+        "score_kind": "bi_encoder"
+      }
+    ],
+    "route": {
+      "auto": true,
+      "kept_local_sent": false,
+      "model": "llama",
+      "path": "local",
+      "reasons": [
+        "too_long_for_local",
+        "kept_local:email"
+      ]
+    }
+  },
+  "model": "llama",
+  "object": "chat.completion.chunk"
+}

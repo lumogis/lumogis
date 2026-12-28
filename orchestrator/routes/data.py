@@ -28,6 +28,8 @@ from visibility import not_hidden_sql
 from visibility import visible_filter
 
 import config
+from services import family_folder
+from services import family_sync
 
 _ALLOWED_SCOPE_FILTERS = {None, "personal", "shared", "system"}
 
@@ -56,9 +58,13 @@ router = APIRouter()
 
 
 class RescanRequest(BaseModel):
-    """Rescan takes no arguments; any body field is a 422 (LUM-884)."""
+    """Rescan takes no folder; an unknown field is a 422 (LUM-884)."""
 
     model_config = ConfigDict(extra="forbid")
+
+    # LUM-891: remove documents whose files are missing and that were kept because there
+    # were so many. Has no effect until an admin has decided about the family folder.
+    confirm_removals: bool = False
 
 
 @router.post("/ingest")
@@ -74,7 +80,24 @@ def rescan_endpoint(
 
     Also re-reads files an older ingest pipeline indexed, once (LUM-972): the
     start-up scan does not; this admin action does.
+
+    Once an admin has decided about the family folder, Rescan compares every library
+    folder with the documents: new, changed, renamed and deleted files (LUM-891).
     """
+    layout = family_folder.load_layout()
+    if layout is not None:
+        folders = [r for r in layout.roots if Path(r).is_dir()]
+        if not folders:
+            raise HTTPException(status_code=409, detail="no_library_folders")
+        queued = family_sync.request_sync(
+            reread_older=True, confirm_removals=bool(body and body.confirm_removals)
+        )
+        return {
+            "status": "rescan queued",
+            "roots": folders if queued else [],
+            "already_queued": [] if queued else folders,
+            "user_id": layout.settings.owner_user_id,
+        }
     owner = config.get_ingest_paths_owner_user_id() or user.user_id
     configured = config.get_configured_ingest_paths()
     if not any(Path(p).is_dir() for p in configured):
@@ -129,6 +152,11 @@ class SessionEndRequest(BaseModel):
         return str(parsed)
 
 
+# Follow-up (LUM-1139), not done here: retire this route. Lumogis Web no longer calls it
+# (ADR 281); the e2e ``session-harness.ts`` and ``scripts/demo-session-seed.sh`` still do.
+# Retiring it needs a handler, or a clean failure, for ``session_end`` jobs already queued
+# (as ADR 281 did for ``chat_summary`` on rollback). The owner rule lives in the job and in
+# ``store_session``, never here: a 404 for a foreign id would tell the caller it exists.
 @router.post("/session/end")
 def session_end(body: SessionEndRequest, request: Request):
     user_id = get_user(request).user_id

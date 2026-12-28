@@ -48,6 +48,7 @@ from datetime import timedelta
 from typing import Deque
 from uuid import uuid4
 
+import structlog
 from actions import audit as audit_module
 from actions.executor import execute
 from actions.executor import is_hard_limited
@@ -300,7 +301,7 @@ def set_mode(
             detail={"error": "unknown_connector"},
         )
 
-    # DO skips the hard-limit test in `check_permission`, so a connector with ANY
+    # `check_permission` never runs a hard-limited write, so a connector with ANY
     # hard-limited gated type must not be flipped from here.
     if permission_connectors.do_refused(gate.gated_action_types, is_hard_limited=is_hard_limited):
         raise HTTPException(
@@ -414,6 +415,15 @@ def execute_approved_proposal(
     """Claim one **approved** proposal row and run :func:`actions.executor.execute`."""
     caller = get_user(request)
     target_user_id = _resolve_as_user(caller, as_user)
+    if target_user_id != caller.user_id:
+        # Only the owner can approve, so an admin decides when it runs, never whether.
+        # The run itself is recorded as the owner's; this says who started it (LUM-914).
+        structlog.get_logger("lumogis.audit").info(
+            "audit.proposal.executed_for_member",
+            proposal_id=proposal_id,
+            user_id=target_user_id,
+            admin_user_id=caller.user_id,
+        )
     worker_id = f"http-{uuid4()}"
     result = claim_and_execute_proposal(
         proposal_id,
@@ -630,7 +640,7 @@ def save_recoverable_send_to_drafts(
         )
 
     draft_input, dropped = _draft_input_from_send_payload(
-        row.get("payload") or {}, proposal_id=proposal_id, user_id=caller.user_id
+        row.get("payload") or {}, outcome, proposal_id=proposal_id, user_id=caller.user_id
     )
 
     # `approved=True` — the Ask-tier gate, satisfied. Worth writing down because
@@ -671,8 +681,62 @@ def save_recoverable_send_to_drafts(
     )
 
 
+def _only_for_the_missing(
+    payload: dict, outcome: send_outcome.SendOutcome, *, user_id: str
+) -> dict:
+    """The send payload addressed to nobody who already has the mail.
+
+    By difference with the sent log: the stored error text is cut and could name half
+    an address. Without a log row, only the addresses the error names. A reply becomes
+    a new mail, because a reply draft always writes to everybody it answers.
+    """
+    from actions.handlers.smtp_send import _normalize_addr
+    from actions.handlers.smtp_send import _re_subject
+    from actions.handlers.smtp_send import _reply_addresses
+    from actions.handlers.smtp_send import _signal_row
+    from routes.api_v1.email_send import _assert_owned_signal
+
+    from services import email_credentials
+
+    out = dict(payload)
+    to = out.get("to")
+    source_id = out.get("source_id")
+    signal_id = out.get("signal_id")
+    if signal_id:
+        source_id = str(_assert_owned_signal(str(signal_id), user_id).source.id)
+        if not to:  # a reply
+            row = _signal_row(str(signal_id)) or {}
+            to = _reply_addresses(row)
+            del out["signal_id"]
+            out["source_id"] = source_id
+            out["subject"] = out.get("subject") or _re_subject(row.get("title"))
+
+    delivered = {_normalize_addr(a) for a in outcome.delivered_to}
+    refused = set(outcome.refused)
+
+    def missing(addresses) -> list[str]:
+        if delivered:
+            return [a for a in addresses or [] if _normalize_addr(a) not in delivered]
+        return [a for a in addresses or [] if _normalize_addr(a) in refused]
+
+    to, cc, bcc = missing(to), missing(out.get("cc")), missing(out.get("bcc"))
+    if not to:
+        to, cc = cc, []
+    if not to:
+        # Only Bcc addresses are left. They must not see each other, so the draft is
+        # addressed to the mailbox itself.
+        try:
+            own = email_credentials.mailbox_account_address(user_id, instance=str(source_id))
+        except Exception as exc:  # noqa: BLE001 - unknown: the shape check refuses it
+            _log.warning("approvals: own address unknown: %s", type(exc).__name__)
+            own = None
+        to = [own] if own else []
+    out.update(to=to, cc=cc, bcc=bcc)
+    return out
+
+
 def _draft_input_from_send_payload(
-    payload: dict, *, proposal_id: int, user_id: str
+    payload: dict, outcome: send_outcome.SendOutcome, *, proposal_id: int, user_id: str
 ) -> tuple[dict, int]:
     """Turn a stored send payload into a valid ``email_save_draft`` input.
 
@@ -688,6 +752,8 @@ def _draft_input_from_send_payload(
     from services import email_attachment_staging as staging
 
     out = dict(payload)
+    if outcome.state == send_outcome.PARTIALLY_SENT:
+        out = _only_for_the_missing(out, outcome, user_id=user_id)
     dropped = 0
     wanted = [str(i) for i in (out.get("attachment_ids") or []) if i]
     if wanted:

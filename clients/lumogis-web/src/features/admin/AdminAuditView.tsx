@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Proptagon Pty Ltd
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import { notifyDone } from "@/copy/feedback";
 import { useAuth, useUser } from "../../auth/AuthProvider";
 import { ErrorAlert } from "../../components/page/ErrorAlert";
@@ -27,6 +28,19 @@ function shouldInvalidateAfterReverseError(e: unknown): boolean {
   return (
     (e.status === 404 && code === "unknown_reverse_token") ||
     (e.status === 400 && code === "already_reversed")
+  );
+}
+
+/** LUM-1038: another member's list leaves out where their chat answers were made. */
+export function ChatRouteHiddenNote(): JSX.Element {
+  return (
+    <p data-testid="audit-chat-route-note" className="mb-4 text-sm text-muted-foreground">
+      This list leaves out where this member&apos;s chat answers were made.{" "}
+      <Link className="underline underline-offset-2" to="/settings/online?view=household">
+        What went online
+      </Link>{" "}
+      shows how many went online. A download of this member&apos;s data still includes it.
+    </p>
   );
 }
 
@@ -99,6 +113,7 @@ export function AdminAuditView(): JSX.Element {
         Everything Lumogis did for the household. Reverse undoes an action where that is possible.
       </p>
       <ErrorAlert error={msg} className="mb-4" />
+      {isAdmin && asUser && asUser !== u?.id ? <ChatRouteHiddenNote /> : null}
       <AuditFilters
         scope="household"
         liveEnabled={liveEnabled}

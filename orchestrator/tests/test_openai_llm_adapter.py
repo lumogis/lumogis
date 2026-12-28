@@ -86,9 +86,10 @@ def test_ollama_request_has_no_options() -> None:
     assert "extra_body" not in kwargs
 
 
-@pytest.mark.parametrize("base_url", [OLLAMA, CLOUD])
+@pytest.mark.parametrize("base_url", [OLLAMA, "https://api.example.com/v1"])
 def test_chat_sends_temperature_when_given(base_url) -> None:
     # LUM-1063: entity extraction asks for 0.2; it must reach the request on both adapters.
+    # api.openai.com is the exception: test_llm_current_models.py.
     llm = _adapter(base_url)
     create = _install(llm, _response("[]"))
     llm.chat([{"role": "user", "content": "hi"}], temperature=0.2)

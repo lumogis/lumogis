@@ -9,11 +9,7 @@ Two cheap, hermetic guards:
    rename surfaces as a doc-drift failure. Derived from the models across all
    four relevant classes (not a hand-copied list).
 2. ``test_extending_docs_ship_publicly`` — the guide and the "fork this" mock
-   reference must not be dropped from the public AGPL export. Uses a path-prefix
-   containment check (not literal-string equality): the export does
-   ``rm -rf "${OUT}/${line}"`` per strip-list line, so a coarse future line like
-   ``docs/`` would delete ``docs/extending/`` even though the literal strings
-   differ.
+   reference must stay in the tree.
 """
 
 from __future__ import annotations
@@ -25,8 +21,6 @@ from models.capability import CapabilityManifest
 from models.capability import CapabilityTool
 from models.capability_invoke import CapabilityInvokeMeta
 from models.capability_invoke import CapabilityInvokeRequest
-from tests._public_tree import is_dropped
-from tests._public_tree import strip_entries
 
 REPO = Path(__file__).resolve().parents[2]
 DOC = REPO / "docs" / "extending" / "capability-contract-v1.md"
@@ -80,11 +74,5 @@ def test_capability_contract_doc_matches_models():
 
 
 def test_extending_docs_ship_publicly():
-    entries = strip_entries()
     for protected in ("docs/extending", "services/lumogis-mock-capability"):
-        # Without the lists the check below is empty, so existence is asserted first.
         assert (REPO / protected).exists(), f"{protected!r} is missing from this tree"
-        assert not is_dropped(protected, entries), (
-            f"public-export strip list drops {protected!r} (or an ancestor of it) — "
-            "the capability author guide and its 'fork this' reference must ship publicly"
-        )

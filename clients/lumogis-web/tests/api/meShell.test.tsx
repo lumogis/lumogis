@@ -16,7 +16,9 @@ import { refreshShellState, useShellState } from "../../src/api/meShell";
 
 function Probe(): JSX.Element {
   const s = useShellState();
-  return <output>{s === undefined ? "none" : `pending ${s.pending_approvals}`}</output>;
+  return (
+    <output>{s === undefined ? "none" : `pending ${s.pending_approvals} web ${String(s.web_search_available)}`}</output>
+  );
 }
 
 const state = (pending: number) => ({
@@ -26,6 +28,7 @@ const state = (pending: number) => ({
   voice_available: false,
   online_ai_allowed: false,
   knowledge_graph_on: false,
+  web_search_available: false,
 });
 
 describe("useShellState", () => {
@@ -38,10 +41,22 @@ describe("useShellState", () => {
       </QueryClientProvider>,
     );
     expect(screen.getByRole("status")).toHaveTextContent("none");
-    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("pending 2"));
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("pending 2 web false"));
     expect(getJson).toHaveBeenCalledWith("/api/v1/me/shell");
     act(() => refreshShellState());
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("pending 0"));
     expect(getJson).toHaveBeenCalledTimes(2);
+  });
+
+  it("carries web_search_available (LUM-56)", async () => {
+    getJson.mockReset();
+    getJson.mockResolvedValueOnce({ ...state(0), web_search_available: true });
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <Probe />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("web true"));
   });
 });

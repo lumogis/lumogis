@@ -19,8 +19,9 @@ venv/
 # LUM-320 — doctor --fix audit NDJSON (operator host; may contain paths)
 scripts/doctor/.audit/
 
-# Cursor IDE local workspace; not part of the source tree
-.cursor/
+# Local agent workspace, often a symlink, so no trailing slash; not part of the source tree
+.cursor
+CLAUDE.local.md
 
 # Claude Code — local workspace (slash commands); the commands live in the maintainer
 # tooling checkout (symlinked). Same split as .cursor.

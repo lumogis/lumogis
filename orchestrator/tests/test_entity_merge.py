@@ -386,12 +386,23 @@ class TestSqlGuards:
             _run(ms)
         remap.assert_not_called()  # the engine runs the entity statements inline
 
-    def test_every_loser_statement_is_user_bound(self):
+    def test_relation_statements_take_every_link_of_the_loser_and_only_those(self):
+        """Bound to the loser's entry, not to the member: links under a deleted member's
+        id move too (LUM-1170)."""
         ms = _FakeMS()
         _run(ms)
-        for kind, q, params in ms.log:
-            if q.startswith(("UPDATE entity_relations", "DELETE FROM entity_relations")):
-                assert "user_id" in q and USER_ID in params
+        move, drop = [
+            (q, params)
+            for _, q, params in ms.log
+            if "UPDATE entity_relations" in q or "DELETE FROM entity_relations" in q
+        ]
+        assert (
+            "UPDATE entity_relations SET source_id = %s WHERE source_id = %s AND NOT EXISTS"
+            in move[0]
+        )
+        assert move[1] == (WINNER_ID, LOSER_ID, WINNER_ID, "m-1")
+        assert "DELETE FROM entity_relations WHERE source_id = %s RETURNING" in drop[0]
+        assert drop[1] == (LOSER_ID, "m-1")
 
     def test_U13_init_sql_matches_migration_083(self):
         root = Path(__file__).resolve().parents[2]

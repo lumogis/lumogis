@@ -25,6 +25,9 @@ from services import projection
 class _FakeMS:
     """Minimal metadata-store stand-in returning canned ``fetch_all`` rows."""
 
+    def fetch_one(self, *_a, **_k):
+        return None  # no admin has decided about the family folder
+
     def __init__(self, rows: list[dict] | None = None):
         self._rows = rows or []
         self.executed: list[tuple[str, tuple]] = []
@@ -248,17 +251,27 @@ def test_retract_deletes_retract_ids_and_downgrades_multiple(monkeypatch):
     )
     monkeypatch.setattr(config, "get_metadata_store", lambda: ms)
     unprojected: list[tuple[str, str]] = []
+    fired: list[dict] = []
 
     def _fake_unproject(entity_id, scope):
         unprojected.append((entity_id, scope))
-        return 1
+        return {"src_entity_id": entity_id, "proj_entity_id": "p-" + entity_id, "user_id": "alice"}
 
-    monkeypatch.setattr(projection, "unproject_entity", _fake_unproject)
+    monkeypatch.setattr(projection, "unproject_entity_ref", _fake_unproject)
+    monkeypatch.setattr(cascade.hooks, "fire_background", lambda event, **kw: fired.append(kw))
 
     retracted = cascade.retract_document_entities(file_path="/d.pdf", owner_user_id="alice")
 
     assert retracted == 1
     assert unprojected == [("doc-only", "shared")]
+    # LUM-1083: one batched ENTITY_UNSHARED after the delete
+    assert fired == [
+        {
+            "user_id": "alice",
+            "target_scope": "shared",
+            "refs": [{"src_entity_id": "doc-only", "proj_entity_id": "p-doc-only"}],
+        }
+    ]
     # The multiple → user downgrade ran exactly once against shared scope.
     assert len(ms.executed) == 1
     sql, params = ms.executed[0]
@@ -323,9 +336,13 @@ def test_retract_removed_on_reingest_deletes_and_downgrades(monkeypatch):
 
     monkeypatch.setattr(
         projection,
-        "unproject_entity",
-        lambda eid, scope: unprojected.append((eid, scope)) or 1,
+        "unproject_entity_ref",
+        lambda eid, scope: (
+            unprojected.append((eid, scope))
+            or {"src_entity_id": eid, "proj_entity_id": "p-" + eid, "user_id": "alice"}
+        ),
     )
+    monkeypatch.setattr(cascade.hooks, "fire_background", lambda event, **kw: None)
 
     retracted = cascade.retract_removed_entities_on_reingest(
         file_path="/d.pdf",

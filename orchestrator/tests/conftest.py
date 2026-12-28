@@ -2,6 +2,7 @@
 # Copyright (C) 2026 Proptagon Pty Ltd
 """Shared test fixtures: mock adapters, test config, test client."""
 
+import concurrent.futures
 import os
 import sys
 import types
@@ -156,14 +157,54 @@ os.environ.setdefault("OLLAMA_CATALOG_FALLBACK", str(_CONFIG_DIR / "ollama_catal
 for _stack_only_env in ("GRAPH_MODE", "CAPABILITY_SERVICE_URLS"):
     os.environ.pop(_stack_only_env, None)
 
+# Building a QdrantClient starts a daemon thread that asks the server for its
+# version. When the server is unreachable (`make check-integration-hermeticity`
+# points every backend at a dead port) the thread logs and warns on stderr, and
+# if it still holds that lock when Python exits, the interpreter aborts:
+# "Fatal Python error: _enter_buffered_busy". `make test` then fails after every
+# test has passed. No test needs the check, so it does nothing here; production
+# keeps it. `test_qdrant_version_check_disabled.py` fails if the method moves.
+from qdrant_client.qdrant_remote import QdrantRemote  # noqa: E402
+
+QdrantRemote._check_compatibility = staticmethod(lambda *args, **kwargs: None)
+
 # Test doubles live in tests/_fakes.py so they can be imported without the heavy
 # conftest import chain; re-exported here for back-compat (test_entities,
 # test_adapters, test_recall_legs import these names).
+import auth as _auth  # noqa: E402
 from tests._fakes import MockVectorStore  # noqa: E402,F401
 from tests._fakes import _match_clause  # noqa: E402,F401
 from tests._fakes import _matches_qdrant_filter  # noqa: E402,F401
 
 import config as _config  # noqa: E402 — after env/path bootstrap; see module docstring above.
+
+# Sign-in is always required in the product (LUM-31). Most of this lane still runs
+# as the synthetic ``default`` admin, and ``AUTH_ENABLED=true`` is how a test asks
+# for sign-in. Tests of the real behaviour set this back to False.
+_auth._env_switch_for_tests = True
+
+# Bound now, because a test may patch ``ThreadPoolExecutor.submit``.
+_submit_touch_barrier = _auth._LAST_SEEN_EXECUTOR.submit
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_teardown(item):
+    """Let a test's background "last seen" update end while its stand-ins are in place.
+
+    A hook, not a fixture: a fixture that depends on a store is torn down before
+    the one that put the mock there. The pool has one thread, so an empty job
+    is done only when every earlier one is (LUM-1148).
+    """
+    last = _submit_touch_barrier(lambda: None)
+    hung = concurrent.futures.wait([last], timeout=30).not_done
+    # Never raise before this: pytest's own teardown would be skipped.
+    result = yield
+    if hung:
+        pytest.fail(
+            'a "last seen" update was still running 30 s after the test ended (LUM-1148)',
+            pytrace=False,
+        )
+    return result
 
 
 def graph_store_cache_key(bank: str = "personal") -> str:
@@ -201,6 +242,11 @@ class MockMetadataStore:
                 return {"value": "allow_cloud"}
         if "privacy_user_settings" in q:
             return None
+        if "insert into sessions" in q and "returning session_id" in q:
+            # An accepted ``store_session`` upsert (LUM-1139). Not bare ``returning``:
+            # ``projection.py`` runs ``INSERT INTO sessions … RETURNING *`` and its tests
+            # on this mock must keep getting ``None``.
+            return {"session_id": params[0]}
         return None
 
     def fetch_all(self, query: str, params: tuple | None = None) -> list[dict]:
@@ -309,7 +355,8 @@ def mock_scheduler():
 #: **this is what the unit lane is allowed to ignore about your machine.** Tests
 #: that genuinely want one set it via `monkeypatch.setenv` after this autouse
 #: fixture runs (74 modules already do this for `AUTH_ENABLED`), so neutralising
-#: it here changes nothing for them. Unset, `auth.auth_enabled()` reads `false`.
+#: it here changes nothing for them. Unset, `auth.auth_enabled()` is false in this lane
+#: only (the `_env_switch_for_tests` seam above); in the product it is always true.
 #:
 #: Add to this list when a new operator variable is found to steer the unit lane.
 _NEUTRALISED_OPERATOR_ENV = (
@@ -332,6 +379,10 @@ def _override_config(
     the apscheduler package — it is only available inside the Docker image.
     """
     monkeypatch.setenv("RERANKER_BACKEND", "none")
+    # Connected AI apps are off in the product (LUM-1192). The suites that test
+    # the connection need it on; test_mcp_switched_off.py removes it and tests
+    # the default.
+    monkeypatch.setenv("LUMOGIS_MCP_ENABLED", "true")
     # LUM-1009: lifespan tests (``TestClient(app)``) must not start the Ollama model
     # download against an unreachable ``http://ollama:11434``: its state is module-global
     # and would hold the model-dependent batch kinds for every later test. Tests of the
@@ -340,6 +391,10 @@ def _override_config(
     from services import ollama_model_install
 
     ollama_model_install._reset_for_tests()
+    # No stored choice loaded: tests that load none see ``llama``.
+    from services import standard_model
+
+    standard_model._reset_for_tests()
     # Test defaults: tests assume the legacy in-process graph plugin and an
     # empty capability registry. The test container inherits the live stack's
     # env (`GRAPH_MODE=service`, `CAPABILITY_SERVICE_URLS=...`) which would
@@ -373,6 +428,7 @@ def _override_config(
     _config.clear_graph_mode_env_cache()
     yield
     _config._instances.clear()
+    _config._reset_for_tests()
     _config.reset_notification_factories()
     _config.set_effective_graph_mode_for_process(None)
     _config.clear_graph_mode_env_cache()
@@ -470,6 +526,9 @@ def _mock_watcher(monkeypatch):
 _BATCH_QUEUE_REAL_TEST_FILES = frozenset(
     {
         "test_batch_queue.py",
+        "test_family_folder_live.py",
+        "test_family_destination_live.py",
+        "test_family_folder_api_live.py",
         # LUM-1009: held kinds are claimed (or not) from a real enqueue.
         "test_batch_held_kinds.py",
         "test_ingest_paths_watcher.py",
@@ -492,6 +551,12 @@ _BATCH_QUEUE_REAL_TEST_FILES = frozenset(
         # LUM-977: a Learn enqueues a ``note_learn`` job; these suites read it back.
         "test_note_learn.py",
         "test_note_learn_live.py",
+        # LUM-1102: a saved link enqueues a ``note_links`` job; these suites read it back.
+        "test_note_links_db.py",
+        # LUM-1169: share and un-share jobs are ordered by their real ids.
+        "test_unshare_text_first_live.py",
+        # LUM-969: "Read again" jobs are read back and run.
+        "test_deleted_while_read_live.py",
     }
 )
 
@@ -569,3 +634,12 @@ def _lenient_tv_claim_for_synthetic_tokens(monkeypatch):
     which removes this variable.
     """
     monkeypatch.setenv("LUMOGIS_REQUIRE_TV_CLAIM", "false")
+
+
+@pytest.fixture(autouse=True)
+def _house_clear_cache():
+    """The house tools' availability, index and sign-in caches are process-global (LUM-908)."""
+    from services.house import connection
+
+    connection.clear_cache()
+    yield

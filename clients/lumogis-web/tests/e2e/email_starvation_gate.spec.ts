@@ -136,7 +136,7 @@ function installMocks(
         categories: [
           {
             slug: "promotional_bulk",
-            label: "Promotional / bulk",
+            label: "Offers", parent: "", hint: "",
             enabled: true,
             is_custom: false,
             is_protected: false,
@@ -144,7 +144,7 @@ function installMocks(
           },
           {
             slug: "other",
-            label: "Other",
+            label: "Other", parent: "family_personal", hint: "",
             enabled: true,
             is_custom: false,
             is_protected: true,
@@ -172,6 +172,19 @@ function installMocks(
   });
 
   page.route(`**/me/email-sources/${SOURCE_ID}/organize`, async (route) => {
+    if (route.request().method() === "GET") {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          organize_label: false,
+          organize_label_categories: null,
+          organize_folder: false,
+          organize_folder_categories: [],
+        }),
+      });
+      return;
+    }
     if (route.request().method() !== "PATCH") return route.continue();
     const body = (route.request().postDataJSON() ?? {}) as OrganizePatch;
     patches.push(body);
@@ -210,8 +223,7 @@ function installMocks(
   });
 
   // The arm fires on APPROVE, not on start — email_cleanup.py raises only once
-  // a window is approved with at least one moving action. Registered before the
-  // progress route below; `*` does not cross `/`, so they cannot collide.
+  // a window is approved with at least one moving action.
   page.route(`**/me/email-sources/${SOURCE_ID}/cleanup/*/approve`, async (route) => {
     if (opts.cleanupRefuse) {
       await route.fulfill({
@@ -237,28 +249,32 @@ function installMocks(
 
   // `state: "ready"` with a movable proposal is what renders the approve
   // control at all — a "backfilling" job shows progress and no button.
-  page.route(`**/me/email-sources/${SOURCE_ID}/cleanup/*`, async (route) => {
+  let cleanupStarted = false;
+  page.route(`**/me/email-sources/${SOURCE_ID}/cleanup`, async (route) => {
+    if (route.request().method() === "POST") {
+      cleanupStarted = true;
+      await route.fulfill({
+        status: 202,
+        contentType: "application/json",
+        body: JSON.stringify({ job_id: "job-1", state: "backfilling" }),
+      });
+      return;
+    }
+    const job = {
+      job_id: "job-1",
+      state: "ready",
+      kind: "window",
+      progress: 1,
+      undoable: true,
+      counts: { scanned: 20, classified: 20, labeled: 20, executed: 0 },
+      proposals: [
+        { category: "promotional_bulk", label: "Offers", count: 12, can_label: true, can_move: true },
+      ],
+    };
     await route.fulfill({
       status: 200,
       contentType: "application/json",
-      body: JSON.stringify({
-        state: "ready",
-        kind: "window",
-        progress: 1,
-        counts: { scanned: 20, classified: 20, labeled: 20, executed: 0 },
-        proposals: [
-          { category: "promotional_bulk", label: "Promotional / bulk", count: 12, can_move: true },
-        ],
-      }),
-    });
-  });
-
-  page.route(`**/me/email-sources/${SOURCE_ID}/cleanup`, async (route) => {
-    if (route.request().method() !== "POST") return route.continue();
-    await route.fulfill({
-      status: 202,
-      contentType: "application/json",
-      body: JSON.stringify({ job_id: "job-1", state: "backfilling" }),
+      body: JSON.stringify({ job: cleanupStarted ? job : null }),
     });
   });
 
@@ -283,7 +299,7 @@ test.describe("organize starvation gate (LUM-735)", () => {
     installMocks(page, { refuseTimes: 1 });
     await openOrganizePanel(page);
 
-    await page.getByRole("checkbox", { name: /Sort my emails into folders/ }).check();
+    await page.getByRole("checkbox", { name: /^Offers/ }).check();
     await page.getByRole("button", { name: "Save" }).click();
 
     const dialog = page.getByTestId("starvation-warning");
@@ -305,7 +321,7 @@ test.describe("organize starvation gate (LUM-735)", () => {
     const rec = installMocks(page, { refuseTimes: 1 });
     await openOrganizePanel(page);
 
-    await page.getByRole("checkbox", { name: /Sort my emails into folders/ }).check();
+    await page.getByRole("checkbox", { name: /^Offers/ }).check();
     await page.getByRole("button", { name: "Save" }).click();
     await expect(page.getByTestId("starvation-warning")).toBeVisible();
 
@@ -326,7 +342,7 @@ test.describe("organize starvation gate (LUM-735)", () => {
     const rec = installMocks(page, { refuseTimes: 1 });
     await openOrganizePanel(page);
 
-    await page.getByRole("checkbox", { name: /Sort my emails into folders/ }).check();
+    await page.getByRole("checkbox", { name: /^Offers/ }).check();
     await page.getByRole("checkbox", { name: /Also apply to existing mail/ }).check();
     await page.getByRole("button", { name: "Save" }).click();
 
@@ -344,11 +360,11 @@ test.describe("organize starvation gate (LUM-735)", () => {
     installMocks(page, { refuseTimes: 1 });
     await openOrganizePanel(page);
 
-    await page.getByRole("checkbox", { name: /Sort my emails into folders/ }).check();
+    await page.getByRole("checkbox", { name: /^Offers/ }).check();
     await page.getByRole("button", { name: "Save" }).click();
     await expect(page.getByTestId("starvation-warning")).toBeVisible();
 
-    await page.getByRole("checkbox", { name: /Label my emails/ }).check();
+    await page.getByRole("checkbox", { name: /labels in my mailbox/ }).check();
     await expect(page.getByTestId("starvation-warning")).toHaveCount(0);
   });
 
@@ -359,7 +375,7 @@ test.describe("organize starvation gate (LUM-735)", () => {
     installMocks(page, { refuseTimes: 1, code: "some_other_validation_error" });
     await openOrganizePanel(page);
 
-    await page.getByRole("checkbox", { name: /Sort my emails into folders/ }).check();
+    await page.getByRole("checkbox", { name: /^Offers/ }).check();
     await page.getByRole("button", { name: "Save" }).click();
 
     await expect(page.getByTestId("starvation-warning")).toHaveCount(0);
@@ -371,7 +387,7 @@ test.describe("organize starvation gate (LUM-735)", () => {
     const rec = installMocks(page, { refuseTimes: 0 });
     await openOrganizePanel(page);
 
-    await page.getByRole("checkbox", { name: /Sort my emails into folders/ }).check();
+    await page.getByRole("checkbox", { name: /^Offers/ }).check();
     await page.getByRole("button", { name: "Save" }).click();
 
     await expect(page.getByTestId("organize-save-msg")).toContainText(/Lumogis will organize/i);
@@ -394,8 +410,8 @@ test.describe("organize starvation gate (LUM-735)", () => {
     // Starting the pass writes nothing and cannot starve anything, so it is not
     // gated. Selecting a category to MOVE and approving is the armed action.
     await expect(page.getByTestId("cleanup-proposals")).toBeVisible({ timeout: 15_000 });
-    await page.getByRole("checkbox", { name: /Promotional \/ bulk/ }).check();
-    await page.getByRole("button", { name: /File selected into folders/ }).click();
+    await page.getByRole("checkbox", { name: "Move to folder: Offers" }).check();
+    await page.getByRole("button", { name: "Apply" }).click();
 
     const warning = page.getByTestId("cleanup-starvation-warning");
     await expect(warning).toBeVisible();

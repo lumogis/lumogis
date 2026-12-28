@@ -19,14 +19,18 @@ _log = logging.getLogger(__name__)
 _META_ALLOW = frozenset({"file_path", "scope", "ingested"})
 
 
-def _merge_file_path_filter(base_filter: dict, file_path: str) -> dict:
-    """AND-merge file_path narrowing under a parent must (visibility.py contract)."""
-    return {
-        "must": [
-            base_filter,
-            {"key": "file_path", "match": {"value": file_path}},
-        ]
-    }
+def _merge_file_path_filter(
+    base_filter: dict, file_path: str, owner_user_id: str | None = None
+) -> dict:
+    """AND-merge file_path (and, when given, owner) narrowing under a parent must.
+
+    ``owner_user_id`` names whose copy of the path is meant: a shared projection and its
+    source carry the same ``file_path`` and the same ``user_id`` (LUM-1030).
+    """
+    must: list[dict] = [base_filter, {"key": "file_path", "match": {"value": file_path}}]
+    if owner_user_id:
+        must.append({"key": "user_id", "match": {"value": owner_user_id}})
+    return {"must": must}
 
 
 def _owner_of(payload: dict) -> str | None:
@@ -93,6 +97,7 @@ def retrieve_document_context(
     max_tokens: int | None = None,
     file_path: str | None = None,
     scoped: bool = False,
+    owner_user_id: str | None = None,
 ) -> list[DocumentContextHit]:
     """Retrieve gated document chunks for chat injection.
 
@@ -109,6 +114,7 @@ def retrieve_document_context(
             max_tokens=max_tokens,
             file_path=file_path,
             scoped=scoped,
+            owner_user_id=owner_user_id,
         )
     except Exception:
         if scoped:
@@ -129,13 +135,14 @@ def _retrieve_document_context_inner(
     max_tokens: int | None,
     file_path: str | None,
     scoped: bool,
+    owner_user_id: str | None = None,
 ) -> list[DocumentContextHit]:
     embedder = config.get_embedder()
     vs = config.get_vector_store()
     reranker = config.get_reranker()
     filt = visible_qdrant_filter(UserContext(user_id=user_id), scope_filter)
     if file_path:
-        filt = _merge_file_path_filter(filt, file_path)
+        filt = _merge_file_path_filter(filt, file_path, owner_user_id)
 
     if scoped:
         top_pre = config.get_document_chat_top_k_pre()

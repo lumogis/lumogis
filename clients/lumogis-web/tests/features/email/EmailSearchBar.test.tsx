@@ -55,6 +55,17 @@ async function search(client: never, term = "plumbing") {
 }
 
 describe("EmailSearchBar", () => {
+  it("searches the words it opens with, once", async () => {
+    const client = clientReturning(response());
+    const getJson = (client as { getJson: ReturnType<typeof vi.fn> }).getJson;
+    const { rerender } = render(<EmailSearchBar client={client} renderHit={renderHit} initialQuery="plumbing" />);
+    expect(await screen.findByText("Plumbing invoice")).toBeInTheDocument();
+    rerender(<EmailSearchBar client={client} renderHit={renderHit} initialQuery="plumbing" />);
+    expect(screen.getByLabelText("Search mail")).toHaveValue("plumbing");
+    expect(getJson).toHaveBeenCalledTimes(1);
+    expect(String(getJson.mock.calls[0]![0])).toContain("q=plumbing");
+  });
+
   it("shows a match count for every field, including the ones that matched nothing", async () => {
     const client = clientReturning(response());
     render(<EmailSearchBar client={client} renderHit={renderHit} />);
@@ -113,6 +124,17 @@ describe("EmailSearchBar", () => {
     await search(client);
 
     await waitFor(() => expect(screen.getByText(/Matched Lumogis's summary/)).toBeTruthy());
+  });
+
+  it("says why a hidden sender's message shows up in search only", async () => {
+    const client = clientReturning(
+      response({ hits: [hit({ sender_hidden: true }), hit({ signal_id: "s2", title: "Other" })] }),
+    );
+    render(<EmailSearchBar client={client} renderHit={renderHit} />);
+
+    await search(client);
+
+    expect(await screen.findAllByText(/From a sender you hid/)).toHaveLength(1);
   });
 
   it("shows a body snippet only for a body match", async () => {

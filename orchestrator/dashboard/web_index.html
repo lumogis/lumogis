@@ -767,7 +767,7 @@
         mcpShowError(detail.detail
           ? (typeof detail.detail === "string"
               ? detail.detail
-              : JSON.stringify(detail.detail))
+              : detail.detail.message || JSON.stringify(detail.detail))
           : ("Mint failed (HTTP " + r.status + ")"));
         return;
       }

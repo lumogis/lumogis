@@ -111,9 +111,10 @@ class TestPhase3ValidationCheckpoint:
     #
     #   1. Does "What do you know about Sarah Chen?" return a meaningful
     #      dossier with graph context?
-    #      → Open LibreChat, ask the question, verify the response includes
-    #        graph-sourced relationship context (e.g. "[Graph] Sarah Chen
-    #        relates to: ...").
+    #      → Open LibreChat, ask the question, verify the response uses the
+    #        graph line (e.g. "[Graph] Sarah Chen (PERSON) is named in the
+    #        same sources as: ...") and states no relationship that the
+    #        sources don't give.
 
     @pytest.mark.manual
     def test_gate3_dossier_query_with_graph_context(self):

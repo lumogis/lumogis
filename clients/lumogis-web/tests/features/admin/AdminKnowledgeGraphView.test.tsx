@@ -88,6 +88,9 @@ describe("AdminKnowledgeGraphView", () => {
     expect(screen.getByRole("heading", { name: "How to turn it on (source checkout)" })).toBeTruthy();
     const pre = document.querySelector("pre");
     expect(pre?.textContent).toContain("GRAPH_MODE=service");
+    // Scrolls sideways where the lines don't fit, so the keyboard must be able to reach it.
+    expect(screen.getByRole("region", { name: "Lines for the .env file" })).toBe(pre);
+    expect(pre?.tabIndex).toBe(0);
     expect(screen.getByText(/Then this page has a Turn on button instead of these steps/)).toBeTruthy();
     expect(screen.queryByText(/cannot be turned on there yet/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Turn on" })).toBeNull();
@@ -123,7 +126,8 @@ describe("AdminKnowledgeGraphView", () => {
 
   it("shows a retry on a failed load", async () => {
     renderView(serve(500, { detail: "boom" }));
-    expect(await screen.findByRole("button", { name: "Try again" })).toBeTruthy();
+    // Every part of the page fails here, each with its own button: four, in no fixed order.
+    await waitFor(() => expect(screen.getAllByRole("button", { name: "Try again" })).toHaveLength(4));
   });
 
   it("turning off asks first: Cancel does nothing, confirming calls disable", async () => {
@@ -152,5 +156,101 @@ describe("AdminKnowledgeGraphView", () => {
     await user.click(screen.getByRole("button", { name: "Turn off" }));
     await user.click(await screen.findByRole("button", { name: "Yes, turn off" }));
     await waitFor(() => expect(calls).toEqual(["POST disable"]));
+  });
+
+  describe("LUM-960: review queue, fine-tuning and background checks", () => {
+    const SETTINGS = [
+      "entity_quality_lower",
+      "entity_quality_upper",
+      "graph_edge_quality_threshold",
+    ].map((key) => ({ key, value: 0.3, default: 0.3, type: "float", source: "default", description: "d" }));
+    const JOBS = {
+      reconciliation: { last_run: null },
+      weekly_quality: { last_run: null },
+      deduplication: { last_run: null, running: false, last_auto_merged: null, last_queued_for_review: null, last_candidate_count: null, last_failed: false },
+    };
+
+    /** `status` answers the status route; `queue` answers `/review-queue`. */
+    function serveWorld(status: () => Response, queue: () => Response = () => jsonResponse(200, { items: [], next_cursor: null })) {
+      const urls: string[] = [];
+      const fetchImpl = vi.fn(async (input) => {
+        const u = String(input);
+        urls.push(u);
+        if (u.includes("/api/v1/auth/me")) return jsonResponse(200, adminUser);
+        if (u.includes("/api/v1/admin/users")) return jsonResponse(200, []);
+        if (u.includes("/api/v1/admin/knowledge-graph")) return status();
+        if (u.includes("/review-queue")) return queue();
+        if (u.includes("/kg/settings")) return jsonResponse(200, { settings: SETTINGS });
+        if (u.includes("/kg/job-status")) return jsonResponse(200, JOBS);
+        return jsonResponse(404, {});
+      }) as unknown as typeof fetch;
+      globalThis.fetch = fetchImpl;
+      return { fetchImpl, urls };
+    }
+
+    it("the three sections follow Status", async () => {
+      const { fetchImpl } = serveWorld(() => jsonResponse(200, payload("on")));
+      renderView(fetchImpl);
+      await screen.findByText("The knowledge graph is on.");
+      const ids = ["knowledge-graph-page", "kg-review-queue", "kg-tuning", "kg-jobs"];
+      for (const id of ids) expect(screen.getByTestId(id)).toBeTruthy();
+      const wanted = ["Status", "Needs a decision", "Fine-tuning", "Background checks"];
+      const headings = screen
+        .getAllByRole("heading", { level: 2 })
+        .map((h) => h.textContent ?? "")
+        .filter((t) => wanted.includes(t));
+      expect(headings).toEqual(wanted);
+    });
+
+    it("graph mode 'disabled': fine-tuning shows the quality settings only", async () => {
+      const { fetchImpl } = serveWorld(() => jsonResponse(200, { ...payload("off"), mode: "disabled" }));
+      renderView(fetchImpl);
+      await screen.findByLabelText("Drop new entries scoring below");
+      expect(screen.queryByLabelText("Hide links weaker than")).toBeNull();
+    });
+
+    it("service_unreachable in 'service' mode still counts as graph on", async () => {
+      const { fetchImpl } = serveWorld(() => jsonResponse(200, { ...payload("service_unreachable"), mode: "service" }));
+      renderView(fetchImpl);
+      expect(await screen.findByLabelText("Hide links weaker than")).toBeTruthy();
+      // The graph service owns the weekly check in 'service' mode: its schedule line, and the
+      // button sends the request there.
+      expect(await screen.findByText(/every Sunday at 04:00 UTC/)).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Run the weekly check now" })).toBeTruthy();
+    });
+
+    it("a failing status call replaces only Status; the queue still loads", async () => {
+      const { fetchImpl, urls } = serveWorld(() => jsonResponse(500, { detail: "boom" }));
+      renderView(fetchImpl);
+      expect(await screen.findByRole("button", { name: "Try again" })).toBeTruthy();
+      expect(await screen.findByText("Nothing needs a decision.")).toBeTruthy();
+      expect(urls.some((u) => u.includes("/review-queue"))).toBe(true);
+      // Mode unknown: no weekly button, and no graph-only setting.
+      expect(screen.queryByRole("button", { name: "Run the weekly check now" })).toBeNull();
+      expect(screen.queryByLabelText("Hide links weaker than")).toBeNull();
+    });
+
+    it("while Status is still loading the queue section already renders", async () => {
+      const { fetchImpl } = serveWorld(() => new Response(null) as Response, () => jsonResponse(200, { items: [], next_cursor: null }));
+      globalThis.fetch = vi.fn(async (input) => {
+        const u = String(input);
+        if (u.includes("/api/v1/admin/knowledge-graph")) return new Promise<Response>(() => {});
+        return (fetchImpl as unknown as (i: unknown) => Promise<Response>)(input);
+      }) as unknown as typeof fetch;
+      renderView(globalThis.fetch);
+      expect(await screen.findByText("Loading the knowledge graph…")).toBeTruthy();
+      expect(await screen.findByText("Nothing needs a decision.")).toBeTruthy();
+    });
+
+    it("a 403 on the queue shows its own error and the other sections still render", async () => {
+      const { fetchImpl } = serveWorld(
+        () => jsonResponse(200, payload("on")),
+        () => jsonResponse(403, { detail: "admin" }),
+      );
+      renderView(fetchImpl);
+      expect(await screen.findByText("Lumogis couldn't load the entries waiting for a decision.")).toBeTruthy();
+      expect(await screen.findByLabelText("Drop new entries scoring below")).toBeTruthy();
+      expect(screen.getByText("The knowledge graph is on.")).toBeTruthy();
+    });
   });
 });

@@ -2,7 +2,8 @@
 # Copyright (C) 2026 Proptagon Pty Ltd
 """Routine scheduling and execution service.
 
-register_routine(spec): saves to routines table, schedules via APScheduler if approved.
+register_routine(spec): upserts the routines row (keeping a member's approval, LUM-1028) and
+schedules from the stored approval.
 run_routine(name): executes the routine, writes audit trail, saves output to the outbox
 (weekly_review: one folder per member, outbox/<user_id>/).
 register_all(): called from main.py — registers two built-in routines on startup.
@@ -17,6 +18,7 @@ Built-in routines:
     Auto-approved.
 """
 
+import dataclasses
 import json
 import logging
 import os
@@ -45,24 +47,71 @@ _routine_jobs: dict[tuple[str, str], str] = {}  # (routine_name, user_id) -> job
 
 
 def register_all() -> None:
-    """Register built-in routines on startup. Called from main.py lifespan."""
+    """Register built-in routines on startup. Called from main.py lifespan.
+
+    Rows and jobs are created only here, at start: a member added or re-enabled
+    later gets them at the next start (LUM-1028 note; owner: LUM-360).
+    """
     _ensure_weekly_review()
     _ensure_inbox_digest()
     _log.info("Built-in routines registered")
 
 
+# Ownership of a routine row (LUM-1028):
+#   * Code-owned, refreshed at every start: description, schedule_cron, steps,
+#     requires_approval and enabled.
+#   * Member-owned: approved_at. A stored approval is kept (COALESCE) unless the
+#     routine has newly become approval-required (old row requires_approval =
+#     false, new spec true). Then the spec's value is written, so the member must
+#     opt in again.
+#
+# What an approval covers: the routine's name and stated purpose, not its code.
+# If a release widens what an approval-required built-in reads or sends, give it
+# a new name, which starts every member at "not approved".
+#
+# Contract for callers: a spec with requires_approval=True must carry
+# approved_at=None. Approval is given only by approve_routine. A non-NULL value
+# would re-approve a revoked row at the next registration.
+#
+# Auto-approved routines: for requires_approval=False, approved_at is only a
+# display flag. _maybe_schedule and run_routine ignore it, so revoking one lasts
+# only until the next start. A real "pause" needs its own state.
+#
+# enabled has the same overwrite shape (EXCLUDED.enabled). That is harmless while
+# nothing writes false, but whoever adds a writer must make it member-owned like
+# approved_at.
+_REGISTER_ROUTINE_SQL = (
+    "INSERT INTO routines "
+    "(id, user_id, name, description, schedule_cron, steps, requires_approval, "
+    "approved_at, enabled) "
+    "VALUES (gen_random_uuid(), %s, %s, %s, %s, %s::jsonb, %s, %s, %s) "
+    "ON CONFLICT (name, user_id) DO UPDATE SET "
+    "description = EXCLUDED.description, "
+    "schedule_cron = EXCLUDED.schedule_cron, "
+    "steps = EXCLUDED.steps, "
+    "requires_approval = EXCLUDED.requires_approval, "
+    "approved_at = CASE "
+    "WHEN EXCLUDED.requires_approval AND NOT routines.requires_approval "
+    "THEN EXCLUDED.approved_at "
+    "ELSE COALESCE(routines.approved_at, EXCLUDED.approved_at) "
+    "END, "
+    "enabled = EXCLUDED.enabled "
+    "RETURNING approved_at"
+)
+
+
 def register_routine(spec: RoutineSpec) -> None:
-    """Upsert a RoutineSpec in the DB. Schedule if approved."""
+    """Upsert a RoutineSpec and schedule it from the approval the row holds.
+
+    The spec's code-owned fields are refreshed; a stored approval is kept
+    (see _REGISTER_ROUTINE_SQL). Scheduling reads the returned approved_at,
+    not the spec's, so an approved routine is scheduled again after a restart.
+    If the store returns no row (only fakes do), an approval-required
+    spec is treated as not approved (fails closed).
+    """
     ms = config.get_metadata_store()
-    ms.execute(
-        "INSERT INTO routines "
-        "(id, user_id, name, description, schedule_cron, steps, requires_approval, "
-        "approved_at, enabled) "
-        "VALUES (gen_random_uuid(), %s, %s, %s, %s, %s::jsonb, %s, %s, %s) "
-        "ON CONFLICT (name, user_id) DO UPDATE SET "
-        "description = EXCLUDED.description, schedule_cron = EXCLUDED.schedule_cron, "
-        "steps = EXCLUDED.steps, requires_approval = EXCLUDED.requires_approval, "
-        "approved_at = EXCLUDED.approved_at, enabled = EXCLUDED.enabled",
+    row = ms.fetch_one(
+        _REGISTER_ROUTINE_SQL,
         (
             spec.user_id,
             spec.name,
@@ -74,7 +123,11 @@ def register_routine(spec: RoutineSpec) -> None:
             spec.enabled,
         ),
     )
-    _maybe_schedule(spec)
+    if row:
+        approved_at = row["approved_at"]
+    else:
+        approved_at = None if spec.requires_approval else spec.approved_at
+    _maybe_schedule(dataclasses.replace(spec, approved_at=approved_at))
 
 
 def run_routine(name: str, *, user_id: str) -> dict:
@@ -103,15 +156,22 @@ def run_routine(name: str, *, user_id: str) -> dict:
 
 
 def approve_routine(name: str, *, user_id: str) -> bool:
-    """Mark a routine as approved and start its scheduler job."""
+    """Mark a routine as approved and start its scheduler job.
+
+    Returns False if the member has no such routine.
+    """
     if not isinstance(user_id, str) or not user_id:
         raise TypeError("approve_routine: user_id (keyword-only) is required")
     try:
         ms = config.get_metadata_store()
-        ms.execute(
-            "UPDATE routines SET approved_at = NOW() WHERE name = %s AND user_id = %s",
+        updated = ms.fetch_one(
+            "UPDATE routines SET approved_at = NOW() WHERE name = %s AND user_id = %s "
+            "RETURNING name",
             (name, user_id),
         )
+        if updated is None:
+            _log.info("approve_routine: no routine %r for this member", name)
+            return False
         row = _load_routine_row(name, user_id)
         if row:
             spec = _row_to_spec(row)
@@ -233,7 +293,8 @@ def _run_weekly_review(*, user_id: str) -> str:
 
     signals = ms.fetch_all(
         "SELECT title, url, content_summary, importance_score, relevance_score, created_at "
-        f"FROM signals WHERE {vis_clause} AND created_at >= NOW() - INTERVAL '7 days' "
+        f"FROM signals WHERE {vis_clause} AND NOT sender_hidden "
+        "AND created_at >= NOW() - INTERVAL '7 days' "
         "ORDER BY relevance_score DESC LIMIT 10",
         vis_params,
     )
@@ -250,11 +311,12 @@ def _run_weekly_review(*, user_id: str) -> str:
     # `sessions` through the same visible_filter as signals and entities
     # above (ADR 015; LUM-959). Fail-soft: [] on a DB error.
     from services.memory import recent_sessions
+    from services.memory import without_home_states
 
     sessions = [
         {
             "session_id": str(s.session_id),
-            "summary": s.summary,
+            "summary": without_home_states(s.summary),
             "topics": list(s.topics),
             "scope": s.scope,
             "updated_at": s.updated_at.isoformat() if s.updated_at else None,
@@ -418,7 +480,12 @@ def _dispatch(name: str, row: dict) -> str:
 
 
 def _maybe_schedule(spec: RoutineSpec) -> None:
-    """Add an APScheduler CronTrigger job if routine is approved and enabled."""
+    """Make the scheduler job match the spec.
+
+    Remove any existing job, then add one if the routine is enabled, approved (or
+    not approval-required), has a five-field cron, and the scheduler is running.
+    """
+    _unschedule(spec.name, spec.user_id)
     if not spec.enabled:
         return
     if spec.requires_approval and not spec.approved_at:
@@ -429,7 +496,6 @@ def _maybe_schedule(spec: RoutineSpec) -> None:
         return
 
     job_id = f"routine_{spec.user_id}_{spec.name}"
-    _unschedule(spec.name, spec.user_id)
 
     parts = spec.schedule_cron.split()
     if len(parts) != 5:

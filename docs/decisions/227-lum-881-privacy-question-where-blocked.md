@@ -44,3 +44,5 @@ Lumogis asks the privacy-mode question **at the moment a cloud model is configur
 - 2026-11-06: Finalised by verification — implementation confirmed decision (`config.model_disabled_reason`, `ModelDescriptor.disabled_reason`, `PrivacyBlockedHint` on chat, document chat and `ConnectorCard`). Numbered 227 because 225/226 are claimed by unmerged `agent/lum-777` / `agent/lum-844`
 - 2026-12-07: public-boundary wording (LUM-1065)
 - 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-11: Amended by [ADR 335](335-lum-1047-follow-up-hold-and-model-picker.md): off models leave the chat picker (no reason suffixes); the privacy-mode hint under the box is unchanged and is now the in-chat explanation.
+- 2026-12-18: Amended by [ADR 358](358-lum-1092-privacy-levels.md): the hint loses its lock row, names the household's privacy level, and links to Settings → Privacy.

@@ -19,8 +19,8 @@ RUN groupadd --system --gid 10001 lumogis \
  && useradd --system --uid 10001 --gid 10001 --no-create-home \
       --home-dir /var/lib/lumogis/home --shell /usr/sbin/nologin lumogis \
  && mkdir -p /var/lib/lumogis/home /var/lib/lumogis/hf-cache \
-      /var/lib/lumogis/email-staging /opt/lumogis/data /caddy-home \
- && chown -R 10001:10001 /var/lib/lumogis /opt/lumogis/data /caddy-home
+      /var/lib/lumogis/email-staging /opt/lumogis/data /caddy-home /searxng-config \
+ && chown -R 10001:10001 /var/lib/lumogis /opt/lumogis/data /caddy-home /searxng-config
 ENV HF_HOME=/var/lib/lumogis/hf-cache
 WORKDIR /app
 COPY orchestrator/requirements-core.txt orchestrator/requirements.txt .
@@ -52,6 +52,8 @@ RUN --mount=type=cache,target=/root/.cache/pip \
   && python -c "import torch, sys; v = torch.__version__; sys.exit(0 if v.endswith('+cpu') else f'expected a CPU-only torch, got {v}')"
 COPY orchestrator/ .
 COPY config/ /opt/lumogis/config/
+# LUM-366: the graph guide given to AI models (services/graph_guide.py).
+COPY docs/LUMOGIS_SCHEMA.md /opt/lumogis/docs/LUMOGIS_SCHEMA.md
 # LUM-980: the schema ships in the image. db_migrations.py prefers
 # /project/postgres (a git checkout) and falls back to this copy (a release install).
 COPY postgres/init.sql /opt/lumogis/postgres/init.sql

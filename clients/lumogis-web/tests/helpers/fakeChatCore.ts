@@ -15,7 +15,7 @@
  * What it does not do, on purpose: order, paging, titles and summary timing are proven in
  * pytest; this double only has to hand the page a consistent saved chat.
  */
-import type { MessageStep } from "../../src/api/chat";
+import type { ChatRoute, MessageStep } from "../../src/api/chat";
 import type { MessageAttachment } from "../../src/api/chatAttachments";
 import type { ConversationDetail, ConversationMessage } from "../../src/api/conversations";
 
@@ -33,6 +33,8 @@ export interface FakeChat {
   readOnly: boolean;
   /** LUM-1047: the chat offers "Share with household". */
   canShare?: boolean;
+  /** LUM-1040: the project the chat is filed in (the owner's detail carries it). */
+  projectId?: string | null;
   messages: ConversationMessage[];
 }
 
@@ -50,6 +52,8 @@ export interface Answer {
   }>;
   /** LUM-1017: what the model got of each attached file (`lumogis.attachments`, first chunk). */
   attachments?: Array<{ attachment_id: string; image_sent: boolean; text: "whole" | "partial" | "none" }>;
+  /** LUM-56: the pages whose text reached the model (`lumogis.web_sources`, first chunk). */
+  webSources?: Array<{ url: string; title: string; host: string }>;
   /** `length`: the model hit its limit (`finish_reason: "length"`); the row is saved `cut_off`. */
   finish?: "stop" | "length";
   /**
@@ -66,6 +70,10 @@ export interface Answer {
   context?: { history_dropped: number; history_share: number };
   /** LUM-1013: the model Core saves on the answer row (it may differ from the one asked for). */
   model?: string;
+  /** LUM-1127: `lumogis.route` on the first chunk; saved on the row without its reasons. */
+  route?: ChatRoute;
+  /** LUM-1188: the model fails after the chunks: a flagged chunk, and the row is saved `error`. */
+  modelError?: string;
 }
 
 export function savedMessage(
@@ -175,6 +183,7 @@ export class FakeChatCore {
       is_owner: chat.isOwner,
       can_share: chat.canShare === true,
       shared_summary: chat.readOnly ? chat.summary : null,
+      project_id: chat.projectId ?? null,
     };
   }
 
@@ -340,7 +349,9 @@ export class FakeChatCore {
     }
     if (answer.citations) first.context_citations = answer.citations;
     if (answer.attachments) first.attachments = answer.attachments;
+    if (answer.webSources) first.web_sources = answer.webSources;
     if (answer.context) first.context = answer.context;
+    if (answer.route) first.route = answer.route;
     const mode = answer.mode ?? "close";
     const text = answer.chunks.join("");
     const body = new ReadableStream<Uint8Array>({
@@ -358,6 +369,7 @@ export class FakeChatCore {
         for (const st of answer.steps ?? []) controller.enqueue(enc.encode(extra({ step: st })));
         for (const t of answer.thinking ?? []) controller.enqueue(enc.encode(extra({ thinking: t })));
         for (const c of answer.chunks) controller.enqueue(enc.encode(chunk(c)));
+        if (answer.modelError !== undefined) controller.enqueue(enc.encode(chunk(answer.modelError, { error: true })));
         if (mode === "close") {
           if (answer.finish === "length") {
             controller.enqueue(
@@ -375,11 +387,13 @@ export class FakeChatCore {
           controller.enqueue(enc.encode("data: [DONE]\n\n"));
           controller.close();
           if (conversationId !== null) {
-            this.finalize(conversationId, "complete", text);
+            if (answer.modelError === undefined) this.finalize(conversationId, "complete", text);
+            else this.finalize(conversationId, "error", text + answer.modelError);
             const saved = this.chats.get(conversationId)?.messages.filter((m) => m.role === "assistant").pop();
             if (saved && answer.thinking) saved.thinking = answer.thinking.join("");
             if (saved && answer.steps) saved.steps = answer.steps;
             if (saved && answer.model) saved.model = answer.model;
+            if (saved && answer.route) saved.route = { ...answer.route, reasons: [] };
             if (answer.finish === "length") {
               const row = this.chats.get(conversationId)?.messages.filter((m) => m.role === "assistant").pop();
               if (row) row.cut_off = true;

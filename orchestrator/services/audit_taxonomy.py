@@ -24,6 +24,11 @@ PASSWORD_RESET_REQUESTED = "__password_reset__.requested"
 PASSWORD_RESET_REDEEMED = "__password_reset__.redeemed"
 SYSTEM_MAIL_DEAD_LETTERED = "__system_mail__.dead_lettered"
 
+# LUM-733: these rows name a member's Paperless documents.
+PAPERLESS_DOCUMENTS_REMOVED = "paperless_documents_removed"
+PAPERLESS_REMOVAL_HELD = "paperless_removal_held"
+PAPERLESS_DOCUMENTS_RESTORED = "paperless_documents_restored"
+
 PASSWORD_RESET_ACTIONS = (
     PASSWORD_RESET_REQUESTED,
     PASSWORD_RESET_REDEEMED,
@@ -54,6 +59,9 @@ USER_EXPORT_FAILED = "__user_export__.failed"
 USER_EXPORT_PRUNE_FAILED = "__user_export__.prune_failed"
 USER_EXPORT_COMPLETED = "__user_export__.completed"
 
+USER_ERASURE_COMPLETED = "__user_erasure__.completed"
+USER_ERASURE_PARTIAL = "__user_erasure__.partial"
+
 USER_IMPORT_REFUSED = "__user_import__.refused"
 USER_IMPORT_DRY_RUN_REQUESTED = "__user_import__.dry_run_requested"
 USER_IMPORT_DRY_RUN_VALIDATION_PASSED = "__user_import__.dry_run_validation_passed"
@@ -63,6 +71,11 @@ USER_IMPORT_FAILED = "__user_import__.failed"
 USER_IMPORT_COMPLETED = "__user_import__.completed"
 
 PRIVACY_MODE_BLOCK = "privacy_mode_block"
+# LUM-878: where a chat answer was made (one content-free row per chat turn). Registered
+# so it is not counted as an executed action.
+CHAT_ROUTE = "chat_route"
+# LUM-1102: a page read from a link saved in a member's note (outcome only).
+NOTE_LINK_READ = "note_link.read"
 CAPTURE_INDEX = "capture_index"
 TOOL_EXECUTE_CAPABILITY = "tool.execute.capability"
 PERMISSIONS_CHANGE_CONNECTOR = "__permissions_change__"
@@ -96,6 +109,10 @@ EXPORT_ACTIONS = (
     USER_EXPORT_PRUNE_FAILED,
     USER_EXPORT_COMPLETED,
 )
+ERASURE_ACTIONS = (
+    USER_ERASURE_COMPLETED,
+    USER_ERASURE_PARTIAL,
+)
 IMPORT_ACTIONS = (
     USER_IMPORT_REFUSED,
     USER_IMPORT_DRY_RUN_REQUESTED,
@@ -108,6 +125,7 @@ IMPORT_ACTIONS = (
 
 EXACT_MAPPED_ACTION_NAMES: tuple[str, ...] = (
     PRIVACY_MODE_BLOCK,
+    CHAT_ROUTE,
     CAPTURE_INDEX,
     TOOL_EXECUTE_CAPABILITY,
     *USER_INVITE_ACTIONS,
@@ -115,6 +133,7 @@ EXACT_MAPPED_ACTION_NAMES: tuple[str, ...] = (
     *SESSION_ACTIONS,
     *CREDENTIAL_ACTIONS,
     *EXPORT_ACTIONS,
+    *ERASURE_ACTIONS,
     *IMPORT_ACTIONS,
     *PASSWORD_RESET_ACTIONS,
     *SYSTEM_MAIL_ACTIONS,
@@ -127,6 +146,7 @@ PREFIX_EXCLUSION_PATTERNS: tuple[str, ...] = (
     r"\_\_session\_\_.%",
     r"\_\_connector\_credential\_\_.%",
     r"\_\_user\_export\_\_.%",
+    r"\_\_user\_erasure\_\_.%",
     r"\_\_user\_import\_\_.%",
     r"\_\_password\_reset\_\_.%",
     r"\_\_system\_mail\_\_.%",
@@ -138,6 +158,7 @@ _NAMESPACE_PREFIXES: tuple[tuple[str, str], ...] = (
     ("__session__.", "auth.session."),
     ("__connector_credential__.", "auth.credential."),
     ("__user_export__.", "data.export."),
+    ("__user_erasure__.", "data.erasure."),
     ("__user_import__.", "data.import."),
     ("__password_reset__.", "auth.password_reset."),
     ("__system_mail__.", "auth.system_mail."),
@@ -178,6 +199,8 @@ def derive_event_type(
 
     if action_name == PRIVACY_MODE_BLOCK:
         return "privacy.external_call.denied"
+    if action_name == CHAT_ROUTE:
+        return "privacy.chat.routed"
     if action_name == CAPTURE_INDEX:
         return "data.capture.indexed"
     if action_name == TOOL_EXECUTE_CAPABILITY:
@@ -210,6 +233,7 @@ def is_privacy_or_cloud_row(event_type: str, action_name: str) -> bool:
 def _all_exact_event_types() -> dict[str, AuditFilterPredicate]:
     mapping: dict[str, AuditFilterPredicate] = {
         "privacy.external_call.denied": AuditFilterPredicate(action_names=(PRIVACY_MODE_BLOCK,)),
+        "privacy.chat.routed": AuditFilterPredicate(action_names=(CHAT_ROUTE,)),
         "data.capture.indexed": AuditFilterPredicate(action_names=(CAPTURE_INDEX,)),
         "auth.permissions.changed": AuditFilterPredicate(connector=PERMISSIONS_CHANGE_CONNECTOR),
         "action.routine.executed": AuditFilterPredicate(routine_prefix_only=True),
@@ -227,6 +251,8 @@ def _all_exact_event_types() -> dict[str, AuditFilterPredicate]:
             actions = CREDENTIAL_ACTIONS
         elif prefix == "__user_export__.":
             actions = EXPORT_ACTIONS
+        elif prefix == "__user_erasure__.":
+            actions = ERASURE_ACTIONS
         elif prefix == "__user_import__.":
             actions = IMPORT_ACTIONS
         elif prefix == "__password_reset__.":

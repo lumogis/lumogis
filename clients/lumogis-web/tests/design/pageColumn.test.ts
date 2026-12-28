@@ -23,7 +23,8 @@ const PAGE_WIDTH = /(?<![\w:-])max-w-(?:xl|[2-7]xl|screen-\w+)(?![\w-])/;
 const SELF_CENTRING = /(?<![\w:-])mx-auto(?![\w-])/;
 
 /** The pages the shell leaves full width ("full" in pathToPageWidth). */
-const FULL_WIDTH_PAGES = ["features/chat/", "features/document-chat/"];
+// LUM-1040: the project page lives under /chat/, so the shell leaves it full width too.
+const FULL_WIDTH_PAGES = ["features/chat/", "features/projects/ProjectPage.tsx"];
 const CENTRED_BLOCKS = new Set(["components/page/EmptyState.tsx", "components/page/ErrorState.tsx"]);
 
 export function offenders(files: Record<string, string>): string[] {
@@ -70,10 +71,11 @@ describe("one page column", () => {
     expect(pathToPageWidth("/chat")).toBe("full");
     expect(pathToPageWidth("/chat/temporary")).toBe("full");
     expect(pathToPageWidth("/chat/abc")).toBe("full");
-    expect(pathToPageWidth("/documents/d1/chat")).toBe("full");
+    // The old document chat address only redirects into a chat; it renders nothing of its own.
+    expect(pathToPageWidth("/documents/d1/chat")).toBe("column");
     expect(pathToPageWidth("/settings")).toBe("wide");
     expect(pathToPageWidth("/settings/profile")).toBe("wide");
-    for (const p of ["/search", "/documents", "/documents/d1", "/capture", "/email", "/email/attachments", "/approvals", "/entities", "/entities/e1", "/chatter"]) {
+    for (const p of ["/search", "/documents", "/documents/d1", "/capture", "/email", "/email/attachments", "/email/sorted", "/approvals", "/entities", "/entities/e1", "/chatter"]) {
       expect(pathToPageWidth(p), p).toBe("column");
     }
   });

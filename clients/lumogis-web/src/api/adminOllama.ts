@@ -4,6 +4,11 @@
 // Typed admin Ollama routes: /api/v1/admin/ollama/* (LUM-451).
 
 import type { ApiClient } from "./client";
+import type { components } from "./generated/openapi";
+
+/** LUM-1085: the home's standard local model and what this computer can run. */
+export type StandardModelStatus = components["schemas"]["StandardModelStatus"];
+export type StandardModelId = components["schemas"]["StandardModelRequest"]["model_id"];
 
 /** Whether a model fits this computer's memory (LUM-1061, `model_fit` on the server). */
 export type ModelFit = "fits" | "tight" | "too_big";
@@ -46,6 +51,8 @@ export interface OllamaDiscoveryResponse {
   default_model?: string | null;
   machine_memory_bytes?: number;
   suggestions?: OllamaSuggestedModel[];
+  /** Optional here: older servers and test mocks omit it. */
+  standard?: StandardModelStatus;
 }
 
 export interface OllamaDeleteResponse {
@@ -102,5 +109,12 @@ export function deleteOllamaModel(client: ApiClient, name: string): Promise<Olla
   return client.postJson<{ name: string }, OllamaDeleteResponse>(
     "/api/v1/admin/ollama/delete",
     { name },
+  );
+}
+
+export function setStandardModel(client: ApiClient, modelId: StandardModelId): Promise<StandardModelStatus> {
+  return client.putJson<{ model_id: StandardModelId }, StandardModelStatus>(
+    "/api/v1/admin/ollama/standard",
+    { model_id: modelId },
   );
 }

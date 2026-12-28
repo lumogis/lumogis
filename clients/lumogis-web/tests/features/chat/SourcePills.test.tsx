@@ -5,7 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it } from "vitest";
 
 import { SourcePills } from "../../../src/features/chat/SourcePills";
-import { sourceItems } from "../../../src/features/chat/sourceNames";
+import { sourceItems, webSourceItems } from "../../../src/features/chat/sourceNames";
 
 function renderPills(items: Parameters<typeof SourcePills>[0]["items"]) {
   return render(
@@ -92,5 +92,50 @@ describe("SourcePills", () => {
     ]);
     expect(screen.getAllByTestId("chat-source-pill")).toHaveLength(1);
     expect(screen.getByTestId("chat-source-pages")).toHaveTextContent("· pp. 3, 5");
+  });
+});
+
+describe("SourcePills — web pages (LUM-56)", () => {
+  const web = (url: string, title = "A page") => webSourceItems([{ url, title, host: "example.org" }]);
+
+  it("an https page is a link that opens in a new tab with no opener and no referrer", () => {
+    renderPills(web("https://example.org/a"));
+    const link = screen.getByRole("link", { name: "A page" });
+    expect(link).toHaveAttribute("href", "https://example.org/a");
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(link).toHaveAttribute("rel", "noopener noreferrer nofollow");
+  });
+
+  it("a javascript: address is plain text, never a link", () => {
+    renderPills(web("javascript:alert(1)", "Click me"));
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(screen.getByText("Click me")).toBeInTheDocument();
+    expect(document.querySelector('[href^="javascript"]')).toBeNull();
+  });
+
+  it("the same address twice is one pill", () => {
+    renderPills([...web("https://example.org/a"), ...web("https://example.org/a")]);
+    expect(screen.getAllByTestId("chat-source-pill")).toHaveLength(1);
+  });
+
+  it("grouped mode puts a Web group after Household", () => {
+    render(
+      <MemoryRouter>
+        <SourcePills
+          grouped
+          items={[
+            ...web("https://example.org/a"),
+            { name: "tax.pdf", documentId: 3, snippet: null, pages: [], whose: "household" },
+            { name: "car.pdf", documentId: 4, snippet: null, pages: [], whose: "yours" },
+          ]}
+        />
+      </MemoryRouter>,
+    );
+    const groups = screen.getAllByTestId(/^chat-sources/).map((g) => g.getAttribute("data-testid"));
+    expect(groups).toEqual(["chat-sources-yours", "chat-sources-household", "chat-sources-web"]);
+    expect(screen.getByTestId("chat-sources-web")).toHaveTextContent("Web");
+    expect(screen.getByTestId("chat-sources-web").querySelector("a")).toHaveAttribute("href", "https://example.org/a");
+    // The web page is not repeated under "Looked at:".
+    expect(screen.queryByTestId("chat-sources")).toBeNull();
   });
 });

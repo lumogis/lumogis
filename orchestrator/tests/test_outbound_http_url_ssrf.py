@@ -196,3 +196,158 @@ def test_link_local_literal_is_refused_even_when_private_egress_is_allowed(
     )
     with pytest.raises(ValueError):
         validate_outbound_connector_base_url(f"http://{_METADATA}/")
+
+
+# ─── LUM-1102 — require_global: links in notes reach public addresses only ───
+
+from services.outbound_http_url import OutboundHostUnresolved  # noqa: E402
+from services.outbound_http_url import OutboundResolveDeadline  # noqa: E402
+
+from services import outbound_http_url as _ohu  # noqa: E402
+
+
+@pytest.fixture
+def _permissive_env(monkeypatch):
+    """The operator flags that normally allow private hosts must not matter."""
+    monkeypatch.setenv("LUMOGIS_ALLOW_PRIVATE_OUTBOUND_URLS", "true")
+    monkeypatch.setenv("LUMOGIS_OUTBOUND_PRIVATE_HOST_ALLOWLIST", "10.0.0.1,postgres,localhost")
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "10.0.0.1",
+        "192.168.1.5",
+        "127.0.0.1",
+        "100.64.0.1",
+        "100.127.255.254",
+        "[fd00::1]",
+        "[::1]",
+        "169.254.169.254",
+        "[::ffff:10.0.0.1]",
+        "0.0.0.0",
+        "224.0.0.1",
+        "239.1.1.1",
+        "[ff02::1]",
+        "[ff0e::1]",
+        "[64:ff9b::a00:1]",
+        "[fec0::1]",
+        "192.88.99.1",
+    ],
+)
+def test_require_global_refuses_private_loopback_cgnat_ula_and_link_local(host, _permissive_env):
+    with pytest.raises(ValueError):
+        validate_outbound_connector_base_url(f"http://{host}/", require_global=True)
+
+
+def test_require_global_allows_real_global_addresses(_permissive_env):
+    assert validate_outbound_connector_base_url("https://93.184.216.34/", require_global=True) == [
+        "93.184.216.34"
+    ]
+    assert validate_outbound_connector_base_url(
+        "https://[2606:4700:4700::1111]/", require_global=True
+    ) == ["2606:4700:4700::1111"]
+
+
+def test_require_global_refuses_non_standard_ports(_permissive_env):
+    for url in ("http://93.184.216.34:6334/", "https://example.org:8443/", "http://x.org:443/"):
+        with pytest.raises(ValueError):
+            validate_outbound_connector_base_url(
+                url, require_global=True, resolve_host=lambda h: ["93.184.216.34"]
+            )
+    ok = lambda h: ["93.184.216.34"]  # noqa: E731
+    validate_outbound_connector_base_url(
+        "http://example.org:80/", require_global=True, resolve_host=ok
+    )
+    validate_outbound_connector_base_url(
+        "https://example.org/", require_global=True, resolve_host=ok
+    )
+    validate_outbound_connector_base_url(
+        "https://example.org:443/", require_global=True, resolve_host=ok
+    )
+
+
+def test_require_global_refuses_a_name_resolving_to_a_compose_address(_permissive_env):
+    with pytest.raises(ValueError):
+        validate_outbound_connector_base_url(
+            "http://postgres/", require_global=True, resolve_host=lambda h: ["172.18.0.3"]
+        )
+
+
+def test_require_global_refuses_mixed_public_and_private_records(_permissive_env):
+    with pytest.raises(ValueError):
+        validate_outbound_connector_base_url(
+            "http://mixed.example/",
+            require_global=True,
+            resolve_host=lambda h: ["93.184.216.34", "fd00::1"],
+        )
+
+
+@pytest.mark.parametrize(
+    "boom",
+    [OSError("x"), socket.gaierror(-2, "nodename"), TimeoutError("slow")],
+)
+def test_require_global_fails_closed_when_the_host_does_not_resolve(boom, _permissive_env):
+    def resolver(h):
+        raise boom
+
+    with pytest.raises(OutboundHostUnresolved) as info:
+        validate_outbound_connector_base_url(
+            "http://gone.example/", require_global=True, resolve_host=resolver
+        )
+    assert not isinstance(info.value, (ValueError, OSError))
+    # Without require_global the same answers still fail open, as today.
+    assert validate_outbound_connector_base_url("http://gone.example/", resolve_host=resolver) == []
+
+
+def test_require_global_fails_closed_on_an_empty_answer(_permissive_env):
+    with pytest.raises(OutboundHostUnresolved):
+        validate_outbound_connector_base_url(
+            "http://gone.example/", require_global=True, resolve_host=lambda h: []
+        )
+    assert (
+        validate_outbound_connector_base_url("http://gone.example/", resolve_host=lambda h: [])
+        == []
+    )
+
+
+def test_require_global_lets_a_resolve_deadline_propagate(_permissive_env):
+    def resolver(h):
+        raise OutboundResolveDeadline("slow")
+
+    with pytest.raises(OutboundResolveDeadline):
+        validate_outbound_connector_base_url(
+            "http://slow.example/", require_global=True, resolve_host=resolver
+        )
+
+
+def test_bounded_resolver_moved_not_copied():
+    import inspect
+
+    from services import connector_probes
+    from services import paperless_overlap as po
+
+    assert po._bounded_resolver is _ohu.bounded_resolver
+    assert po.OutboundResolveDeadline is _ohu.OutboundResolveDeadline
+    assert "ThreadPoolExecutor" in inspect.getsource(_ohu)
+    for mod in (po, connector_probes):
+        assert "ThreadPoolExecutor" not in inspect.getsource(mod)
+
+
+def test_default_policy_unchanged(monkeypatch):
+    """Feeds and connectors keep the shared default: CGNAT and LAN names still pass."""
+    monkeypatch.setenv("LUMOGIS_ALLOW_PRIVATE_OUTBOUND_URLS", "true")
+    assert validate_outbound_connector_base_url("http://100.64.0.1/") == ["100.64.0.1"]
+    assert validate_outbound_connector_base_url(
+        "http://paperless.lan:8000/", resolve_host=lambda h: ["192.168.1.9"]
+    ) == ["192.168.1.9"]
+
+
+def test_validator_returns_checked_addresses():
+    assert validate_outbound_connector_base_url("http://93.184.216.34/") == ["93.184.216.34"]
+    got = validate_outbound_connector_base_url(
+        "http://example.org/",
+        require_global=True,
+        resolve_host=lambda h: ["93.184.216.34", "2606:4700:4700::1111"],
+    )
+    assert got == ["93.184.216.34", "2606:4700:4700::1111"]

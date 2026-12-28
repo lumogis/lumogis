@@ -100,14 +100,20 @@ class AnthropicLLM:
         system: str | None = None,
         max_tokens: int = 4096,
         temperature: float | None = None,
+        response_schema: dict | None = None,
+        thinking: bool | None = None,
     ) -> LLMResponse:
-        kwargs = self._build_kwargs(
-            messages, tools, system, max_tokens, replay=False, temperature=temperature
-        )
+        # thinking is accepted and never needed: chat() asks for none (asked=False below).
+        # response_schema is accepted and ignored: cloud structured outputs are Later work
+        # in LUM-975. The caller still validates the reply.
+        # temperature is accepted and never sent: refused by the API since version
+        # 2026-10-21 and gone from SDK 2.x.
+        _, limit = self._thinking_kwargs(max_tokens, asked=False)
+        kwargs = self._build_kwargs(messages, tools, system, limit, replay=False)
         response = self._client.messages.create(**kwargs)
         resp = self._parse_response(response)
         if resp.stop_reason == "length":
-            llm_truncation.record_output_truncated(model=self._model, max_tokens=max_tokens)
+            llm_truncation.record_output_truncated(model=self._model, max_tokens=limit)
         return resp
 
     def chat_stream(
@@ -118,24 +124,30 @@ class AnthropicLLM:
         max_tokens: int = 4096,
         thinking: bool = False,
     ) -> Generator[LLMEvent, None, None]:
-        thinking_cfg, effective_max = (
-            self._thinking_kwargs(max_tokens) if thinking else (None, max_tokens)
-        )
-        replay = not self._thinking_rejected
+        # Without the tools the thinking blocks were made with, Claude refuses them.
+        replay = not self._thinking_rejected and bool(tools)
+        # "budget" thinking is refused when a tool turn comes back without its blocks.
+        dropped = not replay and any(m.get("_provider_blocks") for m in messages)
+        asked = thinking and not (dropped and self._thinking_mode == "budget")
+        thinking_cfg, effective_max = self._thinking_kwargs(max_tokens, asked=asked)
         kwargs = self._build_kwargs(messages, tools, system, effective_max, replay=replay)
         if thinking_cfg:
             kwargs["thinking"] = thinking_cfg
         yielded = False
+        said = False
         try:
             with self._client.messages.stream(**kwargs) as stream:
                 for event in stream:
                     ev = self._translate_event(event)
                     if ev is not None:
                         yielded = True
+                        said = said or ev.type == "text"
                         yield ev
                 final = stream.get_final_message()
         except anthropic.BadRequestError as exc:
-            sent = bool(thinking_cfg) or any(m.get("_provider_blocks") for m in messages)
+            sent = bool(thinking_cfg) or (
+                replay and any(m.get("_provider_blocks") for m in messages)
+            )
             if yielded or not sent or "thinking" not in str(exc).lower():
                 raise
             # Anthropic refused thinking (a value the model does not take, a proxy that
@@ -146,19 +158,24 @@ class AnthropicLLM:
                     self._model,
                 )
             self._thinking_rejected = True
-            kwargs = self._build_kwargs(messages, tools, system, max_tokens, replay=False)
+            _, effective_max = self._thinking_kwargs(max_tokens, asked=False)
+            kwargs = self._build_kwargs(messages, tools, system, effective_max, replay=False)
             with self._client.messages.stream(**kwargs) as stream:
                 for event in stream:
                     ev = self._translate_event(event)
                     if ev is not None:
+                        said = said or ev.type == "text"
                         yield ev
                 final = stream.get_final_message()
-            effective_max = max_tokens
         stop = _stop_reason(final.stop_reason)
         if stop == "length":
             # A tool_use block cut at max_tokens can carry well-formed partial input; the
             # loop never runs a call from a "length" end (LUM-974).
             llm_truncation.record_output_truncated(model=self._model, max_tokens=effective_max)
+        if final.stop_reason == "refusal":
+            # Never an empty answer.
+            sentence = "Claude declined to answer this."
+            yield LLMEvent(type="text", content=("\n\n" if said else "") + sentence)
         yield LLMEvent(type="end", stop_reason=stop, provider_blocks=_provider_blocks(final))
 
     @staticmethod
@@ -179,18 +196,20 @@ class AnthropicLLM:
 
     # -- Internals ---------------------------------------------------------
 
-    def _thinking_kwargs(self, max_tokens: int) -> tuple[dict | None, int]:
+    def _thinking_kwargs(self, max_tokens: int, *, asked: bool) -> tuple[dict | None, int]:
         """The ``thinking`` request parameter and the ``max_tokens`` to send with it.
 
-        Thinking tokens count against ``max_tokens``, so the allowance is added on top of
-        the answer's own limit.
+        Thinking tokens count against ``max_tokens``, and current Claude models think
+        whatever the entry says, so room is always added on top of the answer's own limit.
+        It is a cap, not a use. The mode decides only the parameter.
         """
-        if self._thinking_rejected or self._thinking_mode == "off":
-            return None, max_tokens
+        limit = max_tokens + _ADAPTIVE_ALLOWANCE
+        if not asked or self._thinking_rejected or self._thinking_mode == "off":
+            return None, limit
         if self._thinking_mode == "budget":
             b = self._thinking_budget
-            return {"type": "enabled", "budget_tokens": b}, max_tokens + b
-        return {"type": "adaptive", "display": "summarized"}, max_tokens + _ADAPTIVE_ALLOWANCE
+            return {"type": "enabled", "budget_tokens": b}, limit + b
+        return {"type": "adaptive", "display": "summarized"}, limit
 
     def _build_kwargs(
         self,
@@ -199,7 +218,6 @@ class AnthropicLLM:
         system: str | None,
         max_tokens: int,
         replay: bool = True,
-        temperature: float | None = None,
     ) -> dict:
         anthropic_messages = [self._translate_message(m, replay=replay) for m in messages]
         kwargs: dict = {
@@ -207,9 +225,6 @@ class AnthropicLLM:
             "max_tokens": max_tokens,
             "messages": anthropic_messages,
         }
-        if temperature is not None:
-            # chat only (LUM-1063); chat_stream never passes it (thinking needs the default).
-            kwargs["temperature"] = temperature
         if system:
             kwargs["system"] = system
         if tools:

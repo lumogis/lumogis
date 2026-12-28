@@ -31,7 +31,7 @@
 
 ## Decisions / ADRs
 
-- [`decisions/`](decisions/) — numbered ADRs, one per decision; the number and the file name identify the subject
+- [`decisions/`](decisions/) — numbered ADRs, one per decision; the number and the file name identify the subject. Some numbers are missing: those records are not part of this repository
 - MCP and the memory write surface start at **ADR 126**–**141**; the email features at **ADR 174**–**221**
 
 ## Operations
@@ -47,6 +47,8 @@
 - [`guides/per-user-export-format.md`](guides/per-user-export-format.md)
 - [`guides/structured-logging.md`](guides/structured-logging.md)
 - [`guides/what-lumogis-knows.md`](guides/what-lumogis-knows.md) — member guide to the **What Lumogis knows** page
+- [`guides/online-ai-cleaned.md`](guides/online-ai-cleaned.md) — asking an online AI with names and numbers hidden: what is hidden and what hiding can't do
+- [`guides/home-assistant.md`](guides/home-assistant.md) — connect Home Assistant and Frigate so chat can answer about your home
 - [`security/security-audit-2026-11.md`](security/security-audit-2026-11.md) and [`security/pre-launch-audit-2026.md`](security/pre-launch-audit-2026.md) — security audits
 
 ## Testing (reference)
@@ -58,6 +60,7 @@
 
 ## Knowledge graph
 
+- What the graph holds, what a connection means and how an AI should add to it (parts of it are sent to AI models): **[`LUMOGIS_SCHEMA.md`](LUMOGIS_SCHEMA.md)**
 - Protocol and design narrative: **[`decisions/002-graph-store-falkordb.md`](decisions/002-graph-store-falkordb.md)**
 - Compose / capability-service patterns (including optional HTTP KG bridges): **[`extending/extending-the-stack.md`](extending/extending-the-stack.md)**
 
@@ -66,7 +69,7 @@
 - [`../clients/lumogis-web/README.md`](../clients/lumogis-web/README.md) — SPA, codegen, production behind Caddy, Playwright and the **`make web-demo`** harness
 - [`../clients/lumogis-mcp/README.md`](../clients/lumogis-mcp/README.md) — AGPL stdio bridge for Cursor (**ADR 135**); **`make lumogis-cursor-install`**
 - [`../clients/lumogis-web/src/pwa/README.md`](../clients/lumogis-web/src/pwa/README.md) — service worker, Web Push, offline UX boundaries
-- Optional Speaches STT Compose overlay: **`docker-compose.stt.yml`** and the composition table in the root **`README.md`**
+- Optional Speaches STT Compose overlay: **`docker-compose.stt.yml`** and [the overlays in this repository](extending/extending-the-stack.md#overlays-in-this-repository)
 
 ## Lumogis Search (desktop overlay)
 

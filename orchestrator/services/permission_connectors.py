@@ -157,8 +157,20 @@ def do_refused(
 ) -> bool:
     """True when a DO flip must be refused: **any** gated action type is hard-limited.
 
-    ``check_permission`` skips the hard-limit test under DO, so a connector in DO
-    runs any hard-limited type it has without approval. Pure; the predicate is
+    ``check_permission`` refuses a hard-limited write in every mode, so DO would
+    promise something the connector never does. Pure; the predicate is
     injected so callers pass the one their tests already patch.
     """
     return any(is_hard_limited(t) for t in gated_action_types)
+
+
+def do_mode_refused(connector: str) -> bool:
+    """:func:`do_refused` for the permission routes, from the live registry.
+
+    False when the registry cannot be read: those routes own that outage policy,
+    and ``check_permission`` refuses the write itself whatever the mode says.
+    """
+    from actions.executor import is_hard_limited
+
+    gate = connector_gate(connector)
+    return gate is not None and do_refused(gate.gated_action_types, is_hard_limited=is_hard_limited)

@@ -32,7 +32,12 @@ def patch_my_privacy_mode(
     user: UserContext = Depends(require_user),
 ):
     try:
-        data = privacy_svc.patch_me_privacy_mode(user.user_id, body.user_restriction)
+        # The health choice can be refused, so it goes first: then nothing is saved.
+        if body.health_online is not None:
+            privacy_svc.set_health_may_go_online(user.user_id, body.health_online)
+        if body.user_restriction is not None:
+            privacy_svc.patch_me_privacy_mode(user.user_id, body.user_restriction)
+        data = privacy_svc.get_me_privacy_mode(user.user_id)
     except HTTPException:
         raise
     except Exception:

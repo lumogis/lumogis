@@ -11,6 +11,7 @@ from unittest.mock import patch
 import pytest
 from services.document_purge import DocumentNotFoundError
 from services.document_purge import purge_document
+from services.integrity import actions
 from services.point_ids import document_chunk_point_id
 
 import config
@@ -145,6 +146,7 @@ class _FileIndexStore:
         elif "insert into purged_documents" in q:
             uid, doc_id, fp, cc = p[0], p[1], p[2], p[3]
             orphan_ids = p[4] if len(p) > 4 else "[]"
+            shared_ids = p[5] if len(p) > 5 else "[]"
             import json as _json
 
             key = (uid, doc_id)
@@ -160,6 +162,7 @@ class _FileIndexStore:
                     "orphan_entity_ids": (
                         _json.loads(orphan_ids) if isinstance(orphan_ids, str) else orphan_ids
                     ),
+                    "shared_entity_ids": _json.loads(shared_ids),
                     "errors": [],
                     "resolved_at": None,
                 }
@@ -750,3 +753,78 @@ def test_entity_gc_log_event_emitted(file_ms, mock_vector_store, monkeypatch):
     extra = calls[0].kwargs.get("extra", {})
     assert extra.get("event") == "document_entity_gc"
     assert extra.get("orphan_count") == 1
+
+
+# ---------------------------------------------------------------------------
+# The uploaded original: a member's delete removes it, a Data check removal does not
+# ---------------------------------------------------------------------------
+
+
+class _DataCheckStore(_FileIndexStore):
+    """Adds the two row lookups the Data check does before it purges."""
+
+    def fetch_one(self, query: str, params: tuple | None = None):
+        if query.startswith("SELECT id, user_id FROM file_index"):
+            return dict(self.rows[params[0]])
+        return super().fetch_one(query, params)
+
+    def fetch_all(self, query: str, params: tuple | None = None) -> list[dict]:
+        if query.startswith("SELECT id, user_id FROM file_index"):
+            return [dict(self.rows[i]) for i in params[0] if i in self.rows]
+        return super().fetch_all(query, params)
+
+
+@pytest.fixture
+def uploaded(file_ms, mock_vector_store, monkeypatch, tmp_path):
+    """Alice's indexed document 1, as a real file in her uploads folder."""
+    monkeypatch.setitem(config._instances, config._graph_store_cache_key("personal"), None)
+    monkeypatch.setenv("WORKSPACE_PATH", str(tmp_path))
+    monkeypatch.delenv("LUMOGIS_UPLOADS_PATH", raising=False)
+    path = tmp_path / "uploads" / "alice" / "original.pdf"
+    path.parent.mkdir(parents=True)
+    path.write_text("the only copy")
+    store = _DataCheckStore()
+    monkeypatch.setitem(config._instances, "metadata_store", store)
+    store.rows[1] = {
+        "id": 1,
+        "file_path": str(path),
+        "chunk_count": 1,
+        "user_id": "alice",
+        "scope": "personal",
+    }
+    return path
+
+
+@pytest.mark.parametrize(
+    ("remove", "finding"),
+    [
+        (actions._remove_no_vectors, {"file_index_id": 1}),
+        (actions._remove_missing, {"detail": {"rows": [{"table": "file_index", "id": "1"}]}}),
+    ],
+    ids=["no_vectors", "file_missing_but_back"],
+)
+def test_data_check_removal_keeps_the_uploaded_file(uploaded, remove, finding):
+    remove(finding)
+    assert config.get_metadata_store().rows == {}
+    assert uploaded.read_text() == "the only copy"
+
+
+def test_purge_document_removes_the_uploaded_file(uploaded):
+    assert purge_document(user_id="alice", document_id=1).partial is False
+    assert not uploaded.exists()
+
+
+@pytest.mark.parametrize("keep_file", [True, False])
+def test_tombstone_retry_honours_keep_file(uploaded, keep_file):
+    ms = config.get_metadata_store()
+    ms.purged_documents[("alice", 2)] = {
+        "file_path": str(uploaded),
+        "chunk_count": 1,
+        "qdrant_deleted": False,
+        "graph_deleted": True,
+        "qdrant_entities_deleted": True,
+        "orphan_entity_ids": [],
+    }
+    del ms.rows[1]
+    purge_document(user_id="alice", document_id=2, keep_file=keep_file)
+    assert uploaded.exists() is keep_file

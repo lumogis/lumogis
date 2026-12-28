@@ -11,7 +11,7 @@
 // `input.click()` synchronously in its own click handler (the user-gesture rule) and the
 // layer closes in the same tick.
 
-import { Camera, FileText, Image as ImageIcon, Plus, type LucideIcon } from "lucide-react";
+import { Camera, Check, FileText, Image as ImageIcon, Plus, type LucideIcon } from "lucide-react";
 import { useRef, useState, type ChangeEvent, type RefObject } from "react";
 
 import type { IngestLimits } from "../api/chatAttachments";
@@ -24,7 +24,13 @@ import {
 } from "../features/chat/attachments/copy";
 import { acceptFromLimits } from "../features/chat/attachments/useIngestLimits";
 import { Button } from "./ui/button";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "./ui/dropdown-menu";
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "./ui/dropdown-menu";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "./ui/sheet";
 
 export interface AddMenuExtraRow {
@@ -32,6 +38,10 @@ export interface AddMenuExtraRow {
   label: string;
   icon: LucideIcon;
   onSelect(): void;
+  /** LUM-56: a row that is on or off ("Search the web"). Set it, even to false, to make the row a checkbox. */
+  checked?: boolean;
+  /** A short line under the label, always visible. */
+  description?: string;
 }
 
 export interface AddMenuProps {
@@ -71,7 +81,7 @@ export function AddMenu({ limits, onFiles, disabled = false, extraRows = [] }: A
     if (files.length > 0) onFiles(files);
   };
 
-  const rows: Array<{ key: string; label: string; icon: LucideIcon; onSelect(): void }> = [
+  const rows: AddMenuExtraRow[] = [
     { key: "camera", label: ADD_CAMERA, icon: Camera, onSelect: () => pick(cameraRef) },
     { key: "photos", label: ADD_PHOTOS, icon: ImageIcon, onSelect: () => pick(photosRef) },
     { key: "files", label: ADD_FILES, icon: FileText, onSelect: () => pick(filesRef) },
@@ -115,10 +125,28 @@ export function AddMenu({ limits, onFiles, disabled = false, extraRows = [] }: A
         </DropdownMenuTrigger>
         <DropdownMenuContent side="top" align="start" className="min-w-40">
           {menuRows.map((r) => (
-            <DropdownMenuItem key={r.key} onClick={r.onSelect}>
-              <r.icon aria-hidden="true" />
-              {r.label}
-            </DropdownMenuItem>
+            r.checked === undefined ? (
+              <DropdownMenuItem key={r.key} onClick={r.onSelect}>
+                <r.icon aria-hidden="true" />
+                {r.label}
+              </DropdownMenuItem>
+            ) : (
+              <DropdownMenuCheckboxItem
+                key={r.key}
+                checked={r.checked}
+                onClick={r.onSelect}
+                data-testid={`add-menu-${r.key}`}
+                className="max-w-72 items-start"
+              >
+                <r.icon aria-hidden="true" className="mt-0.5" />
+                <span className="flex flex-col gap-0.5">
+                  <span>{r.label}</span>
+                  {r.description !== undefined ? (
+                    <span className="whitespace-normal text-xs text-muted-foreground">{r.description}</span>
+                  ) : null}
+                </span>
+              </DropdownMenuCheckboxItem>
+            )
           ))}
         </DropdownMenuContent>
       </DropdownMenu>
@@ -129,9 +157,25 @@ export function AddMenu({ limits, onFiles, disabled = false, extraRows = [] }: A
           </SheetHeader>
           <div className="flex flex-col gap-1 px-3 pb-2">
             {rows.map((r) => (
-              <Button key={r.key} type="button" variant="ghost" className={ROW} onClick={r.onSelect}>
+              <Button
+                key={r.key}
+                type="button"
+                variant="ghost"
+                className={r.description !== undefined ? `${ROW} py-2` : ROW}
+                onClick={r.onSelect}
+                data-testid={r.checked === undefined ? undefined : `add-menu-${r.key}`}
+                // A sheet is not a menu, so a checked row there is a switch, not a menu checkbox.
+                role={r.checked === undefined ? undefined : "switch"}
+                aria-checked={r.checked}
+              >
                 <r.icon aria-hidden="true" />
-                {r.label}
+                <span className="flex flex-1 flex-col items-start gap-0.5 text-left">
+                  <span>{r.label}</span>
+                  {r.description !== undefined ? (
+                    <span className="whitespace-normal text-xs text-muted-foreground">{r.description}</span>
+                  ) : null}
+                </span>
+                {r.checked === true ? <Check aria-hidden="true" data-testid="add-menu-check" /> : null}
               </Button>
             ))}
           </div>

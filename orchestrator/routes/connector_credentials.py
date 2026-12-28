@@ -65,7 +65,7 @@ from dataclasses import asdict
 from auth import get_user
 from authz import require_admin
 from authz import require_user
-from connectors.registry import OPERATOR_MANAGED_CONNECTORS
+from connectors.registry import DEDICATED_SURFACES
 from connectors.registry import UnknownConnector
 from connectors.registry import is_multi_instance
 from connectors.registry import is_registered
@@ -357,15 +357,16 @@ def _reject_operator_managed(connector: str) -> None:
     list stay open — an operator inspecting or cleaning up a stale row is not
     a write, and the projections never carry payload.
     """
-    if connector in OPERATOR_MANAGED_CONNECTORS:
+    surface = DEDICATED_SURFACES.get(connector)
+    if surface is not None:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail={
-                "code": "use_system_mail_admin",
+                "code": surface.code,
                 "connector": connector,
                 "message": (
                     f"{connector!r} is operator-managed; configure it at "
-                    "Admin → System mail (/api/v1/admin/system-mail)."
+                    f"{surface.page} ({surface.api})."
                 ),
             },
         )

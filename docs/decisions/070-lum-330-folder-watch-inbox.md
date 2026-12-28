@@ -1,8 +1,8 @@
 # ADR-070: Folder watch — auto-ingest into `/workspace/inbox` (LUM-330)
 
-**Status:** Finalised
+**Status:** Finalised (finding files, the poll comparison and quarantine amended by [ADR 424](424-lum-1189-inbox-misses-nothing.md))
 **Created:** 2026-05-27
-**Last updated:** 2026-05-28
+**Last updated:** 2026-12-25
 **Decided by:** exploration LUM-330 + plan review R1 + verification LUM-330
 **Finalised by:** verification LUM-330 — implementation confirmed
 
@@ -36,6 +36,7 @@ v0.1 Docker-track frictionless ingest: files dropped into `/workspace/inbox` mus
 - 2026-05-28: Finalised by verification LUM-330 — implementation confirmed; canonical copy this file.
 - 2026-05-31: **LUM-409** — `ingest_folder` per-file walk uses shared **`_ingest_file_safe`** guards; **`enqueue_inbox_file`** seam for bulk folder ingest still open.
 - 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-25: **Amended by [ADR 424](424-lum-1189-inbox-misses-nothing.md)** (LUM-1189). A regular look finds the files in both modes, stored time and size replace the poll fast-path, and only a file that keeps failing by itself is quarantined.
 
 ## Relation to other decisions
 

@@ -1,0 +1,81 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Proptagon Pty Ltd
+#
+# The Home Assistant fixture for scripts/test-env.sh tier 2 (LUM-1100): a
+# throwaway Home Assistant Core with a fixed set of demo devices and last
+# night replayed into its history and logbook, plus a Frigate HTTP stub.
+#
+# Second file of the tier-2 project, NEVER used alone: `testnet` comes from
+# compose.dbs.yml. Started only by
+# `scripts/test-env.sh run --with home-assistant -- <command>`.
+#   * no service publishes a host port; both sit only on the internal network;
+#   * /config is tmpfs, the fixture directories are mounted read-only;
+#   * offline: `--skip-pip`, and no `default_config` in ha/configuration.yaml.
+#
+# Image: Home Assistant Core, Apache-2.0, pinned by tag and index digest (a
+# multi-arch pull stays reproducible). Referencing an image is not
+# redistribution. Bump tag and digest together, and only with a green
+# `make test-env-home-assistant`: the seed component's internals (and the
+# recorder's oldest-state floor) are what break first.
+
+x-fixture-labels: &fixture_labels
+  labels:
+    org.lumogis.test-env: fixture
+
+services:
+  homeassistant:
+    image: ghcr.io/home-assistant/home-assistant:2026.12.3@sha256:fa89e5dd48140095bf5294949a4c8fdf5fd1bcf25bd2ef5b94638a68a140bbae
+    <<: *fixture_labels
+    # Bypass the image's s6 /init: copy the read-only fixture into tmpfs, run Core only.
+    entrypoint: ["sh", "-c", "cp -a /fixture/. /config/ && cp -a /lumogis-component /config/custom_components/lumogis && exec python3 -m homeassistant --config /config --skip-pip"]
+    environment:
+      TZ: ${LUMOGIS_TEST_HA_TZ:?set by scripts/test-env.sh}
+      LUMOGIS_TEST_HA_TZ: ${LUMOGIS_TEST_HA_TZ:?set by scripts/test-env.sh}
+    volumes:
+      - ./ha:/fixture:ro
+      - ./house:/house:ro
+      # Lumogis's own component (LUM-907), copied into /config by the entrypoint next to the fixture
+      - ../../clients/home-assistant/custom_components/lumogis:/lumogis-component:ro
+    tmpfs:
+      - /config
+    healthcheck:
+      # /api/onboarding needs no auth and answers 200 before and after the user
+      # step (onboarding stays registered until every step is done).
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8123/api/onboarding', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 60           # 300 s; boot takes a few seconds, the rest is headroom on a busy host
+    networks: [testnet]
+
+  frigate-stub:
+    image: ${LUMOGIS_TEST_ENV_RUNNER_IMAGE:?set by scripts/test-env.sh}
+    <<: *fixture_labels
+    init: true              # Python as PID 1 would ignore SIGTERM, so every `down` would wait out its timeout
+    command: ["python3", "/house/frigate_stub.py", "--night", "/house/house-night.json", "--port", "5000"]
+    environment:
+      LUMOGIS_TEST_HA_TZ: ${LUMOGIS_TEST_HA_TZ:?set by scripts/test-env.sh}
+    volumes:
+      - ./house:/house:ro
+    read_only: true
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/api/version', timeout=3)"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    networks: [testnet]
+
+  # LUM-907: stands in for Lumogis Core's speaker route; records what the component sends.
+  lumogis-stub:
+    image: ${LUMOGIS_TEST_ENV_RUNNER_IMAGE:?set by scripts/test-env.sh}
+    <<: *fixture_labels
+    init: true
+    command: ["python3", "/house/lumogis_stub.py", "--port", "5100"]
+    volumes:
+      - ./house:/house:ro
+    read_only: true
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5100/api/stub/requests', timeout=3)"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    networks: [testnet]

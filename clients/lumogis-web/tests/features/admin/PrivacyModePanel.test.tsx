@@ -2,16 +2,19 @@
 // Copyright (C) 2026 Proptagon Pty Ltd
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import userEvent from "@testing-library/user-event";
 
 import { ApiClient } from "../../../src/api/client";
+import type { AdminSettingsPrivacy } from "../../../src/api/privacyMode";
 import { AccessTokenStore } from "../../../src/api/tokens";
 import { AuthProvider } from "../../../src/auth/AuthProvider";
 import { AdminPrivacyModeView } from "../../../src/features/admin/AdminPrivacyModeView";
 import { STATUS_COPY } from "../../../src/copy/errors";
 import { PrivacyModePanel } from "../../../src/features/admin/PrivacyModePanel";
 import { MePrivacyModeView } from "../../../src/features/me/MePrivacyModeView";
+import { PRIVACY_NOT_COVERED, privacyWords } from "../../../src/features/admin/privacyWords";
 import { jsonResponse } from "../../helpers/jsonResponse";
 import { seedSignedInDevice } from "../../helpers/signedInDevice";
 
@@ -23,6 +26,31 @@ beforeEach(() => {
 
 const adminUser = { id: "admin1", email: "a@home.lan", role: "admin" as const };
 
+const FOUR = ["local_only", "allow_lookups", "allow_cleaned", "allow_cloud"] as const;
+
+/** Renders the panel with `PUT /settings` answered; returns the bodies it was sent. */
+function renderCleaned(initial: Partial<AdminSettingsPrivacy>, turnOnlineAiOn = false): unknown[] {
+  const bodies: unknown[] = [];
+  const fetchImpl = vi.fn(async (input, init) => {
+    if (String(input).includes("/api/v1/auth/me")) return jsonResponse(200, adminUser);
+    if (init?.method === "PUT") bodies.push(JSON.parse(String(init.body)));
+    return jsonResponse(200, {});
+  }) as unknown as typeof fetch;
+  globalThis.fetch = fetchImpl;
+  const store = new AccessTokenStore();
+  render(
+    <MemoryRouter>
+      <AuthProvider client={new ApiClient({ tokens: store, fetchImpl })} tokens={store} skipRefreshOnMount>
+        <PrivacyModePanel
+          turnOnlineAiOn={turnOnlineAiOn}
+          initial={{ privacy_mode: "local_only", privacy_effective: "local_only", privacy_choices: [...FOUR], ...initial }}
+        />
+      </AuthProvider>
+    </MemoryRouter>,
+  );
+  return bodies;
+}
+
 function renderPanel(fetchImpl: typeof fetch) {
   const store = new AccessTokenStore();
   const client = new ApiClient({ tokens: store, fetchImpl });
@@ -31,7 +59,6 @@ function renderPanel(fetchImpl: typeof fetch) {
       <PrivacyModePanel
         initial={{
           privacy_mode: "local_only",
-          privacy_mode_locked: false,
           privacy_effective: "local_only",
         }}
       />
@@ -60,7 +87,6 @@ describe("PrivacyModePanel", () => {
         bodies.push(JSON.parse(String(init.body)));
         return jsonResponse(200, {
           privacy_mode: "allow_cloud",
-          privacy_mode_locked: false,
           privacy_effective: "allow_cloud",
         });
       }
@@ -72,7 +98,7 @@ describe("PrivacyModePanel", () => {
     expect(screen.getByRole("radio", { name: /Local only/i })).toBeTruthy();
 
     const user = userEvent.setup();
-    await user.click(screen.getByRole("radio", { name: /Online allowed/i }));
+    await user.click(screen.getByRole("radio", { name: /Online AI allowed/i }));
     await user.click(screen.getByRole("button", { name: "Save privacy settings" }));
 
     await waitFor(() => expect(bodies.length).toBe(1));
@@ -89,16 +115,15 @@ describe("PrivacyModePanel", () => {
       if (u.includes("/api/v1/me/privacy-mode")) {
         meCalls += 1;
         return jsonResponse(200, {
-          instance: { privacy_mode: "local_only", privacy_mode_locked: false, privacy_effective: "local_only" },
+          instance: { privacy_mode: "local_only", privacy_effective: "local_only" },
           user_restriction: "inherit",
           privacy_effective: "local_only",
-          can_allow_cloud: false,
+          choices: ["local_only"],
         });
       }
       if (u.includes("/settings") && init?.method === "PUT") {
         return jsonResponse(200, {
           privacy_mode: "allow_cloud",
-          privacy_mode_locked: false,
           privacy_effective: "allow_cloud",
         });
       }
@@ -112,20 +137,20 @@ describe("PrivacyModePanel", () => {
       <AuthProvider client={client} tokens={store} skipRefreshOnMount>
         <MePrivacyModeView />
         <PrivacyModePanel
-          initial={{ privacy_mode: "local_only", privacy_mode_locked: false, privacy_effective: "local_only" }}
+          initial={{ privacy_mode: "local_only", privacy_effective: "local_only" }}
         />
       </AuthProvider>,
     );
     await waitFor(() => expect(meCalls).toBe(1));
 
     const user = userEvent.setup();
-    await user.click(screen.getByRole("radio", { name: /Online allowed/i }));
+    await user.click(screen.getByRole("radio", { name: /Online AI allowed/i }));
     await user.click(screen.getByRole("button", { name: "Save privacy settings" }));
 
     await waitFor(() => expect(meCalls).toBe(2));
   });
 
-  it("names the privacy-mode radio group (LUM-852)", async () => {
+  it("names the privacy-level radio group (LUM-852)", async () => {
     const fetchImpl = vi.fn(async (input) => {
       const u = String(input);
       if (u.includes("/api/v1/auth/me")) return jsonResponse(200, adminUser);
@@ -135,7 +160,7 @@ describe("PrivacyModePanel", () => {
 
     renderPanel(fetchImpl);
 
-    expect(await screen.findByRole("radiogroup", { name: "Household privacy mode" })).toBeInTheDocument();
+    expect(await screen.findByRole("radiogroup", { name: "Household privacy level" })).toBeInTheDocument();
   });
 
   it("shows a failed save as an inline error and no toast-only message", async () => {
@@ -156,12 +181,120 @@ describe("PrivacyModePanel", () => {
     expect(await screen.findByText(/nope/)).toBeInTheDocument();
   });
 
-  it("explains the in-effect policy in words, not codes", async () => {
+  it("offers the three levels with what each allows, and no lock", () => {
     const fetchImpl = vi.fn(async () => jsonResponse(404, {})) as unknown as typeof fetch;
     globalThis.fetch = fetchImpl;
     renderPanel(fetchImpl);
-    expect(screen.getByText("Local AI only")).toBeInTheDocument();
-    expect(document.body.textContent).not.toMatch(/local_only|allow_cloud/);
+    expect(screen.getAllByRole("radio").map((r) => r.getAttribute("aria-checked") ?? "")).toHaveLength(3);
+    expect(screen.getByRole("radio", { name: /^Local only/ })).toBeChecked();
+    expect(screen.getByRole("radio", { name: /^Local AI \+ online lookups/ })).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: /^Online AI allowed/ })).toBeInTheDocument();
+    expect(screen.getByText("Nothing you ask leaves this computer.")).toBeInTheDocument();
+    expect(screen.getByText(/such as web search when an admin turns it on/)).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/lock/i);
+    expect(document.body.textContent).not.toMatch(/local_only|allow_lookups|allow_cloud/);
+  });
+
+  it("shows four levels in order when Core offers the cleaned one (LUM-1125)", () => {
+    renderCleaned({});
+    const radios = screen.getAllByRole("radio");
+    expect(radios).toHaveLength(4);
+    FOUR.forEach((level, i) => expect(radios[i]).toHaveAccessibleName(new RegExp(`^${privacyWords(level).replace("+", "\\+")}`)));
+    expect(screen.getByRole("radio", { name: /^Local only/ })).toBeChecked();
+    expect(screen.queryByTestId("cleaned-level-offer")).not.toBeInTheDocument();
+  });
+
+  it("selects the cleaned level, unsaved, for an admin who came to turn online AI on", async () => {
+    const bodies = renderCleaned({ privacy_mode: "allow_lookups", privacy_text_cleaner: "on" }, true);
+    expect(screen.getByRole("radio", { name: /^Online AI, cleaned/ })).toBeChecked();
+    expect(bodies).toEqual([]);
+    await userEvent.click(screen.getByRole("button", { name: "Save privacy settings" }));
+    await waitFor(() => expect(bodies).toEqual([{ privacy_mode: "allow_cleaned" }]));
+  });
+
+  it("keeps the current level selected when online AI is already allowed or the cleaned level is not offered", () => {
+    renderCleaned({ privacy_mode: "allow_cloud", privacy_text_cleaner: "on" }, true);
+    expect(screen.getByRole("radio", { name: /^Online AI allowed/ })).toBeChecked();
+    cleanup();
+    renderCleaned({ privacy_choices: ["local_only", "allow_lookups", "allow_cloud"], privacy_text_cleaner: "on" }, true);
+    expect(screen.getAllByRole("radio")).toHaveLength(3);
+    expect(screen.getByRole("radio", { name: /^Local only/ })).toBeChecked();
+  });
+
+  it.each(["off", "low_memory", null, undefined] as const)(
+    "does not select the cleaned level for that admin with the text cleaner %s",
+    (state) => {
+      renderCleaned({ privacy_text_cleaner: state }, true);
+      expect(screen.getByRole("radio", { name: /^Local only/ })).toBeChecked();
+    },
+  );
+
+  it.each([
+    ["Use Online AI, cleaned", "allow_cleaned"],
+    ["Keep Online AI allowed", "allow_cloud"],
+  ])("the offer's %s saves %s and selects it", async (button, level) => {
+    const bodies = renderCleaned({ privacy_mode: "allow_cloud", privacy_cleaned_offer: true });
+    await userEvent.click(within(screen.getByTestId("cleaned-level-offer")).getByRole("button", { name: button }));
+    await waitFor(() => expect(bodies).toEqual([{ privacy_mode: level }]));
+    await waitFor(() => expect(document.getElementById(`privacy-level-${level}`)).toBeChecked());
+  });
+
+  it("says why nothing can go online while the text cleaner is off or can't run (LUM-1128)", () => {
+    renderCleaned({ privacy_text_cleaner: "off", privacy_mode: "allow_cloud", privacy_cleaned_offer: true });
+    const note = screen.getByTestId("cleaner-note");
+    expect(note).toHaveTextContent("The text cleaner is off, so no question can go online this way yet. Turn it on in Text cleaner.");
+    expect(within(note).getByRole("link", { name: "Text cleaner" })).toHaveAttribute("href", "/settings/text-cleaner");
+    const offer = screen.getByTestId("cleaned-level-offer");
+    expect(offer).toHaveTextContent("Questions nobody checked then no longer go online.");
+    expect(offer).toHaveTextContent("It needs the text cleaner, which is off.");
+    cleanup();
+    renderCleaned({ privacy_text_cleaner: "low_memory" });
+    expect(screen.getByTestId("cleaner-note")).toHaveTextContent("too little memory for the text cleaner");
+    expect(within(screen.getByTestId("cleaner-note")).queryByRole("link")).toBeNull();
+  });
+
+  it.each(["on", null, undefined] as const)("shows no cleaner note at %s", (state) => {
+    renderCleaned({ privacy_text_cleaner: state });
+    expect(screen.queryByTestId("cleaner-note")).toBeNull();
+    expect(screen.getByRole("link", { name: "What is hidden, and what hiding can't do" })).toHaveAttribute(
+      "href",
+      expect.stringMatching(/docs\/guides\/online-ai-cleaned\.md$/),
+    );
+  });
+
+  it("says what the levels do not cover", () => {
+    const fetchImpl = vi.fn(async () => jsonResponse(404, {})) as unknown as typeof fetch;
+    globalThis.fetch = fetchImpl;
+    renderPanel(fetchImpl);
+    expect(screen.getByText(PRIVACY_NOT_COVERED)).toBeInTheDocument();
+  });
+
+  it("saves the middle level as exactly { privacy_mode: allow_lookups }", async () => {
+    const bodies: unknown[] = [];
+    const fetchImpl = vi.fn(async (input, init) => {
+      const u = String(input);
+      if (u.includes("/api/v1/auth/me")) return jsonResponse(200, adminUser);
+      if (u.includes("/settings") && init?.method === "PUT") {
+        bodies.push(JSON.parse(String(init.body)));
+        return jsonResponse(200, { privacy_mode: "allow_lookups", privacy_effective: "allow_lookups" });
+      }
+      return jsonResponse(404, {});
+    }) as unknown as typeof fetch;
+    globalThis.fetch = fetchImpl;
+    renderPanel(fetchImpl);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("radio", { name: /^Local AI \+ online lookups/ }));
+    await user.click(screen.getByRole("button", { name: "Save privacy settings" }));
+    await waitFor(() => expect(bodies).toEqual([{ privacy_mode: "allow_lookups" }]));
+  });
+
+  it("privacyWords gives four words and reads anything else as Local only", () => {
+    expect(privacyWords("local_only")).toBe("Local only");
+    expect(privacyWords("allow_lookups")).toBe("Local AI + online lookups");
+    expect(privacyWords("allow_cleaned")).toBe("Online AI, cleaned");
+    expect(privacyWords("allow_cloud")).toBe("Online AI allowed");
+    expect(privacyWords("bogus")).toBe("Local only");
   });
 
   it("says that files and photos attached in a chat, earlier ones included, reach an online model (LUM-1017)", () => {
@@ -193,7 +326,6 @@ describe("AdminPrivacyModeView", () => {
       if (u.includes("/settings")) {
         return jsonResponse(200, {
           privacy_mode: "local_only",
-          privacy_mode_locked: false,
           privacy_effective: "local_only",
         });
       }
@@ -211,50 +343,6 @@ describe("AdminPrivacyModeView", () => {
 
     expect(await screen.findByRole("radio", { name: /Local only/i })).toBeTruthy();
     expect(screen.queryAllByRole("heading", { level: 1 })).toHaveLength(0);
-    expect(screen.queryAllByRole("heading", { name: "Privacy mode" })).toHaveLength(0);
-  });
-});
-
-describe("MePrivacyModeView", () => {
-  let originalFetch: typeof fetch;
-
-  beforeEach(() => {
-    originalFetch = globalThis.fetch;
-  });
-
-  afterEach(() => {
-    globalThis.fetch = originalFetch;
-    vi.restoreAllMocks();
-  });
-
-  it("shows further-restrict toggle when household allows cloud", async () => {
-    const fetchImpl = vi.fn(async (input, init) => {
-      const u = String(input);
-      if (u.includes("/api/v1/auth/me")) return jsonResponse(200, { id: "u1", role: "user" });
-      if (u.includes("/api/v1/me/privacy-mode") && (!init?.method || init.method === "GET")) {
-        return jsonResponse(200, {
-          instance: {
-            privacy_mode: "allow_cloud",
-            privacy_mode_locked: false,
-            privacy_effective: "allow_cloud",
-          },
-          user_restriction: "inherit",
-          privacy_effective: "allow_cloud",
-          can_allow_cloud: true,
-        });
-      }
-      return jsonResponse(404, {});
-    }) as unknown as typeof fetch;
-    globalThis.fetch = fetchImpl;
-
-    const store = new AccessTokenStore();
-    const client = new ApiClient({ tokens: store, fetchImpl });
-    render(
-      <AuthProvider client={client} tokens={store} skipRefreshOnMount>
-        <MePrivacyModeView />
-      </AuthProvider>,
-    );
-
-    expect(await screen.findByRole("switch", { name: /Keep my AI on this machine/i })).toBeTruthy();
+    expect(screen.queryAllByRole("heading", { name: "Privacy" })).toHaveLength(0);
   });
 });

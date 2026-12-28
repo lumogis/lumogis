@@ -64,7 +64,9 @@ export function SecureAddressNotice({ loc }: SecureAddressNoticeProps = {}): JSX
       <Alert role={undefined} className="border-accent-text/30 bg-accent-soft/40">
       <ShieldCheck aria-hidden="true" />
       <AlertDescription className="text-foreground">
-        {SECURE_ADDRESS_NOTICE_COPY} <a href={url}>Open {url}</a>
+        {/* The address is one long word: let it break anywhere, or it widens the page on a phone
+            (seen at 390 px in the LUM-1047 verification). */}
+        {SECURE_ADDRESS_NOTICE_COPY} <a href={url} className="[overflow-wrap:anywhere]">Open {url}</a>
       </AlertDescription>
       <AlertAction>
         <Button

@@ -357,3 +357,59 @@ def test_startup_reaches_serving_state_when_webpush_seeder_fails(monkeypatch):
     assert resp.status_code == 200
     assert resp.json()["status"] == "ok"
     assert any("webpush_prefs_seeder: failed" in m for m in logged)
+
+
+# --- LUM-1038: privacy_weekly never goes through ntfy ----------------------------------
+
+
+def _row_of(resp, ntype):
+    return next(t for t in resp.types if t.notification_type == ntype)
+
+
+def _cell(row, channel):
+    return next(c for c in row.channels if c.channel == channel)
+
+
+def test_privacy_weekly_never_enabled_on_ntfy_even_with_a_stored_pref(prefs_store):
+    prefs_store.prefs[("u1", "privacy_weekly", "ntfy")] = True
+    policies = prefs_svc.load_tier_policies()
+    policy = policies[NotificationTier.INFORMATIONAL]
+    assert (
+        prefs_svc.is_channel_enabled_for_emit(
+            "u1", NotificationType.PRIVACY_WEEKLY, ChannelId.NTFY, tier_policy=policy
+        )
+        is False
+    )
+    assert prefs_svc.is_channel_enabled_for_emit(
+        "u1", NotificationType.PRIVACY_WEEKLY, ChannelId.WEB_PUSH, tier_policy=policy
+    )
+
+
+def test_prefs_matrix_ntfy_cell_not_mutable_for_privacy_weekly(prefs_store):
+    prefs_store.prefs[("u1", "privacy_weekly", "ntfy")] = True  # a stale stored row
+    row = _row_of(prefs_svc.get_effective_preferences("u1"), NotificationType.PRIVACY_WEEKLY)
+    ntfy = _cell(row, ChannelId.NTFY)
+    assert (ntfy.mutable, ntfy.effective, ntfy.tier_default) == (False, False, False)
+    for ch in (ChannelId.WEB_PUSH, ChannelId.IN_APP):
+        cell = _cell(row, ch)
+        assert (cell.effective, cell.tier_default, cell.mutable) == (True, True, True)
+
+
+def test_effective_preferences_cover_every_type(prefs_store):
+    resp = prefs_svc.get_effective_preferences("u1")
+    assert {t.notification_type for t in resp.types} == set(NotificationType)
+
+
+def test_patch_enabling_ntfy_for_privacy_weekly_is_422(prefs_store):
+    patch = NotificationPreferencesPatch(
+        preferences=[
+            NotificationPreferencePatchItem(
+                notification_type=NotificationType.PRIVACY_WEEKLY,
+                channel=ChannelId.NTFY,
+                enabled=True,
+            )
+        ]
+    )
+    with pytest.raises(HTTPException) as exc:
+        prefs_svc.patch_preferences("u1", patch)
+    assert exc.value.status_code == 422 and exc.value.detail == "preference_channel_not_in_tier"

@@ -26,47 +26,43 @@ describe("patchWebPushSubscription", () => {
   });
 });
 
-describe("deleteOwnWebPushRowForSubscription (LUM-886)", () => {
-  function fakeSub(json: unknown): PushSubscription {
-    return { toJSON: () => json } as unknown as PushSubscription;
+describe("deleteOwnWebPushRowForSubscription (LUM-886, LUM-933)", () => {
+  const sub = {
+    toJSON: () => ({ endpoint: "https://push.example/a", keys: { p256dh: "p", auth: "a" } }),
+  } as unknown as PushSubscription;
+
+  function clientAnswering(res: Response) {
+    const fetchOnce = vi.fn().mockResolvedValue(res);
+    return { fetchOnce, client: { fetchOnce } as unknown as ApiClient };
   }
 
-  it('returns "skipped" without a request when toJSON lacks keys', async () => {
-    const fetchOnce = vi.fn();
-    const client = { fetchOnce } as unknown as ApiClient;
-    const out = await deleteOwnWebPushRowForSubscription(client, fakeSub({ endpoint: "https://push.example/a" }));
-    expect(out).toBe("skipped");
-    expect(fetchOnce).not.toHaveBeenCalled();
-  });
-
-  it("posts {endpoint, keys} only, then deletes the returned row", async () => {
-    const fetchOnce = vi
-      .fn()
-      .mockResolvedValueOnce(new Response(JSON.stringify({ id: 7, already_existed: true }), { status: 200 }))
-      .mockResolvedValueOnce(new Response(null, { status: 204 }));
-    const client = { fetchOnce } as unknown as ApiClient;
-    const out = await deleteOwnWebPushRowForSubscription(
-      client,
-      fakeSub({ endpoint: "https://push.example/a", keys: { p256dh: "p", auth: "a" } }),
+  it("sends one DELETE with the endpoint in the body, never in the address, and returns the choices", async () => {
+    const { client, fetchOnce } = clientAnswering(
+      new Response(JSON.stringify({ id: 7, notify_on_signals: true, notify_on_shared_scope: false }), { status: 200 }),
     );
-    expect(out).toBe("deleted");
-    const [postPath, postInit] = fetchOnce.mock.calls[0]!;
-    expect(postPath).toBe("/api/v1/notifications/subscribe");
-    const body = JSON.parse(postInit.body as string) as Record<string, unknown>;
-    expect(Object.keys(body).sort()).toEqual(["endpoint", "keys"]);
-    const [delPath, delInit] = fetchOnce.mock.calls[1]!;
-    expect(delPath).toBe("/api/v1/notifications/subscriptions/7");
-    expect(delInit.method).toBe("DELETE");
-  });
-
-  it('returns "skipped" without a DELETE when /subscribe is not OK', async () => {
-    const fetchOnce = vi.fn().mockResolvedValue(new Response("{}", { status: 503 }));
-    const client = { fetchOnce } as unknown as ApiClient;
-    const out = await deleteOwnWebPushRowForSubscription(
-      client,
-      fakeSub({ endpoint: "https://push.example/a", keys: { p256dh: "p", auth: "a" } }),
-    );
-    expect(out).toBe("skipped");
+    expect(await deleteOwnWebPushRowForSubscription(client, sub)).toEqual({
+      deleted: { notify_on_signals: true, notify_on_shared_scope: false },
+    });
     expect(fetchOnce).toHaveBeenCalledTimes(1);
+    const [path, init] = fetchOnce.mock.calls[0]!;
+    expect(path).toBe("/api/v1/notifications/subscriptions");
+    expect(init.method).toBe("DELETE");
+    expect(JSON.parse(init.body as string)).toEqual({ endpoint: "https://push.example/a" });
+  });
+
+  it.each([
+    [401, "unauthorized"],
+    [404, "skipped"],
+    [503, "skipped"],
+  ])("a %i is %j", async (status, expected) => {
+    const { client } = clientAnswering(new Response("{}", { status }));
+    expect(await deleteOwnWebPushRowForSubscription(client, sub)).toBe(expected);
+  });
+
+  it('is "skipped" without a request when the subscription has no endpoint', async () => {
+    const { client, fetchOnce } = clientAnswering(new Response("{}"));
+    const empty = { toJSON: () => ({}) } as unknown as PushSubscription;
+    expect(await deleteOwnWebPushRowForSubscription(client, empty)).toBe("skipped");
+    expect(fetchOnce).not.toHaveBeenCalled();
   });
 });

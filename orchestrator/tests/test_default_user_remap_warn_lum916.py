@@ -25,8 +25,8 @@ _main = remap.main
 class _FakeDb:
     """Just enough SQL for the remap: users, information_schema, COUNT, UPDATE."""
 
-    def __init__(self, *, users: list[tuple[str, str]], default_rows: dict[str, int]):
-        self.users = users  # (id, email)
+    def __init__(self, *, users: list[tuple], default_rows: dict[str, int]):
+        self.users = users  # (id, email) is an enabled admin; or (id, email, role, disabled)
         self.default_rows = dict(default_rows)
         self.updates: list[tuple[str, str]] = []
 
@@ -50,6 +50,7 @@ class _FakeCursor:
     def __init__(self, db: _FakeDb):
         self.db = db
         self._row = None
+        self._rows: list = []
         self.rowcount = 0
 
     def __enter__(self):
@@ -72,8 +73,10 @@ class _FakeCursor:
             self._row = (None,)  # LUM-981: instance_setup absent in these scenarios
         elif sql.startswith("SELECT 1 FROM users"):
             self._row = (1,) if self.db.users else None
+        elif sql.startswith("SELECT id, email, role, disabled FROM users"):
+            self._rows = [u if len(u) == 4 else (*u, "admin", False) for u in self.db.users]
         elif sql.startswith("SELECT id FROM users"):
-            for uid, email in self.db.users:
+            for uid, email, *_ in self.db.users:
                 if email.lower() == params[0].lower():
                     self._row = (uid,)
         elif sql.startswith("SELECT COUNT(*)"):
@@ -84,11 +87,18 @@ class _FakeCursor:
             self.rowcount = self.db.default_rows.get(table, 0)
             self.db.default_rows[table] = 0
             self.db.updates.append((table, params[0]))
+        elif " own ON own." in sql:  # LUM-31: nothing here is owned twice
+            self._rows = []
+        elif "SAVEPOINT" in sql:
+            pass
         else:  # pragma: no cover — a new query must be taught to the fake
             raise AssertionError(f"unexpected SQL: {sql}")
 
     def fetchone(self):
         return self._row
+
+    def fetchall(self):
+        return self._rows
 
 
 @pytest.fixture
@@ -144,8 +154,19 @@ def test_later_boot_without_bootstrap_env_logs_no_warning(fake_db, caplog):
     assert _warnings(caplog) == []
 
 
+_TWO_USERS = [("admin-uuid", "admin@home.lan"), ("u2", "kid@home.lan", "user", False)]
+
+
+def test_the_only_admin_gets_the_leftover_rows(fake_db, caplog):
+    """LUM-31: an install that ran without sign-in but already had one account."""
+    db = fake_db(_FakeDb(users=[("admin-uuid", "admin@home.lan")], default_rows={"notes": 3}))
+    assert _main() == 0
+    assert db.updates == [("notes", "admin-uuid")]
+    assert _warnings(caplog) == []
+
+
 def test_real_leftover_still_warns(fake_db, caplog):
-    fake_db(_FakeDb(users=[("admin-uuid", "admin@home.lan")], default_rows={"notes": 3}))
+    fake_db(_FakeDb(users=_TWO_USERS, default_rows={"notes": 3}))
     assert _main() == 2
     warns = _warnings(caplog)
     assert any("3 legacy 'default'-user rows remain unattributed" in w for w in warns)
@@ -164,7 +185,7 @@ def test_bootstrap_admin_never_created_warns_on_second_pass(fake_db, monkeypatch
 def test_bootstrap_email_matching_nobody_still_warns(fake_db, monkeypatch, caplog):
     """A typo in the email on an install that already has users is a real problem."""
     monkeypatch.setenv("LUMOGIS_BOOTSTRAP_ADMIN_EMAIL", "typo@home.lan")
-    fake_db(_FakeDb(users=[("admin-uuid", "admin@home.lan")], default_rows={"notes": 1}))
+    fake_db(_FakeDb(users=_TWO_USERS, default_rows={"notes": 1}))
     assert _main() == 2
     warns = _warnings(caplog)
     assert any("no enabled user with that email" in w for w in warns)
@@ -200,7 +221,7 @@ def test_b1_a_bootstrap_password_alone_is_not_setup_pending(fake_db, monkeypatch
 
 def test_b1_with_users_present_and_no_target_the_warning_still_fires(fake_db, caplog):
     """The setup branch is only for an EMPTY users table."""
-    fake_db(_FakeDb(users=[("u1", "someone@home.lan")], default_rows={"notes": 3}))
+    fake_db(_FakeDb(users=_TWO_USERS, default_rows={"notes": 3}))
     caplog.set_level(logging.INFO, logger="db_default_user_remap")
     assert _main(post_bootstrap=True) == 2
     assert len(_warnings(caplog)) == 1

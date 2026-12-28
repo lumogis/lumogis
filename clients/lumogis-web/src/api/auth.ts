@@ -19,6 +19,8 @@
 export interface LoginRequest {
   email: string;
   password: string;
+  /** Core's default is true. False: the sign-in ends when the browser closes. */
+  keep_signed_in?: boolean;
 }
 
 export interface LoginResponse {

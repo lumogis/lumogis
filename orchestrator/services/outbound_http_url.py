@@ -16,10 +16,90 @@ import ipaddress
 import os
 import re
 import socket
+import time
 from collections.abc import Callable
 from urllib.parse import urlparse
 
 _LINK_LOCAL_V4 = ipaddress.ip_network("169.254.0.0/16")
+
+#: Networks ``ipaddress.is_global`` still calls global on the image's Python
+#: (measured 3.12.11 and 3.14.4, LUM-1102): the deprecated IPv6 site-local range
+#: and the deprecated 6to4 relay anycast range. Only the member-link rule
+#: (``require_global``) names them.
+_NOT_PUBLIC_EXTRA_NETS = (
+    ipaddress.ip_network("fec0::/10"),
+    ipaddress.ip_network("192.88.99.0/24"),
+)
+
+#: Message for every address ``require_global`` refuses.
+_PUBLIC_ONLY_MESSAGE = "links in notes reach public internet addresses only"
+
+
+class OutboundHostUnresolved(Exception):
+    """A host could not be resolved while ``require_global`` was set (LUM-1102).
+
+    Deliberately neither a :class:`ValueError` (it is not a policy refusal) nor
+    an :class:`OSError` (the validator's default path swallows those and fails
+    open). Nothing is fetched when it is raised.
+    """
+
+
+class OutboundResolveDeadline(Exception):
+    """The bounded DNS resolve ran out of budget (LUM-741; moved here by LUM-1102).
+
+    **Deliberately NOT an** :class:`OSError`. ``validate_outbound_connector_base_url``
+    treats ``OSError`` from the resolver as "this host has no A/AAAA records" and
+    **returns successfully**, falling back to scheme + host-shape checks only::
+
+        try:
+            ips = resolver(idna_host)
+        except OSError:
+            return          # <-- fail OPEN
+
+    :class:`TimeoutError` — the obvious choice — **is** a subclass of ``OSError``
+    (and ``socket.timeout`` is an alias of it since 3.10), so raising that would be
+    swallowed there and the probe would go on to issue HTTP against a host whose IP
+    policy was never evaluated. That turns a slow resolver into an SSRF-validation
+    bypass, which LUM-741 explicitly forbids.
+
+    Raising a non-``OSError`` instead propagates out of the validator, out of
+    ``load_connection``, and into the caller's fail-open handler: the feature
+    reports "no overlap" (its documented contract) without ever reaching the
+    network on an unvalidated host.
+    """
+
+
+def bounded_resolver(deadline: float):
+    """A ``resolve_host`` callable bounded by ``deadline`` (a ``time.monotonic()`` stamp).
+
+    ``socket.getaddrinfo`` takes no timeout and ``socket.setdefaulttimeout`` does
+    not apply to it, so bounding it means running it off-thread and abandoning the
+    *result* when the budget expires. The worker thread is left to finish on its
+    own — there is no portable way to cancel a blocking ``getaddrinfo`` — but it
+    holds nothing the caller needs and the pool is never waited on.
+    """
+    from concurrent import futures
+
+    def _resolve(hostname: str) -> list[str]:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise OutboundResolveDeadline(f"no budget left to resolve {hostname!r}")
+        pool = futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="overlap-dns")
+        try:
+            fut = pool.submit(_resolved_ips, hostname)
+            try:
+                return fut.result(timeout=remaining)
+            except futures.TimeoutError as exc:
+                raise OutboundResolveDeadline(
+                    f"resolving {hostname!r} exceeded the overlap deadline"
+                ) from exc
+        finally:
+            # Never block on the abandoned worker — that would reinstate the exact
+            # unbounded wait this function exists to remove.
+            pool.shutdown(wait=False)
+
+    return _resolve
+
 
 #: RFC 6052 well-known NAT64 prefix, and RFC 8215's local-use sibling. Both are
 #: fixed and therefore detectable from an address alone. *Network-specific*
@@ -182,8 +262,24 @@ def _ip_policy_violation(
     hostname: str,
     allow_private: bool,
     allowlist: frozenset[str],
+    require_global: bool = False,
 ) -> str | None:
-    """Return human-readable rejection reason, or None if allowed."""
+    """Return human-readable rejection reason, or None if allowed.
+
+    ``require_global`` (LUM-1102, links in notes) refuses every address that is
+    not on the public internet, whatever ``allow_private`` and the allowlist say.
+    ``ipaddress.is_global`` alone is not enough: it is True for multicast, for
+    ``fec0::/10`` and for ``192.88.99.0/24`` on the image's Python, so those are
+    named beside it. Tunnelled IPv4 forms go through :func:`_embedded_ipv4`.
+    """
+    if require_global:
+        if (
+            not ip.is_global
+            or ip.is_multicast
+            or ip.is_unspecified
+            or any(ip in net for net in _NOT_PUBLIC_EXTRA_NETS if net.version == ip.version)
+        ):
+            return _PUBLIC_ONLY_MESSAGE
     if isinstance(ip, ipaddress.IPv4Address):
         if ip in _LINK_LOCAL_V4:
             return "IPv4 link-local 169.254.0.0/16 is always blocked (metadata risk)"
@@ -205,6 +301,7 @@ def _ip_policy_violation(
                 hostname=hostname,
                 allow_private=allow_private,
                 allowlist=allowlist,
+                require_global=require_global,
             )
             if viol is not None:
                 return f"{viol} (reached via IPv4-in-IPv6 form {ip.compressed})"
@@ -295,11 +392,24 @@ def validate_outbound_connector_base_url(
     url: str,
     *,
     resolve_host: Callable[[str], list[str]] | None = None,
-) -> None:
+    require_global: bool = False,
+) -> list[str]:
     """Raise ``ValueError`` if ``url`` must not be used for outbound connector HTTP.
 
     ``resolve_host`` is injectable for tests (defaults to DNS via
     :func:`_resolved_ips`).
+
+    Returns the addresses it checked (a literal host gives ``[literal]``; a host
+    that did not resolve, without ``require_global``, gives ``[]``). Existing
+    callers ignore the value.
+
+    ``require_global`` (LUM-1102, member links in notes) applies the stricter
+    rule: every address must be on the public internet (see
+    :func:`_ip_policy_violation`), the port must be the scheme's default (80 or
+    443), ``LUMOGIS_ALLOW_PRIVATE_OUTBOUND_URLS`` and the private-host allowlist
+    are ignored, and a host that does not resolve **fails closed** by raising
+    :class:`OutboundHostUnresolved`. An :class:`OutboundResolveDeadline` from the
+    resolver propagates unchanged. Without it behaviour is as it always was.
     """
     if not isinstance(url, str) or not url.strip():
         raise ValueError("URL must be a non-empty string")
@@ -315,6 +425,14 @@ def validate_outbound_connector_base_url(
     host = (parsed.hostname or "").strip()
     if not host:
         raise ValueError("URL must include a non-empty host")
+
+    if require_global:
+        try:
+            port = parsed.port
+        except ValueError as exc:
+            raise ValueError("URL has an invalid port") from exc
+        if port is not None and port != (80 if scheme == "http" else 443):
+            raise ValueError("links in notes use the standard web ports only")
 
     allow_private = _truthy_env("LUMOGIS_ALLOW_PRIVATE_OUTBOUND_URLS", "true")
     allowlist = _private_host_allowlist()
@@ -339,11 +457,15 @@ def validate_outbound_connector_base_url(
         literal = None  # not a literal IP; treat as hostname
     if literal is not None:
         viol = _ip_policy_violation(
-            literal, hostname=host, allow_private=allow_private, allowlist=allowlist
+            literal,
+            hostname=host,
+            allow_private=allow_private,
+            allowlist=allowlist,
+            require_global=require_global,
         )
         if viol:
             raise ValueError(viol)
-        return
+        return [str(literal)]
 
     # IDNA / punycode hostnames for resolution
     try:
@@ -353,19 +475,29 @@ def validate_outbound_connector_base_url(
 
     try:
         ips = resolver(idna_host)
-    except OSError:
+    except OSError as exc:
+        if require_global:
+            raise OutboundHostUnresolved("host did not resolve") from None
         # Offline / test hosts (e.g. ``nextcloud.example.com``) may not resolve.
         # Without A/AAAA records we cannot apply the IP-range policy; rely on
         # scheme + host shape checks only. Residual DNS-rebinding risk is noted
         # in operator docs (LUM-281).
-        return
+        del exc
+        return []
     if not ips:
-        return
+        if require_global:
+            raise OutboundHostUnresolved("host did not resolve")
+        return []
 
     for ip_s in ips:
         ip = ipaddress.ip_address(ip_s)
         viol = _ip_policy_violation(
-            ip, hostname=host, allow_private=allow_private, allowlist=allowlist
+            ip,
+            hostname=host,
+            allow_private=allow_private,
+            allowlist=allowlist,
+            require_global=require_global,
         )
         if viol:
             raise ValueError(viol)
+    return list(ips)

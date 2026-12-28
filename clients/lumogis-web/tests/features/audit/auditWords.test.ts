@@ -13,6 +13,15 @@ describe("auditSentence", () => {
     expect(auditSentence({ action_name: "", event_type: "privacy.external_call.denied" })).toMatch(/blocked/);
   });
 
+  it("says what happened to documents deleted in Paperless", () => {
+    expect(auditSentence({ action_name: "paperless_documents_removed", event_type: "action.executed" })).toBe(
+      "Removed documents you deleted in Paperless",
+    );
+    expect(auditSentence({ action_name: "paperless_removal_held", event_type: "action.executed" })).toBe(
+      "Kept documents that Paperless may have deleted",
+    );
+  });
+
   it("tidies an unmapped action name instead of hiding it", () => {
     expect(auditSentence({ action_name: "lumogis.tests.ok_action", event_type: "action.executed" })).toBe(
       "Lumogis tests ok action",

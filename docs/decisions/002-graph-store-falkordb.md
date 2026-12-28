@@ -1,5 +1,7 @@
 # ADR-002: Graph capabilities as an optional extension (Protocol + optional backend)
 
+ADR 229 is kept outside this repository; [ADR 239](239-lum-855-kg-publication-as-built.md) says what shipped.
+
 ## Context
 
 Graph storage — nodes for people, organisations, documents, and relationships
@@ -42,7 +44,7 @@ stay swappable without forking Core.
 - **`GraphStore` remains the abstraction** for contributed graph tooling.
 - **Graph operators** adopt the Falkor reference (or equivalents) from the
   graph capability, **which ships in the public AGPL tree** as of
-  [ADR 229](229-lum-855-kg-agpl-relicence.md) (it was previously described here as a
+  ADR 229 (it was previously described here as a
   separately distributed premium bundle); contributors without that
   tree still rely on the public Protocol docs.
 - **No Redis-backed graph substrate in Core by default.** Optional stacks bring

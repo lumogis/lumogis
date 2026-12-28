@@ -4,7 +4,7 @@
 
 **Created:** 2026-06-30
 
-**Last updated:** 2026-06-30
+**Last updated:** 2026-12-10
 
 **Decided by:** exploration LUM-524; implemented and verified 2026-06-30
 
@@ -44,3 +44,4 @@ Render an **"Software updates" card inside `AdminSystemStatusView`** (`/admin/sy
 - 2026-06-30: Revised during plan review R1 — card shell when data loads; mount-once fetch; stack-status gating; backend cache deferred.
 - 2026-06-30: Finalised by verification — implementation confirmed on `agent/lum-524`.
 - 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-10: Amended by [ADR 332](332-lum-1080-admin-version-corner.md) — admins see the version and an update mark in the shell on every page (the tab-local limitation no longer holds); the card shares one query with the shell and no longer waits for stack-status.

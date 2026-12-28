@@ -46,6 +46,8 @@ export const SAFETY_VECTORS = [
   "tool_result",
   "user_config",
   "action_execution",
+  "taint_check",
+  "context_rescan",
 ] as const;
 
 export type SafetyVector = (typeof SAFETY_VECTORS)[number];

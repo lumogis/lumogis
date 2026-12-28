@@ -15,6 +15,7 @@ import sys
 import threading
 import types
 
+import imapclient.tls  # noqa: F401  (stays loaded when a test fakes `imapclient`)
 import pytest
 
 from services import egress_guard as eg

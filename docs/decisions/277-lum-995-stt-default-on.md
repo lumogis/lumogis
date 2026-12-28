@@ -1,7 +1,7 @@
 # ADR-277: Speech-to-text on by default in the Release install (LUM-995)
 **Status:** Finalised (revised: implementation deviations recorded in "As built")
 **Created:** 2026-11-18
-**Last updated:** 2026-11-18
+**Last updated:** 2026-12-27
 **Decided by:** exploration (claude-opus-5-5, headless automated workflow); owner decision Thomas 2026-11-18 (on by default; accept about 3.3 GB of disk)
 **Finalised by:** verification 2026-11-18 (claude-opus-5-5)
 **Linear:** LUM-995
@@ -69,7 +69,7 @@ Checkouts keep STT opt-in through the overlay. The sidecar, not in-process `fast
 - **Speaches has no commit for 12 months, or a CVE goes unpatched in the pinned image:** re-evaluate the engine (whisper.cpp server, or LUM-45 in-process).
 - **Measured idle RAM of the sidecar exceeds about 500 MB on arm64,** or households report it as a reason to turn it off: consider lazy start (stack-control starts `lumogis-stt` on first use).
 - **Offline or air-gapped installs become a requirement:** revisit the baked-model image.
-- **Non-English households report bad transcripts with `base.en`:** switch the default to multilingual `Systran/faster-whisper-base`.
+- **Non-English households report bad transcripts with `small.en`:** switch the default to multilingual `Systran/faster-whisper-small`.
 
 ## As built (2026-11-18, verification)
 
@@ -88,3 +88,4 @@ Proven: backend unit and route tests, release-generator tests, Vitest, and a liv
 - 2026-11-18: Revised during plan review (round 1) — turn-off names the container (an inactive-profile service is not an orphan); voice off the install computer needs the secure address; the Hugging Face download is disclosed and its telemetry switched off; dropped the stale `release-assets.yml` bullet (the workflow names its services, so it never pulls Speaches)
 - 2026-11-18: Finalised by verification — implementation confirmed the decision; deviations recorded in As built (narrow 404 rule, restated disk line, `POST` answers 200, miss bookkeeping, timeouts as unreachable)
 - 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-27: Amended (LUM-1213): the default model is `Systran/faster-whisper-small.en`, run in 8-bit (`WHISPER__COMPUTE_TYPE=int8`), instead of `base.en`. No `.env` is changed by an update. Speech takes about 3.9 GB of disk with the voice (3.0 GB on arm64) and about 0.9 GB of memory while it transcribes; the figures above are those of the first release.

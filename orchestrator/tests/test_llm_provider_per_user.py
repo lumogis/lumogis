@@ -218,4 +218,5 @@ def test_get_llm_provider_auth_off_uses_global_slot(store, monkeypatch):
 
     llm = config.get_llm_provider("chatgpt", user_id=None)
     assert "llm:_global:chatgpt" in config._instances
-    assert id(config._instances["llm:_global:chatgpt"]) == id(llm)
+    # An online model comes inside its lock (LUM-1125); the cached stack is what it wraps.
+    assert llm._inner is config._instances["llm:_global:chatgpt"]

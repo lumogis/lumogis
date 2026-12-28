@@ -145,7 +145,7 @@ export function useChatRowActions({ client, onDeleted }: UseChatRowActionsOption
     async (conversationId: string): Promise<boolean> => {
       const ok = await confirm({
         title: "Delete this chat?",
-        description: "It is deleted for good, with its messages.",
+        description: "It is deleted for good, with its messages and what Lumogis learned only from it.",
         confirmLabel: "Delete chat",
       });
       if (!ok) return false;

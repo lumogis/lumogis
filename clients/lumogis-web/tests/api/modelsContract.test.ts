@@ -46,3 +46,23 @@ describe("ModelDescriptor.accepts_images contract (LUM-1017)", () => {
     expect(typeof sample).toBe("boolean");
   });
 });
+
+describe("ModelDescriptor.subscription contract (LUM-1047)", () => {
+  it("the snapshot publishes subscription as a boolean defaulting to false, and the type carries it", () => {
+    const snapshot = JSON.parse(readFileSync(resolve(__dirname, "../../openapi.snapshot.json"), "utf8")) as {
+      components: {
+        schemas: Record<string, { properties: Record<string, { type?: string; default?: unknown }>; required?: string[] }>;
+      };
+    };
+    const descriptor = snapshot.components.schemas.ModelDescriptor;
+    const prop = descriptor.properties.subscription;
+    expect(prop, "snapshot lacks ModelDescriptor.subscription").toBeTruthy();
+    expect(prop.type).toBe("boolean");
+    expect(prop.default).toBe(false);
+    // Optional: an older server omits it.
+    expect(descriptor.required ?? []).not.toContain("subscription");
+    // Compile-time: the hand-written type has the same field.
+    const sample: ModelDescriptor["subscription"] = true;
+    expect(typeof sample).toBe("boolean");
+  });
+});

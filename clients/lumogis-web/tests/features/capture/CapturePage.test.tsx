@@ -5,14 +5,20 @@
 // older-notes offer, notes kept on this device, and a share. Real router and AuthProvider over the
 // in-memory capture server; notes kept on the device are real rows on fake-indexeddb.
 
-import { screen, waitFor, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { set } from "idb-keyval";
+import { get, set } from "idb-keyval";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+
+import { AuthProvider, RequireAuth } from "../../../src/auth/AuthProvider";
+import { CapturePage } from "../../../src/features/capture/CapturePage";
+import { NoteEditorPage } from "../../../src/features/capture/NoteEditorPage";
 import { __setNoteEngineOptionsForTests } from "../../../src/features/capture/noteEditorSupport";
 import {
   CAPTURE_NOTES_PREFIX,
+  listDeviceNotes,
   putDeviceNote,
   type DeviceNote,
   type NoteFields,
@@ -20,6 +26,7 @@ import {
 } from "../../../src/pwa/captureOutbox";
 import {
   goTo,
+  json,
   listItem,
   makeHarness,
   OWNER,
@@ -27,6 +34,7 @@ import {
   resetCaptureTest,
   setNavigatorOnline,
   signedIn,
+  stubObjectUrls,
   where,
   type Harness,
 } from "./harness";
@@ -250,13 +258,96 @@ describe("notes kept on this device", () => {
     expect(h.server.requests).toEqual([]);
   });
 
-  it("G10 a share opens a new note filled in; the query string is gone", async () => {
+  it("G10 a filled-in link is saved only on a tap, then opens as a new note; the query string is gone", async () => {
+    const user = userEvent.setup();
     renderCapture(h, ["/capture?title=A&text=B&url=https%3A%2F%2Fx.example"]);
     await signedIn();
+    const save = await screen.findByRole("button", { name: "Save note" });
+    await new Promise((r) => setTimeout(r, 300));
+    expect(h.server.notes.size).toBe(0);
+    expect(await listDeviceNotes(OWNER)).toEqual([]);
+    await user.click(save);
     expect(await screen.findByLabelText("Title")).toHaveValue("A");
     expect(screen.getByLabelText("Note")).toHaveValue("B\nhttps://x.example");
     expect(where()).not.toContain("?");
     expect(where()).toMatch(/^\/capture\/(new|device\/)/);
+  });
+
+  it("G10b a shared photo is saved only on a tap, then opens as a note and uploads (LUM-978)", async () => {
+    const user = userEvent.setup();
+    stubObjectUrls();
+    const id = "5f0c1c9e-0000-4000-8000-000000000001";
+    await set(`lumogis:share-inbox:${id}`, {
+      title: "",
+      text: "from the gallery",
+      url: "",
+      photos: [{ buffer: new Uint8Array([1, 2, 3]).buffer, type: "image/jpeg" }],
+      refused: 0,
+      owner_user_id: OWNER,
+      created_at: "2026-12-22T00:00:00Z",
+    });
+    renderCapture(h, [`/capture?share=${id}`]);
+    await signedIn();
+    expect(await screen.findByRole("img", { name: "Shared photo" })).toBeInTheDocument();
+    await new Promise((r) => setTimeout(r, 300));
+    expect(h.server.notes.size).toBe(0);
+    await user.click(screen.getByRole("button", { name: "Save note" }));
+    expect(await screen.findByLabelText("Note")).toHaveValue("from the gallery");
+    await waitFor(() => expect(Array.from(h.server.notes.values())[0]?.attachments).toHaveLength(1));
+  });
+
+  it("G10b2 Don't save removes what was sent, share or link", async () => {
+    const user = userEvent.setup();
+    const id = "5f0c1c9e-0000-4000-8000-000000000002";
+    const share = { title: "", text: "planted", url: "", photos: [], refused: 0, owner_user_id: OWNER, created_at: "2026-12-22T00:00:00Z" };
+    await set(`lumogis:share-inbox:${id}`, share);
+    renderCapture(h, ["/capture?text=also+planted"]);
+    await signedIn();
+    await waitFor(() => expect(screen.getAllByTestId("share-review-item")).toHaveLength(2));
+    await user.click(screen.getAllByRole("button", { name: "Don't save" })[0]!);
+    await waitFor(() => expect(screen.getAllByTestId("share-review-item")).toHaveLength(1));
+    await user.click(screen.getByRole("button", { name: "Don't save" }));
+    await waitFor(() => expect(screen.queryByTestId("share-review")).toBeNull());
+    expect(where()).toBe("/capture");
+    expect(await get(`lumogis:share-inbox:${id}`)).toBeUndefined();
+    expect(h.server.notes.size).toBe(0);
+    expect(await listDeviceNotes(OWNER)).toEqual([]);
+  });
+
+  it("G10c a share that never arrived lands on the notes, without a new note", async () => {
+    renderCapture(h, ["/capture?share=missing"]);
+    await signedIn();
+    await waitFor(() => expect(where()).toBe("/capture"));
+    expect(h.server.notes.size).toBe(0);
+  });
+
+  it("G10d a filled-in link survives signing in (LUM-978)", async () => {
+    const user = userEvent.setup();
+    const signIn = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) =>
+      String(input).includes("/auth/login")
+        ? json(200, { access_token: "tok", user: { id: OWNER, email: "alice@home.lan", role: "user" } })
+        : json(200, { needs_setup: false }),
+    );
+    h.client.tryRefresh = () => Promise.resolve(false);
+    render(
+      <MemoryRouter initialEntries={["/capture?url=https%3A%2F%2Fx.example&title=A&text=B"]}>
+        <AuthProvider client={h.client}>
+          <RequireAuth>
+            <Routes>
+              <Route path="/capture" element={<CapturePage />} />
+              <Route path="/capture/*" element={<NoteEditorPage />} />
+            </Routes>
+          </RequireAuth>
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+    await user.type(await screen.findByLabelText(/email/i), "alice@home.lan");
+    await user.type(screen.getByLabelText(/password/i), "a long password");
+    await user.click(screen.getByRole("button", { name: /sign in/i }));
+    await user.click(await screen.findByRole("button", { name: "Save note" }));
+    expect(await screen.findByLabelText("Title")).toHaveValue("A");
+    expect(screen.getByLabelText("Note")).toHaveValue("B\nhttps://x.example");
+    expect(signIn).toHaveBeenCalled();
   });
 
   it("G16 a server note with an unsent edit shows the row's text and Not synced, in its accessible name", async () => {

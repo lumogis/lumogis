@@ -108,6 +108,11 @@ class MockVectorStore:
             i for i in items if not _matches_qdrant_filter(i.get("payload", {}), filter)
         ]
 
+    def set_payload(self, collection: str, payload: dict, filter: dict) -> None:
+        for item in self._collections.get(collection, []):
+            if _matches_qdrant_filter(item.get("payload", {}), filter):
+                item["payload"] = {**item["payload"], **payload}
+
     def count(self, collection: str) -> int:
         return len(self._collections.get(collection, []))
 

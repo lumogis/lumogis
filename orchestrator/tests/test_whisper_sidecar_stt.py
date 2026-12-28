@@ -464,9 +464,9 @@ def test_adapter_satisfies_speech_model_installer() -> None:
 
 def test_stt_model_default_is_speaches_id(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("STT_MODEL", raising=False)
-    assert config.get_stt_model() == "Systran/faster-whisper-base.en"
+    assert config.get_stt_model() == "Systran/faster-whisper-small.en"
     monkeypatch.setenv("STT_MODEL", "  ")
-    assert config.get_stt_model() == "Systran/faster-whisper-base.en"
+    assert config.get_stt_model() == "Systran/faster-whisper-small.en"
     monkeypatch.setenv("STT_MODEL", "Systran/faster-whisper-base")
     assert config.get_stt_model() == "Systran/faster-whisper-base"
 

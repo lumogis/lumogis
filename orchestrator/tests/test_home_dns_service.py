@@ -459,7 +459,7 @@ def test_disable_gives_up_after_7_days(env) -> None:
     s.pending_deregister_since = datetime.now(timezone.utc) - timedelta(days=8)
     st.save(s)
     env["worker"].fail["/register"] = httpx.Response(503, json={"error": "down"})
-    service.try_deregister()
+    service._deregister_locked()
     assert not st.load().pending_deregister
 
 
@@ -795,16 +795,34 @@ def test_turn_off_during_a_worker_call_wins(env, monkeypatch) -> None:
 
 def test_turn_off_during_caddy_validation_wins(env) -> None:
     """Turn off while Caddy validates: the block is never placed or reloaded in."""
+    import threading
+
+    reloaded = threading.Event()
+    env["sidecar"].on_reload = reloaded.set
+    threads: list[threading.Thread] = []
+    waited: list[bool] = []
 
     def admin_turns_off() -> None:
         with service.route_lock():
             service.disable()
-        service.after_disable()
+        # As in production, ``after_disable`` runs on its own thread: the reload
+        # lands now, and the owed delete waits for the lock this run holds.
+        t = threading.Thread(target=service.after_disable)
+        threads.append(t)
+        t.start()
+        waited.append(reloaded.wait(5))
 
     env["sidecar"].on_apply = admin_turns_off
     gen = _enable()
-    service._advance(gen)
+    try:
+        service._advance(gen)
+    finally:
+        env["sidecar"].on_reload = None
+        for t in threads:
+            t.join(10)
+    assert waited == [True] and not threads[0].is_alive()
     s = st.load()
+    assert ("DELETE", "/register") in env["worker"].calls and s.bearer is None
     assert not s.enabled and s.snippet_applied_at is None
     assert not (env["caddy_home"] / "home.caddy").exists()
     assert not (env["caddy_home"] / "home.caddy.pending").exists()
@@ -1395,6 +1413,18 @@ def test_reapply_rejected_keeps_the_old_site(env, monkeypatch) -> None:
     assert _reloads(env) == reloads  # no reload of a removed site
 
 
+def test_reapply_while_stack_control_is_busy_is_not_a_sticky_rejection(env, monkeypatch) -> None:
+    # An update holds stack-control: nothing ran, so the retry must stay possible.
+    _ready_site(env)
+    old = _snippet(env)
+    monkeypatch.setenv("LUMOGIS_HOME_DNS_ACME_STAGING", "true")
+    env["sidecar"].apply_code = "busy"
+    service.refresh_job()
+    assert _snippet(env) == old
+    assert st.load().last_error == "caddy_unreachable"
+    assert "caddy_unreachable" not in st.STICKY_ERRORS
+
+
 def test_reapply_reload_failure_restores_the_old_site(env, monkeypatch) -> None:
     _ready_site(env)
     before = st.load()
@@ -1485,16 +1515,32 @@ def test_reapply_skipped_when_sticky_error_or_backing_off(env, monkeypatch) -> N
 
 
 def test_reapply_overtaken_by_turn_off(env, monkeypatch) -> None:
+    import threading
+
     _ready_site(env)
     monkeypatch.setenv("LUMOGIS_HOME_DNS_ACME_STAGING", "true")
+    reloaded = threading.Event()
+    threads: list[threading.Thread] = []
+    waited: list[bool] = []
 
     def admin_turns_off() -> None:
         with service.route_lock():
             service.disable()
-        service.after_disable()
+        t = threading.Thread(target=service.after_disable)
+        threads.append(t)
+        t.start()
+        waited.append(reloaded.wait(5))
 
+    env["sidecar"].on_reload = reloaded.set
     env["sidecar"].on_apply = admin_turns_off
-    service.refresh_job()
+    try:
+        service.refresh_job()
+    finally:
+        env["sidecar"].on_reload = None
+        for t in threads:
+            t.join(10)
+    assert waited == [True] and not threads[0].is_alive()
+    assert ("DELETE", "/register") in env["worker"].calls and st.load().bearer is None
     assert not st.load().enabled
     assert not (env["caddy_home"] / "home.caddy").exists()
     assert not (env["caddy_home"] / "home.caddy.pending").exists()
@@ -1912,3 +1958,302 @@ def test_same_lan(a, b, same) -> None:
     """VERIFY-PLAN: planned in test_home_dns_state.py; ``same_lan`` lives in service.py."""
     assert service.same_lan(a, b) is same
     assert service.same_lan(b, a) is same
+
+
+# --------------------------------------------------------------------------- LUM-1020
+# A key the name service turns away re-registers once, and Core's own owed delete
+# runs under ``_progress_lock`` so it can never revoke a turn-on that follows it.
+
+
+def _budget_always_401(env) -> None:
+    env["worker"].fail["/budget"] = httpx.Response(401, json={"error": "unauthorized"})
+
+
+def _turn_on_races_the_delete(env, monkeypatch, *, delete_reply_lost: bool):
+    """Turn off, then Turn on while the owed ``DELETE /register`` is in flight (T2, T7).
+
+    Returns ``(old_key, household_id, mark, seen, threads, put_seen)``. ``seen`` holds
+    whether a ``PUT /a`` reached the Worker while the delete was in flight.
+    """
+    import threading
+
+    service._advance(_enable())
+    old = st.load().bearer
+    hid = st.load().household_id
+    with service.route_lock():
+        service.disable()
+    mark = len(env["worker"].calls)
+    put_seen = threading.Event()
+    real_put_a = wc.put_a
+
+    def put_a(bearer, ip):
+        put_seen.set()
+        return real_put_a(bearer, ip)
+
+    monkeypatch.setattr(wc, "put_a", put_a)
+    gens: list[int] = []
+    threads: list[threading.Thread] = []
+    seen: list[bool] = []
+    real_deregister = wc.deregister
+
+    def deregister(bearer: str) -> None:
+        if not gens:
+            with service.route_lock():
+                gens.append(service.enable("192.168.1.20", None))
+            t = threading.Thread(target=service._advance, args=(gens[0],))
+            threads.append(t)
+            t.start()
+            seen.append(put_seen.wait(0.5))
+        real_deregister(bearer)
+        if delete_reply_lost:
+            raise wc.WorkerError("worker_unreachable")
+
+    monkeypatch.setattr(wc, "deregister", deregister)
+    try:
+        service.after_disable()
+    finally:
+        for t in threads:
+            t.join(10)
+    return old, hid, mark, seen, threads, put_seen
+
+
+def test_401_on_budget_reregisters_and_republishes_a(env, caplog) -> None:
+    caplog.set_level(logging.DEBUG)
+    env["sidecar"].apply_code = "caddy_unreachable"
+    gen = _enable()
+    service._advance(gen)
+    s = st.load()
+    assert s.last_a_update_at is not None and s.snippet_applied_at is None
+    assert s.last_error == "caddy_unreachable"
+    # A late delete: the name service forgot this key and removed the A record.
+    hid = s.household_id
+    env["worker"].households[hid]["bearer"] = "revoked-by-a-late-delete"
+    env["worker"].households[hid]["a"] = None
+    env["sidecar"].apply_code = None
+    with service.route_lock():
+        gen2 = service.retry()
+    mark = len(env["worker"].calls)
+    service._advance(gen2)
+    s2 = st.load()
+    assert env["worker"].calls[mark:] == [
+        ("GET", "/budget"),
+        ("POST", "/register"),
+        ("PUT", "/a"),
+        ("GET", "/budget"),
+    ]
+    assert s2.last_error is None
+    assert s2.snippet_applied_at is not None
+    assert s2.bearer != s.bearer
+    assert env["worker"].households[hid]["a"] == "192.168.1.20"
+    assert s2.bearer in _snippet(env)
+    assert s2.name_published_at >= s2.registered_at
+    assert s.bearer not in caplog.text and s2.bearer not in caplog.text
+    assert caplog.text.count("turned this key away") == 1
+
+
+def test_off_then_on_while_the_delete_is_in_flight_ends_ready(env, monkeypatch) -> None:
+    old, hid, mark, seen, threads, put_seen = _turn_on_races_the_delete(
+        env, monkeypatch, delete_reply_lost=False
+    )
+    s = st.load()
+    assert seen == [False]  # the turn-on waited for the delete
+    assert put_seen.is_set()  # ... and published once the lock was free
+    assert not threads[0].is_alive()
+    assert s.enabled and s.last_error is None and s.snippet_applied_at is not None
+    assert s.bearer != old
+    assert env["worker"].households[hid]["bearer"] == s.bearer
+    assert env["worker"].households[hid]["a"] == "192.168.1.20"
+    assert s.bearer in _snippet(env)
+    assert s.household_id == hid
+    assert "two_computers" not in s.warnings
+    assert env["worker"].calls[mark:] == [
+        ("DELETE", "/register"),
+        ("POST", "/register"),
+        ("PUT", "/a"),
+        ("GET", "/budget"),
+    ]
+
+
+def test_turn_on_before_the_owed_delete_skips_it(env, monkeypatch) -> None:
+    import threading
+
+    service._advance(_enable())
+    old = st.load().bearer
+    with service.route_lock():
+        service.disable()
+    reloaded = threading.Event()
+    env["sidecar"].on_reload = reloaded.set
+    delete_seen = threading.Event()
+    real_deregister = wc.deregister
+
+    def deregister(bearer: str) -> None:
+        delete_seen.set()
+        real_deregister(bearer)
+
+    monkeypatch.setattr(wc, "deregister", deregister)
+    t = threading.Thread(target=service.after_disable)
+    service._progress_lock.acquire()
+    try:
+        t.start()
+        assert reloaded.wait(5)  # after_disable reloaded and now waits for the lock
+        deleted_while_held = delete_seen.wait(0.5)
+        alive_while_held = t.is_alive()
+        gen2 = _enable()  # Turn on while the delete is still owed
+    finally:
+        env["sidecar"].on_reload = None
+        service._progress_lock.release()
+        t.join(10)
+    assert deleted_while_held is False and alive_while_held
+    assert not t.is_alive()
+    service._advance(gen2)
+    assert not delete_seen.is_set()
+    assert ("DELETE", "/register") not in env["worker"].calls
+    assert env["worker"].calls.count(("POST", "/register")) == 1
+    s = st.load()
+    assert s.bearer == old
+    assert s.snippet_applied_at is not None and s.last_error is None
+
+
+def test_a_second_401_in_one_run_stays_refused(env, monkeypatch, caplog) -> None:
+    caplog.set_level(logging.DEBUG)
+    issued: list[str] = []
+    real_register = wc.register
+
+    def register(key, **kw):
+        result = real_register(key, **kw)
+        issued.append(result.bearer)
+        return result
+
+    monkeypatch.setattr(wc, "register", register)
+    _budget_always_401(env)
+    service._advance(_enable())
+    assert st.load().last_error == "registration_refused"
+    assert env["worker"].calls.count(("POST", "/register")) == 2
+    assert env["worker"].calls.count(("GET", "/budget")) == 2
+    assert len(issued) == 2 and not any(b in caplog.text for b in issued)
+    # Sticky on its own: the backoff is over and the heartbeat is not due, yet the
+    # 10-minute job does not try again.
+    s = st.load()
+    s.next_retry_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+    s.last_heartbeat_at = datetime.now(timezone.utc)
+    st.save(s)
+    puts = env["worker"].calls.count(("PUT", "/a"))
+    service.refresh_job()
+    assert env["worker"].calls.count(("POST", "/register")) == 2
+    assert env["worker"].calls.count(("PUT", "/a")) == puts
+
+
+def test_owed_delete_forgets_only_the_key_it_deleted(env, monkeypatch) -> None:
+    service._advance(_enable())
+    with service.route_lock():
+        service.disable()
+    real_deregister = wc.deregister
+
+    def deregister_then_a_newer_key(bearer: str) -> None:
+        real_deregister(bearer)
+        s = st.load()
+        s.bearer = "a-newer-key"
+        st.save(s)
+
+    monkeypatch.setattr(wc, "deregister", deregister_then_a_newer_key)
+    service.after_disable()
+    s = st.load()
+    assert s.bearer == "a-newer-key" and s.pending_deregister is True
+    monkeypatch.setattr(wc, "deregister", real_deregister)
+    service.after_disable()  # the Worker answers 401 for an unknown key: done
+    s = st.load()
+    assert s.bearer is None and s.registered_at is None and s.last_a_update_at is None
+    assert s.pending_deregister is False and s.pending_deregister_since is None
+
+
+def test_after_disable_waits_then_leaves_the_delete_to_the_job(env, monkeypatch, caplog) -> None:
+    import time
+
+    service._advance(_enable())
+    with service.route_lock():
+        service.disable()
+    monkeypatch.setattr(service, "PROGRESS_WAIT_SEC", 0.2)
+    caplog.set_level(logging.WARNING, logger="services.home_dns.service")
+    mark = len(env["sidecar"].calls)
+    service._progress_lock.acquire()
+    try:
+        t0 = time.monotonic()
+        service.after_disable()
+        elapsed = time.monotonic() - t0
+    finally:
+        service._progress_lock.release()
+    assert ("DELETE", "/register") not in env["worker"].calls
+    assert st.load().pending_deregister is True
+    assert "the 10-minute job sends the owed delete" in caplog.text
+    assert elapsed < 2
+    assert "/caddy/reload" in env["sidecar"].calls[mark:]  # the reload stays outside the lock
+    service.refresh_job()
+    s = st.load()
+    assert env["worker"].calls.count(("DELETE", "/register")) == 1
+    assert s.pending_deregister is False and s.bearer is None
+
+
+def test_delete_fails_after_the_turn_on_landed_recovers(env, monkeypatch) -> None:
+    old, hid, mark, seen, threads, _put = _turn_on_races_the_delete(
+        env, monkeypatch, delete_reply_lost=True
+    )
+    s = st.load()
+    assert seen == [False]
+    assert not threads[0].is_alive()
+    assert s.enabled and s.last_error is None and s.snippet_applied_at is not None
+    assert s.pending_deregister is False
+    assert s.bearer != old and env["worker"].households[hid]["bearer"] == s.bearer
+    assert env["worker"].households[hid]["a"] == "192.168.1.20"
+    assert env["worker"].calls[mark:] == [
+        ("DELETE", "/register"),
+        ("PUT", "/a"),
+        ("POST", "/register"),
+        ("PUT", "/a"),
+        ("GET", "/budget"),
+    ]
+
+
+def test_turn_off_during_the_re_registration_wins(env, monkeypatch) -> None:
+    _budget_always_401(env)
+    real_register = wc.register
+    n: list[int] = []
+    keys: list[str] = []
+
+    def register(key, **kw):
+        n.append(1)
+        result = real_register(key, **kw)
+        keys.append(result.bearer)
+        if len(n) == 2:
+            with service.route_lock():
+                service.disable()
+        return result
+
+    monkeypatch.setattr(wc, "register", register)
+    service._advance(_enable())
+    s = st.load()
+    assert len(n) == 2
+    assert not s.enabled and s.last_error is None and s.pending_deregister is True
+    assert s.bearer == keys[0]  # the second key was dropped: its commit saw the new generation
+    # Known gap (pre-existing, folded into LUM-331 Later): the Worker still holds the
+    # second registration and the A record until the next Turn on replaces them.
+    assert not (env["caddy_home"] / "home.caddy").exists()
+    del env["worker"].fail["/budget"]
+    service.after_disable()
+    s = st.load()
+    assert ("DELETE", "/register") in env["worker"].calls
+    assert s.bearer is None and s.pending_deregister is False
+
+
+def test_heartbeat_second_401_stays_refused(env) -> None:
+    service._advance(_enable())
+    s = st.load()
+    s.last_heartbeat_at = datetime.now(timezone.utc) - timedelta(days=2)
+    s.next_retry_at = None
+    st.save(s)
+    _budget_always_401(env)
+    mark = len(env["worker"].calls)
+    service.refresh_job()
+    assert env["worker"].calls[mark:].count(("POST", "/register")) == 2
+    s = st.load()
+    assert s.last_error == "registration_refused"
+    assert datetime.now(timezone.utc) - s.last_heartbeat_at < timedelta(minutes=1)

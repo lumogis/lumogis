@@ -289,7 +289,7 @@ def test_reshare_after_fewer_chunks_leaves_no_stale(fake_vs, monkeypatch):
     monkeypatch.setattr(
         projection,
         "_project_file_row",
-        lambda src, *, target_scope, actor: {"id": 999, "scope": target_scope},
+        lambda src, *, target_scope, actor, folder_share: {"id": 999, "scope": target_scope},
     )
     actor = UserContext(user_id="dad", is_authenticated=True)
     src = {"id": 101, "user_id": "dad", "file_path": "/m.pdf"}

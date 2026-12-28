@@ -24,7 +24,7 @@ import {
 } from "./smoke-auth";
 
 async function withOneDocumentLibrary(page: Page): Promise<void> {
-  await page.route("**/api/v1/documents", async (route: Route) => {
+  await page.route(/\/api\/v1\/documents(\?.*)?$/, async (route: Route) => {
     if (route.request().method() !== "GET") return route.continue();
     await route.fulfill({
       status: 200,

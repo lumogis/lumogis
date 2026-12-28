@@ -37,6 +37,8 @@ def _build_doc() -> dict:
         base,
         gen.load_graph_overlays(base_path.parent),
         gen.load_stt_overlay(base_path.parent),
+        gen.load_websearch_overlay(base_path.parent),
+        gen.load_cleaner_overlay(base_path.parent),
     )
 
 
@@ -70,6 +72,10 @@ def test_stt_has_no_host_port_and_no_default_model_env(doc):
     assert "ports" not in svc
     assert "DEFAULT_MODEL" not in (svc.get("environment") or {})
     assert svc["environment"]["HF_HUB_DISABLE_TELEMETRY"] == "1"
+
+
+def test_stt_transcribes_in_8_bit(doc):
+    assert doc["services"]["lumogis-stt"]["environment"]["WHISPER__COMPUTE_TYPE"] == "int8"
 
 
 def test_stt_model_volume_declared_and_not_backed_up(doc):
@@ -145,13 +151,23 @@ def test_example_env_turns_stt_on():
     assert pairs["COMPOSE_PROFILES"] == "stt"
     assert pairs["STT_BACKEND"] == "whisper_sidecar"
     assert pairs["STT_SIDECAR_URL"] == "http://lumogis-stt:8000"
-    assert pairs["STT_MODEL"] == "Systran/faster-whisper-base.en"
+    assert pairs["STT_MODEL"] == "Systran/faster-whisper-small.en"
     lines = [
         ln
         for ln in _EXAMPLE_ENV.read_text(encoding="utf-8").splitlines()
         if re.match(r"^#?\s?COMPOSE_PROFILES=", ln)
     ]
     assert len(lines) == 1, f"a second COMPOSE_PROFILES line overrides the first: {lines}"
+
+
+def test_example_env_turns_tts_on():
+    """Spoken answers are on in the Release file (Pass 0 measured the voice: LUM-1042 P0-1)."""
+    pairs = _env_pairs()
+    assert pairs["TTS_BACKEND"] == "speaches"
+    assert pairs["TTS_MODEL"] == "speaches-ai/Kokoro-82M-v1.0-ONNX"
+    assert pairs["TTS_VOICE"] == "af_heart"
+    # No TTS_SIDECAR_URL: the voice runs in the same container as speech-to-text.
+    assert "TTS_SIDECAR_URL" not in pairs
 
 
 @pytest.mark.skipif(shutil.which("docker") is None, reason="docker not available")

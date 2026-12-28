@@ -14,10 +14,12 @@ both live modules, and always tears down — including on a failing assertion.
 
 ## Why it exists
 
-Every paperless test in the repository monkeypatches
-`PaperlessPoller.fetch_documents_page` wholesale. The adapter's request layer —
-its URL, its params, its auth header, its envelope parsing, its terminal
-condition — had therefore **never made a real request** to anything.
+When this lane was built, every paperless test in the repository monkeypatched
+`PaperlessPoller.fetch_documents_page` wholesale. The adapter's request layer
+(its URL, its params, its auth header, its envelope parsing, its terminal
+condition) had therefore **never made a real request** to anything. Some unit
+tests now run the adapter against a mock transport, which is still a fake of the
+server.
 
 That is not a theoretical gap. Planning this lane surfaced a real defect before a
 line of code was written: the fakes modelled the end of a page walk as an empty
@@ -30,8 +32,8 @@ agrees with you.
 
 | Lane | Module | Proves |
 |---|---|---|
-| Adapter | `orchestrator/tests/integration/test_paperless_live_adapter.py` | The HTTP contract: content round-trip, real 401 handling, strict `added__gt`, ascending `added`, pagination to the terminal 404, the `Token` scheme, blank-content skipping |
-| Pipeline | `orchestrator/tests/integration/test_paperless_live_pipeline.py` | Poll → ingest into real Postgres `external_documents` and real Qdrant points, watermark advance, dedup, `user_id` isolation, the ADR-062 page-boundary case |
+| Adapter | `orchestrator/tests/integration/test_paperless_live_adapter.py` | The HTTP contract: content round-trip, real 401 handling, strict `added__gt`, ascending `added`, pagination to the last page, the 404 past it, the `Token` scheme, blank-content skipping |
+| Pipeline | `orchestrator/tests/integration/test_paperless_live_pipeline.py` | Poll → ingest into real Postgres `external_documents` and real Qdrant points, watermark advance, a page without text, dedup, `user_id` isolation, the ADR-062 page-boundary case |
 
 ## What it does **not** cover
 

@@ -150,7 +150,7 @@ def test_change_kind_end_to_end(env, kg_app, monkeypatch):
     assert any("(ORG)" in t and name in t for t in env["emb"].texts)
 
 
-def test_reread_without_tag_overlap_keeps_corrected_kind(env, kg_app, monkeypatch):
+def test_reread_without_tag_overlap_joins_the_corrected_entry(env, kg_app, monkeypatch):
     ms, sfx, alice = env["ms"], env["sfx"], env["alice"]
     name = f"Meier Pharmacy {sfx}"
     eid = _ent(ms, name, alice, tags=["pharmacy", "street"])
@@ -161,7 +161,7 @@ def test_reread_without_tag_overlap_keeps_corrected_kind(env, kg_app, monkeypatc
         == 200
     )
 
-    _reread(name, "PERSON", alice, tags=["gardening"])
+    ids = _reread(name, "PERSON", alice, tags=["gardening"])
 
     def _count(kind):
         return ms.fetch_one(
@@ -170,10 +170,11 @@ def test_reread_without_tag_overlap_keeps_corrected_kind(env, kg_app, monkeypatc
             (alice, name, kind),
         )["n"]
 
+    assert ids == [eid]
     assert _count("PERSON") == 0
-    # Today's no-overlap extraction behaviour (a duplicate, not a merge; merging
-    # is LUM-965) — now of the corrected kind. Pinned so it cannot hide.
-    assert _count("ORG") == 2
+    assert _count("ORG") == 1
+    count = ms.fetch_one("SELECT mention_count FROM entities WHERE entity_id = %s", (eid,))
+    assert count["mention_count"] == 2
 
 
 def test_reread_with_tag_overlap_merges_into_corrected_entry(env, kg_app, monkeypatch):
@@ -204,8 +205,8 @@ def test_mcp_explicit_kind_wins(env, kg_app, monkeypatch):
         skip_quality_gate=True,
     )
     assert _row(ms, ids[0])["entity_type"] == "PERSON"
-    # an explicit write for the corrected name itself is not rewritten either (no
-    # shared context, so it is a separate entry — of the kind the caller asserted)
+    # an explicit write of a name you already have joins that entry; its stored
+    # kind stays (LUM-1007)
     ids = store_entities(
         [ExtractedEntity(name=name, entity_type="PERSON", context_tags=["fresh"])],
         evidence_id=f"mcp2-{sfx}",
@@ -213,7 +214,7 @@ def test_mcp_explicit_kind_wins(env, kg_app, monkeypatch):
         user_id=alice,
         skip_quality_gate=True,
     )
-    assert ids[0] != eid and _row(ms, ids[0])["entity_type"] == "PERSON"
+    assert ids == [eid]
     assert _row(ms, eid)["entity_type"] == "ORG"
 
 

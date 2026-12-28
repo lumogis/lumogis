@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import logging
 
+from services.documents import upload_leaf_name
 from services.sharing_registry import SHAREABLE_RESOURCES
 from services.sharing_registry import short_label
 
@@ -71,11 +72,14 @@ def list_my_shared_items(user_id: str, *, limit: int = 200) -> list[dict]:
             failures += 1
             continue
         for r in rows:
+            label = r.get("label")
+            if rtype == "files" and label:
+                label = upload_leaf_name(label)  # the name, as in the Library
             items.append(
                 {
                     "resource_type": rtype,
                     "resource_id": str(r["published_from"]),
-                    "label": short_label(r.get("label")),
+                    "label": short_label(label),
                     "shared_at": r.get("shared_at"),
                 }
             )

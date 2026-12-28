@@ -35,7 +35,7 @@ Legacy `MCP_AUTH_TOKEN` behaviour is **mode-conditional** (plan D6):
 
 Verification happens **once per `/mcp/*` request** at the gate; `request.state` + ContextVars stash `mcp_token_id` / `mcp_user_id` so `mcp_server._resolve_user_id` does not re-call `verify()` (plan D8).
 
-Disabling a user revokes every active `mcp_tokens` row in the **same** `MetadataStore.transaction()` as the disable flip when the adapter supports transactions; cascade audit rows emit **after** commit (plan D7/D14). `delete_user` retains revoked token rows by default for auditability.
+Disabling a user revokes every active `mcp_tokens` row in the **same** `MetadataStore.transaction()` as the disable flip when the adapter supports transactions; cascade audit rows emit **after** commit (plan D7/D14). `delete_user` retains revoked token rows by default for auditability. *(Superseded 2026-12-22 by [ADR 390](390-lum-188-member-erasure.md): deleting an account deletes its token rows.)*
 
 The KG service `/mcp/*` mirror is **out of scope** (plan D1): KG keeps its legacy shared-token gate until a future Core-owned gateway chunk.
 

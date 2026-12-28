@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from contextlib import nullcontext
 from typing import Any
 from typing import Optional
 
@@ -53,6 +54,8 @@ from auth import UserContext
 from services.memory import conversation_payload
 
 import config
+from services import embed_text
+from services import graph_items
 
 _log = logging.getLogger(__name__)
 
@@ -151,6 +154,100 @@ def _qdrant_delete_safe(collection: str, point_id: str) -> None:
             point_id,
             exc,
         )
+
+
+class UnshareIncomplete(RuntimeError):
+    """The shared text is still in the search index, so the row stays."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "The shared text could not be removed from search yet, so this is still shared. "
+            "Please try again."
+        )
+
+
+def shared_points_filter(src_pk: int | str, target_scope: str = "shared") -> dict:
+    """The points of one source's copy. Two conditions, so it never matches everything.
+
+    ``src_pk`` as the payload holds it: an int for documents, a string otherwise.
+    """
+    return {
+        "must": [
+            {"key": "published_from", "match": {"value": src_pk}},
+            {"key": "scope", "match": {"value": target_scope}},
+        ]
+    }
+
+
+def _pending_moves(collection: str) -> list[tuple]:
+    """``(old, new)`` source ids of deleted members' kept items (LUM-188).
+
+    Listed until the erasure has pointed the item's vectors at its new id.
+    """
+    rows = config.get_metadata_store().fetch_all(
+        "SELECT kept_items FROM member_erasures WHERE kept_items <> '[]'::jsonb"
+    )
+    return [
+        (old, new)
+        for row in rows or []
+        for coll, old, new in row["kept_items"]
+        if coll == collection
+    ]
+
+
+def _pending_old_ids(collection: str, src_pk: int | str) -> list:
+    """Source ids a kept item's points may still carry."""
+    return [old for old, new in _pending_moves(collection) if str(new) == str(src_pk)]
+
+
+def has_pending_move(collection: str, old_pk: int | str) -> bool:
+    """Whether ``old_pk`` named a kept item before its member was deleted, while pending."""
+    # Never a move to ``old_pk`` itself: an imported copy's id can equal the source id it kept.
+    return any(
+        str(old) == str(old_pk) and str(new) != str(old_pk)
+        for old, new in _pending_moves(collection)
+    )
+
+
+def _clear_searchable_text(
+    collection: str,
+    src_pk: int | str,
+    target_scope: str,
+    *,
+    point_id: str | None = None,
+    owner: str | None = None,
+) -> None:
+    """Delete a copy's points and prove they are gone, or raise :class:`UnshareIncomplete`.
+
+    Search and chat answer straight from these points, so the row may only go after them:
+    while it exists, the item shows as shared and can be un-shared again.
+
+    With ``owner``, only that member's points are deleted and counted. Points that
+    still name a kept item's old source id go too.
+    """
+    flt = shared_points_filter(src_pk, target_scope)
+    if owner:
+        flt["must"].append({"key": "user_id", "match": {"value": owner}})
+    try:
+        old_ids = _pending_old_ids(collection, src_pk)
+        if old_ids:
+            # One filter for both ids: an erasure retry may re-point them meanwhile.
+            flt["must"][0]["match"] = {"any": [src_pk, *old_ids]}
+        vs = config.get_vector_store()
+        if point_id is not None:
+            vs.delete(collection=collection, id=point_id)
+        vs.delete_where(collection, flt)
+        if vs.count_where(collection, flt):
+            raise UnshareIncomplete()
+    except Exception as exc:
+        _log.warning(
+            "projection: shared text not removed collection=%s src=%s scope=%s — %s",
+            collection,
+            src_pk,
+            target_scope,
+            type(exc).__name__,
+        )
+        raise UnshareIncomplete() from exc
 
 
 def _insert_projection_or_rollback_qdrant(
@@ -349,7 +446,7 @@ def project_session(
         entities=src.get("entities") or [],
         published_from=src_pk,
     )
-    vector = _embed_for_projection(f"{summary_text} Topics: {', '.join(topics)}")
+    vector = _embed_for_projection(embed_text.session(summary_text, topics))
     _qdrant_upsert_safe("conversations", point_id, vector, payload)
 
     row = _insert_projection_or_rollback_qdrant(
@@ -431,16 +528,13 @@ def _project_file_chunks(src: dict, *, target_scope: str) -> tuple[int, int]:
         if payload.get("scope") != "personal":
             continue  # only project the personal source chunks, never a projection
         vector = pt.get("vector")
-        if vector is None:
+        copied = vector is not None
+        if not copied:
             # LUM-972: the personal vector embeds the heading path before the text,
             # so a re-embedded shared copy must too, to match its source.
-            _hp = payload.get("heading_path")
-            _prefix = (
-                " > ".join(_hp) + "\n\n"
-                if isinstance(_hp, list) and _hp and all(isinstance(h, str) for h in _hp)
-                else ""
+            vector = _embed_for_projection(
+                embed_text.document_chunk(payload.get("heading_path"), payload.get("text") or "")
             )
-            vector = _embed_for_projection(_prefix + (payload.get("text") or ""))
         if vector is None:
             failed += 1  # no usable vector — honest partial, not a silent skip
             continue
@@ -466,6 +560,8 @@ def _project_file_chunks(src: dict, *, target_scope: str) -> tuple[int, int]:
             "scope": target_scope,
             "published_from": src_pk,
         }
+        if copied:
+            new_payload["embed_space"] = payload.get("embed_space", "")
         if payload.get("section_header"):
             new_payload["section_header"] = payload["section_header"]
         # LUM-972: page and heading fields survive projection (explicit allowlist).
@@ -520,15 +616,21 @@ def _unproject_file_chunks(src_pk: int, owner: str, target_scope: str) -> None:
     )
 
 
-def _project_file_row(src: dict, *, target_scope: str, actor: UserContext) -> dict:
-    """Insert (or ON CONFLICT update) the ``file_index`` shared projection row."""
+def _project_file_row(
+    src: dict, *, target_scope: str, actor: UserContext, folder_share: str | None = None
+) -> dict:
+    """Insert (or ON CONFLICT update) the ``file_index`` shared projection row.
+
+    ``folder_share`` (LUM-891) says the family folder shares the document. An existing
+    row keeps its value, so a share a person made is never taken over by the folder.
+    """
     src_pk = int(src["id"])
     ms = config.get_metadata_store()
     row = ms.fetch_one(
         """
         INSERT INTO file_index (file_path, file_hash, file_type, chunk_count,
-                                ocr_used, user_id, scope, published_from)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                                ocr_used, user_id, scope, published_from, folder_share)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
         ON CONFLICT (published_from, scope) WHERE published_from IS NOT NULL DO UPDATE SET
             file_hash = EXCLUDED.file_hash,
             chunk_count = EXCLUDED.chunk_count,
@@ -544,6 +646,7 @@ def _project_file_row(src: dict, *, target_scope: str, actor: UserContext) -> di
             actor.user_id,
             target_scope,
             src_pk,
+            folder_share,
         ),
     )
     return row or {"id": None, "scope": target_scope, "published_from": src_pk}
@@ -565,7 +668,7 @@ def project_file(src: dict, *, target_scope: str, actor: UserContext) -> dict:
 
 
 def project_file_with_status(
-    src: dict, *, target_scope: str, actor: UserContext
+    src: dict, *, target_scope: str, actor: UserContext, folder_share: str | None = None
 ) -> tuple[dict, int, int]:
     """Like :func:`project_file` but returns ``(row, projected, failed)``.
 
@@ -584,7 +687,7 @@ def project_file_with_status(
         raise ValueError(
             f"project_file: source owner does not match actor ({owner!r} != {actor.user_id!r})"
         )
-    row = _project_file_row(src, target_scope=target_scope, actor=actor)
+    row = _project_file_row(src, target_scope=target_scope, actor=actor, folder_share=folder_share)
     # LUM-157 finding-3: unproject-then-project so the shared set EXACTLY mirrors
     # the current source chunks. Without the pre-delete, re-sharing after a
     # re-ingest with FEWER chunks would leave the removed chunk indices as
@@ -613,7 +716,7 @@ def reproject_shared_on_reingest(
     file_path: str,
     *,
     removed_entity_ids: list[str] | None = None,
-) -> None:
+) -> bool:
     """Re-mirror shared chunks after a re-ingest of a currently-shared doc (LUM-157).
 
     A re-ingest wipes+rewrites the personal chunks (``_delete_document_vectors_for_path``
@@ -626,9 +729,14 @@ def reproject_shared_on_reingest(
     LUM-604: when ``removed_entity_ids`` is supplied (personal entities dropped
     by the latest extraction), diff-retract unjustified doc-origin shared rows
     before re-running the entity cascade for the surviving set.
+
+    LUM-891: a library document is copied only if the family folder setting still
+    allows it, checked under the gate and the document lock, so new content never
+    follows an old share. Returns ``True`` when there was nothing to copy or all of it
+    was copied.
     """
     if not user_id or not file_path:
-        return
+        return True
     ms = config.get_metadata_store()
     # SCOPE-EXEMPT: personal source row owned by the ingest caller.
     src = ms.fetch_one(
@@ -636,19 +744,25 @@ def reproject_shared_on_reingest(
         (user_id, file_path),
     )
     if not src:
-        return
+        return True
     src_pk = int(src["id"])
-    shared = ms.fetch_one(
-        "SELECT 1 FROM file_index WHERE published_from = %s AND scope = 'shared' "
-        "AND user_id = %s LIMIT 1",
-        (src_pk, user_id),
-    )
-    if not shared:
-        return
+    if not _shared_copy(ms, src_pk, user_id):
+        return True
     from services.share_lock import share_document_lock
 
+    from services import family_folder
+
     try:
-        with share_document_lock(src_pk):
+        decided = family_folder.load_layout() is not None
+        with (
+            family_folder.gate() if decided else nullcontext(),
+            share_document_lock(src_pk, required=True),
+        ):
+            # Looked up again under the lock: the copy may just have been taken back.
+            copy = _shared_copy(ms, src_pk, user_id)
+            if not copy:
+                return True
+            allowed = family_folder.may_reshare(file_path, copy.get("folder_share"))
             from services import document_entity_cascade
 
             # LUM-604: retract shared rows for entities dropped by this re-ingest
@@ -661,6 +775,9 @@ def reproject_shared_on_reingest(
             # finding-3: clear any stale shared chunks before re-projecting so a
             # re-ingest with fewer chunks can't leave orphaned shared points.
             _unproject_file_chunks(src_pk, user_id, "shared")
+            if not allowed:
+                _log.info("projection: re-read document not copied to Family src=%s", src_pk)
+                return False
             _projected, failed = _project_file_chunks(src, target_scope="shared")
             # LUM-586: a re-ingest can add new extracted entities; re-run the
             # entity cascade so members' shared graph reflects them. New/existing
@@ -670,6 +787,20 @@ def reproject_shared_on_reingest(
                 src_file=src,
                 actor=UserContext(user_id=user_id, is_authenticated=True),
             )
+            if not failed:
+                # What the Library shows of the copy follows its new text.
+                values = tuple(
+                    src.get(k) for k in ("file_hash", "chunk_count", "file_type", "ocr_used")
+                )
+                ms.execute(
+                    "UPDATE file_index SET file_hash = %s, chunk_count = %s, file_type = %s, "
+                    "ocr_used = %s, updated_at = NOW() "
+                    # SCOPE-EXEMPT: the owner's own household copy, named by its id.
+                    "WHERE id = %s AND scope = 'shared' AND "
+                    "(file_hash, chunk_count, file_type, ocr_used) "
+                    "IS DISTINCT FROM (%s, %s, %s, %s)",
+                    (*values, int(copy["id"]), *values),
+                )
         if failed:
             _log.warning(
                 "projection: reingest re-projection partial src=%s failed=%s "
@@ -677,8 +808,18 @@ def reproject_shared_on_reingest(
                 src_pk,
                 failed,
             )
+        return not failed
     except Exception as exc:
         _log.warning("projection: reingest re-projection failed src=%s — %s", src_pk, exc)
+        return False
+
+
+def _shared_copy(ms, src_pk: int, user_id: str) -> dict | None:
+    return ms.fetch_one(
+        "SELECT id, folder_share FROM file_index WHERE published_from = %s AND scope = 'shared' "
+        "AND user_id = %s LIMIT 1",
+        (src_pk, user_id),
+    )
 
 
 def project_entity(
@@ -736,7 +877,9 @@ def project_entity(
         "scope": target_scope,
         "published_from": src_pk,
     }
-    vector = _embed_for_projection(f"{payload['name']} {payload['entity_type']}")
+    vector = _embed_for_projection(
+        embed_text.shared_entity(payload["name"], payload["entity_type"])
+    )
     _qdrant_upsert_safe("entities", point_id, vector, payload)
 
     row = _insert_projection_or_rollback_qdrant(
@@ -789,12 +932,36 @@ def project_entity(
     return row or {"entity_id": new_pk, "scope": target_scope, "published_from": src_pk}
 
 
+def has_private_evidence_sql(entity: str) -> str:
+    """True for a personal entry (table alias ``entity``) that something unshared mentions."""
+    return f"""
+    EXISTS (
+        SELECT 1 FROM entity_relations er
+        WHERE er.source_id = {entity}.entity_id AND er.user_id = {entity}.user_id
+          AND NOT (
+            er.evidence_type = 'DOCUMENT' AND EXISTS (
+                SELECT 1 FROM file_index sf
+                WHERE sf.file_path = er.evidence_id AND sf.user_id = er.user_id
+                  AND sf.scope = 'shared'
+            )
+          )
+    )
+"""
+
+
+# Shared by documents and also known from private sources: name and type only, once an
+# admin has decided about the family folder (LUM-891).
+_NAME_ONLY = f"""(p.share_origin = 'document' AND EXISTS (SELECT 1 FROM library_spaces)
+               AND {has_private_evidence_sql("s")})"""
+
 # SCOPE-EXEMPT: owner's own projection row, keyed by (published_from, scope); values
 # come from the owner's live personal source row ``s`` in the same statement.
-_REFRESH_ENTITY_PROJECTION_SQL = """
+_REFRESH_ENTITY_PROJECTION_SQL = f"""
     UPDATE entities p
-       SET name = s.name, entity_type = s.entity_type, aliases = s.aliases,
-           context_tags = s.context_tags, mention_count = s.mention_count,
+       SET name = s.name, entity_type = s.entity_type,
+           aliases = CASE WHEN {_NAME_ONLY} THEN '{{}}' ELSE s.aliases END,
+           context_tags = CASE WHEN {_NAME_ONLY} THEN '{{}}' ELSE s.context_tags END,
+           mention_count = CASE WHEN {_NAME_ONLY} THEN 1 ELSE s.mention_count END,
            updated_at = NOW(), graph_projected_at = NULL
       FROM entities s
      WHERE s.entity_id = %s AND s.user_id = %s
@@ -890,7 +1057,7 @@ def refresh_entity_projection(src: dict, *, target_scope: str, actor: UserContex
     row_id = str(updated["entity_id"])
     name = updated["name"] or ""
     entity_type = updated["entity_type"] or ""
-    vector = _embed_for_projection(f"{name} {entity_type}")
+    vector = _embed_for_projection(embed_text.shared_entity(name, entity_type))
     if vector is None:
         _log.warning(
             "projection: entity refresh wrote no point src=%s scope=%s (embedder unavailable)",
@@ -1073,6 +1240,72 @@ def refresh_note_projection(src: dict, *, target_scope: str, actor: UserContext)
     return True
 
 
+# SCOPE-EXEMPT: owner's own projection row, keyed by (published_from, scope); values
+# come from the owner's live personal source row ``s`` in the same statement.
+_REFRESH_SIGNAL_PROJECTION_SQL = """
+    UPDATE signals p
+       SET title = s.title, published_at = s.published_at,
+           content_summary = s.content_summary, entities = s.entities, topics = s.topics,
+           importance_score = s.importance_score, relevance_score = s.relevance_score
+      FROM signals s
+     WHERE s.signal_id = %s::uuid AND s.user_id = %s
+       AND s.scope = 'personal' AND s.published_from IS NULL
+       AND p.published_from = s.signal_id AND p.user_id = s.user_id AND p.scope = %s
+    RETURNING p.signal_id::text AS signal_id, p.title, p.content_summary, p.url
+"""
+
+# SCOPE-EXEMPT: owner's own projection row, keyed by (published_from, scope).
+_SIGNAL_PROJECTION_PRESENT_SQL = (
+    "SELECT 1 AS present FROM signals "
+    "WHERE signal_id = %s::uuid AND published_from = %s::uuid AND scope = %s"
+)
+
+
+def refresh_signal_projection(src: dict, *, target_scope: str, actor: UserContext) -> bool:
+    """Refresh an **existing** shared copy of a signal that changed (a moved event).
+
+    Follows the pattern rule in :func:`refresh_entity_projection`: update-only from the
+    live personal row (only ``src["signal_id"]`` is read from ``src``), write the point,
+    re-check the row. Returns ``False`` when there is no copy. Nothing shows a signal
+    from its point, so a point that could not be written only affects matching.
+    """
+    _validate_target_scope(target_scope)
+    src_pk = str(src["signal_id"])
+    ms = config.get_metadata_store()
+    updated = ms.fetch_one(_REFRESH_SIGNAL_PROJECTION_SQL, (src_pk, actor.user_id, target_scope))
+    if not updated:
+        return False
+
+    title, summary = updated["title"] or "", updated["content_summary"] or ""
+    vector = _embed_for_projection(embed_text.shared_signal(title, summary))
+    if vector is None:
+        return True
+    point_id = projection_point_id("signals", src_pk, target_scope)
+    payload = {
+        "signal_id": updated["signal_id"],
+        "title": title,
+        "url": updated["url"] or "",
+        "user_id": actor.user_id,
+        "scope": target_scope,
+        "published_from": src_pk,
+    }
+    present = False
+    try:
+        _qdrant_upsert_safe("signals", point_id, vector, payload)
+    finally:
+        # Also after a failed upsert: one that timed out may still have been applied.
+        try:
+            present = bool(
+                ms.fetch_one(
+                    _SIGNAL_PROJECTION_PRESENT_SQL, (updated["signal_id"], src_pk, target_scope)
+                )
+            )
+        finally:
+            if not present:
+                _qdrant_delete_safe("signals", point_id)
+    return present
+
+
 def project_signal(src: dict, *, target_scope: str, actor: UserContext) -> dict:
     _validate_target_scope(target_scope)
     src_pk = str(src["signal_id"])
@@ -1089,7 +1322,7 @@ def project_signal(src: dict, *, target_scope: str, actor: UserContext) -> dict:
         "scope": target_scope,
         "published_from": src_pk,
     }
-    vector = _embed_for_projection(f"{title} {summary}")
+    vector = _embed_for_projection(embed_text.shared_signal(title, summary))
     _qdrant_upsert_safe("signals", point_id, vector, payload)
 
     row = _insert_projection_or_rollback_qdrant(
@@ -1099,9 +1332,10 @@ def project_signal(src: dict, *, target_scope: str, actor: UserContext) -> dict:
         INSERT INTO signals (signal_id, user_id, source_id, title, url, published_at,
                              content_summary, entities, topics, importance_score,
                              relevance_score, notified, scope, published_from,
-                             source_url, source_label, category, from_addr, from_display)
+                             source_url, source_label, category, extra_labels, from_addr,
+                             from_display, reply_to)
         VALUES (%s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s, %s, %s,
-                %s, %s, %s, %s, %s, %s, %s)
+                %s, %s, %s, %s, %s, %s, %s, %s, %s)
         ON CONFLICT (published_from, scope) WHERE published_from IS NOT NULL DO UPDATE SET
             title = EXCLUDED.title,
             url = EXCLUDED.url,
@@ -1113,8 +1347,10 @@ def project_signal(src: dict, *, target_scope: str, actor: UserContext) -> dict:
             source_url = EXCLUDED.source_url,
             source_label = EXCLUDED.source_label,
             category = EXCLUDED.category,
+            extra_labels = EXCLUDED.extra_labels,
             from_addr = EXCLUDED.from_addr,
-            from_display = EXCLUDED.from_display
+            from_display = EXCLUDED.from_display,
+            reply_to = EXCLUDED.reply_to
         RETURNING *
         """,
         params=(
@@ -1135,8 +1371,10 @@ def project_signal(src: dict, *, target_scope: str, actor: UserContext) -> dict:
             src.get("source_url"),
             src.get("source_label"),
             src.get("category") or "",
+            list(src.get("extra_labels") or []),
             src.get("from_addr") or "",  # LUM-642: carry sender onto shared rows
             src.get("from_display") or "",
+            list(src.get("reply_to") or []),
         ),
     )
     _log.info(
@@ -1154,6 +1392,83 @@ def project_signal(src: dict, *, target_scope: str, actor: UserContext) -> dict:
 # ---------------------------------------------------------------------------
 
 
+def _usual_uuid_form(src_pk: str) -> str:
+    """``src_pk`` as a hyphenated lower-case UUID; anything else unchanged.
+
+    Point ids, payloads and graph nodes hold this form, while Postgres takes any spelling.
+    """
+    try:
+        return str(uuid.UUID(str(src_pk)))
+    except ValueError:
+        return src_pk
+
+
+def _unproject_uuid_pk_row(
+    *,
+    table: str,
+    pk_col: str,
+    src_pk: str,
+    target_scope: str,
+    qdrant_collection: Optional[str],
+) -> Optional[dict]:
+    """Delete a UUID-PK projection row + its Qdrant mirror; return the deleted row.
+
+    Returns ``{pk_col, user_id}`` of the deleted Postgres row, or ``None`` when no
+    row matched (LUM-1083: the caller needs the row's id and owner to fire
+    ``ENTITY_UNSHARED``).
+
+    For ``conversations`` (notes, chats, memos) the text goes first, checked, because
+    search answers from the points; a failure raises :class:`UnshareIncomplete` and
+    keeps the row. ``entities`` and ``signals`` do not: their readers look at the row
+    before they answer, so the row is what shows them and must go even when search is down.
+
+    Then row first, point second, for every collection. ``refresh_entity_projection``
+    relies on it (LUM-1023), and it catches a point written since the check. Nothing
+    between the ``DELETE … RETURNING`` and the ``return`` may raise
+    (``projection_point_id`` is a pure ``uuid5``; ``_qdrant_delete_safe`` swallows), so a
+    committed delete always yields its row.
+    """
+    src_pk = _usual_uuid_form(src_pk)
+    if qdrant_collection == "conversations":
+        _clear_searchable_text(
+            qdrant_collection,
+            str(src_pk),
+            target_scope,
+            point_id=projection_point_id(qdrant_collection, src_pk, target_scope),
+        )
+    ms = config.get_metadata_store()
+    deleted = ms.fetch_one(
+        f"DELETE FROM {table} WHERE published_from = %s AND scope = %s RETURNING {pk_col}, user_id",
+        (src_pk, target_scope),
+    )
+    if qdrant_collection is not None:
+        _qdrant_delete_safe(
+            qdrant_collection,
+            projection_point_id(qdrant_collection, src_pk, target_scope),
+        )
+        if deleted and str(deleted.get(pk_col)) == str(src_pk):
+            _delete_kept_item_points(qdrant_collection, src_pk, target_scope)
+    return deleted or None
+
+
+def _delete_kept_item_points(collection: str, src_pk: str, target_scope: str) -> None:
+    """Delete the points of a shared item whose member was deleted (LUM-188). Never raises.
+
+    Such an item is its own source, while its point id was made from the source it had
+    before, so it is found by payload.
+    """
+    try:
+        config.get_vector_store().delete_where(
+            collection, shared_points_filter(str(src_pk), target_scope)
+        )
+    except Exception as exc:  # noqa: BLE001 - as _qdrant_delete_safe
+        _log.warning("projection: point delete failed collection=%s — %s", collection, exc)
+
+
+# Items with a node of their own in the graph.
+_ITEM_EVIDENCE_TYPE = {"notes": "NOTE", "audio_memos": "AUDIO", "sessions": "SESSION"}
+
+
 def _unproject_uuid_pk(
     *,
     table: str,
@@ -1164,22 +1479,28 @@ def _unproject_uuid_pk(
 ) -> int:
     """Delete a UUID-PK projection row + its Qdrant mirror.
 
-    Returns the number of Postgres rows deleted (0 or 1).
-
-    Order matters: row first, point second. ``refresh_entity_projection`` relies on
-    it (LUM-1023).
+    Returns the number of Postgres rows deleted (0 or 1). A deleted note, audio memo
+    or chat copy also fires ``EVIDENCE_REMOVED`` (LUM-969), unless a transaction is
+    open: the event has to follow the commit, so that caller fires it itself.
     """
-    ms = config.get_metadata_store()
-    deleted = ms.fetch_one(
-        f"DELETE FROM {table} WHERE published_from = %s AND scope = %s RETURNING {pk_col}",
-        (src_pk, target_scope),
+    src_pk = _usual_uuid_form(src_pk)
+    row = _unproject_uuid_pk_row(
+        table=table,
+        pk_col=pk_col,
+        src_pk=src_pk,
+        target_scope=target_scope,
+        qdrant_collection=qdrant_collection,
     )
-    if qdrant_collection is not None:
-        _qdrant_delete_safe(
-            qdrant_collection,
-            projection_point_id(qdrant_collection, src_pk, target_scope),
-        )
-    return 1 if deleted else 0
+    # ``.get``: nothing after a committed delete may raise (see ``_unproject_uuid_pk_row``).
+    if row and row.get("user_id") and table in _ITEM_EVIDENCE_TYPE:
+        in_txn = getattr(config.get_metadata_store(), "in_transaction", None)
+        if not (callable(in_txn) and in_txn()):
+            graph_items.fire_item_removed(
+                user_id=row["user_id"],
+                evidence_type=_ITEM_EVIDENCE_TYPE[table],
+                evidence_ids=[src_pk],
+            )
+    return 1 if row else 0
 
 
 def unproject_note(src_pk: str, target_scope: str = "shared") -> int:
@@ -1212,14 +1533,59 @@ def unproject_session(src_pk: str, target_scope: str = "shared") -> int:
     )
 
 
-def unproject_entity(src_pk: str, target_scope: str = "shared") -> int:
-    return _unproject_uuid_pk(
+def unproject_entity_ref(src_pk: str, target_scope: str = "shared") -> Optional[dict]:
+    """Delete an entry's shared/system row (+ Qdrant point) and return what was deleted.
+
+    Returns ``{"src_entity_id", "proj_entity_id", "user_id"}`` or ``None`` when no
+    row was deleted. **Fires nothing**: batching callers (the document retraction
+    loop) collect the refs and fire ``ENTITY_UNSHARED`` once per owner through
+    ``document_entity_cascade.fire_entity_unshared`` (LUM-1083).
+
+    Must run outside an open transaction, because the event has to follow the
+    commit. Enforced, not only documented: inside one it raises ``RuntimeError``
+    **before** the DELETE (nothing changes). A refused unshare fails on a route (and is
+    logged by the retraction loop) and the entry stays visibly shared; a fail-open
+    delete with an early fire would leave the name in other members' answers with no
+    signal.
+    """
+    ms = config.get_metadata_store()
+    in_txn = getattr(ms, "in_transaction", None)
+    if callable(in_txn) and in_txn():
+        raise RuntimeError(
+            "unproject_entity_ref must run outside an open transaction: "
+            "ENTITY_UNSHARED has to follow the commit"
+        )
+    row = _unproject_uuid_pk_row(
         table="entities",
         pk_col="entity_id",
         src_pk=src_pk,
         target_scope=target_scope,
         qdrant_collection="entities",
     )
+    if not row:
+        return None
+    return {
+        "src_entity_id": src_pk,
+        "proj_entity_id": str(row["entity_id"]),
+        "user_id": str(row["user_id"]),
+    }
+
+
+def unproject_entity(src_pk: str, target_scope: str = "shared") -> int:
+    """Unshare one entry: delete its shared row, then fire ``ENTITY_UNSHARED`` (LUM-1083).
+
+    The event follows the delete (which autocommits), so the graph removes the shared
+    node at once. Must not be called inside an open transaction (see
+    :func:`unproject_entity_ref`; no current caller does).
+    """
+    ref = unproject_entity_ref(src_pk, target_scope)
+    if ref:
+        from services import document_entity_cascade
+
+        document_entity_cascade.fire_entity_unshared(
+            user_id=ref["user_id"], target_scope=target_scope, refs=[ref]
+        )
+    return 1 if ref else 0
 
 
 def unproject_signal(src_pk: str, target_scope: str = "shared") -> int:
@@ -1235,8 +1601,11 @@ def unproject_signal(src_pk: str, target_scope: str = "shared") -> int:
 def unproject_file(src_pk: int, target_scope: str = "shared") -> int:
     """INTEGER-PK unpublish for ``file_index`` (LUM-157).
 
-    Deletes the Postgres projection row **and** the reuse-vectors Qdrant chunk
-    projections (scoped by ``published_from`` — never a match-all).
+    The shared chunks go first, checked (:class:`UnshareIncomplete`), then the row. The
+    chunks are picked by source id and owner: an import gives documents new ids but keeps
+    ``published_from``, so the id alone can name another member's text. The owner is the
+    shared row's, else the source row's, so un-sharing again also clears what an earlier
+    version left behind. With neither row there is no owner to filter by.
 
     LUM-586: after the chunk teardown, retract the document's cascaded shared
     **entity** projections (refcounted — only those this document was the last
@@ -1246,6 +1615,14 @@ def unproject_file(src_pk: int, target_scope: str = "shared") -> int:
     and admin unshare (``admin_unshare`` routes ``files`` through here).
     """
     ms = config.get_metadata_store()
+    found = ms.fetch_one(
+        # SCOPE-EXEMPT: the owner of the copy being taken back, so only their points go.
+        "SELECT user_id FROM file_index WHERE (published_from = %s AND scope = %s) OR id = %s "
+        "ORDER BY COALESCE(published_from = %s AND scope = %s, FALSE) DESC LIMIT 1",
+        (int(src_pk), target_scope, int(src_pk), int(src_pk), target_scope),
+    )
+    owner = (found or {}).get("user_id")
+    _clear_searchable_text("documents", int(src_pk), target_scope, owner=owner)
     deleted = ms.fetch_one(
         "DELETE FROM file_index WHERE published_from = %s AND scope = %s "
         "RETURNING id, user_id, file_path",
@@ -1255,7 +1632,6 @@ def unproject_file(src_pk: int, target_scope: str = "shared") -> int:
         return 0
     owner = deleted.get("user_id") or ""
     file_path = deleted.get("file_path") or ""
-    _unproject_file_chunks(int(src_pk), owner, target_scope)
     if target_scope == "shared" and file_path and owner:
         from services import document_entity_cascade
 
@@ -1306,6 +1682,10 @@ def remap_published_from(
 
     Postcondition: ``SELECT 1 FROM <each table> WHERE published_from
     = $loser_id LIMIT 1`` returns nothing on every table.
+
+    It deletes colliding shared ``entities`` rows without firing anything: a caller
+    that passes ``entities`` must fire ``ENTITY_UNSHARED`` for them after its commit
+    (LUM-1083). No production caller does today; the merge inlines the statements.
 
     Failure mode: this function **does not** swallow exceptions. The
     primary caller (``entity_merge._run_phase_a``) wraps the merge in
@@ -1372,12 +1752,14 @@ __all__ = [
     "project_entity",
     "refresh_entity_projection",
     "refresh_note_projection",
+    "refresh_signal_projection",
     "project_signal",
     "unproject_note",
     "unproject_audio_memo",
     "unproject_session",
     "unproject_file",
     "unproject_entity",
+    "unproject_entity_ref",
     "unproject_signal",
     "remap_published_from",
 ]

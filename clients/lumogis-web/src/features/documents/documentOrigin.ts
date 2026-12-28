@@ -15,7 +15,15 @@
 // purge all use, so a second field could disagree with it. Mirrors
 // `services/external_document_index.origin_of`.
 
+import { Archive, FileText, Mail, type LucideIcon } from "lucide-react";
+
 export type DocumentOrigin = "upload" | "paperless" | "email";
+
+export const ORIGIN_ICONS: Record<DocumentOrigin, LucideIcon> = {
+  upload: FileText,
+  paperless: Archive,
+  email: Mail,
+};
 
 const PAPERLESS_SCHEME = "paperless://";
 const EMAIL_ATTACHMENT_SCHEME = "email-attachment://";

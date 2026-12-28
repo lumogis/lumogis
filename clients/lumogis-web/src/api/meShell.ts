@@ -16,12 +16,25 @@ export interface MeShellState {
   can_act: boolean;
   pending_approvals: number;
   voice_available: boolean;
+  /**
+   * LUM-1042: spoken answers can use the household's own voice (a text-to-speech backend and
+   * its voice model). Optional, read as `=== true`: older servers and mocks may omit it. The
+   * page reads this hand-written type; the generated `MeShellState` marks the field required
+   * and is not used for the shell.
+   */
+  home_voice_available?: boolean;
   online_ai_allowed: boolean;
   knowledge_graph_on: boolean;
+  /** Web search is turned on and this member's privacy level allows online lookups (LUM-56). */
+  web_search_available: boolean;
   /** The user has at least one feed or web-page source (LUM-1061). */
   feeds_on: boolean;
   /** The user has at least one Paperless source (LUM-1061). */
   paperless_on: boolean;
+  /** An admin linked this member to their phone and voiceprint (LUM-1111). Older servers omit it. */
+  speaker_linked?: boolean;
+  /** AI apps can connect to this Lumogis (LUM-1192). Read as `=== true`: older servers omit it. */
+  connected_apps_on?: boolean;
   /**
    * How many email (IMAP) sources the user has (LUM-1048). Older servers and mocks may
    * omit it: a missing count means "no value" on the Settings row, never "undefined".

@@ -7,6 +7,12 @@ A member attaches a file; Core stores it the way a Library upload is stored
 straight away on one worker thread, outside the batch queue. Pass 2 (turn context, binding
 on send, the read model) builds on the rows and constants defined here.
 
+A second kind (LUM-1030), ``source = 'library'``, is a document that is already in the
+Library, attached by its ``file_index`` id: the row holds that id and nothing else (no file,
+no text), and every turn reads the document's text again within what the reader can still
+see. A row of this kind never has a ``stored_path``, so no hook that unlinks, files or
+purges by path can reach a Library file.
+
 Rules this module holds (see the plan, "Security decisions"):
 
 * every query carries ``user_id``; a row that is not the caller's reads as not found;
@@ -28,11 +34,13 @@ import os
 import re
 import threading
 import time
+import unicodedata
 import uuid
 from collections import OrderedDict
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from dataclasses import replace
 from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
@@ -41,10 +49,14 @@ from typing import Any
 from typing import NamedTuple
 from typing import Sequence
 
+from auth import UserContext
 from fastapi import UploadFile
 from models.api_v1 import MessageAttachmentDTO
 from services.context_budget import estimate_tokens
 from services.context_budget import truncate_text
+from services.document_scope import VisibleDocument
+from services.document_scope import readable_copies
+from services.document_scope import visible_documents
 from services.extract_read import read_text
 from services.image_constants import IMAGE_BUDGET_SHARE  # noqa: F401 - re-exported for Pass 2
 from services.image_constants import IMAGE_TOKENS  # noqa: F401
@@ -52,11 +64,15 @@ from services.image_constants import MAX_IMAGE_PART_BYTES  # noqa: F401
 from services.image_constants import MAX_IMAGES_PER_REQUEST  # noqa: F401
 from services.image_constants import MODEL_IMAGE_LONG_EDGE_CLOUD  # noqa: F401
 from services.image_constants import MODEL_IMAGE_LONG_EDGE_OLLAMA  # noqa: F401
+from services.query_words import WORD
+from services.query_words import question_words
+from services.upload_storage import CONTROL_CHARS
 from services.upload_storage import UploadTooLarge
 from services.upload_storage import is_under_member_uploads
-from services.upload_storage import sanitize_upload_basename
+from services.upload_storage import safe_stored_basename
 from services.upload_storage import stored_upload_path
 from services.upload_storage import stream_to_path
+from visibility import owned_or_visible_filter
 
 import config
 from services import image_prepare
@@ -71,6 +87,9 @@ MAX_ATTACHMENTS_PER_MESSAGE = 10
 OCR_LONG_EDGE = image_prepare.OCR_LONG_EDGE
 READ_OCR_TIME_BUDGET_S = 120.0
 TEXT_MAX_CHARS = 200_000
+# A long text that does not fit: this share for its beginning, the rest for the best parts.
+BEGINNING_SHARE = 0.6
+PASSAGES_SEPARATOR = "\n\n…\n\n"
 MAX_PENDING_PER_MEMBER = 20
 MAX_PENDING_BYTES_PER_MEMBER = 1 << 30
 MODEL_COPY_CACHE_ENTRIES = 16
@@ -80,8 +99,6 @@ READING_STALE_AFTER = timedelta(minutes=5)
 
 # Suffixes treated as a photo (even when Core then refuses it: HEIC and GIF get a clear 415).
 _IMAGE_SUFFIXES = frozenset({".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif", ".gif"})
-# Longest stem kept in the stored file name (bytes), so ``<32 hex>_<stem><suffix>`` fits 255.
-_MAX_STEM_BYTES = 120
 _MAX_FILENAME_CHARS = 512
 
 # ── errors ───────────────────────────────────────────────────────────────────
@@ -107,6 +124,18 @@ class AttachmentFailed(_IdsError):
 
 class AttachmentInOtherChat(_IdsError):
     """The named attachments belong to another chat."""
+
+
+class DuplicateDocument(_IdsError):
+    """One message names the same Library document twice (the later rows are listed)."""
+
+
+class DocumentNotFound(Exception):
+    """No Library document with this id is visible to the member (also: not there at all)."""
+
+
+class DocumentNotIndexed(Exception):
+    """The Library document is visible but has no chunks yet."""
 
 
 class AttachmentAlreadySent(Exception):
@@ -202,6 +231,9 @@ class AttachmentRow:
     removed_from_library: bool
     created_at: datetime
     updated_at: datetime
+    # LUM-1030: ``upload`` (a file Core stored) or ``library`` (a document attached by id).
+    source: str = "upload"
+    document_id: int | None = None
 
     @classmethod
     def from_row(cls, row: dict) -> "AttachmentRow":
@@ -232,6 +264,8 @@ class AttachmentRow:
             removed_from_library=bool(row["removed_from_library"]),
             created_at=row["created_at"],
             updated_at=row["updated_at"],
+            source=row.get("source") or "upload",
+            document_id=None if row.get("document_id") is None else int(row["document_id"]),
         )
 
 
@@ -249,6 +283,21 @@ class TurnAttachment:
     text_truncated: bool
     current: bool
     created_at: datetime
+    # LUM-1030: a Library row has no ``stored_path``; ``context_attachments`` fills the
+    # ``doc_*`` fields from the document the reader can see right now.
+    source: str = "upload"
+    document_id: int | None = None
+    doc_file_path: str | None = None
+    doc_scope: str | None = None
+    doc_owner: str | None = None
+    doc_chunk_count: int = 0
+    # LUM-1040: set on a project's file rows (read as the reader through their own copy).
+    project_id: str | None = None
+
+    @property
+    def index_path(self) -> str | None:
+        """The ``file_index`` path of the document this attachment stands for."""
+        return self.doc_file_path if self.source == "library" else self.stored_path
 
 
 @dataclass(frozen=True)
@@ -273,7 +322,7 @@ _COLS = (
     "id, user_id, conversation_id, message_id, stored_path, original_filename, "
     "stored_suffix, mime_type, kind, size_bytes, status, error, text, text_truncated, "
     "read_attempt, read_started_at, ocr_used, ocr_pages_skipped, ingest_job_id, filed_at, "
-    "removed_from_library, created_at, updated_at"
+    "removed_from_library, created_at, updated_at, source, document_id"
 )
 
 # LUM-1014: the columns a copy carries to a replaced question or a fork. Derived from
@@ -330,19 +379,6 @@ def unlink_member_files(user_id: str, paths: Sequence[str]) -> int:
     return removed
 
 
-_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
-
-
-def _safe_basename(filename: str | None) -> str:
-    """The sanitised leaf, with an over-long stem cut so the stored name fits the filesystem."""
-    leaf = sanitize_upload_basename(filename)
-    path = Path(leaf)
-    suffix = path.suffix[:16]
-    stem = path.stem if suffix else leaf
-    cut = stem.encode("utf-8")[:_MAX_STEM_BYTES].decode("utf-8", errors="ignore")
-    return (cut or "upload") + suffix
-
-
 # ── create ───────────────────────────────────────────────────────────────────
 
 
@@ -352,8 +388,10 @@ def _pending(ms, user_id: str) -> tuple[int, int]:
     # SCOPE-EXEMPT: chat_attachments is personal-only (no scope column); keyed to the owner.
     row = ms.fetch_one(
         "SELECT COUNT(*) AS n, COALESCE(SUM(size_bytes), 0) AS total FROM chat_attachments "
-        "WHERE user_id = %s AND "
-        "(status = 'reading' OR (conversation_id IS NULL AND created_at > %s))",
+        "WHERE user_id = %s "
+        # project rows are not composer rows (LUM-1040)
+        "AND project_id IS NULL "
+        "AND (status = 'reading' OR (conversation_id IS NULL AND created_at > %s))",
         (user_id, cutoff),
     )
     return int(row["n"]), int(row["total"])
@@ -373,7 +411,7 @@ async def create(
     if filename is not None:
         # Control characters (NUL above all) cannot be stored in a Postgres TEXT column or
         # a file name; without this a NUL in the name was a 500 instead of a stored file.
-        filename = _CONTROL_CHARS.sub("", filename)
+        filename = CONTROL_CHARS.sub("", filename)
     if filename is None and file.size in (None, 0):
         raise FileRequired()
 
@@ -392,7 +430,7 @@ async def create(
 
     attachment_id = str(uuid.uuid4())
     file_id = uuid.UUID(attachment_id).hex
-    basename = _safe_basename(filename)
+    basename = safe_stored_basename(filename)
     max_bytes = (
         config.get_chat_attachment_max_image_bytes()
         if is_image
@@ -480,13 +518,87 @@ async def _stream(file: UploadFile, dest: Path, max_bytes: int) -> int:
         raise FileTooLarge() from exc
 
 
+def create_from_library(*, user: UserContext, document_id: int) -> AttachmentRow:
+    """Attach a Library document the member can see; nothing is stored or read (LUM-1030).
+
+    The row is ``ready`` at once and holds the ``file_index`` id only: ``size_bytes`` is 0
+    (``file_index`` has no size, and the reader may have no access to the file). An id
+    that is missing and one the member may not see both raise ``DocumentNotFound``.
+    """
+    if document_id <= 0:
+        raise DocumentNotFound()
+    doc = visible_documents(user, [document_id]).get(document_id)
+    if doc is None:
+        raise DocumentNotFound()
+    if doc.chunk_count <= 0:
+        raise DocumentNotIndexed()
+    ms = config.get_metadata_store()
+    rows, _bytes = _pending(ms, user.user_id)
+    if rows >= MAX_PENDING_PER_MEMBER:
+        raise TooManyPending()
+    return _insert_library_row(ms, user=user, doc=doc, document_id=document_id, project_id=None)
+
+
+def create_project_row(
+    *, user: UserContext, project_id: str, document_id: int, ms=None
+) -> AttachmentRow:
+    """A project's file link (LUM-1040): a Library row with ``project_id`` and no chat.
+
+    Same visibility and indexed checks as ``create_from_library`` (``DocumentNotFound`` /
+    ``DocumentNotIndexed``), no pending cap. Stores the document's **source** id
+    (``published_from or id``) so every reader resolves their own copy
+    (``document_scope.readable_copies``) and a re-share never breaks the link. A duplicate
+    raises the unique-index violation unchanged; ``projects.add_file`` maps it.
+    """
+    if document_id <= 0:
+        raise DocumentNotFound()
+    doc = readable_copies(user, [document_id]).get(document_id)
+    if doc is None:
+        raise DocumentNotFound()
+    if doc.chunk_count <= 0:
+        raise DocumentNotIndexed()
+    source_id = doc.published_from or doc.id
+    return _insert_library_row(
+        ms or config.get_metadata_store(),
+        user=user,
+        doc=doc,
+        document_id=source_id,
+        project_id=project_id,
+    )
+
+
+def _insert_library_row(
+    ms, *, user: UserContext, doc: VisibleDocument, document_id: int, project_id: str | None
+) -> AttachmentRow:
+    from services.documents import display_name_for
+
+    name = display_name_for({"display_name": doc.display_name, "file_path": doc.file_path})
+    filename = CONTROL_CHARS.sub("", name)[:_MAX_FILENAME_CHARS] or "document"
+    suffix = Path(doc.file_path).suffix.lower()
+    if not suffix and doc.file_type.startswith("."):
+        suffix = doc.file_type.lower()
+    kind = "image" if suffix in _IMAGE_SUFFIXES else "document"
+    mime = mimetypes.guess_type("x" + suffix)[0] or "application/octet-stream"
+    row = ms.fetch_one(
+        "INSERT INTO chat_attachments (id, user_id, source, document_id, original_filename, "
+        "stored_suffix, mime_type, kind, size_bytes, status, project_id) "
+        "VALUES (%s::uuid, %s, 'library', %s, %s, %s, %s, %s, 0, 'ready', %s::uuid) "
+        "RETURNING " + _COLS,
+        (str(uuid.uuid4()), user.user_id, document_id, filename, suffix, mime, kind, project_id),
+    )
+    _log.info("chat_attachment_library_attached id=%s", row["id"])
+    return AttachmentRow.from_row(row)
+
+
 # ── get / delete / retry ─────────────────────────────────────────────────────
 
 
 def get(user_id: str, attachment_id: str) -> AttachmentRow:
     """The member's own row, else ``AttachmentNotFound``."""
     row = config.get_metadata_store().fetch_one(
-        "SELECT " + _COLS + " FROM chat_attachments WHERE id = %s::uuid AND user_id = %s",
+        # project rows are not composer rows (LUM-1040)
+        "SELECT " + _COLS + " FROM chat_attachments WHERE id = %s::uuid AND user_id = %s "
+        "AND project_id IS NULL",
         (attachment_id, user_id),
     )
     if row is None:
@@ -525,6 +637,7 @@ def delete_unsent(user_id: str, attachment_id: str) -> None:
     rows = ms.fetch_all(
         "DELETE FROM chat_attachments "
         "WHERE id = %s::uuid AND user_id = %s AND conversation_id IS NULL "
+        "AND project_id IS NULL "  # project rows are not composer rows (LUM-1040)
         "RETURNING stored_path",
         (attachment_id, user_id),
     )
@@ -544,6 +657,7 @@ def retry(user_id: str, attachment_id: str) -> AttachmentRow:
         "read_attempt = read_attempt + 1, text = NULL, text_truncated = FALSE, "
         "ocr_used = FALSE, ocr_pages_skipped = 0 "
         "WHERE id = %s::uuid AND user_id = %s AND status = 'failed' "
+        "AND project_id IS NULL "  # project rows are not composer rows (LUM-1040)
         "AND error IS DISTINCT FROM 'storage_missing' RETURNING " + _COLS,
         (attachment_id, user_id),
     )
@@ -789,8 +903,9 @@ def sweep_chat_attachments(*, now: datetime | None = None) -> dict:
         (stale_cutoff,),
     )
     unsent = ms.fetch_all(
-        "DELETE FROM chat_attachments WHERE conversation_id IS NULL AND created_at < %s "
-        "RETURNING id, user_id, stored_path",
+        # project rows are not composer rows (LUM-1040): a project's files outlive 24 h
+        "DELETE FROM chat_attachments WHERE conversation_id IS NULL AND project_id IS NULL "
+        "AND created_at < %s RETURNING id, user_id, stored_path",
         (cutoff,),
     )
     unbound = ms.fetch_all(
@@ -880,6 +995,8 @@ def _paths_still_named(ms, rows: Sequence[Any]) -> set[tuple[str, str]]:
 # ── the turn: pre-check, context, photos, binding (Pass 2) ──────────────────
 
 MAX_CONTEXT_ATTACHMENTS = 30
+# Chunk indexes one Library read asks for at a time (``library_text``).
+_LIBRARY_WINDOW = 100
 # The attachments share of the context budget (routes/chat.py's reserve table) and the
 # characters one token stands for (``estimate_tokens``): together they bound how much of a
 # long text a turn can ever use, so the loader never reads more than that.
@@ -889,8 +1006,15 @@ _PASSAGE_WINDOW_FACTOR = 8
 
 _TURN_COLS = (
     "a.id, a.original_filename, a.kind, a.stored_path, a.stored_suffix, a.mime_type, "
-    "a.text_truncated, a.created_at"
+    "a.text_truncated, a.created_at, a.source, a.document_id, a.project_id"
 )
+
+# Slots of the 30 a chat's own earlier files keep when a project's files are read (LUM-1040).
+EARLIER_RESERVE = 10
+# Most file rows one project holds (``projects.MAX_FILES_PER_PROJECT`` is this value).
+MAX_FILES_PER_PROJECT = 20
+# Floor of one project file's read, so 20 small shares still say something (LUM-1040).
+_LIBRARY_PROJECT_MIN_CHARS = 2_000
 
 
 def context_text_chars(budget_tokens: int) -> int:
@@ -921,6 +1045,9 @@ def _turn_attachment(row: dict, *, current: bool, max_chars: int | None) -> Turn
         text_truncated=truncated,
         current=current,
         created_at=row["created_at"],
+        source=row.get("source") or "upload",
+        document_id=None if row.get("document_id") is None else int(row["document_id"]),
+        project_id=None if row.get("project_id") is None else str(row["project_id"]),
     )
 
 
@@ -963,11 +1090,26 @@ def load_for_turn(
     # SCOPE-EXEMPT: chat_attachments is personal-only (no scope column); keyed to the owner.
     found = ms.fetch_all(
         "SELECT " + _TURN_COLS + ", a.status, a.conversation_id FROM chat_attachments a "
-        "WHERE a.id = ANY(%s::uuid[]) AND a.user_id = %s",
+        "WHERE a.id = ANY(%s::uuid[]) AND a.user_id = %s "
+        "AND a.project_id IS NULL",  # project rows are not composer rows (LUM-1040)
         (list(ids), user_id),
     )
     rows = {str(r["id"]): r for r in found}
     _check_ids_state(rows, ids, conversation_id)
+    # One Library document once per message. Visibility is not checked here: a document the
+    # reader can no longer see is dropped where its text is read (``_fill_library``), so an
+    # Edit or Retry of an older message is never blocked for good.
+    seen_documents: set[int] = set()
+    repeated: list[str] = []
+    for i in ids:
+        doc_id = rows[i].get("document_id")
+        if rows[i].get("source") != "library" or doc_id is None:
+            continue
+        if int(doc_id) in seen_documents:
+            repeated.append(i)
+        seen_documents.add(int(doc_id))
+    if repeated:
+        raise DuplicateDocument(repeated)
     return [_turn_attachment({**rows[i], "text": None}, current=True, max_chars=None) for i in ids]
 
 
@@ -978,8 +1120,17 @@ def context_attachments(
     current: Sequence[TurnAttachment],
     path_message_ids: Sequence[str],
     max_chars: int,
+    reader: UserContext | None = None,
+    project_id: str | None = None,
 ) -> list[TurnAttachment]:
-    """This turn's attachments, then the chat's earlier ones newest first (at most 30).
+    """This turn's attachments, then the project's, then the chat's earlier ones (at most 30).
+
+    Order (LUM-1040): this turn's rows, the project's file rows (``project_id``; at most
+    ``MAX_FILES_PER_PROJECT`` and always leaving ``EARLIER_RESERVE`` slots for the chat's
+    own earlier rows), then the earlier rows newest first. Project rows are the owner's, so
+    they carry no ``user_id`` filter: the same statement re-checks that the project is
+    visible to ``reader`` and ``_fill_library`` reads each document through the reader's
+    own copy.
 
     Texts are read as ``left(text, max_chars)`` with the full ``char_length``, so a turn never
     loads text it cannot use, and ``text_truncated`` still says the whole was longer.
@@ -988,6 +1139,10 @@ def context_attachments(
     ``ready``, and either with text or a photo whose file is still there; they exclude every
     id in ``current``. An abandoned version's files are never offered. Empty
     ``path_message_ids`` means no earlier rows.
+
+    A Library row (LUM-1030) has no text of its own: its document is looked up as ``reader``
+    (default: the member, with no admin read rights), read in chunk order and put in the
+    row's ``text`` here (``_fill_library``). One that the reader can no longer see is dropped.
     """
     ms = config.get_metadata_store()
     current_ids = [a.id for a in current]
@@ -1009,6 +1164,27 @@ def context_attachments(
             for i in current_ids
             if i in rows
         )
+    if project_id:
+        proj_limit = max(
+            0, min(MAX_FILES_PER_PROJECT, MAX_CONTEXT_ATTACHMENTS - len(out) - EARLIER_RESERVE)
+        )
+        if proj_limit > 0:
+            vis_sql, vis_params = owned_or_visible_filter(
+                reader or UserContext(user_id=user_id), "p"
+            )
+            # SCOPE-EXEMPT: project rows are household-readable by design: the same statement
+            # re-checks the project is visible to the reader (owned_or_visible_filter); their
+            # documents are read as the reader by _fill_library
+            proj_rows = ms.fetch_all(
+                "SELECT " + _TURN_COLS + ", NULL AS text, 0 AS text_len "
+                "FROM chat_attachments a WHERE a.project_id = %s::uuid AND a.status = 'ready' "
+                "AND NOT (a.id = ANY(%s::uuid[])) "
+                "AND EXISTS (SELECT 1 FROM projects p WHERE p.project_id = a.project_id "
+                f"AND {vis_sql}) "
+                "ORDER BY a.created_at, a.id LIMIT %s",
+                (project_id, current_ids, *vis_params, proj_limit),
+            )
+            out.extend(_turn_attachment(r, current=False, max_chars=max_chars) for r in proj_rows)
     limit = MAX_CONTEXT_ATTACHMENTS - len(out)
     if limit > 0 and path_message_ids:
         # SCOPE-EXEMPT: chat_attachments is personal-only (no scope column); keyed to the owner.
@@ -1020,12 +1196,156 @@ def context_attachments(
             "WHERE a.user_id = %s AND a.conversation_id = %s::uuid AND a.status = 'ready' "
             "AND NOT (a.id = ANY(%s::uuid[])) "
             "AND a.message_id = ANY(%s::uuid[]) "
-            "AND ((a.text IS NOT NULL AND a.text <> '') "
+            "AND (a.source = 'library' "
+            "     OR (a.text IS NOT NULL AND a.text <> '') "
             "     OR (a.kind = 'image' AND a.stored_path IS NOT NULL))"
             " ORDER BY m.seq DESC, a.created_at DESC, a.id LIMIT %s",
             (max_chars, user_id, conversation_id, current_ids, list(path_message_ids), limit),
         )
         out.extend(_turn_attachment(r, current=False, max_chars=max_chars) for r in earlier)
+    return _fill_library(reader or UserContext(user_id=user_id), out, max_chars)
+
+
+def library_text(doc: VisibleDocument, *, max_chars: int) -> tuple[str | None, bool]:
+    """A Library document's text in chunk order, cut at ``max_chars``: ``(text, truncated)``.
+
+    Reads the one copy the reader was allowed to see (``doc.owner_user_id``, ``doc.scope``:
+    the owner of a shared document has a personal and a shared copy under one path) in
+    windows of ``_LIBRARY_WINDOW`` chunk indexes and stops once the text passes the cap, so
+    a long manual costs one or two windows a turn, not every chunk. ``chunk_count`` is the
+    number of chunks **written** and a blocked chunk keeps its gap (``services/ingest``), so
+    indexes can run past it: the loop counts points seen, and a stale count cannot loop (an
+    empty window past ``chunk_count`` ends it). No text: ``(None, False)``. A scroll failure
+    propagates; the caller decides.
+
+    A Library photo contributes its read text only. Sending it to a vision model as an
+    image is a revisit condition of the decision record (LUM-1030; a vision default is
+    LUM-1008).
+    """
+    scroll = getattr(config.get_vector_store(), "scroll_collection", None)
+    if scroll is None:
+        _log.warning("chat_attachment_library_no_scroll")
+        return None, False
+    cap = min(max_chars, TEXT_MAX_CHARS)
+    parts: list[str] = []
+    length = 0
+    seen = 0
+    lo = 0
+    while seen < doc.chunk_count:
+        points = scroll(
+            "documents",
+            user_id=doc.owner_user_id,
+            file_path=doc.file_path,
+            scope=doc.scope,
+            chunk_index_range=(lo, lo + _LIBRARY_WINDOW),
+            with_vectors=False,
+        )
+        window: list[tuple[int, str]] = []
+        for pt in points or []:
+            pl = pt.get("payload") or {}
+            # Belt and braces for an adapter that ignores the scope or owner filter.
+            if pl.get("scope") != doc.scope or str(pl.get("user_id")) != doc.owner_user_id:
+                continue
+            idx = pl.get("chunk_index")
+            if isinstance(idx, bool) or not isinstance(idx, int):
+                continue
+            window.append((idx, str(pl.get("text") or "").replace("\x00", "").strip()))
+        seen += len(window)
+        for _idx, text in sorted(window):
+            if text:
+                length += len(text) + (2 if parts else 0)
+                parts.append(text)
+        if length > cap:
+            break
+        if not window and lo >= doc.chunk_count:
+            break
+        lo += _LIBRARY_WINDOW
+    if not parts:
+        return None, False
+    joined = "\n\n".join(parts)
+    return joined[:cap], len(joined) > cap
+
+
+def _fill_library(
+    reader: UserContext, atts: list[TurnAttachment], max_chars: int
+) -> list[TurnAttachment]:
+    """Read each Library row's document as ``reader`` and put its text on the row.
+
+    A row whose document the reader cannot see (deleted, unshared, no chunks) or whose read
+    fails is dropped. Rows keep their order (this turn first, then earlier ones newest
+    first), and two rules apply in that order: one read per document (D11: the first row
+    per owner and path wins, so the same id in two messages, or the owner's personal id and
+    the projection id, is read once), and a turn budget: once the Library text loaded so far
+    reaches ``max_chars`` a further row keeps no text (the group reports it ``none``), so a
+    turn loads about ``2 x max_chars`` of Library text, not 30 times that.
+
+    Accepted: a turn that runs during a re-ingest of the document may read old and new
+    chunks mixed (upsert, then prune; LUM-972) and the next turn reads the new ones; the
+    label of a chat row uses the name stored at attach time, so a later rename is not picked
+    up (cosmetic); a project row (LUM-1040) is relabelled with the live name of the copy the
+    reader can open.
+
+    Also accepted: a row dropped here still took one of the 30 earlier-attachment slots of
+    ``context_attachments`` and is not back-filled, so a chat with many Library rows whose
+    documents are gone can push older uploads out of the turn.
+    """
+    wanted = sorted({a.document_id for a in atts if a.source == "library" and a.document_id})
+    if not wanted:
+        return atts
+    # The copy each document the reader can read: their own row, or (a project file stores
+    # the source id, LUM-1040) the visible shared copy. For a chat's own rows this is what
+    # ``visible_documents`` returned: the attacher stored an id they could see.
+    docs = readable_copies(reader, wanted)
+    n_project = sum(1 for a in atts if a.source == "library" and a.project_id)
+    project_cap = (
+        max(_LIBRARY_PROJECT_MIN_CHARS, max_chars // (2 * n_project)) if n_project else max_chars
+    )
+    out: list[TurnAttachment] = []
+    taken: set[tuple[str, str]] = set()
+    loaded = 0
+    for att in atts:
+        if att.source != "library":
+            out.append(att)
+            continue
+        doc = docs.get(att.document_id or 0)
+        if doc is None or doc.chunk_count <= 0:
+            _log.debug("chat_attachment_library_dropped id=%s", att.id)
+            continue
+        key = (doc.owner_user_id, doc.file_path)
+        if key in taken:
+            _log.debug("chat_attachment_library_duplicate id=%s", att.id)
+            continue
+        taken.add(key)
+        filled = replace(
+            att,
+            doc_file_path=doc.file_path,
+            doc_scope=doc.scope,
+            doc_owner=doc.owner_user_id,
+            doc_chunk_count=doc.chunk_count,
+        )
+        row_cap = max_chars
+        if att.project_id:
+            # The model-facing label is the name this reader's Library shows, never a
+            # title stored when the file was added; the read is a fair share (LUM-1040).
+            from services.documents import display_name_for
+
+            live = display_name_for({"display_name": doc.display_name, "file_path": doc.file_path})
+            filled = replace(
+                filled, filename=CONTROL_CHARS.sub("", live)[:_MAX_FILENAME_CHARS] or "document"
+            )
+            row_cap = project_cap
+        if loaded >= max_chars:
+            out.append(filled)
+            continue
+        try:
+            text, truncated = library_text(doc, max_chars=row_cap)
+        except Exception as exc:  # noqa: BLE001 - one unreadable document must not fail the turn
+            _log.warning(
+                "chat_attachment_library_read_failed id=%s exc=%s", att.id, type(exc).__name__
+            )
+            continue
+        loaded += len(text or "")
+        out.append(replace(filled, text=text, text_truncated=truncated))
     return out
 
 
@@ -1098,17 +1418,8 @@ def images_for_model(
     return ImageSelection(images, len(images) * per_image, ids)
 
 
-_STOP_WORDS = frozenset(
-    "the and for are but not you your with this that have has had was were what when where "
-    "which who how why can could would should will about from into than then them they their "
-    "there here its our out any all one two does did been being also just more most some such "
-    "only over under again very".split()
-)
-_WORD = re.compile(r"[^\W\d_]{3,}", re.UNICODE)
-
-
 def _question_words(question: str) -> set[str]:
-    return {w for w in (m.lower() for m in _WORD.findall(question)) if w not in _STOP_WORDS}
+    return set(question_words(question))
 
 
 def select_passages(text: str, question: str, *, max_tokens: int) -> str:
@@ -1125,7 +1436,7 @@ def select_passages(text: str, question: str, *, max_tokens: int) -> str:
     for pos, para in enumerate(p.strip() for p in re.split(r"\n\s*\n", text)):
         if not para:
             continue
-        lowered = set(m.lower() for m in _WORD.findall(para))
+        lowered = set(m.lower() for m in WORD.findall(para))
         hits = len(words & lowered)
         if hits:
             scored.append((hits, pos, para))
@@ -1142,6 +1453,24 @@ def select_passages(text: str, question: str, *, max_tokens: int) -> str:
         used += cost
     kept.sort()
     return "\n\n".join(p for _pos, p in kept)
+
+
+def one_line_name(filename: str) -> str:
+    """The filename as a single line: control and line-separator characters out, at most 120."""
+    flat = "".join(
+        " " if unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp") else c for c in filename
+    )
+    return (" ".join(flat.split()))[:120] or "file"
+
+
+def beginning_and_passages(text: str, question: str, *, max_tokens: int) -> str:
+    """A long text cut to its beginning plus the later parts that match the question."""
+    begin_room = int(max_tokens * BEGINNING_SHARE)
+    beginning = truncate_text(text, begin_room)
+    if max_tokens - begin_room <= 0:
+        return beginning
+    passages = select_passages(text[len(beginning) :], question, max_tokens=max_tokens - begin_room)
+    return beginning + PASSAGES_SEPARATOR + passages if passages else beginning
 
 
 def copy_bound_rows(
@@ -1224,9 +1553,10 @@ def bind_for_turn(
     # SCOPE-EXEMPT: chat_attachments is personal-only (no scope column); keyed to the owner.
     found = ms.fetch_all(
         "SELECT id, status, conversation_id, message_id, stored_path, stored_suffix, "
-        "original_filename, filed_at, kind FROM chat_attachments "
+        "original_filename, filed_at, kind, source FROM chat_attachments "
         # Locked in id order, so two turns naming the same files never deadlock.
-        "WHERE id = ANY(%s::uuid[]) AND user_id = %s ORDER BY id FOR UPDATE",
+        "WHERE id = ANY(%s::uuid[]) AND user_id = %s AND project_id IS NULL "
+        "ORDER BY id FOR UPDATE",  # project rows are not composer rows (LUM-1040)
         (list(ids), user_id),
     )
     rows = {str(r["id"]): r for r in found}
@@ -1259,6 +1589,8 @@ def bind_for_turn(
     extractors = config.get_extractors() or {}
     for attachment_id in unbound:
         row = rows[attachment_id]
+        if row["source"] == "library":
+            continue  # a Library document is already filed; never file or unlink it
         if row["filed_at"] is not None or not row["stored_path"]:
             continue
         if row["stored_suffix"] not in extractors:
@@ -1285,6 +1617,17 @@ def bind_for_turn(
         )
 
 
+def ids_of_question(user_id: str, conversation_id: str, message_id: str) -> list[str]:
+    """The attachments on one of the member's questions, to send them again with it (LUM-1126)."""
+    rows = config.get_metadata_store().fetch_all(
+        # SCOPE-EXEMPT: chat_attachments is personal-only (no scope column); keyed to the owner.
+        "SELECT id FROM chat_attachments WHERE user_id = %s AND conversation_id = %s::uuid "
+        "AND message_id = %s::uuid AND project_id IS NULL ORDER BY created_at, id",
+        (user_id, conversation_id, message_id),
+    )
+    return [str(r["id"]) for r in rows]
+
+
 def message_attachments(
     user, conversation_id: str, message_ids: Sequence[str]
 ) -> dict[str, list[MessageAttachmentDTO]]:
@@ -1293,7 +1636,10 @@ def message_attachments(
     ``document_id`` is resolved for this reader at read time (never stored as a grant).
     ``library`` is decided in this order: removed, never filed, a visible Library document
     (kept), a dead job (failed), a pending or running job (filing), otherwise not filed (a
-    job that is done with no Library row, or a pruned job).
+    job that is done with no Library row, or a pruned job). A Library attachment
+    (``source = 'library'``, LUM-1030) is decided first: ``kept`` while its document is
+    visible to this reader, else ``removed`` (never ``not_filed``, though it has no
+    ``filed_at``).
     """
     if not message_ids:
         return {}
@@ -1303,7 +1649,7 @@ def message_attachments(
     # SCOPE-EXEMPT: chat_attachments is personal-only (no scope column); keyed to the owner.
     rows = ms.fetch_all(
         "SELECT a.id, a.message_id, a.original_filename, a.kind, a.stored_path, a.filed_at, "
-        "a.removed_from_library, j.status AS job_status "
+        "a.removed_from_library, a.source, a.document_id, j.status AS job_status "
         "FROM chat_attachments a "
         "LEFT JOIN user_batch_jobs j ON j.id = a.ingest_job_id AND j.user_id = a.user_id "
         "WHERE a.user_id = %s AND a.conversation_id = %s::uuid "
@@ -1321,12 +1667,24 @@ def message_attachments(
             docs = resolve_citation_documents(user, keys)
         except Exception as exc:  # noqa: BLE001 - a lookup failure must not fail the chat read
             _log.warning("chat_attachment_document_lookup_failed exc=%s", type(exc).__name__)
+    visible_library: set[int] = set()
+    library_ids = [int(r["document_id"]) for r in rows if r["source"] == "library"]
+    if library_ids:
+        try:
+            visible_library = set(visible_documents(user, library_ids))
+        except Exception as exc:  # noqa: BLE001 - a failure leaves them reading "removed"
+            _log.warning("chat_attachment_document_lookup_failed exc=%s", type(exc).__name__)
     out: dict[str, list[MessageAttachmentDTO]] = {}
     for r in rows:
         doc_id = (
             docs.get((r["stored_path"], "personal", user.user_id)) if r["stored_path"] else None
         )
-        if r["removed_from_library"]:
+        if r["source"] == "library":
+            if int(r["document_id"]) in visible_library:
+                library, doc_id = "kept", int(r["document_id"])
+            else:
+                library, doc_id = "removed", None
+        elif r["removed_from_library"]:
             library, doc_id = "removed", None
         elif r["filed_at"] is None:
             library, doc_id = "not_filed", None
@@ -1345,6 +1703,7 @@ def message_attachments(
                 kind=r["kind"],
                 document_id=doc_id,
                 library=library,
+                source=r["source"],
             )
         )
     return out

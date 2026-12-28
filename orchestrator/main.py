@@ -8,6 +8,7 @@ and router includes. All endpoint logic lives in routes/.
 """
 
 import importlib.util
+import ipaddress
 import logging
 import os
 import sys
@@ -45,6 +46,8 @@ from routes.admin import router as admin_router
 from routes.admin_answer_ratings import router as admin_answer_ratings_router
 from routes.admin_apps import router as admin_apps_router
 from routes.admin_diagnostics import router as admin_diagnostics_router
+from routes.admin_family_folder import router as admin_family_folder_router
+from routes.admin_house import router as admin_house_router
 from routes.admin_integrity import router as admin_integrity_router
 from routes.admin_models import router as admin_models_router
 from routes.admin_ollama import router as admin_ollama_router
@@ -56,6 +59,12 @@ from routes.admin_system_mail import router as admin_system_mail_router
 from routes.admin_users import imports_router as admin_user_imports_router
 from routes.admin_users import router as admin_users_router
 from routes.altcha import router as altcha_router
+from routes.api_v1.house_conversation import router as house_conversation_router
+from routes.api_v1.online_activity import admin_router as online_activity_admin_router
+from routes.api_v1.online_activity import me_router as online_activity_me_router
+from routes.api_v1.speaker_identity import admin_router as speaker_identity_admin_router
+from routes.api_v1.speaker_identity import router as speaker_identity_router
+from routes.api_v1.speaker_requests import router as speaker_requests_router
 from routes.auth import router as auth_router
 from routes.capabilities import router as capabilities_router
 from routes.chat import router as chat_router
@@ -80,6 +89,7 @@ from routes.scope import router as scope_router
 from routes.setup import router as setup_router
 from routes.signals import router as signals_router
 from routes.web import router as web_router
+from services.family_folder import FamilyFolderError
 
 import config
 
@@ -87,34 +97,17 @@ _log = logging.getLogger(__name__)
 
 _FALSEY_ENV = ("false", "0", "no")
 
-# LUM-762: the legacy spelling is `ACTION_PROPOSALS_QUEUE_ENABLED`, which gated a
-# SWEEPER and never gated a queue — part of why this module read as a live queue for
-# three releases. Remove the fallback next release.
+# LUM-762: gates the stale-claim SWEEPER. `action_proposals` is not a queue.
 _PROPOSAL_SWEEPER_ENV = "ACTION_PROPOSALS_SWEEPER_ENABLED"
-_PROPOSAL_SWEEPER_ENV_LEGACY = "ACTION_PROPOSALS_QUEUE_ENABLED"
 
 
 def _proposal_sweeper_enabled(env) -> bool:
-    """Resolve the stale-claim sweeper flag, honouring the legacy spelling.
+    """Resolve the stale-claim sweeper flag. On unless set to a falsey value.
 
-    Extracted as a pure function so the env precedence is testable. Asserting it
-    through APScheduler job registration would need a lifespan harness that does
-    not exist for ANY queue in this tree, which is disproportionate to an env
-    rename — and the precedence is the part that can actually be wrong.
+    A pure function so the default and the parsing are testable without a lifespan
+    harness for APScheduler job registration.
     """
-    raw = env.get(_PROPOSAL_SWEEPER_ENV)
-    if raw is None:
-        raw = env.get(_PROPOSAL_SWEEPER_ENV_LEGACY)
-        if raw is not None:
-            _log.warning(
-                "%s is deprecated and will be removed next release; use %s "
-                "(it gates the stale-claim sweeper, not a queue)",
-                _PROPOSAL_SWEEPER_ENV_LEGACY,
-                _PROPOSAL_SWEEPER_ENV,
-            )
-    if raw is None:
-        return True
-    return raw.lower() not in _FALSEY_ENV
+    return env.get(_PROPOSAL_SWEEPER_ENV, "true").lower() not in _FALSEY_ENV
 
 
 # Qdrant collections created on startup.
@@ -150,7 +143,7 @@ def _wire_graph_mode_handlers(graph_mode: str) -> str:
     effective_mode = graph_mode
     if graph_mode == "service":
         # The ``except ImportError`` is a leftover from when the graph modules could be
-        # stripped; both always ship since ADR 229. Removing the fallback is a separate change.
+        # stripped; both always ship since ADR 239. Removing the fallback is a separate change.
         try:
             from services.graph_query_proxy import register_query_graph_proxy
             from services.graph_webhook_dispatcher import register_core_callbacks
@@ -190,6 +183,49 @@ def _wire_graph_mode_handlers(graph_mode: str) -> str:
     return effective_mode
 
 
+def _register_weekly_quality_job(scheduler, graph_mode: str) -> None:
+    """Schedule the weekly check in Core, Sundays at DEDUP_CRON_HOUR_UTC (default 2).
+
+    Not in ``service`` mode: there the lumogis-graph service runs it on its own
+    schedule, and both would scan and write the same Postgres rows.
+    """
+    if not scheduler:  # tests run without one
+        return
+    if graph_mode == "service":
+        _log.info(
+            "Weekly KG quality maintenance NOT registered on Core "
+            "(graph_mode=service — owned by lumogis-graph service)"
+        )
+        return
+    try:
+        from services.edge_quality import run_weekly_quality_job
+    except ImportError as exc:
+        _log.warning(
+            "Weekly KG quality maintenance not scheduled — edge_quality unavailable",
+            extra={
+                "event": "weekly_quality_job_unavailable",
+                "reason": "edge_quality_import_error",
+                "exc_type": type(exc).__name__,
+            },
+        )
+        return
+    hour = config.get_dedup_cron_hour_utc()
+    scheduler.add_job(
+        run_weekly_quality_job,
+        trigger="cron",
+        day_of_week="sun",
+        hour=hour,
+        minute=0,
+        id="weekly_quality_maintenance",
+        name="Weekly KG quality maintenance",
+        replace_existing=True,
+        misfire_grace_time=60,
+        coalesce=True,
+        max_instances=1,
+    )
+    _log.info("Weekly quality maintenance job registered (Sunday %02d:00 UTC)", hour)
+
+
 def _bind_host_is_loopback(host: str) -> bool:
     """Classify ``LUMOGIS_BIND_HOST`` for the exposure guard (LUM-473 Chunk A).
 
@@ -207,8 +243,6 @@ def _bind_host_is_loopback(host: str) -> bool:
     the container binds ``0.0.0.0`` (host port-mapping, not the container bind,
     decides real exposure) — see the plan's Docker no-regression note.
     """
-    import ipaddress
-
     h = host.strip()
     if not h or h.lower() == "localhost":
         return True
@@ -241,6 +275,45 @@ def _run_post_bootstrap_default_user_remap() -> None:
     db_default_user_remap.run_post_bootstrap_safely("post-bootstrap")
 
 
+# Settings Core read only while sign-in was off (LUM-31), with where each lives now.
+_RETIRED_SIGN_IN_OFF_SETTINGS: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("MCP_AUTH_TOKEN",), "create a token for each AI tool in Settings"),
+    (("EMAIL_IMAP_HOST", "EMAIL_IMAP_USERNAME"), "connect the mailbox in Settings"),
+    (("CALENDAR_CALDAV_URL",), "connect the calendar in Settings"),
+    (("NTFY_TOPIC", "NTFY_TOKEN"), "set ntfy up in Settings"),
+    (("PAPERLESS_BASE_URL", "PAPERLESS_TOKEN"), "connect Paperless in Settings"),
+)
+
+
+def _warn_retired_sign_in_off() -> None:
+    """Tell an install that ran without sign-in what changed (LUM-31).
+
+    Logs names of settings only, never a value. Silent when the environment
+    already asked for sign-in.
+    """
+    from auth import env_asks_for_sign_in
+    from services.llm_connector_map import LLM_CONNECTOR_BY_ENV
+
+    if env_asks_for_sign_in():
+        return
+    if os.environ.get("AUTH_ENABLED", "").strip():
+        _log.warning(
+            "AUTH_ENABLED in .env is ignored: Lumogis always asks for sign-in now. "
+            "See docs/deployment/upgrading.md."
+        )
+    retired = _RETIRED_SIGN_IN_OFF_SETTINGS + (
+        (tuple(sorted(LLM_CONNECTOR_BY_ENV)), "save the key in Settings"),
+    )
+    for names, instead in retired:
+        present = [name for name in names if os.environ.get(name, "").strip()]
+        if present:
+            _log.warning(
+                "%s in .env worked only without sign-in and is no longer used: %s.",
+                ", ".join(present),
+                instead,
+            )
+
+
 def _enforce_auth_consistency() -> None:
     """Refuse to boot when the env contradicts the users table.
 
@@ -255,17 +328,17 @@ def _enforce_auth_consistency() -> None:
     Refusal conditions, all raising ``RuntimeError`` (which crashes the FastAPI
     startup and exits the container):
 
-    * ``AUTH_ENABLED=false`` AND ``users`` has more than one row — the
-      operator is in dev mode but has provisioned multiple accounts. We
-      refuse so the wrong mental model doesn't silently succeed.
-    * ``AUTH_ENABLED=true`` AND ``users`` is empty — LUM-981: this is no longer
-      a refusal by itself. With no bootstrap env, Core boots into the setup
-      state and the first visitor creates the admin. It still refuses when the
+    * ``users`` is empty — LUM-981: this is no longer a refusal by itself. With
+      no bootstrap env, Core boots into the setup state and the first visitor
+      creates the admin. It still refuses when the
       ``instance_setup`` table is missing (migration 085 did not apply), when
       setup was completed but no user remains, or when the bootstrap env is set
       but produced no user.
 
-    With ``AUTH_ENABLED=true`` it also refuses a missing or placeholder
+    Users without one enabled admin only log a WARNING that names the way back in
+    (LUM-31). (The sign-in-off refusals below are reached by unit tests only.)
+
+    It also refuses a missing or placeholder
     ``AUTH_SECRET`` or ``LUMOGIS_CREDENTIAL_KEY[S]``, and (LUM-885) a missing
     or placeholder refresh secret, or one equal to ``AUTH_SECRET``. The compose
     entrypoint generates each of these on first start, so the refusal is a
@@ -330,7 +403,7 @@ def _enforce_auth_consistency() -> None:
     if enabled and n == 0:
         if state is BootState.BLOCKED_NO_MIGRATION:
             raise RuntimeError(
-                "AUTH_ENABLED=true but the instance_setup table is missing: "
+                "The instance_setup table is missing: "
                 "database migration 085 did not apply. Check the migration lines "
                 "above, fix the cause, and restart."
             )
@@ -343,11 +416,18 @@ def _enforce_auth_consistency() -> None:
             )
         if state is not BootState.OPEN:
             raise RuntimeError(
-                "AUTH_ENABLED=true but users table is empty and no bootstrap admin "
+                "The users table is empty and no bootstrap admin "
                 "was created. Set LUMOGIS_BOOTSTRAP_ADMIN_EMAIL and "
                 "LUMOGIS_BOOTSTRAP_ADMIN_PASSWORD (>=12 chars) in .env and restart."
             )
         # OPEN: continue to the secret checks; the first visitor creates the admin.
+
+    if enabled and n > 0 and users_svc.count_admins() == 0:
+        _log.warning(
+            "No enabled admin account is left, so nobody can manage this Lumogis. "
+            "Run: docker compose exec orchestrator python -m scripts.reset_password "
+            "--email <address> --make-admin, then restart."
+        )
 
     if enabled:
         # AUTH_SECRET hardening (post-/verify-plan follow-up): the orchestrator
@@ -360,7 +440,7 @@ def _enforce_auth_consistency() -> None:
         secret = os.environ.get("AUTH_SECRET", "").strip()
         if secret in _PLACEHOLDER_KEYS:
             raise RuntimeError(
-                "AUTH_ENABLED=true but AUTH_SECRET is unset or a placeholder — "
+                "AUTH_SECRET is unset or a placeholder — "
                 "refusing to boot. The entrypoint generates AUTH_SECRET on first "
                 "start and saves it in .env, so this means it could not (a "
                 "read-only .env, or Core was started without the entrypoint). "
@@ -386,7 +466,7 @@ def _enforce_auth_consistency() -> None:
             else:
                 source = "neither LUMOGIS_JWT_REFRESH_SECRET nor JWT_REFRESH_SECRET is set"
             raise RuntimeError(
-                "AUTH_ENABLED=true but the refresh secret is unusable (%s) — "
+                "The refresh secret is unusable (%s) — "
                 "refusing to boot. Set a real refresh secret that differs from "
                 "AUTH_SECRET, for example `openssl rand -hex 32`, as "
                 "JWT_REFRESH_SECRET (or LUMOGIS_JWT_REFRESH_SECRET) in .env, then "
@@ -396,7 +476,7 @@ def _enforce_auth_consistency() -> None:
             )
         if hmac.compare_digest(refresh.encode("utf-8"), secret.encode("utf-8")):
             raise RuntimeError(
-                "AUTH_ENABLED=true but the refresh secret equals AUTH_SECRET — "
+                "The refresh secret equals AUTH_SECRET — "
                 "refusing to boot. A refresh token must not verify as an access "
                 "token. Set a distinct JWT_REFRESH_SECRET (or "
                 "LUMOGIS_JWT_REFRESH_SECRET), for example `openssl rand -hex 32`, "
@@ -428,7 +508,7 @@ def _enforce_auth_consistency() -> None:
         )
         if cred_keys in _PLACEHOLDER_KEYS:
             raise RuntimeError(
-                "AUTH_ENABLED=true but LUMOGIS_CREDENTIAL_KEY[S] is unset or a "
+                "LUMOGIS_CREDENTIAL_KEY[S] is unset or a "
                 "placeholder — refusing to boot. The entrypoint generates "
                 "LUMOGIS_CREDENTIAL_KEY on first start and saves it in .env, so "
                 "this means it could not (a read-only .env, or Core was started "
@@ -637,6 +717,13 @@ async def lifespan(app: FastAPI):
     # `users` table exists. Order is intentional: bootstrap creates the
     # admin from env (idempotent — no-op if any user exists), then the
     # gate refuses to boot when env contradicts the live table.
+    # Before the bootstrap admin: with one, a new home would look like an existing one.
+    try:
+        from services import standard_model
+
+        standard_model.load_or_decide()
+    except Exception:
+        _log.exception("Loading the standard model failed")
     try:
         from services.users import bootstrap_if_empty
 
@@ -645,6 +732,7 @@ async def lifespan(app: FastAPI):
         _log.exception("Bootstrap admin creation hit an unexpected error")
     _run_post_bootstrap_default_user_remap()
     _enforce_auth_consistency()
+    _warn_retired_sign_in_off()
     _run_credential_key_check()
     # LUM-970: refuse to boot when a data folder that held data is no longer
     # mounted. Before the embedder, plugins, ensure_stop_entities_file, the
@@ -832,7 +920,7 @@ async def lifespan(app: FastAPI):
             replace_existing=True,
         )
 
-    if inbox_mode == "poll":
+    if inbox_mode in ("event", "poll"):
         schedule_inbox_poll()
 
     from signals import start_all as start_signal_monitors
@@ -858,9 +946,51 @@ async def lifespan(app: FastAPI):
     except Exception:
         _log.exception("secure address: start-up resume failed")
 
+    # LUM-907 — Home Assistant speakers: delete idle voice-conversation copies and move
+    # finished or old approval requests along, every minute, whether or not anyone
+    # speaks (a purge that ran only on traffic would keep last night's words until the next turn).
+    from services.speaker import store as speaker_store
+
+    scheduler.add_job(
+        speaker_store.purge_tick,
+        trigger="interval",
+        seconds=60,
+        id="speaker_purge",
+        name="Speaker purge",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
+
+    # LUM-1111 — speaker identification: the log keeps 30 days.
+    from services.speaker import identity_log as speaker_identity_log
+
+    scheduler.add_job(
+        speaker_identity_log.prune,
+        trigger="interval",
+        hours=1,
+        id="speaker_identity_prune",
+        name="Speaker identification log prune",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
+
+    # LUM-56 — web search: copy SearXNG's settings into its config volume. Fail-soft.
+    from services import web_search_setup
+
+    web_search_setup.write_searxng_settings()
+
     from services.egress_deny_tail import start as start_egress_deny_tail
 
     start_egress_deny_tail()
+
+    # LUM-928: on an install that ran without sign-in, move LLM keys from plaintext
+    # app_settings into the encrypted system tier. Before sync_librechat("Core start") so the first
+    # LibreChat config already sees them. Fail-open.
+    from services.llm_key_migration import move_legacy_llm_keys
+
+    move_legacy_llm_keys()
 
     # Register SSE hook callbacks and notification dispatcher.
     from services.notifications.migrate_webpush_prefs import reset_notify_on_signals_for_consent
@@ -873,11 +1003,6 @@ async def lifespan(app: FastAPI):
     from services.notifications.dispatcher import register_hook_listeners
 
     register_hook_listeners()
-
-    # LUM-645: opt-in mailbox-organization go-forward hook.
-    from services import email_organize
-
-    email_organize.register_hooks()
 
     register_sse_hooks()
 
@@ -913,6 +1038,14 @@ async def lifespan(app: FastAPI):
         compose_freshness()
     except Exception:  # noqa: BLE001 - advisory check must not break startup
         _log.exception("compose freshness check failed")
+
+    # LUM-1088: a run that finished while no admin had the page open is still audited.
+    try:
+        from services import app_update
+
+        app_update.audit_finished_run()
+    except Exception:  # noqa: BLE001 - audit catch-up must not break startup
+        _log.warning("in-app update: audit catch-up failed", exc_info=True)
 
     # LUM-728 — notice the reverse ordering: paperless connected AFTER a mailbox
     # already has filing rules, which the rule-creation gate can never catch.
@@ -1189,6 +1322,48 @@ async def lifespan(app: FastAPI):
             "Purge reconciliation sweeper registered (interval=%ds)", PURGE_SWEEPER_INTERVAL_SECONDS
         )
 
+        from services.document_purge import sweep_document_purges
+
+        def _document_purge_sweep() -> None:
+            try:
+                sweep_document_purges()
+            except Exception:
+                _log.exception("document_purge_sweep failed")
+
+        scheduler.add_job(
+            _document_purge_sweep,
+            trigger="interval",
+            seconds=PURGE_SWEEPER_INTERVAL_SECONDS,
+            id="document_purge_sweep",
+            name="Partial document purge sweeper",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+        )
+
+    if scheduler:
+        # LUM-188: finish deleting an account in a store that was down at the time, and
+        # catch what a job already running at the deletion wrote afterwards.
+        from services.user_erasure import SWEEP_INTERVAL_SECONDS as ERASURE_SWEEP_SECONDS
+        from services.user_erasure import sweep_erasures
+
+        def _member_erasure_sweep() -> None:
+            try:
+                sweep_erasures()
+            except Exception:
+                _log.exception("member_erasure_sweep failed")
+
+        scheduler.add_job(
+            _member_erasure_sweep,
+            trigger="interval",
+            seconds=ERASURE_SWEEP_SECONDS,
+            id="member_erasure_sweep",
+            name="Account deletion sweep",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+        )
+
     # LUM-1017: files attached in a chat. A read that was running when the process stopped
     # lost its reader (one process, LUM-832), so those rows are marked interrupted once at
     # start-up; the sweep deletes attachments that were never sent after 24 h.
@@ -1284,9 +1459,12 @@ async def lifespan(app: FastAPI):
     _graph_mode = _wire_graph_mode_handlers(config.read_graph_mode_from_env())
     config.set_effective_graph_mode_for_process(_graph_mode)
 
-    # STT‑1 optional speech-to-text — ping adapter when enabled (never fatal).
+    # Speech engines: STT‑1 speech-to-text, then (LUM-1042) text-to-speech. Both live in the
+    # one Speaches container. Never fatal, except a bad STT setting.
+    _speech_engines_on = False
     try:
         if config.get_stt_backend() != "none":
+            _speech_engines_on = True
             stt = config.get_speech_to_text()
             if stt is None:
                 _log.warning("STT: backend reports non-none but adapter is None — check env")
@@ -1294,15 +1472,37 @@ async def lifespan(app: FastAPI):
                 _log.info("STT ping OK (%s)", type(stt).__name__)
             else:
                 _log.warning("STT ping failed (%s)", type(stt).__name__)
-            # LUM-995: install the speech model if the sidecar lacks it (background,
-            # never blocks start-up, never fatal).
-            from services import stt_model_readiness
-
-            stt_model_readiness.start(scheduler)
     except RuntimeError:
         raise
     except Exception as exc:
         _log.warning("STT startup ping skipped: %s", exc)
+
+    # A bad TTS setting switches the home voice off (one ERROR naming the variable, never
+    # its value) and Core boots: an optional voice must not take chat and Library down.
+    try:
+        if config.get_tts_backend() != "none":
+            _speech_engines_on = True
+            tts = config.get_text_to_speech()
+            if tts is None:
+                _log.warning("TTS: backend reports non-none but adapter is None — check env")
+            elif tts.ping():
+                _log.info("TTS ping OK (%s)", type(tts).__name__)
+            else:
+                _log.warning("TTS ping failed (%s)", type(tts).__name__)
+    except RuntimeError as exc:
+        config._tts_config_error_once(config.tts_config_error_env(exc))
+    except Exception as exc:
+        _log.warning("TTS startup ping skipped: %s", type(exc).__name__)
+
+    # LUM-995 / LUM-1042: install the speech and voice models if the sidecar lacks them
+    # (background, never blocks start-up, never fatal).
+    if _speech_engines_on:
+        try:
+            from services import stt_model_readiness
+
+            stt_model_readiness.start(scheduler)
+        except Exception as exc:
+            _log.warning("Speech model readiness start skipped: %s", type(exc).__name__)
 
     # LUM-1009: download the Ollama models in the background (search model first); the
     # entrypoint no longer pulls them. Never fatal: a failed start goes back to idle.
@@ -1344,48 +1544,8 @@ async def lifespan(app: FastAPI):
     else:
         _log.info("Capability registry: no CAPABILITY_SERVICE_URLS configured")
 
-    # KG Quality Pass 3: weekly edge-quality + corpus constraint maintenance job.
-    # Runs Sunday 02:00 UTC (or DEDUP_CRON_HOUR_UTC, default 2).
-    # Only scheduled when graph mode is `inprocess` — otherwise the job is owned
-    # by the lumogis-graph service's own APScheduler (in `service` mode) or
-    # not run at all (in `disabled` mode). Without this guard, both Core AND
-    # the KG service would scan the same Postgres rows and double-write
-    # `edge_scores` / `graph_projected_at`.
-    # Also guarded with `if scheduler:` to avoid crashes in test environments.
-    if scheduler and _graph_mode == "inprocess":
-        try:
-            from services.edge_quality import run_weekly_quality_job as _run_weekly_quality_job
-        except ImportError as exc:
-            _log.warning(
-                "Weekly KG quality maintenance not scheduled — edge_quality unavailable",
-                extra={
-                    "event": "weekly_quality_job_unavailable",
-                    "reason": "edge_quality_import_error",
-                    "exc_type": type(exc).__name__,
-                },
-            )
-        else:
-            _wq_hour = config.get_dedup_cron_hour_utc()
-            scheduler.add_job(
-                _run_weekly_quality_job,
-                trigger="cron",
-                day_of_week="sun",
-                hour=_wq_hour,
-                minute=0,
-                id="weekly_quality_maintenance",
-                name="Weekly KG quality maintenance",
-                replace_existing=True,
-                misfire_grace_time=60,
-                coalesce=True,
-                max_instances=1,
-            )
-            _log.info("Weekly quality maintenance job registered (Sunday %02d:00 UTC)", _wq_hour)
-    elif scheduler and _graph_mode != "inprocess":
-        _log.info(
-            "Weekly KG quality maintenance NOT registered on Core "
-            "(graph_mode=%s — owned by lumogis-graph service)",
-            _graph_mode,
-        )
+    # KG Quality Pass 3: weekly edge quality, constraint checks and duplicate search.
+    _register_weekly_quality_job(scheduler, _graph_mode)
 
     # Capability registry refresh + health probe jobs run regardless of
     # graph mode — they discover and probe ALL out-of-process capability
@@ -1430,6 +1590,40 @@ async def lifespan(app: FastAPI):
         )
         _log.info("Capability service health probe job registered (every 60 seconds)")
 
+        # LUM-1186: renew search vectors another embedding behaviour made.
+        from datetime import datetime
+        from datetime import timedelta
+        from datetime import timezone
+
+        from services import search_refresh
+
+        scheduler.add_job(
+            search_refresh.tick,
+            args=[app.state],
+            trigger="interval",
+            minutes=5,
+            next_run_time=datetime.now(timezone.utc) + timedelta(minutes=2),
+            id="search_refresh",
+            name="Search index renewal",
+            replace_existing=True,
+            misfire_grace_time=60,
+            coalesce=True,
+            max_instances=1,
+        )
+
+        # LUM-1206: mail stored before subjects were decoded. Once per start.
+        from services import mail_text_repair
+
+        scheduler.add_job(
+            mail_text_repair.repair_stored_mail_text,
+            trigger="date",
+            run_date=datetime.now(timezone.utc) + timedelta(minutes=2),
+            id="mail_text_repair",
+            name="Readable mail subjects",
+            replace_existing=True,
+            misfire_grace_time=None,  # a busy start must not drop it
+        )
+
         if not getattr(app.state, "embedding_ready", False):
             scheduler.add_job(
                 _embedding_readiness_retry_tick,
@@ -1460,7 +1654,7 @@ async def lifespan(app: FastAPI):
     # work, but TestClient(main.app) starts a fresh lifespan per test —
     # rebuilding makes both paths identical and keeps the production code
     # equally simple. The cost is ~1ms.
-    if mcp_server.mcp is not None and _mcp_mount_route is not None:
+    if mcp_server.is_serving() and _mcp_mount_route is not None:
         try:
             fresh = mcp_server.build_fastmcp()
             mcp_server.mcp = fresh
@@ -1474,6 +1668,8 @@ async def lifespan(app: FastAPI):
             _log.warning("MCP session manager failed to start: %s", exc)
     else:
         app.state.mcp_run_cm = None
+        if not config.is_mcp_enabled():
+            _log.info("MCP server switched off (LUMOGIS_MCP_ENABLED)")
 
     _log.info("Startup complete")
     yield
@@ -1559,6 +1755,15 @@ def _pool_exhausted(request: Request, exc: PoolExhaustedError) -> JSONResponse:
     )
 
 
+@app.exception_handler(FamilyFolderError)
+def _family_folder_refused(request: Request, exc: FamilyFolderError) -> JSONResponse:
+    """One answer for every route that shares, unshares or deletes a document (LUM-891)."""
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"detail": {"error": exc.code, "message": exc.message}},
+    )
+
+
 def _embedding_readiness_retry_tick(app: FastAPI, scheduler) -> None:
     """15 s job: activate the embedder, then enqueue the first library scan once.
 
@@ -1612,6 +1817,16 @@ def _library_resync_on_start() -> bool:
     )
 
 
+def _client_is_loopback(request: Request) -> bool:
+    """True when the caller is on this machine (fails closed on anything else)."""
+    try:
+        addr = ipaddress.ip_address(request.client.host if request.client else "")
+    except ValueError:
+        return False
+    mapped = getattr(addr, "ipv4_mapped", None)
+    return (mapped or addr).is_loopback
+
+
 @app.post("/bundled/start-library-index")
 def bundled_start_library_index(request: Request) -> dict[str, str]:
     """First-run wizard step — enqueue the first bulk ``ingest_folder`` scan.
@@ -1621,6 +1836,9 @@ def bundled_start_library_index(request: Request) -> dict[str, str]:
     """
     if not _library_index_deferred():
         raise HTTPException(status_code=404, detail="not_available")
+    # The path bypasses auth, so this check is its only gate (LUM-914).
+    if not _client_is_loopback(request):
+        raise HTTPException(status_code=403, detail="loopback_only")
     if not getattr(request.app.state, "embedding_ready", False):
         raise HTTPException(status_code=503, detail="embedding_not_ready")
     from services.ingest import enqueue_initial_ingest_scan
@@ -1634,8 +1852,7 @@ def bundled_start_library_index(request: Request) -> dict[str, str]:
 def healthz(request: Request) -> dict[str, str]:
     """Minimal liveness — no JWT (see ``auth._AUTH_BYPASS_PREFIXES``).
 
-    Docker healthchecks cannot send a Bearer; ``/admin/health`` requires auth
-    when ``AUTH_ENABLED=true``.
+    Docker healthchecks cannot send a Bearer; ``/admin/health`` requires auth.
     """
     from services.index_bootstrap import index_bootstrap_status
     from services.ingest import watcher_status
@@ -1664,6 +1881,7 @@ app.include_router(setup_router)
 app.include_router(password_reset_router)
 app.include_router(altcha_router)
 app.include_router(admin_system_mail_router)
+app.include_router(admin_house_router)
 app.include_router(admin_secure_address_router)
 app.include_router(secure_address_public_router)
 app.include_router(admin_users_router)
@@ -1677,11 +1895,18 @@ app.include_router(connector_credentials_admin_router)
 app.include_router(connector_credentials_household_admin_router)
 app.include_router(connector_credentials_system_admin_router)
 app.include_router(admin_diagnostics_router)
+app.include_router(admin_family_folder_router)
 app.include_router(admin_integrity_router)
 app.include_router(admin_ollama_router)
 app.include_router(admin_models_router)
 app.include_router(admin_apps_router)
 app.include_router(admin_answer_ratings_router)
+app.include_router(online_activity_me_router)
+app.include_router(online_activity_admin_router)
+app.include_router(house_conversation_router)
+app.include_router(speaker_requests_router)
+app.include_router(speaker_identity_router)
+app.include_router(speaker_identity_admin_router)
 app.include_router(admin_safety_router)
 app.include_router(chat_router)
 app.include_router(admin_router)
@@ -1732,7 +1957,8 @@ if mcp_server.mcp is not None:
             if isinstance(_r, _Mount) and _r.path == "/mcp":
                 _mcp_mount_route = _r
                 break
-        _log.info("MCP server mounted at /mcp (stateless HTTP, JSON responses)")
+        if config.is_mcp_enabled():
+            _log.info("MCP server mounted at /mcp (stateless HTTP, JSON responses)")
     except Exception as exc:
         _log.warning("MCP mount failed (%s) — continuing without /mcp", exc)
 else:

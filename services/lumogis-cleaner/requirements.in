@@ -1,0 +1,14 @@
+# Runtime packages of lumogis-cleaner. After a change run ./lock.sh.
+# torch is installed by the Dockerfile from PyTorch's CPU index; its version stands here as well so
+# that the other packages are resolved for it.
+torch==2.9.1
+gliner2==2.2.0
+presidio-analyzer==2.2.366
+spacy==3.8.21
+en-core-web-lg @ https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-3.8.0/en_core_web_lg-3.8.0-py3-none-any.whl
+de-core-news-lg @ https://github.com/explosion/spacy-models/releases/download/de_core_news_lg-3.8.0/de_core_news_lg-3.8.0-py3-none-any.whl
+transformers==5.25.0
+pydantic
+regex
+starlette
+uvicorn

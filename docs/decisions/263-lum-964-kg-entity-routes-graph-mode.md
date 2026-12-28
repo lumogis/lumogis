@@ -5,7 +5,9 @@
 **Last updated:** 2026-11-16
 **Decided by:** claude-opus-5-5 (exploration (LUM-964)); the `es.user_id` filter decided in the LUM-964 plan self-review
 **Finalised by:** verification 2026-11-16 (claude-opus-5-5)
-**Related:** [ADR 035](035-kg-graph-proxy-service-bearer-fail-closed.md) (`GRAPH_MODE=service` fail-closed wiring), [ADR 229](229-lum-855-kg-agpl-relicence.md) (Knowledge Graph is AGPL and public), [ADR 155](155-lum-157-document-content-projection.md) (shared projections); LUM-938, LUM-161
+**Related:** [ADR 035](035-kg-graph-proxy-service-bearer-fail-closed.md) (`GRAPH_MODE=service` fail-closed wiring), ADR 229 (Knowledge Graph is AGPL and public), [ADR 155](155-lum-157-document-content-projection.md) (shared projections); LUM-938, LUM-161
+
+ADR 229 is kept outside this repository; [ADR 239](239-lum-855-kg-publication-as-built.md) says what shipped.
 
 ## Context
 
@@ -55,3 +57,4 @@ The guard was added in LUM-44 Phase 0 (`dabb49b0`, 2026-04-23) as a placeholder 
 - 2026-11-16: `/related` cross-member question settled in the plan self-review: add the `es.user_id` filter
 - 2026-11-16: Finalised by verification — implementation confirmed decision
 - 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-25: links to ADR 229 became plain text; that record is no longer in this repository (no change to the decision).

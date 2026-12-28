@@ -162,7 +162,7 @@ def _assert_test_checkout(repo_root: Path) -> None:
 
     The parity stack mounts this checkout at /project read-write and several
     services read its `.env`; from a household checkout that is real secrets and
-    data on an auth-off stack.
+    data.
     """
     env = _parse_env_file(repo_root / ".env")
     template = _parse_env_file(repo_root / "config" / "test.env.example")
@@ -202,10 +202,23 @@ def _ingest(url: str) -> None:
     deliberately sits OUTSIDE /data because the base compose mounts the
     host data root at /data:ro, which prevents creating sub-mountpoints
     inside it.
+
+    Admin-only, so it signs in as the test template's bootstrap admin.
     """
     import urllib.request
 
-    req = urllib.request.Request(f"{url.rstrip('/')}/ingest", method="POST")
+    from _smoke_auth import login_access_token
+
+    # `make test-graph-parity` does not export .env; it is the test template (checked above).
+    for key, value in _parse_env_file(REPO_ROOT / ".env").items():
+        if key.startswith("LUMOGIS_WEB_SMOKE_") or key == "LUMOGIS_PUBLIC_ORIGIN":
+            os.environ.setdefault(key, value)
+    token = login_access_token(url.rstrip("/"))
+    req = urllib.request.Request(
+        f"{url.rstrip('/')}/ingest",
+        method="POST",
+        headers={"Authorization": f"Bearer {token}"},
+    )
     with urllib.request.urlopen(req, timeout=INGEST_TIMEOUT_S) as resp:
         assert resp.status in (200, 202), f"ingest returned HTTP {resp.status}"
 
@@ -414,7 +427,7 @@ def _run_phase(
     try:
         _compose_down(env)
         _compose_up(env, include_graph_service=graph_service)
-        _wait_for_http(f"{CORE_URL}/")
+        _wait_for_http(f"{CORE_URL}/healthz")
         if graph_service:
             _wait_for_http(f"{KG_URL}/health")
         _ingest(CORE_URL)

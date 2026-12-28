@@ -24,10 +24,11 @@ from tests._fakes import _matches_qdrant_filter
 from tests.helpers.document_fixtures import require_module
 from tests.helpers.ingest_harness import Harness
 
+from services import inbox_look
 from services import ingest as ing
 
 USER = "alice"
-EXISTING_V1 = {"file_hash": "same", "chunk_count": 3, "ingest_version": 1}
+EXISTING_V1 = {"id": 7, "file_hash": "same", "chunk_count": 3, "ingest_version": 1}
 
 
 def _txt(tmp_path, text="hello world", name="a.txt"):
@@ -117,7 +118,7 @@ def test_upsert_runs_before_prune(monkeypatch, tmp_path):
     last_upsert = max(i for i, k in enumerate(kinds) if k == "upsert")
     first_delete = min(i for i, k in enumerate(kinds) if k.startswith("delete"))
     assert kinds.index("embed") < kinds.index("upsert") and last_upsert < first_delete
-    assert kinds.count("delete_where") == 2
+    assert kinds.count("delete_where") == 3
 
     # external documents and email attachments use the same order
     h = Harness(monkeypatch, existing=None)
@@ -334,8 +335,13 @@ def test_inbox_failure_still_quarantines(monkeypatch, tmp_path):
     monkeypatch.setattr(ing, "_quarantine_inbox_file", lambda *a, **k: quarantined.append(k))
     monkeypatch.setattr(ing, "wait_for_stable_file", lambda *a, **k: True)
     monkeypatch.setattr(ing, "ingest_file", MagicMock(side_effect=ValueError("corrupt")))
-    assert ing._ingest_file_safe(str(f), user_id=USER, containment_root=root, source="poll") is None
-    assert len(quarantined) == 1
+    monkeypatch.setattr(inbox_look, "QUARANTINE_AFTER_S", 0)
+    for n in (0, 0, 1):  # only the third failure moves the file (LUM-1189)
+        assert (
+            ing._ingest_file_safe(str(f), user_id=USER, containment_root=root, source="poll")
+            is None
+        )
+        assert len(quarantined) == n
 
 
 def _oversized_png(root):
@@ -389,8 +395,10 @@ def test_inbox_when_image_over_pixel_cap_then_quarantined_with_plain_reason(monk
     quarantined = []
     monkeypatch.setattr(ing, "_quarantine_inbox_file", lambda *a, **k: quarantined.append(k))
     monkeypatch.setattr(ing, "wait_for_stable_file", lambda *a, **k: True)
-    res = ing._ingest_file_safe(str(huge), user_id=USER, containment_root=root, source="poll")
-    assert res is None
+    monkeypatch.setattr(inbox_look, "QUARANTINE_AFTER_S", 0)
+    for _ in range(3):
+        res = ing._ingest_file_safe(str(huge), user_id=USER, containment_root=root, source="poll")
+        assert res is None
     (call,) = quarantined
     assert call["reason"].startswith("ImageTooLarge: image is 10000 by 5000 pixels")
 
@@ -576,7 +584,7 @@ def test_reread_chain_with_ollama_down_ends(monkeypatch, tmp_path, chain, caplog
     assert any("transient=" in r.message and r.levelno == logging.WARNING for r in caplog.records)
 
 
-def test_reread_slice_without_flag_ignores_clock(monkeypatch, tmp_path, chain):
+def test_first_scan_is_sliced_and_its_continuation_stays_plain(monkeypatch, tmp_path, chain):
     clock, jobs, scan = chain
     root = _make_tree(tmp_path, 3)
 
@@ -586,7 +594,9 @@ def test_reread_slice_without_flag_ignores_clock(monkeypatch, tmp_path, chain):
 
     monkeypatch.setattr(ing, "_ingest_file_safe", slow)
     stats = ing.ingest_folder(str(root), user_id=USER)
-    assert stats.ingested == 3 and jobs == []
+    assert stats.ingested == 1
+    (job,) = jobs
+    assert job["payload"]["reread_older"] is False and job["payload"]["resume_after"]
 
 
 def test_none_results_that_are_not_transient_do_not_warn(monkeypatch, tmp_path, chain, caplog):
@@ -649,13 +659,14 @@ def test_partial_ocr_never_replaces_a_complete_old_index(monkeypatch, tmp_path):
     # a CHANGED file with some readable pages is still indexed, below the current version
     h = Harness(
         monkeypatch,
-        existing={"file_hash": "old", "chunk_count": 3, "ingest_version": 2},
+        existing={"id": 7, "file_hash": "old", "chunk_count": 3, "ingest_version": 2},
         extractors={".txt": partial},
     )
     res = ing.ingest_file(path, user_id=USER)
     assert not res.skipped and res.chunk_count >= 1
-    ((sql, params),) = [w for w in h.file_index_writes() if w[0].startswith("insert")]
-    assert params[-2:] == (1, True)
+    ((sql, params),) = h.file_index_writes()
+    assert sql.startswith("update file_index set file_hash")  # by id: a re-read
+    assert params[-3:] == (1, True, 7)
 
 
 # ── a failed extraction never drops a document's links (LUM-977 step 4) ──────
@@ -689,3 +700,24 @@ def test_document_reingest_failure_keeps_links(monkeypatch, caplog):
     assert removed == [] and touched == []
     assert seen == {"strict": True}
     assert "secret words" not in caplog.text
+
+
+def test_reread_of_a_document_from_before_sign_in_leaves_one_point_per_chunk(monkeypatch, tmp_path):
+    """The points moved to the account but kept the ids of the ``default`` user (LUM-31)."""
+    h = Harness(monkeypatch, existing=dict(EXISTING_V1), extractors={".txt": lambda p: "hello"})
+    path = _txt(tmp_path)
+    _same_hash(monkeypatch, path)
+    _patch_chunks(monkeypatch, 3)
+    for i in range(3):
+        h.vs.upsert(
+            "documents",
+            document_chunk_point_id("default", path, i),
+            [0.0, 1.0],
+            {"file_path": path, "chunk_index": i, "user_id": USER, "scope": "personal"},
+        )
+
+    ing.ingest_file(path, user_id=USER, reread_older=True)
+
+    assert sorted(p["id"] for p in h.vs.points()) == sorted(
+        document_chunk_point_id(USER, path, i) for i in range(3)
+    )

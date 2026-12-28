@@ -70,9 +70,25 @@ def test_kg_verify_still_rejects_bad_signature_and_expired():
     assert auth._verify_token(expired) is None
 
 
-def _mgm_client() -> TestClient:
+def _probe_client() -> TestClient:
+    """Test-local app: the real middleware in front of two stub routes.
+
+    `_requires_admin` decides by path and method only, so the stub paths
+    exercise the same branches as the real `/kg/*` and `/graph/*` routes
+    without a handler that needs Postgres or FalkorDB.
+    """
     from auth import auth_middleware
-    from routes.mgm import router
+    from fastapi import APIRouter
+
+    router = APIRouter()
+
+    @router.get("/kg/probe")
+    def _kg_probe():
+        return {"ok": True}
+
+    @router.get("/graph/probe")
+    def _graph_probe():
+        return {"ok": True}
 
     app = FastAPI()
     app.middleware("http")(auth_middleware)
@@ -80,48 +96,13 @@ def _mgm_client() -> TestClient:
     return TestClient(app)
 
 
-def test_kg_mgm_rejects_refresh_typed_bearer():
-    client = _mgm_client()
+def test_kg_admin_rejects_refresh_typed_bearer():
+    client = _probe_client()
 
-    # Negative control: the same claims typed as access reach /mgm.
-    ok = client.get("/mgm", headers={"Authorization": f"Bearer {_token(typ='access')}"})
+    # Negative control: the same claims typed as access reach the route.
+    ok = client.get("/kg/probe", headers={"Authorization": f"Bearer {_token(typ='access')}"})
     assert ok.status_code == 200
 
     for bad in (_token(typ="refresh"), _token()):
-        r = client.get("/mgm", headers={"Authorization": f"Bearer {bad}"})
+        r = client.get("/kg/probe", headers={"Authorization": f"Bearer {bad}"})
         assert r.status_code == 401
-
-
-def test_graph_assets_require_admin():
-    """/graph/assets/* shares the page's admin gate (LUM-941)."""
-    client = _mgm_client()
-    path = "/graph/assets/alpine-3.14.8.min.js"
-
-    def _get(tok):
-        headers = {"Authorization": f"Bearer {tok}"} if tok else {}
-        return client.get(path, headers=headers)
-
-    assert _get(None).status_code == 401
-    assert _get(_token(typ="refresh")).status_code == 401
-    assert _get(_token(typ="access", role="user")).status_code == 403
-    ok = _get(_token(typ="access"))
-    assert ok.status_code == 200
-    assert ok.headers["content-type"].startswith("text/javascript")
-
-
-def test_requires_admin_covers_graph_assets():
-    # Superseded in breadth by test_requires_admin_real_paths (LUM-915).
-    import auth
-
-    class _Url:
-        def __init__(self, path):
-            self.path = path
-
-    class _Req:
-        def __init__(self, path, method="GET"):
-            self.url = _Url(path)
-            self.method = method
-
-    assert auth._requires_admin(_Req("/graph/assets/x")) is True
-    assert auth._requires_admin(_Req("/graph/stats")) is False
-    assert auth._requires_admin(_Req("/mgm")) is True

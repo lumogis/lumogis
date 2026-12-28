@@ -38,6 +38,7 @@ describe("MeMcpTokensView", () => {
     const fetchImpl = vi.fn(async (input: RequestInfo, init?: RequestInit) => {
       const u = String(input);
       if (u.includes("/api/v1/auth/me")) return jsonResponse(200, user);
+      if (u.includes("/api/v1/me/shell")) return jsonResponse(200, { connected_apps_on: true });
       if (u.includes("/api/v1/auth/refresh")) return jsonResponse(200, refreshBody);
       if (u.includes("/me/mcp-tokens") && init?.method === "POST")
         return jsonResponse(201, {
@@ -86,6 +87,7 @@ describe("MeMcpTokensView", () => {
     const fetchImpl = vi.fn(async (input: RequestInfo, init?: RequestInit) => {
       const u = String(input);
       if (u.includes("/api/v1/auth/me")) return jsonResponse(200, user);
+      if (u.includes("/api/v1/me/shell")) return jsonResponse(200, { connected_apps_on: true });
       if (u.includes("/api/v1/auth/refresh")) return jsonResponse(200, refreshBody);
       if (u.includes("/me/mcp-tokens") && init?.method === "POST") {
         postBodies.push(JSON.parse(String(init?.body)));
@@ -126,6 +128,57 @@ describe("MeMcpTokensView", () => {
     await userEv.click(screen.getByRole("button", { name: /^create a key$/i }));
     await waitFor(() => expect(postBodies).toHaveLength(2));
     expect(postBodies[1]).toEqual({ label: "b", scopes: ["mcp:read", "mcp:write"] });
+  });
+
+  function mountWithShell(shell: () => Response | Promise<Response>) {
+    const user = { id: "u1", email: "u@home.lan", role: "user" as const };
+    const keys = [{ id: "t1", label: "Claude Desktop", created_at: "2020-01-01T00:00:00Z", scopes: ["mcp:read"] }];
+    const fetchImpl = vi.fn(async (input: RequestInfo) => {
+      const u = String(input);
+      if (u.includes("/api/v1/auth/me")) return jsonResponse(200, user);
+      if (u.includes("/api/v1/me/shell")) return shell();
+      if (u.includes("/me/mcp-tokens")) return jsonResponse(200, keys);
+      return jsonResponse(404, {});
+    });
+    const store = new AccessTokenStore();
+    const client = new ApiClient({ tokens: store, fetchImpl: fetchImpl as unknown as typeof fetch });
+    render(
+      <AuthProvider client={client} tokens={store} skipRefreshOnMount>
+        <MeMcpTokensView />
+      </AuthProvider>,
+    );
+    return fetchImpl;
+  }
+
+  const OFF_NOTE = /Connected AI apps are switched off on this Lumogis\./;
+
+  it("while switched off: a note, the earlier keys with Revoke, and no form (LUM-1192)", async () => {
+    mountWithShell(() => jsonResponse(200, { connected_apps_on: false }));
+    expect(await screen.findByText(OFF_NOTE)).toHaveTextContent(
+      "Keys made earlier don't work, and you can remove them here.",
+    );
+    const userEv = userEvent.setup();
+    await userEv.click(await screen.findByRole("button", { name: "Actions for Claude Desktop" }));
+    expect(await screen.findByRole("menuitem", { name: "Revoke" })).toBeInTheDocument();
+    expect(screen.queryByLabelText("Key name")).toBeNull();
+    expect(screen.queryByRole("button", { name: /^create a key$/i })).toBeNull();
+  });
+
+  it("while switched on: the form and no note", async () => {
+    mountWithShell(() => jsonResponse(200, { connected_apps_on: true }));
+    expect(await screen.findByLabelText("Key name")).toBeInTheDocument();
+    expect(screen.queryByText(OFF_NOTE)).toBeNull();
+  });
+
+  it.each([
+    ["is loading", () => new Promise<Response>(() => {})],
+    ["has failed", () => jsonResponse(500, {})],
+  ])("shows neither the form nor the note while the shell %s", async (_name, shell) => {
+    const fetchImpl = mountWithShell(shell);
+    await screen.findByText("Claude Desktop");
+    await waitFor(() => expect(fetchImpl.mock.calls.some((c) => String(c[0]).includes("/me/shell"))).toBe(true));
+    expect(screen.queryByLabelText("Key name")).toBeNull();
+    expect(screen.queryByText(OFF_NOTE)).toBeNull();
   });
 
   function revokeHarness() {

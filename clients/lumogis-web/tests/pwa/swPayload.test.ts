@@ -41,6 +41,15 @@ describe("sanitizeNotificationClickUrl", () => {
     expect(sanitizeNotificationClickUrl("/me")).toBe("/");
   });
 
+  it("allows a speaker request page by its id, and nothing near it", () => {
+    const page = "/speaker/3f2b8c1e-9a4d-4e7b-8f10-2c6d5a9b1e04";
+    expect(sanitizeNotificationClickUrl(page)).toBe(page);
+    expect(sanitizeNotificationClickUrl(`${page}?x=1#y`)).toBe(page);
+    expect(sanitizeNotificationClickUrl("/speaker/x")).toBe("/");
+    expect(sanitizeNotificationClickUrl(`${page}/more`)).toBe("/");
+    expect(sanitizeNotificationClickUrl("/speaker/")).toBe("/");
+  });
+
   it("handles nullish", () => {
     expect(sanitizeNotificationClickUrl(undefined)).toBe("/");
     expect(sanitizeNotificationClickUrl(null)).toBe("/");
@@ -105,6 +114,13 @@ describe("normalizePushPayloadFromJson", () => {
     expect(normalizePushPayloadFromJson({title: "a", body: "b", url: "/approvals"}).targetPath).toBe("/approvals");
   });
 
+  it("gives a speaker request its own tag, so a later push leaves it on the phone", () => {
+    const id = "3f2b8c1e-9a4d-4e7b-8f10-2c6d5a9b1e04";
+    expect(normalizePushPayloadFromJson({ url: `/speaker/${id}` }).tag).toBe(`speaker-${id}`);
+    expect(normalizePushPayloadFromJson({ url: `/speaker/${id}`, tag: "own" }).tag).toBe("own");
+    expect(normalizePushPayloadFromJson({ url: "/settings/speakers" }).tag).toBe(PUSH_FALLBACK_TAG);
+  });
+
   it("supports optional tag string", () => {
     expect(normalizePushPayloadFromJson({title: "T", body: "B", url: "/", tag: "lumogis-approval"}).tag).toBe(
       "lumogis-approval",
@@ -129,6 +145,25 @@ describe("LUM-648 needs-you / morning-brief push — serializer↔SW wire contra
   it("clicking a needs-you push resolves to /email", () => {
     expect(sanitizeNotificationClickUrl("/email")).toBe("/email");
     expect(NOTIFICATION_ALLOWED_PATHS).toContain("/email");
+  });
+
+  it("LUM-1038: the what-went-online push keeps week and tz, and nothing else", () => {
+    expect(sanitizeNotificationClickUrl("/settings/online")).toBe("/settings/online");
+    expect(sanitizeNotificationClickUrl("/settings/online?week=1")).toBe("/settings/online?week=1");
+    expect(sanitizeNotificationClickUrl("/settings/online?week=1&tz=UTC")).toBe(
+      "/settings/online?week=1&tz=UTC",
+    );
+    expect(sanitizeNotificationClickUrl("/settings/online?week=1&tz=Europe/Berlin#x")).toBe(
+      "/settings/online?week=1&tz=Europe%2FBerlin",
+    );
+    // Anything else in the query, or a value of the wrong shape, is dropped.
+    expect(sanitizeNotificationClickUrl("/settings/online?week=2&x=1&view=household")).toBe(
+      "/settings/online",
+    );
+    expect(sanitizeNotificationClickUrl("/settings/online?tz=../../etc")).toBe("/settings/online");
+    expect(sanitizeNotificationClickUrl("/settings/online?tz=" + "A".repeat(65))).toBe("/settings/online");
+    // Other paths still lose their query.
+    expect(sanitizeNotificationClickUrl("/settings/notifications?week=1")).toBe("/settings/notifications");
   });
 
   it("a non-allowlisted deep link is still rejected", () => {

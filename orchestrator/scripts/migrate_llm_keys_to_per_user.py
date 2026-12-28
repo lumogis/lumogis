@@ -19,6 +19,13 @@ via :func:`services.llm_connector_map.effective_api_key`; the legacy
 global path becomes inert under auth-on (the route returns 422
 ``legacy_global_api_keys_disabled`` to any further ``api_keys`` writes).
 
+LUM-928: with ``AUTH_ENABLED=false``, Core itself moves these rows into the
+encrypted system tier at start-up (``services.llm_key_migration``), so on an
+install that has started this version with sign-in off the script finds
+nothing to copy; the keys are under Connected services, Whole system. It
+remains the path for an install that turns sign-in on before starting this
+version.
+
 CLI
 ---
 

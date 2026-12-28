@@ -162,7 +162,7 @@ describe("OnboardingModal", () => {
     expect(onComplete).toHaveBeenCalledTimes(1);
   });
 
-  it("the AI step hands off to AI models and finishes the tour, after the write", async () => {
+  it("the AI step hands off to Privacy and finishes the tour, after the write", async () => {
     const user = userEvent.setup();
     const onComplete = vi.fn().mockResolvedValue(undefined);
     render(
@@ -181,7 +181,7 @@ describe("OnboardingModal", () => {
     expect(screen.getByRole("heading", { name: "Local or online AI" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /Choose local or online AI — this finishes the tour/ }));
     await waitFor(() =>
-      expect(screen.getByTestId("location-probe").textContent).toBe("/settings/models"),
+      expect(screen.getByTestId("location-probe").textContent).toBe("/settings/privacy"),
     );
     expect(onComplete).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId("location-probe").dataset.fromOnboarding).toBe("true");

@@ -41,6 +41,9 @@ asserts ``token.user_id == user_id`` from the path.
 from __future__ import annotations
 
 import logging
+from datetime import datetime
+from datetime import timedelta
+from datetime import timezone
 
 from auth import get_user
 from authz import require_admin
@@ -51,11 +54,13 @@ from fastapi import Depends
 from fastapi import HTTPException
 from fastapi import Request
 from fastapi import status
+from models.mcp_token import CAPTURE_WRITE_SCOPE
 from models.mcp_token import McpTokenAdminView
 from models.mcp_token import McpTokenPublic
 from models.mcp_token import MintMcpTokenRequest
 from models.mcp_token import MintMcpTokenResponse
 
+import config
 from services import mcp_tokens as mcp_tokens_service
 from services import users as users_service
 
@@ -66,6 +71,9 @@ _log = logging.getLogger(__name__)
 # Deliberately not env-configurable — an operator-flippable default would
 # re-introduce the fail-open footgun this closes.
 _DEFAULT_MINT_SCOPES: tuple[str, ...] = ("mcp:read",)
+
+# LUM-978 — a phone key lives on a device that can be lost, so it ends by itself.
+_CAPTURE_TOKEN_LIFETIME = timedelta(days=365)
 
 
 router = APIRouter(
@@ -161,15 +169,35 @@ def mint_my_token(
     ``["mcp:read"]`` — the route NEVER mints a ``NULL`` (unrestricted) token.
     Writing requires explicitly sending ``mcp:write``. (Unrestricted/``NULL`` is
     reachable only via the internal service path, ``mcp_tokens.mint(scopes=None)``.)
+
+    LUM-978: ``["capture:write"]`` mints a phone key. It can only save notes and
+    add their photos (``POST /api/v1/captures`` and ``…/{id}/attachments``), and
+    it expires after a year. It cannot be combined with an ``mcp:`` scope.
+
+    While connected AI apps are switched off, only a phone key can be made; any
+    other request is 403 ``connected_ai_apps_off``.
     """
     caller = get_user(request)
     # LUM-531 — fresh list per call (never share the mutable default); None
     # (omitted or explicit null) ⇒ least-privilege read-only, not NULL.
     scopes = list(body.scopes) if body.scopes is not None else list(_DEFAULT_MINT_SCOPES)
+    if CAPTURE_WRITE_SCOPE not in scopes and not config.is_mcp_enabled():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "code": "connected_ai_apps_off",
+                "message": "Connected AI apps are switched off on this Lumogis.",
+            },
+        )
     internal, plaintext = mcp_tokens_service.mint(
         caller.user_id,
         body.label.strip(),
         scopes=scopes,
+        expires_at=(
+            datetime.now(timezone.utc) + _CAPTURE_TOKEN_LIFETIME
+            if CAPTURE_WRITE_SCOPE in scopes
+            else None
+        ),
     )
     mcp_tokens_service._emit_audit(
         mcp_tokens_service.ACTION_MINTED,

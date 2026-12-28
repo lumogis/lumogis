@@ -190,7 +190,7 @@ def _fetch_active_user_ids(since: datetime) -> list[str]:
         ms = config.get_metadata_store()
         rows = ms.fetch_all(
             "SELECT DISTINCT user_id FROM signals "
-            "WHERE created_at >= %s AND user_id IS NOT NULL "
+            "WHERE created_at >= %s AND user_id IS NOT NULL AND NOT sender_hidden "
             "ORDER BY user_id",
             (since,),
         )
@@ -206,7 +206,7 @@ def _fetch_top_signals_for_user(user_id: str, since: datetime) -> list[dict]:
         rows = ms.fetch_all(
             "SELECT title, url, content_summary, relevance_score, importance_score "
             "FROM signals "
-            "WHERE created_at >= %s AND user_id = %s "
+            "WHERE created_at >= %s AND user_id = %s AND NOT sender_hidden "
             "ORDER BY relevance_score DESC, importance_score DESC "
             "LIMIT %s",
             (since, user_id, _COUNT),

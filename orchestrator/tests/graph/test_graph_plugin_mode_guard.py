@@ -109,3 +109,26 @@ def test_plugin_registers_hooks_in_inprocess_mode(reloaded_plugin, monkeypatch):
     assert "on_entity_created" in listener_names, (
         f"plugin failed to register ENTITY_CREATED listener in inprocess mode: {listener_names}"
     )
+
+
+def test_entity_unshared_listener_follows_the_mode(reloaded_plugin, monkeypatch):
+    """LUM-1083: the remove-only teardown handler is registered in `inprocess` (exactly
+    once) and never in `service`, where the webhook carries the event instead."""
+    import hooks
+    from events import Event
+
+    def _names() -> list[str]:
+        return [
+            getattr(cb, "__name__", repr(cb))
+            for cb in hooks._listeners.get(Event.ENTITY_UNSHARED, [])
+        ]
+
+    hooks._listeners.clear()
+    monkeypatch.setenv("GRAPH_MODE", "service")
+    reloaded_plugin()
+    assert "on_entity_unshared" not in _names()
+
+    hooks._listeners.clear()
+    monkeypatch.setenv("GRAPH_MODE", "inprocess")
+    reloaded_plugin()
+    assert _names().count("on_entity_unshared") == 1

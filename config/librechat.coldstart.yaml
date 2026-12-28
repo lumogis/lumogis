@@ -6,7 +6,7 @@
 version: 1.3.5
 cache: true
 interface:
-  customFooter: "[Dashboard](http://localhost:8000/dashboard) | [Knowledge Graph](http://localhost:8000/graph/mgm)"
+  customFooter: "[Dashboard](http://localhost:8000/dashboard)"
 endpoints:
   custom:
   - name: Lumogis

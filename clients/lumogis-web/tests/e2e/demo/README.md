@@ -4,13 +4,13 @@ Records the two-user **household knowledge-base** flow as a clean, paced, jitter
 
 ## Short demo (README / marketing) — `make web-demo-short`
 
-**Use this for `branding/demo2.gif`.** Three scenes only (no upload wait when the fixture doc is already indexed), slower pacing, and **caption overlays** baked into the GIF plus matching step text in the root **README**.
+Three scenes only (no upload wait when the fixture doc is already indexed), slower pacing, and **caption overlays** baked into the GIF. The output is not committed: the root README shows still pictures (`make web-readme-pictures`).
 
 | Scene | What happens |
 | --- | --- |
 | 1 | Admin shares `household-insurance.md` with the household |
 | 2 | Member searches and finds the shared doc |
-| 3 | Member asks in document-chat — grounded answer with citation |
+| 3 | Member clicks "Ask about this document" and asks — grounded answer |
 
 ```bash
 docker compose up -d
@@ -28,9 +28,9 @@ Tuning (short):
 
 ## Full demo (release proof) — `make web-demo`
 
-The original four-scene flow including **real upload → ingest → share → search → chat**. Use when you want a live proof of the whole pipeline, not for the README hero GIF.
+The original four-scene flow including **real upload → ingest → share → search → chat**. Use when you want a live proof of the whole pipeline, not for a short film.
 
-**The flow:** admin uploads a household doc → **shares it with the household** → a *second* account (member) **searches and finds it** → opens **document-chat** and asks → grounded answer with a citation.
+**The flow:** admin uploads a household doc → **shares it with the household** → a *second* account (member) **searches and finds it** → opens the document, clicks **Ask about this document** and asks → grounded answer.
 
 ## One-time setup
 - A running stack: `docker compose up -d`.
@@ -61,7 +61,7 @@ This writes two `.webm` clips to `test-results/demo/video/` (admin scenes, then 
 - **Shorter GIF:** use `make web-demo-short` instead of trimming the full spec by hand.
 
 ## Why this is robust
-- Reuses the **real selectors** already proven in `documents.spec.ts` (`share-toggle`, `documents-shared-filter`), `document_chat.spec.ts` (`context-used-strip`, the "Ask about this document…" box), and the `smoke-auth` login — so it tracks the real UI, not a mock.
-- Drives the **real backend** (real ingest, share, member search, doc-chat) — it's a genuine proof of the flow *and* the demo asset in one run. If it records green, the two-user launch flow works.
+- Reuses the **real selectors** already proven in `documents.spec.ts` (`share-toggle`, `documents-shared-filter`, now a group of two buttons: All / Shared with the household), `library_attachment.spec.ts` (`document-ask`, `attachment-chip`), the chat's `Message` box, and the `smoke-auth` login — so it tracks the real UI, not a mock.
+- Drives the **real backend** (real ingest, share, member search, chat with the document attached) — it's a genuine proof of the flow *and* the demo asset in one run. If it records green, the two-user launch flow works.
 
 > Not wired into CI (it needs a live stack + two accounts + video). It's a manual `make`-style recording tool.

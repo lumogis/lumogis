@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Proptagon Pty Ltd
-"""Push-to-talk / upload transcription — ``POST /api/v1/voice/transcribe``.
+"""Voice endpoints: ``POST /api/v1/voice/transcribe`` (speech in) and ``/speak`` (speech out).
 
 STT‑1 ships ``fake_stt`` scaffolding only — see ``speech_to_text`` exploration + ADR.
 """
@@ -17,13 +17,20 @@ from fastapi import File
 from fastapi import Form
 from fastapi import HTTPException
 from fastapi import Request
+from fastapi import Response
 from fastapi import UploadFile
 from fastapi import status
+from models.api_v1 import VoiceSpeakRequest
 from models.api_v1 import VoiceTranscribeResponse
+from rate_limit import RequestRateLimiter
 from services.speech_to_text import SttDisabled
 from services.speech_to_text import SttProcessingError
 from services.speech_to_text import SttValidationError
 from services.speech_to_text import transcribe_blob
+from services.text_to_speech import TtsDisabled
+from services.text_to_speech import TtsProcessingError
+from services.text_to_speech import TtsValidationError
+from services.text_to_speech import speak_text
 from starlette.concurrency import run_in_threadpool
 
 import config
@@ -34,6 +41,12 @@ _log = logging.getLogger(__name__)
 # names (which warn) is never required for the fallback path.
 _STT_413 = getattr(status, "HTTP_413_CONTENT_TOO_LARGE", 413)
 _STT_422 = getattr(status, "HTTP_422_UNPROCESSABLE_CONTENT", 422)
+
+# A piece takes about 1 to 4 s to make and the Web asks for one at a time, so a spoken
+# conversation needs well under this. The gate in the service is process-wide: one member
+# speaking keeps another waiting up to TTS_TIMEOUT_SEC, accepted under the household trust
+# model (ADR).
+_speak_limiter = RequestRateLimiter(max_requests=60, window_seconds=60)
 
 router = APIRouter(
     prefix="/api/v1/voice",
@@ -88,6 +101,12 @@ async def transcribe_voice(
 
     payload = b"".join(chunks)
 
+    # A transcription the browser already gave up on (a tap while "Getting your words…")
+    # must not run Whisper ahead of the next utterance. A run already inside the gate is
+    # not cancelled.
+    if await request.is_disconnected():
+        raise HTTPException(status_code=499, detail={"code": "client_closed", "message": ""})
+
     try:
         result = await run_in_threadpool(
             transcribe_blob,
@@ -130,4 +149,54 @@ async def transcribe_voice(
         provider=result.provider,
         model=result.model,
         segments=list(result.segments),
+    )
+
+
+@router.post(
+    "/speak",
+    response_class=Response,
+    responses={
+        200: {"content": {"audio/mpeg": {}, "audio/wav": {}}, "description": "Spoken audio"}
+    },
+    summary="Turn a short text into spoken audio with the household's voice",
+)
+async def speak_voice(request: Request, body: VoiceSpeakRequest) -> Response:
+    """Return the audio for ``body.text``; ``503 tts_disabled`` when there is no home voice.
+
+    A synthesis already running when the browser aborts is not cancelled: it holds the
+    gate for at most one sentence (about 1.5 s warm, ``TTS_TIMEOUT_SEC`` worst case). A
+    request the browser already abandoned (a barge-in's prefetch) never takes the gate.
+    """
+    ctx = get_user(request)
+    if not _speak_limiter.check(ctx.user_id):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail={
+                "code": "tts_rate_limited",
+                "message": "Too many requests to speak. Wait a moment.",
+            },
+        )
+    if await request.is_disconnected():
+        raise HTTPException(status_code=499, detail={"code": "client_closed", "message": ""})
+    try:
+        spoken = await run_in_threadpool(speak_text, body.text, user_id=ctx.user_id)
+    except TtsDisabled as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"code": exc.code, "message": exc.message},
+        ) from exc
+    except TtsValidationError as exc:
+        raise HTTPException(
+            status_code=_STT_422,
+            detail={"code": exc.code, "message": exc.message},
+        ) from exc
+    except TtsProcessingError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"code": exc.code, "message": exc.message},
+        ) from exc
+    return Response(
+        content=spoken.audio,
+        media_type=spoken.media_type,
+        headers={"Cache-Control": "no-store"},
     )

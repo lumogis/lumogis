@@ -6,6 +6,8 @@
 **Decided by:** planning + plan review R1 LUM-334; implemented `claude/lum-334-household-rbac-impl`; finalised by verification 2026-06-22
 **Linear:** LUM-334
 
+ADR 101 and ADR 410 on the commercial model are kept outside this repository.
+
 ## Context
 
 LUM-334 programmes household auth: admin vs member roles, RBAC on every endpoint, and a user-management panel. Chunk A (backend) found most enforcement already shipped (ADR-012, LUM-29 sessions, `admin_users` CRUD) but three gaps remained:
@@ -21,7 +23,7 @@ Migration **035** was already taken by LUM-511 ingest progress; this chunk ships
 1. **Enforcement** — upgrade all twelve scope publish/unpublish routes to `Depends(require_user)`; lock with `orchestrator/tests/test_rbac_enforcement_matrix.py` (role 403 matrix, scope route introspection via `_iter_api_routes`, `get_user`-without-gate guard).
 2. **`users.last_seen_at`** — nullable `TIMESTAMPTZ`; `services/users.py::touch_last_seen` as a single conditional `UPDATE` throttled by `USER_LAST_SEEN_THROTTLE_SECONDS` (default 300); fire-and-forget dispatch from `auth.py` with bounded per-worker LRU skip cache.
 3. **Admin API** — thread `last_seen_at` through `InternalUser` → `_row_to_internal` → `_to_admin_view` → `UserAdminView`; exposed on `GET /api/v1/admin/users`.
-4. **Commercialisation** — confirm **no** seat cap or licence gate on `POST /api/v1/admin/users`; document alignment with **ADR-101** (`docs/decisions/101-lum-442-commercialisation-ecosystem-model.md` — multi-user free).
+4. **Commercialisation** — confirm **no** seat cap or licence gate on `POST /api/v1/admin/users`; document alignment with **ADR-101** (multi-user free).
 
 **Out of scope (Chunk A):** web admin panel UI (LUM-520 / Chunk B); `guest` role; invite flow (LUM-186).
 
@@ -52,3 +54,4 @@ Migration **035** was already taken by LUM-511 ingest progress; this chunk ships
 - 2026-06-22: Finalised by verification — ADR-112; test fix for `_iter_api_routes`.
 - 2026-12-07: public-boundary wording (LUM-1065)
 - 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-25: links to ADR 101 and ADR 410 became plain text; those records are no longer in this repository (no change to the decision).

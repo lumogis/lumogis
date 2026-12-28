@@ -101,6 +101,15 @@ _VALID_PAYLOADS: dict[str, dict] = {
             }
         ],
     },
+    "on_entity_unshared": {
+        "user_id": "default",
+        "target_scope": "shared",
+        "refs": [{"src_entity_id": "ent-1", "proj_entity_id": "shared-ent-1"}],
+    },
+    "on_evidence_removed": {
+        "user_id": "default",
+        "refs": [{"evidence_type": "DOCUMENT", "evidence_id": "/data/foo.pdf"}],
+    },
 }
 
 

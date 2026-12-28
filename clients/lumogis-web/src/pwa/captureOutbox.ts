@@ -26,8 +26,9 @@ import {
   uploadCaptureAttachment,
 } from "../api/captures";
 import { describeError } from "../copy/errors";
-import { safeHttpUrl } from "../features/capture/noteLinks";
+import { safeHttpUrl } from "../util/safeHttpUrl";
 import { randomUuid } from "../util/uuid";
+import { shareKey, type SharedPhoto } from "./shareInbox";
 
 /** Pending voice clips cap (plan §13). */
 export const MAX_PENDING_VOICE_CLIPS = 10;
@@ -864,6 +865,62 @@ export async function addDeviceAttachment(
   emitChange(localId);
   if (out.persist) requestPersistOnce();
   return attachment;
+}
+
+/**
+ * A share kept by the service worker becomes a new note under the same id (LUM-978): the row, its
+ * photos and the removal of the share are one transaction, so a share is never lost or doubled.
+ * An empty share is only removed. `taken` is false when another tab was first. `noRoom` counts
+ * photos left out because this device's photo storage is full.
+ */
+export async function importSharedNote(
+  id: string,
+  ownerUserId: string,
+  words: { title: string; text: string } | null,
+  photos: SharedPhoto[],
+): Promise<{ taken: boolean; noRoom: number }> {
+  const used = (await readAllRows())
+    .flatMap((r) => r.attachments)
+    .filter((a) => a.blob_key !== null && a.state !== "uploaded")
+    .reduce((n, a) => n + a.size_bytes, 0);
+  let room = MAX_LOCAL_MEDIA_BYTES_TOTAL - used;
+  const kept = photos.filter((p) => {
+    if (p.buffer.byteLength > room) return false;
+    room -= p.buffer.byteLength;
+    return true;
+  });
+  const noRoom = photos.length - kept.length;
+
+  const taken = await writeTx("import-share", [shareKey(id), rowKey(id), V2_INDEX], (vals, w) => {
+    if (vals.get(shareKey(id)) === undefined) return false;
+    w.del(shareKey(id));
+    if (vals.get(rowKey(id)) !== undefined || (!words && kept.length === 0)) return true;
+    const row = newRowFor(id, ownerUserId, { origin: "new", base: null, sessionId: "share" });
+    if (words) Object.assign(row.fields, words);
+    for (const p of kept) {
+      const aid = randomUuid();
+      const stored: StoredBlob = { v: 2, buffer: p.buffer, type: p.type };
+      w.put(v2BlobKey(aid), stored);
+      row.attachments.push({
+        local_attachment_id: aid,
+        kind: "image",
+        mime_type: p.type,
+        size_bytes: p.buffer.byteLength,
+        created_at: row.created_at,
+        blob_key: v2BlobKey(aid),
+        state: "pending",
+      });
+    }
+    touchContent(row);
+    w.put(rowKey(id), row);
+    addToIndex(vals, w, id);
+    return true;
+  });
+  if (taken) {
+    emitChange(id);
+    requestPersistOnce();
+  }
+  return { taken, noRoom };
 }
 
 /**

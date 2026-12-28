@@ -18,6 +18,8 @@ from models.api_v1 import OllamaModelNameRequest
 from models.api_v1 import OllamaPullActiveResponse
 from models.api_v1 import OllamaPullJob
 from models.api_v1 import OllamaPullStartResponse
+from models.api_v1 import StandardModelRequest
+from models.api_v1 import StandardModelStatus
 from services.ollama_pull_jobs import JobAlreadyRunning
 from services.ollama_pull_jobs import create_job
 from services.ollama_pull_jobs import get_active_job
@@ -26,6 +28,7 @@ from services.ollama_pull_jobs import job_to_response
 from services.ollama_pull_jobs import run_pull_job
 
 from services import admin_ollama as admin_ollama_svc
+from services import standard_model
 
 router = APIRouter(
     prefix="/api/v1/admin/ollama",
@@ -42,6 +45,27 @@ router = APIRouter(
 def ollama_discovery_v1() -> OllamaDiscoveryResponse:
     """Return local Ollama models and the public catalog (typed v1)."""
     return OllamaDiscoveryResponse.model_validate(admin_ollama_svc.build_ollama_discovery())
+
+
+@router.put(
+    "/standard",
+    response_model=StandardModelStatus,
+    responses={
+        409: {"description": "`not_installed`: the model is not downloaded."},
+        503: {"description": "`ollama_unreachable`."},
+    },
+)
+def ollama_standard_v1(
+    body: StandardModelRequest, user: UserContext = Depends(require_admin)
+) -> StandardModelStatus:
+    """Make an installed model the home's standard local model."""
+    try:
+        standard_model.set_by_admin(body.model_id, actor_user_id=user.user_id)
+    except standard_model.NotInstalled:
+        raise HTTPException(status_code=409, detail="not_installed") from None
+    except standard_model.OllamaUnreachable:
+        raise HTTPException(status_code=503, detail="ollama_unreachable") from None
+    return admin_ollama_svc.build_standard_status()
 
 
 @router.post(

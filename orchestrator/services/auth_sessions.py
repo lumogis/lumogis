@@ -202,16 +202,29 @@ def insert_login_session(
     return session_id
 
 
-def is_session_revoked(session_id: str, user_id: str) -> bool:
-    """Return True when the session row is missing or ``revoked_at`` is set."""
+def session_family_state(session_id: str, user_id: str) -> tuple[str | None, bool]:
+    """Return ``(family_id, live)`` for the session row an access token names.
+
+    ``live`` is True while the row's refresh family still has an unrevoked row
+    (LUM-955). The named row itself is normally revoked: each refresh moves the
+    family to a new row in one transaction, so a reader never sees a family
+    between two rows. A missing or foreign row is ``(None, False)``.
+
+    No partial index on live rows: a family grows by one row per refresh, and a
+    year of constant use (35,000 rows) measured 5 ms, at most once per cache TTL.
+    """
     ms = config.get_metadata_store()
     row = ms.fetch_one(
-        "SELECT revoked_at FROM auth_sessions WHERE id = %s AND user_id = %s",
+        "SELECT s.family_id, EXISTS ("
+        "SELECT 1 FROM auth_sessions f "
+        "WHERE f.family_id = s.family_id AND f.revoked_at IS NULL"
+        ") AS family_live "
+        "FROM auth_sessions s WHERE s.id = %s AND s.user_id = %s",
         (session_id, user_id),
     )
     if row is None:
-        return True
-    return row.get("revoked_at") is not None
+        return None, False
+    return row["family_id"], bool(row["family_live"])
 
 
 class RefreshError(Exception):
@@ -228,6 +241,7 @@ def rotate_refresh(
     jti: str,
     refresh_jwt: str,
     refresh_ttl_seconds: int,
+    keep_signed_in: bool = True,
     utc_now: datetime | None = None,
 ) -> tuple[str, str, int]:
     """Validate hashed refresh row keyed by ``jti`` and rotate.
@@ -269,7 +283,7 @@ def rotate_refresh(
     # Local import: avoid import cycle at module load (`auth` does not import this module).
     from auth import mint_refresh_token
 
-    new_refresh = mint_refresh_token(user_id, new_id)
+    new_refresh = mint_refresh_token(user_id, new_id, keep_signed_in=keep_signed_in)
     new_hash = _hash_refresh_plaintext(new_refresh)
     new_expires = datetime.now(timezone.utc) + timedelta(seconds=refresh_ttl_seconds)
 
@@ -330,10 +344,34 @@ def rotate_refresh(
             ),
         )
 
-    from auth import invalidate_sid_cache
-
-    invalidate_sid_cache(jti)
+    # No sid cache invalidation: the family stays live, and so do the access
+    # tokens other tabs hold for its earlier rows (LUM-955).
     return new_id, new_refresh, token_version
+
+
+def _revoke_family(ms, *, user_id: str, family_id: str) -> list[dict]:
+    """Revoke every live row of one refresh family; returns the rows it revoked.
+
+    One family is one sign-in on one device, and the access-token check asks
+    about the family (LUM-955), so ending a session means ending its family.
+    Locks the ``users`` row first, like ``revoke_credentials_in_transaction``
+    (ADR 252): a rotation in flight commits before this ``UPDATE`` takes its
+    snapshot, so the row it inserted is revoked too.
+    """
+    with ms.transaction():
+        ms.fetch_one("SELECT id FROM users WHERE id = %s FOR UPDATE", (user_id,))
+        rows = list(
+            ms.fetch_all(
+                "UPDATE auth_sessions SET revoked_at = NOW() "
+                "WHERE family_id = %s AND revoked_at IS NULL RETURNING *",
+                (family_id,),
+            )
+        )
+
+    from auth import invalidate_session_family_cache
+
+    invalidate_session_family_cache(family_id)
+    return rows
 
 
 def _handle_reuse(ms, sess: AuthSessionRow) -> None:
@@ -342,19 +380,7 @@ def _handle_reuse(ms, sess: AuthSessionRow) -> None:
     fam = sess.family_id
     jti = sess.id
 
-    revoked_rows: list[dict] = []
-    with ms.transaction():
-        rows = ms.fetch_all(
-            "UPDATE auth_sessions SET revoked_at = NOW() "
-            "WHERE family_id = %s AND revoked_at IS NULL RETURNING *",
-            (fam,),
-        )
-        revoked_rows = list(rows)
-
-    from auth import invalidate_sid_cache
-
-    for r in revoked_rows:
-        invalidate_sid_cache(r["id"])
+    revoked_rows = _revoke_family(ms, user_id=uid, family_id=fam)
 
     _log.warning(
         "session reuse detected user_id=%s family_id=%s presented_jti=%s",
@@ -391,7 +417,13 @@ def _handle_reuse(ms, sess: AuthSessionRow) -> None:
 
 
 def revoke_session_for_user(*, session_id: str, user_id: str) -> AuthSessionRow | None:
-    """Revoke one session if owned by ``user_id``. Returns row after revoke."""
+    """End the sign-in ``session_id`` belongs to, if owned by ``user_id``.
+
+    ``session_id`` may name a row a refresh has since replaced (a session list
+    loaded a moment ago, or a sign-out racing another tab's refresh): the whole
+    family is revoked, so that still ends the session. Returns the named row
+    after the revoke, or ``None`` when it is not the caller's.
+    """
     ms = config.get_metadata_store()
     row = ms.fetch_one(
         "SELECT * FROM auth_sessions WHERE id = %s AND user_id = %s",
@@ -399,15 +431,8 @@ def revoke_session_for_user(*, session_id: str, user_id: str) -> AuthSessionRow 
     )
     if row is None:
         return None
-    if row.get("revoked_at"):
-        return _row_to_nt(row)
-    ms.execute(
-        "UPDATE auth_sessions SET revoked_at = NOW() WHERE id = %s AND revoked_at IS NULL",
-        (session_id,),
-    )
-    from auth import invalidate_sid_cache
-
-    invalidate_sid_cache(session_id)
+    if not _revoke_family(ms, user_id=user_id, family_id=row["family_id"]):
+        return _row_to_nt(row)  # this sign-in had already ended
     row2 = ms.fetch_one("SELECT * FROM auth_sessions WHERE id = %s", (session_id,))
     if row2 is None:
         return None
@@ -446,6 +471,7 @@ def revoke_session_admin(
     session_id: str,
     admin_user_id: str,
 ) -> AuthSessionRow | None:
+    """:func:`revoke_session_for_user`, by an admin for another member."""
     ms = config.get_metadata_store()
     row = ms.fetch_one(
         "SELECT * FROM auth_sessions WHERE id = %s AND user_id = %s",
@@ -453,15 +479,8 @@ def revoke_session_admin(
     )
     if row is None:
         return None
-    if row.get("revoked_at"):
-        return _row_to_nt(row)
-    ms.execute(
-        "UPDATE auth_sessions SET revoked_at = NOW() WHERE id = %s AND revoked_at IS NULL",
-        (session_id,),
-    )
-    from auth import invalidate_sid_cache
-
-    invalidate_sid_cache(session_id)
+    if not _revoke_family(ms, user_id=target_user_id, family_id=row["family_id"]):
+        return _row_to_nt(row)  # this sign-in had already ended
     row2 = ms.fetch_one("SELECT * FROM auth_sessions WHERE id = %s", (session_id,))
     if row2 is None:
         return None

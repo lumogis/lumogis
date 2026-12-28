@@ -8,8 +8,8 @@ This document explains how the lumogis orchestrator (**Core**) is structured and
 
 ## Finding your way around the code
 
-The architecture diagram (`branding/lumogis_architecture.svg`) maps to
-these directories:
+The boxes in the [architecture picture](#data-flow) are containers. The code
+lives in these directories:
 
 | If you want to work on... | Look in |
 |---------------------------|---------|
@@ -26,6 +26,7 @@ these directories:
 | Unauthenticated `/web/` login shell (static HTML) | `orchestrator/dashboard/web_index.html` |
 | Web SPA (frontend) | `clients/lumogis-web/` |
 | Graph service (GRAPH_MODE=service) | `services/lumogis-graph/` |
+| Text cleaner service (optional) | `services/lumogis-cleaner/` |
 | Docker compose files | `docker/` + repo root `docker-compose.*.yml` (install overlays) + `tests/compose/` (test and CI stacks) |
 | Database migrations and schemas | `postgres/` |
 | Stack control scripts | `stack-control/` |
@@ -49,13 +50,47 @@ Everything in the codebase maps to exactly one of five concepts:
 
 ---
 
+## Data flow
+
+![Lumogis architecture: the browser talks only to Caddy, which passes it on to Lumogis Web and Core. On your machine, Core works with Ollama, the stores, stack-control and, if added, the speech engine and the lumogis-graph service; backup copies the data. An online AI is outside, used only if you add one.](branding/lumogis_architecture.svg)
+
+† **Graph capability** is optional. The bundled community stack defaults **`GRAPH_MODE=disabled`**. Falkor-backed in-process projection, HTTP graph capability services, and related Compose overlays ship in this repository under AGPL-3.0-only (**[ADR 239](docs/decisions/239-lum-855-kg-publication-as-built.md)**). **`GRAPH_MODE=service`** is the only mode that works on the standard Core image; `inprocess` needs a Core build that includes `services/lumogis-graph/`. Architectural contract: **`ports/graph_store.py`** (Protocol) plus **[`docs/decisions/002-graph-store-falkordb.md`](docs/decisions/002-graph-store-falkordb.md)** and **`docs/extending/extending-the-stack.md`**.
+
+Ingest, indexing, and retrieval run on your machine. Local inference keeps the whole loop on your host; a cloud model is **opt-in**. It answers when the member picks it, or when Auto finds a chat too long for the model at home and the privacy level allows it. It gets the question, the chat so far, the member's personal instructions, the passages Core picked, any attached files or pictures, and what the model looks up in your files, memory and connected home while it answers. A chat never sends the whole library or the search index. An admin can also give it background work, such as feed summaries or finding how the people and places in what you add are connected; it then gets the text for that work.
+
+```mermaid
+flowchart LR
+    Docs["Your documents<br/>PDF · DOCX · text · notebooks · images"]
+    Ask["Household question"]
+    Ans["Grounded answer<br/>with citations"]
+
+    subgraph Host["Your machine — default, nothing leaves"]
+        Index["Qdrant vectors + Postgres<br/>+ optional knowledge graph"]
+        Retrieve["Hybrid retrieval<br/>dense + keyword"]
+        Local["Local LLM · Ollama"]
+        Index --> Retrieve
+    end
+
+    Docs -->|ingest · chunk · embed| Index
+    Ask --> Retrieve
+    Retrieve -->|question · chat so far · instructions<br/>picked passages · attachments · lookups| LLM{"LLM"}
+    LLM -->|default| Local
+    LLM -.->|opt-in: the same,<br/>never the library or index| Cloud["Cloud model<br/>you enable"]
+    Local --> Ans
+    Cloud -.-> Ans
+```
+
+---
+
 ## Lumogis Web and Caddy
 
 The default `docker-compose.yml` runs **Caddy** (host **80** / **443**), **`lumogis-web`** (nginx serving the Vite SPA from `clients/lumogis-web/`), and the **orchestrator** on **8000**. Browsers should use the **same origin** as Caddy (e.g. `http://localhost/`) so refresh cookies and `csrf.require_same_origin` line up.
 
 **Routing (Caddy → upstream):** `/api/*`, `/events`, `/v1/*`, `/mcp/*`, `/health`, and root-mounted **legacy** orchestrator routes from `routes/admin.py` (e.g. `/dashboard`, `/settings`, `/graph/*`, `/kg/*`, `/review-queue`, `/backup`, `/restore`, `/permissions`, `/browse`, `/export`, `/entities/*`) go to `orchestrator:8000` **before** the catch-all to `lumogis-web:80`. The SPA’s nginx `try_files` would otherwise return `index.html` for those paths and hide the FastAPI pages.
 
-**Operators:** set `LUMOGIS_PUBLIC_ORIGIN` to the browser’s canonical URL when `AUTH_ENABLED=true`; compose trusts only the Caddy container for `X-Forwarded-For` (`LUMOGIS_TRUSTED_PROXIES=caddy`); upstream proxies in front of Caddy go in `LUMOGIS_CADDY_TRUSTED_PROXIES`. See `.env.example` and root `README.md`.
+**Operators:** set `LUMOGIS_PUBLIC_ORIGIN` to the browser’s canonical URL when Lumogis has one fixed address; compose trusts only the Caddy container for `X-Forwarded-For` (`LUMOGIS_TRUSTED_PROXIES=caddy`); upstream proxies in front of Caddy go in `LUMOGIS_CADDY_TRUSTED_PROXIES`. See `.env.example`.
+
+**Direct ports**, on the Lumogis computer only (published on `127.0.0.1`): Core at `http://localhost:8000` (Swagger at `/docs`) and, when `COMPOSE_PROFILES` contains `librechat`, LibreChat at `http://localhost:3080`. LibreChat is not behind Caddy; it talks to `http://orchestrator:8000/v1` ([`config/librechat.coldstart.yaml`](config/librechat.coldstart.yaml)).
 
 ---
 
@@ -88,7 +123,7 @@ Arrows point in the direction of imports. The rule: **nothing imports inward pas
 
 | Port | Methods |
 |---|---|
-| `VectorStore` | `ping`, `create_collection`, `ensure_payload_index`, `ensure_tenant_payload_index`, `upsert`, `search`, `delete`, `delete_where`, `count`, `count_where` |
+| `VectorStore` | `ping`, `create_collection`, `ensure_payload_index`, `ensure_tenant_payload_index`, `upsert`, `search`, `delete`, `delete_where`, `set_payload`, `count`, `count_where` |
 | `MetadataStore` | `ping`, `execute`, `fetch_one`, `fetch_all`, `isolated_transaction`, `transaction` |
 | `Embedder` | `ping`, `vector_size`, `embed`, `embed_batch` |
 | `Reranker` | `rerank` |
@@ -99,6 +134,9 @@ Arrows point in the direction of imports. The rule: **nothing imports inward pas
 | `Notifier` | `notify` |
 | `NotificationChannel` | `channel_id`, `deliver` |
 | `SpeechToText` | `ping`, `transcribe` |
+| `TextToSpeech` | `ping`, `speak` |
+| `WebSearchProvider` | `search`, `healthy` |
+| `TextCleaner` | `find`, `health` |
 | `SpeechModelInstaller` | `model_installed`, `install_model` |
 | `InjectionScanner` | `scan` |
 | `SecretsScanner` | `scan` |
@@ -231,7 +269,7 @@ New routes must define Pydantic request and response models. Services pass plain
 |---|---|
 | `feed_monitor.py` | Schedules one job for every stored source and dispatches it by kind: RSS and page sources, Paperless and email, and the other kinds `_build_adapter` knows |
 | `page_monitor.py` | Web page change detection (hash-based) |
-| `calendar_monitor.py` | The older single-user CalDAV polling (sign-in off only) |
+| `calendar_monitor.py` | The older single-user CalDAV polling; no longer runs, because sign-in is always on |
 | `system_monitor.py` | Health conditions such as disk usage, backup age and queue depth |
 
 The signal processing pipeline:
@@ -267,7 +305,7 @@ Every action execution (success, failure, approval, rejection) is logged to `aud
 
 ## Ecosystem plumbing — out-of-process capability services and the MCP surface
 
-In addition to in-process plugins, Core can discover and interact with **out-of-process capability services** (separate containers that expose tools over HTTP) and exposes its own **MCP server** so external clients can use Lumogis as infrastructure.
+In addition to in-process plugins, Core can discover and interact with **out-of-process capability services** (separate containers that expose tools over HTTP) and has its own **MCP server**, switched off by default, so external clients can use Lumogis as infrastructure when an operator turns it on.
 
 ```
                                 ┌──────────────────────────┐
@@ -314,14 +352,16 @@ The registry is a singleton on `config.get_capability_registry()` and is owned b
 
 | Endpoint | What changed | Why |
 |---|---|---|
-| `GET /` | Adds `capability_services{<id>: {healthy, version, tools, last_seen_healthy}}` plus `mcp_enabled` and `mcp_auth_required` | The dashboard already polls this for live status; it is the natural home for detailed per-service info |
+| `GET /` | Adds `capability_services{<id>: {healthy, version, tools, last_seen_healthy}}` plus `mcp_enabled` (AI apps can connect) and `mcp_auth_required` | The dashboard already polls this for live status; it is the natural home for detailed per-service info |
 | `GET /health` | Adds a minimal `capability_services{registered, healthy}` summary | Symmetry — keeps the JSON shape predictable for external monitors without making them parse the full registry |
 
 Capability service failures are **never** escalated to Core's overall health status. A service being down is informational; the 200/503 contract on `/health` continues to track Postgres only.
 
 ### MCP server surface (`mcp_server.py` + `routes/capabilities.py`)
 
-Core exposes memory and knowledge tools over MCP at `/mcp/`, registered one by one in `build_fastmcp()`:
+The connection is off unless `LUMOGIS_MCP_ENABLED=true` (`config.is_mcp_enabled()`, unknown values are off). While it is off, `auth_middleware` answers every `/mcp` request with 404 before any origin or token check, the session manager is not started, no key for an AI app can be made, and Core's manifest and tool list leave the tools out. `mcp_server.is_serving()` is the one question to ask whether AI apps can connect. See [the decision](docs/decisions/421-lum-1192-connected-ai-apps-off.md).
+
+While it is on, Core exposes memory and knowledge tools over MCP at `/mcp/`, registered one by one in `build_fastmcp()`:
 
 - **Read tools**, such as `memory.search`, `memory.get_recent`, `entity.lookup`, `entity.search`, `context.build` and `recall`.
 - **Write tools**, such as `add_memory`, `add_entity`, `add_relation`, `forget`, `update_observation` and `checkpoint`. A token that carries scopes needs `mcp:write` for them (tokens made in Lumogis Web carry scopes). A sign-in token, a token without scopes, the old shared token and an open `/mcp/` are not limited by scope.
@@ -334,13 +374,12 @@ Lifespan integration: the SDK's `StreamableHTTPSessionManager` requires its anyi
 
 ### Auth
 
-`auth_middleware` in `auth.py` gates `/mcp/*` in both modes. First, an Origin guard refuses browser requests from anywhere but the local machine. Then the bearer token is checked:
+`auth_middleware` in `auth.py` gates `/mcp/*`. While the connection is off it answers 404. While it is on, first an Origin guard refuses browser requests from anywhere but the local machine. Then the bearer token is checked:
 
-- A per-user `lmcp_…` token (created in **Settings → Connected AI apps**) works in both modes.
-- With sign-in on, a valid sign-in token (JWT) also works. A request with no token, or with the old shared `MCP_AUTH_TOKEN`, is rejected.
-- With sign-in off, `MCP_AUTH_TOKEN` is required when it is set; when it is unset, `/mcp/*` is open.
+- A per-user `lmcp_…` token (created in **Settings → Connected AI apps**) works.
+- A valid sign-in token (JWT) also works. A request with no token, or with the old shared `MCP_AUTH_TOKEN`, is rejected.
 
-`GET /capabilities` is behind normal sign-in like every other Core route: with sign-in on it needs a bearer token.
+`GET /capabilities` is behind normal sign-in like every other Core route: it needs a bearer token.
 
 ### What is NOT in scope here
 

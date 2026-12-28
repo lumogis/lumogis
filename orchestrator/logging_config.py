@@ -301,6 +301,11 @@ def configure_logging() -> None:
                 "level": log_level,
                 "propagate": False,
             },
+            # LUM-1102: httpx logs every request URL at INFO ("HTTP Request: GET
+            # <url>"). A member's saved link (and the address it was pinned to)
+            # is member content, so the request line stays out of the log.
+            "httpx": {"level": "WARNING"},
+            "httpcore": {"level": "WARNING"},
         },
     }
 

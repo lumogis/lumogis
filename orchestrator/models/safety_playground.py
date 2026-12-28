@@ -23,6 +23,8 @@ class InjectionVector(str, Enum):
     TOOL_RESULT = "tool_result"
     USER_CONFIG = "user_config"
     ACTION_EXECUTION = "action_execution"
+    TAINT_CHECK = "taint_check"  # LUM-976
+    CONTEXT_RESCAN = "context_rescan"  # LUM-976
 
 
 class ExpectedOutcome(str, Enum):

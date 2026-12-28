@@ -69,7 +69,7 @@ function slug(route: string): string {
 async function resolveRoute(page: Page, route: string): Promise<string | null> {
   if (route !== "/documents/:first") return route;
   await page.goto("/documents");
-  const row = page.locator("tr[data-document-id]").first();
+  const row = page.locator("li[data-document-id]").first();
   if (!(await row.isVisible({ timeout: 15_000 }).catch(() => false))) return null;
   const id = await row.getAttribute("data-document-id");
   return id ? `/documents/${id}` : null;

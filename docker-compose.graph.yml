@@ -1,5 +1,5 @@
 # Lumogis knowledge-graph overlay — adds the out-of-process `lumogis-graph`
-# knowledge-graph service (AGPL-3.0-only, ADR 229).
+# knowledge-graph service (AGPL-3.0-only, ADR 239).
 #
 # Enable by appending to COMPOSE_FILE in .env (or on the command line):
 #   COMPOSE_FILE=docker-compose.yml:docker-compose.falkordb.yml:docker-compose.graph.yml
@@ -14,9 +14,9 @@
 #
 # Notes:
 #   * The KG service deliberately does NOT publish a host port. Operators
-#     who need direct browser access (e.g. visiting `/mgm`) reach it via
-#     a reverse proxy or by `docker compose exec` + `curl`. The reverse-
-#     proxy URL is what `KG_MANAGEMENT_URL` should point to in production.
+#     who need direct access reach it via a reverse proxy or by
+#     `docker compose exec` + `curl`. The household admin tools live in
+#     Lumogis Web (Settings, Knowledge graph).
 #   * `depends_on: postgres / falkordb / qdrant: condition: service_healthy`
 #     gates start-up so the FalkorDB cold-warm-up step in KG's lifespan
 #     never races the database container.
@@ -55,8 +55,6 @@ services:
       # GRAPH_WEBHOOK_SECRET set, the KG refuses webhooks (503) rather than
       # accepting them unauthenticated. Set to `true` ONLY for local dev.
       KG_ALLOW_INSECURE_WEBHOOKS: ${KG_ALLOW_INSECURE_WEBHOOKS:-false}
-      KG_MANAGEMENT_URL: ${KG_MANAGEMENT_URL:-http://lumogis-graph:8001/mgm}
-      LUMOGIS_CORE_BASE_URL: ${LUMOGIS_CORE_BASE_URL:-http://orchestrator:8000}
       GRAPH_MODE: service
     depends_on:
       postgres:

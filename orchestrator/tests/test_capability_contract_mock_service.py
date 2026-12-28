@@ -348,6 +348,13 @@ def test_oop_dispatch_uses_bearer_for_each_capability_service(
     ]
 
 
+@pytest.fixture(autouse=True)
+def _house_connected(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests pin the base tool list; with Home Assistant connected the base is every
+    tool, as before LUM-908 (``test_house_tools.py`` covers the house-off lists)."""
+    monkeypatch.setattr("services.house.connection.house_available", lambda: True)
+
+
 def test_flag_off_no_llm_tool_no_dispatch_no_http(monkeypatch: pytest.MonkeyPatch) -> None:
     import services.capability_http as ch
 

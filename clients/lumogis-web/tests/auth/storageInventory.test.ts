@@ -25,10 +25,14 @@ const files = walkSourceFiles(SRC_DIR).map((f) => ({
 
 /** Every src file that touches browser storage, with its class from the plan's storage contract. */
 const INVENTORY: Record<string, string> = {
+  "api/pendingSignOut.ts":
+    "device/flow: sign-out Core has not received yet (LUM-933), no member data; removed when sent or at the next sign-in",
   "api/invites.ts": "flow: invite onboarding hint — removed by the full sign-out wipe (clearInviteOnboardingHint)",
   "auth/AuthProvider.tsx": "flow: login flash read — kept (never cleared wholesale)",
   "auth/clientStateBoundary.ts": "boundary: the only place that wipes per-member state",
   "components/GraphOfferLine.tsx": "device/flow: dismissed knowledge-graph offer line (a household setting, not per member) — kept",
+  "components/shell/SmallModelNotice.tsx":
+    "device/flow: dismissed small-model notice (about the household computer, same for every member) — kept",
   "design/chatSavedNote.ts": "device/flow: 'chats are saved' note seen flag (LUM-1047), on this device only — kept",
   "design/devTools.ts": "device/flow: show-developer-tools display choice (LUM-993) — kept",
   "design/followUpsShown.ts": "device/flow: suggest-follow-up-questions display choice (LUM-1041), on this device only — kept",
@@ -39,9 +43,11 @@ const INVENTORY: Record<string, string> = {
   "features/auth/ResetPasswordPage.tsx": "device/flow: login flash writer — kept",
   "features/chat/threadStore.ts": "per-member: wiped by clientStateBoundary (clearPersistedThreads)",
   "features/email/activation.ts": "per-member hint: wiped by clientStateBoundary (clearCachedEmailActivated)",
+  "features/me/onlineWeekSeen.ts": "per-member hint: wiped by clientStateBoundary (clearOnlineWeekSeen)",
   "features/invite/InviteRedemptionPage.tsx": "flow: invite onboarding hint writer — removed by the full sign-out wipe",
   "features/me/MeProfileView.tsx": "device/flow: login flash writer — kept",
   // VERIFY-PLAN: updated to match implementation (LUM-917 D9 writes the flash before logout()).
+  "features/me/DeleteAccountSection.tsx": "device/flow: login flash writer (Delete my account, LUM-188) — kept",
   "features/me/SignOutEverywhereSection.tsx": "device/flow: login flash writer (Sign out everywhere, LUM-917) — kept",
   "features/onboarding/OnboardingGate.tsx": "flow: invite onboarding hint reader",
   "features/onboarding/useOnboardingStatus.ts": "flow: invite onboarding hint remover",
@@ -51,6 +57,8 @@ const INVENTORY: Record<string, string> = {
   "pwa/install/dismissal.ts": "device/flow: iPhone install-sheet snooze (LUM-988) — kept",
   "pwa/install/phoneAddress.ts": "device/flow: typed phone address of the household computer (LUM-988) — kept",
   "pwa/queryPersistence.ts": "per-member (empty allowlist today): wiped by clientStateBoundary (clearPersistedQueryCache)",
+  "pwa/shareInbox.ts":
+    "only copy: shares waiting to become notes (LUM-978), owner-fenced by owner_user_id and kept at sign-out; the signed-in-member marker is wiped by clientStateBoundary (clearShareOwner)",
   "pwa/secureAddressDismissal.ts": "device/flow: dismissed secure-address notice (the household address, same for every member) — kept",
 };
 

@@ -79,7 +79,7 @@ async function uploadAndShareDocument(admin: Page): Promise<string> {
   await admin
     .locator('[data-testid="document-upload-panel"] input[type="file"]')
     .setInputFiles(SAMPLE_DOC);
-  const row = admin.locator("tr[data-document-id]").filter({ hasText: SAMPLE_DOC_NAME }).first();
+  const row = admin.locator("li[data-document-id]").filter({ hasText: SAMPLE_DOC_NAME }).first();
   await row.waitFor({ timeout: 120_000 });
   const docId = await row.getAttribute("data-document-id");
   if (!docId) throw new Error("upload row missing data-document-id");
@@ -119,6 +119,8 @@ test.describe("household sharing live (two-user)", () => {
       await admin.reload();
       const sidebar = admin.getByTestId("conversation-sidebar");
       await expect(sidebar).toBeVisible({ timeout: 15_000 });
+      // LUM-1095: Share is in the row's "⋯" menu.
+      await admin.getByTestId(`chat-row-actions-${conversationId}`).click();
       await admin.getByTestId(`share-conversation-${conversationId}`).click();
       await admin.getByTestId("conversation-share-start").click();
       await admin.getByTestId("conversation-share-summary").fill(EDITED_SUMMARY);
@@ -175,9 +177,10 @@ test.describe("household sharing live (two-user)", () => {
       await admin.goto("/chat");
       await expect(admin.getByTestId("chat-page")).toBeVisible({ timeout: 15_000 });
       await admin.reload();
-      const shareBtn = admin.getByTestId(`share-conversation-${conversationId}`);
-      await expect(shareBtn).toBeVisible({ timeout: 15_000 });
-      await shareBtn.click();
+      const actions = admin.getByTestId(`chat-row-actions-${conversationId}`);
+      await expect(actions).toBeVisible({ timeout: 15_000 });
+      await actions.click();
+      await admin.getByTestId(`share-conversation-${conversationId}`).click();
       await admin.getByTestId("conversation-share-start").click();
       const publishWait = admin.waitForResponse(
         (res) =>
@@ -240,7 +243,7 @@ test.describe("household sharing live (two-user)", () => {
       await member.goto("/documents");
       await expect(member.getByTestId("documents-page")).toBeVisible({ timeout: 15_000 });
       const sharedRow = member
-        .locator("tr[data-document-id]")
+        .locator("li[data-document-id]")
         .filter({ hasText: SAMPLE_DOC_NAME })
         .first();
       await expect(sharedRow).toBeVisible({ timeout: 120_000 });

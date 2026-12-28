@@ -18,8 +18,7 @@ These tests pin the **route-layer** contract:
   ``services.llm_connector_map.effective_api_key`` to raise — patching
   ``loop.ask_stream`` would let a regression slip past where the route
   forgot to pre-flight at all).
-* ``/v1/models`` is per-user filtered under ``AUTH_ENABLED=true`` and
-  unchanged under ``AUTH_ENABLED=false``.
+* ``/v1/models`` is filtered for the caller in both auth modes (LUM-928).
 """
 
 from __future__ import annotations
@@ -135,8 +134,8 @@ def test_chat_completions_424_streaming_returns_json_not_sse(
 # ---------------------------------------------------------------------------
 
 
-def test_v1_models_under_auth_off_unchanged(monkeypatch):
-    monkeypatch.setattr("routes.chat.auth_enabled", lambda: False)
+def test_v1_models_under_auth_off_lists_enabled_models(monkeypatch):
+    monkeypatch.setenv("AUTH_ENABLED", "false")
     fake_models = {
         "claude": {"adapter": "anthropic", "api_key_env": "ANTHROPIC_API_KEY"},
         "llama": {"adapter": "openai", "base_url": "http://ollama:11434/v1"},
@@ -152,14 +151,18 @@ def test_v1_models_under_auth_off_unchanged(monkeypatch):
 
 def test_v1_models_per_user_filtering_under_auth_on(monkeypatch, chat_client):
     """Alice has llm_anthropic only → claude in, chatgpt out, llama in."""
-    monkeypatch.setattr("routes.chat.auth_enabled", lambda: True)
     fake_models = {
         "claude": {"adapter": "anthropic", "api_key_env": "ANTHROPIC_API_KEY"},
         "chatgpt": {"adapter": "openai", "api_key_env": "OPENAI_API_KEY"},
         "llama": {"adapter": "openai", "base_url": "http://ollama:11434/v1"},
     }
     monkeypatch.setattr("routes.chat.config.get_all_models_config", lambda: fake_models)
-    monkeypatch.setattr("routes.chat.get_user_credentials_snapshot", lambda uid: {"llm_anthropic"})
+    from services.llm_connector_map import CredentialSnapshot
+
+    monkeypatch.setattr(
+        "routes.chat.get_user_credentials_snapshot",
+        lambda uid: CredentialSnapshot.from_serving({"llm_anthropic"}),
+    )
 
     def _is_enabled(name, *, user_id=None, _credentials_present=None, _privacy_blocks_remote=None):
         cfg = fake_models[name]

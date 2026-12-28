@@ -122,6 +122,38 @@ export async function downloadIntegrityFile(
   downloadBlob(await res.blob(), filename);
 }
 
+export function integrityExportPath(
+  opts: { kind?: FindingKind | null; status?: "open" | "resolved" } = {},
+): string {
+  const q = new URLSearchParams({ status: opts.status ?? "open" });
+  if (opts.kind) q.set("kind", opts.kind);
+  return `${BASE}/findings.csv?${q.toString()}`;
+}
+
+const pad2 = (n: number): string => String(n).padStart(2, "0");
+
+/** The household's local day. The server's own file name uses the UTC day (for `curl`). */
+function localDate(d: Date): string {
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+/** Download the findings (the page's filter) as a CSV file. Same-origin, so the two
+ *  `X-Lumogis-Export-*` headers are readable. */
+export async function downloadIntegrityExport(
+  client: ApiClient,
+  opts: { kind?: FindingKind | null; status?: "open" | "resolved" } = {},
+  today: Date = new Date(),
+): Promise<{ rows: number; truncatedAt: number | null }> {
+  const res = await client.fetchOnce(integrityExportPath(opts));
+  if (!res.ok) throw new ApiError(res.status, await res.text());
+  const rows = Number(res.headers.get("X-Lumogis-Export-Rows") ?? 0);
+  const cut = res.headers.get("X-Lumogis-Export-Truncated");
+  const truncatedAt = cut === null ? null : Number(cut);
+  const stem = `lumogis-data-check-${localDate(today)}`;
+  downloadBlob(await res.blob(), truncatedAt === null ? `${stem}.csv` : `${stem}-newest-${truncatedAt}.csv`);
+  return { rows, truncatedAt };
+}
+
 /** The route's `{"error": code}`, or null. */
 export function integrityErrorCode(err: unknown): string | null {
   if (!(err instanceof ApiError)) return null;
@@ -156,6 +188,8 @@ export function integrityErrorText(err: unknown): string {
       return "A data folder is missing or not mounted. Mount it and check again.";
     case "purge_partial":
       return "Removed from the document index, but not everywhere. Check again later.";
+    case "purge_failed":
+      return "The document was not removed. Try again.";
     case "move_failed":
       return "Lumogis could not move the file. Nothing was changed.";
     default:

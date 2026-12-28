@@ -10,6 +10,7 @@ import threading
 from typing import Any
 
 import config
+from services import search_refresh
 
 _log = logging.getLogger(__name__)
 
@@ -42,11 +43,22 @@ def _try_activate_embedding(app_state: Any) -> bool:
             vs.create_collection(coll, dim)
             vs.ensure_payload_index(coll, "scope")
             vs.ensure_payload_index(coll, "user_id")
+            vs.ensure_payload_index(coll, "embed_space")
             # file_path is filtered only on the documents collection (document-scoped
             # chat, LUM-175 Bridge A); index it there to keep that filter selective as
             # the library grows (LUM-505).
             if coll == "documents":
                 vs.ensure_payload_index(coll, "file_path")
+            # The project memory boundary (LUM-1040) matches chat ids in these two keys.
+            if coll == "conversations":
+                vs.ensure_payload_index(coll, "session_id")
+                vs.ensure_payload_index(coll, "published_from")
+                # LUM-1102: every chat turn filters on kind, every page purge on link_capture.
+                vs.ensure_payload_index(coll, "kind")
+                vs.ensure_payload_index(coll, "link_capture")
+                vs.ensure_payload_index(coll, "link_id")
+        # Before the flag: every write from here on is marked with the right space.
+        search_refresh.activate(embedder, vs)
         app_state.embedding_ready = True
         _log.info(
             "Embedder ready (%s) — collections + payload indexes initialised "

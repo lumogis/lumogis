@@ -30,6 +30,16 @@ per arm; ``none`` is the pre-LUM-1063 request, ``prod`` what ``extract_entities`
     .venv/bin/python ../scripts/eval/default_model_eval.py --modes extract --extract-runs 16 \\
         --model llama3.2:3b --label t-0.2 --temperature prod --out ~/.cache/lum-1063-eval/
 
+LUM-975 (structured output): ``--modes tasks`` runs the seven background JSON tasks (entity,
+relation, signal, email, session, temporal_extract, judge) through their production functions
+on ``fixtures/lum975_tasks.json``, ``--task-runs`` per fixture; ``--schema on`` switches each
+task's grammar on, ``--task-temperature 0.2`` its new temperature; ``--modes reask`` replays the
+saved failed replies as a resample and as a reask; ``--modes grammar`` times one constrained and
+one unconstrained call per schema. The arms and the ship rule are in ``structured_tasks_eval.py``::
+
+    .venv/bin/python ../scripts/eval/default_model_eval.py --modes tasks --model llama3.2:3b \\
+        --label baseline --out ~/.cache/lum-975-eval/ --max-seconds 3000
+
 Re-running the same command resumes: finished ``(label, mode, run)`` cells are skipped;
 ``--max-seconds`` stops cleanly (exit 3) so a long run can go in slices. Exit codes: 0 done,
 2 setup error, 3 slice used up, 4 refused for memory.
@@ -57,6 +67,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from chat_injection_eval import EVERYDAY_TURNS  # noqa: E402
 from chat_injection_eval import _setup_imports  # noqa: E402
 from chat_injection_eval import strip_think  # noqa: E402
+import structured_tasks_eval as ste  # noqa: E402
 
 SMOKE_DOC = (
     Path(__file__).resolve().parents[1] / "release" / "smoke" / "fixtures" / "smoke-document.txt"
@@ -640,6 +651,39 @@ def summarize(out_dir: Path, meta: dict) -> None:
 # --------------------------------------------------------------------------- main
 
 
+def _run_tasks_mode(args, out_dir, results, done, doc_text, out_of_time, base) -> int | None:
+    """LUM-975 ``tasks`` mode: each task x fixture x run is one resumable cell."""
+    fixtures = ste.load_fixtures()
+    for task in args.tasks:
+        for fx in fixtures[task]:
+            mode = f"task:{task}:{fx['id']}"
+            for run in range(args.task_runs):
+                key = (args.label, mode, run)
+                if key in done:
+                    continue
+                if out_of_time():
+                    print("time slice used up; re-run the same command to continue", flush=True)
+                    return 3
+                rec = ste.run_task(args, task, fx, doc_text, run)
+                if rec.get("error"):
+                    # not recorded: a re-run repeats the cell
+                    print(f"{args.label} {mode} run={run} error, not recorded: {rec['error']}")
+                    continue
+                ste.save_failed(out_dir, args.label, rec)
+                rec = base(mode, run) | rec
+                _write(results, rec)
+                done[key] = rec
+                print(
+                    f"{args.label} {mode} run={run} {rec['seconds']}s failed={rec['failed']} "
+                    f"quality={rec['quality']}",
+                    flush=True,
+                )
+    recs = [r for r in done.values() if str(r.get("mode", "")).startswith("task:")]
+    if recs:
+        print("\n".join(ste.summarize_tasks(recs)), flush=True)
+    return None
+
+
 def _write(path: Path, rec: dict) -> None:
     with path.open("a", encoding="utf-8") as f:
         f.write(json.dumps(rec) + "\n")
@@ -669,12 +713,33 @@ def main() -> int:
             "temperature=0"
         ),
     )
+    ap.add_argument(
+        "--tasks",
+        default="",
+        help="tasks mode (LUM-975): comma list of " + ",".join(ste.TASKS) + " (default: all)",
+    )
+    ap.add_argument("--task-runs", type=int, default=8, help="tasks mode: runs per fixture")
+    ap.add_argument(
+        "--schema",
+        default="off",
+        help=(
+            "tasks mode (LUM-975): on = switch each task's grammar and envelope prompt on, off "
+            "= every flag at its shipped default (and drop any schema a call site sends)"
+        ),
+    )
+    ap.add_argument(
+        "--task-temperature",
+        default="none",
+        help="tasks mode (LUM-975): none, or a number forced as the task's new temperature",
+    )
     ap.add_argument("--summary-only", action="store_true")
     ap.add_argument("--orchestrator-dir")
     args = ap.parse_args()
     args.label = args.label or args.model
     try:
         args.temperature = parse_temperature_arg(args.temperature)
+        args.schema_on = ste.parse_schema_arg(args.schema)
+        args.task_temperature = ste.parse_task_temperature_arg(args.task_temperature)
     except ValueError as exc:
         print(exc, file=sys.stderr)
         return 2
@@ -687,7 +752,13 @@ def main() -> int:
         summarize(out_dir, meta)
         return 0
 
-    modes = [m for m in ("memory", "extract", "prefill") if m in args.modes.split(",")]
+    all_modes = ("memory", "extract", "prefill", "tasks", "reask", "grammar")
+    modes = [m for m in all_modes if m in args.modes.split(",")]
+    args.tasks = [t for t in args.tasks.split(",") if t] or list(ste.TASKS)
+    unknown = [t for t in args.tasks if t not in ste.TASKS]
+    if unknown:
+        print(f"unknown task(s): {unknown}; use {','.join(ste.TASKS)}", file=sys.stderr)
+        return 2
     root = ollama_root(args.base_url)
     try:
         status, text = _http("GET", f"{root}/api/tags", timeout=30)
@@ -699,7 +770,7 @@ def main() -> int:
         print(f"model not pulled: run `ollama pull {args.model}`", file=sys.stderr)
         return 2
 
-    if "extract" in modes or "prefill" in modes:
+    if set(modes) & {"extract", "prefill", "tasks", "reask", "grammar"}:
         orch = (
             Path(args.orchestrator_dir)
             if args.orchestrator_dir
@@ -728,7 +799,29 @@ def main() -> int:
     def base(mode: str, run: int) -> dict:
         return {"label": args.label, "model": args.model, "mode": mode, "run": run}
 
-    for mode in modes:
+    if "tasks" in modes:
+        code = _run_tasks_mode(args, out_dir, results, done, doc_text, out_of_time, base)
+        if code is not None:
+            return code
+    if "reask" in modes:
+        rows = ste.replay_failures(args, out_dir)
+        with (out_dir / "reask-results.jsonl").open("a", encoding="utf-8") as f:
+            for row in rows:
+                f.write(json.dumps({"label": args.label, **row}) + "\n")
+        for task in sorted({r["task"] for r in rows}):
+            for arm in ("resample", "reask"):
+                sub_rows = [r for r in rows if r["task"] == task and r["arm"] == arm]
+                print(
+                    f"reask {task} {arm}: fixed {sum(r['fixed'] for r in sub_rows)}"
+                    f"/{len(sub_rows)}",
+                    flush=True,
+                )
+    if "grammar" in modes:
+        for row in ste.run_grammar(args):
+            print(json.dumps(row), flush=True)
+            _write(out_dir / "grammar.jsonl", {"label": args.label, **row})
+
+    for mode in [m for m in modes if m in ("memory", "extract", "prefill")]:
         runs = {"memory": 1, "extract": args.extract_runs, "prefill": args.prefill_runs}[mode]
         for run in range(runs):
             key = (args.label, mode, run)

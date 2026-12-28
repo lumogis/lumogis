@@ -10,6 +10,7 @@ Auto-detects the feed URL from a base URL by:
 Detection result is cached on the instance so it runs once per source lifecycle.
 """
 
+import io
 import logging
 import re
 import time
@@ -49,6 +50,22 @@ _HREF_RE = re.compile(r'href=["\']([^"\']+)["\']', re.IGNORECASE)
 _TYPE_RE = re.compile(r'type=["\']([^"\']+)["\']', re.IGNORECASE)
 
 
+def _parse_feed(body: str):
+    """Parse feed text we already fetched.
+
+    Never hand ``feedparser.parse`` the text itself: it fetches a string that is a
+    URL and opens one that is a file path, so a server could answer with an internal
+    address and have it read past the outbound policy (LUM-914). A stream is only
+    ever read. The header states our encoding, which outranks the XML declaration.
+    """
+    import feedparser  # Docker-only dep; lazy to keep local tests dependency-free
+
+    return feedparser.parse(
+        io.BytesIO(body.encode("utf-8", "replace")),
+        response_headers={"content-type": "application/xml; charset=utf-8"},
+    )
+
+
 class RSSSource:
     def __init__(self, config: SourceConfig) -> None:
         self._config = config
@@ -57,6 +74,9 @@ class RSSSource:
         # `PageScraper.last_fetch_ok` so `_poll_signal_source` can ask the same
         # question of either adapter.
         self.last_fetch_ok: bool = True
+        # Whether the address the member typed is on the home network. Only then may a
+        # feed it names, or one guessed beside it, be there too (LUM-914).
+        self._at_home: bool = False
 
     # ------------------------------------------------------------------
     # Public interface (SignalSource protocol)
@@ -85,8 +105,6 @@ class RSSSource:
         thread. Fetching the body ourselves and parsing the string keeps it to
         one bounded call.
         """
-        import feedparser  # Docker-only dep; lazy to keep local tests dependency-free
-
         url = self._get_feed_url()
         body = self._fetch_text(url, timeout=_DETECT_TIMEOUT_S)
         if body is None:
@@ -95,7 +113,7 @@ class RSSSource:
             return []
 
         try:
-            feed = feedparser.parse(body)
+            feed = _parse_feed(body)
         except Exception as exc:
             _log.error("RSS parse error for %s: %s", url, exc)
             # The host answered; we could not read what it said. That is a
@@ -159,8 +177,6 @@ class RSSSource:
         ladder is skipped entirely when that fetch failed. A host that does not
         answer is answered for in one timeout instead of ten.
         """
-        import feedparser  # Docker-only dep; lazy to keep local tests dependency-free
-
         base = self._config.url
         body = self._fetch_text(base, timeout=_DETECT_TIMEOUT_S)
 
@@ -175,7 +191,7 @@ class RSSSource:
         # 1. Is the body we already have a feed? `parse` on a string does no
         #    network, so this costs nothing beyond the fetch above.
         try:
-            feed = feedparser.parse(body)
+            feed = _parse_feed(body)
             if feed.entries or feed.feed.get("title"):
                 _log.debug("Base URL is already a feed: %s", base)
                 return base
@@ -193,11 +209,16 @@ class RSSSource:
         root = f"{parsed.scheme}://{parsed.netloc}"
         for path in _COMMON_FEED_PATHS:
             candidate = root + path
-            candidate_body = self._fetch_text(candidate, timeout=_PROBE_TIMEOUT_S)
+            try:
+                candidate_body = self._fetch_text(candidate, timeout=_PROBE_TIMEOUT_S)
+            except outbound_signal_fetch.OutboundURLBlocked:
+                # A guess that redirects somewhere refused says nothing about the
+                # address the member gave.
+                continue
             if candidate_body is None:
                 continue
             try:
-                feed = feedparser.parse(candidate_body)
+                feed = _parse_feed(candidate_body)
             except Exception:
                 continue
             if feed.entries:
@@ -221,7 +242,13 @@ class RSSSource:
         refusal is a decision the product can explain, and reporting it as "did
         not answer" would bury it.
         """
-        return outbound_signal_fetch.fetch_text(url, timeout=timeout)
+        typed = url == self._config.url
+        text, at_home = outbound_signal_fetch.fetch_from(
+            url, timeout=timeout, allow_home=typed or self._at_home
+        )
+        if typed:
+            self._at_home = at_home
+        return text
 
     def _feed_link_in(self, url: str, html: str) -> str | None:
         """Find a feed named by a ``<link rel="alternate">`` tag in `html`.
@@ -241,7 +268,10 @@ class RSSSource:
             if not href_match:
                 continue
             href = href_match.group(1)
-            feed_url = urljoin(url, href)
+            try:
+                feed_url = urljoin(url, href)
+            except ValueError:  # a malformed address, such as ``http://[bad``
+                continue
             _log.info("Feed found via <link> tag: %s -> %s", url, feed_url)
             return feed_url
         return None
@@ -289,8 +319,6 @@ class RSSSource:
             last_polled_at=None,
             last_signal_at=None,
         )
-        import feedparser  # Docker-only dep; lazy to keep local tests dependency-free
-
         instance = cls(dummy)
         feed_url = instance._detect_feed_url()
         # Bounded: fetch the body ourselves and parse the string, so this cannot
@@ -299,7 +327,7 @@ class RSSSource:
         if body is None:
             return None, [], instance.last_fetch_ok
         try:
-            feed = feedparser.parse(body)
+            feed = _parse_feed(body)
             items = []
             for entry in feed.entries[:3]:
                 items.append(

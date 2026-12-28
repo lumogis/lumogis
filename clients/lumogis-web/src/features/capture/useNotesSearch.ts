@@ -4,9 +4,9 @@
 // The notes search (LUM-977 step 3): the server searches all of the member's notes by part of a
 // word; the notes kept on this device are filtered here, which is all there is offline.
 
-import { keepPreviousData, useInfiniteQuery } from "@tanstack/react-query";
+import { keepPreviousData, useInfiniteQuery, type InfiniteData } from "@tanstack/react-query";
 
-import { listCaptures } from "../../api/captures";
+import { listCaptures, type CaptureListItem, type CaptureListResponse } from "../../api/captures";
 import type { ApiClient } from "../../api/client";
 import type { DeviceNote } from "../../pwa/captureOutbox";
 import { applyDisplayRule } from "./noteSummary";
@@ -21,7 +21,7 @@ export function searchTerm(raw: string | null): string {
   return [...t].length >= MIN_SEARCH_CHARS ? t : "";
 }
 
-/** The same fields the server searches, as far as this device has them (no transcripts). */
+/** The same fields the server searches, as far as this device has them (no transcripts, no saved pages). */
 export function matchesDeviceNote(row: DeviceNote, q: string): boolean {
   const f = applyDisplayRule(row, null);
   const needle = q.toLowerCase();
@@ -42,4 +42,55 @@ export function useNotesSearch(client: ApiClient, q: string) {
     placeholderData: keepPreviousData,
     staleTime: 30_000,
   });
+}
+
+/** The parts of a notes search query `noteSearchView` reads. */
+export interface NoteSearchQueryState {
+  data?: InfiniteData<CaptureListResponse, unknown>;
+  fetchStatus: "fetching" | "paused" | "idle";
+  isError: boolean;
+  isSuccess: boolean;
+  isPlaceholderData: boolean;
+}
+
+export interface NoteSearchView {
+  /** Offline, or the query is paused: only this device's notes are searched. */
+  offline: boolean;
+  /** The server's matches (none offline or after a failure). */
+  found: CaptureListItem[];
+  /** This device's notes that match, and the unsent edits of found notes. */
+  deviceMatches: DeviceNote[];
+  /** The server search failed while online. */
+  failed: boolean;
+  /** The search has answered (or there is nothing to wait for). */
+  settled: boolean;
+}
+
+/**
+ * What a notes search shows (the Notes page and the Search page's Notes group): the server's
+ * matches, plus this device's matching notes and the unsent edits of matched ones. Offline (or
+ * after a failed search) only this device's notes are searched.
+ */
+export function noteSearchView({
+  q,
+  online,
+  search,
+  devicePending,
+}: {
+  q: string;
+  online: boolean;
+  search: NoteSearchQueryState;
+  devicePending: DeviceNote[];
+}): NoteSearchView {
+  const offline = !online || (q !== "" && search.fetchStatus === "paused");
+  const found = q && !offline ? (search.data?.pages.flatMap((p) => p.captures) ?? []) : [];
+  const foundIds = new Set(found.map((c) => c.id));
+  const deviceMatches = q
+    ? devicePending.filter(
+        (r) => matchesDeviceNote(r, q) || (!!r.server_capture_id && foundIds.has(r.server_capture_id)),
+      )
+    : [];
+  const failed = !!q && !offline && search.isError;
+  const settled = offline || (search.isSuccess && !search.isPlaceholderData);
+  return { offline, found, deviceMatches, failed, settled };
 }

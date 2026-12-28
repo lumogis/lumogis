@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 
 from models.sessions import ChatSummaryPayload
+from services.batch_handlers.session_end import purge_deleted_chat
 from services.batch_handlers.session_end import summarise_and_store
 from services.batch_queue import register_batch_handler
 from services.memory import session_summary_model
@@ -50,7 +51,15 @@ def handle(*, user_id: str, payload: ChatSummaryPayload, job_id: int) -> None:
 
     sid = payload.session_id
     if is_conversation_purged(user_id=user_id, session_id=sid):
+        purge_deleted_chat(user_id=user_id, session_id=sid)
         return
+
+    # Not caught: a chat id whose summary row another member wrote before LUM-1139 raises
+    # ``ConversationNotFoundError`` before any model call or entity write. The queue retries
+    # and marks the job dead, so the sweep's 6 h backoff applies; a quiet return would leave
+    # the chat unsummarised and queue it again on every sweep. Looked up on ``conv`` at call
+    # time, so tests patch ``services.conversations.assert_writable_conversation_id``.
+    conv.assert_writable_conversation_id(user_id, sid)
 
     transcript = conv.load_transcript_for_summary(user_id, sid)
     if not transcript.messages:
@@ -77,7 +86,7 @@ def handle(*, user_id: str, payload: ChatSummaryPayload, job_id: int) -> None:
         empty_summary_error=ChatSummaryUnavailable(
             f"no summary produced for session_id={sid} (model unavailable or empty answer)"
         ),
-        # A running job is not cancelled by a purge: re-check before writing entities.
+        # A running job is not cancelled by a purge, so it checks between its steps.
         stop_before_entities=lambda: is_conversation_purged(user_id=user_id, session_id=sid),
     )
     if stored is None:

@@ -20,6 +20,7 @@ from unittest.mock import patch
 import pytest
 from models.entities import ExtractedEntity
 from services.entity_quality import _compute_quality
+from services.entity_quality import is_calendar_expression
 from services.entity_quality import score_and_filter_entities
 
 import config as _config
@@ -424,3 +425,194 @@ class TestScoringSignals:
         for e in kept:
             assert e.extraction_quality is not None
             assert isinstance(e.is_staged, bool)
+
+
+# ---------------------------------------------------------------------------
+# Calendar expressions are never entries (LUM-1007)
+# ---------------------------------------------------------------------------
+
+_DROPPED = [
+    ("December", "CONCEPT"),
+    ("Dec", "CONCEPT"),
+    ("Dec.", "CONCEPT"),
+    ("May", "CONCEPT"),
+    ("May", "ORG"),
+    ("Autumn term", "CONCEPT"),
+    ("Spring half-term", "CONCEPT"),
+    ("Half term", "CONCEPT"),
+    ("Term 3", "CONCEPT"),
+    ("Summer term 2026", "CONCEPT"),
+    ("15 May 2026", "CONCEPT"),
+    ("15th of May", "CONCEPT"),
+    ("May 15, 2026", "CONCEPT"),
+    ("December 2026", "PROJECT"),
+    ("Monday", "CONCEPT"),
+    ("Mon 15 May", "CONCEPT"),
+    ("Autumn", "CONCEPT"),
+    ("Q3 2026", "CONCEPT"),
+    ("2nd quarter", "CONCEPT"),
+    ("2026-12-01", "CONCEPT"),
+    ("01/12/2026", "CONCEPT"),
+    ("1.12.2026", "CONCEPT"),
+    ("2026", "CONCEPT"),
+    ("2026/27", "CONCEPT"),
+    ("Tomorrow", "CONCEPT"),
+    ("next week", "CONCEPT"),
+    ("Next Monday", "CONCEPT"),
+    ("Dezember", "CONCEPT"),
+    ("15. Mai 2026", "CONCEPT"),
+    ("Herbst", "CONCEPT"),
+    ("Wintersemester 2026/27", "CONCEPT"),
+    ("1. Halbjahr", "CONCEPT"),
+    ("Montag", "CONCEPT"),
+    ("nächste Woche", "CONCEPT"),
+    ("Dec 2026", "CONCEPT"),
+    ("Schuljahr 2026", "CONCEPT"),
+    ("Summer 2026", "PERSON"),
+    ("May 2026", "PERSON"),
+    ("15 May", "PERSON"),
+    # accepted false drops, pinned (see the plan)
+    ("Q3", "CONCEPT"),
+    ("1984", "CONCEPT"),
+    ("Spring", "PROJECT"),
+    ("May", "ORG"),
+    ("Summer \u201926", "CONCEPT"),
+    ("Summer '26", "CONCEPT"),
+]
+
+_KEPT = [
+    ("May", "PERSON"),
+    ("June", "PERSON"),
+    ("August", "PERSON"),
+    ("Mai", "PERSON"),
+    ("Jan", "PERSON"),
+    ("May Becker", "PERSON"),
+    ("Mayfield School", "ORG"),
+    ("Augustine", "PERSON"),
+    ("Decathlon", "ORG"),
+    ("Sun", "ORG"),
+    ("Winter & Co", "ORG"),
+    ("Herbst GmbH", "ORG"),
+    ("Project Autumn", "PROJECT"),
+    ("March Hare Bakery", "ORG"),
+    ("Anna Becker", "PERSON"),
+    ("Westway", "ORG"),
+    ("Summer", "PERSON"),
+    ("Autumn", "PERSON"),
+    ("Herbst", "PERSON"),
+    ("Sommer", "PERSON"),
+    ("Winter", "PERSON"),
+    ("Wintersemester Kickoff", "PROJECT"),
+    ("Schuljahr Planung", "PROJECT"),
+    ("Morgen Stanley", "ORG"),
+    ("Sat Nav", "CONCEPT"),
+    ("Trinity", "ORG"),
+    ("March", "PERSON"),
+    ("Morgen", "PERSON"),
+    ("Audi Q3", "CONCEPT"),
+]
+
+
+class TestCalendarExpressions:
+    @pytest.mark.parametrize("name,kind", _DROPPED)
+    def test_calendar_names_are_dropped(self, name, kind, fixture_stop_list):
+        assert is_calendar_expression(name, kind) is True
+        assert score_and_filter_entities([_entity(name, kind)], "u") == ([], 1)
+
+    @pytest.mark.parametrize("name,kind", _KEPT)
+    def test_real_names_are_kept(self, name, kind, fixture_stop_list):
+        assert is_calendar_expression(name, kind) is False
+        kept, discarded = score_and_filter_entities([_entity(name, kind)], "u")
+        assert [e.name for e in kept] == [name] and discarded == 0
+
+    @pytest.mark.parametrize(
+        "name,kind",
+        [
+            ("4711-2", "CONCEPT"),
+            ("1000-1", "PROJECT"),
+            ("10.0.100", "CONCEPT"),
+            ("2026-13-01", "X"),
+        ],
+    )
+    def test_number_shaped_names_that_are_not_dates_are_kept(self, name, kind):
+        assert is_calendar_expression(name, kind) is False
+
+    def test_calendar_aliases_are_removed_from_kept_entities(self, fixture_stop_list):
+        fair = ExtractedEntity(
+            name="December Fair", entity_type="PROJECT", aliases=["Dec", "Fair", "15 Dec 2026"]
+        )
+        may = ExtractedEntity(name="May Becker", entity_type="PERSON", aliases=["May"])
+
+        kept, _ = score_and_filter_entities([fair, may], "u")
+
+        assert {e.name: e.aliases for e in kept} == {
+            "December Fair": ["Fair"],
+            "May Becker": ["May"],
+        }
+
+    def test_calendar_drop_counts_as_discarded(self, fixture_stop_list):
+        entities = [
+            _entity("December", "CONCEPT"),
+            _entity("Anna Becker"),
+            _entity("Autumn term", "CONCEPT"),
+        ]
+        kept, discarded = score_and_filter_entities(entities, "u")
+        assert [e.name for e in kept] == ["Anna Becker"] and discarded == 2
+
+    def test_is_calendar_expression_is_total(self):
+        for text in ("", " ", "x" * 500, "\u0000"):
+            assert is_calendar_expression(text, None) is False
+        assert is_calendar_expression("May " * 30, "CONCEPT") is False  # length guard
+
+    def test_acceptance_words_are_not_stored(self, fixture_stop_list):
+        from unittest.mock import patch as _patch
+
+        from services.entities import store_entities
+        from tests.conftest import MockEmbedder
+        from tests.conftest import MockVectorStore
+        from tests.test_entities import TrackingMetadataStore
+
+        ms = TrackingMetadataStore()
+        _config._instances.update(
+            {"metadata_store": ms, "vector_store": MockVectorStore(), "embedder": MockEmbedder()}
+        )
+        try:
+            with (
+                _patch("services.entities.entity_name_rules.apply_name_rules", lambda es, uid: es),
+                _patch("services.entities.hooks.fire_background"),
+            ):
+                ids = store_entities(
+                    [
+                        _entity("December", "CONCEPT"),
+                        _entity("May", "CONCEPT"),
+                        _entity("Autumn term", "CONCEPT"),
+                    ],
+                    "/docs/term.pdf",
+                    "DOCUMENT",
+                    "u1",
+                )
+        finally:
+            _config._instances.clear()
+        assert ids == []
+        assert not any("INSERT INTO entities" in q for q, _ in ms.executed)
+
+    def test_explicit_writes_skip_the_calendar_rule(self):
+        from unittest.mock import patch as _patch
+
+        from services.entities import store_entities
+        from tests.conftest import MockEmbedder
+        from tests.conftest import MockVectorStore
+        from tests.test_entities import TrackingMetadataStore
+
+        ms = TrackingMetadataStore()
+        _config._instances.update(
+            {"metadata_store": ms, "vector_store": MockVectorStore(), "embedder": MockEmbedder()}
+        )
+        try:
+            with _patch("services.entities.hooks.fire_background"):
+                store_entities(
+                    [_entity("May", "CONCEPT")], "mcp:x", "MEMORY", "u1", skip_quality_gate=True
+                )
+        finally:
+            _config._instances.clear()
+        assert sum("INSERT INTO entities" in q for q, _ in ms.executed) == 1

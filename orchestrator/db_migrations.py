@@ -84,6 +84,8 @@ for human readers cross-referencing plans/ADRs):
                      budget for the typed-edge replay — LUM-599 — plus the partial
                      index ``idx_entity_edges_reconcile_stale`` on unstamped rows
                      that serves its stale scan — LUM-600)
+  113 entity-edges-evidence-key  (``evidence_id`` joins the unique key of
+                     ``entity_edges``: one row per relation and evidence — LUM-1131)
 
   Lexical ordering applies **all** files sharing an integer prefix before the
   next prefix. Three historical prefix collisions coexist (LUM-590):

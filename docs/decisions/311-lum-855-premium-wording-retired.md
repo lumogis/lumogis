@@ -7,7 +7,9 @@
 **Plan:** none — shipped before formal plan / verify cycle for this chunk
 **Linear:** LUM-855 (the decision this completes; no new issue)
 **Amends:** [ADR 002](002-graph-store-falkordb.md) — its Context paragraph is superseded (see Decision)
-**Relates:** [ADR 229](229-lum-855-kg-agpl-relicence.md) (KG relicensed to AGPL and published; listed ADR 002's "premium framing" as amended)
+**Relates:** ADR 229 (KG relicensed to AGPL and published; listed ADR 002's "premium framing" as amended)
+
+ADR 229 is kept outside this repository; [ADR 239](239-lum-855-kg-publication-as-built.md) says what shipped.
 
 ## Context
 
@@ -103,3 +105,4 @@ is described as **optional and included (AGPL-3.0-only)**: off by default
 - 2026-12-05: Finalised by retrospective.
 - 2026-12-07: References reworded for the public tree (no change to the decision).
 - 2026-12-08: Amended by [ADR 321](321-lum-1069-public-repo-root-tidy.md) — the overlay, the parity overlay, the service module and the test folder lose "premium" (`docker-compose.graph.yml`, `tests/compose/docker-compose.parity-graph.yml`, `services.graph_query_proxy`, `orchestrator/tests/graph/`); this record's "keeps its name" bullets no longer hold. The wording rule stands.
+- 2026-12-25: links to ADR 229 became plain text; that record is no longer in this repository (no change to the decision).

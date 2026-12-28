@@ -26,7 +26,7 @@ function MenuItem({ entry, viewer }: { entry: SettingsEntry; viewer: Viewer }): 
       to={`/settings/${entry.slug}`}
       className={({ isActive }) =>
         cn(
-          "flex min-h-9 items-center gap-2.5 rounded-md px-2.5 text-sm no-underline outline-none focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:min-h-[44px]",
+          "flex min-h-9 items-center gap-2.5 rounded-md px-2.5 text-sm no-underline outline-none focus-visible:ring-3 focus-visible:ring-ring pointer-coarse:min-h-[44px]",
           isActive
             ? "bg-accent-soft font-medium text-accent-text hover:text-accent-text"
             : "text-muted-foreground hover:bg-muted hover:text-foreground",
@@ -79,7 +79,7 @@ export function SettingsLayout(): JSX.Element {
               to="/settings"
               aria-label="Settings"
               title="Settings"
-              className="absolute top-0 left-0 z-10 inline-flex size-[44px] items-center justify-center rounded-full border border-border bg-card text-foreground no-underline shadow-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50 @min-[720px]/settings:hidden"
+              className="absolute top-0 left-0 z-10 inline-flex size-[44px] items-center justify-center rounded-full border border-border bg-card text-foreground no-underline shadow-sm outline-none focus-visible:ring-3 focus-visible:ring-ring @min-[720px]/settings:hidden"
             >
               <ChevronLeft className="size-5" aria-hidden="true" />
             </Link>

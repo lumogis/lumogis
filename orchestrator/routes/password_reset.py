@@ -171,7 +171,7 @@ def _dispatch_or_pad(email: str) -> None:
         # `{"ok": true}` with no token minted and no mail queued. Proved against
         # a real Postgres in `tests/integration/test_postgres_store_concurrency_live.py`.
         with ms.isolated_transaction() as tx:
-            minted = reset_service.mint(tx, user.id)
+            minted = reset_service.mint(tx, user.id, email=user.email)
             system_mail.enqueue_password_reset(
                 tx,
                 to_addr=user.email,
@@ -205,10 +205,11 @@ def redeem_password_reset(body: PasswordResetRedeemBody, request: Request) -> Ac
     # outstanding link, locking out exactly the people mid-recovery. The failure
     # was invisible: the same "invalid or expired" page as a forged token.
     #
-    # An admin who *does* want to kill live links changes the account password;
-    # `_apply_new_password` invalidates outstanding `prst_` tokens on every
-    # channel. Residual exposure is bounded regardless — 30-minute TTL, single
-    # use, hashed at rest. (LUM-65 P1 #5)
+    # An admin who *does* want to kill live links changes the account password,
+    # or disables the account; so does "sign out everywhere". The one door
+    # (`revoke_credentials_in_transaction`) cancels outstanding `prst_` tokens.
+    # Residual exposure is bounded regardless — 30-minute TTL, single use, hashed
+    # at rest. (LUM-65 P1 #5)
     #
     # Kept as a comment rather than in the docstring: FastAPI publishes the
     # docstring as the endpoint's OpenAPI `description`, and defect rationale is

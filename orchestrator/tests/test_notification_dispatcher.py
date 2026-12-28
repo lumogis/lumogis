@@ -322,3 +322,61 @@ def test_urgent_zero_push_still_delivers_in_app(monkeypatch):
     assert in_app.calls == 1
     assert any(r.channel == ChannelId.IN_APP and r.status == "delivered" for r in result.channels)
     assert result.tier == NotificationTier.URGENT
+
+
+# --- LUM-1038: the privacy_weekly type is never handed to the ntfy adapter -----------------
+
+
+def _three_channels(monkeypatch):
+    ok = lambda ch: ChannelDeliveryResult(channel=ch, status="delivered")  # noqa: E731
+    chans = {
+        ChannelId.NTFY: _StubChannel(ChannelId.NTFY, ok(ChannelId.NTFY)),
+        ChannelId.WEB_PUSH: _StubChannel(ChannelId.WEB_PUSH, ok(ChannelId.WEB_PUSH)),
+        ChannelId.IN_APP: _StubChannel(ChannelId.IN_APP, ok(ChannelId.IN_APP)),
+    }
+    monkeypatch.setitem(config._instances, "notification_channels", chans)
+    return chans
+
+
+def test_emit_privacy_weekly_skips_ntfy_adapter(monkeypatch):
+    _patch_prefs(monkeypatch)
+    chans = _three_channels(monkeypatch)
+    emit(
+        TypedNotification(
+            user_id="u1",
+            notification_type=NotificationType.PRIVACY_WEEKLY,
+            title="t",
+            body="b",
+        )
+    )
+    assert chans[ChannelId.NTFY].calls == 0
+    assert chans[ChannelId.WEB_PUSH].calls == 1
+    assert chans[ChannelId.IN_APP].calls == 1
+
+
+def test_emit_privacy_weekly_skips_ntfy_even_with_a_stored_enable(monkeypatch):
+    _patch_prefs(monkeypatch, sparse={(NotificationType.PRIVACY_WEEKLY, ChannelId.NTFY): True})
+    chans = _three_channels(monkeypatch)
+    emit(
+        TypedNotification(
+            user_id="u1",
+            notification_type=NotificationType.PRIVACY_WEEKLY,
+            title="t",
+            body="b",
+        )
+    )
+    assert chans[ChannelId.NTFY].calls == 0
+
+
+def test_other_types_still_use_ntfy(monkeypatch):
+    _patch_prefs(monkeypatch)
+    chans = _three_channels(monkeypatch)
+    emit(
+        TypedNotification(
+            user_id="u1",
+            notification_type=NotificationType.SIGNAL_MORNING_BRIEF,
+            title="t",
+            body="b",
+        )
+    )
+    assert chans[ChannelId.NTFY].calls == 1

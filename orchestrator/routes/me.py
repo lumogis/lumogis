@@ -15,6 +15,7 @@ Routes
 * ``GET  /api/v1/me/data-inventory`` — read-only enumeration of the
   per-user Postgres section row counts (no Qdrant / FalkorDB hit).
 * ``POST /api/v1/me/password`` — change the caller's password (auth-on only).
+* ``POST /api/v1/me/delete-account`` — delete the caller's account and data (auth-on only).
 
 D11 wiring
 ----------
@@ -55,8 +56,11 @@ from models.api_v1 import SharedItemsResponse
 from models.api_v1 import WowTopEntity
 from models.auth import AckOk
 from models.auth import MePasswordChangeRequest
+from models.user_erasure import AccountDeleteRequest
+from models.user_erasure import MemberDeleteResponse
 from models.user_export import ExportRequest
 from models.user_export import SectionSummary
+from routes.auth import _clear_refresh_cookie
 from settings_store import get_setting
 from settings_store import put_settings
 
@@ -65,6 +69,7 @@ from services import me_llm_providers as me_llm_providers_svc
 from services import me_notifications as me_notifications_svc
 from services import me_tools_catalog
 from services import shared_items as shared_items_svc
+from services import user_erasure
 from services import user_export as user_export_service
 from services import users as users_service
 from services import wow_state as wow_state_service
@@ -256,6 +261,53 @@ def change_my_password(body: MePasswordChangeRequest, request: Request) -> AckOk
 
     _log.info("me: password changed user_id=%s", caller.user_id)
     return AckOk()
+
+
+@router.post(
+    "/delete-account",
+    response_model=MemberDeleteResponse,
+    summary="Delete my account and all my data",
+    dependencies=[Depends(require_same_origin)],
+)
+def delete_my_account(
+    body: AccountDeleteRequest, request: Request, response: Response
+) -> MemberDeleteResponse:
+    """Delete the caller's account and everything Lumogis holds for them (LUM-188).
+
+    There is no undo; offer ``POST /api/v1/me/export`` first. Wrong password → 403, the
+    last active admin → 400, the owner of the watched folders → 409. A receipt with
+    ``status: partial`` means a store was unreachable: the account is gone and Lumogis
+    keeps retrying the rest.
+    """
+    if not auth_enabled():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="account deletion is unavailable in single-user dev mode",
+        )
+    caller = get_user(request)
+    try:
+        users_service.verify_own_password(caller.user_id, body.current_password)
+        receipt = user_erasure.erase_member(caller.user_id)
+    except (users_service.WrongCurrentPasswordError, PermissionError):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail="invalid credentials"
+        ) from None
+    except LookupError:
+        receipt = None
+    except users_service.LastAdminError:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="refusing to delete the last active admin",
+        ) from None
+    except user_erasure.InboxOwnerError:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=user_erasure.INBOX_OWNER_DETAIL
+        ) from None
+    if receipt is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="user not found")
+    _clear_refresh_cookie(response, request)
+    _log.info("me: account deleted user_id=%s", caller.user_id)
+    return MemberDeleteResponse(receipt=receipt)
 
 
 # Auth-off only (LUM-853). Single-user means one person per instance, so the dismissal is

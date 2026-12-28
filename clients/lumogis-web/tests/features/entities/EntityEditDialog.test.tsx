@@ -228,6 +228,19 @@ describe("EntityEditDialog", () => {
     expect(await screen.findByText("Couldn't save. Try again.")).toBeInTheDocument();
   });
 
+  it("422 too_many_aliases says to remove some or add fewer", async () => {
+    setup(() =>
+      jsonResponse(422, {
+        detail: { error: "too_many_aliases", code: "too_many_aliases" },
+      }),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Remove Hans" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(
+      await screen.findByText("An entry can have up to 50 other names. Remove some or add fewer."),
+    ).toBeInTheDocument();
+  });
+
   it("Escape closes", async () => {
     const { onClose } = setup(OK);
     await userEvent.keyboard("{Escape}");

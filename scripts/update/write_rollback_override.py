@@ -47,12 +47,14 @@ def parse_state_lines(text: str) -> list[tuple[str, str]]:
 _CAPTURE_ENV_KEYS = ("CAPTURE_MEDIA_ROOT", "LUMOGIS_DATA_DIR")
 _STOP_ENTITIES_ENV_KEYS = ("STOP_ENTITIES_PATH",)
 _STOP_ENTITIES_PIN = "/workspace/config/stop_entities.txt"
+_MIGRATIONS_ENV_KEYS = ("LUMOGIS_MIGRATIONS_DIR",)
+_MIGRATIONS_PIN = "/opt/lumogis/postgres/migrations"
 
 
 def _env_sets_any(env_file: Path | None, keys: tuple[str, ...]) -> bool:
     """True when the env file gives one of ``keys`` a value.
 
-    A blank value counts as unset, and so does a missing file.
+    A blank value counts as unset, and so do a value that is only a comment and a missing file.
     """
     if env_file is None:
         return False
@@ -65,7 +67,8 @@ def _env_sets_any(env_file: Path | None, keys: tuple[str, ...]) -> bool:
         if not line or line.startswith("#") or "=" not in line:
             continue
         key, _, value = line.partition("=")
-        if key.strip() in keys and value.strip().strip("\"'").strip():
+        value = value.strip().strip("\"'").strip()
+        if key.strip() in keys and value and not value.startswith("#"):
             return True
     return False
 
@@ -80,11 +83,17 @@ def env_sets_stop_entities_path(env_file: Path | None) -> bool:
     return _env_sets_any(env_file, _STOP_ENTITIES_ENV_KEYS)
 
 
+def env_sets_migrations_dir(env_file: Path | None) -> bool:
+    """True when the env file gives ``LUMOGIS_MIGRATIONS_DIR`` a value."""
+    return _env_sets_any(env_file, _MIGRATIONS_ENV_KEYS)
+
+
 def render_override_yaml(
     pairs: list[tuple[str, str]],
     *,
     pin_capture_root: bool = False,
     pin_stop_entities: bool = False,
+    pin_migrations: bool = False,
 ) -> str:
     """Render compose override YAML pinning each service image.
 
@@ -95,6 +104,10 @@ def render_override_yaml(
     ``pin_stop_entities`` adds ``STOP_ENTITIES_PATH`` for the same reason: a
     pre-LUM-922 image reads the list shipped inside it and would neither see the
     admin's list in the workspace nor keep edits made after the rollback.
+
+    ``pin_migrations`` points the old image at the migrations inside itself: a
+    checkout mounts the newer ones, which the health check after the rollback
+    would report as pending.
     """
     if not pairs:
         raise ValueError("no service/image pairs to pin")
@@ -116,12 +129,14 @@ def render_override_yaml(
             # The repo compose sets pull_policy: build (LUM-980); left in place, Compose
             # would never pull a pinned image that is no longer on this host.
             lines.append("    pull_policy: !reset null")
-        if service == "orchestrator" and (pin_capture_root or pin_stop_entities):
+        if service == "orchestrator" and (pin_capture_root or pin_stop_entities or pin_migrations):
             lines.append("    environment:")
             if pin_capture_root:
                 lines.append("      CAPTURE_MEDIA_ROOT: /workspace/captures")
             if pin_stop_entities:
                 lines.append(f"      STOP_ENTITIES_PATH: {_STOP_ENTITIES_PIN}")
+            if pin_migrations:
+                lines.append(f"      LUMOGIS_MIGRATIONS_DIR: {_MIGRATIONS_PIN}")
     lines.append("")
     return "\n".join(lines)
 
@@ -135,6 +150,7 @@ def write_rollback_override(state_path: Path, out_path: Path, env_file: Path | N
             pairs,
             pin_capture_root=not env_sets_capture_root(env_file),
             pin_stop_entities=not env_sets_stop_entities_path(env_file),
+            pin_migrations=not env_sets_migrations_dir(env_file),
         ),
         encoding="utf-8",
     )
@@ -151,7 +167,8 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="the install's .env; the capture root is pinned only if it sets neither "
         "CAPTURE_MEDIA_ROOT nor LUMOGIS_DATA_DIR (LUM-892), the stop-entities list only "
-        "if it does not set STOP_ENTITIES_PATH (LUM-922)",
+        "if it does not set STOP_ENTITIES_PATH (LUM-922), the migrations folder only if "
+        "it does not set LUMOGIS_MIGRATIONS_DIR",
     )
     args = parser.parse_args(argv)
     try:

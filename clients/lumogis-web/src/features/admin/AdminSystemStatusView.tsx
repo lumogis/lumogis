@@ -19,9 +19,10 @@ import {
   type StackServiceState,
   type StackStorageStatus,
 } from "../../api/adminStackStatus";
+import { useAppUpdateState } from "../../api/adminAppUpdate";
 import { fetchAdminBackupStatus } from "../../api/adminBackupStatus";
 import { getIntegritySummary } from "../../api/adminIntegrity";
-import { fetchAdminUpdateStatus, type UpdateStatusResponse } from "../../api/adminUpdateStatus";
+import { safeReleaseUrl, useAdminUpdateStatus, type UpdateStatusResponse } from "../../api/adminUpdateStatus";
 import {
   BGE_RERANKER_RAM_ESTIMATE,
   fetchAdminSearchSettings,
@@ -39,7 +40,9 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../../compo
 import { describeError } from "../../copy/errors";
 import { useScrollToHash } from "../settings/useScrollToHash";
 import { AdminIntegrityView } from "./AdminIntegrityView";
+import { AppUpdatePanel } from "./AppUpdatePanel";
 import { formatDateTime } from "../../util/formatTimestamp";
+import { safeHttpUrl } from "../../util/safeHttpUrl";
 import { SUMMARY_TEXT as SECURE_ADDRESS_SUMMARY } from "./secureAddressCopy";
 
 type BadgeVariant = "default" | "secondary" | "destructive" | "outline";
@@ -121,8 +124,8 @@ function UpdateStatusCardBody({
   dismissedVersion: string | null;
   onDismiss: (latestVersion: string) => void;
 }): JSX.Element | null {
-  const { checked, update_available, current_version, latest_version, checked_at, release_url, error } =
-    data;
+  const { checked, update_available, current_version, latest_version, checked_at, error } = data;
+  const releaseUrl = safeReleaseUrl(data.release_url);
   const isDismissed =
     update_available && latest_version != null && dismissedVersion === latest_version;
 
@@ -138,12 +141,12 @@ function UpdateStatusCardBody({
                 → <strong>{latest_version}</strong>
               </>
             ) : null}
-            . Ask whoever runs the server to update it (the steps are under Details).
+            .
           </span>
           <span className="flex flex-wrap items-center gap-2">
-            {release_url ? (
+            {releaseUrl ? (
               <a
-                href={release_url}
+                href={releaseUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="text-accent-text underline underline-offset-2"
@@ -232,14 +235,10 @@ export function AdminSystemStatusView(): JSX.Element {
     refetchIntervalInBackground: false,
   });
 
-  const updateStatus = useQuery({
-    queryKey: ["admin", "update-status"],
-    queryFn: () => fetchAdminUpdateStatus(client),
-    enabled: status.isSuccess,
-    refetchInterval: false,
-    staleTime: 60 * 60 * 1000,
-    refetchOnWindowFocus: false,
-  });
+  // LUM-1080: shared with the shell's version corner (one query, one request per hour).
+  // It no longer waits for stack-status; the card still renders only once that loads.
+  const updateStatus = useAdminUpdateStatus();
+  const appUpdate = useAppUpdateState();
 
   // `/settings/health#data-check` (the old Data check addresses) lands on the section.
   useScrollToHash(status.isSuccess);
@@ -289,6 +288,13 @@ export function AdminSystemStatusView(): JSX.Element {
 
   const backup = backupStatus.data;
   const updateShowing = updateNoticeShowing(updateStatus.data, dismissedVersion);
+  // The host command is for a source checkout; a Release install updates from the panel.
+  // Without an answer from the update route the line stays, as before.
+  const refusalCode = appUpdate.data?.refusal?.code;
+  const updateByHand =
+    updateShowing && (appUpdate.data === undefined || refusalCode === "checkout" || refusalCode === "install_unknown");
+  const searchIndexLines = d.warnings.filter((w) => w.code.startsWith("search_index_"));
+  const technicalWarnings = d.warnings.filter((w) => !w.code.startsWith("search_index_"));
   const coverage = backup?.coverage ?? [];
   const dataFolders = backup?.data_folders ?? [];
 
@@ -301,6 +307,12 @@ export function AdminSystemStatusView(): JSX.Element {
         <Badge variant={summaryOk ? "default" : "destructive"}>{summaryOk ? "All good" : "Needs attention"}</Badge>
         <span>{summary}</span>
       </p>
+
+      {searchIndexLines.map((w) => (
+        <p key={w.code} role="status" className="m-0 text-sm">
+          {w.message}
+        </p>
+      ))}
 
       {showStackControlBanner ? (
         <p role="status" className="m-0 text-sm text-muted-foreground">
@@ -441,14 +453,28 @@ export function AdminSystemStatusView(): JSX.Element {
 
       {updateStatus.data ? (
         <PageSection title="Software updates">
-          <UpdateStatusCardBody
-            data={updateStatus.data}
-            dismissedVersion={dismissedVersion}
-            onDismiss={(latestVersion) => {
-              writeDismissedVersion(latestVersion);
-              setDismissedVersion(latestVersion);
-            }}
-          />
+          <div className="flex flex-col gap-3">
+            <UpdateStatusCardBody
+              data={updateStatus.data}
+              dismissedVersion={dismissedVersion}
+              onDismiss={(latestVersion) => {
+                writeDismissedVersion(latestVersion);
+                setDismissedVersion(latestVersion);
+              }}
+            />
+            {/* LUM-1088: the notes and Update now (or why not), and any run's progress or outcome.
+                Dismissing the notice hides the corner and the banner, never this; after a success
+                the check says "up to date" and the panel still shows what happened. */}
+            <AppUpdatePanel
+              fallback={
+                updateShowing ? (
+                  <p className="m-0 text-sm text-muted-foreground">
+                    Ask whoever runs the server to update it (the steps are under Details).
+                  </p>
+                ) : undefined
+              }
+            />
+          </div>
         </PageSection>
       ) : updateStatus.isError ? (
         <p className="m-0 text-sm text-muted-foreground">Software update status unavailable.</p>
@@ -461,9 +487,13 @@ export function AdminSystemStatusView(): JSX.Element {
             <>
               {" "}
               (
-              <a href={d.secure_address.url} className="text-accent-text underline underline-offset-2">
-                {d.secure_address.url}
-              </a>
+              {safeHttpUrl(d.secure_address.url) ? (
+                <a href={d.secure_address.url} className="text-accent-text underline underline-offset-2">
+                  {d.secure_address.url}
+                </a>
+              ) : (
+                d.secure_address.url
+              )}
               )
             </>
           ) : null}{" "}
@@ -546,17 +576,17 @@ export function AdminSystemStatusView(): JSX.Element {
             </div>
           ) : null}
 
-          {updateShowing ? (
+          {updateByHand ? (
             <p className="m-0">
               Update on the host with <code>make update</code> (see the reference manual — Update mechanism).
             </p>
           ) : null}
 
-          {d.warnings.length > 0 ? (
+          {technicalWarnings.length > 0 ? (
             <div>
               <h3 className="m-0 mb-1 text-sm font-semibold">Warnings</h3>
               <ul className="m-0 list-disc pl-5">
-                {d.warnings.map((w) => (
+                {technicalWarnings.map((w) => (
                   <li key={w.code}>
                     <code>{w.code}</code> — {w.message}
                   </li>

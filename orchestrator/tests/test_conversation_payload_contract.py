@@ -249,6 +249,7 @@ def test_opted_out_member_does_not_recall_shared_note(mock_vector_store, monkeyp
 _EXPECTED_WRITERS = {
     "services/memory.py": 1,
     "services/capture_recall.py": 1,
+    "services/note_links.py": 1,  # LUM-1102: page points (kind note_link)
     "services/projection.py": 4,
 }
 

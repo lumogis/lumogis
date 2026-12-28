@@ -19,8 +19,14 @@
 //  6. No sideways scroll, and no text box under 16 px.
 //
 // ASSERTED: overflow, the 16 px rule, axe, an h1, and touch targets on the surfaces LUM-1048
-// builds (sweep.ts TOUCH_TARGET_ASSERTED). REPORTED (test annotations, not failures): touch
+// builds (sweep.ts TOUCH_TARGET_ASSERTED, which since LUM-1081 holds the Library rows and its
+// All / Shared with the household switch). REPORTED (test annotations, not failures): touch
 // targets and the type scale everywhere else — the ratchet note is in sweep.ts.
+//
+// LUM-1081: the sweep also runs with the Dark theme chosen (admin at 1440, member at 390
+// touch). Everything is asserted except axe `color-contrast`, which is reported until
+// `DARK_CONTRAST_ASSERTED` (sweep.ts) is flipped. Two more tests read the focus ring and the
+// layer backdrop as drawn, in both themes.
 //
 // Vacuous-test principle: client layout only; data routes and the Settings inputs are
 // mocked. The member sweep MUST run in CI (web-e2e.yml sets DEMO_MEMBER_*): its skip is not
@@ -29,7 +35,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 import { mockPhoneData } from "./phoneFixtures";
-import { PHONE_MEMBER_SLUGS, PHONE_ROUTES, PHONE_SETTINGS_SLUGS, PHONE_SETTINGS_TITLES } from "./phonePages";
+import { PHONE_DOCUMENT_ID, PHONE_MEMBER_SLUGS, PHONE_ROUTES, PHONE_SETTINGS_SLUGS, PHONE_SETTINGS_TITLES } from "./phonePages";
 import { hasSmokeCreds, loginWithSmokeCredentials, smokeCredsSkipMessage } from "./smoke-auth";
 import {
   sweep,
@@ -37,6 +43,7 @@ import {
   TOUCH_TARGET_REPORTED,
   touchTargetProblems,
   typeScaleReport,
+  visit,
   type Visit,
 } from "./sweep";
 import { hasTwoUserCreds, loginAs, memberCreds, twoUserCredsSkipMessage } from "./two-user-auth";
@@ -45,6 +52,14 @@ const EXPECT_ADMIN = process.env.LUMOGIS_E2E_EXPECT_ADMIN === "1";
 const withData = new Set(["/approvals", "/entities", "/documents", "/capture"]);
 const mainRoutes = (routes: readonly string[]): Visit[] =>
   routes.map((url) => ({ url, data: withData.has(url), search: url === "/search" ? "phone" : undefined }));
+
+/** LUM-1081: choose the Dark theme the way a member does (the stored key `initTheme()` reads). */
+async function chooseDark(page: Page): Promise<void> {
+  await page.addInitScript(() => localStorage.setItem("lumogis-theme", "dark"));
+}
+
+const settingsVisits = (): Visit[] =>
+  PHONE_SETTINGS_SLUGS.map((s) => ({ url: `/settings/${s}`, title: PHONE_SETTINGS_TITLES[s] }));
 
 async function report(page: Page, urls: string[]): Promise<void> {
   const lines: string[] = [];
@@ -82,6 +97,23 @@ test.describe("page sweep, admin at 1440 × 900", () => {
 
   test("reported: touch targets and the type scale (not asserted)", async ({ page }) => {
     await report(page, ["/chat", "/search", "/documents", "/settings"]);
+  });
+
+  test("type-scale report on /settings (LUM-1082)", async ({ page }) => {
+    await page.goto("/settings");
+    await expect(page.locator("#lumogis-main h1").first()).toBeVisible({ timeout: 20_000 });
+    // A clean page reports nothing: body text is 15 px (the root), every other size is a step.
+    expect(await typeScaleReport(page)).toEqual([]);
+    // The report is not vacuous: a size off the scale is named.
+    await page.evaluate(() => {
+      const p = document.createElement("p");
+      p.style.fontSize = "17px";
+      p.textContent = "off scale";
+      document.getElementById("lumogis-main")!.appendChild(p);
+    });
+    const lines = await typeScaleReport(page);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("17px");
   });
 });
 
@@ -206,4 +238,138 @@ test.describe("Look and feel, and the Settings subpage header", () => {
     expect(Math.abs(h!.x + h!.width / 2 - (main!.x + main!.width / 2))).toBeLessThanOrEqual(24);
     expect(Math.abs(b!.y + b!.height / 2 - (h!.y + h!.height / 2))).toBeLessThanOrEqual(12);
   });
+});
+
+test.describe("page sweep in the Dark theme, admin at 1440 × 900", () => {
+  test.skip(!hasSmokeCreds, smokeCredsSkipMessage);
+  test.skip(!EXPECT_ADMIN, "Needs an admin smoke account: set LUMOGIS_E2E_EXPECT_ADMIN=1.");
+  test.use({ viewport: { width: 1440, height: 900 } });
+  test.setTimeout(300_000);
+
+  test.beforeEach(async ({ page }) => {
+    await mockPhoneData(page);
+    await loginWithSmokeCredentials(page);
+  });
+
+  test("main routes, /search with results", async ({ page }) => {
+    await chooseDark(page);
+    await sweep(
+      page,
+      mainRoutes(PHONE_ROUTES).map((v) => ({ ...v, theme: "dark" as const, shot: `dark-1440-${v.url}` })),
+      false,
+    );
+  });
+
+  test("every Settings page and the Household views", async ({ page }) => {
+    await chooseDark(page);
+    await sweep(
+      page,
+      settingsVisits().map((v) => ({ ...v, theme: "dark" as const, shot: `dark-1440-${v.url}` })),
+      false,
+    );
+  });
+
+  test("the theme check reports a page that is not dark", async ({ page }) => {
+    // No chooseDark: the page is in the System theme, so `data-theme` is absent.
+    const problems = await visit(page, { url: "/settings", theme: "dark" }, false);
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain('data-theme is "(none)", expected "dark"');
+  });
+});
+
+test.describe("page sweep in the Dark theme, member at 390 (touch)", () => {
+  test.skip(!hasTwoUserCreds, twoUserCredsSkipMessage);
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+  test.setTimeout(300_000);
+
+  test("main pages, /search with results, and every Settings page a member sees", async ({ page }) => {
+    await mockPhoneData(page);
+    await chooseDark(page);
+    await loginAs(page, memberCreds.email, memberCreds.password);
+    await sweep(
+      page,
+      [
+        ...mainRoutes(["/chat", "/search", "/documents", "/capture", "/settings"]),
+        ...PHONE_MEMBER_SLUGS.map((s) => ({ url: `/settings/${s}`, title: PHONE_SETTINGS_TITLES[s] })),
+      ].map((v) => ({ ...v, theme: "dark" as const, shot: `dark-390-${v.url}` })),
+      true,
+    );
+  });
+});
+
+test.describe("Library rows on a phone", () => {
+  test.skip(!hasSmokeCreds, smokeCredsSkipMessage);
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
+  test("rows and the filter are 44 px, and a tap on the icon opens the document", async ({ page }) => {
+    await mockPhoneData(page);
+    await loginWithSmokeCredentials(page);
+    await page.goto("/documents");
+    const list = page.getByTestId("documents-list");
+    await expect(list.getByRole("listitem")).toHaveCount(2);
+    const first = list.getByRole("link").first();
+    await expect(first).toBeVisible();
+    expect(await touchTargetProblems(page, TOUCH_TARGET_ASSERTED)).toEqual([]);
+    // The link fills the row: a tap in its left padding, not the centre, still opens it.
+    const box = (await first.boundingBox())!;
+    await first.click({ position: { x: 8, y: box.height / 2 } });
+    await expect(page).toHaveURL(new RegExp(`/documents/${PHONE_DOCUMENT_ID}$`));
+  });
+});
+
+test.describe("the focus ring and the layer backdrop, as drawn", () => {
+  test.skip(!hasSmokeCreds, smokeCredsSkipMessage);
+
+  for (const t of [
+    { name: "Dark", dark: true, ring: "rgb(255, 190, 84)" },
+    { name: "Light", dark: false, ring: "rgb(154, 91, 0)" },
+  ]) {
+    test(`the focus ring is drawn solid in ${t.name}`, async ({ page }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await mockPhoneData(page);
+      if (t.dark) await chooseDark(page);
+      else await page.addInitScript(() => localStorage.removeItem("lumogis-theme"));
+      await loginWithSmokeCredentials(page);
+      await page.goto("/documents");
+      const row = page.getByTestId("documents-list").getByRole("link").first();
+      await expect(row).toBeVisible({ timeout: 20_000 });
+      await page.keyboard.press("Tab"); // keyboard modality, so :focus-visible applies
+      await row.focus();
+      const shadow = await row.evaluate((el) => getComputedStyle(el).boxShadow);
+      expect(shadow, `the ring is "${shadow}"`).toContain(t.ring);
+      // A translucent ring serialises with an alpha or a colour-mix. Tailwind's unused shadow
+      // layers are fully transparent (`rgba(0, 0, 0, 0)`) and do not count.
+      const layers = shadow.split(/,\s*(?![^(]*\))/).filter((l) => !l.startsWith("rgba(0, 0, 0, 0)"));
+      expect(layers.length, shadow).toBeGreaterThan(0);
+      for (const l of layers) expect(l, `a translucent layer in "${shadow}"`).not.toMatch(/rgba\(|color-mix|oklab/);
+      await test.info().attach(`focus-${t.name.toLowerCase()}`, { body: await row.screenshot(), contentType: "image/png" });
+    });
+  }
+
+  /** The alpha of `rgba(r, g, b, a)` or `rgb(r g b / a)`; 1 when there is none. */
+  const alphaOf = (c: string): number => {
+    const m = /rgba?\([^)]*?[,/]\s*([\d.]+)\s*\)/.exec(c);
+    return m ? Number(m[1]) : 1;
+  };
+
+  for (const t of [
+    { name: "Dark", dark: true },
+    { name: "Light", dark: false },
+  ]) {
+    test(`a layer dims the page in ${t.name}`, async ({ page }) => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await mockPhoneData(page);
+      if (t.dark) await chooseDark(page);
+      else await page.addInitScript(() => localStorage.removeItem("lumogis-theme"));
+      await loginWithSmokeCredentials(page);
+      await page.goto("/chat");
+      await page.getByRole("button", { name: "Chats" }).click();
+      await expect(page.getByRole("dialog", { name: "Chats" })).toBeVisible();
+      const colour = await page
+        .locator("[data-slot=sheet-overlay]")
+        .evaluate((el) => getComputedStyle(el).backgroundColor);
+      if (t.dark) expect(alphaOf(colour), colour).toBeGreaterThanOrEqual(0.5);
+      else expect(alphaOf(colour), colour).toBeCloseTo(0.1, 2);
+    });
+  }
 });

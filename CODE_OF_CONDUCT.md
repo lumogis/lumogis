@@ -60,7 +60,7 @@ representative at an online or offline event.
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
 reported to the community leaders responsible for enforcement at
-[lumogis@pm.me](mailto:lumogis@pm.me).
+[hello@lumogis.ai](mailto:hello@lumogis.ai).
 
 Security vulnerabilities are handled under **[SECURITY.md](SECURITY.md)** (private channels described there). Please do **not** report undisclosed vulnerabilities via public GitHub Issues or by threading them into conduct reports — use the security channels instead.
 

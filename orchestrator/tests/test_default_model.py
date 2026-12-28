@@ -45,7 +45,9 @@ def store(monkeypatch):
 
     from services import llm_connector_map
 
-    monkeypatch.setattr(llm_connector_map, "has_credential", lambda uid, env: uid in s.keys)
+    monkeypatch.setattr(
+        llm_connector_map, "_stored_tier", lambda uid, c: "user" if uid in s.keys else "none"
+    )
     audit: list = []
     s.audit = audit
 
@@ -195,6 +197,7 @@ def test_admin_ollama_and_legacy_settings_use_the_same_rule(store, monkeypatch) 
 def _delete(monkeypatch, tag: str):
     from services import admin_ollama
 
+    monkeypatch.setattr("services.standard_model.is_standard_tag", lambda tag: False)
     monkeypatch.setattr("ollama_client.delete_model", lambda name: None)
     monkeypatch.setattr("routes.admin._sync_librechat_config", lambda: None)
     return admin_ollama.delete_model(tag, actor_user_id="admin")
@@ -247,6 +250,7 @@ def test_failed_delete_keeps_default(store, monkeypatch) -> None:
         raise RuntimeError("ollama down")
 
     store.app_settings["default_model"] = "llama"
+    monkeypatch.setattr("services.standard_model.is_standard_tag", lambda tag: False)
     monkeypatch.setattr("ollama_client.delete_model", boom)
     with pytest.raises(HTTPException):
         admin_ollama.delete_model("llama3.2:3b", actor_user_id="admin")

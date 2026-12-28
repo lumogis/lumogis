@@ -108,6 +108,8 @@ def _derive_stage(row: dict[str, Any]) -> IngestProgressStage:
 
 
 WAITING_FOR_MODEL_MESSAGE = "Waiting for the AI model to finish downloading"
+NO_TEXT_MESSAGE = "No text could be read, so it isn't in your Library"
+TOO_LARGE_MESSAGE = "This file is too large to read."
 
 
 def job_row_to_progress_response(row: dict[str, Any]) -> dict[str, Any]:
@@ -214,12 +216,13 @@ def get_ingest_batch_summary(*, batch_id: str, user_id: str) -> dict[str, Any]:
     }
 
 
-def mark_ingest_job_done(*, job_id: int, user_id: str) -> None:
+def mark_ingest_job_done(*, job_id: int, user_id: str, status_message: str | None = None) -> None:
     update_ingest_job_progress(
         job_id=job_id,
         user_id=user_id,
         stage="done",
         progress_pct=100,
+        status_message=status_message,
     )
 
 

@@ -12,8 +12,10 @@ against Postgres are proven in tests/integration/test_email_cleanup_reconcile.py
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 
 import pytest
+from tests._folder_fake import FolderCalls
 
 from services import email_cleanup as ec
 from services import email_organize as eo
@@ -27,11 +29,20 @@ class _FakeStore:
         self.items: list[dict] = []
         self.ledger: list[dict] = []
         self._nid = 0
-        self.sources = {"url": "imap://imap.gmail.com:993/p", "organize_label_enabled": False}
+        self.sources = {"url": "imap://imap.gmail.com:993/p"}
+
+    def transaction(self):
+        return nullcontext()
 
     # -- fetch_one -----------------------------------------------------------
     def fetch_one(self, q, params=None):
+        if "INSERT INTO email_mailbox_folder" in q:  # RETURNING: the row was written
+            return {"slug": params[2]}
         p = params or ()
+        if "COUNT(*) AS n FROM email_cleanup_item WHERE job_id = %s AND reason" in q:
+            return {"n": 0}
+        if q.startswith("INSERT INTO email_cleanup_item AS i"):  # a failed move
+            return {"move_tries_left": p[2]}
         if q.startswith("INSERT INTO email_cleanup_job"):
             self._nid += 1
             jid = f"job-{self._nid}"
@@ -65,17 +76,34 @@ class _FakeStore:
                 j for j in self.jobs.values() if j["source_id"] == p[0] and j["state"] in p[1]
             ]
             return dict(active[-1]) if active else None
+        if q.startswith("UPDATE email_cleanup_job") and "approved_actions" in q:
+            j = self.jobs.get(p[3])
+            if j is None or j["state"] != "ready":
+                return None
+            j["approved_actions"], j["state"] = json.loads(p[0]), p[1]
+            j["remember"] = p[2]
+            return {"id": j["id"]}
+        if q.startswith("UPDATE email_cleanup_job") and "state = 'done'" in q:
+            j = self.jobs.get(p[0])
+            if j is None or j["state"] != p[1]:
+                return None
+            j["undo_ops"], j["state"] = None, "done"
+            return {"id": j["id"]}
+        if "COUNT(*) AS n FROM email_organize_log" in q:
+            jid, ops = p[0], p[1]
+            return {
+                "n": sum(
+                    r["cleanup_job_id"] == jid and r["reversed_at"] is None and r["op"] in ops
+                    for r in self.ledger
+                )
+            }
         if "FROM email_cleanup_job WHERE id" in q:
             j = self.jobs.get(p[0])
             if j and j["user_id"] == p[1] and j["source_id"] == p[2]:
                 return dict(j)
             return None
-        if "organize_label_enabled FROM sources" in q:
-            return {"organize_label_enabled": self.sources["organize_label_enabled"]}
         if "SELECT url FROM sources" in q:
             return {"url": self.sources["url"]}
-        if "SELECT 1 FROM signals" in q:
-            return None  # never a duplicate in these tests
         if "SELECT 1 FROM email_organize_log" in q and "cleanup_job_id" in q:
             jid, ops = p[0], p[1]
             live = [
@@ -104,8 +132,8 @@ class _FakeStore:
                 if it["job_id"] == jid and it["category"]:
                     counts[it["category"]] = counts.get(it["category"], 0) + 1
             return [{"category": c, "n": n} for c, n in sorted(counts.items())]
-        if "SELECT url, category FROM signals" in q:
-            return []  # membership read (window backfill) — empty in these unit tests
+        if "SELECT DISTINCT category FROM email_cleanup_item" in q:
+            return [{"category": it["category"]} for it in self.items if it["job_id"] == p[0]]
         if "SELECT id, signal_url, op, reverse_token FROM email_organize_log" in q:
             jid, ops = p[0], p[1]
             rows = [
@@ -130,18 +158,15 @@ class _FakeStore:
     def execute(self, q, params=None):
         p = params or ()
         if q.startswith("UPDATE email_cleanup_job"):
-            jid = p[-1]
+            guarded = "AND state = %s" in q
+            jid = p[-2] if guarded else p[-1]
             job = self.jobs.get(jid)
-            if not job:
+            if not job or (guarded and job["state"] != p[-1]):
                 return
-            if "state = %s" in q:
+            if "undo_ops = %s" in q:
+                job["undo_ops"], job["state"] = p[0], "undoing"
+            elif "state = %s" in q:
                 job["state"] = p[0]
-            if "approved_actions = %s::jsonb" in q:
-                job["approved_actions"] = json.loads(p[0])
-                job["state"] = "executing"
-            if "undo_ops = %s" in q and "state = 'undoing'" in q:
-                job["undo_ops"] = p[0]
-                job["state"] = "undoing"
             if "state = 'done'" in q:
                 job["state"] = "done"
             if "state = 'failed'" in q:
@@ -176,7 +201,7 @@ class _FakeStore:
                     r["reversed_at"] = "now"
 
 
-class _RecordingAdapter:
+class _RecordingAdapter(FolderCalls):
     def __init__(self, *, junk="[Gmail]/Spam", trash="[Gmail]/Trash", uids=(1, 2, 3), fail_uids=()):
         self.junk, self.trash, self.uids = junk, trash, list(uids)
         self.fail_uids = frozenset(fail_uids)
@@ -202,11 +227,13 @@ class _RecordingAdapter:
             return self.junk, 100, [], after_uid, True
         return self.junk, 100, list(self.uids), max(self.uids), False
 
-    def apply_organize(self, *, uidvalidity, uid, op, label, slug="", mailbox="INBOX", client=None):
+    def apply_organize(
+        self, *, uidvalidity, uid, op, path="", slug="", extra=(), mailbox="INBOX", client=None
+    ):
         if uid in self.fail_uids:
             raise RuntimeError("simulated trash failure")
         self.applied.append({"op": op, "uid": uid, "mailbox": mailbox})
-        target = self.trash if op == "trash" else f"L/{label}"
+        target = self.trash if op == "trash" else path
         return {
             "op": "move" if op == "trash" else op,
             "mailbox": mailbox,
@@ -215,7 +242,9 @@ class _RecordingAdapter:
             "label_kind": None,
         }
 
-    def reverse_writeback(self, *, op, mailbox, message_id, target=None, flag=None, client=None):
+    def reverse_writeback(
+        self, *, op, mailbox, message_id, target=None, flag=None, added=None, client=None
+    ):
         self.reversed.append({"op": op, "mailbox": mailbox, "message_id": message_id})
 
 
@@ -305,21 +334,30 @@ def test_approve_requires_ready(store, monkeypatch):
 
 def test_approve_filters_and_sets_executing(store, monkeypatch):
     monkeypatch.setattr(ec, "_seed_folder", lambda sid, uid, role: ("INBOX", 100, 42))
+    monkeypatch.setattr(eo, "_label_for", lambda uid, slug: {"gone": None}.get(slug, "A label"))
     jid = ec.start_job(_SID, "u", None, None)["job_id"]
     store.jobs[jid]["state"] = "ready"
+    store.items = [
+        {"job_id": jid, "signal_url": f"u{i}", "category": cat}
+        for i, cat in enumerate(["promotional_bulk", "bills_finance", "other", "gone"])
+    ]
     out = ec.approve(
         jid,
         "u",
         _SID,
         [
             {"category": "promotional_bulk", "move": True},
-            {"category": "other", "move": True},  # dropped (protected)
-            {"category": "bills_finance", "move": False},  # dropped (no move)
+            {"category": "other", "label": True, "move": True},  # dropped (protected)
+            {"category": "bills_finance"},  # dropped (nothing chosen)
+            {"category": "gone", "move": True},  # dropped (label deleted)
+            {"category": "school", "label": True},  # dropped (not in this job)
         ],
     )
     assert out["approved"] == 1
     assert store.jobs[jid]["state"] == "executing"
-    assert store.jobs[jid]["approved_actions"] == [{"category": "promotional_bulk", "move": True}]
+    assert store.jobs[jid]["approved_actions"] == [
+        {"category": "promotional_bulk", "label": False, "move": True}
+    ]
 
 
 def test_owned_job_cross_user_is_404(store, monkeypatch):
@@ -478,8 +516,134 @@ def test_summary_groups_proposals(store, monkeypatch):
         {
             "category": "promotional_bulk",
             "label": "Promotional / bulk",
+            "top_category": "promotional_bulk",
+            "top_category_label": "Promotional / bulk",
             "count": 2,
             "label_visible": True,
+            "can_label": True,
             "can_move": True,
         }
     ]
+
+
+# --------------------------------------------------------------------------- #
+# Coming back to a clean-up (LUM-1142)
+# --------------------------------------------------------------------------- #
+def _job(store, state, **extra):
+    store.jobs["job-a"] = {
+        "id": "job-a",
+        "user_id": "u",
+        "source_id": _SID,
+        "kind": "window",
+        "state": state,
+        "backfill_cursor": 0,
+        "backfill_max_uid": 10,
+        "window_start": None,
+        "window_end": None,
+        "undo_ops": None,
+        "undo_ticks": 0,
+        "scanned": 0,
+        "classified": 0,
+        "labeled": 0,
+        "executed": 0,
+        "reversed": 0,
+        **extra,
+    }
+    return store.jobs["job-a"]
+
+
+def _move_row(store, uid):
+    store.ledger.append(
+        {
+            "id": uid,
+            "signal_url": f"imap://s/1/{uid}",
+            "op": "move",
+            "target": "L/y",
+            "reverse_token": {"op": "move", "message_id": f"<{uid}>", "target": "L/y"},
+            "cleanup_job_id": "job-a",
+            "reversed_at": None,
+        }
+    )
+
+
+class _FailingAdapter(_RecordingAdapter):
+    def __init__(self, errors):
+        super().__init__()
+        self.errors = errors
+
+    def reverse_writeback(self, *, message_id, **kw):
+        if message_id in self.errors:
+            raise self.errors[message_id]
+        super().reverse_writeback(message_id=message_id, **kw)
+
+
+def _undo_tick(store, monkeypatch, errors):
+    monkeypatch.setattr(eo, "_adapter_for", lambda sid, uid: _FailingAdapter(errors))
+    ec._run_undo(store, _Src(), dict(store.jobs["job-a"]))
+
+
+def test_filing_nothing_finishes_at_once(store):
+    job = _job(store, "ready")
+    assert ec.approve("job-a", "u", _SID, []) == {"approved": 0}
+    assert job["state"] == "done"
+
+
+def test_undo_with_nothing_to_take_back_closes_at_once(store):
+    job = _job(store, "ready")
+    assert ec.undo_job("job-a", "u", _SID, []) == {"undo_pending": False}
+    assert job["state"] == "done"
+
+
+@pytest.mark.parametrize("state", ["backfilling", "executing"])
+def test_undo_waits_for_the_next_check_while_mail_may_be_changing(store, state):
+    job = _job(store, state)
+    assert ec.undo_job("job-a", "u", _SID, []) == {"undo_pending": True}
+    assert job["state"] == "undoing"
+
+
+def test_worker_does_not_overwrite_an_undo(store):
+    loaded = dict(_job(store, "executing"))
+    ec.undo_job("job-a", "u", _SID, [])
+    ec._set_state(store, loaded, "done")
+    assert store.jobs["job-a"]["state"] == "undoing"
+
+
+def test_undo_ends_when_the_rest_can_never_be_put_back(store, monkeypatch):
+    job = _job(store, "undoing")
+    _move_row(store, 1)
+    _move_row(store, 2)
+    gone = {"<1>": eo.PermanentActionError("reverse_not_found", "gone")}
+    _undo_tick(store, monkeypatch, gone)
+    assert job["state"] == "undoing"  # this check took one back, so it tries once more
+    _undo_tick(store, monkeypatch, gone)
+    assert job["state"] == "failed"
+    out = ec.job_summary("job-a", "u", _SID)
+    assert out["unreversed"] == 1 and out["undoable"] is True
+
+
+def test_undo_goes_on_as_long_as_it_takes_something_back(store, monkeypatch):
+    job = _job(store, "undoing", undo_ticks=ec._UNDO_MAX_TICKS - 1)
+    _move_row(store, 1)
+    _move_row(store, 2)
+    _undo_tick(store, monkeypatch, {"<1>": OSError("connection lost")})
+    assert job["state"] == "undoing"
+    _undo_tick(store, monkeypatch, {"<1>": OSError("connection lost")})
+    assert job["state"] == "failed"  # the bound still ends an undo that is stuck
+
+
+def test_undo_tries_again_after_a_connection_problem(store, monkeypatch):
+    job = _job(store, "undoing", undo_ticks=3)
+    _move_row(store, 1)
+    _undo_tick(store, monkeypatch, {"<1>": OSError("connection lost")})
+    assert job["state"] == "undoing"
+
+
+@pytest.mark.parametrize(
+    "state, rows, undoable",
+    [("backfilling", 0, True), ("done", 1, True), ("done", 0, False), ("undoing", 1, False)],
+)
+def test_summary_says_whether_undo_makes_sense(store, state, rows, undoable):
+    _job(store, state)
+    for uid in range(rows):
+        _move_row(store, uid + 1)
+    assert ec.job_summary("job-a", "u", _SID)["undoable"] is undoable

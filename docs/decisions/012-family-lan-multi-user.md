@@ -5,6 +5,7 @@
 **Finalised:** 2026-04-18 by verification (composer-2)
 **Hardened:** 2026-04-18 by post-verification hardening pass (composer-2 / Opus 4.7)
 **Audit:** Multi-user isolation audit programme (same thread as ADRs 013–024).
+**Superseded in part:** the bi-state `AUTH_ENABLED` by [ADR 383](383-lum-31-always-require-sign-in.md) (2026-12-23): sign-in is always on.
 
 ## Context
 

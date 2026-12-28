@@ -7,7 +7,9 @@
 **Plan:** none — shipped before formal plan / verify cycle for this chunk
 **Linear:** none yet — backfill required (see Linear linkage)
 **Amends:** [ADR 032](032-agpl-3-0-only-repository-licence.md) — its `LICENSE` bullet (project notice above the FSF text) is superseded
-**Relates:** [ADR 229](229-lum-855-kg-agpl-relicence.md) (knowledge graph relicensed to AGPL-3.0-only)
+**Relates:** ADR 229 (knowledge graph relicensed to AGPL-3.0-only)
+
+ADR 229 is kept outside this repository; [ADR 239](239-lum-855-kg-publication-as-built.md) says what shipped.
 
 ## Context
 
@@ -78,3 +80,4 @@ Separately, GitHub listed the public repository's licence as "Other". GitHub ide
 - 2026-12-05: Finalised by retrospective.
 - 2026-12-07: public-boundary wording (LUM-1065)
 - 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-25: links to ADR 229 became plain text; that record is no longer in this repository (no change to the decision).

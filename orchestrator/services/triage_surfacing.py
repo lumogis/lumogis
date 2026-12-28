@@ -65,6 +65,7 @@ def _needs_you_email_where(user_id: str) -> tuple[str, list]:
     # Email-scoped (parameterised; the % is a literal in the bound value).
     conditions.append("url LIKE %s")
     params.append("imap://%")
+    conditions.append("NOT sender_hidden")
 
     # effectiveLane needs-you mirror: explicit needs_you, or untriaged-and-derived
     # needs-you, excluding done and unexpired snoozed. An expired snooze

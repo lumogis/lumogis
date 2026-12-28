@@ -19,6 +19,7 @@ Covers:
 
 import json
 
+import pytest
 from fastapi.testclient import TestClient
 from models.capability import CapabilityManifest
 from models.memory import ContextHit
@@ -524,3 +525,63 @@ def test_status_page_reports_mcp_disabled_when_sdk_missing(monkeypatch):
     # Manifest is still served from the hand-coded MCP_TOOLS_FOR_MANIFEST list
     assert cap_resp.status_code == 200
     assert cap_resp.json()["id"] == "lumogis.core"
+
+
+# ---------------------------------------------------------------------------
+# Read-tool bounds (LUM-914, AI-003)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("asked", "used"), [(10**9, 100), (100, 100), (7, 7), (0, 1), (-5, 1)])
+def test_read_tools_clamp_limit(monkeypatch, asked, used):
+    import mcp_server
+
+    monkeypatch.setenv("MCP_DEFAULT_USER_ID", "test-user")
+    seen = []
+
+    def _record(**kw):
+        seen.append(kw["limit"])
+        return []
+
+    monkeypatch.setattr("services.memory.retrieve_context", _record)
+    monkeypatch.setattr("services.memory.recent_sessions", _record)
+    monkeypatch.setattr("services.entities.search_by_name", _record)
+    mcp_server.memory_search(query="x", limit=asked)
+    mcp_server.memory_get_recent(limit=asked)
+    mcp_server.entity_search(query="x", limit=asked)
+    assert seen == [used] * 3
+
+
+@pytest.mark.parametrize(("asked", "used"), [(10**9, 16_000), (2000, 2000), (-1, 100)])
+def test_context_build_clamps_max_tokens(monkeypatch, asked, used):
+    import mcp_server
+
+    monkeypatch.setenv("MCP_DEFAULT_USER_ID", "test-user")
+    seen = []
+    monkeypatch.setattr("services.search.semantic_search", lambda **kw: [])
+    monkeypatch.setattr("services.memory.retrieve_context", lambda **kw: [])
+    monkeypatch.setattr(
+        "services.context_budget.truncate_text",
+        lambda text, max_tokens: seen.append(max_tokens) or text,
+    )
+    mcp_server.context_build(query="x", max_tokens=asked)
+    assert seen == [used]
+
+
+def test_manifest_declares_a_maximum_for_every_size_argument():
+    """The manifest and the clamp share constants; a new tool must not skip both."""
+    import mcp_server
+
+    bounds = {
+        (tool.name, arg): tool.input_schema["properties"][arg].get("maximum")
+        for tool in mcp_server.MCP_TOOLS_FOR_MANIFEST
+        for arg in ("limit", "max_tokens")
+        if arg in tool.input_schema["properties"]
+    }
+    assert bounds == {
+        ("memory.search", "limit"): 100,
+        ("memory.get_recent", "limit"): 100,
+        ("entity.search", "limit"): 100,
+        ("context.build", "max_tokens"): 16_000,
+        ("recall", "limit"): 100,
+    }

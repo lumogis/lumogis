@@ -36,8 +36,6 @@ export interface ChatCompletionRequest {
   messages: ChatMessageDTO[];
   /** Default true on the wire; we always set it explicitly so it is auditable. */
   stream: boolean;
-  /** When set, scopes retrieval to one library document (LUM-175). */
-  document_id?: number;
   /** LUM-994: save this turn in the chat with this id (a UUID the page minted for a new chat). */
   conversation_id?: string;
   /** LUM-994: the id of this question; required with `conversation_id`. */
@@ -57,6 +55,39 @@ export interface ChatCompletionRequest {
    * (`POST /api/v1/chat/attachments`). Needs `conversation_id`. Sent only when non-empty.
    */
   attachment_ids?: string[];
+  /**
+   * LUM-1040: file a NEW saved chat in this project. Sent while the chat has no id yet and
+   * never after; needs `conversation_id`. An existing chat keeps its stored project.
+   */
+  project_id?: string;
+  /**
+   * LUM-878: "Ask online": answer this Auto question through the online model. Only with
+   * `model: "auto"` (422 `route_hint_requires_auto` otherwise); ignored when local only.
+   */
+  route_hint?: "cloud";
+  /**
+   * LUM-56: look this question up on the web first. Sent only when true; Core ignores it when
+   * web search is off or the member's privacy level does not allow online lookups.
+   */
+  web_search?: boolean;
+}
+
+/**
+ * LUM-878: where an answer was made. On the first chunk (`lumogis.route`) and on a saved
+ * answer (`route`). Mirrors `ChatRouteDTO` in `orchestrator/models/api_v1.py`. A saved answer
+ * has no reasons. `cleaned` (LUM-1127) is online too, with a text the member read and approved.
+ */
+export interface ChatRoute {
+  path: "local" | "cloud" | "cleaned";
+  /** The person chose Auto; `model` is then the model Auto used. */
+  auto: boolean;
+  /** The model that answered. */
+  model: string;
+  reasons: string[];
+  /** Something Auto keeps on this computer (a filed email, a photo) went online, by choice. */
+  kept_local_sent: boolean;
+  /** LUM-1127: names and numbers hidden in the text that was sent (`cleaned` only). */
+  hidden_items?: number;
 }
 
 export interface DocumentCitationDTO {
@@ -71,6 +102,14 @@ export interface DocumentCitationDTO {
   /** LUM-972: the page(s) the cited chunk came from (1-based); absent when unknown. */
   page_start?: number | null;
   page_end?: number | null;
+  /** LUM-1037: whose file this is, for the reader (never stored); absent = not counted. */
+  whose?: "yours" | "household" | null;
+}
+
+/** LUM-1037: a name in an answer that Core says links to an entry the reader can open. */
+export interface EntryRef {
+  entity_id: string;
+  text: string;
 }
 
 /**
@@ -96,16 +135,20 @@ export interface LumogisConversationMeta {
  * arguments or results. Mirrors `MessageStep` in `orchestrator/models/api_v1.py`.
  */
 export interface MessageStep {
-  kind: "documents" | "tool";
+  kind: "documents" | "tool" | "web";
   label: string;
-  /** Documents steps only. */
+  /** Documents and web steps. */
   count?: number | null;
+  /** LUM-56: web steps only; the search words Core sent (never present for a private-looking query). */
+  query?: string | null;
   /** Tool steps only; stored by Core, not shown. */
   tool?: string | null;
   /** The tool can change something (used by a later "regenerate" warning). */
   write?: boolean;
   /** False when Lumogis itself refused the call (it did not run). */
   ran?: boolean;
+  /** LUM-976: a sensitive tool call Lumogis did not run because it needs the member's approval (with `ran: false`). */
+  needs_approval?: boolean;
 }
 
 /**
@@ -116,6 +159,13 @@ export interface MessageStep {
 export interface LumogisContextFit {
   history_dropped: number;
   history_share: number;
+}
+
+/** LUM-56: a web page whose text reached the model (first chunk `lumogis.web_sources`). */
+export interface WebSource {
+  url: string;
+  title: string;
+  host: string;
 }
 
 export interface LumogisChatExtensions {
@@ -130,6 +180,14 @@ export interface LumogisChatExtensions {
   step?: MessageStep;
   /** LUM-1013: history fit, first chunk only. */
   context?: LumogisContextFit;
+  /** LUM-878: where this answer is made, first chunk only. */
+  route?: ChatRoute;
+  /** LUM-1037: names of entries in the finished answer; a saved answer's last model-side chunk. */
+  entities?: EntryRef[];
+  /** LUM-56: the web pages whose text reached the model; first chunk only. */
+  web_sources?: WebSource[];
+  /** LUM-1188: this chunk's `delta.content` is an error sentence from a failed model, not answer text. */
+  error?: boolean;
 }
 
 /**
@@ -164,9 +222,6 @@ export const CHAT_ERROR_LITERALS = {
   LLM_PROVIDER_KEY_MISSING: "llm_provider_key_missing",
   /** `detail` prefixed with `invalid_model:` then the model id */
   INVALID_MODEL_PREFIX: "invalid_model:",
-  DOCUMENT_NOT_FOUND: "document_not_found",
-  DOCUMENT_CONTEXT_UNAVAILABLE: "document_context_unavailable",
-  INVALID_DOCUMENT_ID: "invalid_document_id",
   /** LUM-994 saved turns: 404, the chat was deleted (or is not yours). */
   CONVERSATION_NOT_FOUND: "conversation_not_found",
   /** LUM-994: 409, this question id was already saved. */

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Local dependency vulnerability audit (npm audit + pip-audit). No paid services.
-# Requires: python3 (3.11+ to bootstrap pip-audit; PYTHON selects the interpreter), npm when auditing JS (Node ≥ 20 per web client). Network for advisory DBs.
+# Requires: python3 (3.11+ to bootstrap pip-audit; PYTHON selects the interpreter), npm when auditing JS (Node 22.22.2+ or 24.15+ per web client). Network for advisory DBs.
 #
 # Optional env:
 #   AUDIT_SKIP_NPM=1 — pip-audit only.
@@ -23,6 +23,11 @@
 #   review_by 2027-02-04: past that date the gate fails until the entry is re-checked and edited.
 #   Remove it once a deepmerge > 4.3.1 is published or the rollup plugin drops deepmerge.
 # Every entry must carry review_by; do not add inline gating code to this script.
+#
+# pip-audit allowlist (same rules, for advisories without a fixed release): scripts/pip_audit_allowlist.py
+# (ALLOWLIST). A requirements file with findings is audited a second time as JSON for it. One entry:
+#   CVE-2026-137940 — pillow <= 13.0.0, only in Core's requirements files. The crash needs ImageMath,
+#   which Core never uses. review_by 2027-01-16; remove it once a Pillow above 13.0.0 is published.
 #
 # npm overrides in clients/lumogis-web/package.json (JSON cannot hold comments, so the removal
 # conditions are recorded here). Each is a scoped caret range; never add a top-level "glob" or
@@ -99,6 +104,25 @@ run_npm_audit() {
   apply_npm_audit_allowlist "$dir" "$json_file"
 }
 
+# Returns 0 if the findings pip-audit reported for one requirements file are all allowlisted.
+# All gating logic lives in scripts/pip_audit_allowlist.py (notes go to stderr). Callers use this in a
+# condition, where errexit is off, so every step returns its own failure.
+apply_pip_audit_allowlist() {
+  local req="$1" rel="$2" report rc
+  command -v python3 >/dev/null 2>&1 || return 1
+  report="$(mktemp)" || return 1
+  "${PIP_AUDIT_BIN[@]}" --progress-spinner off -f json -o "$report" -r "$req" >/dev/null 2>&1
+  rc=$?
+  # 0: a complete audit without findings, so the first run failed on something that has passed.
+  # 1: findings, or an error that leaves no readable report. Anything else fails.
+  if [[ "$rc" -eq 1 ]]; then
+    python3 "$ROOT/scripts/pip_audit_allowlist.py" "$ROOT" "$rel" "$report"
+    rc=$?
+  fi
+  rm -f "$report"
+  return "$rc"
+}
+
 run_pip_audit_files() {
   ensure_pip_audit
   local files=()
@@ -115,7 +139,8 @@ run_pip_audit_files() {
   for req in "${files[@]}"; do
     rel="${req#"$ROOT"/}"
     printf '\n=== pip-audit: %s ===\n' "$rel"
-    if ! "${PIP_AUDIT_BIN[@]}" --progress-spinner off -r "$req"; then
+    if ! "${PIP_AUDIT_BIN[@]}" --progress-spinner off -r "$req" &&
+      ! apply_pip_audit_allowlist "$req" "$rel"; then
       failed+=("$rel")
     fi
   done

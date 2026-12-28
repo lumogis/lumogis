@@ -205,7 +205,7 @@ def test_reverse_path_threads_approved_true(perm_store, monkeypatch):
 
     config._instances["metadata_store"] = _AuditStore()
     try:
-        monkeypatch.setattr(rev, "mark_reversed", lambda token: None)
+        monkeypatch.setattr(rev, "claim_reversal", lambda token, *, user_id: "claimed")
         rev.attempt_reverse("tok-123", user_id="u1")
     finally:
         config._instances.pop("metadata_store", None)

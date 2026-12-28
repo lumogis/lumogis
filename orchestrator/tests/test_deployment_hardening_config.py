@@ -676,5 +676,7 @@ def test_orchestrator_image_installs_cpu_only_torch_first():
     assert cpu < reqs, "CPU torch must be installed before the requirements resolve torch"
     assert "--extra-index-url" not in "\n".join(lines), "only torch may come from the PyTorch index"
     assert "endswith('+cpu')" in lines[reqs + 1], "the build must fail if a CUDA torch slips in"
-    gpu = (_ROOT / "docker-compose.gpu.yml").read_text()
-    assert "orchestrator" not in gpu, "the orchestrator got a GPU: revisit the CPU-only torch"
+    core = load_compose(_ROOT / "docker-compose.gpu.yml")["services"].get("orchestrator", {})
+    assert set(core) <= {"environment"}, (
+        "the orchestrator got a GPU or a runtime from the card file: revisit the CPU-only torch"
+    )

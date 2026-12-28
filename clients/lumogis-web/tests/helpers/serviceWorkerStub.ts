@@ -10,6 +10,8 @@ import { vi } from "vitest";
 export interface PushStub {
   sub: PushSubscription;
   unsubscribe: ReturnType<typeof vi.fn>;
+  /** `pushManager.subscribe`: hands back the same subscription. */
+  subscribe: ReturnType<typeof vi.fn>;
   notifications: Array<{ close: ReturnType<typeof vi.fn> }>;
 }
 
@@ -22,15 +24,23 @@ export function installServiceWorker(
     unsubscribe,
   } as unknown as PushSubscription;
   const notifications = [{ close: vi.fn() }, { close: vi.fn() }];
+  const subscribe = vi.fn(async () => sub);
   const registration = {
-    pushManager: { getSubscription: async () => (opts.withSubscription === false ? null : sub) },
+    pushManager: { getSubscription: async () => (opts.withSubscription === false ? null : sub), subscribe },
     getNotifications: async () => notifications,
   };
   Object.defineProperty(navigator, "serviceWorker", {
     configurable: true,
-    value: { getRegistration: opts.getRegistration ?? (async () => registration) },
+    value: { getRegistration: opts.getRegistration ?? (async () => registration), ready: Promise.resolve(registration) },
   });
-  return { sub, unsubscribe, notifications };
+  return { sub, unsubscribe, subscribe, notifications };
+}
+
+/** Make `isWebPushSupported()` true with this permission. Undo with `vi.unstubAllGlobals()`. */
+export function allowNotifications(permission: NotificationPermission = "granted"): void {
+  vi.stubGlobal("isSecureContext", true);
+  vi.stubGlobal("PushManager", class {});
+  vi.stubGlobal("Notification", { permission });
 }
 
 export function removeServiceWorker(): void {

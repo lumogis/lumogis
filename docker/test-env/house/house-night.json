@@ -1,0 +1,19 @@
+{
+  "night_switch_hour": 6,
+  "window": {"start": "-1 18:00:00", "end": "0 06:00:00"},
+  "entities": {
+    "light.porch":               {"live": "off",    "steps": [["0 02:14:05", "on"], ["0 02:19:05", "off"]]},
+    "light.hallway":             {"live": "off",    "steps": [["-1 22:41:00", "on"], ["-1 23:04:00", "off"]]},
+    "lock.front_door":           {"live": "locked", "steps": [["-1 22:40:00", "unlocked"], ["-1 23:05:00", "locked"]]},
+    "switch.garage_door_opener": {"live": "off",    "steps": [["-1 22:38:00", "on"], ["-1 22:39:30", "off"]]}
+  },
+  "logbook": [
+    {"at": "-1 23:05:00", "name": "Leave home", "message": "started", "entity_id": "script.leave_home", "domain": "script"},
+    {"at": "0 02:14:00", "name": "Front door camera", "message": "saw a person at the front door"}
+  ],
+  "frigate_events": [
+    {"id_suffix": "car01a", "camera": "driveway",   "label": "car",    "zones": ["driveway"], "start": "-1 22:37:30", "end": "-1 22:38:30", "score": 0.91, "false_positive": false},
+    {"id_suffix": "cat02b", "camera": "front_door", "label": "cat",    "zones": [],           "start": "0 01:02:00",  "end": "0 01:02:10",  "score": 0.58, "false_positive": true},
+    {"id_suffix": "per03c", "camera": "front_door", "label": "person", "zones": ["porch"],    "start": "0 02:14:00",  "end": "0 02:14:40",  "score": 0.87, "false_positive": false}
+  ]
+}

@@ -51,3 +51,4 @@ The model Thomas chose: install from two files downloaded from a GitHub Release,
 
 - 2026-11-15: Finalised by verification — Passes 1–3 implemented and verified (unit, integration, export gates, RC integration, a local two-file install rehearsal); deviations above recorded; the release proof is Pass 4.
 - 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-24: Amended (LUM-1153): a push to public `main` publishes the tag `main` only, not `latest` (this replaces **Tags** and **Release order** above where they say it does). `release-assets.yml` moves `latest` with `release` and `X.Y`.

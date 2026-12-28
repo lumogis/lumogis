@@ -80,6 +80,29 @@ def test_other_provider_without_host_is_error(patch_layers):
         ec.load_smtp_connection(_UID, instance=_SID)
 
 
+@pytest.mark.parametrize("imap_host", ["imap.example.org", "imap.gmail.com"])
+def test_stored_metadata_host_is_refused_at_send(patch_layers, imap_host):
+    """The send path re-checks a stored host: rows can predate the opt-in check
+    or come from the generic credentials route (LUM-914)."""
+    patch_layers["imap"] = _imap(host=imap_host)
+    patch_layers["smtp_payload"] = {
+        "reuse_imap": True,
+        "smtp_host": "169.254.169.254",
+        "smtp_port": 587,
+    }
+    with pytest.raises(ValueError, match="link-local"):
+        ec.load_smtp_connection(_UID, instance=_SID)
+
+
+def test_registry_host_is_not_resolved(patch_layers, monkeypatch):
+    def _no_dns(host):
+        raise AssertionError(f"unexpected lookup of {host}")
+
+    monkeypatch.setattr(ec._ohu, "_resolved_ips", _no_dns)
+    patch_layers["smtp_payload"] = {"reuse_imap": True}
+    assert ec.load_smtp_connection(_UID, instance=_SID).host == "smtp.gmail.com"
+
+
 def test_missing_smtp_row_not_configured(patch_layers):
     patch_layers["smtp_payload"] = None
     with pytest.raises(ccs.ConnectorNotConfigured):

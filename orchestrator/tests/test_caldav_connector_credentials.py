@@ -668,45 +668,13 @@ def test_calendar_monitor_poll_uses_legacy_user_id(store, monkeypatch):
 
     from signals import calendar_monitor
 
-    captured_sources: list = []
-    captured_process_user_ids: list[str] = []
-
-    class _StubAdapter:
-        def __init__(self, source):
-            captured_sources.append(source)
-
-        def poll(self):
-            from models.signals import Signal
-
-            return [
-                Signal(
-                    signal_id="caldav:default:abc",
-                    source_id="__caldav__",
-                    title="Upcoming: thing",
-                    url="",
-                    published_at=None,
-                    content_summary="",
-                    raw_content="",
-                    entities=[],
-                    topics=["calendar", "event"],
-                    importance_score=0.0,
-                    relevance_score=0.0,
-                    notified=False,
-                    created_at=datetime.now(timezone.utc),
-                    user_id="default",
-                ),
-            ]
-
-    def _stub_process(signal, *, user_id):
-        captured_process_user_ids.append(user_id)
-
-    monkeypatch.setattr(calendar_monitor, "CalendarAdapter", _StubAdapter)
-    monkeypatch.setattr(calendar_monitor, "process_signal", _stub_process)
-    monkeypatch.setattr(calendar_monitor, "_enrich_entities", lambda _t: [])
+    synced: list[tuple] = []
+    monkeypatch.setattr(calendar_monitor, "CalendarAdapter", lambda source: source)
+    monkeypatch.setattr(
+        calendar_monitor.calendar_events, "sync", lambda src, uid: synced.append((src, uid))
+    )
 
     calendar_monitor._poll_calendar()
 
-    assert len(captured_sources) == 1
-    src = captured_sources[0]
-    assert src.user_id == calendar_monitor._LEGACY_USER_ID == "default"
-    assert captured_process_user_ids == ["default"]
+    [(source, user_id)] = synced
+    assert source.user_id == user_id == calendar_monitor._LEGACY_USER_ID == "default"

@@ -316,10 +316,12 @@ def send_dynamic_to_user(
     """Fan out a **dynamic-body** push (title/body/url) to ``user_id``'s subscriptions.
 
     Unlike :func:`send_templates_to_user` (fixed, no external strings), this carries
-    a runtime title/body — used ONLY by the LUM-648 signal notification types
-    (needs-you / morning brief). Serialization goes through the same
-    :func:`build_safe_push_json_from_dict` choke point (``{title, body, url}``
-    allowlist only), so nothing beyond those three keys can reach the wire.
+    a runtime title/body — used by the LUM-648 signal notification types
+    (needs-you / morning brief) and by ``privacy_weekly`` (LUM-1038: two counts, never
+    gated on the email opt-in; see ``web_push_channel._UNGATED_DYNAMIC_TYPES``).
+    Serialization goes through the same :func:`build_safe_push_json_from_dict` choke
+    point (``{title, body, url}`` allowlist only), so nothing beyond those three keys can
+    reach the wire.
 
     When ``require_notify_on_signals`` (the default), only subscriptions with
     ``notify_on_signals = TRUE`` are targeted — the explicit opt-in gate for

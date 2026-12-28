@@ -9,7 +9,7 @@ Test groups:
   4.  Composite score — bounds, ordering, no division by zero for single pair
   5.  Weekly job — calls both sub-jobs; FalkorDB unavailable handled gracefully;
       exception in one component does not prevent others; log fields present
-  6.  Scheduler registration — correct schedule; if-scheduler guard prevents crash
+  6.  Scheduler registration — in Core with the graph off or in Core, not in service mode
 
 Runs from repo root: make compose-test (or COMPOSE_FILE=docker-compose.yml docker compose run …).
 """
@@ -22,6 +22,7 @@ from datetime import timezone
 from unittest.mock import MagicMock
 from unittest.mock import patch
 
+import pytest
 from services.edge_quality import _compute_scores
 
 # Tested module imports — only pure-Python, no Postgres/FalkorDB required
@@ -245,6 +246,7 @@ def _make_ms_mock(pairs_computed: int = 0) -> MagicMock:
 class TestRunWeeklyQualityJob:
     def test_calls_edge_quality_and_constraint_checks(self):
         with (
+            patch("services.edge_quality._scoring_members", return_value=["default"]),
             patch("services.edge_quality.run_edge_quality_job") as mock_edge,
             patch("services.entity_constraints.check_orphan_entities") as mock_orphan,
             patch("services.entity_constraints.check_alias_uniqueness") as mock_alias,
@@ -266,6 +268,262 @@ class TestRunWeeklyQualityJob:
         assert result["pairs_computed"] == 3
         assert result["orphan_violations"] == 1
         assert result["alias_violations"] == 2
+
+    def test_scores_each_member(self):
+        summary = {
+            "pairs_computed": 2,
+            "pairs_upserted": 2,
+            "falkordb_updated": 1,
+            "duration_ms": 3,
+        }
+        with (
+            patch("services.edge_quality._scoring_members", return_value=["alice", "bob"]),
+            patch("services.deduplication.entity_members", return_value=["alice", "bob"]),
+            patch("services.deduplication.start_dedup_runs", return_value=["r1", "r2"]),
+            patch("services.deduplication.close_unfinished_runs"),
+            patch("services.edge_quality.run_edge_quality_job", return_value=summary) as mock_edge,
+            patch("services.entity_constraints.check_orphan_entities", return_value=1) as orphan,
+            patch("services.entity_constraints.check_alias_uniqueness", return_value=2) as alias,
+            patch(
+                "services.deduplication.run_deduplication_job",
+                return_value={"auto_merged": 1, "queued_for_review": 3},
+            ) as dedup,
+        ):
+            result = run_weekly_quality_job()
+
+        assert [c.kwargs for c in mock_edge.call_args_list] == [
+            {"user_id": "alice"},
+            {"user_id": "bob"},
+        ]
+        assert result["pairs_computed"] == 4
+        assert result["pairs_upserted"] == 4
+        assert result["falkordb_updated"] == 2
+        assert (result["members_scored"], result["members_failed"]) == (2, 0)
+        # Orphan, alias and deduplication run once per member (LUM-985).
+        assert [c.kwargs for c in orphan.call_args_list] == [
+            {"user_id": "alice"},
+            {"user_id": "bob"},
+        ]
+        assert [c.kwargs for c in alias.call_args_list] == [
+            {"user_id": "alice"},
+            {"user_id": "bob"},
+        ]
+        assert [c.kwargs for c in dedup.call_args_list] == [
+            {"user_id": "alice", "run_id": "r1"},
+            {"user_id": "bob", "run_id": "r2"},
+        ]
+        assert result["orphan_violations"] == 2
+        assert result["alias_violations"] == 4
+        assert result["auto_merged"] == 2
+        assert result["queued_for_review"] == 6
+        assert (result["members_checked"], result["members_check_failed"]) == (2, 0)
+
+    def test_member_with_entries_but_no_relations_is_checked(self):
+        with (
+            patch("services.edge_quality._scoring_members", return_value=["alice"]),
+            patch("services.deduplication.entity_members", return_value=["alice", "carol"]),
+            patch("services.deduplication.start_dedup_runs", return_value=["r1", "r2"]),
+            patch("services.deduplication.close_unfinished_runs"),
+            patch(
+                "services.edge_quality.run_edge_quality_job",
+                return_value={"pairs_computed": 0, "pairs_upserted": 0, "falkordb_updated": 0},
+            ) as mock_edge,
+            patch("services.entity_constraints.check_orphan_entities", return_value=0) as orphan,
+            patch("services.entity_constraints.check_alias_uniqueness", return_value=0) as alias,
+            patch("services.deduplication.run_deduplication_job", return_value={}) as dedup,
+        ):
+            run_weekly_quality_job()
+
+        assert [c.kwargs for c in mock_edge.call_args_list] == [{"user_id": "alice"}]
+        for mock in (orphan, alias, dedup):
+            assert [c.kwargs["user_id"] for c in mock.call_args_list] == ["alice", "carol"]
+
+    def test_one_members_dedup_failing_does_not_stop_the_next(self):
+        def _dedup(user_id, run_id=None):
+            if user_id == "alice":
+                raise RuntimeError("boom")
+            return {}
+
+        with (
+            patch("services.edge_quality._scoring_members", return_value=[]),
+            patch("services.deduplication.entity_members", return_value=["alice", "bob"]),
+            patch("services.deduplication.start_dedup_runs", return_value=["r1", "r2"]),
+            patch("services.deduplication.close_unfinished_runs"),
+            patch("services.entity_constraints.check_orphan_entities", return_value=0),
+            patch("services.entity_constraints.check_alias_uniqueness", return_value=0),
+            patch("services.deduplication.run_deduplication_job", side_effect=_dedup) as dedup,
+        ):
+            result = run_weekly_quality_job()
+
+        assert [c.kwargs["user_id"] for c in dedup.call_args_list] == ["alice", "bob"]
+        assert result["members_check_failed"] == 1
+
+    def test_dedup_failed_summary_counts_as_failed(self):
+        with (
+            patch("services.edge_quality._scoring_members", return_value=[]),
+            patch("services.deduplication.entity_members", return_value=["alice"]),
+            patch("services.deduplication.start_dedup_runs", return_value=["r1"]),
+            patch("services.deduplication.close_unfinished_runs"),
+            patch("services.entity_constraints.check_orphan_entities", return_value=0),
+            patch("services.entity_constraints.check_alias_uniqueness", return_value=0),
+            patch("services.deduplication.run_deduplication_job", return_value={"failed": True}),
+        ):
+            result = run_weekly_quality_job()
+
+        assert result["members_check_failed"] == 1
+
+    def test_entity_members_failure_falls_back_to_default(self):
+        with (
+            patch("services.edge_quality._scoring_members", return_value=[]),
+            patch("services.deduplication.entity_members", return_value=None),
+            patch("services.deduplication.start_dedup_runs", return_value=["r0"]),
+            patch("services.deduplication.close_unfinished_runs"),
+            patch("services.entity_constraints.check_orphan_entities", return_value=0) as orphan,
+            patch("services.entity_constraints.check_alias_uniqueness", return_value=0) as alias,
+            patch("services.deduplication.run_deduplication_job", return_value={}) as dedup,
+        ):
+            result = run_weekly_quality_job()
+
+        orphan.assert_called_once_with(user_id="default")
+        alias.assert_called_once_with(user_id="default")
+        dedup.assert_called_once_with(user_id="default", run_id="r0")
+        assert result["members_check_failed"] == 1
+
+    def test_weekly_job_pre_creates_rows_and_passes_them(self):
+        order: list[str] = []
+        edge_summary = {"pairs_computed": 0, "pairs_upserted": 0, "falkordb_updated": 0}
+        with (
+            patch("services.edge_quality._scoring_members", return_value=["alice"]),
+            patch("services.deduplication.entity_members", return_value=["alice", "bob"]),
+            patch(
+                "services.deduplication.start_dedup_runs",
+                side_effect=lambda ms, members: order.append("start") or ["r1", "r2"],
+            ) as start,
+            patch(
+                "services.deduplication.close_unfinished_runs",
+                side_effect=lambda *a: order.append("close"),
+            ) as close,
+            patch(
+                "services.edge_quality.run_edge_quality_job",
+                side_effect=lambda user_id: order.append("edge") or edge_summary,
+            ),
+            patch("services.entity_constraints.check_orphan_entities", return_value=0),
+            patch("services.entity_constraints.check_alias_uniqueness", return_value=0),
+            patch("services.deduplication.run_deduplication_job", return_value={}) as dedup,
+        ):
+            run_weekly_quality_job()
+
+        assert order == ["start", "edge", "close"]
+        assert start.call_args.args[1] == ["alice", "bob"]
+        assert [c.kwargs["run_id"] for c in dedup.call_args_list] == ["r1", "r2"]
+        close.assert_called_once()
+        assert close.call_args.args[1] == ["r1", "r2"]
+
+    def test_weekly_job_closes_rows_when_it_stops_early(self):
+        class _Stop(BaseException):
+            pass
+
+        with (
+            patch("services.edge_quality._scoring_members", return_value=["alice"]),
+            patch("services.deduplication.entity_members", return_value=["alice", "bob"]),
+            patch("services.deduplication.start_dedup_runs", return_value=["r1", "r2"]),
+            patch("services.deduplication.close_unfinished_runs") as close,
+            patch("services.edge_quality.run_edge_quality_job", side_effect=_Stop),
+        ):
+            with pytest.raises(_Stop):
+                run_weekly_quality_job()
+
+        close.assert_called_once()
+        assert close.call_args.args[1] == ["r1", "r2"]
+
+    def test_weekly_job_runs_when_rows_cannot_be_pre_created(self, caplog):
+        with (
+            patch("services.edge_quality._scoring_members", return_value=[]),
+            patch("services.deduplication.entity_members", return_value=["alice", "bob"]),
+            patch("services.deduplication.start_dedup_runs", side_effect=RuntimeError("db")),
+            patch("services.deduplication.close_unfinished_runs") as close,
+            patch("services.entity_constraints.check_orphan_entities", return_value=0),
+            patch("services.entity_constraints.check_alias_uniqueness", return_value=0),
+            patch("services.deduplication.run_deduplication_job", return_value={}) as dedup,
+            caplog.at_level(logging.WARNING, logger="services.edge_quality"),
+        ):
+            run_weekly_quality_job()
+
+        assert [c.kwargs["run_id"] for c in dedup.call_args_list] == [None, None]
+        assert close.call_args.args[1] == []
+        assert [r for r in caplog.records if r.levelno == logging.WARNING]
+
+    def test_one_member_failing_does_not_stop_the_rest(self):
+        summary = {
+            "pairs_computed": 2,
+            "pairs_upserted": 2,
+            "falkordb_updated": 1,
+            "duration_ms": 3,
+        }
+
+        def _edge(user_id):
+            if user_id == "alice":
+                raise RuntimeError("boom")
+            return summary
+
+        with (
+            patch("services.edge_quality._scoring_members", return_value=["alice", "bob"]),
+            patch("services.edge_quality.run_edge_quality_job", side_effect=_edge) as mock_edge,
+            patch("services.entity_constraints.check_orphan_entities", return_value=0),
+            patch("services.entity_constraints.check_alias_uniqueness", return_value=0),
+        ):
+            result = run_weekly_quality_job()
+
+        assert mock_edge.call_count == 2
+        assert result["pairs_computed"] == 2
+        assert (result["members_scored"], result["members_failed"]) == (1, 1)
+
+    def test_a_member_whose_scoring_fails_inside_the_job_counts_as_failed(self):
+        # The real run_edge_quality_job never raises: it catches and returns an empty
+        # summary, so the weekly loop must read that, not an exception (LUM-196).
+        def _cooc(ms, user_id):
+            if user_id == "alice":
+                raise RuntimeError("db down")
+            return {"total_evidence": 0, "entity_counts": {}, "pair_data": {}}
+
+        with (
+            patch("services.edge_quality._scoring_members", return_value=["alice", "bob"]),
+            patch("services.edge_quality.config.get_metadata_store", return_value=MagicMock()),
+            patch("services.edge_quality._fetch_cooccurrence_data", side_effect=_cooc),
+            patch("services.edge_quality._upsert_edge_scores", return_value=0),
+            patch("services.edge_quality._update_falkordb", return_value=0),
+            patch("services.entity_constraints.check_orphan_entities", return_value=0),
+            patch("services.entity_constraints.check_alias_uniqueness", return_value=0),
+            patch("services.deduplication.run_deduplication_job", return_value={}),
+        ):
+            result = run_weekly_quality_job()
+
+        assert (result["members_scored"], result["members_failed"]) == (1, 1)
+
+    def test_member_list_failure_falls_back_to_default(self):
+        ms = MagicMock()
+        ms.fetch_all.side_effect = RuntimeError("db down")
+        with (
+            patch("services.edge_quality.config.get_metadata_store", return_value=ms),
+            patch("services.edge_quality.run_edge_quality_job") as mock_edge,
+            patch("services.entity_constraints.check_orphan_entities", return_value=0),
+            patch("services.entity_constraints.check_alias_uniqueness", return_value=0),
+        ):
+            mock_edge.return_value = {"pairs_computed": 1, "pairs_upserted": 1}
+            result = run_weekly_quality_job()
+
+        mock_edge.assert_called_once_with(user_id="default")
+        assert result["members_failed"] == 1
+        assert result["members_scored"] == 1
+
+    def test_no_relations_scores_default(self):
+        from services.edge_quality import _scoring_members
+
+        ms = MagicMock()
+        ms.fetch_all.return_value = []
+        assert _scoring_members(ms) == ["default"]
+        ms.fetch_all.return_value = [{"user_id": "alice"}, {"user_id": "bob"}]
+        assert _scoring_members(ms) == ["alice", "bob"]
 
     def test_falkordb_unavailable_postgres_still_written(self):
         """When FalkorDB is None, edge_scores are upserted and WARNING is logged."""
@@ -374,43 +632,28 @@ class TestRunEdgeQualityJob:
 
 
 class TestSchedulerRegistration:
-    def test_weekly_job_registered_with_correct_schedule(self):
-        """Verify the expected job registration arguments: cron Sunday 02:00, replace_existing."""
-        from unittest.mock import MagicMock
-
+    @pytest.mark.parametrize("mode", ["disabled", "inprocess"])
+    def test_core_schedules_the_weekly_check(self, mode):
+        from main import _register_weekly_quality_job
         from services.edge_quality import run_weekly_quality_job
 
-        # conftest stubs BackgroundScheduler with a mock that always returns None from add_job.
-        # Test the registration arguments directly using MagicMock, not the return value.
-        mock_scheduler = MagicMock()
-        mock_scheduler.add_job(
-            run_weekly_quality_job,
-            trigger="cron",
-            day_of_week="sun",
-            hour=2,
-            minute=0,
-            id="weekly_quality_maintenance",
-            name="Weekly KG quality maintenance",
-            replace_existing=True,
-            misfire_grace_time=60,
-            coalesce=True,
-            max_instances=1,
-        )
+        scheduler = MagicMock()
+        with patch("config.get_dedup_cron_hour_utc", return_value=3):
+            _register_weekly_quality_job(scheduler, mode)
 
-        call = mock_scheduler.add_job.call_args
-        assert call.args[0] is run_weekly_quality_job
-        assert call.kwargs["trigger"] == "cron"
-        assert call.kwargs["day_of_week"] == "sun"
-        assert call.kwargs["hour"] == 2
-        assert call.kwargs["id"] == "weekly_quality_maintenance"
-        assert call.kwargs["replace_existing"] is True
+        (job,) = scheduler.add_job.call_args_list
+        assert job.args == (run_weekly_quality_job,)
+        assert job.kwargs["trigger"] == "cron"
+        assert (job.kwargs["day_of_week"], job.kwargs["hour"]) == ("sun", 3)
+        assert job.kwargs["id"] == "weekly_quality_maintenance"
+        assert job.kwargs["replace_existing"] is True
+        assert job.kwargs["max_instances"] == 1
 
-    def test_none_scheduler_guard_prevents_add_job_crash(self):
-        """When scheduler is None (test environment), the guard prevents AttributeError."""
-        scheduler = None
-        # Simulate the main.py guard pattern
-        added = False
-        if scheduler:
-            scheduler.add_job(lambda: None, trigger="cron", hour=2)  # would crash
-            added = True
-        assert not added  # guard worked
+    @pytest.mark.parametrize("scheduler, mode", [(MagicMock(), "service"), (None, "disabled")])
+    def test_core_leaves_it_to_the_graph_service_or_has_no_scheduler(self, scheduler, mode):
+        from main import _register_weekly_quality_job
+
+        _register_weekly_quality_job(scheduler, mode)
+
+        if scheduler is not None:
+            scheduler.add_job.assert_not_called()

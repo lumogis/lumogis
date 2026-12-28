@@ -132,6 +132,14 @@ os.environ.setdefault("KG_SCHEDULER_ENABLED", "false")
 os.environ.setdefault("LOG_LEVEL", "WARNING")  # quieter test output
 
 
+# Sign-in is always required in the product (LUM-31). Most of this lane still runs as
+# the synthetic ``default`` admin, and ``AUTH_ENABLED=true`` is how a test asks for
+# sign-in. Tests of the real behaviour set this back to False.
+import auth as _auth  # noqa: E402
+
+_auth._env_switch_for_tests = True
+
+
 # ---------------------------------------------------------------------------
 # 4. Mock adapters
 # ---------------------------------------------------------------------------
@@ -147,7 +155,9 @@ class MockMetadataStore:
     `fetch_one` is a FIFO, except `SELECT token_version FROM users` (the auth
     `tv` check, LUM-915), which is answered from `token_versions` (user id ->
     version; absent -> no row) so it never consumes rows seeded for other
-    reads. Every call is logged in `fetched`.
+    reads. The `sid` check (LUM-955) is answered the same way from
+    `live_sessions`, a set of (session id, user id). Every call is logged in
+    `fetched`.
     """
 
     def __init__(self):
@@ -155,6 +165,7 @@ class MockMetadataStore:
         self._fetch_all_rows: list[list] = []
         self.executed: list[tuple[str, tuple | None]] = []
         self.token_versions: dict[str, int] = {}
+        self.live_sessions: set[tuple[str, str]] = set()
         self.fetched: list[tuple[str, tuple | None]] = []
 
     def ping(self) -> bool:
@@ -169,6 +180,8 @@ class MockMetadataStore:
             if params and params[0] in self.token_versions:
                 return {"token_version": self.token_versions[params[0]]}
             return None
+        if "AS family_live" in query:
+            return {"family_live": True} if params in self.live_sessions else None
         return self._fetch_one_rows.pop(0) if self._fetch_one_rows else None
 
     def fetch_all(self, query: str, params: tuple | None = None) -> list:

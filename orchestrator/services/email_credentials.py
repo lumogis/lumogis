@@ -595,7 +595,8 @@ def load_smtp_connection(user_id: str, *, instance: str) -> SmtpConnection:
 
     Raises:
         ConnectorNotConfigured: no ``smtp`` row (send not enabled for the mailbox).
-        ValueError: an "Other" mailbox with no submission host, or a bad field.
+        ValueError: an "Other" mailbox with no submission host, a bad field, or a
+            submission host the outbound address policy refuses.
     """
     smtp_payload = ccs.get_payload(user_id, SMTP, instance=instance)
     if smtp_payload is None:
@@ -611,6 +612,12 @@ def load_smtp_connection(user_id: str, *, instance: str) -> SmtpConnection:
     imap = load_connection(user_id, instance=instance)
 
     host, port = _smtp_host_port(smtp_payload, imap.host)
+    if smtp_payload.get("smtp_host"):
+        # A member-supplied host (registry hosts are constants). Checked on every
+        # send, not only at opt-in: rows can predate the opt-in check or come from
+        # the generic connector-credentials route, and DNS can change (LUM-914).
+        # Not in `_smtp_host_port`, which `resolve_smtp_host_port` needs DNS-free.
+        _ohu.validate_outbound_host(host)
 
     if imap.auth_type == "xoauth2":
         # Reuse the IMAP-minted OAuth token for SMTP AUTH XOAUTH2 — no second

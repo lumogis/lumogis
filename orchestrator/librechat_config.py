@@ -31,7 +31,7 @@ from ollama_client import _prettify_name  # noqa: E402
 def _is_ollama_config(cfg: dict) -> bool:
     import config
 
-    return config.is_ollama_config(cfg)
+    return config.is_local_config(cfg)
 
 
 def _model_label(alias: str, cfg: dict, param_size: str | None) -> str:
@@ -64,6 +64,16 @@ def _model_label(alias: str, cfg: dict, param_size: str | None) -> str:
     return f"{pretty}{size_str} ({suffix})"
 
 
+def _custom_footer() -> str:
+    """The LibreChat footer: a link to the Core dashboard.
+
+    The orchestrator URL uses ``ORCHESTRATOR_EXTERNAL_URL`` when set (e.g. behind
+    a reverse proxy), otherwise the default localhost:8000.
+    """
+    ext = os.environ.get("ORCHESTRATOR_EXTERNAL_URL", "http://localhost:8000").rstrip("/")
+    return f"[Dashboard]({ext}/dashboard)"
+
+
 def generate_librechat_yaml() -> bool:
     """Regenerate librechat.yaml with modelSpecs for all enabled models.
 
@@ -71,10 +81,11 @@ def generate_librechat_yaml() -> bool:
     """
     try:
         import ollama_client
+        from services.llm_connector_map import household_view_user_id
 
         import config as app_config
 
-        all_models = app_config.get_all_models_config()
+        all_models = app_config.offered_models()
         local_models = ollama_client.list_local_models()
 
         param_sizes: dict[str, str] = {}
@@ -105,8 +116,10 @@ def generate_librechat_yaml() -> bool:
             # household optional toggle is on (the substrate has no
             # household-level "any user has a key" aggregate by design).
             # Users without their own key get a 424 at chat time, mapped
-            # to a friendly message in the chat UI.
-            if not app_config.is_model_enabled(alias, user_id=None):
+            # to a friendly message in the chat UI. LUM-928: with sign-in off,
+            # LibreChat's chats run as the single user "default", so the list
+            # counts that user's keys (``household_view_user_id``).
+            if not app_config.is_model_enabled(alias, user_id=household_view_user_id()):
                 continue
 
             ollama_model = cfg.get("model", "")
@@ -141,19 +154,11 @@ def generate_librechat_yaml() -> bool:
 
             specs_list.append(spec)
 
-        # Build the Knowledge Graph footer link.  The orchestrator URL uses the
-        # ORCHESTRATOR_EXTERNAL_URL env var when set (e.g. behind a reverse proxy),
-        # otherwise falls back to the default localhost:8000.
-        _ext_url = os.environ.get("ORCHESTRATOR_EXTERNAL_URL", "http://localhost:8000").rstrip("/")
-        _dashboard_url = f"{_ext_url}/dashboard"
-        _graph_url = f"{_ext_url}/graph/mgm"
-        _custom_footer = f"[Dashboard]({_dashboard_url}) | [Knowledge Graph]({_graph_url})"
-
         librechat_cfg = {
             "version": "1.3.5",
             "cache": True,
             "interface": {
-                "customFooter": _custom_footer,
+                "customFooter": _custom_footer(),
             },
             "endpoints": {
                 "custom": [
@@ -233,6 +238,9 @@ def sync_librechat(reason: str) -> None:
     from services import stack_control
 
     try:
+        # While an in-app update runs, stack-control answers 409 update_in_progress and this
+        # restart is skipped with a warning (no retry): LibreChat keeps its old config until
+        # the next Core start.
         response = stack_control.post("/restart", json={"services": ["librechat"]}, timeout=30)
     except Exception as exc:  # noqa: BLE001 - LibreChat is optional; Core carries on
         _log.warning("Could not restart LibreChat (%s): %s", reason, exc)

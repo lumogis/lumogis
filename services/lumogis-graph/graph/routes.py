@@ -7,12 +7,6 @@ M2 adds:
                           in the background.  Returns 202 immediately.  Returns 409
                           if a backfill is already running.
 
-M4 will add:
-  GET  /graph/ego       — ego-network for a given entity
-  GET  /graph/path      — shortest path between two entities
-  GET  /graph/search    — search for entities by name
-  GET  /graph/stats     — graph statistics
-
 Admin-only enforcement
 ----------------------
 POST /graph/backfill is a privileged operation — running it against a large
@@ -27,11 +21,11 @@ When GRAPH_ADMIN_TOKEN is set:
   - Correct header → proceed (admin confirmed)
 
 When GRAPH_ADMIN_TOKEN is not set (dev / default install):
-  - Auth check falls through to AUTH_ENABLED / is_authenticated only
+  - Auth check falls through to is_authenticated only
   - Consistent with the open-dev posture of other admin operations
 
 Status code contracts:
-  401 — AUTH_ENABLED=true and request is not authenticated
+  401 — request is not authenticated
   403 — authenticated but GRAPH_ADMIN_TOKEN mismatch (not admin)
   503 — graph store not configured
   409 — backfill already running
@@ -49,6 +43,7 @@ import logging
 import os
 import threading
 
+from auth import auth_enabled
 from auth import get_user
 from fastapi import APIRouter
 from fastapi import BackgroundTasks
@@ -66,18 +61,17 @@ _backfill_running = threading.Event()
 def _check_admin(request: Request) -> None:
     """Enforce admin access on the request.
 
-    Step 1 — Authentication (when AUTH_ENABLED=true):
+    Step 1 — Authentication:
       Unauthenticated → 401
 
     Step 2 — Admin token (when GRAPH_ADMIN_TOKEN is set):
       Missing or wrong X-Graph-Admin-Token header → 403
 
-    When neither guard is configured (dev default):
-      Request is allowed — consistent with dashboard and other admin ops.
+    The role check (admin only) is the middleware's, see ``auth._requires_admin``.
     """
     user = get_user(request)
 
-    if os.environ.get("AUTH_ENABLED", "false").lower() == "true" and not user.is_authenticated:
+    if auth_enabled() and not user.is_authenticated:
         raise HTTPException(status_code=401, detail="Authentication required")
 
     admin_token = os.environ.get("GRAPH_ADMIN_TOKEN", "")
@@ -132,7 +126,7 @@ def trigger_backfill(
 
     Returns:
         202 Accepted             — backfill started in the background
-        401 Unauthorized         — not authenticated (AUTH_ENABLED=true)
+        401 Unauthorized         — not authenticated
         403 Forbidden            — authenticated but not admin (GRAPH_ADMIN_TOKEN set)
         409 Conflict             — a backfill is already running
         503 Service Unavailable  — graph store not configured
@@ -257,3 +251,38 @@ def trigger_temporal_backfill(
             "Check application logs for progress."
         ),
     }
+
+
+# ADMIN-BYPASS: privileged whole-graph write; guarded by _check_admin.
+@router.post("/temporal/retry-failed")
+def retry_failed_temporal_checks(request: Request):
+    """Re-queue the episodes whose contradiction check failed (admin-only).
+
+    Use it once the cause is fixed, for example after pulling the judge model.
+    The hourly sweep then checks each of them once more, up to 20 an hour.
+
+    Returns 200 with the number of episodes / 401 unauthenticated / 403 not
+    admin / 409 temporal validity is off (nothing would sweep them) / 503 graph
+    store not configured.
+    """
+    import config
+    from graph.temporal import TEMPORAL_FLAG_ENV
+    from graph.temporal import retry_judge_failed
+    from graph.temporal import temporal_feature_enabled
+
+    _check_admin(request)
+
+    gs = config.get_graph_store()
+    if gs is None:
+        raise HTTPException(
+            status_code=503,
+            detail="Graph store not configured (GRAPH_BACKEND is not 'falkordb')",
+        )
+    if not temporal_feature_enabled():
+        raise HTTPException(
+            status_code=409,
+            detail=f"Temporal validity is off. Turn on {TEMPORAL_FLAG_ENV} first.",
+        )
+    count = retry_judge_failed(gs)
+    _log.info("Temporal retry: user_id=%s episodes=%d", get_user(request).user_id, count)
+    return {"status": "requeued", "episodes": count}

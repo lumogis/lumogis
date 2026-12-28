@@ -34,6 +34,14 @@ the member's won't-learn list (``entity_name_rules`` blocks), so a re-read canno
 bring it back; Qdrant and the graph are cleared after the commit
 (:mod:`services.entity_deletions`). A member who does not own a shared entry gets
 :func:`hide_entry` instead: her view only, undone by :func:`unhide_entry`.
+
+LUM-968 adds :func:`split_entry`: an entry that is really two. In one
+transaction it creates the new entry, moves exactly the chosen mentions (and the
+typed links that came from them) with the merge engine's mention mover, records
+the pair as "not the same" and marks the original so the graph drops the moved
+links at the next reconcile. The new entry inherits every name of the original
+(the server adds them), so a re-read of a moved document finds it under the name
+the document uses.
 """
 
 from __future__ import annotations
@@ -173,6 +181,18 @@ class EntityNameInUse(Exception):
         self.conflicting_entity_type = conflicting_entity_type
 
 
+class EntitySplitTakesAll(Exception):
+    """The split would leave the original with no mentions at all (route → 422)."""
+
+
+class EntityNotAnOtherName(Exception):
+    """``remove_from_original`` named something that is not an other name (route → 422)."""
+
+    def __init__(self, name: str):
+        super().__init__("not_an_other_name")
+        self.name = name
+
+
 class EntityHideOwn(Exception):
     """Hide is for another member's entry; delete your own (route → 422 own_entry)."""
 
@@ -210,13 +230,18 @@ def normalise_name(s: str) -> str:
     return " ".join(s.split())
 
 
-def normalise_names(name: str, aliases: list[str]) -> tuple[str, list[str]]:
+def normalise_names(
+    name: str, aliases: list[str], *, max_aliases: int = MAX_ALIASES
+) -> tuple[str, list[str]]:
     """Normalise a name and its other names.
 
     Aliases are trimmed, emptied ones and those equal to the name (under
     ``str.lower()``, which agrees with the SQL ``lower()`` extraction matches
     on) dropped, and the rest de-duplicated keeping the first occurrence and its
-    casing. More than :data:`MAX_ALIASES` → ``too_many_aliases``.
+    casing. More than ``max_aliases`` (default :data:`MAX_ALIASES`) →
+    ``too_many_aliases``. The caller passes the allowance: ``rename_entity`` lets
+    an entry already over :data:`MAX_ALIASES` keep (and shrink) its stored names
+    (LUM-1024).
     """
     final_name = normalise_name(name)
     if not final_name:
@@ -229,7 +254,7 @@ def normalise_names(name: str, aliases: list[str]) -> tuple[str, list[str]]:
             continue
         seen.add(alias.lower())
         out.append(alias)
-    if len(out) > MAX_ALIASES:
+    if len(out) > max_aliases:
         raise EntityNameInvalid("too_many_aliases")
     return final_name, out
 
@@ -474,6 +499,11 @@ def rename_entity(
     checked for collisions: existing data already holds duplicates (the
     ``ambiguous`` extraction path), and checking the kept old name would block
     every rename of such an entry.
+
+    The other-names limit stops a request from *growing* the list past
+    ``MAX_ALIASES``: the allowance is ``max(MAX_ALIASES, stored + the kept old
+    name)``, so an entry that merge or extraction pushed over 50 can still be
+    renamed and have names removed (LUM-1024).
     """
     row = _resolve_own_personal_row(user, entity_id)
 
@@ -500,9 +530,18 @@ def rename_entity(
             final_name = normalise_name(name) if name is not None else cur_name
             final_aliases = [a for a in cur_aliases if a.lower() not in remove]
             final_aliases.extend(aliases_add)
-            if final_name.lower() != cur_name.lower() and cur_name.lower() not in remove:
+            keeps_old_name = (
+                final_name.lower() != cur_name.lower() and cur_name.lower() not in remove
+            )
+            if keeps_old_name:
                 final_aliases.append(cur_name)
-            final_name, final_aliases = normalise_names(final_name, final_aliases)
+            allowed = max(MAX_ALIASES, len(cur_aliases) + (1 if keeps_old_name else 0))
+            # A stored other name with a control character (older extraction data)
+            # makes every rename of this entry fail with invalid_characters here;
+            # removing that name fixes it (LUM-1024).
+            final_name, final_aliases = normalise_names(
+                final_name, final_aliases, max_aliases=allowed
+            )
 
             if final_name == cur_name and final_aliases == cur_aliases:
                 updated = cur
@@ -1278,3 +1317,258 @@ _ROW_AFTER_SQL = (
     # SCOPE-EXEMPT: caller's own personal source row.
     "WHERE entity_id = %s AND user_id = %s"
 )
+
+
+# ── split an entry that is really two (LUM-968) ──────────────────────────────
+
+_SPLIT_EVIDENCE_SQL = (
+    "SELECT DISTINCT evidence_type, evidence_id FROM entity_relations "
+    "WHERE id = ANY(%s) AND source_id = %s AND user_id = %s"
+)
+
+_SPLIT_INSERT_SQL = (
+    "INSERT INTO entities (entity_id, name, entity_type, aliases, context_tags, "
+    "  mention_count, user_id, scope, extraction_quality, is_staged) "
+    "VALUES (%s, %s, %s, %s, %s, 0, %s, 'personal', %s, FALSE) RETURNING entity_id"
+)
+
+# Two literal statements (src side, dst side): the repo forbids composing SQL text.
+# Only edges whose evidence is a moved evidence move; a self-loop on the original
+# stays (merge archives self-loops; a split leaves them alone). The NOT EXISTS is a
+# defence against the unique key; the new entry has no edges yet.
+_SPLIT_EDGES_SRC_SQL = (
+    # SCOPE-EXEMPT: per-user split transaction; every row is user_id-bound.
+    "UPDATE entity_edges e SET src_entity_id = %s, graph_projected_at = NULL, "
+    "  reconcile_attempts = 0 "
+    "WHERE e.user_id = %s AND e.valid_until IS NULL AND e.src_entity_id = %s "
+    "  AND e.src_entity_id <> e.dst_entity_id AND e.evidence_id = ANY(%s) "
+    "  AND NOT EXISTS ("
+    "    SELECT 1 FROM entity_edges w WHERE w.user_id = e.user_id "
+    "      AND w.bank = e.bank AND w.src_entity_id = %s "
+    "      AND w.dst_entity_id = e.dst_entity_id "
+    "      AND w.relation_type = e.relation_type "
+    "      AND w.evidence_id IS NOT DISTINCT FROM e.evidence_id)"
+)
+_SPLIT_EDGES_DST_SQL = (
+    # SCOPE-EXEMPT: per-user split transaction; every row is user_id-bound.
+    "UPDATE entity_edges e SET dst_entity_id = %s, graph_projected_at = NULL, "
+    "  reconcile_attempts = 0 "
+    "WHERE e.user_id = %s AND e.valid_until IS NULL AND e.dst_entity_id = %s "
+    "  AND e.src_entity_id <> e.dst_entity_id AND e.evidence_id = ANY(%s) "
+    "  AND NOT EXISTS ("
+    "    SELECT 1 FROM entity_edges w WHERE w.user_id = e.user_id "
+    "      AND w.bank = e.bank AND w.dst_entity_id = %s "
+    "      AND w.src_entity_id = e.src_entity_id "
+    "      AND w.relation_type = e.relation_type "
+    "      AND w.evidence_id IS NOT DISTINCT FROM e.evidence_id)"
+)
+
+_SPLIT_COUNT_SQL = (
+    # SCOPE-EXEMPT: per-user split transaction; user_id-bound.
+    "SELECT count(*) AS n FROM entity_relations WHERE source_id = %s AND user_id = %s"
+)
+
+_SPLIT_ALIASES_SQL = (
+    "UPDATE entities SET aliases = %s, version = version + 1, "
+    "  graph_projected_at = NULL, updated_at = NOW() "
+    # SCOPE-EXEMPT: the member's own personal source row, already locked.
+    "WHERE entity_id = %s AND user_id = %s"
+)
+
+_SPLIT_PAIR_SQL = entity_merge.DISTINCT_PAIR_INSERT_SQL
+
+
+# The new entry is "not the same" as everything the original was already recorded as
+# distinct from, so a split-off of a split-off (or a second split-off) is not re-joined
+# by a later dedup run either.
+_SPLIT_CARRY_PAIRS_SQL = (
+    "INSERT INTO known_distinct_entity_pairs (user_id, entity_id_a, entity_id_b) "
+    "SELECT %s, LEAST(o.other, %s::uuid), GREATEST(o.other, %s::uuid) FROM ("
+    "  SELECT CASE WHEN entity_id_a = %s::uuid THEN entity_id_b ELSE entity_id_a END AS other "
+    # SCOPE-EXEMPT: known_distinct_entity_pairs is per-member (no scope column); user_id-bound.
+    "  FROM known_distinct_entity_pairs "
+    "  WHERE user_id = %s AND (entity_id_a = %s::uuid OR entity_id_b = %s::uuid)"
+    ") o WHERE o.other <> %s::uuid ON CONFLICT DO NOTHING"
+)
+
+
+@dataclass
+class SplitOutcome:
+    original_row: dict
+    new_row: dict
+    moved: int
+    shared_copy: bool = False
+    search_ready: bool = True
+
+
+def split_entry(
+    user: UserContext,
+    entity_id: str,
+    *,
+    version: int,
+    name: str,
+    relation_ids: list[int],
+    other_names: list[str],
+    remove_from_original: list[str],
+) -> SplitOutcome:
+    """Split off a new entry that takes the chosen mentions (LUM-968).
+
+    The new entry has the original's kind and inherits **every** name of the
+    original as an other name (``other_names`` holds only extra names): a
+    re-read of a moved document then still finds an entry that answers to the
+    form the document uses, and keeps the link there. Raises, before any write
+    that survives the rollback, :class:`EntityNameInUse`,
+    :class:`EntityNameInvalid`, :class:`EntityNotAnOtherName`,
+    :class:`MentionsNotFound`, :class:`EntitySplitTakesAll`,
+    :class:`EntityVersionConflict` and :class:`EntityStaged`.
+
+    After the commit (each step best-effort, never raising): the search points
+    of both entries, the new entry's household copy (only through moved shared
+    documents, ``share_origin = 'document'``), the original's doc-origin copy
+    when it lost its last shared document **and** the new copy exists, the
+    original's other household copies and a constraint re-check. No
+    ``ENTITY_CREATED`` is fired: the event is per evidence and reconcile
+    projects the new row (``graph_projected_at`` NULL).
+    """
+    from services import document_entity_cascade
+
+    row = _resolve_own(user, entity_id, "this")
+    if row.get("is_staged"):
+        raise EntityStaged("this")
+    pk = str(row["entity_id"])
+    user_id = user.user_id
+    removed = [normalise_name(n) for n in remove_from_original]
+    if any(not n for n in removed):
+        raise EntityNameInvalid("empty_name")
+    ms = config.get_metadata_store()
+    try:
+        with ms.transaction():
+            ms.execute("SET LOCAL lock_timeout = '5s'")
+            ms.fetch_one(_LOCK_SQL, (ENTITY_NAMES_ADVISORY_KEY1, user_id))
+            cur = ms.fetch_one(_LOCKED_ROW_SQL, (pk, user_id))
+            if cur is None:
+                raise EntityNotFound(entity_id)
+            if int(cur["version"]) != int(version):
+                raise EntityVersionConflict(int(cur["version"]))
+            if cur.get("is_staged"):
+                raise EntityStaged("this")
+
+            cur_name = cur["name"]
+            cur_aliases = list(cur.get("aliases") or [])
+            alias_keys = {a.lower() for a in cur_aliases}
+            for n in removed:
+                if n.lower() not in alias_keys:
+                    raise EntityNotAnOtherName(n)
+
+            orig_forms = [cur_name, *cur_aliases]
+            final_name, final_aliases = normalise_names(
+                name,
+                [*orig_forms, *other_names],
+                max_aliases=max(MAX_ALIASES, len(orig_forms)),
+            )
+            if final_name.lower() == cur_name.lower():
+                raise EntityNameInUse(pk, cur_name, final_name)
+            known = {f.lower() for f in orig_forms}
+            new_forms = [f for f in (final_name, *final_aliases) if f.lower() not in known]
+            if new_forms:
+                hit = ms.fetch_one(_COLLISION_SQL, (user_id, pk, new_forms, new_forms))
+                if hit is not None:
+                    hit_forms = {hit["name"].lower(), *(a.lower() for a in hit["aliases"] or [])}
+                    surface = next((f for f in new_forms if f.lower() in hit_forms), new_forms[0])
+                    raise EntityNameInUse(
+                        str(hit["entity_id"]), hit["name"], surface, bool(hit.get("is_staged"))
+                    )
+
+            ids = sorted({int(i) for i in relation_ids})
+            evidence = ms.fetch_all(_SPLIT_EVIDENCE_SQL, (ids, pk, user_id))
+            evidence_ids = sorted({str(e["evidence_id"]) for e in evidence})
+            document_paths = sorted(
+                {str(e["evidence_id"]) for e in evidence if e["evidence_type"] == "DOCUMENT"}
+            )
+
+            new_pk = str(uuid.uuid4())
+            ms.fetch_one(
+                _SPLIT_INSERT_SQL,
+                (
+                    new_pk,
+                    final_name,
+                    cur.get("entity_type"),
+                    final_aliases,
+                    list(cur.get("context_tags") or []),
+                    user_id,
+                    cur.get("extraction_quality"),
+                ),
+            )
+            moved = entity_merge.move_mentions_in_transaction(
+                ms, from_id=pk, to_id=new_pk, relation_ids=ids, user_id=user_id
+            )
+            left = ms.fetch_one(_SPLIT_COUNT_SQL, (pk, user_id))
+            if int((left or {}).get("n") or 0) == 0:
+                raise EntitySplitTakesAll()
+
+            if evidence_ids:
+                ms.execute(_SPLIT_EDGES_SRC_SQL, (new_pk, user_id, pk, evidence_ids, new_pk))
+                ms.execute(_SPLIT_EDGES_DST_SQL, (new_pk, user_id, pk, evidence_ids, new_pk))
+            if removed:
+                gone = {n.lower() for n in removed}
+                ms.execute(
+                    _SPLIT_ALIASES_SQL,
+                    ([a for a in cur_aliases if a.lower() not in gone], pk, user_id),
+                )
+            ms.execute(_SPLIT_PAIR_SQL, (user_id, pk, new_pk, pk, new_pk))
+            ms.execute(
+                _SPLIT_CARRY_PAIRS_SQL, (user_id, new_pk, new_pk, pk, user_id, pk, pk, new_pk)
+            )
+            entity_name_rules.lift_blocks(
+                ms,
+                user_id=user_id,
+                keys=[entity_name_rules.name_key(f) for f in (final_name, *new_forms)],
+                entity_type=entity_name_rules.kind_key(cur.get("entity_type")),
+            )
+            original_row = ms.fetch_one(_ROW_AFTER_SQL, (pk, user_id))
+            new_row = ms.fetch_one(_ROW_AFTER_SQL, (new_pk, user_id))
+            if _before_commit is not None:
+                _before_commit()
+    except (psycopg2.Error, PoolExhaustedError) as exc:
+        _log.warning("entity_edit: split transaction failed entity_id=%s", pk, exc_info=True)
+        raise EntityStoreUnavailable("split unavailable") from exc
+
+    outcome = SplitOutcome(original_row=original_row, new_row=new_row, moved=moved)
+    try:
+        outcome.search_ready = bool(_refresh_search_point(new_row))
+        _refresh_search_point(original_row)
+    except Exception:  # noqa: BLE001 - the split has committed; never a 500
+        _log.exception("entity_edit: split search refresh failed entity_id=%s", pk)
+        outcome.search_ready = False
+    shared_paths: list[str] = []
+    try:
+        outcome.shared_copy, shared_paths = document_entity_cascade.share_entry_via_documents(
+            new_row, actor=user, file_paths=document_paths
+        )
+    except Exception:  # noqa: BLE001
+        _log.exception("entity_edit: split household copy failed entity_id=%s", pk)
+    if outcome.shared_copy:
+        # Only once the new entry's copy exists: a failed copy keeps the original's, so
+        # the household keeps seeing an entry it already saw instead of losing it.
+        try:
+            document_entity_cascade.retract_split_original(
+                original_id=pk, owner_user_id=user_id, shared_paths=shared_paths
+            )
+        except Exception:  # noqa: BLE001
+            _log.exception("entity_edit: split retraction failed entity_id=%s", pk)
+    try:
+        _refresh_shared_projections(original_row, user)
+    except Exception:  # noqa: BLE001
+        _log.exception("entity_edit: split projection refresh failed entity_id=%s", pk)
+    try:
+        entity_constraints.run_batch_constraints([pk, new_pk], user_id)
+    except Exception:  # noqa: BLE001
+        _log.exception("entity_edit: split constraint re-check failed entity_id=%s", pk)
+    _log.info(
+        "entity_edit: split entity_id=%s new_entity_id=%s moved=%d shared_copy=%s",
+        pk,
+        new_pk,
+        moved,
+        outcome.shared_copy,
+    )
+    return outcome

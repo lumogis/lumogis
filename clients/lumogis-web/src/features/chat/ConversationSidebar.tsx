@@ -32,28 +32,53 @@ import {
   Search,
   Share2,
   Trash2,
+  FolderInput,
   Users,
+  X,
   type LucideIcon,
 } from "lucide-react";
-import { useCallback, useId, useMemo, useRef, useState, type DragEvent, type MouseEvent } from "react";
+import {
+  useCallback,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+  type KeyboardEvent,
+  type MouseEvent,
+} from "react";
 
 import { ErrorAlert } from "@/components/page/ErrorAlert";
 import { LoadingPlaceholder, SkeletonText } from "@/components/page/LoadingState";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Input } from "@/components/ui/input";
 import { Sheet, SheetAction, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { initialsFor } from "@/components/shell/initials";
 import { describeError } from "@/copy/errors";
 import { cn } from "@/lib/utils";
 
 import { type ApiClient } from "../../api/client";
-import { type ConversationSummary } from "../../api/conversations";
+import { type ConversationSearchHit, type ConversationSummary } from "../../api/conversations";
+import { useDebounced } from "../../hooks/useDebounced";
+import { searchTerm } from "../capture/useNotesSearch";
+import { ChatSearchResults } from "./ChatSearchResults";
 import {
   CONVERSATION_GROUP_LABELS,
   CONVERSATION_GROUP_ORDER,
   groupConversationByEndedAt,
   type ConversationGroup,
 } from "./conversationGroups";
+import { MOVE_TO_PROJECT } from "../projects/copy";
+import { MoveToProjectDialog } from "../projects/MoveToProjectDialog";
+import { ProjectsSection } from "../projects/ProjectsSection";
+import { useProjects } from "../projects/useProjects";
 import { ShareChatDialog, ShareConversation } from "./ShareConversation";
 import { TOO_MANY_PINNED_COPY, useChatRowActions } from "./useChatRowActions";
 import { flattenConversations, useConversationList } from "./useConversations";
@@ -109,6 +134,8 @@ export interface ConversationSidebarProps {
   onDeleted?(conversationId: string): void;
   /** The "Chats" heading is visually hidden (the drawer's sheet title already says it). */
   hideHeading?: boolean;
+  /** A search result was chosen (LUM-1049): open that chat, at the matching message. */
+  onOpenResult?(hit: ConversationSearchHit): void;
 }
 
 export function ConversationSidebar({
@@ -120,6 +147,14 @@ export function ConversationSidebar({
 }: ConversationSidebarProps): JSX.Element {
   const list = useConversationList(client, "mine");
   const household = useConversationList(client, "household");
+  // LUM-1040: the project each of your own chats is filed in shows as a small label; a project
+  // the list does not hold (still loading, failed, no longer visible) shows no label at all.
+  const projects = useProjects(client);
+  const projectNames = useMemo(
+    () => new Map((projects.data ?? []).map((p) => [p.project_id, p.name] as const)),
+    [projects.data],
+  );
+  const [moveFor, setMoveFor] = useState<ConversationSummary | null>(null);
   const items = useMemo(() => flattenConversations(list.data), [list.data]);
   const householdItems = useMemo(() => flattenConversations(household.data), [household.data]);
   const {
@@ -145,6 +180,9 @@ export function ConversationSidebar({
   // focus to the drawer's "Chats" button, and a blur ends the rename (Playwright, 390 touch).
   const afterClose = useRef<(() => void) | null>(null);
   const renameFromSheet = useRef(false);
+  // LUM-1095: Rename picked in a row's "⋯" menu. That menu unmounts with its trigger, and
+  // base-ui would then focus an earlier popup's trigger, blurring (and so ending) the rename.
+  const renameFromMenu = useRef(false);
   const renameInput = useRef<HTMLInputElement | null>(null);
 
   const pinned = useMemo(() => list.data?.pages[0]?.pinned ?? [], [list.data]);
@@ -198,7 +236,7 @@ export function ConversationSidebar({
   // so titles use it all, and they stay in the accessibility tree. On a touch screen they
   // are hidden and the row's one "⋯" button opens the "Chat options" sheet instead.
   const action =
-    "inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-background hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50";
+    "inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-background hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring";
   const closeOptions = (then?: () => void) => {
     afterClose.current = then ?? null;
     setOptionsFor(null);
@@ -217,6 +255,16 @@ export function ConversationSidebar({
       icon: Share2,
       onSelect: () => closeOptions(() => setShareDialogId(c.conversation_id)),
     },
+    ...(c.scope === "personal" && (c.message_count ?? 0) > 0
+      ? [
+          {
+            key: "move",
+            label: MOVE_TO_PROJECT,
+            icon: FolderInput,
+            onSelect: () => closeOptions(() => setMoveFor(c)),
+          },
+        ]
+      : []),
     {
       key: "rename",
       label: "Rename",
@@ -248,6 +296,31 @@ export function ConversationSidebar({
       onSelect: () => closeOptions(() => void remove(c.conversation_id)),
     },
   ];
+  // The mouse menu (LUM-1095): the sheet's rows, but Share opens under the row as before, and
+  // Rename opens the title box at once with `autoFocus`: the box replaces the "⋯", so the
+  // menu unmounts with it and never hands focus back.
+  const menuRows = (c: ConversationSummary) =>
+    optionRows(c).map((r) => {
+      if (r.key === "share") {
+        return {
+          ...r,
+          onSelect: () => setShareOpenId((cur) => (cur === c.conversation_id ? null : c.conversation_id)),
+        };
+      }
+      if (r.key === "rename") {
+        return {
+          ...r,
+          onSelect: () => {
+            renameFromMenu.current = true;
+            startRename(c);
+          },
+        };
+      }
+      if (r.key === "pin") return { ...r, onSelect: () => togglePin(c.conversation_id, c.pinned !== true) };
+      if (r.key === "move") return { ...r, onSelect: () => setMoveFor(c) };
+      if (r.key === "delete") return { ...r, onSelect: () => void remove(c.conversation_id) };
+      return r;
+    });
   const renderRow = (c: ConversationSummary) => {
                   const active = c.conversation_id === activeId;
                   const owner = c.is_owner !== false;
@@ -269,7 +342,7 @@ export function ConversationSidebar({
                             aria-label="Chat title"
                             value={renameDraft}
                             maxLength={MAX_TITLE_LENGTH}
-                            className="m-1 min-h-9 min-w-0 flex-1 rounded-md border border-input bg-background px-2 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:min-h-[44px]"
+                            className="m-1 min-h-9 min-w-0 flex-1 rounded-md border border-input bg-background px-2 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring pointer-coarse:min-h-[44px]"
                             onChange={(e) => setRenameDraft(e.target.value)}
                             onKeyDown={(e) => {
                               if (e.key === "Enter") {
@@ -291,7 +364,7 @@ export function ConversationSidebar({
                             variant="ghost"
                             aria-current={active ? "true" : undefined}
                             title={c.title}
-                            className="h-auto justify-start whitespace-normal font-normal hover:bg-transparent flex min-h-9 min-w-0 flex-1 flex-col items-start rounded-md px-2 py-1.5 text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:min-h-[44px]"
+                            className="h-auto justify-start whitespace-normal font-normal hover:bg-transparent flex min-h-9 min-w-0 flex-1 flex-col items-start rounded-md px-2 py-1.5 text-left outline-none focus-visible:ring-3 focus-visible:ring-ring pointer-coarse:min-h-[44px]"
                             onClick={() => onOpen(c.conversation_id)}
                           >
                             <span className="flex w-full min-w-0 items-start gap-2">
@@ -305,6 +378,15 @@ export function ConversationSidebar({
                               <span className="flex min-w-0 flex-1 flex-col">
                                 <span className="w-full truncate text-sm">
                                   {c.title}
+                                  {owner && c.project_id && projectNames.has(c.project_id) ? (
+                                    <span
+                                      className="text-xs text-muted-foreground"
+                                      data-testid={`conversation-list-project-${c.conversation_id}`}
+                                    >
+                                      {" "}
+                                      · {projectNames.get(c.project_id)}
+                                    </span>
+                                  ) : null}
                                   {owner && c.share_status === "shared" ? (
                                     <span
                                       className="text-xs text-muted-foreground"
@@ -322,76 +404,61 @@ export function ConversationSidebar({
                             </span>
                           </Button>
                         )}
-                        {renamingId === c.conversation_id ? null : (
-                          <div
-                            className={cn(
-                              "absolute top-1/2 right-1 flex -translate-y-1/2 gap-0.5 rounded-md bg-muted opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:hidden",
-                              shareOpenId === c.conversation_id && "opacity-100",
-                            )}
-                          >
-                            {/* Only the owner can rename, share or delete: the server answers 404 to anyone
-                                else, and a household-shared row is a read-only projection. */}
-                            {owner ? (
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                className={action}
-                                aria-label={`Rename ${c.title}`}
-                                onClick={() => startRename(c)}
-                              >
-                                <Pencil className="size-3.5" aria-hidden="true" />
-                              </Button>
-                            ) : null}
-                            {owner && c.scope === "personal" && (c.message_count ?? 0) > 0 ? (
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                className={action}
-                                aria-label={c.pinned === true ? `Unpin ${c.title}` : `Pin ${c.title}`}
-                                aria-pressed={c.pinned === true}
-                                disabled={pinPending}
-                                onClick={() => {
-                                  togglePin(c.conversation_id, c.pinned !== true);
-                                }}
-                              >
-                                {c.pinned === true ? (
-                                  <PinOff className="size-3.5" aria-hidden="true" />
-                                ) : (
-                                  <Pin className="size-3.5" aria-hidden="true" />
-                                )}
-                              </Button>
-                            ) : null}
-                            {owner ? (
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                className={action}
-                                aria-label={`Share ${c.title}`}
-                                aria-expanded={shareOpenId === c.conversation_id}
-                                data-testid={`share-conversation-${c.conversation_id}`}
-                                onClick={() => setShareOpenId((cur) => (cur === c.conversation_id ? null : c.conversation_id))}
-                              >
-                                <Share2 className="size-3.5" aria-hidden="true" />
-                              </Button>
-                            ) : null}
-                            {owner ? (
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                className={cn(action, "hover:text-destructive")}
-                                aria-label={`Delete ${c.title}`}
-                                onClick={() => void remove(c.conversation_id)}
-                              >
-                                <Trash2 className="size-3.5" aria-hidden="true" />
-                              </Button>
-                            ) : null}
-                          </div>
-                        )}
+                        {owner && renamingId !== c.conversation_id ? (
+                          // LUM-1095: with a mouse, ONE "⋯" button, beside the title rather than on top
+                          // of it, opens the row's actions as a menu. It always takes its width, so
+                          // hovering never moves the title, and a click anywhere on the title opens the
+                          // chat. Only the owner gets it: the server answers 404 to anyone else, and a
+                          // household-shared row is a read-only projection.
+                          <DropdownMenu>
+                            <DropdownMenuTrigger
+                              render={
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  className={cn(
+                                    action,
+                                    "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 data-popup-open:opacity-100 pointer-coarse:hidden",
+                                    shareOpenId === c.conversation_id && "opacity-100",
+                                  )}
+                                  aria-label={`Actions for ${c.title}`}
+                                  data-testid={`chat-row-actions-${c.conversation_id}`}
+                                  onClick={clearError}
+                                />
+                              }
+                            >
+                              <MoreHorizontal className="size-3.5" aria-hidden="true" />
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent
+                              align="end"
+                              className="w-auto min-w-48"
+                              // After Rename the title box has focus (`autoFocus`): move it nowhere.
+                              finalFocus={() => {
+                                if (!renameFromMenu.current) return true;
+                                renameFromMenu.current = false;
+                                return false;
+                              }}
+                            >
+                              {menuRows(c).map((r) => (
+                                <DropdownMenuItem
+                                  key={r.key}
+                                  variant={r.destructive === true ? "destructive" : "default"}
+                                  disabled={r.disabled}
+                                  data-testid={r.key === "share" ? `share-conversation-${c.conversation_id}` : undefined}
+                                  onClick={r.onSelect}
+                                >
+                                  <r.icon aria-hidden="true" />
+                                  {r.label}
+                                </DropdownMenuItem>
+                              ))}
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        ) : null}
                         {owner && renamingId !== c.conversation_id ? (
                           <Button
                             type="button"
                             variant="ghost"
-                            className="hidden size-[44px] shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:inline-flex"
+                            className="hidden size-[44px] shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none focus-visible:ring-3 focus-visible:ring-ring pointer-coarse:inline-flex"
                             aria-label={`Chat options for ${c.title}`}
                             aria-haspopup="dialog"
                             data-testid={`chat-row-options-${c.conversation_id}`}
@@ -443,7 +510,7 @@ export function ConversationSidebar({
       <ul className="m-0 flex list-none flex-col gap-2 p-0" role="list">
         {pinned.length > 0 ? (
           <li className="flex flex-col gap-0.5" data-testid="pinned-chats">
-            <span className="px-2 pt-1 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
+            <span className="px-2 pt-1 text-xs font-medium tracking-wide text-muted-foreground uppercase">
               Pinned
             </span>
             <ul className="m-0 flex list-none flex-col gap-0.5 p-0" role="list">
@@ -456,7 +523,7 @@ export function ConversationSidebar({
           if (rows.length === 0) return null;
           return (
             <li key={group} className="flex flex-col gap-0.5">
-              <span className="px-2 pt-1 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
+              <span className="px-2 pt-1 text-xs font-medium tracking-wide text-muted-foreground uppercase">
                 {CONVERSATION_GROUP_LABELS[group]}
               </span>
               <ul className="m-0 flex list-none flex-col gap-0.5 p-0" role="list">
@@ -487,7 +554,7 @@ export function ConversationSidebar({
         >
           <h3
             id={householdHeadingId}
-            className="m-0 px-2 pt-1 text-[11px] font-medium tracking-wide text-muted-foreground uppercase"
+            className="m-0 px-2 pt-1 text-xs font-medium tracking-wide text-muted-foreground uppercase"
           >
             Shared with the household
           </h3>
@@ -563,20 +630,34 @@ export function ConversationSidebar({
           conversationId={shareDialogId}
         />
       ) : null}
+      {moveFor !== null ? (
+        <MoveToProjectDialog
+          client={client}
+          chat={moveFor}
+          onOpenChange={(open) => {
+            if (!open) setMoveFor(null);
+          }}
+        />
+      ) : null}
       {dialog}
     </section>
   );
 }
 
 export interface ChatListPanelProps extends ConversationSidebarProps {
+  /** LUM-1040: a project was chosen in the Projects block (not shown when this is not given). */
+  onOpenProject?(projectId: string): void;
+  /** The open project (the project page), marked in the Projects block. */
+  activeProjectId?: string | null;
   /** "sidebar": the desktop sidebar slot; "drawer": the phone Chats sheet. */
   variant: "sidebar" | "drawer";
   onNewChat(): void;
   onTemporaryChat(): void;
   /** A temporary chat is open (its entry is marked). */
   temporaryActive?: boolean;
-  /** Drawer only: the Search button on the right of the sheet's header (LUM-1049 retargets it). */
-  onSearch?(): void;
+  /** The list's search words; `null` = the search is closed (LUM-1049). */
+  search: string | null;
+  onSearchChange(next: string | null): void;
   /** Drawer only: the account avatar's label (`account_label`, else the email). */
   accountLabel?: string;
   /** Drawer only: the avatar link was chosen. */
@@ -589,18 +670,70 @@ const PILL = "h-11 rounded-full";
 // dropped on the sidebar must not attach to the open chat (stop, but never preventDefault).
 const stopDrag = (e: DragEvent) => e.stopPropagation();
 
+const SEARCH_HINT = "m-0 px-2 text-sm text-muted-foreground";
+
+/** The chat list's search field (LUM-1049). Escape clears the words, then closes the search. */
+function ChatSearchField({
+  value,
+  onChange,
+}: {
+  value: string;
+  onChange(next: string | null): void;
+}): JSX.Element {
+  const onKeyDown = (e: KeyboardEvent<HTMLInputElement>): void => {
+    if (e.key !== "Escape") return;
+    // The drawer closes on Escape too; the field takes the key first.
+    e.preventDefault();
+    e.stopPropagation();
+    onChange(value === "" ? null : "");
+  };
+  return (
+    <div className="flex items-center gap-2">
+      <Input
+        type="search"
+        aria-label="Words to find in your chats"
+        placeholder="Search your chats…"
+        autoFocus
+        maxLength={200}
+        enterKeyHint="search"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        onKeyDown={onKeyDown}
+        className="min-w-0 flex-1 pointer-coarse:min-h-[44px]"
+      />
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        aria-label="Close search"
+        className="shrink-0"
+        onClick={() => onChange(null)}
+      >
+        <X aria-hidden="true" />
+      </Button>
+    </div>
+  );
+}
+
 /** The chat list with its "New chat" and "Temporary chat" entries (LUM-1048). */
 export function ChatListPanel({
   variant,
   onNewChat,
   onTemporaryChat,
   temporaryActive = false,
-  onSearch,
+  search,
+  onSearchChange,
   accountLabel,
   onAccount,
+  onOpenProject,
+  activeProjectId = null,
   ...listProps
 }: ChatListPanelProps): JSX.Element {
-  const temporaryRow = (
+  const debounced = useDebounced(search ?? "", 250);
+  const term = search === null ? "" : searchTerm(debounced);
+  const searching = term !== "";
+  const toggleSearch = (): void => onSearchChange(search === null ? "" : null);
+  const temporaryRow = searching ? null : (
     <Button
       type="button"
       variant="ghost"
@@ -613,11 +746,32 @@ export function ChatListPanel({
     </Button>
   );
   const newChat = (
-    <Button type="button" className={cn(PILL, variant === "drawer" ? "min-w-0 flex-1" : "w-full")} onClick={onNewChat}>
+    <Button type="button" className={cn(PILL, "min-w-0 flex-1")} onClick={onNewChat}>
       <Plus aria-hidden="true" />
       New chat
     </Button>
   );
+  const searchField =
+    search === null ? null : (
+      <>
+        <ChatSearchField value={search} onChange={onSearchChange} />
+        {/* The typed words, not the debounced ones: the hint must not flash while a longer word is typed. */}
+        {searchTerm(search) === "" && search.trim() !== "" ? <p className={SEARCH_HINT}>Type at least 2 letters.</p> : null}
+      </>
+    );
+  const projectsSection =
+    searching || onOpenProject === undefined ? null : (
+      <ProjectsSection client={listProps.client} activeProjectId={activeProjectId} onOpenProject={onOpenProject} />
+    );
+  const results = searching ? (
+    <ChatSearchResults
+      client={listProps.client}
+      term={term}
+      pageSize={20}
+      activeId={listProps.activeId}
+      onOpen={(hit) => listProps.onOpenResult?.(hit)}
+    />
+  ) : null;
   if (variant === "sidebar") {
     return (
       <div
@@ -627,10 +781,25 @@ export function ChatListPanel({
         onDragLeave={stopDrag}
         onDrop={stopDrag}
       >
-        {newChat}
+        <div className="flex items-center gap-2">
+          {newChat}
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            aria-label="Search chats"
+            aria-pressed={search !== null}
+            className="shrink-0 rounded-full border border-border bg-card shadow-sm"
+            onClick={toggleSearch}
+          >
+            <Search aria-hidden="true" />
+          </Button>
+        </div>
         {temporaryRow}
+        {searchField}
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-          <ConversationSidebar {...listProps} />
+          {projectsSection}
+          {results ?? <ConversationSidebar {...listProps} />}
         </div>
       </div>
     );
@@ -643,30 +812,31 @@ export function ChatListPanel({
       onDragLeave={stopDrag}
       onDrop={stopDrag}
     >
-      {onSearch ? (
-        <SheetAction>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            aria-label="Search"
-            className="rounded-full border border-border bg-card shadow-sm"
-            onClick={onSearch}
-          >
-            <Search aria-hidden="true" />
-          </Button>
-        </SheetAction>
-      ) : null}
+      <SheetAction>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          aria-label="Search chats"
+          aria-pressed={search !== null}
+          className="rounded-full border border-border bg-card shadow-sm"
+          onClick={toggleSearch}
+        >
+          <Search aria-hidden="true" />
+        </Button>
+      </SheetAction>
       <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-3 pb-3">
+        {searchField}
         {temporaryRow}
-        <ConversationSidebar hideHeading {...listProps} />
+        {projectsSection}
+        {results ?? <ConversationSidebar hideHeading {...listProps} />}
       </div>
       <div className="sticky bottom-0 flex items-center gap-3 border-t border-border bg-popover px-3 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
         <a
           href="/settings/profile"
           aria-label="Your account"
           title={accountLabel}
-          className="inline-flex size-[44px] shrink-0 items-center justify-center rounded-full outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+          className="inline-flex size-[44px] shrink-0 items-center justify-center rounded-full outline-none focus-visible:ring-3 focus-visible:ring-ring"
           onClick={(e: MouseEvent<HTMLAnchorElement>) => {
             if (!onAccount || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
             e.preventDefault();

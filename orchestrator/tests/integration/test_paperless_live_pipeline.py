@@ -44,6 +44,7 @@ from tests.integration._paperless_seed import RUN_ID
 from tests.integration._paperless_seed import current_added_watermark
 from tests.integration._paperless_seed import force_equal_added
 from tests.integration._paperless_seed import mint_token as _mint_token
+from tests.integration._paperless_seed import patch_document
 from tests.integration._paperless_seed import seed_document
 from tests.integration._paperless_seed import tagged_text
 from tests.integration._paperless_seed import wait_for_documents
@@ -359,6 +360,37 @@ def test_documents_sharing_an_added_timestamp_survive_a_page_boundary(
         "share an `added` timestamp — a strict `added__gt` advanced mid-walk "
         "drops the ones sharing the boundary value (ADR 062)"
     )
+
+
+def test_a_page_without_text_does_not_end_the_sync(
+    live_stores, paperless_env, tag, fixture_user, monkeypatch
+):
+    ms, _vs = live_stores
+    base, token = paperless_env
+    source_id = str(uuid.uuid4())
+    monkeypatch.setenv("PAPERLESS_POLL_PAGE_SIZE", "1")
+
+    cursor = current_added_watermark(base, token)
+    for suffix in ("a", "b", "c"):
+        seed_document(
+            base,
+            token,
+            filename=f"{tag}{suffix}.txt",
+            content=tagged_text(f"{tag}{suffix}", "page without text case"),
+            title=f"{tag}{suffix}",
+        )
+    rows = wait_for_documents(base, token, tag=tag, expected=3)
+
+    patch_document(base, token, document_id=rows[0]["id"], fields={"content": ""})
+    first = wait_for_documents(base, token, tag=tag, expected=3)[0]
+    assert first["id"] == rows[0]["id"]
+    assert not first["content"].strip(), "PRECONDITION FAILED: the first document still has text"
+
+    _insert_source(ms, source_id=source_id, user_id=fixture_user, url=base, poll_cursor=cursor)
+    _poll_paperless_source(_source(source_id, base, fixture_user, cursor))
+
+    stored = _rows_for(ms, source_id)
+    assert {r["external_id"] for r in stored} == {str(d["id"]) for d in rows[1:]}
 
 
 def test_this_runs_writes_never_land_under_another_user(seeded_poll, fixture_user):

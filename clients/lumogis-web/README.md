@@ -62,7 +62,7 @@ docker compose up -d --build
 
 ### Integration smoke + Playwright e2e
 
-From the repo root, with the stack running and `AUTH_ENABLED=true` plus a
+From the repo root, with the stack running and a
 real user password (≥ 12 characters):
 
 ```bash

@@ -2,8 +2,8 @@
 # Copyright (C) 2026 Proptagon Pty Ltd
 """``PaperlessPoller`` against a real paperless-ngx server (LUM-309, Pass 1).
 
-Every other paperless test in this repository monkeypatches
-``PaperlessPoller.fetch_documents_page`` wholesale, so until this module existed
+When this module was written, every other paperless test in this repository
+monkeypatched ``PaperlessPoller.fetch_documents_page`` wholesale, so until then
 the adapter's request layer — its URL, its params, its auth header, its
 envelope parsing, its terminal condition — **had never made a real request**.
 That gap is not hypothetical: planning this lane is what surfaced LUM-747, a
@@ -38,6 +38,7 @@ from pathlib import Path
 import httpx
 import pytest
 from adapters import paperless_source
+from adapters.paperless_source import PaperlessPage
 from adapters.paperless_source import PaperlessPoller
 from services.paperless_credentials import PaperlessConnection
 from tests.integration._paperless_guard import paperless_base_url
@@ -135,10 +136,10 @@ def test_a_seeded_document_is_returned_with_its_content(paperless_api, poller, t
     cursor = current_added_watermark(base, token)
     _seed_and_wait(base, token, tag, [("invoice", _body("invoice.txt"))])
 
-    docs, auth_fail = poller.fetch_documents_page(since_cursor=cursor, page=1)
+    result = poller.fetch_documents_page(since_cursor=cursor, page=1)
 
-    assert auth_fail is False
-    mine = _mine(docs, tag)
+    assert result.auth_failed is False
+    mine = _mine(result.documents, tag)
     assert len(mine) == 1, f"expected exactly one document tagged {tag!r}, got {len(mine)}"
     doc = mine[0]
     assert doc.title == f"{tag}invoice"
@@ -167,9 +168,9 @@ def test_a_bad_token_reports_auth_failure_and_does_not_raise(paperless_api, tag)
     base, _ = paperless_api
     bad = PaperlessPoller(PaperlessConnection(base_url=base, token="definitely-not-a-token"))
 
-    docs, auth_fail = bad.fetch_documents_page(since_cursor=None, page=1)
+    result = bad.fetch_documents_page(since_cursor=None, page=1)
 
-    assert (docs, auth_fail) == ([], True)
+    assert result == PaperlessPage([], auth_failed=True)
 
 
 def test_added_gt_actually_filters(paperless_api, poller, tag):
@@ -189,10 +190,10 @@ def test_added_gt_actually_filters(paperless_api, poller, tag):
     assert len(rows) == 3
     second_added = rows[1]["added"]
 
-    docs, auth_fail = poller.fetch_documents_page(since_cursor=second_added, page=1)
+    result = poller.fetch_documents_page(since_cursor=second_added, page=1)
 
-    assert auth_fail is False
-    titles = {d.title for d in _mine(docs, tag)}
+    assert result.auth_failed is False
+    titles = {d.title for d in _mine(result.documents, tag)}
     assert titles == {f"{tag}c"}, (
         "added__gt is strict: only documents added strictly after the second "
         f"should return, got {sorted(titles)}"
@@ -210,9 +211,9 @@ def test_ordering_by_added_is_ascending(paperless_api, poller, tag):
         [("a", _body("invoice.txt")), ("b", _body("receipt.txt")), ("c", _body("letter.txt"))],
     )
 
-    docs, _ = poller.fetch_documents_page(since_cursor=cursor, page=1)
+    result = poller.fetch_documents_page(since_cursor=cursor, page=1)
 
-    added = [d.added for d in _mine(docs, tag)]
+    added = [d.added for d in _mine(result.documents, tag)]
     assert len(added) == 3
     assert added == sorted(added), f"expected non-decreasing added values, got {added}"
 
@@ -223,8 +224,9 @@ def test_pagination_covers_every_document_in_this_tests_tag(
     """Walk the pages one at a time and prove nothing falls between them.
 
     Two things are pinned here. First, the union of a ``page_size=1`` walk
-    equals this test's tagged set — the URL/param/envelope contract. Second,
-    **the terminal condition is a 404**, asserted directly rather than assumed.
+    equals this test's tagged set, ending on the page that says there is no next
+    one (the URL/param/envelope contract). Second, **a page past the end is a
+    404**, asserted directly rather than assumed.
 
     Step 0 (live paperless 3.0.4) measured page 4 of 3 returning 404
     ``{"detail":"Invalid page."}``. The fakes had modelled it as an empty 200,
@@ -248,17 +250,18 @@ def test_pagination_covers_every_document_in_this_tests_tag(
     seen: set[str] = set()
     page = 1
     while page < 25:  # bounded so a server-side regression cannot hang the gate
-        docs, auth_fail = poller.fetch_documents_page(since_cursor=cursor, page=page)
-        assert auth_fail is False
-        if not docs:
+        result = poller.fetch_documents_page(since_cursor=cursor, page=page)
+        assert result.auth_failed is False
+        seen.update(d.title for d in _mine(result.documents, tag))
+        if not result.has_more:
             break
-        seen.update(d.title for d in _mine(docs, tag))
         page += 1
 
+    assert result.has_more is False, "the walk must end on a page without a next link"
     assert seen == {f"{tag}a", f"{tag}b", f"{tag}c"}
 
-    # The terminal condition itself, asserted against the server rather than
-    # inferred from the adapter's return value.
+    # Past the end, asserted against the server rather than inferred from the
+    # adapter's return value.
     terminal = httpx.get(
         f"{base}/api/documents/",
         headers={"Authorization": f"Token {token}"},
@@ -330,10 +333,10 @@ def test_a_document_with_empty_content_is_skipped_not_crashed(paperless_api, pol
     )
     wait_for_documents(base, token, tag=tag, expected=2)
 
-    docs, auth_fail = poller.fetch_documents_page(since_cursor=cursor, page=1)
+    result = poller.fetch_documents_page(since_cursor=cursor, page=1)
 
-    assert auth_fail is False, "a blank document must not be reported as an auth failure"
-    titles = {d.title for d in _mine(docs, tag)}
+    assert result.auth_failed is False, "a blank document must not be reported as an auth failure"
+    titles = {d.title for d in _mine(result.documents, tag)}
     assert titles == {f"{tag}real"}, (
         f"the blank document should have been skipped, not returned: {sorted(titles)}"
     )

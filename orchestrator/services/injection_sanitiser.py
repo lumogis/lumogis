@@ -27,12 +27,19 @@ import hooks
 import yaml
 from events import Event
 from ports.injection_scanner import InjectionScanResult
+from services.invisible_text import INVISIBLE_FORMAT_HIT
+from services.invisible_text import INVISIBLE_TAGS_REMOVED_HIT
+from services.invisible_text import scan_view
+from services.invisible_text import strip_invisible
 
 _log = logging.getLogger(__name__)
 
 _ORCHESTRATOR_ROOT = Path(__file__).resolve().parent.parent
 _DATA_DIR = _ORCHESTRATOR_ROOT / "data"
 _DEFAULT_PATTERN_FILE = _DATA_DIR / "injection_patterns.yaml"
+
+#: How the looked-up message of a chat turn starts when the sanitiser is off.
+PLAIN_BLOCK_LEAD = "Found by Lumogis"
 
 
 class ResolvedOrigin(TypedDict):
@@ -247,7 +254,10 @@ _DOCUMENT_WRAPPER_TAGS: tuple[str, ...] = ("retrieved_chunk", "lumogis_injected_
 
 
 def neutralize_wrapper_breakout_literals(
-    body: str, tags: Sequence[str] = _DOCUMENT_WRAPPER_TAGS
+    body: str,
+    tags: Sequence[str] = _DOCUMENT_WRAPPER_TAGS,
+    *,
+    case_insensitive: bool = False,
 ) -> str:
     """Defuse literal delimiter tags inside text that is about to be wrapped in them.
 
@@ -266,12 +276,41 @@ def neutralize_wrapper_breakout_literals(
 
     The opening form is matched **without** its closing ``>`` on purpose, so
     ``<email foo="bar">`` is caught too.
+
+    ``case_insensitive=True`` (LUM-1040, text written by another household member) also
+    swaps ``</TAG>``, ``</ tag >`` and ``< Tag`` forms. The default is unchanged.
     """
     adjusted = body
+    if case_insensitive:
+        for tag in tags:
+            esc = re.escape(tag)
+            adjusted = re.sub(rf"<\s*/\s*{esc}\s*>", f"⟨/{tag}⟩", adjusted, flags=re.IGNORECASE)
+            adjusted = re.sub(rf"<\s*{esc}", f"⟨{tag}", adjusted, flags=re.IGNORECASE)
+        return adjusted
     for tag in tags:
         adjusted = adjusted.replace(f"</{tag}>", f"⟨/{tag}⟩")
         adjusted = adjusted.replace(f"<{tag}", f"⟨{tag}")
     return adjusted
+
+
+def apply_pattern_pass(text: str) -> str:
+    """The sanitiser's pattern pass for text that is not an ingest (LUM-1040).
+
+    Returns ``text`` unchanged when the sanitiser is off, else the redacted text
+    (policy-dependent: ``INJECTION_ACTION`` applies as at ingest). Logs rule ids and the
+    count, never the text.
+    """
+    if not _env_enabled():
+        return text
+    text = strip_invisible(text).text
+    adjusted, hits, _sev = _apply_yaml_pass(text)
+    if hits:
+        _log.info("injection pattern pass: %d rule(s) matched: %s", len(hits), ",".join(hits))
+    return adjusted
+
+
+def _compiled_enabled_rules() -> list[tuple[PatternRuleRow, re.Pattern[str]]]:
+    return [(r, re.compile(r.regex)) for r in ensure_patterns_loaded() if r.enabled]
 
 
 def _apply_yaml_pass(text: str) -> tuple[str, list[str], str]:
@@ -354,12 +393,32 @@ def sanitise_at_ingest(
             blocked_high=False,
         )
 
+    # LUM-976: tag-block and variation-selector carriers are removed; other format
+    # characters stay in the text and only mark it (and are looked through for matching).
+    text, n_cf, n_tags = strip_invisible(text)
+
     adjusted, yaml_hits, max_severity = _apply_yaml_pass(text)
+
+    # View-only hits: a rule that matches only once flagged format characters are looked
+    # through (a zero-width-space-split phrase). Flag only, no span edit; severity counts.
+    view = scan_view(adjusted)
+    if view is not adjusted:
+        for rule, rx in _compiled_enabled_rules():
+            if rule.id not in yaml_hits and rx.search(view):
+                yaml_hits.append(rule.id)
+                max_severity = _severity_max(max_severity, rule.severity)
 
     scan_out: InjectionScanResult = scanner.scan(adjusted)
     adjusted, merged_hits, merged_sev = _merge_scanner(
         adjusted, yaml_hits=yaml_hits, max_severity=max_severity, scanner_merge=scan_out
     )
+
+    if n_cf > 0:
+        merged_hits.append(INVISIBLE_FORMAT_HIT)
+        merged_sev = _severity_max(merged_sev, "low")
+    if n_tags > 0:
+        merged_hits.append(INVISIBLE_TAGS_REMOVED_HIT)
+        merged_sev = _severity_max(merged_sev, "low")
 
     flagged = len(merged_hits) > 0 or bool(scan_out.get("flagged"))
 
@@ -464,57 +523,63 @@ def apply_retrieved_chunk_markup(
             )
         raise RuntimeError("apply_retrieved_chunk_markup: inconsistent parallel lists")
 
-    rescan_ctx = os.environ.get("INJECTION_CONTEXT_RESCAN", "false").strip().lower() in (
-        "true",
-        "1",
-        "yes",
-        "on",
-    )
+    from services.tool_result_scanner import log_scan_error
+    from services.tool_result_scanner import scan_chunk
 
-    scanner = None
-    if rescan_ctx:
-        import config as _cfg
+    import config as _cfg
 
-        scanner = _cfg.get_injection_scanner()
+    rescan_ctx = _cfg.get_injection_context_rescan()
 
     for i in range(len(fragments_plain)):
-        frag = fragments_plain[i]
+        frag = strip_invisible(fragments_plain[i]).text
         # Text that looks wrapped is still untrusted; only an origin marked pre_wrapped skips.
         sco = coerce_resolved_origin(origin_hints[i])
-        flagged: bool
 
-        if rescan_ctx and scanner is not None:
-            outcome = sanitise_at_ingest(frag, scanner=scanner, skip_if_empty=False)
-            flagged = outcome["injection_flagged"]
-            hooks.fire_background(
-                Event.INJECTION_FLAGGED,
-                user_id=user_id,
-                source=sco["source"],
-                file_path="<context_fragment>",
-                chunk_index=i,
-                severity=outcome["max_severity"],
-                action=os.environ.get("INJECTION_ACTION", "wrap"),
-                pattern_hits=outcome["pattern_hits"],
-                sanitised_at=_iso_z_now(),
-                stage="context",
-                query_digest=hashlib.sha256((query or "").encode("utf-8")).hexdigest()[:24],
-                text_probe=redact_for_log(outcome["text"]),
-            )
-            merged_origin = dict(sco)
-            merged_origin["pattern_hits"] = outcome["pattern_hits"]
-            fragments_plain[i] = wrap_retrieved_chunk(
-                outcome["text"],
-                merged_origin,
-                injection_flagged=flagged,
-            )
-
-        elif sco.get("pre_wrapped"):
+        if sco.get("pre_wrapped"):
             continue
 
+        origin_hits = list(sco.get("pattern_hits") or ())
+
+        if rescan_ctx:
+            try:
+                outcome = scan_chunk(frag)
+            except Exception as exc:
+                log_scan_error(exc)
+                fragments_plain[i] = wrap_retrieved_chunk(frag, sco, injection_flagged=True)
+                continue
+            hits = list(dict.fromkeys([*origin_hits, *outcome.pattern_hits]))
+            if outcome.pattern_hits:
+                hooks.fire_background(
+                    Event.INJECTION_FLAGGED,
+                    user_id=user_id,
+                    source=sco["source"],
+                    file_path="<context_fragment>",
+                    chunk_index=i,
+                    severity="medium",
+                    action="replace" if outcome.replaced else "flag",
+                    pattern_hits=outcome.pattern_hits,
+                    sanitised_at=_iso_z_now(),
+                    stage="context",
+                    query_digest=hashlib.sha256((query or "").encode("utf-8")).hexdigest()[:24],
+                    text_probe=redact_for_log(outcome.text),
+                )
+            if outcome.replaced:
+                _log.info(
+                    "context rescan: passage left out (rules=%s, source=%s)",
+                    ",".join(outcome.pattern_hits),
+                    sco["source"],
+                )
+            merged_origin = dict(sco)
+            merged_origin["pattern_hits"] = hits
+            fragments_plain[i] = wrap_retrieved_chunk(
+                outcome.text,
+                merged_origin,
+                injection_flagged=bool(hits),
+            )
         else:
-            inj_flag_origin = len(sco.get("pattern_hits") or ()) > 0
-            flagged = inj_flag_origin
-            fragments_plain[i] = wrap_retrieved_chunk(frag, sco, injection_flagged=flagged)
+            fragments_plain[i] = wrap_retrieved_chunk(
+                frag, sco, injection_flagged=len(origin_hits) > 0
+            )
 
     return None
 

@@ -115,8 +115,8 @@ def test_label_uses_display_name_when_set(store):
 
 
 def test_label_falls_back_to_local_part(store):
-    store.add_user("alice", "tommstar@pm.me", display_name=None)
-    assert users_svc.display_label_for("alice") == "tommstar"
+    store.add_user("alice", "alex@home.lan", display_name=None)
+    assert users_svc.display_label_for("alice") == "alex"
 
 
 def test_label_whitespace_display_name_falls_back(store):

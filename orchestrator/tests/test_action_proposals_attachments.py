@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Proptagon Pty Ltd
-"""Propose-time attachment binding + cancel-time discard (LUM-695).
+"""Propose-time attachment binding + cancel-time release (LUM-695).
 
 ``create_proposal`` is where staged-attachment ownership is checked, because it
 is the only place that can: ``model_validate`` cannot query the DB, and by
@@ -158,21 +158,21 @@ def test_a_bind_failure_degrades_rather_than_losing_the_proposal(store, monkeypa
 # ---------------------------------------------------------------------------
 
 
-def test_cancelled_proposal_discards_its_staged_files(store, monkeypatch):
-    """Backing out of a send returns the disk promptly, not at the next sweep."""
-    discarded: list[int] = []
-    monkeypatch.setattr(staging, "discard_for_proposal", lambda pid: discarded.append(pid) or 1)
+def test_cancelled_proposal_releases_its_staged_files(store, monkeypatch):
+    """ "Back" keeps the files for the next "Review"."""
+    released: list[int] = []
+    monkeypatch.setattr(staging, "release_for_proposal", released.append)
 
     action_proposals.cancel_proposal(77, user_id="u1")
 
-    assert discarded == [77]
+    assert released == [77]
 
 
-def test_a_discard_failure_does_not_fail_the_cancel(store, monkeypatch):
+def test_a_release_failure_does_not_fail_the_cancel(store, monkeypatch):
     def _fail(pid):
         raise RuntimeError("disk gone")
 
-    monkeypatch.setattr(staging, "discard_for_proposal", _fail)
+    monkeypatch.setattr(staging, "release_for_proposal", _fail)
 
     out = action_proposals.cancel_proposal(77, user_id="u1")
 

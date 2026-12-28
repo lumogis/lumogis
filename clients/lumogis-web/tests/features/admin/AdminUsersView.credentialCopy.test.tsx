@@ -136,4 +136,21 @@ describe("AdminUsersView — credential consequence copy (LUM-885)", () => {
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
     expect(fetchImpl.mock.calls.some((c) => c[1]?.method === "DELETE")).toBe(false);
   });
+
+  const SPEAKERS =
+    "If they made a speaker token, those speakers stop answering until you make a new one.";
+  it.each([/^make member$/i, /^turn off$/i, /^delete$/i])(
+    "%s on an admin says their speakers stop answering",
+    async (item) => {
+      mount([row("a1", "admin@home.lan", "admin"), row("a2", "carol@home.lan", "admin")]);
+      const { dialog } = await openItem(/carol@home\.lan/i, item);
+      expect(dialog).toHaveTextContent(SPEAKERS);
+    },
+  );
+
+  it.each([/^turn off$/i, /^delete$/i])("%s on a member says nothing about speakers", async (item) => {
+    mount(users);
+    const { dialog } = await openItem(/bob@home\.lan/i, item);
+    expect(dialog.textContent).not.toContain("speaker");
+  });
 });

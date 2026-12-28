@@ -192,7 +192,7 @@ def test_total_refusal_has_no_log_row_and_reads_not_sent(store):
     """All recipients refused → `_finalize_send` writes NO row (the accepted set
     is empty) and still raises. Evidence absent, so: not sent."""
     store()
-    proposal = _proposal(error="recipients refused: a@example.com")
+    proposal = _proposal(error=f"{send_outcome.ALL_RECIPIENTS_REFUSED_PREFIX}a@example.com")
     assert resolve_send_outcome(proposal, user_id="alice").state == NOT_SENT
 
 
@@ -432,3 +432,45 @@ def test_finish_claim_threads_the_proposal_id_into_execute(monkeypatch):
     )
     proposal_execute._finish_claim(claimed, user_id="alice")
     assert seen.get("proposal_id") == 4242
+
+
+# --------------------------------------------------------------------------- #
+# The sent log can be missing for a mail that was sent.
+
+
+@pytest.mark.parametrize("raises", [False, True], ids=["no-row", "lookup-raises"])
+def test_a_partial_without_a_log_row_is_still_a_partial(store, raises):
+    store(raises=raises)
+    out = resolve_send_outcome(
+        _proposal(error="recipients refused: b@example.com"), user_id="alice"
+    )
+    assert out.state == PARTIALLY_SENT
+    assert (out.refused, out.delivered_to) == (["b@example.com"], [])
+
+
+def test_a_send_cut_off_midway_without_a_log_row_is_unknown(store):
+    from services.proposal_queue import STALE_EXECUTING_ERROR
+
+    store()
+    out = resolve_send_outcome(_proposal(error=STALE_EXECUTING_ERROR), user_id="alice")
+    assert out.state == UNKNOWN
+
+
+def test_a_send_the_mail_server_did_not_answer_is_unknown(store):
+    store()
+    out = resolve_send_outcome(_proposal(error=send_outcome.NO_ANSWER_ERROR), user_id="alice")
+    assert out.state == UNKNOWN
+
+
+def test_a_send_cut_off_midway_with_a_log_row_is_sent(store):
+    from services.proposal_queue import STALE_EXECUTING_ERROR
+
+    store(by_id=_log_row(["a@example.com"]))
+    out = resolve_send_outcome(_proposal(error=STALE_EXECUTING_ERROR), user_id="alice")
+    assert out.state == SENT
+
+
+def test_the_fallback_leaves_rows_of_other_proposals_alone(store):
+    s = store()
+    resolve_send_outcome(_proposal(), user_id="alice")
+    assert "proposal_id is null" in s.queries[-1]

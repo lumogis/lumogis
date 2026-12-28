@@ -7,7 +7,9 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { AUTH_ERROR_LITERALS } from "../../src/api/auth";
 import { ApiClient } from "../../src/api/client";
+import { SIGN_OUT_PENDING_KEY } from "../../src/api/pendingSignOut";
 import { AccessTokenStore } from "../../src/api/tokens";
 
 interface FetchCall {
@@ -236,7 +238,7 @@ describe("ApiClient", () => {
       expect(tokens.get()).toBeNull();
     });
 
-    it("returns false on a fetch network failure (no throw)", async () => {
+    it("returns false on a fetch network failure, and keeps the session (no throw)", async () => {
       const tokens = new AccessTokenStore();
       tokens.set("stale");
       const fetchImpl: typeof fetch = () => Promise.reject(new Error("offline"));
@@ -244,8 +246,41 @@ describe("ApiClient", () => {
 
       const ok = await client.tryRefresh();
       expect(ok).toBe(false);
-      expect(tokens.get()).toBeNull();
+      expect(tokens.get()).toBe("stale");
     });
+
+    it("sign-in turned off is an answer, not an outage", async () => {
+      const { fetchImpl } = makeFetch([
+        () => Promise.resolve(jsonResponse(503, { detail: AUTH_ERROR_LITERALS.REFRESH_DISABLED_DEV_MODE })),
+      ]);
+      const client = new ApiClient({ tokens: new AccessTokenStore(), fetchImpl });
+      expect(await client.refreshSession()).toBe("signed_out");
+    });
+  });
+
+  it.each([
+    ["Core answers 500", () => Promise.resolve(jsonResponse(500, { detail: "refresh rotation failed" }))],
+    ["a proxy answers 502", () => Promise.resolve(new Response("<html>bad gateway</html>", { status: 502 }))],
+    ["the connection drops", () => Promise.reject(new TypeError("Failed to fetch"))],
+  ])("an expired token stays signed in when %s on the refresh", async (_name, refresh) => {
+    const tokens = new AccessTokenStore();
+    tokens.set("expired");
+    const onAuthExpired = vi.fn();
+    let up = false;
+    const fetchImpl: typeof fetch = async (input) => {
+      if (String(input).includes("/auth/refresh")) {
+        return up ? jsonResponse(200, { access_token: "fresh", user: { id: "u1" } }) : refresh();
+      }
+      return tokens.get() === "fresh" ? jsonResponse(200, { ok: true }) : jsonResponse(401, {});
+    };
+    const client = new ApiClient({ tokens, fetchImpl, onAuthExpired });
+    client.setSessionUserId("u1");
+
+    expect((await client.fetch("/api/v1/x")).status).toBe(503);
+    expect(onAuthExpired).not.toHaveBeenCalled();
+
+    up = true;
+    expect((await client.fetch("/api/v1/x")).status).toBe(200);
   });
 });
 
@@ -521,5 +556,87 @@ describe("a refresh that fails across a session change (LUM-886 verify)", () => 
     expect(await aRefresh).toBe(false);
     expect(refreshCalls).toBe(2);
     expect(tokens.get()).toBe("tok-b2");
+  });
+});
+
+describe("refresh across tabs (LUM-955)", () => {
+  /** A server with one refresh cookie: a cookie presented twice ends the session. */
+  function rotatingServer() {
+    let cookie = 1;
+    let replays = 0;
+    const fetchImpl: typeof fetch = async () => {
+      const presented = cookie; // the browser attaches the cookie when the request leaves
+      await new Promise((r) => setTimeout(r, 5));
+      if (presented !== cookie) {
+        replays += 1;
+        return jsonResponse(401, { detail: "invalid refresh token" });
+      }
+      cookie += 1;
+      return jsonResponse(200, { access_token: `token-${cookie}`, user: { id: "alice" } });
+    };
+    return { fetchImpl, replays: () => replays };
+  }
+
+  /** The part of the Web Locks API the client uses: one holder at a time, in order. */
+  function fakeLocks(): LockManager {
+    let tail: Promise<unknown> = Promise.resolve();
+    return {
+      request: (_name: string, _opts: LockOptions, cb: () => Promise<unknown>) => {
+        const next = tail.then(cb);
+        tail = next.catch(() => {});
+        return next;
+      },
+    } as unknown as LockManager;
+  }
+
+  function twoTabs(fetchImpl: typeof fetch): ApiClient[] {
+    return [1, 2].map(() => {
+      const client = new ApiClient({ tokens: new AccessTokenStore(), fetchImpl });
+      client.setSessionUserId("alice");
+      return client;
+    });
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("two tabs refreshing at the same moment take turns and both stay signed in", async () => {
+    vi.stubGlobal("navigator", { locks: fakeLocks() });
+    const server = rotatingServer();
+    const results = await Promise.all(twoTabs(server.fetchImpl).map((c) => c.tryRefresh()));
+    expect(results).toEqual([true, true]);
+    expect(server.replays()).toBe(0);
+  });
+
+  it("refreshes without the lock where the browser has none (plain http)", async () => {
+    vi.stubGlobal("navigator", {});
+    const [tab] = twoTabs(rotatingServer().fetchImpl);
+    expect(await tab!.tryRefresh()).toBe(true);
+  });
+
+  it("refreshes anyway when another tab never lets go of the lock", async () => {
+    const request = vi.fn(() => Promise.reject(new DOMException("timed out", "TimeoutError")));
+    vi.stubGlobal("navigator", { locks: { request } });
+    const [tab] = twoTabs(rotatingServer().fetchImpl);
+    expect(await tab!.tryRefresh()).toBe(true);
+    expect(request).toHaveBeenCalledOnce();
+  });
+});
+
+describe("a pending sign-out comes before every refresh (LUM-933)", () => {
+  // Any caller, in any tab of this browser: the mark is in localStorage.
+  it("sends /logout first; while it can't be sent the session is not restored", async () => {
+    localStorage.setItem(SIGN_OUT_PENDING_KEY, "1");
+    const tokens = new AccessTokenStore();
+    tokens.set("access-1");
+    const { fetchImpl, calls } = makeFetch([() => Promise.resolve(jsonResponse(503, {}))]);
+    const client = new ApiClient({ tokens, fetchImpl });
+    client.setSessionUserId("u-a");
+
+    expect(await client.tryRefresh()).toBe(false);
+    expect(calls.map((c) => c.url)).toEqual(["/api/v1/auth/logout"]);
+    expect(tokens.get()).toBeNull();
+    expect(localStorage.getItem(SIGN_OUT_PENDING_KEY)).not.toBeNull();
   });
 });

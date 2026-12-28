@@ -19,17 +19,19 @@ turning into false findings (all from the plan's writer and deleter sweep):
   session summary is upserted before its ``sessions`` row, so the orphan producer
   scrolls Qdrant first, loads the Postgres id sets afterwards and confirms what is
   left in one batched query at the end.
-* **Deleters.** ``purge_document`` removes the rows and points but never the
-  uploaded file; ``purged_documents.file_path`` keeps a tombstone, and those files
-  are counted (``deleted_document_files``), not listed. ``delete_capture_attachment``
-  removes the file and the row together. Chat attachments are removed by
-  ``delete_unsent``, ``sweep_chat_attachments`` and the chat delete in
+* **Deleters.** ``purge_document`` removes the rows and points, then the
+  uploaded file (since LUM-188), except with ``keep_file=True``, which the Data check's
+  own removals pass. ``purged_documents.file_path`` keeps a tombstone; files kept that
+  way or left by older deletes are counted (``deleted_document_files``), not listed.
+  ``delete_capture_attachment`` removes the file and the row together. Chat
+  attachments are removed by ``delete_unsent``, ``sweep_chat_attachments`` and the chat delete in
   ``services/memory_purge.py`` (rows through ``unfiled_paths_for_conversation``, files
   through ``unlink_member_files`` after the commit). Each deletes the row before it
   unlinks the file; the sweep and the chat delete keep a file another row still names
   (a draft has no copies, so ``delete_unsent`` need not).
-  ``on_document_purged`` sets ``stored_path`` to NULL and leaves the file as a
-  ``purged_documents`` tombstone. Nothing else removes a file from the uploads or
+  ``on_document_purged`` sets ``stored_path`` to NULL; ``purge_document`` then
+  removes the file. ``user_erasure`` removes a deleted member's folder, except the
+  originals of documents they shared. Nothing else removes a file from the uploads or
   captures roots (``backups/``, ``/var/lib/lumogis`` and the inbox quarantine are
   outside them). A new writer under these roots must add its path column to both
   ``iter_file_untracked`` and ``_tracked``.
@@ -41,8 +43,10 @@ period, without a reason. Acting on it only moves the file aside. (A chat photo 
 with no readable text stays tracked by its ``chat_attachments`` row while its chat
 exists. Once the chat is deleted, the row goes and the file is reported like the PDF
 above.) A library root that
-is empty or unmounted is skipped by ``iter_file_missing`` (the page warns instead), so
-its open library findings are resolved until it is back.
+is empty or unmounted is skipped by ``iter_file_missing`` (the page warns instead), and
+its open library findings stay open (``keep_missing_like`` in ``store.resolve_unseen``).
+A family folder that is away (``family_sync.family_folder_away``) is skipped the same
+way.
 """
 
 from __future__ import annotations
@@ -68,7 +72,10 @@ from services.integrity import store
 import config
 from services import data_folders
 from services import documents
+from services import family_folder
+from services import family_sync
 from services import media_storage
+from services import projection
 
 _log = logging.getLogger(__name__)
 
@@ -310,6 +317,10 @@ def iter_file_missing(stats: RunStats) -> Iterator[FindingDraft]:
 
     ms = _ms()
     covered = data_folders.file_roots()
+    layout = family_folder.load_layout()
+    away = layout.settings.path if family_sync.family_folder_away(layout) else None
+    if away:
+        stats.skipped_library_likes.append(data_folders.like_prefix(Path(away)))
     for lib in library_roots():
         if not data_folders.library_root_populated(lib):
             stats.skipped_library_likes.append(data_folders.like_prefix(lib))
@@ -322,6 +333,8 @@ def iter_file_missing(stats: RunStats) -> Iterator[FindingDraft]:
         ):
             fp = str(row["file_path"])
             if fp in yielded or data_folders.area_of(fp, covered) is not None:
+                continue
+            if away and family_folder.is_within(fp, away):
                 continue
             by_path.setdefault(fp, []).append(
                 data_folders.MissingRow(
@@ -372,12 +385,22 @@ def _document_findings(iter_points: Callable) -> Iterator[FindingDraft]:
         "WHERE scope = 'personal' AND chunk_count > 0"
     )
 
-    points: dict[tuple[str, str], list[str]] = {}
-    for pt in iter_points("documents", payload_fields=["user_id", "file_path", "scope"]):
+    points: dict[tuple[str, str], list[str]] = {}  # every point, by owner and path
+    private: dict[tuple[str, str], list[str]] = {}  # all but the shared copies
+    shared: dict[tuple[str, str, int], list[str]] = {}  # shared copies, by source too
+    fields = ["user_id", "file_path", "scope", "published_from"]
+    for pt in iter_points("documents", payload_fields=fields):
         payload = pt.get("payload") or {}
         fp = payload.get("file_path")
-        if isinstance(fp, str):
-            points.setdefault((str(payload.get("user_id")), fp), []).append(str(pt["id"]))
+        if not isinstance(fp, str):
+            continue
+        key = (str(payload.get("user_id")), fp)
+        points.setdefault(key, []).append(str(pt["id"]))
+        source = _shared_source(payload)
+        if source is None:
+            private.setdefault(key, []).append(str(pt["id"]))
+        else:
+            shared.setdefault((*key, source), []).append(str(pt["id"]))
 
     for row in rows_before:
         fp = str(row["file_path"])
@@ -406,7 +429,7 @@ def _document_findings(iter_points: Callable) -> Iterator[FindingDraft]:
     # have no file_index row until an operator backfill runs: never an orphan.
     candidates = {
         k: v
-        for k, v in points.items()
+        for k, v in private.items()
         if k not in known and k[1] not in jobs and not is_external_path(k[1])
     }
     if candidates:
@@ -428,22 +451,98 @@ def _document_findings(iter_points: Callable) -> Iterator[FindingDraft]:
                 user_id=uid,
                 detail={"source": "file_index", "source_id": fp},
             )
+    yield from _leftover_shared_text(shared, jobs)
+
+
+def _shared_source(payload: dict) -> int | None:
+    """The source id of a shared copy's chunk; ``None`` for any other point."""
+    source = payload.get("published_from")
+    if payload.get("scope") != "shared" or not isinstance(source, int):
+        return None
+    return source
+
+
+def _leftover_shared_text(
+    shared: dict[tuple[str, str, int], list[str]], jobs: set[str]
+) -> Iterator[FindingDraft]:
+    """Shared chunks that no shared row accounts for, one finding per document.
+
+    A copy is live when a shared row matches its owner and path, or its source id.
+    Either alone is not enough: a deleted member's row changes its source before its
+    points do, and a row's path can differ from its points'. Text that is still shared
+    must never be offered for removal.
+    """
+    # Read after the scroll, as the orphans are.
+    rows = _ms().fetch_all(
+        "SELECT user_id, file_path, published_from FROM file_index WHERE scope = 'shared'"
+    )
+    live_paths = {(str(r["user_id"]), str(r["file_path"])) for r in rows}
+    live_sources = {r["published_from"] for r in rows}
+    for (uid, fp, source), ids in shared.items():
+        if (uid, fp) in live_paths or source in live_sources:
+            continue
+        if fp in jobs or is_external_path(fp):
+            continue
+        first = min(ids)
+        yield FindingDraft(
+            kind="vectors_orphaned",
+            area="documents",
+            ref=f"qdrant:documents:{first}",
+            path=fp,
+            qdrant_collection="documents",
+            qdrant_point_id=first,
+            user_id=uid,
+            detail={
+                "source": "file_index",
+                "source_id": fp,
+                "shared_copy": True,
+                "published_from": source,
+                "points": len(ids),
+            },
+        )
+
+
+def shared_copy_exists(user_id: str, file_path: str, published_from: int) -> bool:
+    """The same rule as the check, for one document."""
+    return bool(
+        _ms().fetch_one(
+            "SELECT 1 FROM file_index WHERE scope = 'shared' "
+            "AND ((user_id = %s AND file_path = %s) OR published_from = %s) LIMIT 1",
+            (user_id, file_path, published_from),
+        )
+    )
+
+
+def shared_chunks_filter(user_id: str, file_path: str, published_from: int) -> dict:
+    """All the shared chunks of one document: what one ``shared_copy`` finding stands for."""
+    flt = projection.shared_points_filter(published_from)
+    flt["must"] += [
+        {"key": "user_id", "match": {"value": user_id}},
+        {"key": "file_path", "match": {"value": file_path}},
+    ]
+    return flt
 
 
 _CONVERSATION_SOURCES = {
     "notes": "SELECT note_id::text AS id FROM notes",
     "audio_memos": "SELECT audio_id::text AS id FROM audio_memos",
     "sessions": "SELECT session_id::text AS id FROM sessions",
+    "capture_links": "SELECT id::text AS id FROM capture_links",  # LUM-1102 page points
 }
 _CONVERSATION_CONFIRM = {
     "notes": "SELECT note_id::text AS id FROM notes WHERE note_id::text = ANY(%s)",
     "audio_memos": "SELECT audio_id::text AS id FROM audio_memos WHERE audio_id::text = ANY(%s)",
     "sessions": "SELECT session_id::text AS id FROM sessions WHERE session_id::text = ANY(%s)",
+    "capture_links": "SELECT id::text AS id FROM capture_links WHERE id::text = ANY(%s)",
 }
 
 
 def _conversation_source(payload: dict) -> tuple[str, str] | None:
     """``(table, id)`` the point's payload points back to; ``None`` for a legacy point."""
+    # A page point (LUM-1102) also carries ``session_id`` (= its link row id, the contract
+    # key), so ``link_id`` is checked first or it would read as an orphaned *session*.
+    if payload.get("link_id"):
+        return "capture_links", str(payload["link_id"])
     if payload.get("note_id"):
         return "notes", str(payload["note_id"])
     if payload.get("audio_id"):
@@ -453,12 +552,21 @@ def _conversation_source(payload: dict) -> tuple[str, str] | None:
     return None
 
 
+def conversation_source_exists(payload: dict) -> bool:
+    """Whether a ``conversations`` point's source row is there; ``False`` for a legacy point."""
+    src = _conversation_source(payload)
+    if src is None:
+        return False
+    table, src_id = src
+    return bool(_ms().fetch_all(_CONVERSATION_CONFIRM[table], ([src_id],)))
+
+
 def _conversation_findings(iter_points: Callable, stats: RunStats) -> Iterator[FindingDraft]:
     ms = _ms()
     seen: list[tuple[str, str | None, str, str]] = []  # point id, user id, table, source id
     for pt in iter_points(
         "conversations",
-        payload_fields=["session_id", "note_id", "audio_id", "user_id", "scope"],
+        payload_fields=["session_id", "note_id", "audio_id", "link_id", "user_id", "scope"],
     ):
         payload = pt.get("payload") or {}
         src = _conversation_source(payload)
@@ -707,6 +815,9 @@ def _orphan_holds(collection: str, payload: dict, live_paths: set[str] | None = 
             return False
         if fp in (live_paths if live_paths is not None else _live_job_paths(_inflight_jobs())):
             return False
+        source = _shared_source(payload)
+        if source is not None:
+            return not shared_copy_exists(str(payload.get("user_id")), fp, source)
         rows = ms.fetch_all("SELECT user_id FROM file_index WHERE file_path = ANY(%s)", ([fp],))
         return not any(str(r["user_id"]) == str(payload.get("user_id")) for r in rows)
     src = _conversation_source(payload)
@@ -716,7 +827,12 @@ def _orphan_holds(collection: str, payload: dict, live_paths: set[str] | None = 
     return not ms.fetch_all(_CONVERSATION_CONFIRM[table], ([src_id],))
 
 
-_SOURCE_PAYLOAD_KEY = {"notes": "note_id", "audio_memos": "audio_id", "sessions": "session_id"}
+_SOURCE_PAYLOAD_KEY = {
+    "notes": "note_id",
+    "audio_memos": "audio_id",
+    "sessions": "session_id",
+    "capture_links": "link_id",
+}
 
 
 def _finding_payload(f: dict) -> dict:
@@ -726,6 +842,9 @@ def _finding_payload(f: dict) -> dict:
     key = _SOURCE_PAYLOAD_KEY.get(str(detail.get("source")))
     if key and detail.get("source_id"):
         payload[key] = detail["source_id"]
+    if detail.get("shared_copy"):
+        payload["scope"] = "shared"
+        payload["published_from"] = detail.get("published_from")
     return payload
 
 
@@ -812,15 +931,33 @@ def recheck_many(findings: list[dict]) -> dict[int, bool]:
             )
             result[f["id"]] = n == 0
 
-    # vectors_orphaned: the point still exists and its source is still missing
-    items = by_kind.get("vectors_orphaned", [])
+    # vectors_orphaned: the point still exists and its source is still missing.
+    # A shared_copy finding stands for all chunks of a document, so those are counted.
+    items = []
+    orphans = by_kind.get("vectors_orphaned", [])
+    if orphans:
+        live_paths = _live_job_paths(_inflight_jobs())
+    for f in orphans:
+        detail = f.get("detail") or {}
+        if not detail.get("shared_copy"):
+            items.append(f)
+            continue
+        collection = str(f["qdrant_collection"])
+        result[f["id"]] = _orphan_holds(collection, _finding_payload(f), live_paths) and (
+            config.get_vector_store().count_where(
+                collection,
+                shared_chunks_filter(
+                    str(f["user_id"]), str(f["path"]), int(detail["published_from"])
+                ),
+            )
+            > 0
+        )
     if items:
         vs = config.get_vector_store()
         retrieve = getattr(vs, "retrieve_payloads", None)
         by_collection: dict[str, list[dict]] = {}
         for f in items:
             by_collection.setdefault(str(f["qdrant_collection"]), []).append(f)
-        live_paths = _live_job_paths(_inflight_jobs())
         for collection, group in by_collection.items():
             if retrieve is None:
                 # Cannot read the point: still confirm that its source row is missing,
@@ -831,7 +968,16 @@ def recheck_many(findings: list[dict]) -> dict[int, bool]:
             present = retrieve(
                 collection,
                 [str(f["qdrant_point_id"]) for f in group],
-                payload_fields=["user_id", "file_path", "session_id", "note_id", "audio_id"],
+                payload_fields=[
+                    "user_id",
+                    "file_path",
+                    "scope",
+                    "published_from",
+                    "session_id",
+                    "note_id",
+                    "audio_id",
+                    "link_id",
+                ],
             )
             for f in group:
                 payload = present.get(str(f["qdrant_point_id"]))

@@ -76,8 +76,8 @@ class _FakeAdapter:
     def inbox_seed(self):
         return type(self).seed
 
-    def poll(self, *, since=None, reseed_on_uidvalidity_change=False):
-        self.poll_kwargs = {"since": since, "reseed": reseed_on_uidvalidity_change}
+    def poll(self, *, since=None):
+        self.poll_kwargs = {"since": since}
         self.result_cursor = since
         return type(self).poll_return
 
@@ -92,7 +92,6 @@ class _Recorder:
         self.backfill_started: list = []
         self.backfill_cursor: dict = {}
         self.processed: list = []
-        self.from_backfill_flags: list = []
         monkeypatch.setattr("adapters.email_imap_source.EmailImapSource", _FakeAdapter)
         monkeypatch.setattr(fm, "_fetch_poll_cursor", lambda sid: cursor)
         monkeypatch.setattr(fm, "_fetch_import_row", lambda sid: dict(import_row))
@@ -116,11 +115,8 @@ class _Recorder:
     def _bc(self, sid, cur):
         self.backfill_cursor[sid] = cur
 
-    def _proc(self, raw, user_id=None, *, from_backfill=False):
-        # VERIFY-PLAN: accept from_backfill (LUM-645 — backfill mail skips the
-        # go-forward organize hook); recorded so the assertion below can verify it.
+    def _proc(self, raw, user_id=None):
         self.processed.append(raw.url)
-        self.from_backfill_flags.append(from_backfill)
 
 
 def test_just_new_seeds_live_cursor_and_no_backfill(monkeypatch):
@@ -204,8 +200,6 @@ def test_backfill_processes_and_advances_over_duplicates(monkeypatch):
     monkeypatch.setattr(fm, "_is_duplicate", lambda url, user_id: url.endswith("/11"))
     fm._poll_email_source(_source(poll_cursor="100:500"))
     assert rec.processed == ["imap://src-1/100/10", "imap://src-1/100/12"]
-    # LUM-645: backfill-arriving signals must NOT fire the go-forward organize hook.
-    assert rec.from_backfill_flags and all(rec.from_backfill_flags)
     assert rec.backfill_cursor["src-1"] == 12  # advanced over the duplicate
     assert rec.import_state.get("src-1") != "done"  # not empty, still backfilling
 
@@ -232,23 +226,3 @@ def test_re_run_on_done_source_does_not_reseed_poll_cursor(monkeypatch):
     fm._poll_email_source(_source(poll_cursor="100:900"))
     # NOT re-seeded to the seed value; stays the live cursor (100:900).
     assert rec.poll_cursor.get("src-1") == "100:900"
-
-
-def test_live_poll_scope_bearing_flag_passed(monkeypatch):
-    # A scope-bearing source polls with reseed_on_uidvalidity_change=True.
-    _FakeAdapter.poll_return = []
-    _FakeAdapter.slice_return = (100, [], 500, True)
-    rec = _Recorder(
-        monkeypatch,
-        {
-            "import_scope": "last_30d",
-            "import_state": "backfilling",
-            "import_since": date(2026, 6, 22),
-            "backfill_cursor": 0,
-            "backfill_max_uid": 500,
-            "backfill_uidvalidity": 100,
-        },
-        cursor="100:500",
-    )
-    fm._poll_email_source(_source(poll_cursor="100:500"))
-    assert rec  # driver ran without error; poll reseed path exercised

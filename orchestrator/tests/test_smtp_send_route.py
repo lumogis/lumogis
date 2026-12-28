@@ -602,3 +602,59 @@ def test_an_oauth_mailbox_still_enables_on_the_reuse_path(env, monkeypatch):
     )
     assert res.ok and res.enabled and res.tested
     assert captured["auth_type"] == "xoauth2"
+
+
+# --- LUM-914 (DATA-002): the "Other" host follows the outbound address policy ---
+
+
+def _other_mailbox(monkeypatch):
+    """An "Other" mailbox, with the connect-test and the store recorded."""
+    from adapters.email_smtp_sender import SmtpSender
+
+    from services import connector_credentials as ccs
+    from services import email_credentials
+
+    class _OtherImap(_Imap):
+        host = "imap.example.org"
+
+    calls = {"verify": [], "stored": []}
+    monkeypatch.setattr(email_credentials, "load_connection", lambda uid, *, instance: _OtherImap())
+    monkeypatch.setattr(SmtpSender, "verify", lambda self, **kw: calls["verify"].append(kw["host"]))
+    monkeypatch.setattr(ccs, "put_payload", lambda *a, **k: calls["stored"].append(a[2]))
+    return calls
+
+
+def _enable_other(host):
+    return sroutes.set_email_smtp(
+        _SID, EmailSmtpUpdate(enabled=True, smtp_host=host, smtp_port=587), user=_user()
+    )
+
+
+@pytest.mark.parametrize("resolved", [None, ["169.254.169.254"], ["93.184.216.34", "fe80::1"]])
+def test_other_host_refused_before_any_connect(env, monkeypatch, resolved):
+    from services import outbound_http_url
+
+    calls = _other_mailbox(monkeypatch)
+    host = "169.254.169.254"
+    if resolved is not None:
+        host = "mail.example.org"
+        monkeypatch.setattr(outbound_http_url, "_resolved_ips", lambda h: resolved)
+    with pytest.raises(HTTPException) as ei:
+        _enable_other(host)
+    assert ei.value.status_code == 422
+    # A closed code: the policy's reason must not reach the client.
+    assert ei.value.detail == {"error": "smtp_host_not_allowed", "code": "smtp_host_not_allowed"}
+    assert calls == {"verify": [], "stored": []}
+
+
+def test_other_host_on_the_lan_follows_the_private_setting(env, monkeypatch):
+    calls = _other_mailbox(monkeypatch)
+    monkeypatch.setenv("LUMOGIS_ALLOW_PRIVATE_OUTBOUND_URLS", "true")
+    assert _enable_other("192.168.1.20").enabled
+    assert calls["verify"] == ["192.168.1.20"]
+
+    monkeypatch.setenv("LUMOGIS_ALLOW_PRIVATE_OUTBOUND_URLS", "false")
+    monkeypatch.delenv("LUMOGIS_OUTBOUND_PRIVATE_HOST_ALLOWLIST", raising=False)
+    with pytest.raises(HTTPException):
+        _enable_other("192.168.1.20")
+    assert len(calls["stored"]) == 1

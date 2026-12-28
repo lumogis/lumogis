@@ -211,3 +211,27 @@ def test_two_owners_no_cross_contamination(store):
     rows = _list("B")
     assert _by_id(rows, "s-a")["category_label"] == "A-Landlord"
     assert _by_id(rows, "s-c")["category_label"] == "C-Landlord"
+
+
+def test_rows_carry_their_category_and_labels_in_the_owners_words(store):
+    store.set_custom_label("A", "school", "Kids")
+    store.add_signal(user_id="A", category="school", scope="shared", signal_id="s-label")
+    store.signals[-1]["extra_labels"] = ["bills_finance", "school", "gone_custom"]
+    store.add_signal(user_id="A", category="other", scope="shared", signal_id="s-unsure")
+    store.add_signal(user_id="A", category="updates", scope="shared", signal_id="s-plain")
+    store.add_signal(user_id="A", category="", scope="shared", signal_id="s-none")
+
+    rows = _list("B")
+
+    row = _by_id(rows, "s-label")
+    assert (row["top_category"], row["top_category_label"]) == ("admin", "Admin")
+    assert row["labels"] == [
+        {"slug": "school", "label": "Kids"},
+        {"slug": "bills_finance", "label": "Bills & finance"},
+    ]
+    assert (_by_id(rows, "s-unsure")["top_category_label"], _by_id(rows, "s-unsure")["labels"]) == (
+        "People",
+        [],
+    )
+    assert _by_id(rows, "s-plain")["labels"] == []
+    assert (_by_id(rows, "s-none")["top_category"], _by_id(rows, "s-none")["labels"]) == ("", [])

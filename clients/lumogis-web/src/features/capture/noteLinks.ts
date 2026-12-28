@@ -5,25 +5,12 @@
 // typed into the text is recognised here and shown as a link. Only `http:` and `https:` ever
 // become a link; anything else stays plain text.
 
+import { safeHttpUrl } from "../../util/safeHttpUrl";
+
 const MAX_LINKS = 20;
 
 /** Characters a sentence puts after a link without meaning them as part of it. */
 const TRAILING_PUNCTUATION = /[.,;:!?)\]}'"»]+$/;
-
-/**
- * Only render a live link for http(s) URLs. The API enforces this scheme allowlist at write
- * time, but this guards older rows or any future bypass: a `javascript:` or `data:` URI is
- * shown as text. (It used to live in the old archive view.)
- */
-export function safeHttpUrl(url: string | null | undefined): string | null {
-  if (!url) return null;
-  try {
-    const scheme = new URL(url).protocol;
-    return scheme === "http:" || scheme === "https:" ? url : null;
-  } catch {
-    return null;
-  }
-}
 
 /**
  * The http(s) links in `text`, in order of appearance, de-duplicated, at most 20. A trailing

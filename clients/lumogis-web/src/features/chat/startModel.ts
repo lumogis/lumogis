@@ -6,7 +6,7 @@
 // can use, else the first listed. The server sends the household default as a
 // configured model; whether it is usable is per person (keys, privacy choice).
 
-import type { ModelDescriptor } from "../../api/models";
+import { isAutoModel, type ModelDescriptor } from "../../api/models";
 
 export function pickStartModel(
   models: ReadonlyArray<ModelDescriptor>,
@@ -17,4 +17,18 @@ export function pickStartModel(
     if (d?.enabled) return d.id;
   }
   return (models.find((m) => m.enabled) ?? models[0])?.id;
+}
+
+/**
+ * Where a saved chat goes when its model is missing from the list: the household default
+ * if it is a local model that is on, else the first local model that is on, else Auto.
+ * Never an online model; `undefined` means stay.
+ */
+export function pickAfterMissingModel(
+  models: ReadonlyArray<ModelDescriptor>,
+  defaultId: string | null | undefined,
+): string | undefined {
+  const local = models.filter((m) => m.enabled && m.is_local && !isAutoModel(m));
+  const chosen = local.find((m) => m.id === defaultId) ?? local[0];
+  return (chosen ?? models.find((m) => m.enabled && isAutoModel(m)))?.id;
 }

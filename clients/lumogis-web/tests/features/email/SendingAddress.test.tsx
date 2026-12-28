@@ -165,6 +165,7 @@ describe("LUM-831 — the confirm card", () => {
         onSend={vi.fn()}
         onSaveDraft={vi.fn()}
         onBack={vi.fn()}
+        onClose={vi.fn()}
       />,
     );
     expect(screen.getByText("Work — alice@acme.com")).toBeTruthy();

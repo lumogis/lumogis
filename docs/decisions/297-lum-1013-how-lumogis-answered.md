@@ -1,7 +1,7 @@
 # ADR-297: How Lumogis answered — thinking, steps, answering model and the long-chat warning
 **Status:** Finalised
 **Created:** 2026-11-25
-**Last updated:** 2026-11-25 (finalised by verification)
+**Last updated:** 2026-12-25 (amended, also by ADR 422)
 **Decided by:** claude-opus-5-5 (exploration (LUM-1013)); revised in plan review (round 1); finalised by verification
 **Linear:** LUM-1013
 **Builds on:** ADR 281 (chats saved on the server, single writer), ADR 287 (chat basics), ADR 039 (injection envelope, unchanged).
@@ -92,3 +92,5 @@ Constraints:
 - 2026-11-25: Revised during plan review (round 1). (1) The bundled `claude` thinks by default only after a live replay proof, with a retry-without-thinking fallback; the critique showed a default-on setting with an unproven replay and no degraded mode could break every Claude tool turn. (2) `provider_blocks` are kept whenever the response holds thinking blocks, not only when thinking was requested. (3) `history_share` is measured against the plain-turn reference, and the notice no longer fires on a dropped message alone; the per-builder slices made the old signal jump between turns of one chat. (4) Admin-export inclusion recorded as a Consequence.
 - 2026-11-25: Finalised by verification. The implementation confirmed the decision. The bundled `claude` ships `off` pending the live replay proof; implementation notes added.
 - 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-25: Amended. A model error is marked on the stream: its sentence stays in `delta.content`, and the same chunk carries `lumogis.error: true`. Lumogis Web treats it as a failed answer; other clients read it as before (LUM-1188).
+- 2026-12-25: Amended by ADR 422: the bundled Claude model always thinks, so its entry ships `adaptive`, and background calls think too

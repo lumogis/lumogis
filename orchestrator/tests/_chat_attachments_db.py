@@ -5,8 +5,8 @@
 The chat attachment service is SQL all the way down (guards on ``read_attempt``, ``RETURNING``,
 sweeps), so its tests run on a real Postgres and skip (fail under
 ``LUMOGIS_REQUIRE_INTEGRATION_DB=1``) when none is reachable. This module builds the schema
-the way migrations 027, 029, 034, 047, 086, 089, 091, 093, 094 and 095 do, behind the stubs those
-migrations need.
+the way migrations 027, 029, 034, 047, 086, 089, 091, 093, 094, 095 and 099 do, behind the
+stubs those migrations need.
 
 Not a fixture module (importing a fixture into the file that uses it trips ruff F811):
 each test file wraps :func:`scratch_attachments_db` in its own fixture.
@@ -38,11 +38,22 @@ _SCHEMA_FILES = [
     "094-web-messages-tree.sql",
     # LUM-1047: per-member answer ratings.
     "095-web-message-ratings.sql",
+    # LUM-878: where each answer was made (begin_turn writes the route columns).
+    "099-web-messages-route.sql",
+    # LUM-1030: a Library document attached by id (source, document_id, the shape CHECK).
+    "101-chat-attachments-library.sql",
+    # LUM-1037: entry-name link hints on an answer (finish_turn writes entity_refs).
+    "102-web-messages-entity-refs.sql",
+    # LUM-1040: projects, the chat and file pointers into them.
+    "104-projects.sql",
+    # LUM-1126: what an answer sent online (begin_turn writes it).
+    "117-cleaned-answers.sql",
 ]
 _STUBS = """
 CREATE FUNCTION update_updated_at_column() RETURNS TRIGGER AS $$
 BEGIN NEW.updated_at = NOW(); RETURN NEW; END; $$ LANGUAGE plpgsql;
 CREATE TABLE action_proposals (id BIGSERIAL PRIMARY KEY);
+CREATE TABLE privacy_user_settings (user_id TEXT PRIMARY KEY, restriction TEXT NOT NULL);
 CREATE TABLE sessions (
     session_id UUID PRIMARY KEY, user_id TEXT NOT NULL DEFAULT 'default',
     scope TEXT NOT NULL DEFAULT 'personal', published_from UUID,
@@ -64,7 +75,8 @@ CREATE TABLE file_index (
     id SERIAL PRIMARY KEY, file_path TEXT NOT NULL, file_hash TEXT NOT NULL DEFAULT 'h',
     file_type TEXT NOT NULL DEFAULT 'txt', chunk_count INTEGER NOT NULL DEFAULT 0,
     ocr_used BOOLEAN NOT NULL DEFAULT FALSE, user_id TEXT NOT NULL DEFAULT 'default',
-    scope TEXT NOT NULL DEFAULT 'personal', published_from INTEGER
+    scope TEXT NOT NULL DEFAULT 'personal', published_from INTEGER,
+    display_name TEXT NULL
 );
 """
 
@@ -145,6 +157,57 @@ class FakeExecutor:
         self.is_shut_down = True
         if cancel_futures:
             self.jobs = []
+
+
+_BIG = 1_000_000
+
+
+class FakeVectorStore:
+    """`scroll_collection`` over ``{(owner, path, scope): [chunk texts]}``."""
+
+    def __init__(self, honour_scope: bool = True, reverse: bool = False) -> None:
+        self.docs: dict[tuple[str, str, str], list[str]] = {}
+        self.honour_scope = honour_scope
+        self.reverse = reverse
+        self.calls: list[dict] = []
+
+    def put(self, owner: str, path: str, scope: str, texts: list[str]) -> None:
+        self.docs[(owner, path, scope)] = texts
+
+    def scroll_collection(
+        self,
+        name,
+        user_id=None,
+        with_vectors=False,
+        batch_size=100,
+        file_path=None,
+        scope=None,
+        chunk_index_range=None,
+    ):
+        self.calls.append({"user_id": user_id, "path": file_path, "scope": scope})
+        lo, hi = chunk_index_range or (0, _BIG)
+        out = []
+        for (owner, path, sc), texts in self.docs.items():
+            if owner != user_id or path != file_path:
+                continue
+            if self.honour_scope and scope is not None and sc != scope:
+                continue
+            for i, text in enumerate(texts):
+                if lo <= i < hi:
+                    out.append(
+                        {
+                            "id": f"{sc}-{i}",
+                            "payload": {
+                                "chunk_index": i,
+                                "text": text,
+                                "scope": sc,
+                                "user_id": owner,
+                                "file_path": path,
+                            },
+                            "vector": None,
+                        }
+                    )
+        return list(reversed(out)) if self.reverse else out
 
 
 def prepare_env(monkeypatch, tmp_path, store, *, inline: bool = True) -> FakeExecutor:

@@ -158,10 +158,16 @@ def test_e3_real_auth_secret_is_untouched_and_not_regenerated(tmp_path):
     assert r.exported["AUTH_SECRET"] == REAL_AUTH
 
 
-def test_e4_auth_off_leaves_auth_secret_alone(tmp_path):
-    r = run(tmp_path, "FOO=bar\n", {"AUTH_ENABLED": "false"})
-    assert "AUTH_SECRET" not in r.text
-    assert r.exported["AUTH_SECRET"] == ""
+@pytest.mark.parametrize("process_env", [{"AUTH_ENABLED": "false"}, {}])
+def test_e4_an_install_that_ran_without_sign_in_gets_every_secret(tmp_path, process_env):
+    """LUM-31: sign-in is always on, whatever AUTH_ENABLED says."""
+    r = run(tmp_path, "FOO=bar\n", process_env, backstop=True)
+    assert r.returncode == 0, r.stderr
+    for key in ("AUTH_SECRET", "JWT_REFRESH_SECRET"):
+        assert _is_hex64(r.file_value(key))
+        assert r.exported[key] == r.file_value(key)
+    assert r.exported["AUTH_SECRET"] != r.exported["JWT_REFRESH_SECRET"]
+    assert _is_fernet(r.exported["LUMOGIS_CREDENTIAL_KEY"])
 
 
 # E5 - E6, E13 -----------------------------------------------------------------

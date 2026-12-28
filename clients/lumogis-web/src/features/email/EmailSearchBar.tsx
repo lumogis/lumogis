@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Proptagon Pty Ltd
 // Search the mail Lumogis holds (LUM-819).
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -43,6 +43,8 @@ export interface EmailSearchBarProps {
   renderHit: (hit: EmailSearchHit) => JSX.Element;
   /** Told when a search becomes active, so the lanes can step aside. */
   onActiveChange?: (active: boolean) => void;
+  /** Words to search for as the box first appears (a result opened from the Search page). */
+  initialQuery?: string;
 }
 
 export function EmailSearchBar({
@@ -50,8 +52,9 @@ export function EmailSearchBar({
   sourceId,
   renderHit,
   onActiveChange,
+  initialQuery = "",
 }: EmailSearchBarProps): JSX.Element {
-  const [q, setQ] = useState("");
+  const [q, setQ] = useState(initialQuery);
   const [fields, setFields] = useState<SearchFields>("all");
   const [result, setResult] = useState<EmailSearchResponse | null>(null);
   const [busy, setBusy] = useState(false);
@@ -84,6 +87,13 @@ export function EmailSearchBar({
     },
     [client, q, sourceId, onActiveChange],
   );
+
+  const ranInitial = useRef(false);
+  useEffect(() => {
+    if (ranInitial.current || !initialQuery) return;
+    ranInitial.current = true;
+    void run("all");
+  }, [initialQuery, run]);
 
   const clear = useCallback(() => {
     setQ("");
@@ -187,6 +197,11 @@ export function EmailSearchBar({
               {hits.map((hit) => (
                 <li key={hit.signal_id}>
                   {renderHit(hit)}
+                  {hit.sender_hidden && (
+                    <p className="m-0 mt-1 text-xs text-muted-foreground">
+                      From a sender you hid, so only search shows it
+                    </p>
+                  )}
                   {hit.matched_in.includes("body") && hit.snippet && (
                     <p className="m-0 mt-1 text-sm text-muted-foreground">
                       <q>{hit.snippet}</q>

@@ -239,9 +239,9 @@ def _coverage(
         tree_item("captures", "Capture photos and voice notes", media_storage.capture_media_root()),
         BackupCoverageItem(
             id="library_folder",
-            label="Your library folder",
+            label="Your library folders, including the family folder",
             covered=False,
-            note="your own folder; back it up with your usual tools",
+            note="your own folders; back them up with your usual tools",
         ),
         BackupCoverageItem(
             id="env_file",
@@ -363,13 +363,18 @@ def _files_warnings(
     return warnings
 
 
-def build_backup_status_response() -> BackupStatusResponse:
-    enabled = os.environ.get("BACKUP_ENABLED", "true").strip().lower() not in {
+def backups_enabled() -> bool:
+    """``BACKUP_ENABLED`` as the Backup card reads it (default on)."""
+    return os.environ.get("BACKUP_ENABLED", "true").strip().lower() not in {
         "0",
         "false",
         "no",
         "off",
     }
+
+
+def build_backup_status_response() -> BackupStatusResponse:
+    enabled = backups_enabled()
     stale_hours = float(os.environ.get("BACKUP_STALE_HOURS", "24"))
     warnings: list[AdminDiagnosticsWarning] = []
     missing = count_missing_files()

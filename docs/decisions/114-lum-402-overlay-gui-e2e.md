@@ -21,7 +21,7 @@ Two constraints shape the option space:
 1. Tauri uses the OS-native webview (**WebKitGTK on Linux**), which has **no Chrome DevTools Protocol**, so plain Playwright cannot drive the real app on Linux.
 2. The overlay reaches Core **only via Tauri `invoke` commands** (HTTP lives in Rust; webview CSP is `connect-src 'none'`), so "mock Core" means **mocking the IPC boundary**, not HTTP interception.
 
-The heavy optional CI workflow (`.github/workflows/overlay-e2e.yml`) is **strip-listed** from the public export like the other maintainer-runner workflows; the harness **source** under `clients/lumogis-search/e2e/` exports with the AGPL tree. LUM-433's `search-overlay-build.yml` is a separate **public** release-build workflow — complementary, no file collision.
+The heavy optional CI workflow (`.github/workflows/overlay-e2e.yml`) ships with the harness **source** under `clients/lumogis-search/e2e/` in the AGPL tree; its job that uses secrets is manual and never runs in the public repository. LUM-433's `search-overlay-build.yml` is a separate **public** release-build workflow — complementary, no file collision.
 
 ## Decision
 
@@ -46,8 +46,8 @@ Run on a new **private** path-gated CI workflow (`.github/workflows/overlay-e2e.
 ## Implementation (as shipped)
 
 - **Harness** (`clients/lumogis-search/`): `wdio.tauri.conf.ts` (`onPrepare` bakes the E2E dist via `npm run build:e2e` and builds the binary with `cargo build --features wdio-e2e`); `e2e/mock-leg.suite.ts` runs all mock scenarios in **one WDIO worker**; `e2e/` holds mock specs (`login`, `search-session` incl. upload + session_expired, `admin-ingest-paths`, `restart-banner`) plus `smoke/live-search.spec.ts`; `e2e/mocks/` and `e2e/helpers/` provide the `invoke` fixtures; `src-tauri` carries the `wdio-e2e` feature + `tauri.wdio-e2e.conf.json` + `wdio-e2e.capability.json`. npm scripts: `e2e`, `e2e:smoke`, `build:e2e`, `e2e:binary-link`. E2E entry uses `rebootForE2e()` after the first boot so Tauri listeners are not re-bound each scenario.
-- **CI:** `.github/workflows/overlay-e2e.yml` — `overlay-e2e-mock` (path-gated via `.github/scripts/overlay-e2e-paths.sh`, `xvfb-run -a npm run e2e`) and `overlay-e2e-smoke` (`workflow_dispatch` only, RC compose via `scripts/integration-public-rc.sh`, `npm run e2e:smoke`). Both guarded `if: github.repository != 'lumogis/lumogis'`.
-- **Export boundary:** `overlay-e2e.yml` + `overlay-e2e-paths.sh` on `scripts/public-export-strip-list.txt`; harness source still exports.
+- **CI:** `.github/workflows/overlay-e2e.yml` — `overlay-e2e-mock` (path-gated via `.github/scripts/overlay-e2e-paths.sh`, `xvfb-run -a npm run e2e`) and `overlay-e2e-smoke` (`workflow_dispatch` only, RC compose via `scripts/integration-public-rc.sh`, `npm run e2e:smoke`). The smoke job, which uses secrets, is guarded `if: github.repository != 'lumogis/lumogis'`.
+- **Export boundary:** `overlay-e2e.yml`, `overlay-e2e-paths.sh` and the harness source are all published.
 - **Mock-leg verification (2026-06-22):** **9/9 passing** on Linux with `webkit2gtk-driver` + `xvfb` (Docker `ubuntu:24.04` and CI-equivalent `cargo clean` + full rebuild). Command: `cd clients/lumogis-search && xvfb-run -a npm run e2e`. Smoke leg remains **`workflow_dispatch`** only (not part of mock-leg gate).
 
 ## Revisit conditions

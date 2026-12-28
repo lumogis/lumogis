@@ -45,6 +45,7 @@ import { Label } from "../../components/ui/label";
 import { describeError, errorCodeOf, type DescribedError } from "../../copy/errors";
 import { canCheckFromHere, checkReachable } from "../../pwa/secureAddressCheck";
 import { formatDateTime } from "../../util/formatTimestamp";
+import { safeHttpUrl } from "../../util/safeHttpUrl";
 import { ROUTER_GUIDES, ROUTER_REBOOT_NOTE } from "./routerGuide";
 import {
   CADDY_LOGS_COMMAND,
@@ -282,13 +283,17 @@ export function AdminSecureAddressView(): JSX.Element {
       {copy.showAddress && s.url ? (
         <PageSection title="Your address">
           <p className="mt-0 text-sm break-all">
-            <a
-              href={s.url}
-              data-testid="secure-address-url"
-              className="text-accent-text underline underline-offset-2"
-            >
-              {s.url}
-            </a>
+            {safeHttpUrl(s.url) ? (
+              <a
+                href={s.url}
+                data-testid="secure-address-url"
+                className="text-accent-text underline underline-offset-2"
+              >
+                {s.url}
+              </a>
+            ) : (
+              s.url
+            )}
           </p>
           <div className="flex flex-wrap gap-2">
             <Button type="button" variant="outline" onClick={() => void copyAddress()}>

@@ -16,6 +16,9 @@ from dataclasses import dataclass
 from typing import Any
 
 import httpx
+from services.capped_body import BodyDeadline
+from services.capped_body import BodyTooLarge
+from services.capped_body import read_capped_body
 from services.paperless_credentials import PaperlessConnection
 
 _log = logging.getLogger(__name__)
@@ -40,6 +43,21 @@ class PaperlessDocument:
     #: response without the field degrades to the constructed fallback rather
     #: than dropping the document.
     title: str = ""
+
+
+@dataclass(frozen=True)
+class PaperlessPage:
+    """One page of the walk.
+
+    ``documents`` may be empty while ``has_more`` is true: rows without text are
+    left out.
+    """
+
+    documents: list[PaperlessDocument]
+    auth_failed: bool = False
+    has_more: bool = False
+    #: Paperless's ``count``: how many documents match, over all pages.
+    total: int | None = None
 
 
 class PaperlessPoller:
@@ -80,19 +98,22 @@ class PaperlessPoller:
                     # change, then reports a `paperless_http_final_failure` ERROR for
                     # a healthy system.
                     #
-                    # This is not an edge case: DRF's PageNumberPagination answers
-                    # *any* page beyond the last with 404 — not an empty page — and
-                    # `_poll_paperless_source` always requests one page past the end,
-                    # so every productive poll tick paid it. Confirmed against live
-                    # paperless 3.0.4: page 4 of 3 → 404 {"detail":"Invalid page."}
-                    # (LUM-309 Step 0, 2026-07-30).
+                    # DRF's PageNumberPagination answers *any* page beyond the last
+                    # with 404, not an empty page (paperless 3.0.4: page 4 of 3 →
+                    # 404 {"detail":"Invalid page."}). The walk stops at the last page,
+                    # so this happens when the library got shorter during the walk.
                     return {"__not_found__": True}
                 if resp.status_code == 429 or resp.status_code >= 500:
                     last_exc = resp.status_code
                     self._sleep_backoff(attempt)
                     continue
                 resp.raise_for_status()
-                return resp.json()
+                try:
+                    return resp.json()
+                except ValueError:
+                    # For example a proxy's sign-in page. The body is not logged.
+                    _log.warning("paperless_answer_not_json status=%s", resp.status_code)
+                    return None
             except httpx.HTTPError as exc:
                 last_exc = exc
                 self._sleep_backoff(attempt)
@@ -109,8 +130,8 @@ class PaperlessPoller:
         *,
         since_cursor: str | None,
         page: int,
-    ) -> tuple[list[PaperlessDocument], bool]:
-        """Return one page of documents oldest-first; bool = auth failure."""
+    ) -> PaperlessPage:
+        """Return one page of documents oldest-first."""
         page_size = int(os.environ.get("PAPERLESS_POLL_PAGE_SIZE", "25") or "25")
         page_size = max(1, min(100, page_size))
         params: dict[str, Any] = {
@@ -123,12 +144,12 @@ class PaperlessPoller:
 
         data = self._request_json("GET", "/api/documents/", params=params)
         if data is None:
-            return [], False
+            return PaperlessPage([])
         if isinstance(data, dict) and data.get("__auth_error__"):
-            return [], True
+            return PaperlessPage([], auth_failed=True)
         if isinstance(data, dict) and data.get("__not_found__"):
             # The page does not exist, which for a paginated walk means "no more
-            # documents" — the caller's `if not docs: break` reads it correctly.
+            # pages".
             #
             # But page 1 is different, and the distinction is load-bearing. DRF's
             # `allow_empty_first_page` defaults True, so an empty first page is a
@@ -153,17 +174,18 @@ class PaperlessPoller:
                 )
             else:
                 _log.info("paperless_page_past_end page=%s", page)
-            return [], False
+            return PaperlessPage([])
         if not isinstance(data, dict):
             _log.warning("paperless unexpected_json_type type=%s", type(data).__name__)
-            return [], False
+            return PaperlessPage([])
 
         results = data.get("results")
         if not isinstance(results, list):
             _log.warning("paperless missing_results")
-            return [], False
+            return PaperlessPage([])
 
         out: list[PaperlessDocument] = []
+        empty_ids: list[int] = []
         for row in results:
             if not isinstance(row, dict):
                 continue
@@ -182,10 +204,7 @@ class PaperlessPoller:
             added = row.get("added")
             added_s = added if isinstance(added, str) else ""
             if not content_s.strip():
-                _log.info(
-                    "paperless_skip_empty_content doc_id=%s user_content_absent=True",
-                    rid,
-                )
+                empty_ids.append(rid)
                 continue
             if not added_s:
                 _log.warning("paperless_skip_missing_added doc_id=%s", rid)
@@ -193,7 +212,14 @@ class PaperlessPoller:
             title = row.get("title")
             title_s = title.strip() if isinstance(title, str) else ""
             out.append(PaperlessDocument(id=rid, content=content_s, added=added_s, title=title_s))
-        return out, False
+        if empty_ids:
+            _log.info("paperless_skip_empty_content page=%s doc_ids=%s", page, empty_ids)
+        count = data.get("count")
+        return PaperlessPage(
+            out,
+            has_more=bool(data.get("next")),
+            total=count if type(count) is int else None,
+        )
 
 
 # ─── LUM-728 — mailbox-overlap config read ───────────────────────────────────
@@ -321,18 +347,16 @@ class PaperlessMailConfigReader:
                         # endpoints. Same bucket as unreachable: we do not know,
                         # so we do not claim.
                         return [], "unavailable"
-                    chunks: list[bytes] = []
-                    size = 0
-                    for chunk in resp.iter_bytes():
-                        if time.monotonic() > deadline:
-                            _log.warning("paperless_overlap_deadline path=%s", path)
-                            return [], "unavailable"
-                        size += len(chunk)
-                        if size > _OVERLAP_MAX_BYTES:
-                            _log.warning("paperless_overlap_oversize path=%s", path)
-                            return [], "unavailable"
-                        chunks.append(chunk)
-                    body = b"".join(chunks)
+                    try:
+                        body = read_capped_body(
+                            resp, max_bytes=_OVERLAP_MAX_BYTES, deadline=deadline
+                        )
+                    except BodyDeadline:
+                        _log.warning("paperless_overlap_deadline path=%s", path)
+                        return [], "unavailable"
+                    except BodyTooLarge:
+                        _log.warning("paperless_overlap_oversize path=%s", path)
+                        return [], "unavailable"
         except httpx.HTTPError:
             return [], "unavailable"
         try:
@@ -466,3 +490,162 @@ class PaperlessAuthProbe:
                     return "ok"
         except httpx.HTTPError:
             return "unavailable"
+
+
+# ─── LUM-733 — which documents still exist ───────────────────────────────────
+
+
+class PaperlessSweepAborted(Exception):
+    """Paperless did not give a usable answer, so nothing may be concluded.
+
+    ``code`` is a short machine word for the log; it never carries the URL or token.
+    """
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+class PaperlessExistenceReader:
+    """Read-only existence checks for the deletion sweep (LUM-733).
+
+    Separate from ``PaperlessPoller`` because that class answers "no documents" for an
+    unreachable server, a non-JSON body and a missing endpoint alike. That is harmless
+    for a poll and would delete a library here. Every method below either returns
+    something paperless actually said or raises :class:`PaperlessSweepAborted`.
+
+    One attempt per request, no retry: the next poll tick is the retry. Redirects are
+    not followed, so a login page behind a proxy is never read as an answer.
+    """
+
+    _TIMEOUT_S = 30.0
+    _TRASH_MAX_PAGES = 50
+
+    #: Most ids sent in one ``id__in`` filter. Keeps the URL well under 8 KB.
+    BATCH = 100
+
+    def __init__(self, connection: PaperlessConnection) -> None:
+        self._conn = connection
+        self._base = connection.base_url.rstrip("/")
+
+    def _get(self, path: str, params: dict[str, Any] | None = None) -> tuple[int, Any]:
+        """``(status, parsed JSON)``; the body is ``None`` when it is not JSON."""
+        try:
+            with httpx.Client(
+                timeout=httpx.Timeout(self._TIMEOUT_S), follow_redirects=False
+            ) as client:
+                resp = client.get(
+                    f"{self._base}{path}",
+                    params=params,
+                    headers={
+                        "Authorization": f"Token {self._conn.token}",
+                        "Accept": "application/json",
+                    },
+                )
+        except httpx.HTTPError as exc:
+            raise PaperlessSweepAborted("unreachable") from exc
+        try:
+            return resp.status_code, resp.json()
+        except ValueError:
+            return resp.status_code, None
+
+    def _list(self, params: dict[str, Any]) -> list[Any]:
+        status, data = self._get("/api/documents/", params)
+        if status in (401, 403):
+            raise PaperlessSweepAborted("auth")
+        if status != 200 or not isinstance(data, dict):
+            raise PaperlessSweepAborted("unexpected_answer")
+        results = data.get("results")
+        if not isinstance(results, list) or not isinstance(data.get("count"), int):
+            raise PaperlessSweepAborted("unexpected_answer")
+        return results
+
+    def present(self, ids: list[int]) -> set[int]:
+        """The subset of ``ids`` paperless lists. **Not listed does not mean deleted.**
+
+        A server that ignored the filter would return unrelated documents, so only ids
+        that were asked for count.
+        """
+        rows = self._list(
+            {
+                "id__in": ",".join(str(i) for i in ids),
+                "page_size": len(ids),
+                "fields": "id",
+            }
+        )
+        return _row_ids(rows) & set(ids)
+
+    def documents(self, ids: list[int]) -> list[PaperlessDocument]:
+        """The asked documents paperless lists, with their text."""
+        rows = self._list(
+            {
+                "id__in": ",".join(str(i) for i in ids),
+                "page_size": len(ids),
+                "fields": "id,title,content,added",
+            }
+        )
+        return [
+            PaperlessDocument(
+                id=row["id"],
+                content=row["content"],
+                added=row["added"],
+                title=str(row.get("title") or "").strip(),
+            )
+            for row in rows
+            if isinstance(row, dict)
+            and row.get("id") in ids
+            and isinstance(row.get("content"), str)
+            and isinstance(row.get("added"), str)
+        ]
+
+    def lookup(self, doc_id: int) -> str:
+        """``present`` | ``hidden`` | ``missing`` for one document.
+
+        ``missing`` needs a JSON 404 from both the document and its metadata address. A
+        proxy's HTML 404 is not paperless speaking. The second request is a veto only:
+        a 403 there says the document exists and this token may not see it.
+        """
+        status, data = self._get(f"/api/documents/{doc_id}/", {"fields": "id"})
+        if status == 401:
+            raise PaperlessSweepAborted("auth")
+        if status == 403:
+            return "hidden"
+        if status == 200 and isinstance(data, dict):
+            return "present"
+        if status != 404 or not isinstance(data, dict):
+            raise PaperlessSweepAborted("unexpected_answer")
+
+        status, data = self._get(f"/api/documents/{doc_id}/metadata/")
+        if status == 401:
+            raise PaperlessSweepAborted("auth")
+        if status in (200, 403):
+            return "hidden"
+        if status != 404 or not isinstance(data, dict):
+            raise PaperlessSweepAborted("unexpected_answer")
+        return "missing"
+
+    def trashed(self) -> set[int]:
+        """Ids in paperless's trash: positive evidence that someone deleted them.
+
+        Empty when the trash cannot be read (an older paperless, or a token without that
+        permission). Callers may only use membership, never absence.
+        """
+        found: set[int] = set()
+        for page in range(1, self._TRASH_MAX_PAGES + 1):
+            try:
+                status, data = self._get("/api/trash/", {"page": page, "page_size": 100})
+            except PaperlessSweepAborted:
+                break
+            if status != 200 or not isinstance(data, dict):
+                break
+            rows = data.get("results")
+            if not isinstance(rows, list):
+                break
+            found |= _row_ids(rows)
+            if not data.get("next"):
+                break
+        return found
+
+
+def _row_ids(rows: list[Any]) -> set[int]:
+    return {row["id"] for row in rows if isinstance(row, dict) and isinstance(row.get("id"), int)}

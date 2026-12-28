@@ -40,6 +40,16 @@ function serve(next: () => Reply, writes: Record<string, () => Response> = {}) {
     }
     const w = writes[`${method} ${path}`];
     if (w) return w();
+    // LUM-960: the sections below Status load their own data; empty answers keep them quiet.
+    if (path === "/review-queue") return jsonResponse(200, { items: [], next_cursor: null });
+    if (path === "/kg/settings") return jsonResponse(200, { settings: [] });
+    if (path === "/kg/job-status") {
+      return jsonResponse(200, {
+        reconciliation: { last_run: null },
+        weekly_quality: { last_run: null },
+        deduplication: { last_run: null, running: false, last_auto_merged: null, last_queued_for_review: null, last_candidate_count: null, last_failed: false },
+      });
+    }
     return jsonResponse(404, {});
   }) as unknown as typeof fetch;
   globalThis.fetch = fetchImpl;

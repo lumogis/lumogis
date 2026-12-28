@@ -188,9 +188,8 @@ if [[ "$falkor_skipped" != "true" ]]; then
     mkdir -p "$dest_dir"
     cp "$src" "$dump_dest"
     log_info "falkordb dump copied to ${dump_dest} — start falkordb to load it (it must have been stopped before the restore)"
-  elif ! "${SCRIPT_DIR}/falkordb-dump-restore.sh" import "$src"; then
-    log_error "partial restore: postgres+qdrant ok; falkordb failed — restart falkordb after fixing dump"
-    exit 1
+  else
+    log_warn "this snapshot holds a knowledge graph, but this install has no graph files; the graph is not restored, everything else is"
   fi
 fi
 

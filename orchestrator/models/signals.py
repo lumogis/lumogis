@@ -34,16 +34,26 @@ class Signal:
     # LUM-170: category taxonomy label (email classification). Empty for
     # non-email signals. Persisted; see signal_processor._persist.
     category: str = ""
+    # Further labels beside the main one in ``category``. Persisted.
+    extra_labels: list[str] = field(default_factory=list)
+    # How ``email_sorter`` decided, for a clean-up's proposal. Not persisted.
+    sort_reason: str = ""
+    sort_rule_id: str | None = None
     # LUM-642: persisted sender for email signals — bare lowercased address
     # (from_addr) + display name (from_display) parsed from the From header.
     # Empty for non-email/historical signals. Rendered on the /email surface.
     from_addr: str = ""
     from_display: str = ""
+    # Where the sender wants replies, when that is not from_addr (migration 125).
+    reply_to: list[str] = field(default_factory=list)
     # RFC 5322 Message-ID for email signals; '' for every other source type.
     # PERSISTED (migration 069), unlike `headers` below — it is what lets an
     # attachment refetch survive the message being moved by any client or
     # external system, not only by Lumogis's own organize.
     email_message_id: str = ""
+    # The sender was hidden when this arrived (migration 110). Stored so search can
+    # find it; every surface that shows mail filters on it.
+    sender_hidden: bool = False
     # LUM-170: fetched header subset (From/Subject/Date/Message-ID/List-Unsubscribe)
     # for email signals — transient, feeds the classifier rules. Not persisted.
     headers: dict[str, str] = field(default_factory=dict)

@@ -7,6 +7,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
+import { ApiError } from "../../../src/api/client";
 import { ShareConversation } from "../../../src/features/chat/ShareConversation";
 
 const getConversation = vi.fn();
@@ -110,6 +111,19 @@ describe("ShareConversation", () => {
     renderShare();
     await ev.click(await screen.findByTestId("conversation-unshare"));
     await waitFor(() => expect(unpublishConversation).toHaveBeenCalledWith(CLIENT, "c1"));
+  });
+
+  it("shows the server's sentence when un-sharing fails", async () => {
+    const message =
+      "The shared text could not be removed from search yet, so this is still shared. Please try again.";
+    unpublishConversation.mockRejectedValue(
+      new ApiError(502, JSON.stringify({ detail: { error: "unprojection_failed", message } })),
+    );
+    getConversation.mockResolvedValue(detail({ share_status: "shared", shared_summary: "x" }));
+    const ev = userEvent.setup();
+    renderShare();
+    await ev.click(await screen.findByTestId("conversation-unshare"));
+    expect(await screen.findByRole("alert")).toHaveTextContent(message);
   });
 
   it("non-owner sees a read-only indicator, no share control", async () => {

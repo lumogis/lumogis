@@ -16,14 +16,12 @@ import type { EntityCard } from "../../../src/api/search";
 import { EntityCardPanel } from "../../../src/features/memory/EntityCard";
 
 const getEntityMock = vi.fn();
-const getRelatedMock = vi.fn();
 const hideMock = vi.fn();
 const unhideMock = vi.fn();
 const deleteMock = vi.fn();
 
 vi.mock("../../../src/api/search", () => ({
   getEntity: (...a: unknown[]) => getEntityMock(...a),
-  getRelatedEntities: (...a: unknown[]) => getRelatedMock(...a),
   getEntityHistory: () => Promise.resolve({ items: [] }),
   isEntityShared: (s: string | undefined) => s === "shared",
   publishEntity: vi.fn(),
@@ -73,8 +71,7 @@ function mount(props: Record<string, unknown> = {}, id = "e1") {
 
 describe("EntityCardPanel — delete and hide (LUM-966)", () => {
   beforeEach(() => {
-    for (const m of [getEntityMock, getRelatedMock, hideMock, unhideMock, deleteMock]) m.mockReset();
-    getRelatedMock.mockResolvedValue({ related: [] });
+    for (const m of [getEntityMock, hideMock, unhideMock, deleteMock]) m.mockReset();
   });
 
   it("W6 the owner finds Delete… in the 'This is wrong…' menu and no Hide button", async () => {

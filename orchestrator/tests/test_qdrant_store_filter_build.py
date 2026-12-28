@@ -68,3 +68,43 @@ def test_build_filter_visibility_and_file_path_and_merge() -> None:
     assert isinstance(nested, Filter)
     assert nested.should is not None
     assert flt.must[1] == FieldCondition(key="file_path", match=MatchValue(value="/pinned.pdf"))
+
+
+class _ScrollStub:
+    """Records the filter ``scroll`` receives; returns no points (the real client's shape)."""
+
+    def __init__(self) -> None:
+        self.filters: list = []
+
+    def scroll(self, **kwargs):
+        self.filters.append(kwargs["scroll_filter"])
+        return [], None
+
+
+def _scroll_store() -> tuple[QdrantStore, _ScrollStub]:
+    store = QdrantStore.__new__(QdrantStore)
+    stub = _ScrollStub()
+    store._client = stub
+    return store, stub
+
+
+def test_Q1_scroll_collection_names_one_copy_of_a_document_and_one_window() -> None:
+    from qdrant_client.models import Range
+
+    store, stub = _scroll_store()
+    store.scroll_collection("documents", user_id="o", file_path="p", scope="shared")
+    store.scroll_collection(
+        "documents", user_id="o", file_path="p", scope="shared", chunk_index_range=(100, 200)
+    )
+    store.scroll_collection("documents", user_id="o", file_path="p")
+
+    with_scope, with_range, plain = stub.filters
+    assert with_scope.must == [
+        FieldCondition(key="user_id", match=MatchValue(value="o")),
+        FieldCondition(key="file_path", match=MatchValue(value="p")),
+        FieldCondition(key="scope", match=MatchValue(value="shared")),
+    ]
+    assert with_range.must[3] == FieldCondition(key="chunk_index", range=Range(gte=100, lt=200))
+    assert len(with_range.must) == 4
+    # Existing callers (projection, export) keep the two-condition filter.
+    assert len(plain.must) == 2

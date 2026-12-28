@@ -40,4 +40,21 @@ describe("SegmentedControl", () => {
     expect(screen.getByRole("button", { name: "7d" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByRole("button", { name: "24h" })).toHaveAttribute("aria-pressed", "false");
   });
+
+  it("forwards testId to the group and widens items on a coarse pointer", () => {
+    render(
+      <SegmentedControl
+        ariaLabel="Range"
+        testId="range-group"
+        value="a"
+        options={[
+          { value: "a", label: "All" },
+          { value: "b", label: "Some" },
+        ]}
+        onChange={() => {}}
+      />,
+    );
+    expect(screen.getByTestId("range-group")).toHaveAttribute("role", "group");
+    expect(screen.getByRole("button", { name: "All" }).className).toContain("pointer-coarse:min-w-[44px]");
+  });
 });

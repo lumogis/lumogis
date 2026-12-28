@@ -56,4 +56,4 @@ cd orchestrator && AUTH_ENABLED=false python -m pytest tests/test_log_extractor.
 cd .. && make lint && make test
 ```
 
-Add a line to `CHANGELOG.md` under `[Unreleased]` and open a pull request. See [CONTRIBUTING.md](../../CONTRIBUTING.md).
+Add the extension to the **Documents** row in `README.md` (a test checks that the row matches the extractors) and a line to `CHANGELOG.md` under `[Unreleased]`, then open a pull request. See [CONTRIBUTING.md](../../CONTRIBUTING.md).

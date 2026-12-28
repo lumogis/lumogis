@@ -106,6 +106,22 @@ export interface AdminDiagnosticsTaskEntry {
   skip_reason: AdminDiagnosticsTaskSkipReason | null;
 }
 
+/** How often one model's answers to one task were usable since Core started (LUM-975). */
+export interface AdminDiagnosticsStructuredCount {
+  model: string;
+  /** Terminal outcome of a call; tolerate a value you do not know. */
+  outcome: string;
+  count: number;
+  /** Of `count`, how many came after a second attempt. */
+  retried: number;
+  /** Of `count`, how many came after the server rejected the grammar. */
+  schema_rejected: number;
+  /** Of `count`, how many were sent with a grammar. */
+  constrained: number;
+  /** Of `count`, how many `ok` replies held none of the fields. */
+  empty: number;
+}
+
 /** A background model task (LUM-877): its rules, its list, the model it resolves to for you. */
 export interface AdminDiagnosticsTask {
   task: string;
@@ -123,6 +139,8 @@ export interface AdminDiagnosticsTask {
   resolved_from: "list" | "default";
   /** Why the code default will fail downstream; null/absent means it is usable. */
   default_skip_reason?: AdminDiagnosticsTaskSkipReason | null;
+  /** Structured-output outcomes per model since Core started; empty until the task runs. */
+  structured_output?: AdminDiagnosticsStructuredCount[];
 }
 
 export interface AdminDiagnosticsResponse {

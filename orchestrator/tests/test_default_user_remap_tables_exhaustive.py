@@ -46,6 +46,11 @@ _REMAP_INTENTIONAL_EXCLUSIONS: frozenset[str] = frozenset(
         # re-read the owner from ``file_index`` / ``capture_attachments`` at action time,
         # and the next check rewrites ``user_id`` from those rows after a remap.
         "integrity_findings",
+        # Created by migration 107, dropped by 108 (LUM-1120): the speaker hand-off is gone, so
+        # no per-member speaker data remains. The scan still reads 107's CREATE TABLE.
+        "speaker_member_prefs",
+        # LUM-1111: a ten-minute copy; a NULL ``user_id`` means the household and stays NULL.
+        "speaker_messages",
     }
 )
 

@@ -745,8 +745,9 @@ def test_repeated_malformed_calls_bounded(ran) -> None:
     provider = _ScriptedProvider(LLMResponse(text="", tool_calls=[_BAD], stop_reason="tool_calls"))
     terminal, _ = _drive(provider, stream=False)
     assert terminal == SessionTerminal.MAX_TOOL_ROUNDS
-    # MAX_TOOL_ROUNDS + 1 tool rounds, then the forced final answer without tools.
-    assert provider.n_calls == loop_mod.MAX_TOOL_ROUNDS + 2
+    # MAX_TOOL_ROUNDS + 1 tool rounds, the forced final answer without tools, and one more
+    # try because that answer was empty.
+    assert provider.n_calls == loop_mod.MAX_TOOL_ROUNDS + 3
     assert ran.calls == []
 
 

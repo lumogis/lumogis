@@ -45,6 +45,7 @@ from auth import auth_enabled
 from auth import get_user
 from auth import mint_access_token
 from auth import mint_refresh_token
+from auth import refresh_keeps_signed_in
 from auth import refresh_token_ttl_seconds
 from auth import verify_refresh_token
 from csrf import _proxied_client_ip
@@ -140,12 +141,17 @@ def _cookie_secure(request: Request | None = None) -> bool:
 
 
 def _set_refresh_cookie(
-    response: Response, refresh_jwt: str, request: Request | None = None
+    response: Response,
+    refresh_jwt: str,
+    request: Request | None = None,
+    *,
+    keep_signed_in: bool = True,
 ) -> None:
     response.set_cookie(
         key=REFRESH_COOKIE_NAME,
         value=refresh_jwt,
-        max_age=refresh_token_ttl_seconds(),
+        # No lifetime: the browser drops the cookie when it closes.
+        max_age=refresh_token_ttl_seconds() if keep_signed_in else None,
         path=REFRESH_COOKIE_PATH,
         httponly=True,
         secure=_cookie_secure(request),
@@ -237,7 +243,9 @@ def _login_response(
     )
 
 
-def _start_session(user: InternalUser, request: Request, response: Response) -> LoginResponse:
+def _start_session(
+    user: InternalUser, request: Request, response: Response, *, keep_signed_in: bool = True
+) -> LoginResponse:
     """Mint a session for an authenticated ``user``: row, refresh cookie, access token.
 
     Shared by login, invite redemption and first-admin setup (LUM-981), so the
@@ -245,8 +253,9 @@ def _start_session(user: InternalUser, request: Request, response: Response) -> 
     """
     salt = auth_sess.ensure_instance_salt()
     session_id = uuid.uuid4().hex
-    refresh_jwt = mint_refresh_token(user.id, session_id)
-    expires_at = datetime.now(timezone.utc) + timedelta(seconds=refresh_token_ttl_seconds())
+    refresh_jwt = mint_refresh_token(user.id, session_id, keep_signed_in=keep_signed_in)
+    ttl = refresh_token_ttl_seconds(keep_signed_in=keep_signed_in)
+    expires_at = datetime.now(timezone.utc) + timedelta(seconds=ttl)
     ua = request.headers.get("User-Agent") or ""
     ip_h, ua_h = auth_sess.fingerprint_hashes(
         normalized_ip=_client_ip(request),
@@ -265,7 +274,7 @@ def _start_session(user: InternalUser, request: Request, response: Response) -> 
     )
     users_svc.record_login(user.id)
 
-    _set_refresh_cookie(response, refresh_jwt, request)
+    _set_refresh_cookie(response, refresh_jwt, request, keep_signed_in=keep_signed_in)
 
     return _login_response(
         user.id,
@@ -321,7 +330,7 @@ def login(body: LoginRequest, request: Request, response: Response) -> LoginResp
 
     _rate_record_success(ip, email_key)
 
-    return _start_session(user, request, response)
+    return _start_session(user, request, response, keep_signed_in=body.keep_signed_in)
 
 
 @router.post(
@@ -355,12 +364,16 @@ def refresh(request: Request, response: Response) -> LoginResponse:
         _clear_refresh_cookie(response, request)
         raise HTTPException(status_code=401, detail="invalid refresh token")
 
+    # From the signed token only, so a request cannot lengthen a short sign-in.
+    keep_signed_in = refresh_keeps_signed_in(payload)
+
     try:
         new_sid, new_refresh, tv = auth_sess.rotate_refresh(
             user_id=user_id,
             jti=presented_jti,
             refresh_jwt=lumogis_refresh,
-            refresh_ttl_seconds=refresh_token_ttl_seconds(),
+            refresh_ttl_seconds=refresh_token_ttl_seconds(keep_signed_in=keep_signed_in),
+            keep_signed_in=keep_signed_in,
         )
     except RefreshReuseError:
         _clear_refresh_cookie(response, request)
@@ -377,7 +390,7 @@ def refresh(request: Request, response: Response) -> LoginResponse:
         _clear_refresh_cookie(response, request)
         raise HTTPException(status_code=401, detail="invalid refresh token")
 
-    _set_refresh_cookie(response, new_refresh, request)
+    _set_refresh_cookie(response, new_refresh, request, keep_signed_in=keep_signed_in)
     return _login_response(
         user2.id,
         user2.role,

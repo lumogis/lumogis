@@ -104,3 +104,4 @@ refinements emerged during review/implementation and are part of the record:
   adversarial plan rounds (Fable + Sonnet, 0 functional/security P0s). Web rendering of `category_label` remains
   deferred to LUM-627.
 - 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-24: Amended by ADR-406: sender conditions can be set on the page and in own words, descriptions may have 400 characters.

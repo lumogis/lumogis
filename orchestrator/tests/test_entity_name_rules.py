@@ -607,3 +607,9 @@ def test_store_entities_skip_quality_gate_does_not_apply_rules():
                 [_e("Meier Pharmacy")], "ev1", "session", USER, skip_quality_gate=True
             )
     rules.assert_not_called()
+
+
+def test_tidy_name_nfc_and_whitespace_keeps_case():
+    assert enr.tidy_name("  Mu\u0308ller \u00a0 GmbH\n") == "M\u00fcller GmbH"
+    for sample in ("  Mu\u0308ller  GmbH ", "Anna\u00a0Becker", "MAY\tDay"):
+        assert enr.name_key(sample) == enr.tidy_name(sample).lower()

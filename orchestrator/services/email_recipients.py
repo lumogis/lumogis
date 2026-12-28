@@ -27,7 +27,7 @@ would find that address offered back to them. ``test_bcc_is_never_a_source``
 is the guard; do not "unify" the two queries in a way that reaches it.
 
 Commercial scope: **core / AGPL**. The corpus is `signals` + `email_sent_log`;
-neither is the knowledge graph, so ADR-206 places this in core. Resolving a
+neither is the knowledge graph, so this is part of the core. Resolving a
 *relationship* ("Mum") to a person is the knowledge-graph layer above — LUM-654.
 """
 
@@ -155,7 +155,7 @@ def _received(ms, user_id: str, like: str) -> dict[str, tuple[str, datetime | No
         # SCOPE-EXEMPT: repeated next to the predicate itself, not only above the
         # statement — the guard looks within 6 lines, and a marker that drifts out
         # of range as a query grows is a marker that silently stops being read.
-        "WHERE user_id = %s AND from_addr <> '' "
+        "WHERE user_id = %s AND from_addr <> '' AND NOT sender_hidden "
         "  AND (lower(from_addr) LIKE %s ESCAPE '\\' "
         "       OR lower(from_display) LIKE %s ESCAPE '\\') "
         "GROUP BY 1 ORDER BY last_at DESC NULLS LAST LIMIT %s",

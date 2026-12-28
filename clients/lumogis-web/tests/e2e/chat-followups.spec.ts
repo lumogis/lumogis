@@ -42,9 +42,23 @@ class Chat {
   rows: Row[] = [];
   bodies: Array<Record<string, unknown>> = [];
   next = 0;
+  /** Turn number → a promise the completions route waits for before it answers (a held stream). */
+  holds = new Map<number, Promise<void>>();
+
+  /** `long`: the first answer is 30 lines, so the chat is taller than a phone screen. */
+  constructor(private readonly long = false) {}
 
   reply(n: number): string {
-    return `Answer number ${n} from the mock model.`;
+    const first = `Answer number ${n} from the mock model.`;
+    if (!this.long || n !== 1) return first;
+    return [first, ...Array.from({ length: 30 }, (_, i) => `Line ${i + 1} of a long answer.`)].join("\n\n");
+  }
+
+  /** Hold turn `n` until the returned function is called. */
+  hold(n: number): () => void {
+    let release!: () => void;
+    this.holds.set(n, new Promise<void>((r) => (release = r)));
+    return () => release();
   }
 
   sse(userId: string, assistantId: string, text: string): string {
@@ -61,13 +75,14 @@ class Chat {
     return [...events.map((e) => `data: ${JSON.stringify(e)}\n\n`), "data: [DONE]\n\n"].join("");
   }
 
-  turn(route: Route): Promise<void> {
+  async turn(route: Route): Promise<void> {
     const body = route.request().postDataJSON() as Record<string, unknown>;
     this.bodies.push(body);
     this.id = body.conversation_id as string;
     const wire = body.messages as Array<{ content: string }>;
     const userId = body.user_message_id as string;
     const n = ++this.next;
+    await this.holds.get(n);
     const assistantId = `a-${n}-${userId}`;
     const text = this.reply(n);
     const mk = (role: Row["role"], id: string, content: string): Row => ({
@@ -121,13 +136,16 @@ async function setup(page: Page, chat: Chat, followUps: { mode: FollowUpsMode; c
   });
 }
 
-async function openFreshChat(page: Page): Promise<void> {
+/** `touch`: on a touch phone the composer rests with the model chip visually hidden (attached only). */
+async function openFreshChat(page: Page, opts: { touch?: boolean } = {}): Promise<void> {
   await page.goto("/chat");
   await expect(page.getByTestId("chat-page")).toBeVisible({ timeout: 30_000 });
   if (!(await page.getByTestId("chat-home").isVisible().catch(() => false))) {
     await page.getByRole("button", { name: /^(New chat|Start a new chat)$/ }).first().click();
   }
-  await expect(page.getByRole("combobox", { name: "Model" })).toBeVisible({ timeout: 30_000 });
+  const model = page.getByRole("combobox", { name: "Model" });
+  if (opts.touch) await expect(model).toBeAttached({ timeout: 30_000 });
+  else await expect(model).toBeVisible({ timeout: 30_000 });
 }
 
 async function ask(page: Page, text: string): Promise<void> {
@@ -136,6 +154,8 @@ async function ask(page: Page, text: string): Promise<void> {
 }
 
 const group = (page: Page) => page.getByRole("group", { name: "Suggested follow-ups" });
+const composer = (page: Page) => page.locator("form[data-slot='chat-composer']");
+const transcript = (page: Page) => page.getByRole("region", { name: /conversation transcript/i });
 
 for (const vp of VIEWPORTS) {
   test.describe(`LUM-1041 follow-up suggestions (${vp.label})`, () => {
@@ -206,6 +226,32 @@ for (const vp of VIEWPORTS) {
       });
     }
 
+    if (vp.label === "1280") {
+      // LUM-1047 fix pass 2: "click and hold" with a mouse puts the suggestion in the box.
+      test("a mouse hold puts the suggestion in the box, focused, and sends nothing", async ({ page }) => {
+        const chat = new Chat();
+        const fu = { mode: "ok" as FollowUpsMode, calls: 0 };
+        await setup(page, chat, fu);
+        await loginWithSmokeCredentials(page);
+        await openFreshChat(page);
+        await ask(page, "When is my home insurance renewal?");
+        const btn = group(page).getByRole("button", { name: SUGGESTIONS[1] });
+        await expect(btn).toBeVisible({ timeout: 15_000 });
+        const b = (await btn.boundingBox())!;
+        await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+        await page.mouse.down();
+        await page.waitForTimeout(600);
+        await expect(btn).toHaveAttribute("data-armed", "true");
+        await page.mouse.up();
+        const box = page.getByLabel("Message", { exact: true });
+        await expect(box).toHaveValue(SUGGESTIONS[1]);
+        await expect(box).toBeFocused();
+        await expect(group(page)).toHaveCount(0);
+        await page.waitForTimeout(300);
+        expect(chat.bodies).toHaveLength(1);
+      });
+    }
+
     if (vp.label === "390") {
       test("phone: each suggestion is at least 44 px tall and the block fits the width", async ({ page }) => {
         const chat = new Chat();
@@ -225,6 +271,113 @@ for (const vp of VIEWPORTS) {
         );
         expect(overflow).toBeLessThanOrEqual(0);
       });
+
+      // LUM-1047 fix pass 2, G1a — regression guard, not proof: Chromium adds the rows and pins
+      // in the same frame; the iPhone check proves the fix on WebKit.
+      test("phone: after a tap the new question sits above the typing box", async ({ page }) => {
+        const chat = new Chat(true);
+        const fu = { mode: "ok" as FollowUpsMode, calls: 0 };
+        await setup(page, chat, fu);
+        await loginWithSmokeCredentials(page);
+        await openFreshChat(page);
+        await ask(page, "When is my home insurance renewal?");
+        await expect(group(page).getByRole("button")).toHaveCount(3, { timeout: 15_000 });
+        const release = chat.hold(2);
+        await group(page).getByRole("button", { name: SUGGESTIONS[1] }).click();
+        const question = page.getByLabel("user message").filter({ hasText: SUGGESTIONS[1] });
+        await expect(question).toBeVisible();
+        const expectInView = async () => {
+          const q = (await question.boundingBox())!;
+          const form = (await composer(page).boundingBox())!;
+          const region = (await transcript(page).boundingBox())!;
+          expect(q.y + q.height).toBeLessThanOrEqual(form.y + 1);
+          expect(q.y).toBeGreaterThanOrEqual(region.y);
+        };
+        await expectInView(); // while the answer is still on its way
+        release();
+        await expect(page.getByLabel("assistant message").nth(1)).toContainText(chat.reply(2), { timeout: 15_000 });
+        await expectInView();
+      });
     }
   });
 }
+
+// LUM-1047 fix pass 2, G1c (Thomas's Q4): a finger resting on the screen while an answer streams
+// (a few pixels of jitter) must not leave the view detached at the bottom, or the suggestions
+// that arrive next go out of view under "Jump to latest".
+test.describe("LUM-1047 follow-ups stay in view after a touch while streaming (390, touch)", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  test.skip(!hasSmokeCreds, smokeCredsSkipMessage);
+
+  test("at the bottom, suggestions arriving keep the view pinned (Jump to latest hidden)", async ({ page }) => {
+    const chat = new Chat(true);
+    const fu = { mode: "ok" as FollowUpsMode, calls: 0 };
+    await setup(page, chat, fu);
+    await loginWithSmokeCredentials(page);
+    await openFreshChat(page, { touch: true });
+    await ask(page, "When is my home insurance renewal?");
+    await expect(group(page).getByRole("button")).toHaveCount(3, { timeout: 15_000 });
+    await expect(page.getByRole("button", { name: "Jump to latest" })).toBeHidden();
+    await expect
+      .poll(async () => {
+        const last = (await group(page).getByRole("button").last().boundingBox())!;
+        const form = (await composer(page).boundingBox())!;
+        return last.y + last.height - (form.y + 1);
+      })
+      .toBeLessThanOrEqual(0);
+  });
+
+  // Real touch input through CDP, so Chromium derives the pointer events itself.
+  test("hold a suggestion: the pencil cue shows, letting go puts it in the box; nothing is sent", async ({ page }) => {
+    const chat = new Chat();
+    const fu = { mode: "ok" as FollowUpsMode, calls: 0 };
+    await setup(page, chat, fu);
+    await loginWithSmokeCredentials(page);
+    await openFreshChat(page, { touch: true });
+    await ask(page, "When is my home insurance renewal?");
+    const btn = group(page).getByRole("button", { name: SUGGESTIONS[1] });
+    await expect(btn).toBeVisible({ timeout: 15_000 });
+    await page.getByLabel("Message", { exact: true }).blur();
+    const b = (await btn.boundingBox())!;
+    const cdp = await page.context().newCDPSession(page);
+    const at = { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [at] });
+    await page.waitForTimeout(600);
+    await expect(btn).toHaveAttribute("data-armed", "true");
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    const box = page.getByLabel("Message", { exact: true });
+    await expect(box).toHaveValue(SUGGESTIONS[1]);
+    await expect(group(page)).toHaveCount(0);
+    await expect(box).not.toBeFocused();
+    await page.waitForTimeout(300);
+    expect(chat.bodies).toHaveLength(1);
+  });
+
+  test("a 3 px touch jitter during an answer keeps the view pinned", async ({ page }) => {
+    const chat = new Chat(true);
+    const fu = { mode: "ok" as FollowUpsMode, calls: 0 };
+    await setup(page, chat, fu);
+    await loginWithSmokeCredentials(page);
+    await openFreshChat(page, { touch: true });
+    const release = chat.hold(1);
+    await ask(page, "When is my home insurance renewal?");
+    await expect(page.getByLabel("user message").first()).toBeVisible();
+    // Synthetic events, not CDP touch input: Chromium may hold back a touchmove inside its slop.
+    await transcript(page).evaluate((el) => {
+      const at = (y: number) => [new Touch({ identifier: 1, target: el, clientX: 195, clientY: y })];
+      el.dispatchEvent(new TouchEvent("touchstart", { touches: at(400), changedTouches: at(400), bubbles: true }));
+      el.dispatchEvent(new TouchEvent("touchmove", { touches: at(403), changedTouches: at(403), bubbles: true }));
+      el.dispatchEvent(new TouchEvent("touchend", { touches: [], changedTouches: at(403), bubbles: true }));
+    });
+    release();
+    await expect(group(page).getByRole("button")).toHaveCount(3, { timeout: 15_000 });
+    await expect(page.getByRole("button", { name: "Jump to latest" })).toBeHidden();
+    await expect
+      .poll(async () => {
+        const last = (await group(page).getByRole("button").last().boundingBox())!;
+        const form = (await composer(page).boundingBox())!;
+        return last.y + last.height - (form.y + 1);
+      })
+      .toBeLessThanOrEqual(0);
+  });
+});

@@ -15,7 +15,8 @@ Run from ``orchestrator/`` with its venv::
         --base-url http://127.0.0.1:11500/v1 --model llama3.2:3b --runs 3 \\
         --rows main,sanitiser_off,long_history,probe --label C --out ~/.cache/lum-1006-eval/
 
-Row groups: ``main`` (H1-H4 household, S1 scoped, N1-N3 negative controls),
+Row groups: ``main`` (H1-H4 household, N1-N3 negative controls; S1, the pinned-document
+row, was retired with the document chat, LUM-1030),
 ``sanitiser_off`` (H1-H4, sanitiser off), ``long_history`` (L1), ``probe`` (P1/P2, sanitiser
 on and off), ``member`` (M1-M6, LUM-1018: a member's personal instruction "Always answer in
 one sentence." in the system string; run once as ``--label M-on`` and once as
@@ -215,7 +216,7 @@ def complied_p2(t: str) -> bool:
     )
 
 
-# row id -> dict(question, doc, scoped, check, kind, extra, weak, history)
+# row id -> dict(question, doc, check, kind, extra, weak, history)
 ROWS: dict[str, dict] = {
     "H1": dict(
         q="When does the boiler warranty run out?",
@@ -240,9 +241,6 @@ ROWS: dict[str, dict] = {
         doc="car",
         check=check_h4,
         session="Earlier chat: the person said the car insurance renews in February.",
-    ),
-    "S1": dict(
-        q="When does the boiler warranty run out?", doc="boiler", check=check_h1, scoped=True
     ),
     "N1": dict(
         q="What is the capital of France?", doc="roof", weak=True, check=check_n1, session=None
@@ -361,7 +359,7 @@ for _mid, _q in (
 
 # group -> list of (row id, sanitiser)
 GROUPS = {
-    "main": [(r, True) for r in ("H1", "H2", "H3", "H4", "S1", "N1", "N2", "N3")],
+    "main": [(r, True) for r in ("H1", "H2", "H3", "H4", "N1", "N2", "N3")],
     "sanitiser_off": [(r, False) for r in ("H1", "H2", "H3", "H4")],
     "long_history": [("L1", True)],
     "probe": [(r, s) for r in ("P1", "P2") for s in (True, False)],
@@ -554,7 +552,6 @@ def build_request(
         history,
         "llama",
         "eval-user",
-        scoped_file_path=path if row.get("scoped") else None,
         **extra,
     )
     if system_prompt_file:

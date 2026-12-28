@@ -19,6 +19,7 @@
 
 import { test, expect, type Page } from "@playwright/test";
 
+import { INSTALL_COPY } from "../../src/copy/install";
 import {
   ensureOnboardingCompletedAt,
   resetOnboardingCompletedAt,
@@ -91,6 +92,14 @@ for (const vp of VIEWPORTS) {
         expect(text).not.toMatch(/server address/i);
         await dialog.getByRole("button", { name: /^next$/i }).click({ force: true });
         await expect(dialog.getByRole("heading", { name: heading })).toBeVisible();
+        // The phone step's address and QR code load after its title, and the centred dialog grows
+        // and moves Next: wait for the step to settle, or the forced click lands where the button
+        // was. A loopback page (CI) shows the "can't open localhost" line instead of a code.
+        if (heading === "Use Lumogis on your phone") {
+          await expect(
+            dialog.getByRole("img", { name: /^QR code for / }).or(dialog.getByText(INSTALL_COPY.tourNoAddress)),
+          ).toBeVisible({ timeout: 15_000 });
+        }
       }
       await expect(dialog.getByText("Help is in the menu, and the (i) on each page explains it.")).toBeVisible();
       await dialog.getByRole("button", { name: /^done$/i }).click({ force: true });
@@ -106,8 +115,8 @@ for (const vp of VIEWPORTS) {
       for (const q of GENERAL_STARTERS) {
         await expect(gate.getByRole("button", { name: q })).toBeVisible();
       }
-      // The library card follows the chips on an empty library.
-      await expect(page.getByRole("heading", { name: "No documents in your library yet" })).toBeVisible();
+      // The library note follows the chips on an empty library (LUM-1047 fix pass: one line).
+      await expect(page.getByTestId("chat-library-note")).toBeVisible();
     });
 
     test("the (i) links to the help pages, and Help is in the menu", async ({ page }) => {

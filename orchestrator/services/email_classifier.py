@@ -3,12 +3,11 @@
 """Local-only classification of incoming mail (LUM-170).
 
 The headline feature of the email connector: every incoming message gets an
-**importance score** plus a **category** from a small fixed taxonomy. Hybrid:
-deterministic rules (List-Unsubscribe / bulk headers, sender domain,
-known-contact membership) as a fast first pass, and — for email signals only —
-the existing local ``process_signal`` LLM pass supplies the residual category
-label. **Cloud LLM is never used on email content**: this module owns the
-on-box-local guard (:func:`require_local_model`) that ``signal_processor`` calls
+**importance score** plus a **category**. This module owns the deterministic
+rules (List-Unsubscribe / bulk headers, keywords, known contacts); the order in
+which they and the on-box model decide is ``email_sorter.sort_mail``. **Cloud LLM
+is never used on email content**: this module also owns the on-box-local guard
+(:func:`require_local_model`) that is called
 before any LLM call for an ``imap`` signal.
 """
 
@@ -19,11 +18,13 @@ from dataclasses import dataclass
 from services import task_models
 
 DEFAULT_SEED_SLUGS: tuple[str, ...] = (
+    "family_personal",
+    "admin",
+    "updates",
+    "promotional_bulk",
     "school",
     "insurance_renewal",
     "bills_finance",
-    "family_personal",
-    "promotional_bulk",
     "other",
 )
 # Back-compat alias (LUM-170 imports/tests). The live taxonomy is now per-user
@@ -78,11 +79,35 @@ def _has_bulk_header(headers: dict[str, str]) -> bool:
     return False
 
 
-def coerce_category(raw: object, taxonomy: frozenset[str] = _DEFAULT_TAXONOMY) -> str:
-    """Map an arbitrary label onto the effective taxonomy; unknown → ``other``."""
-    if isinstance(raw, str) and raw.strip().lower() in taxonomy:
-        return raw.strip().lower()
-    return "other"
+def keyword_category(
+    title: str, sender: str, taxonomy: frozenset[str] = _DEFAULT_TAXONOMY
+) -> str | None:
+    """The built-in label whose words the subject or sender carries."""
+    hay = f"{title or ''} {sender or ''}".lower()
+    for category, words in _CATEGORY_KEYWORDS:
+        if category in taxonomy and any(w in hay for w in words):
+            return category
+    return None
+
+
+def matching_rule(
+    *,
+    title: str,
+    headers: dict[str, str],
+    sender: str,
+    taxonomy: frozenset[str] = _DEFAULT_TAXONOMY,
+    user_rules: tuple = (),
+    body: str = "",
+) -> dict | None:
+    """The first of the user's rules that fits, among those whose category is in ``taxonomy``."""
+    from services.email_taxonomy import match_rule
+
+    for rule in user_rules:
+        if rule.get("category") in taxonomy and match_rule(
+            rule.get("match") or {}, title=title, headers=headers, sender=sender, body=body
+        ):
+            return rule
+    return None
 
 
 def classify_rules(
@@ -101,25 +126,24 @@ def classify_rules(
     filtered to enabled + in-taxonomy), then the built-in confident cases
     (bulk/list → ``promotional_bulk``; subject/sender keyword hint; known
     personal contact → ``family_personal``) — each gated on ``slug in taxonomy``.
-    Returns ``None`` when nothing matches (the guarded LLM pass then supplies the
-    label).
+    Returns ``None`` when nothing matches.
     """
-    if user_rules:
-        from services.email_taxonomy import match_rule
-
-        for rule in user_rules:
-            cat = rule.get("category")
-            if cat in taxonomy and match_rule(
-                rule.get("match") or {}, title=title, headers=headers, sender=sender, body=body
-            ):
-                return cat
+    rule = matching_rule(
+        title=title,
+        headers=headers,
+        sender=sender,
+        taxonomy=taxonomy,
+        user_rules=user_rules,
+        body=body,
+    )
+    if rule:
+        return rule["category"]
 
     if _has_bulk_header(headers) and not known_contact and "promotional_bulk" in taxonomy:
         return "promotional_bulk"
-    hay = f"{title or ''} {sender or ''}".lower()
-    for category, words in _CATEGORY_KEYWORDS:
-        if category in taxonomy and any(w in hay for w in words):
-            return category
+    found = keyword_category(title, sender, taxonomy)
+    if found:
+        return found
     if known_contact and "family_personal" in taxonomy:
         return "family_personal"
     return None
@@ -127,33 +151,17 @@ def classify_rules(
 
 def finalize(
     *,
+    category: str,
     llm_data: dict,
-    title: str,
     headers: dict[str, str],
-    sender: str,
     known_contact: bool,
     threshold: float,
-    taxonomy: frozenset[str] = _DEFAULT_TAXONOMY,
-    user_rules: tuple = (),
-    body: str = "",
 ) -> EmailClassification:
-    """Merge the deterministic rules with the (possibly empty) LLM output.
+    """The category ``sort_mail`` chose, with the importance that goes with it.
 
     ``llm_data`` is ``{}`` when the LLM pass was skipped (cloud/off-box model
-    blocked, or no model) — the result is then rules-only. ``body`` is the
-    extracted plain-text body (LUM-630), passed to body-keyword rules.
+    blocked, or no model).
     """
-    rule_category = classify_rules(
-        title=title,
-        headers=headers,
-        sender=sender,
-        known_contact=known_contact,
-        taxonomy=taxonomy,
-        user_rules=user_rules,
-        body=body,
-    )
-    category = rule_category or coerce_category(llm_data.get("category"), taxonomy)
-
     importance = float(llm_data.get("importance_score", 0.0) or 0.0)
     importance = max(0.0, min(1.0, importance))
     # Cap keyed on the mail *being bulk* (not on the final slug) so bulk mail a

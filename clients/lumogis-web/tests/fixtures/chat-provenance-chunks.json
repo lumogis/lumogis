@@ -1,0 +1,71 @@
+{
+  "entities": {
+    "choices": [
+      {
+        "delta": {},
+        "finish_reason": null,
+        "index": 0
+      }
+    ],
+    "lumogis": {
+      "entities": [
+        {
+          "entity_id": "11111111-1111-4111-9111-111111111111",
+          "text": "Dr. Meier"
+        }
+      ]
+    },
+    "model": "claude",
+    "object": "chat.completion.chunk"
+  },
+  "first": {
+    "choices": [
+      {
+        "delta": {
+          "content": "",
+          "role": "assistant"
+        },
+        "finish_reason": null,
+        "index": 0
+      }
+    ],
+    "lumogis": {
+      "context_citations": [
+        {
+          "chunk_index": 0,
+          "document_id": 5,
+          "file_path": "/mine.pdf",
+          "score": 0.5,
+          "score_kind": "rerank",
+          "snippet": "text",
+          "whose": "yours"
+        },
+        {
+          "chunk_index": 0,
+          "document_id": 6,
+          "file_path": "/house.pdf",
+          "score": 0.5,
+          "score_kind": "rerank",
+          "snippet": "text",
+          "whose": "household"
+        }
+      ],
+      "conversation": {
+        "assistant_message_id": "<assistant_message_id>",
+        "conversation_id": "<conversation_id>",
+        "user_message_id": "<user_message_id>"
+      },
+      "route": {
+        "auto": false,
+        "kept_local_sent": false,
+        "model": "claude",
+        "path": "cloud",
+        "reasons": [
+          "named_model"
+        ]
+      }
+    },
+    "model": "claude",
+    "object": "chat.completion.chunk"
+  }
+}

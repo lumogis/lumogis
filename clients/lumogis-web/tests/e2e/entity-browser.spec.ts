@@ -42,6 +42,22 @@
 // Hide → gone → "Show again". Running P1/P2 against a live stack is deferred to
 // promotion (needs smoke credentials; web-e2e.yml runs on PRs to main).
 
+// LUM-196 (Connections, map on request): which entries connect, which items count, Hide,
+// delete and the same answer in every graph mode are computed by the server and proven
+// against real Postgres in orchestrator/tests/integration/test_entity_connections_live.py
+// (vacuous-test principle). The mocks here only prove the page renders the rows, the map
+// toggle follows the shell's graph flag, the phone shows no map, and a link navigates.
+
+// LUM-968 (split an entry that is really two): which mentions are suggested together,
+// that only the owner can split, that exactly the chosen mentions move, that a re-read
+// keeps them where the split put them, the "not the same" pair and the graph following
+// at reconcile are all computed on the server and proven in
+// orchestrator/tests/integration/test_entity_split_live.py (L1-L14) and
+// test_graph_entity_split_falkordb_live.py (F1-F5); the grouping rules are in
+// orchestrator/tests/test_entity_split_grouping.py (vacuous-test principle). The mock
+// here only drives the flow: menu → groups → tick → name → Split → success line and
+// link. The menu item is absent on another member's entry.
+
 import { test, expect, type Page, type Route } from "@playwright/test";
 
 import {
@@ -65,6 +81,8 @@ interface State {
   kindClashWith?: string;
   /** Request bodies the PATCH mock received, in order. */
   patches?: Array<Record<string, unknown>>;
+  /** What GET …/connections answers for the member's own entry (LUM-196); empty by default. */
+  connections?: Array<Record<string, unknown>>;
 }
 
 const ZERO_COUNTS = { person: 0, org: 0, project: 0, concept: 0, other: 0 };
@@ -110,7 +128,7 @@ function json(route: Route, status: number, body: unknown): Promise<void> {
 }
 
 async function mockKg(page: Page, state: State): Promise<void> {
-  await page.route("**/api/v1/memory/search**", (route) =>
+  await page.route("**/api/v1/documents/search**", (route) =>
     json(route, 200, { hits: [], degraded: false, reason: null }),
   );
   await page.route("**/api/v1/kg/**", async (route) => {
@@ -175,7 +193,13 @@ async function mockKg(page: Page, state: State): Promise<void> {
         total: 0,
       });
     }
-    if (path.endsWith("/related")) return json(route, 200, { related: [] });
+    if (path === `/api/v1/kg/entities/${OWN_ID}/connections`) {
+      const connections = state.connections ?? [];
+      return json(route, 200, { connections, total: connections.length, truncated: false });
+    }
+    if (path.endsWith("/connections")) {
+      return json(route, 200, { connections: [], total: 0, truncated: false });
+    }
 
     if (path === `/api/v1/kg/entities/${OWN_ID}`) {
       if (method === "PATCH") {
@@ -445,6 +469,103 @@ async function mockDelete(page: Page, state: State, ds: DeleteState): Promise<vo
   });
 }
 
+const SPLIT_NEW_ID = "44444444-4444-4444-8444-444444444444";
+
+interface SplitState {
+  bodies: Array<{ path: string; body: unknown }>;
+}
+
+/** LUM-968: layered over mockKg (registered later, so it runs first and falls back). */
+async function mockSplit(page: Page, state: State, ss: SplitState): Promise<void> {
+  await page.route("**/api/v1/kg/**", async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname;
+    const mention = (id: number, title: string) => ({
+      kind: "document",
+      ref_id: String(id),
+      title,
+      mentioned_at: "2026-11-12T10:00:00Z",
+      relation_id: id,
+    });
+    if (path === `/api/v1/kg/entities/${OWN_ID}/split-suggestions`) {
+      return json(route, 200, {
+        groups: [
+          {
+            items: [mention(11, "Acme invoice.pdf"), mention(12, "Acme contract.pdf")],
+            co_mentioned: ["Acme"],
+            first_at: "2026-10-01T10:00:00Z",
+            last_at: "2026-11-12T10:00:00Z",
+          },
+        ],
+        ungrouped: [mention(31, "Letter.pdf")],
+        total: 3,
+        truncated: false,
+      });
+    }
+    if (path === `/api/v1/kg/entities/${OWN_ID}/split` && req.method() === "POST") {
+      ss.bodies.push({ path, body: req.postDataJSON() });
+      state.ownVersion += 1;
+      return json(route, 200, {
+        original: ownCard(state),
+        new: { ...ownCard(state), entity_id: SPLIT_NEW_ID, name: "Dr. Meier (clinic)", version: 1 },
+        moved: 2,
+        shared_copy: false,
+        search_ready: true,
+      });
+    }
+    return route.fallback();
+  });
+}
+
+const CONN_ID = "55555555-5555-4555-8555-555555555555";
+
+const TWO_CONNECTIONS = [
+  {
+    entity_id: OTHER_ID,
+    name: "Garage Club",
+    type: "ORG",
+    kind: "org",
+    shared: { document: 2, chat: 1, note: 0 },
+    total_shared: 3,
+    last_shared_at: "2026-12-03T10:00:00Z",
+    examples: [
+      { kind: "document", ref_id: DOC_ID, title: "Meeting notes.pdf", shared_at: "2026-12-03T10:00:00Z" },
+      { kind: "chat", ref_id: "s-1", title: "Trip planning", shared_at: "2026-12-01T10:00:00Z" },
+    ],
+  },
+  {
+    entity_id: CONN_ID,
+    name: "Anna Berg",
+    type: "PERSON",
+    kind: "person",
+    shared: { document: 1, chat: 0, note: 0 },
+    total_shared: 1,
+    last_shared_at: "2026-11-20T10:00:00Z",
+    examples: [
+      { kind: "document", ref_id: DOC_ID, title: "Meeting notes.pdf", shared_at: "2026-11-20T10:00:00Z" },
+    ],
+  },
+];
+
+/** LUM-196: the shell flag that gates "Show as map" (registered after the real login). */
+async function mockShell(page: Page, graphOn: boolean): Promise<void> {
+  await page.route("**/api/v1/me/shell", (route) =>
+    json(route, 200, {
+      email_connected: false,
+      can_act: false,
+      pending_approvals: 0,
+      voice_available: false,
+      online_ai_allowed: false,
+      knowledge_graph_on: graphOn,
+      web_search_available: false,
+      feeds_on: false,
+      paperless_on: false,
+      mailbox_count: 0,
+      account_label: null,
+    }),
+  );
+}
+
 const VIEWPORTS = [
   { name: "desktop", size: { width: 1280, height: 800 } },
   { name: "mobile", size: { width: 390, height: 844 } },
@@ -473,6 +594,95 @@ for (const vp of VIEWPORTS) {
       await expect(page.getByText("Mentioned in 1 note")).toBeVisible({ timeout: 15_000 });
       await expect(page.getByRole("link", { name: "Falcon kickoff" })).toHaveAttribute("href", "/capture/cap-1");
     });
+
+    test("Connections lists the entries that appear together and links to them", async ({
+      page,
+    }) => {
+      await mockKg(page, {
+        ownName: "Dr. Meier",
+        ownAliases: [],
+        ownVersion: 1,
+        empty: false,
+        connections: TWO_CONNECTIONS,
+      });
+      await mockShell(page, false);
+      await loginWithSmokeCredentials(page);
+      await page.goto(`/entities/${OWN_ID}`);
+      const section = page.getByTestId("entity-connections");
+      await expect(section.getByRole("heading", { name: "Connections" })).toBeVisible({
+        timeout: 15_000,
+      });
+      await expect(section.getByTestId("connection-row")).toHaveCount(2);
+      await expect(section.getByText(/Together in 2 documents and 1 chat/)).toBeVisible();
+      await expect(section.getByRole("link", { name: "Trip planning" })).toHaveAttribute(
+        "href",
+        "/chat/s-1",
+      );
+      await section.getByRole("link", { name: "Anna Berg" }).click();
+      await expect(page).toHaveURL(new RegExp(`/entities/${CONN_ID}$`));
+    });
+
+    if (vp.name === "desktop") {
+      test("Show as map draws the connections when the knowledge graph is on", async ({ page }) => {
+        await mockKg(page, {
+          ownName: "Dr. Meier",
+          ownAliases: [],
+          ownVersion: 1,
+          empty: false,
+          connections: TWO_CONNECTIONS,
+        });
+        await mockShell(page, true);
+        await loginWithSmokeCredentials(page);
+        await page.goto(`/entities/${OWN_ID}`);
+        const button = page.getByRole("button", { name: "Show as map" });
+        await expect(button).toBeVisible({ timeout: 15_000 });
+        await expect(page.getByTestId("graph-off-hint")).toHaveCount(0);
+        await button.click();
+        const map = page.getByTestId("connections-map");
+        await expect(map).toBeVisible();
+        await expect(map.getByRole("link")).toHaveCount(2);
+        // Click the dot: the centre of the link's box can fall in the gap between the dot and its
+        // label (a point straight above or below the centre), where a real click misses too.
+        await map.getByRole("link", { name: /^Anna Berg:/ }).locator("circle").click();
+        await expect(page).toHaveURL(new RegExp(`/entities/${CONN_ID}$`));
+      });
+
+      test("with the knowledge graph off there is no map button, only the hint", async ({ page }) => {
+        await mockKg(page, {
+          ownName: "Dr. Meier",
+          ownAliases: [],
+          ownVersion: 1,
+          empty: false,
+          connections: TWO_CONNECTIONS,
+        });
+        await mockShell(page, false);
+        await loginWithSmokeCredentials(page);
+        await page.goto(`/entities/${OWN_ID}`);
+        await expect(page.getByTestId("graph-off-hint")).toBeVisible({ timeout: 15_000 });
+        await expect(page.getByRole("button", { name: "Show as map" })).toHaveCount(0);
+        await expect(page.getByTestId("connection-row")).toHaveCount(2);
+      });
+    } else {
+      test("the phone lists connections without a map and does not overflow", async ({ page }) => {
+        await mockKg(page, {
+          ownName: "Dr. Meier",
+          ownAliases: [],
+          ownVersion: 1,
+          empty: false,
+          connections: TWO_CONNECTIONS,
+        });
+        await mockShell(page, true);
+        await loginWithSmokeCredentials(page);
+        await page.goto(`/entities/${OWN_ID}`);
+        await expect(page.getByTestId("connection-row")).toHaveCount(2, { timeout: 15_000 });
+        await expect(page.getByRole("button", { name: "Show as map" })).toBeHidden();
+        await expect(page.getByTestId("connections-map")).toHaveCount(0);
+        const overflow = await page.evaluate(
+          () => document.documentElement.scrollWidth <= window.innerWidth,
+        );
+        expect(overflow).toBe(true);
+      });
+    }
 
     test("zero state when Lumogis has learned nothing", async ({ page }) => {
       await mockKg(page, { ownName: "Dr. Meier", ownAliases: [], ownVersion: 1, empty: true });
@@ -522,7 +732,10 @@ for (const vp of VIEWPORTS) {
         "href",
         `/documents/${DOC_ID}`,
       );
-      await expect(page.getByRole("link", { name: /Trip planning/ })).toHaveCount(0);
+      await expect(page.getByRole("link", { name: /Trip planning/ })).toHaveAttribute(
+        "href",
+        "/chat/s-1",
+      );
 
       // Owner renames; the entry page shows the new name, the old one is kept.
       await page.getByRole("button", { name: "Edit names" }).click();
@@ -653,6 +866,56 @@ for (const vp of VIEWPORTS) {
       expect(ms.bodies[1]!.body).toMatchObject({ to_entity_id: THIRD_ID, relation_ids: [7] });
       await page.goto(`/entities/${THIRD_ID}`);
       await expect(page.getByRole("link", { name: "Letter.pdf" })).toBeVisible({ timeout: 15_000 });
+    });
+
+    test("LUM-968 owner splits an entry into two; another member's entry has no split item", async ({
+      page,
+    }) => {
+      const state: State = {
+        ownName: "Dr. Meier",
+        ownAliases: ["Dr. M."],
+        ownVersion: 4,
+        empty: false,
+        patches: [],
+      };
+      const ss: SplitState = { bodies: [] };
+      await mockKg(page, state);
+      await mockSplit(page, state, ss);
+      await loginWithSmokeCredentials(page);
+      await page.goto(`/entities/${OWN_ID}`);
+      await expect(page.getByRole("heading", { level: 1, name: "Dr. Meier" })).toBeVisible({
+        timeout: 15_000,
+      });
+
+      await page.getByRole("button", { name: /^This is wrong…/ }).click();
+      await page.getByRole("menuitem", { name: "These are two different…" }).click();
+      const dialog = page.getByRole("dialog");
+      await expect(dialog.getByText("With Acme")).toBeVisible();
+      await dialog.getByRole("switch", { name: /Belongs to the new entry/ }).click();
+      await expect(dialog.getByRole("checkbox", { name: "Acme invoice.pdf" })).toBeChecked();
+      await dialog.getByRole("button", { name: "Next" }).click();
+      await dialog.getByLabel("Name of the new entry").fill("Dr. Meier (clinic)");
+      await dialog.getByRole("button", { name: "Split" }).click();
+      await expect(page.getByRole("dialog")).toHaveCount(0, { timeout: 15_000 });
+      expect(ss.bodies[0]!.body).toEqual({
+        version: 4,
+        name: "Dr. Meier (clinic)",
+        relation_ids: [11, 12],
+        other_names: [],
+        remove_from_original: [],
+      });
+      const done = page.getByTestId("entity-split-done");
+      await expect(done).toContainText("Split off “Dr. Meier (clinic)”");
+      await expect(done.getByRole("link", { name: "Open the new entry" })).toHaveAttribute(
+        "href",
+        `/entities/${SPLIT_NEW_ID}`,
+      );
+
+      await page.goto(`/entities/${OTHER_ID}`);
+      await expect(page.getByRole("heading", { level: 1, name: "Garage Club" })).toBeVisible({
+        timeout: 15_000,
+      });
+      await expect(page.getByRole("button", { name: /^This is wrong…/ })).toHaveCount(0);
     });
 
     test("LUM-966 P1 owner deletes an entry, sees what Lumogis won't learn, removes the name", async ({

@@ -84,6 +84,14 @@ async function installMocks(page: Page): Promise<{ posts: { path: string; body: 
     const path = new URL(req.url()).pathname;
     const json = (status: number, body: unknown) =>
       route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
+    if (req.method() === "GET" && path.endsWith("/findings.csv")) {
+      return route.fulfill({
+        status: 200,
+        contentType: "text/csv; charset=utf-8",
+        headers: { "X-Lumogis-Export-Rows": "1" },
+        body: "id,kind\r\n1,file_untracked\r\n",
+      });
+    }
     if (req.method() === "GET" && path.endsWith("/findings")) {
       return json(200, { findings: removed ? [] : [finding()], next_cursor: null });
     }
@@ -119,6 +127,12 @@ async function flows(page: Page): Promise<void> {
   // The counts and the list.
   await expect(page.getByRole("button", { name: "All (1)" })).toBeVisible();
   await expect(page.getByTestId("finding-1")).toContainText(STRAY);
+
+  // Download CSV: the browser saves a file named for the day (its contents are proved by
+  // pytest; only the download plumbing is asserted here).
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download CSV" }).click();
+  expect((await download).suggestedFilename()).toMatch(/^lumogis-data-check-\d{4}-\d{2}-\d{2}\.csv$/);
 
   // Remove: nothing is sent until the dialog is confirmed.
   await page.getByTestId("finding-1").getByRole("button", { name: "Remove" }).click();

@@ -14,13 +14,14 @@ import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { ChevronDown } from "lucide-react";
 import { useAuth } from "../../auth/AuthProvider";
-import { describeMailboxSaveFailure } from "./mailboxSaveMessage";
+import { describeMailboxSaveFailure, describeMailboxTestFailure } from "./mailboxSaveMessage";
 import { describeSendOptInFailure, SEND_OPT_IN_PREFIX } from "./sendOptInMessage";
 import {
   createEmailSource,
   listEmailProviders,
   putImapCredentials,
   setEmailSmtp,
+  setMailboxFolder,
   testEmailSource,
   type EmailProbeResponse,
   type ImportScope,
@@ -28,6 +29,8 @@ import {
   type ProviderInfo,
 } from "../../api/emailSources";
 import { getTaxonomy, putTaxonomy } from "../../api/meEmailLabels";
+import { safeHttpUrl } from "../../util/safeHttpUrl";
+import { labelSlug } from "../me/labelSlug";
 import { OAuthDevicePanel } from "./OAuthDevicePanel";
 
 const LABEL_RE = /^[a-z0-9_-]{1,64}$/;
@@ -51,14 +54,6 @@ const OTHER: ProviderInfo = {
   disabled_reason: null,
   notes: "Enter your provider's IMAP host manually.",
 };
-
-function slugify(name: string): string {
-  return name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 64);
-}
 
 // LUM-644 (app-password) / LUM-691 (OAuth parity) — shared "how much history to
 // import" fieldset. Both connect paths write to the SAME top-level form state,
@@ -188,8 +183,12 @@ export function EmailMailboxSetupForm({ onCreated }: { onCreated?: () => void })
     };
   }, [client]);
 
+  // The inbox is where unsorted mail is, not a label.
   const seedFolders = useMemo(
-    () => (probe?.folders ?? []).filter((f) => !f.hidden),
+    () =>
+      (probe?.folders ?? []).filter(
+        (f) => !f.hidden && f.role !== "inbox" && f.name.toUpperCase() !== "INBOX",
+      ),
     [probe],
   );
 
@@ -233,7 +232,7 @@ export function EmailMailboxSetupForm({ onCreated }: { onCreated?: () => void })
       for (const f of result.folders) if (!f.hidden) sel[f.name] = f.selected;
       setSelectedFolders(sel);
       if (!result.ok && !result.proxy_unverified) {
-        setTestError(result.error ?? "Couldn't connect to this mailbox.");
+        setTestError(describeMailboxTestFailure(result.error));
       }
     } catch (err) {
       // LUM-770: the same defect as the submit catch below, in the same form,
@@ -318,8 +317,14 @@ export function EmailMailboxSetupForm({ onCreated }: { onCreated?: () => void })
         const seen = new Set<string>();
         const categories = seedFolders
           .filter((f) => selectedFolders[f.name])
-          .map((f, i) => ({ slug: slugify(f.name), label: f.name, enabled: true, sort: i }))
-          .filter((c) => c.slug.length > 0)
+          // The server's rule for internal names; one bad name refuses the whole batch.
+          .map((f, i) => ({
+            slug: labelSlug(f.name, []),
+            label: f.name,
+            enabled: true,
+            sort: i,
+            parent: "admin",
+          }))
           .filter((c) => {
             if (existing.has(c.slug) || seen.has(c.slug)) return false;
             seen.add(c.slug);
@@ -328,6 +333,18 @@ export function EmailMailboxSetupForm({ onCreated }: { onCreated?: () => void })
         if (categories.length > 0) {
           try {
             await putTaxonomy(client, { categories });
+            // Each label uses the folder it was made from, so that Lumogis
+            // doesn't ask about it later.
+            for (const c of categories) {
+              try {
+                await setMailboxFolder(client, created.source_id, c.slug, {
+                  path: c.label,
+                  existing: true,
+                });
+              } catch {
+                // Too many at once: that folder is asked about when it is needed.
+              }
+            }
           } catch {
             // Labels are non-blocking: the mailbox is connected regardless.
           }
@@ -516,7 +533,7 @@ export function EmailMailboxSetupForm({ onCreated }: { onCreated?: () => void })
               <li key={i}>{s}</li>
             ))}
           </ol>
-          {provider.app_password_url ? (
+          {safeHttpUrl(provider.app_password_url) ? (
             <a
               className="text-accent-text underline-offset-4 hover:underline"
               href={provider.app_password_url}
@@ -624,8 +641,8 @@ export function EmailMailboxSetupForm({ onCreated }: { onCreated?: () => void })
             Use my folder names as a starting point
           </Label>
           <p className="m-0 text-sm text-muted-foreground">
-            These are <strong>Lumogis labels</strong> — Lumogis's own view. Editing them
-            won't change your mailbox.
+            These become labels in Admin. Adding them changes nothing in your mailbox. If you
+            let Lumogis file Admin mail, it uses your folders of the same names.
           </p>
           {seedLabels
             ? seedFolders.map((f: ProbeFolder) => (

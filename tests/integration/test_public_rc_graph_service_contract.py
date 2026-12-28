@@ -5,11 +5,11 @@
 from __future__ import annotations
 
 import os
-import uuid
 
 import httpx
 import pytest
-
+from _graph_tool import graph_auth_headers
+from _graph_tool import graph_query_envelope
 from _reachability import skip_unless_reachable
 
 pytestmark = pytest.mark.integration
@@ -20,15 +20,6 @@ def _graph_base_url() -> str:
     if health.endswith("/health"):
         return health[: -len("/health")]
     return os.environ.get("LUMOGIS_GRAPH_BASE_URL", "http://127.0.0.1:18001").strip().rstrip("/")
-
-
-def _graph_query_envelope(arguments: dict) -> dict:
-    return {
-        "contract_version": "1.0",
-        "tool": "graph.query",
-        "arguments": arguments,
-        "meta": {"user": "default", "request_id": f"rc-{uuid.uuid4().hex[:8]}"},
-    }
 
 
 @pytest.mark.public_rc
@@ -67,14 +58,6 @@ def test_graph_capabilities_v1_manifest():
     assert invoke.get("path") == "/tools/query_graph"
 
 
-def _graph_auth_headers() -> dict[str, str]:
-    """Bearer when GRAPH_WEBHOOK_SECRET is set; else rely on KG_ALLOW_INSECURE_WEBHOOKS."""
-    secret = os.environ.get("GRAPH_WEBHOOK_SECRET", "").strip()
-    if secret:
-        return {"Authorization": f"Bearer {secret}"}
-    return {}
-
-
 @pytest.mark.public_rc
 def test_graph_query_graph_v1_invoke_envelope():
     """Live KG invoke returns the v1 response envelope (ok+output or ok+error)."""
@@ -83,10 +66,8 @@ def test_graph_query_graph_v1_invoke_envelope():
     with httpx.Client(timeout=30.0) as c:
         r = c.post(
             f"{base}/tools/query_graph",
-            json=_graph_query_envelope(
-                {"mode": "ego", "entity": "Alice", "user_id": "default"}
-            ),
-            headers=_graph_auth_headers(),
+            json=graph_query_envelope({"mode": "ego", "entity": "Alice", "user_id": "default"}),
+            headers=graph_auth_headers(),
         )
     assert r.status_code == 200
     body = r.json()

@@ -24,7 +24,14 @@ export function docUrl(path: string, anchor?: string): string {
 }
 
 export const HELP_START_URL = docUrl("docs/help.md");
+export const GPU_SETUP_DOCS_URL = docUrl("docs/guides/gpu-setup.md", "switch-the-card-on");
 export const SIGN_IN_DOC_URL = docUrl("docs/deployment/quickstart.md", "sign-in");
 export const KG_DOCS_URL = docUrl("docs/deployment/quickstart.md", "turn-on-the-knowledge-graph");
+export const WEB_SEARCH_DOCS_URL = docUrl("docs/deployment/quickstart.md", "turn-on-web-search");
+export const HOME_ASSISTANT_DOCS_URL = docUrl("docs/guides/home-assistant.md");
+export const TEXT_CLEANER_DOCS_URL = docUrl("docs/deployment/quickstart.md", "turn-on-the-text-cleaner");
+export const ONLINE_CLEANED_DOCS_URL = docUrl("docs/guides/online-ai-cleaned.md");
 export const SECURE_ADDRESS_DOCS_URL = docUrl("docs/deployment/remote-access.md", "secure-address-at-home");
+export const SHARE_IPHONE_DOC_URL = docUrl("docs/guides/share-to-lumogis.md", "iphone-and-ipad");
+export const SHARE_BROWSER_DOC_URL = docUrl("docs/guides/share-to-lumogis.md", "computer-browser");
 export const REMOTE_ACCESS_DOC_URL = docUrl("docs/deployment/remote-access.md");

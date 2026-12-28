@@ -3,7 +3,7 @@
 // Copyright (C) 2026 Proptagon Pty Ltd
 /** Run after `npm run build` to assert Phase 3A+3B(+4D) static artefacts exist. */
 
-import {existsSync, readFileSync} from "node:fs";
+import {existsSync, readdirSync, readFileSync} from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import {fileURLToPath} from "node:url";
@@ -72,9 +72,19 @@ if (!/["']?url["']?\s*:\s*["']assets\/[^"']+\.js["']/.test(swJs)) {
   ok = false;
 }
 
+/** WEB-005: `build.sourcemap: "hidden"`: no shipped script or stylesheet may point at a source map. */
+const assetsDir = path.join(distDir, "assets");
+const bundles = existsSync(assetsDir) ? readdirSync(assetsDir).map((f) => `assets/${f}`) : [];
+for (const rel of ["sw.js", ...bundles].filter((f) => /\.(js|css)$/.test(f))) {
+  if (/[#@] sourceMappingURL=(?!data:)\S+\s*(\*\/)?\s*$/.test(readFileSync(path.join(distDir, rel), "utf8"))) {
+    console.error(`dist/${rel}: points at a source map (build.sourcemap must be "hidden")`);
+    ok = false;
+  }
+}
+
 if (!ok) process.exit(1);
 console.log(
   "PWA dist check OK:",
   req.map((r) => `dist/${r}`).join(", "),
-  "+ Phase 4D listeners, no runtimeCaching, + non-empty precache",
+  "+ Phase 4D listeners, no runtimeCaching, + non-empty precache, no source map links",
 );

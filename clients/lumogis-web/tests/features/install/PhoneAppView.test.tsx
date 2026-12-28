@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiClient } from "../../../src/api/client";
 import { AccessTokenStore } from "../../../src/api/tokens";
 import { AuthProvider } from "../../../src/auth/AuthProvider";
+import { INSTALL_COPY } from "../../../src/copy/install";
 import { PhoneAppView } from "../../../src/features/install/PhoneAppView";
 import { SettingsHeadingContext } from "../../../src/features/settings/settingsHeading";
 import { jsonResponse } from "../../helpers/jsonResponse";
@@ -92,7 +93,7 @@ describe("PhoneAppView with the real address hook", () => {
     await screen.findByText(/couldn't find this computer's address/);
     await new Promise((r) => setTimeout(r, 50));
     expect(detects(s.calls)).toBe(1);
-    expect(screen.getByRole("textbox")).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: INSTALL_COPY.formLabel })).toBeInTheDocument();
 
     await userEvent.setup().click(screen.getByRole("button", { name: "Look again" }));
     await waitFor(() => expect(detects(s.calls)).toBe(2));
@@ -118,12 +119,12 @@ describe("PhoneAppView with the real address hook", () => {
     await waitFor(() => expect(detects(s.calls)).toBe(1));
     await screen.findByText(/couldn't find this computer's address/);
 
-    await user.type(screen.getByRole("textbox"), "192.168.1.60");
+    await user.type(screen.getByRole("textbox", { name: INSTALL_COPY.formLabel }), "192.168.1.60");
     await user.click(screen.getByRole("button", { name: "Save" }));
     await screen.findByRole("img", { name: "QR code for http://192.168.1.60" });
     await user.click(screen.getByRole("button", { name: "Use a different address" }));
     await user.click(screen.getByRole("button", { name: "Forget this address" }));
-    await screen.findByRole("textbox");
+    await screen.findByRole("textbox", { name: INSTALL_COPY.formLabel });
     await new Promise((r) => setTimeout(r, 100));
     expect(detects(s.calls)).toBe(1);
   });
@@ -131,7 +132,7 @@ describe("PhoneAppView with the real address hook", () => {
   it("Core says detection cannot work here: no detect at all, and no Look again", async () => {
     const s = server(ADMIN, { ...NULL_STATUS, detection_unavailable_reason: "docker_desktop" });
     mount(s);
-    await screen.findByRole("textbox");
+    await screen.findByRole("textbox", { name: INSTALL_COPY.formLabel });
     await new Promise((r) => setTimeout(r, 50));
     expect(detects(s.calls)).toBe(0);
     expect(screen.queryByRole("button", { name: "Look again" })).toBeNull();
@@ -141,7 +142,7 @@ describe("PhoneAppView with the real address hook", () => {
     seedSignedInDevice("u2");
     const s = server(MEMBER, NULL_STATUS);
     mount(s);
-    await screen.findByRole("textbox");
+    await screen.findByRole("textbox", { name: INSTALL_COPY.formLabel });
     await new Promise((r) => setTimeout(r, 50));
     expect(s.calls.some((c) => c.includes("/admin/"))).toBe(false);
   });
@@ -159,7 +160,7 @@ describe("PhoneAppView with the real address hook", () => {
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Phone app" })));
     unmount();
     mount(server(ADMIN, NULL_STATUS));
-    await screen.findByRole("textbox");
+    await screen.findByRole("textbox", { name: INSTALL_COPY.formLabel });
     expect(document.activeElement).not.toBe(screen.getByRole("heading", { name: "Phone app" }));
   });
 });

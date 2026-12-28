@@ -27,14 +27,17 @@ from models.api_v1 import AdminDiagnosticsFoundationToolCatalog
 from models.api_v1 import AdminDiagnosticsResponse
 from models.api_v1 import AdminDiagnosticsSpeechToText
 from models.api_v1 import AdminDiagnosticsStoreItem
+from models.api_v1 import AdminDiagnosticsStructuredCount
 from models.api_v1 import AdminDiagnosticsTask
 from models.api_v1 import AdminDiagnosticsTaskEntry
+from models.api_v1 import AdminDiagnosticsTextToSpeech
 from models.api_v1 import AdminDiagnosticsTools
 from models.api_v1 import AdminDiagnosticsWarning
 from services.capability_registry import CapabilityRegistry
 
 import config
 from services import me_tools_catalog as me_tools_catalog_svc
+from services import structured_output
 from services import task_models
 
 _log = logging.getLogger(__name__)
@@ -83,7 +86,7 @@ def _mcp_flags() -> tuple[bool, bool]:
     try:
         import mcp_server as _mcp_server
 
-        mcp_enabled = _mcp_server.mcp is not None
+        mcp_enabled = _mcp_server.is_serving()
     except Exception:
         mcp_enabled = False
     mcp_auth_required = bool(os.environ.get("MCP_AUTH_TOKEN", "").strip())
@@ -280,6 +283,40 @@ def _speech_to_text_block() -> AdminDiagnosticsSpeechToText:
     )
 
 
+def _text_to_speech_block() -> AdminDiagnosticsTextToSpeech:
+    """Home-voice readiness slice (LUM-1042); never raises.
+
+    A bad ``TTS_*`` setting reads as ``model_state: failed`` (logged once, by name).
+    """
+    from services import stt_model_readiness
+
+    try:
+        bk = config.get_tts_backend()
+        if bk == "none":
+            return AdminDiagnosticsTextToSpeech(backend="none", speak_available=False)
+        model = config.get_tts_model()
+        voice = config.get_tts_voice()
+        adapter = config.get_text_to_speech()
+    except RuntimeError as exc:
+        config._tts_config_error_once(config.tts_config_error_env(exc))
+        return AdminDiagnosticsTextToSpeech(
+            backend="none", speak_available=False, model_state="failed"
+        )
+    ok = False
+    try:
+        ok = bool(adapter and adapter.ping())
+    except Exception:
+        ok = False
+    model_state = stt_model_readiness.TTS.state()
+    return AdminDiagnosticsTextToSpeech(
+        backend=bk,
+        speak_available=ok and model_state in ("ready", "not_applicable"),
+        model=model,
+        voice=voice,
+        model_state=model_state,
+    )
+
+
 def _tasks_block(
     admin_user_id: str,
 ) -> tuple[list[AdminDiagnosticsTask], list[AdminDiagnosticsWarning]]:
@@ -312,10 +349,14 @@ def _tasks_block(
                         AdminDiagnosticsTaskEntry(model=e.model, skip_reason=e.skip_reason)
                         for e in exp.entries
                     ],
-                    default_model=spec.default,
+                    default_model=task_models.code_default(spec),
                     resolved_model=resolved,
                     resolved_from=exp.resolved_from,
                     default_skip_reason=exp.default_skip_reason,
+                    structured_output=[
+                        AdminDiagnosticsStructuredCount(**row)
+                        for row in structured_output.counts_for_task(spec.name)
+                    ],
                 )
             )
         return rows, []
@@ -447,6 +488,7 @@ def build_admin_diagnostics_response(
         foundation_signals=foundation_signals,
         warnings=warnings,
         speech_to_text=_speech_to_text_block(),
+        text_to_speech=_text_to_speech_block(),
         inbox=inbox,
         tasks=tasks,
     )

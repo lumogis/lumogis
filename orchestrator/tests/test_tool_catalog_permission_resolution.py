@@ -97,6 +97,7 @@ def test_capability_row_resolves_permission_connector(monkeypatch) -> None:
             license_mode=CapabilityLicenseMode.COMMUNITY,
             input_schema={"type": "object"},
             output_schema={"type": "object"},
+            is_write=False,
         )
 
     m = CapabilityManifest(

@@ -124,6 +124,13 @@ class VectorStore(Protocol):
         """
         ...
 
+    def set_payload(self, collection: str, payload: dict, filter: dict) -> None:
+        """Merge *payload* into every point matching *filter*; other fields stay.
+
+        A no-op when nothing matches or the collection does not exist.
+        """
+        ...
+
     def count(self, collection: str) -> int:
         """Return the number of vectors in the collection."""
         ...
@@ -132,7 +139,8 @@ class VectorStore(Protocol):
         """Return the number of points matching a payload filter dict.
 
         filter format: {"must": [{"key": "field", "match": {"value": "x"}}]}
-        (same shape as :meth:`delete_where`). Returns 0 if no points match.
+        (same shape as :meth:`delete_where`). Returns 0 if no points match, or if the
+        collection does not exist. An unreachable or failing store still raises.
 
         Used by the admin unshare path (LUM-584) to verify a share's Qdrant
         mirror is actually gone after teardown — the shared delete primitive

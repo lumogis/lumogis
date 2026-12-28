@@ -46,6 +46,7 @@ from pydantic import model_validator
 from rate_limit import RequestRateLimiter
 from services.imap_source_url import normalize_imap_host
 from services.outbound_http_url import validate_outbound_connector_base_url
+from services.outbound_http_url import validate_outbound_host
 from services.signal_source_detection import detect_signal_source
 from visibility import visible_filter
 
@@ -131,10 +132,10 @@ class EmailSourceRequest(BaseModel):
                 raise ValueError("import_before must be >= import_since")
         elif self.import_since is not None or self.import_before is not None:
             raise ValueError("import_since/import_before are only valid for custom scope")
-        # Import scopes apply to the metadata poll path only. Full-ingest sources
-        # use the separate _poll_email_ingest_source path (no seeding/backfill), so
-        # explicit dates there are a misuse; a plain full_ingest create ignores the
-        # scope (see create route — import_state stays NULL for full-ingest).
+        # A mailbox created with full_ingest has no seeding/backfill, so explicit
+        # dates there are a misuse; a plain full_ingest create ignores the scope (see
+        # create route — import_state stays NULL). A mailbox switched to full messages
+        # later carries its import on.
         if self.full_ingest and (self.import_since is not None or self.import_before is not None):
             raise ValueError("import date range is not supported with full_ingest")
         return self
@@ -147,6 +148,8 @@ class EmailOrganizeUpdate(BaseModel):
     organize_label: bool = False
     organize_folder: bool = False
     organize_folder_categories: list[str] = Field(default_factory=list)
+    # Omitted or null = every category is labelled.
+    organize_label_categories: Optional[list[str]] = None
     apply_to_existing: bool = False
     # LUM-729. Defaulting FALSE is the contract, not a convenience: the gate is
     # only meaningful if an unaware client is refused. What the server can
@@ -157,12 +160,19 @@ class EmailOrganizeUpdate(BaseModel):
 
     @model_validator(mode="after")
     def _validate(self) -> "EmailOrganizeUpdate":
-        # 'other' (protected catch-all) is never folder-sorted; silently drop it.
+        # 'other' (protected catch-all) is never folder-sorted; silently drop it, also as
+        # "other/*". A plain slug means exactly it, "admin/*" all of a category.
         self.organize_folder_categories = [
-            c for c in self.organize_folder_categories if c and c != "other"
+            c
+            for c in self.organize_folder_categories
+            if c and c.removesuffix("/*") not in ("", "other")
         ][:64]
         if self.organize_folder_categories and not self.organize_folder:
             raise ValueError("organize_folder_categories require organize_folder=true")
+        if not self.organize_label:
+            self.organize_label_categories = None
+        elif self.organize_label_categories is not None:
+            self.organize_label_categories = [c for c in self.organize_label_categories if c][:64]
         return self
 
 
@@ -295,10 +305,10 @@ def _paperless_overlap_matches(user_id: str) -> list[dict]:
 #: outbound work), the same per-user key, the same window.
 _source_detect_limiter = RequestRateLimiter(max_requests=10, window_seconds=60.0)
 
-#: Source types this route creates. Deliberately the same set the web surface
+#: Source types this route creates, and calendars. Deliberately the same set the web surface
 #: lists (`MANAGED_TYPES` in `SourcesView.tsx`) so "what the cap counts" and
 #: "what the screen shows" cannot drift apart.
-_CAPPED_SOURCE_TYPES = ("paperless", "rss", "page")
+_CAPPED_SOURCE_TYPES = ("paperless", "rss", "page", "caldav")
 
 _DEFAULT_SOURCE_CAP = 100
 
@@ -318,7 +328,7 @@ def _source_cap() -> int:
 
 
 def _source_count(user_id: str) -> int:
-    """Count the caller's rows **of the types this route creates**.
+    """Count the caller's rows **of the types the sources page shows**.
 
     IMAP mailboxes are excluded (owner decision 2026-08-23). They are created by
     `POST /me/email-sources`, which is uncapped, and they are not shown on
@@ -453,7 +463,7 @@ def add_or_preview_source(
             )
         except Exception as exc:
             _log.error("Failed to save paperless source %s: %s", body.url, exc)
-            raise HTTPException(status_code=500, detail=f"Could not save source: {exc}") from exc
+            raise HTTPException(status_code=500, detail="Could not save source") from exc
 
         source = SourceConfig(
             id=source_id,
@@ -491,15 +501,17 @@ def add_or_preview_source(
     # every hop they actually fetch (including redirect targets); this is the
     # entry check, and it exists to make the refusal *legible* — the user can
     # act on "that scheme is not allowed", not on a generic detection miss.
+    #
+    # Detection is inside the same `try` (LUM-914): a page that redirects to a
+    # refused address is refused there, and used to be a 500.
     try:
         outbound_signal_fetch.validate_signal_source_url(body.url)
+        detection = _detect_source(body.url)
     except outbound_signal_fetch.OutboundURLBlocked as exc:
         raise HTTPException(
             status_code=422,
             detail={"code": "source_url_not_allowed", "message": str(exc)},
         ) from exc
-
-    detection = _detect_source(body.url)
 
     if not body.confirm:
         return {
@@ -548,7 +560,7 @@ def add_or_preview_source(
         )
     except Exception as exc:
         _log.error("Failed to save source %s: %s", body.url, exc)
-        raise HTTPException(status_code=500, detail=f"Could not save source: {exc}")
+        raise HTTPException(status_code=500, detail="Could not save source")
 
     source = SourceConfig(
         id=source_id,
@@ -637,8 +649,8 @@ def create_email_source(
     extraction_method = "imap_full_ingest" if body.full_ingest else "imap_metadata"
     source_name = body.name or f"Email ({body.mailbox_label})"
 
-    # Import scopes apply to the metadata poll path only. Full-ingest sources use the
-    # separate ingest path, so leave their import_state NULL (no seeding/backfill).
+    # A mailbox created with full_ingest has no seeding/backfill, so leave its
+    # import_state NULL. One switched to full messages later carries its import on.
     if body.full_ingest:
         import_scope = import_since = import_before = import_state = None
     else:
@@ -672,7 +684,7 @@ def create_email_source(
         )
     except Exception as exc:
         _log.error("Failed to save email source %s: %s", url, exc)
-        raise HTTPException(status_code=500, detail=f"Could not save source: {exc}") from exc
+        raise HTTPException(status_code=500, detail="Could not save source") from exc
 
     source = _imap_source_config(
         source_id, source_name, url, extraction_method, body.poll_interval, user.user_id, "email"
@@ -699,10 +711,15 @@ _email_test_limiter = RequestRateLimiter(max_requests=10, window_seconds=60.0)
 _EMAIL_TEST_TIMEOUT_SECONDS = 15.0
 
 
-def _safe_probe_error(exc: Exception) -> str:
-    """A non-sensitive, non-credential-bearing reason string for the UI."""
-    msg = str(exc)
-    return msg[:200] if msg else exc.__class__.__name__
+# ADR 195 health kind → the code the setup form words. Never exception text: a mail
+# server's greeting or a TLS error in the answer would tell a member what listens on
+# an address (LUM-914).
+_PROBE_ERROR_CODES = {
+    "credential": "imap_login_failed",
+    "network": "mailbox_unreachable",
+    "egress_blocked": "egress_blocked",
+    "config": "imap_settings_invalid",
+}
 
 
 @router.post("/me/email-sources/test", dependencies=[Depends(require_same_origin)])
@@ -723,12 +740,11 @@ def test_email_source(
 
     try:
         conn = email_credentials._connection_from_payload(body.model_dump())
-    except email_credentials.ImapHostBlockedError as exc:  # SSRF block (ValueError subclass)
-        return EmailProbeResponse(ok=False, error=_safe_probe_error(exc))
-    except ccs.CredentialUnavailable as exc:  # RuntimeError, not ValueError
-        return EmailProbeResponse(ok=False, error=_safe_probe_error(exc))
-    except ValueError as exc:  # TLS-required / DNS-no-resolve / whitespace — a failed test
-        return EmailProbeResponse(ok=False, error=_safe_probe_error(exc))
+    except ccs.CredentialUnavailable:  # RuntimeError, not ValueError
+        return EmailProbeResponse(ok=False, error="credential_unavailable")
+    except ValueError as exc:  # SSRF block / TLS-required / DNS-no-resolve — a failed test
+        kind = email_credentials.classify_credential_failure(exc)
+        return EmailProbeResponse(ok=False, error=_PROBE_ERROR_CODES[kind])
 
     try:
         result = imap_transport.probe(
@@ -736,7 +752,8 @@ def test_email_source(
         )
     except Exception as exc:
         _log.warning("email.test.failed host=%s type=%s", body.host, type(exc).__name__)
-        return EmailProbeResponse(ok=False, error=_safe_probe_error(exc))
+        kind = imap_transport.classify_probe_failure(exc)
+        return EmailProbeResponse(ok=False, error=_PROBE_ERROR_CODES[kind])
 
     return EmailProbeResponse(
         ok=result.ok,
@@ -901,6 +918,17 @@ def set_email_smtp(
                 status_code=422,
                 detail={"error": "smtp_host_required", "code": "smtp_host_required"},
             )
+        # LUM-914 (DATA-002): same address policy as the admin relay, before the
+        # connect-test below can be used to probe internal addresses. Fixed code
+        # only: the reason names resolved addresses' ranges.
+        try:
+            validate_outbound_host(body.smtp_host)
+        except ValueError as exc:
+            _log.warning("email.smtp.host_refused source=%s reason=%s", source_id, exc)
+            raise HTTPException(
+                status_code=422,
+                detail={"error": "smtp_host_not_allowed", "code": "smtp_host_not_allowed"},
+            ) from exc
         payload["smtp_host"] = body.smtp_host
         payload["smtp_port"] = int(body.smtp_port)
         host, port = body.smtp_host, int(body.smtp_port)
@@ -1213,10 +1241,44 @@ def _owned_imap_source_organize(user_id: str, source_id: str) -> Optional[dict]:
     """
     ms = config.get_metadata_store()
     return ms.fetch_one(
-        "SELECT id::text AS id, COALESCE(organize_folder_enabled, FALSE) AS folder_on "
+        "SELECT id::text AS id, COALESCE(organize_folder_enabled, FALSE) AS folder_on, "
+        "COALESCE(organize_label_enabled, FALSE) AS label_on, "
+        "organize_label_categories AS label_choices, "
+        "organize_folder_categories AS folder_choices, "
+        "organize_category_since "
         "FROM sources WHERE id::text = %s AND user_id = %s AND source_type = 'imap'",
         (source_id, user_id),
     )
+
+
+@router.get("/me/email-sources/{source_id}/organize")
+def get_email_organize(
+    source_id: str,
+    user: UserContext = Depends(require_user),
+):
+    """The mailbox's current choices; the lists of a switch that is off are empty."""
+    if _owned_imap_source_id(user.user_id, source_id) is None:
+        raise HTTPException(status_code=404, detail={"code": "not_found"})
+    row = config.get_metadata_store().fetch_one(
+        "SELECT organize_label_enabled, organize_label_categories, "
+        "organize_folder_enabled, organize_folder_categories, organize_rehome_after "
+        "FROM sources WHERE id::text = %s",
+        (source_id,),
+    )
+    from services import email_organize
+
+    label_on = bool((row or {}).get("organize_label_enabled"))
+    folder_on = bool((row or {}).get("organize_folder_enabled"))
+    return {
+        "organize_label": label_on,
+        "organize_label_categories": row.get("organize_label_categories") if label_on else None,
+        "organize_folder": folder_on,
+        "organize_folder_categories": (row.get("organize_folder_categories") or [])
+        if folder_on
+        else [],
+        "old_folder_mails": email_organize.old_folder_mails(user.user_id, source_id),
+        "old_folder_moving": (row or {}).get("organize_rehome_after") is not None,
+    }
 
 
 @router.patch(
@@ -1258,15 +1320,36 @@ def set_email_organize(
     since_sql = (
         "'epoch'::timestamptz" if body.apply_to_existing else "COALESCE(organize_since, NOW())"
     )
+    # A newly chosen category gets its own start and keeps it while it stays chosen;
+    # "apply to existing" clears them all.
+    labels = body.organize_label_categories
+    since = (
+        {}
+        if body.apply_to_existing
+        else email_organize.choice_starts(
+            owned,
+            label_on=body.organize_label,
+            labels=labels,
+            folders=body.organize_folder_categories,
+        )
+    )
     ms.execute(
         "UPDATE sources SET organize_label_enabled = %s, organize_folder_enabled = %s, "
         "organize_folder_categories = %s::jsonb, "
+        "organize_label_categories = %s::jsonb, organize_category_since = %s::jsonb, "
+        "organize_existing_at = organize_existing_at "
+        "|| CASE WHEN %s THEN jsonb_build_object('label', NOW()) ELSE '{}'::jsonb END "
+        "|| CASE WHEN %s THEN jsonb_build_object('move', NOW()) ELSE '{}'::jsonb END, "
         f"organize_since = CASE WHEN %s OR %s THEN {since_sql} ELSE organize_since END "
         "WHERE id::text = %s",
         (
             body.organize_label,
             body.organize_folder,
             json.dumps(body.organize_folder_categories),
+            None if labels is None else json.dumps(labels),
+            json.dumps(since),
+            body.apply_to_existing and body.organize_label,
+            body.apply_to_existing and body.organize_folder,
             body.organize_label,
             body.organize_folder,
             source_id,
@@ -1290,14 +1373,18 @@ def undo_email_organize(
         raise HTTPException(status_code=429, detail={"code": "rate_limited"})
     if _owned_imap_source_id(user.user_id, source_id) is None:
         raise HTTPException(status_code=404, detail={"code": "not_found"})
+    from services import email_moves
     from services import email_organize
 
+    # What still waits for the mailbox would file mail again after the undo.
+    email_moves.close_open(source_id)
     ms = config.get_metadata_store()
-    # Disable the opt-ins the undo covers, so the standing reconcile sweep and the
-    # go-forward hook STOP re-organizing what undo is reversing (otherwise undo never
+    # Disable the opt-ins the undo covers, so that the standing reconcile sweep
+    # STOPS re-organizing what undo is reversing (otherwise undo never
     # wins — reversed rows have no active ledger row and would be re-applied next tick).
     disable_label = body.scope in ("label", "all")
     disable_folder = body.scope in ("folder", "all")
+    undone = [op for op, off in (("label", disable_label), ("move", disable_folder)) if off]
     # LUM-729 follow-up (FP-076): a NEW undo gets a full tick budget and clears any
     # previous give-up stamp. Without the reset, an undo that ran to the bound once
     # would leave the counter at its limit and the next one would abandon on its
@@ -1305,10 +1392,25 @@ def undo_email_organize(
     ms.execute(
         "UPDATE sources SET organize_undo_scope = %s, organize_undo_ticks = 0, "
         "organize_undo_gave_up_at = NULL, "
+        "organize_existing_at = organize_existing_at - %s::text[], "
+        "organize_label_categories = CASE WHEN %s THEN NULL "
+        "ELSE organize_label_categories END, "
+        "organize_folder_categories = CASE WHEN %s THEN NULL "
+        "ELSE organize_folder_categories END, "
+        "organize_category_since = organize_category_since - %s::text[], "
         "organize_label_enabled = CASE WHEN %s THEN FALSE ELSE organize_label_enabled END, "
         "organize_folder_enabled = CASE WHEN %s THEN FALSE ELSE organize_folder_enabled END "
         "WHERE id::text = %s",
-        (body.scope, disable_label, disable_folder, source_id),
+        (
+            body.scope,
+            undone,
+            disable_label,
+            disable_folder,
+            undone,
+            disable_label,
+            disable_folder,
+            source_id,
+        ),
     )
     email_organize.invalidate_opt_in_cache(source_id)
     return {"undo_pending": True, "scope": body.scope}
@@ -1329,6 +1431,8 @@ def get_email_organize_log(
         ms.fetch_all(
             "SELECT signal_url, op, target, label_kind, applied_at, reversed_at "
             "FROM email_organize_log WHERE source_id = %s "
+            # Rows that only record a move the user made themselves.
+            "AND NOT reverse_token ? 'by_user' "
             "ORDER BY applied_at DESC LIMIT %s OFFSET %s",
             (source_id, limit, max(0, int(offset))),
         )
@@ -1379,11 +1483,13 @@ class EmailCleanupStart(BaseModel):
 
 class CleanupAction(BaseModel):
     category: str
-    move: bool = False  # file this category into Lumogis/<label> (out of INBOX)
+    label: bool = False  # label the category's mail
+    move: bool = False  # file this category into its folder (out of INBOX)
 
 
 class EmailCleanupApprove(BaseModel):
     actions: list[CleanupAction] = Field(default_factory=list)
+    remember: bool = False  # sort new mail the same way from now on
     # LUM-729 — same field, same default, same reason as EmailOrganizeUpdate.
     acknowledge_external_consumer: bool = False
 
@@ -1410,6 +1516,85 @@ def _cleanup_or_http(fn, *args, **kwargs):
         raise HTTPException(status_code=exc.status, detail=detail) from exc
 
 
+class EmailFolderChoice(BaseModel):
+    """The folder for one category or label. ``existing``: use the folder of that name;
+    otherwise make a new one with it."""
+
+    path: str
+    existing: bool
+
+
+def _require_owned_mailbox(user_id: str, source_id: str, *, limited: bool = True) -> None:
+    if limited and not _email_organize_limiter.check(user_id):
+        raise HTTPException(status_code=429, detail={"code": "rate_limited"})
+    if _owned_imap_source_id(user_id, source_id) is None:
+        raise HTTPException(status_code=404, detail={"code": "not_found"})
+
+
+@router.get("/me/email-sources/{source_id}/folders")
+def get_email_folders(source_id: str, user: UserContext = Depends(require_user)):
+    """The folders Lumogis uses or asks about. Reads no mailbox."""
+    _require_owned_mailbox(user.user_id, source_id, limited=False)
+    from services import email_folders
+
+    return {"folders": email_folders.list_folders(source_id)}
+
+
+@router.get("/me/email-sources/{source_id}/folders/available")
+def get_email_folders_available(source_id: str, user: UserContext = Depends(require_user)):
+    """The mailbox's own folders, to pick one from."""
+    _require_owned_mailbox(user.user_id, source_id)
+    from services import email_organize
+
+    try:
+        adapter = email_organize._adapter_for(source_id, user.user_id)
+        client = adapter.read_session(timeout=30)
+        try:
+            names = adapter.list_plain_folders(client)
+        finally:
+            adapter.close_session(client)
+    except Exception as exc:  # noqa: BLE001 - any failure here is "can't reach it"
+        _log.warning("email.folders.list_failed type=%s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail={"code": "mailbox_unreachable"}) from exc
+    return {"folders": names}
+
+
+@router.put(
+    "/me/email-sources/{source_id}/folders/{slug}",
+    dependencies=[Depends(require_same_origin)],
+)
+def set_email_folder(
+    source_id: str,
+    slug: str,
+    body: EmailFolderChoice,
+    user: UserContext = Depends(require_user),
+):
+    _require_owned_mailbox(user.user_id, source_id)
+    from services import email_folders
+
+    try:
+        chosen = email_folders.choose(user.user_id, source_id, slug, body.path, body.existing)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail={"code": "bad_folder"}) from exc
+    if chosen is None:
+        raise HTTPException(status_code=404, detail={"code": "not_found"})
+    return chosen
+
+
+@router.post(
+    "/me/email-sources/{source_id}/folders/move-old",
+    status_code=202,
+    dependencies=[Depends(require_same_origin)],
+)
+def move_old_email_folders(source_id: str, user: UserContext = Depends(require_user)):
+    """Move mail out of the old ``Lumogis/`` folders at the next mail checks."""
+    _require_owned_mailbox(user.user_id, source_id)
+    config.get_metadata_store().execute(
+        "UPDATE sources SET organize_rehome_after = 0 WHERE id::text = %s", (source_id,)
+    )
+    return {"moving": True}
+
+
 @router.post(
     "/me/email-sources/{source_id}/cleanup",
     status_code=202,
@@ -1431,6 +1616,19 @@ def start_email_cleanup(
     )
 
 
+@router.get("/me/email-sources/{source_id}/cleanup")
+def get_latest_email_cleanup(
+    source_id: str,
+    user: UserContext = Depends(require_user),
+):
+    """The mailbox's open clean-up, else its newest one: ``{"job": {...} | null}``."""
+    if _owned_imap_source_id(user.user_id, source_id) is None:
+        raise HTTPException(status_code=404, detail={"code": "not_found"})
+    from services import email_cleanup
+
+    return _cleanup_or_http(email_cleanup.latest_job, source_id, user.user_id)
+
+
 @router.get("/me/email-sources/{source_id}/cleanup/{job_id}")
 def get_email_cleanup_job(
     source_id: str,
@@ -1442,6 +1640,25 @@ def get_email_cleanup_job(
     from services import email_cleanup
 
     return _cleanup_or_http(email_cleanup.job_summary, job_id, user.user_id, source_id)
+
+
+@router.get("/me/email-sources/{source_id}/cleanup/{job_id}/items")
+def get_email_cleanup_items(
+    source_id: str,
+    job_id: str,
+    category: str,
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    user: UserContext = Depends(require_user),
+):
+    """The mails behind one line of a clean-up's proposal."""
+    if _owned_imap_source_id(user.user_id, source_id) is None:
+        raise HTTPException(status_code=404, detail={"code": "not_found"})
+    from services import email_cleanup
+
+    return _cleanup_or_http(
+        email_cleanup.job_items, job_id, user.user_id, source_id, category, limit, offset
+    )
 
 
 @router.post(
@@ -1468,6 +1685,7 @@ def approve_email_cleanup(
         source_id,
         [a.model_dump() for a in body.actions],
         body.acknowledge_external_consumer,
+        body.remember,
     )
 
 
@@ -1791,7 +2009,11 @@ def _reconcile_after_edit(
 
 
 @router.delete("/sources/{source_id}", dependencies=[Depends(require_same_origin)])
-def delete_source(source_id: str, user: UserContext = Depends(require_user)):
+def delete_source(
+    source_id: str,
+    show_hidden_mail: bool = False,
+    user: UserContext = Depends(require_user),
+):
     """Remove one of the caller's sources. Owner-scoped (404, no-oracle).
 
     **Retention decision (LUM-701):** ingested signals are NOT deleted. They
@@ -1800,7 +2022,8 @@ def delete_source(source_id: str, user: UserContext = Depends(require_user)):
     carries its own denormalized ``source_label``/``source_url``/``from_addr``,
     so rendering never depends on the source row still existing. Only the
     ``sources`` row itself, and (for an IMAP mailbox) its background
-    footprint, are removed.
+    footprint, are removed. The documents the source filed are deleted
+    (``purge_source_documents``).
 
     For ``source_type == 'imap'`` this additionally, in order:
     1. Pauses the row and reconciles (every source type, LUM-844) — nothing
@@ -1813,6 +2036,9 @@ def delete_source(source_id: str, user: UserContext = Depends(require_user)):
        just-deleted mailbox).
     4. Deletes the ``sources`` row (``email_organize_log`` cascades via its own
        FK; ``email_cleanup_job`` rows are left as the failed record from step 2).
+       Its hide rules cascade too. Mail they hid stays hidden unless the caller
+       passed ``show_hidden_mail``, which un-hides it in the same transaction;
+       ``POST /api/v1/email/hidden-mail/show`` does it later.
     5. Compensating-deletes the IMAP and SMTP credential rows — best-effort;
        failure here doesn't roll back the delete, since the row (and therefore
        the mailbox as the user sees it) is already gone either way.
@@ -1881,29 +2107,21 @@ def delete_source(source_id: str, user: UserContext = Depends(require_user)):
 
             email_organize.invalidate_opt_in_cache(source_id)
 
-        # BEFORE the delete, not after: `external_documents` and
-        # `email_attachment_ingest_log` both CASCADE on `sources(id)`, and neither
-        # path writes a `file_index` row (LUM-724), so those ledgers are the only
-        # records naming this source's Qdrant points. Deleting the row first left
-        # every document it had filed searchable forever with nothing to enumerate
-        # it from — silent, and a privacy failure rather than untidiness.
-        from services.document_purge import purge_source_vectors
+            from services import email_sender_rules
+
+        from services.document_purge import purge_source_documents
 
         try:
-            purge_source_vectors(user_id=user.user_id, source_id=source_id)
-        except Exception:
-            # Best-effort by design. A vector store that is down must not leave the
-            # user unable to remove a mailbox; the alternative failure (a source
-            # they cannot delete) is worse and more visible than the one it avoids.
-            _log.warning(
-                "delete_source: vector purge failed source_id=%s", source_id, exc_info=True
-            )
-
-        try:
-            deleted = ms.fetch_one(
-                "DELETE FROM sources WHERE id::text = %s AND user_id = %s RETURNING id",
-                (source_id, user.user_id),
-            )
+            # Before the row goes: both ledgers cascade on `sources(id)`. When the
+            # documents cannot even be listed, the source stays.
+            _, failed = purge_source_documents(user_id=user.user_id, source_id=source_id)
+            with ms.transaction():
+                deleted = ms.fetch_one(
+                    "DELETE FROM sources WHERE id::text = %s AND user_id = %s RETURNING id",
+                    (source_id, user.user_id),
+                )
+                if deleted is not None and is_imap and show_hidden_mail:
+                    email_sender_rules.show_mail_of_removed_mailbox(user.user_id, source_id)
         except Exception:
             if is_imap:
                 # A paused non-IMAP row can be resumed from /me/sources; a paused
@@ -1934,6 +2152,14 @@ def delete_source(source_id: str, user: UserContext = Depends(require_user)):
             reconcile_source_schedule(source_id, user.user_id, stop_on_error=True)
         except Exception:
             _log.warning("delete_source: reconcile failed source_id=%s", source_id, exc_info=True)
+
+        # Again, for what was written during the first pass or failed in it.
+        try:
+            purge_source_documents(user_id=user.user_id, source_id=source_id, also=failed)
+        except Exception:
+            _log.warning(
+                "delete_source: second document pass failed source_id=%s", source_id, exc_info=True
+            )
     finally:
         end_delete(source_id)
 
@@ -1943,6 +2169,9 @@ def delete_source(source_id: str, user: UserContext = Depends(require_user)):
 
         from services import connector_credentials as ccs
 
+        # The hide rules are deliberately left in their short-lived cache: the one
+        # message a stopping sync may still be saving stays hidden, and no other
+        # mailbox can match them.
         for connector in (IMAP, SMTP):
             try:
                 ccs.delete_payload(user.user_id, connector, actor="self", instance=source_id)
@@ -2163,6 +2392,8 @@ def list_signals(
     where_clause, where_params = visible_filter(user, scope)
     conditions.append(where_clause)
     params.extend(where_params)
+    # Mail from a hidden sender is stored for search only.
+    conditions.append("NOT sender_hidden")
 
     if topic:
         conditions.append("topics::text ILIKE %s")
@@ -2240,6 +2471,22 @@ def list_signals(
             _log.warning("list_signals: label_map(owner=%s) failed — %s", owner_id, exc)
             owner_label_maps[owner_id] = {}
 
+    def filed_as(owner_id: str, slug: str, extra: list[str]) -> dict:
+        """The category and the labels of one row, in the owner's words."""
+        names = owner_label_maps.get(owner_id) or {}
+        if not slug or not names:
+            return {"top_category": "", "top_category_label": "", "labels": []}
+        top = email_taxonomy.category_of(owner_id, slug)
+        return {
+            "top_category": top,
+            "top_category_label": names.get(top, top),
+            "labels": [
+                {"slug": s, "label": names[s]}
+                for s in dict.fromkeys([slug, *extra])
+                if s in names and s not in ("other", top)
+            ],
+        }
+
     # LUM-649: fetch the CALLER's own learned relevance weights ONCE per request
     # (one indexed point-read, UNIQUE(user_id)) — then compute a per-viewer
     # learned_relevance_delta per row in Python, never touching the stored/shared
@@ -2285,8 +2532,10 @@ def list_signals(
                 "created_at": row["created_at"].isoformat() if row["created_at"] else None,
                 "category": slug,
                 "category_label": category_label,
+                **filed_as(owner_id, slug, row.get("extra_labels") or []),
                 "from_addr": row.get("from_addr", ""),
                 "from_display": row.get("from_display", ""),
+                "reply_to": row.get("reply_to") or [],
                 "scope": row.get("scope", "personal"),
                 "source_url": row.get("source_url"),
                 "source_label": row.get("source_label"),

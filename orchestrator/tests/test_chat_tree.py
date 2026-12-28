@@ -1178,9 +1178,7 @@ def test_import_of_a_pre_tree_archive_on_the_database(db):
     ]
     user_export._sort_web_messages_for_import(batch)
     user_export._assign_import_parents(batch)
-    inserted, skipped = user_export._insert_rows_for_table(
-        db, "web_messages", batch, on_conflict=True
-    )
+    inserted, skipped = user_export._insert_rows_for_table(db, "web_messages", batch)
     assert (inserted, skipped) == (4, 0)
     user_export._recount_imported_chats(db, "alice")
     got = rows(db, chat)
@@ -1209,9 +1207,7 @@ def test_import_inserts_a_tree_and_skips_a_failed_rows_subtree(db):
         {**base, "message_id": ids[2], "seq": 3, "role": "assistant", "parent_message_id": ids[1]},
         {**base, "message_id": ids[3], "seq": 4, "role": "assistant", "parent_message_id": ids[0]},
     ]
-    inserted, skipped = user_export._insert_rows_for_table(
-        db, "web_messages", batch, on_conflict=True
-    )
+    inserted, skipped = user_export._insert_rows_for_table(db, "web_messages", batch)
     assert inserted == 2 and skipped == 2
     db.execute(
         "UPDATE web_conversations SET current_leaf_id = %s::uuid WHERE conversation_id = %s::uuid",

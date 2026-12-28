@@ -17,9 +17,10 @@
 # no network (tier 1: `--network none`; tier 2: an internal compose network
 # holding only the throwaway databases).
 
-# Node 20.19+ is required by clients/lumogis-web (package.json "engines").
+# Node 24, as CI and clients/lumogis-web/Dockerfile use; the accepted range is in
+# clients/lumogis-web/package.json "engines".
 # Debian's nodejs package has no npm, so take the official build instead.
-FROM node:22.20.0-bookworm-slim AS node
+FROM node:24.24.0-bookworm-slim AS node
 
 # Same base as orchestrator/Dockerfile, so tests see the interpreter that ships.
 FROM python:3.12.11-slim

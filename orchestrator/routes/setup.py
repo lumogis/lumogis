@@ -25,6 +25,7 @@ import logging
 import psycopg2
 import services.instance_setup as instance_setup
 import services.ollama_model_install as ollama_model_install
+import services.standard_model as standard_model
 from auth import auth_enabled
 from csrf import _proxied_client_ip
 from csrf import claim_host_allowed
@@ -82,7 +83,12 @@ def setup_status(response: Response) -> SetupStatus:
         models = ollama_model_install.public_status()
     except Exception:  # noqa: BLE001 — the download block must never break setup
         _log.exception("setup status: model download status failed")
-    return SetupStatus(needs_setup=auth_enabled() and instance_setup.is_open(), models=models)
+    needs_setup = auth_enabled() and instance_setup.is_open()
+    return SetupStatus(
+        needs_setup=needs_setup,
+        models=models,
+        small_model=needs_setup and standard_model.small_by_start(),
+    )
 
 
 @router.post(

@@ -1,172 +1,106 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Proptagon Pty Ltd
 //
-// Memory search surface — parent plan §"Phase 1 Pass 1.3 item 9".
-//
-// SearchPage provides a debounced query box that fans out to:
-//   1. GET /api/v1/memory/search  — semantic / full-text document hits
-//   2. GET /api/v1/kg/search      — entity name-search (KG)
-//
-// Selecting a hit from either list opens the EntityCard panel (item 10).
-// The two results lists are shown side-by-side on desktop and stacked on mobile.
-//
-// Co-located helpers follow the same pattern as ChatPage.tsx; the
-// react-refresh rule is suppressed once for the whole file.
-/* eslint-disable react-refresh/only-export-components */
+// One search over documents, chats, notes, projects, entries and email. Each kind is its own group
+// with its own request and is never ranked with the others. Two filters narrow the page: the kind
+// and the project. Words and filters live in the URL (`/search?q=…&kind=…&project=…`, replaced,
+// not pushed), so Back from an opened result returns to the same search. With nothing typed the
+// page shows the latest items. Only shown groups send requests.
 
 import { pageDocs } from "../../copy/helpDocs";
 import { help } from "../../copy/help";
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  type ChangeEvent,
-} from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useState } from "react";
 
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 
 import { useAuth } from "../../auth/AuthProvider";
-import type { ApiClient } from "../../api/client";
-import {
-  memorySearch,
-  kgSearch,
-  isEntityShared,
-  type EntityCard,
-  type MemoryScope,
-  type MemorySearchHit,
-} from "../../api/search";
-import { Alert, AlertDescription } from "../../components/ui/alert";
-import { Badge } from "../../components/ui/badge";
-import { Button } from "../../components/ui/button";
-import { Checkbox } from "../../components/ui/checkbox";
+import { listSources } from "../../api/emailSources";
 import { Input } from "../../components/ui/input";
-import { Label } from "../../components/ui/label";
 import { PageHeader } from "../../components/page/PageHeader";
-import { EntityCardPanel } from "./EntityCard";
+import { useUrlWords } from "../../hooks/useUrlWords";
+import { NotesSearchGroup, SEARCH_NOTES_SHOWN } from "../capture/NotesSearchGroup";
+import { NOTES_PAGE_SIZE } from "../capture/useNotesList";
+import { isEmailActivated } from "../email/activation";
+import { invalidateProjects, useProjects } from "../projects/useProjects";
+import { ChatsSearchGroup, SEARCH_CHATS_SHOWN } from "./ChatsSearchGroup";
+import { DocumentsSearchGroup, SEARCH_DOCUMENTS_MAX } from "./DocumentsSearchGroup";
+import { EmailSearchGroup } from "./EmailSearchGroup";
+import { EntriesSearchGroup } from "./EntriesSearchGroup";
+import { ProjectsSearchGroup } from "./ProjectsSearchGroup";
+import { RecentItems } from "./RecentItems";
+import { SearchFilters } from "./SearchFilters";
+import { HINT } from "./SearchGroup";
+import { kindFrom, PROJECT_KINDS, projectFrom, SEARCH_KINDS, type SearchKind } from "./searchFilters";
 
-// ── Debounce hook ─────────────────────────────────────────────────────────
-
-export function useDebounced<T>(value: T, delayMs: number): T {
-  const [debounced, setDebounced] = useState(value);
-  useEffect(() => {
-    const id = setTimeout(() => setDebounced(value), delayMs);
-    return () => clearTimeout(id);
-  }, [value, delayMs]);
-  return debounced;
-}
-
-// ── Search hook ───────────────────────────────────────────────────────────
-
-export interface SearchResults {
-  memoryHits: MemorySearchHit[];
-  entityHits: EntityCard[];
-  degraded: boolean;
-  loading: boolean;
-  error: string | null;
-  refetchEntities: () => Promise<void>;
-}
-
-export function useSearch(client: ApiClient, query: string): SearchResults {
-  const [memoryHits, setMemoryHits] = useState<MemorySearchHit[]>([]);
-  const [entityHits, setEntityHits] = useState<EntityCard[]>([]);
-  const [degraded, setDegraded] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const abortRef = useRef<AbortController | null>(null);
-
-  const refetchEntities = useCallback(async () => {
-    const trimmed = query.trim();
-    if (!trimmed) {
-      setEntityHits([]);
-      return;
-    }
-    try {
-      const res = await kgSearch(client, trimmed, 10);
-      setEntityHits(res.entities);
-    } catch {
-      setEntityHits([]);
-    }
-  }, [client, query]);
-
-  useEffect(() => {
-    if (!query.trim()) {
-      setMemoryHits([]);
-      setEntityHits([]);
-      setDegraded(false);
-      setError(null);
-      setLoading(false);
-      return;
-    }
-
-    abortRef.current?.abort();
-    const ctrl = new AbortController();
-    abortRef.current = ctrl;
-
-    setLoading(true);
-    setError(null);
-
-    Promise.allSettled([
-      memorySearch(client, query, 10, ctrl.signal),
-      kgSearch(client, query, 10, ctrl.signal),
-    ]).then(([memRes, kgRes]) => {
-      if (ctrl.signal.aborted) return;
-
-      if (memRes.status === "fulfilled") {
-        setMemoryHits(memRes.value.hits);
-        setDegraded(memRes.value.degraded);
-      } else {
-        setMemoryHits([]);
-        setError("Memory search unavailable.");
-      }
-
-      if (kgRes.status === "fulfilled") {
-        setEntityHits(kgRes.value.entities);
-      } else {
-        setEntityHits([]);
-      }
-
-      setLoading(false);
-    });
-
-    return () => {
-      ctrl.abort();
-    };
-  }, [client, query]);
-
-  return { memoryHits, entityHits, degraded, loading, error, refetchEntities };
-}
-
-// ── Component ─────────────────────────────────────────────────────────────
+/** Rows per group on the All view. */
+const SHOWN = 5;
 
 export function SearchPage(): JSX.Element {
   const { client } = useAuth();
-  const [rawQuery, setRawQuery] = useState("");
-  const [selectedEntityId, setSelectedEntityId] = useState<string | null>(null);
-  const [sharedOnly, setSharedOnly] = useState(false);
+  const qc = useQueryClient();
+  const [params, setParams] = useSearchParams();
+  const { raw, setRaw, query } = useUrlWords();
 
-  const query = useDebounced(rawQuery, 300);
-  const { memoryHits, entityHits, degraded, loading, error, refetchEntities } =
-    useSearch(client, query);
+  // The same query the app shell uses to show the Email page.
+  const sources = useQuery({ queryKey: ["email", "sources"], queryFn: () => listSources(client) });
+  const emailActive = sources.data ? isEmailActivated(sources.data.sources) : sources.isError ? false : undefined;
 
-  // LUM-581 — client-side "Shared with household" filter over the
-  // household-union entity results (no server-side ?scope=shared for v1).
-  const visibleEntities = sharedOnly
-    ? entityHits.filter((e) => isEntityShared(e.share_status))
-    : entityHits;
+  const addressProject = projectFrom(params);
+  // A project found to be gone stops filtering at once: the address changes in a React
+  // transition, and until then nothing may ask for that project again.
+  const [goneProject, setGoneProject] = useState<string | null>(null);
+  const projectId = addressProject === goneProject ? null : addressProject;
+  const asked = kindFrom(params);
+  const kinds = SEARCH_KINDS.map((k) => k.value).filter(
+    (k) =>
+      (projectId === null || PROJECT_KINDS.includes(k)) &&
+      // While the mailboxes are still loading, an address that asks for email keeps it.
+      (k !== "email" || emailActive === true || (emailActive === undefined && asked === "email")),
+  );
+  const kind = kinds.includes(asked) ? asked : "all";
+  const shows = (k: SearchKind): boolean => (kind === "all" ? kinds.includes(k) : kind === k);
 
-  const handleInput = useCallback((e: ChangeEvent<HTMLInputElement>) => {
-    setRawQuery(e.target.value);
-    setSelectedEntityId(null);
-  }, []);
+  const setFilter = useCallback(
+    (name: "kind" | "project", value: string | null) => {
+      setParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          if (value === null || value === "all") next.delete(name);
+          else next.set(name, value);
+          return next;
+        },
+        { replace: true },
+      );
+    },
+    [setParams],
+  );
 
-  const handleEntitySelect = useCallback((entityId: string) => {
-    setSelectedEntityId((prev) => (prev === entityId ? null : entityId));
-  }, []);
+  const projects = useProjects(client);
+  const onProjectGone = useCallback(() => {
+    if (addressProject !== null) setGoneProject(addressProject);
+  }, [addressProject]);
+  // In an effect, so the groups have left the gone project's queries before these are refetched.
+  useEffect(() => {
+    if (goneProject !== null) void invalidateProjects(qc);
+  }, [goneProject, qc]);
+  useEffect(() => {
+    if (addressProject !== null && addressProject === goneProject) setFilter("project", null);
+  }, [addressProject, goneProject, setFilter]);
+  const unknownProject =
+    projectId !== null &&
+    projects.isSuccess &&
+    !projects.isFetching &&
+    !projects.data.some((p) => p.project_id === projectId);
+  useEffect(() => {
+    if (unknownProject) onProjectGone();
+  }, [unknownProject, onProjectGone]);
+
+  const showAll = (k: SearchKind): (() => void) | undefined =>
+    kind === "all" ? () => setFilter("kind", k) : undefined;
 
   return (
-    <section aria-label="Memory search">
+    <section aria-label="Search">
       <PageHeader
         title="Search"
         info={help.search.about}
@@ -177,143 +111,83 @@ export function SearchPage(): JSX.Element {
           </Link>
         }
       />
-      <div className="relative mb-4">
-        <Input
-          type="text"
-          placeholder="Search memories and entries…"
-          value={rawQuery}
-          onChange={handleInput}
-          aria-label="Search query"
-          aria-busy={loading}
-          autoComplete="off"
-          spellCheck={false}
-        />
-        {loading && (
-          <span
-            className="absolute right-3 top-1/2 size-4 -translate-y-1/2 animate-spin rounded-full border-2 border-muted-foreground/30 border-t-muted-foreground"
-            aria-hidden="true"
-          />
+      <Input
+        type="text"
+        className="mb-3"
+        placeholder="Search documents, chats, notes and more…"
+        value={raw}
+        onChange={(e) => setRaw(e.target.value)}
+        aria-label="Search query"
+        autoComplete="off"
+        spellCheck={false}
+      />
+      <SearchFilters
+        kind={kind}
+        kinds={kinds}
+        onKind={(k) => setFilter("kind", k)}
+        projects={projects.data ?? []}
+        projectId={projectId}
+        onProject={(id) => {
+          setGoneProject(null);
+          setFilter("project", id);
+        }}
+      />
+      {goneProject !== null ? (
+        <p className={`${HINT} mb-4`} role="status">
+          That project is no longer available.
+        </p>
+      ) : null}
+
+      <div className="flex min-w-0 flex-col gap-6">
+        {!query.trim() ? (
+          projectId !== null ? (
+            <p className={HINT}>Type to search this project&apos;s files and chats.</p>
+          ) : kind === "email" ? (
+            <p className={HINT}>Type to search your email.</p>
+          ) : (
+            <RecentItems shows={shows} />
+          )
+        ) : (
+          <>
+            {shows("documents") ? (
+              <DocumentsSearchGroup
+                query={query}
+                limit={kind === "all" ? SHOWN : SEARCH_DOCUMENTS_MAX}
+                projectId={projectId ?? undefined}
+                onShowAll={showAll("documents")}
+                onProjectGone={onProjectGone}
+              />
+            ) : null}
+            {shows("chats") ? (
+              <ChatsSearchGroup
+                query={query}
+                projectId={projectId ?? undefined}
+                pageSize={kind === "all" ? SEARCH_CHATS_SHOWN : 20}
+                paged={kind === "chats"}
+                // The chat list has no project filter, so in a project "Show all" stays here.
+                onShowAll={projectId !== null ? showAll("chats") : undefined}
+                onProjectGone={onProjectGone}
+              />
+            ) : null}
+            {shows("notes") ? (
+              <NotesSearchGroup query={query} limit={kind === "all" ? SEARCH_NOTES_SHOWN : NOTES_PAGE_SIZE} />
+            ) : null}
+            {shows("projects") ? (
+              <ProjectsSearchGroup
+                query={query}
+                limit={kind === "all" ? SHOWN : undefined}
+                onShowAll={showAll("projects")}
+              />
+            ) : null}
+            {shows("entries") ? (
+              <EntriesSearchGroup query={query} limit={kind === "all" ? SHOWN : 50} onShowAll={showAll("entries")} />
+            ) : null}
+            {shows("email") && emailActive === true ? (
+              <EmailSearchGroup query={query} limit={kind === "all" ? SHOWN : 50} />
+            ) : null}
+          </>
         )}
-      </div>
-
-      {error && (
-        <Alert variant="destructive" className="mb-4">
-          <AlertDescription>{error}</AlertDescription>
-        </Alert>
-      )}
-
-      {degraded && !error && (
-        <Alert className="mb-4" role="status">
-          <AlertDescription>
-            Memory search is degraded — results may be incomplete.
-          </AlertDescription>
-        </Alert>
-      )}
-
-      <div className="grid gap-6 md:grid-cols-2">
-        {/* Memory hits */}
-        <section aria-label="Memory results" className="min-w-0 space-y-3">
-          <h2 className="m-0 text-base font-semibold">Memories</h2>
-          {!query.trim() && (
-            <p className="m-0 text-sm text-muted-foreground">Type to search your memories.</p>
-          )}
-          {query.trim() && memoryHits.length === 0 && !loading && (
-            <p className="m-0 text-sm text-muted-foreground">No memory hits.</p>
-          )}
-          <ul className="m-0 list-none space-y-2 p-0" role="list">
-            {memoryHits.map((hit) => (
-              <li
-                key={hit.id}
-                className="space-y-1 rounded-lg border border-border bg-card p-3 text-card-foreground"
-              >
-                <div className="text-sm font-medium break-words">{hit.title ?? hit.id}</div>
-                {hit.snippet && (
-                  <p className="m-0 text-sm text-muted-foreground break-words">{hit.snippet}</p>
-                )}
-                <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                  <ScopeBadge scope={hit.scope} />
-                  {hit.source && <span>{hit.source}</span>}
-                  <span>{(hit.score * 100).toFixed(0)}%</span>
-                </div>
-              </li>
-            ))}
-          </ul>
-        </section>
-
-        {/* Entity hits */}
-        <section aria-label="Entry results" className="min-w-0 space-y-3">
-          <h2 className="m-0 text-base font-semibold">Entries</h2>
-          <div className="flex items-center gap-2">
-            <Checkbox
-              id="search-shared-only"
-              checked={sharedOnly}
-              onCheckedChange={(checked) => setSharedOnly(checked === true)}
-              aria-label="Shared with household"
-            />
-            <Label htmlFor="search-shared-only" className="font-normal">
-              Shared with household
-            </Label>
-          </div>
-          {!query.trim() && (
-            <p className="m-0 text-sm text-muted-foreground">Type to search entries.</p>
-          )}
-          {query.trim() && visibleEntities.length === 0 && !loading && (
-            <p className="m-0 text-sm text-muted-foreground">
-              {sharedOnly && entityHits.length > 0
-                ? "No shared entries."
-                : "No entry hits."}
-            </p>
-          )}
-          <ul className="m-0 list-none space-y-2 p-0" role="list">
-            {visibleEntities.map((entity) => (
-              <li key={entity.entity_id}>
-                <Button
-                  type="button"
-                  variant={selectedEntityId === entity.entity_id ? "secondary" : "outline"}
-                  className="h-auto w-full justify-start gap-2 whitespace-normal py-2 text-left"
-                  onClick={() => handleEntitySelect(entity.entity_id)}
-                  aria-expanded={selectedEntityId === entity.entity_id}
-                >
-                  <span className="min-w-0 font-medium break-words">{entity.name}</span>
-                  {entity.type && (
-                    <span className="text-xs font-normal text-muted-foreground">{entity.type}</span>
-                  )}
-                  {/* Personal is the default and stays unmarked; only shared
-                      entries get a badge (state shown once, LUM-993). */}
-                  {isEntityShared(entity.share_status) && (
-                    <Badge variant="secondary" aria-label="Shared with household">
-                      Shared
-                    </Badge>
-                  )}
-                </Button>
-
-                {selectedEntityId === entity.entity_id && (
-                  <EntityCardPanel
-                    entityId={entity.entity_id}
-                    client={client}
-                    initialCard={entity}
-                    onShareChanged={() => void refetchEntities()}
-                    // LUM-966: a Hide or Show again changes what the search returns.
-                    onEdited={() => void refetchEntities()}
-                  />
-                )}
-              </li>
-            ))}
-          </ul>
-        </section>
       </div>
     </section>
   );
-}
-
-// ── Scope badge ───────────────────────────────────────────────────────────
-
-const SCOPE_LABELS: Record<MemoryScope, string> = {
-  personal: "Personal",
-  shared: "Shared",
-  system: "Built in",
-};
-
-function ScopeBadge({ scope }: { scope: MemoryScope }): JSX.Element {
-  return <Badge variant="outline">{SCOPE_LABELS[scope] ?? scope}</Badge>;
 }

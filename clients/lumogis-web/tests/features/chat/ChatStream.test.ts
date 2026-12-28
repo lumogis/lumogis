@@ -44,6 +44,23 @@ function makeChunkObject(content: string, opts: { finish?: "stop" | null; role?:
 }
 
 describe("consumeChatStream", () => {
+  const flagged = { ...makeChunkObject("The model failed."), lumogis: { error: true } };
+
+  it("LUM-1188: a model error chunk goes to onModelError, not to onDelta", async () => {
+    const onDelta = vi.fn();
+    const onModelError = vi.fn();
+    const stream = streamFrom([chunk(makeChunkObject("Hi")), chunk(flagged), chunk("[DONE]")]);
+    await consumeChatStream(stream, { onDelta, onModelError });
+    expect(onDelta.mock.calls).toEqual([["Hi"]]);
+    expect(onModelError.mock.calls).toEqual([["The model failed."]]);
+  });
+
+  it("LUM-1188: without onModelError the error text goes to onDelta, as before", async () => {
+    const onDelta = vi.fn();
+    await consumeChatStream(streamFrom([chunk(flagged), chunk("[DONE]")]), { onDelta });
+    expect(onDelta.mock.calls).toEqual([["The model failed."]]);
+  });
+
   it("LUM-1013: reports the model Core ran once, from the first chunk", async () => {
     const onModel = vi.fn();
     const stream = streamFrom([
@@ -402,5 +419,51 @@ describe("consumeChatStream", () => {
     });
 
     expect(order.slice(0, 2)).toEqual(["activity", "delta"]);
+  });
+});
+
+describe("web search on the stream (LUM-56)", () => {
+  const withLumogis = (lumogis: object): object => ({
+    id: "chatcmpl-lumogis",
+    object: "chat.completion.chunk",
+    created: 1,
+    model: "m",
+    choices: [{ index: 0, delta: {}, finish_reason: null }],
+    lumogis,
+  });
+
+  it("accepts a web step and never treats it as answer text", async () => {
+    const onStep = vi.fn();
+    const onDelta = vi.fn();
+    const step = { kind: "web", label: "Searched the web", query: "full moon", count: 2, ran: true };
+    await consumeChatStream(streamFrom([chunk(withLumogis({ step })), chunk("[DONE]")]), { onDelta, onStep });
+    expect(onStep).toHaveBeenCalledWith(step);
+    expect(onDelta).not.toHaveBeenCalled();
+  });
+
+  it("still ignores a step of an unknown kind", async () => {
+    const onStep = vi.fn();
+    await consumeChatStream(streamFrom([chunk(withLumogis({ step: { kind: "other", label: "x" } })), chunk("[DONE]")]), {
+      onDelta: () => {},
+      onStep,
+    });
+    expect(onStep).not.toHaveBeenCalled();
+  });
+
+  it("parses lumogis.web_sources and drops entries that are not {url, title, host}", async () => {
+    const onWebSources = vi.fn();
+    const good = { url: "https://example.org/a", title: "A page", host: "example.org" };
+    await consumeChatStream(
+      streamFrom([chunk(withLumogis({ web_sources: [good, { url: 5 }, null, { title: "no url", host: "h" }] })), chunk("[DONE]")]),
+      { onDelta: () => {}, onWebSources },
+    );
+    expect(onWebSources).toHaveBeenCalledTimes(1);
+    expect(onWebSources).toHaveBeenCalledWith([good]);
+  });
+
+  it("a stream without web_sources never calls the handler", async () => {
+    const onWebSources = vi.fn();
+    await consumeChatStream(streamFrom([chunk(makeChunkObject("hi")), chunk("[DONE]")]), { onDelta: () => {}, onWebSources });
+    expect(onWebSources).not.toHaveBeenCalled();
   });
 });

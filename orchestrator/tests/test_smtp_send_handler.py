@@ -58,7 +58,7 @@ class _FakeStore:
         p = params or ()
         if "select url from signals" in ql:
             return {"url": self.signal["url"]}
-        if "from_addr, title from signals" in ql:
+        if "from_addr, reply_to, title, email_message_id from signals" in ql:
             return {"from_addr": self.signal["from_addr"], "title": self.signal["title"]}
         if "insert into action_proposals" in ql:
             self._nid += 1
@@ -233,9 +233,47 @@ def test_partial_refusal_logs_accepted_and_fails(store, monkeypatch):
             {"source_id": _SID, "to": ["ok@y.com", "bad@y.com"], "subject": "s", "body": "b"},
             user_id=_UID,
         )
-    assert ei.value.code == "recipients_refused"
+    assert ei.value.code == "partly_refused"
     # The accepted recipient was still logged; the refused one was not.
     assert store.sent_log[0]["to_addrs"] == ["ok@y.com"]
+
+
+@pytest.mark.parametrize(
+    "refused, success, code",
+    [((), True, None), (("bad@y.com",), False, "partly_refused")],
+    ids=["all-accepted", "partly-refused"],
+)
+def test_a_sent_log_that_cannot_be_written_does_not_fail_a_sent_mail(
+    store, stub_send, monkeypatch, caplog, refused, success, code
+):
+    from actions.executor import execute
+    from adapters.email_smtp_sender import SendResult
+    from adapters.email_smtp_sender import SmtpSender
+
+    sends: list = []
+
+    def send(self, msg, **kw):
+        sends.append(msg)
+        return SendResult(message_id="<m@x>", refused=refused)
+
+    def broken(q, params=None):
+        if "insert into email_sent_log" in q.lower():
+            raise RuntimeError("secret-detail ok@y.com")
+
+    monkeypatch.setattr(SmtpSender, "send", send)
+    monkeypatch.setattr(store, "execute", broken)
+    smtp_send.register_all()
+    res = execute(
+        "email_compose",
+        {"source_id": _SID, "to": ["ok@y.com", "bad@y.com"], "subject": "s", "body": "b"},
+        user_id=_UID,
+        approved=True,
+        proposal_id=4242,
+    )
+    assert (res.success, res.code, len(sends)) == (success, code, 1)
+    (line,) = [r.getMessage() for r in caplog.records if "sent log" in r.getMessage()]
+    assert "compose" in line and "4242" in line and "RuntimeError" in line
+    assert "@" not in line and "secret-detail" not in line
 
 
 def test_invalid_recipient_rejected_at_validation():
@@ -422,7 +460,7 @@ class _OwnerScopedStore:
     def fetch_one(self, q, params=None):
         ql = (q or "").lower()
         p = params or ()
-        if "from_addr from signals where signal_id" in ql and "user_id" in ql:
+        if "from_addr, reply_to from signals where signal_id" in ql and "user_id" in ql:
             _sig_id, uid = p[0], p[1]
             return {"from_addr": "bob@x.com"} if uid == self.owner else None
         return None
@@ -674,7 +712,7 @@ def test_partial_refusal_of_a_cc_recipient_is_surfaced(store, monkeypatch):
             cc_addrs=["dan@y.com"],
             bcc_addrs=["eve@z.com"],
         )
-    assert ei.value.code == "recipients_refused"
+    assert ei.value.code == "partly_refused"
     assert "dan@y.com" in str(ei.value)
     # The accepted recipients still received it, so they are still logged.
     row = store.sent_log[0]

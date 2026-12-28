@@ -29,12 +29,15 @@ from pathlib import Path
 from actions.audit import write_audit
 from fastapi import HTTPException
 from models.actions import AuditEntry
+from services.family_folder import GateBusy
 from services.integrity import checks
 from services.integrity import store
+from services.share_lock import share_document_lock
 
 import config
 from services import captures
 from services import data_folders
+from services import document_entity_cascade
 from services import document_purge
 from services import documents
 
@@ -270,16 +273,20 @@ def _reingest(finding: dict) -> str:
 
 
 def _purge(row: dict) -> None:
-    """``purge_document`` with its two quiet outcomes made loud."""
+    """``purge_document`` with its quiet outcomes made loud. The file is never deleted."""
     try:
         result = document_purge.purge_document(
-            user_id=str(row["user_id"]), document_id=int(row["id"])
+            user_id=str(row["user_id"]), document_id=int(row["id"]), keep_file=True
         )
     except document_purge.DocumentNotFoundError:
         raise IntegrityActionError(409, "finding_resolved") from None
-    if getattr(result, "partial", False):
+    if not result.postgres_deleted:
+        raise IntegrityActionError(
+            503, "purge_failed", result="The document was not removed. Try again."
+        )
+    if result.partial:
         # Postgres is done but a search or graph step failed: keep the finding open.
-        errors = "; ".join(getattr(result, "errors", []) or []) or "a search or graph step failed"
+        errors = "; ".join(result.errors) or "a search or graph step failed"
         raise IntegrityActionError(
             502,
             "purge_partial",
@@ -290,16 +297,38 @@ def _purge(row: dict) -> None:
 def _remove_no_vectors(finding: dict) -> str:
     row = _personal_row(int(finding["file_index_id"]))
     _purge(row)
-    return (
-        "The document was removed. Its file stays on disk until deleted documents' "
-        "files are cleaned up."
-    )
+    return "The document was removed. Its file stays on disk."
 
 
 def _remove_orphan(finding: dict) -> str:
+    if (finding.get("detail") or {}).get("shared_copy"):
+        return _remove_shared_text(finding)
     vs = config.get_vector_store()
     vs.delete(str(finding["qdrant_collection"]), str(finding["qdrant_point_id"]))
     return "The orphaned search entry was removed."
+
+
+def _remove_shared_text(finding: dict) -> str:
+    """All the shared chunks of one document that is no longer shared."""
+    owner, file_path = str(finding["user_id"]), str(finding["path"])
+    source = int(finding["detail"]["published_from"])
+    flt = checks.shared_chunks_filter(owner, file_path, source)
+    vs = config.get_vector_store()
+    try:
+        # The lock keeps a share of this document from finishing between look and delete.
+        with share_document_lock(source, required=True):
+            if checks.shared_copy_exists(owner, file_path, source):
+                raise IntegrityActionError(409, "finding_resolved")
+            vs.delete_where("documents", flt)
+            if vs.count_where("documents", flt):
+                raise IntegrityActionError(502, "action_failed")
+    except GateBusy as exc:
+        raise IntegrityActionError(503, exc.code, exc.message) from exc
+    try:
+        document_entity_cascade.retract_unjustified_entities(owner)
+    except Exception:  # noqa: BLE001 - the text is gone; this only tidies shared entries
+        _log.warning("integrity: shared entries not settled", exc_info=True)
+    return "The shared text was removed from search. The document itself was not changed."
 
 
 def _remove_missing(finding: dict) -> str:

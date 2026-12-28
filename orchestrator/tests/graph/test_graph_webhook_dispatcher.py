@@ -61,6 +61,8 @@ def _reset_dispatcher(monkeypatch):
         Event.NOTE_CAPTURED,
         Event.AUDIO_TRANSCRIBED,
         Event.DOCUMENT_SHARED,
+        Event.ENTITY_UNSHARED,
+        Event.EVIDENCE_REMOVED,
     ]
     snapshots = {e: list(hooks._listeners.get(e, [])) for e in touched_events}
     yield
@@ -343,6 +345,8 @@ def test_register_core_callbacks_wires_every_event():
         WebhookEvent.NOTE_CAPTURED,
         WebhookEvent.AUDIO_TRANSCRIBED,
         WebhookEvent.DOCUMENT_SHARED,
+        WebhookEvent.ENTITY_UNSHARED,
+        WebhookEvent.EVIDENCE_REMOVED,
     }
     assert set(dispatcher._CALLBACKS_BY_EVENT.keys()) == expected
 

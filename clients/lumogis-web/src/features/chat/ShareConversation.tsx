@@ -130,7 +130,8 @@ export function ShareConversation({
       notifyDone("Chat is no longer shared.");
       invalidate();
     },
-    onError: (e) => setErr(describeError(e, { action: "stop sharing this chat" })),
+    onError: (e) =>
+      setErr(describeError(e, { action: "stop sharing this chat", trustServerMessage: true })),
   });
 
   if (detailQ.isPending)

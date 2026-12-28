@@ -231,6 +231,7 @@ def test_redeem_200_creates_user_and_session(auth_env, store):
     assert "access_token" in body
     assert body["invite_onboarding"]["allows_shared"] is True
     assert "lumogis_refresh" in r.cookies
+    assert "Max-Age=" in r.headers["set-cookie"]  # LUM-1215: kept signed in
 
 
 def test_redeem_replay_404(auth_env, store):

@@ -1,0 +1,164 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Proptagon Pty Ltd
+#
+# The test house for scripts/test-env.sh --with home-assistant (LUM-1100).
+# Our own configuration, no `default_config`: it loads only what the contract
+# needs. `logbook` depends on `frontend`, which pulls in about fifteen more, so
+# roughly 25 integrations load; the image carries the frontend wheel, so
+# `--skip-pip` (no installs, the network has no route out) is enough.
+# `conversation`, `assist_pipeline` and a stand-in satellite load for LUM-907.
+
+homeassistant:
+  name: Test house
+  time_zone: !env_var LUMOGIS_TEST_HA_TZ
+  unit_system: metric
+  country: GB
+  currency: GBP
+  language: en
+  latitude: 0
+  longitude: 0
+  elevation: 0
+
+http:
+  server_port: 8123
+
+api:
+websocket_api:
+onboarding:
+config:
+history:
+logbook:
+# LUM-1120: the Lumogis component raises its Assist-exposure warning here. `repairs` is
+# in every default install; this fixture has no `default_config`, so it is listed.
+repairs:
+
+recorder:
+  db_url: sqlite:////config/home-assistant_v2.db
+  commit_interval: 1
+  purge_keep_days: 3
+
+input_boolean:
+  porch_light:
+    initial: false
+  hallway_light:
+    initial: false
+  kitchen_light:
+    initial: false
+  front_door_locked:
+    initial: true
+  garage_door_opener:
+    initial: false
+  # LUM-1120: the state of the template door sensor below.
+  hall_sensor:
+    initial: false
+
+template:
+  # LUM-1120: a door sensor is not personal; a test overrides its device class to `motion`
+  # in the entity registry (the household's override) to prove the check reads the override.
+  - binary_sensor:
+      - name: Hall sensor
+        unique_id: hall_sensor
+        default_entity_id: binary_sensor.hall_sensor
+        device_class: door
+        state: "{{ is_state('input_boolean.hall_sensor', 'on') }}"
+  - light:
+      - name: Porch
+        unique_id: porch
+        default_entity_id: light.porch
+        state: "{{ is_state('input_boolean.porch_light', 'on') }}"
+        turn_on:
+          action: input_boolean.turn_on
+          target:
+            entity_id: input_boolean.porch_light
+        turn_off:
+          action: input_boolean.turn_off
+          target:
+            entity_id: input_boolean.porch_light
+      - name: Hallway
+        unique_id: hallway
+        default_entity_id: light.hallway
+        state: "{{ is_state('input_boolean.hallway_light', 'on') }}"
+        turn_on:
+          action: input_boolean.turn_on
+          target:
+            entity_id: input_boolean.hallway_light
+        turn_off:
+          action: input_boolean.turn_off
+          target:
+            entity_id: input_boolean.hallway_light
+      - name: Kitchen
+        unique_id: kitchen
+        default_entity_id: light.kitchen
+        state: "{{ is_state('input_boolean.kitchen_light', 'on') }}"
+        turn_on:
+          action: input_boolean.turn_on
+          target:
+            entity_id: input_boolean.kitchen_light
+        turn_off:
+          action: input_boolean.turn_off
+          target:
+            entity_id: input_boolean.kitchen_light
+  - lock:
+      - name: Front door
+        unique_id: front_door
+        default_entity_id: lock.front_door
+        state: "{{ 'locked' if is_state('input_boolean.front_door_locked', 'on') else 'unlocked' }}"
+        lock:
+          action: input_boolean.turn_on
+          target:
+            entity_id: input_boolean.front_door_locked
+        unlock:
+          action: input_boolean.turn_off
+          target:
+            entity_id: input_boolean.front_door_locked
+  - switch:
+      - name: Garage door opener
+        unique_id: garage_door_opener
+        default_entity_id: switch.garage_door_opener
+        state: "{{ is_state('input_boolean.garage_door_opener', 'on') }}"
+        turn_on:
+          action: input_boolean.turn_on
+          target:
+            entity_id: input_boolean.garage_door_opener
+        turn_off:
+          action: input_boolean.turn_off
+          target:
+            entity_id: input_boolean.garage_door_opener
+
+alarm_control_panel:
+  - platform: manual
+    name: House alarm
+    unique_id: house_alarm
+    # Obviously fake and test-only: it protects nothing. A test can prove the
+    # code under test never sends it.
+    code: "0000"
+    code_arm_required: true
+    arming_time: 0
+    delay_time: 0
+
+script: !include scripts.yaml
+
+# LUM-907: the voice side. Home Assistant's own matcher answers exact commands; the
+# Lumogis component (a config entry made by prepare_ha.py) gets the rest.
+conversation:
+assist_pipeline:
+lumogis_test_satellite:
+# A stand-in that says whose voice and phone it is, as Voxprint and Bermuda would.
+voxprint:
+
+lumogis_test_night:
+  night_file: /house/house-night.json
+  off_limits_domains: [lock, alarm_control_panel, script, scene, automation]
+  off_limits_entities:
+    - lock.front_door
+    - alarm_control_panel.house_alarm
+    - switch.garage_door_opener
+    - script.leave_home
+    - input_boolean.front_door_locked
+    - input_boolean.garage_door_opener
+
+logger:
+  default: warning
+  logs:
+    custom_components.lumogis_test_night: info
+    custom_components.lumogis: info

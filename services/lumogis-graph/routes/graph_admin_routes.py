@@ -14,6 +14,7 @@ Core's `orchestrator/routes/admin.py`. Endpoints exposed:
   - POST /kg/stop-entities             — 410: the list is managed by Core (LUM-952)
   - POST /kg/orphan-gc                 — orphan GC; dry run by default (LUM-952)
   - POST /kg/recount-cooccurrence      — recount RELATES_TO counts; dry run by default
+  - POST /kg/repair-merge-links        — preview, then repair, links of old merges (LUM-1122)
   - GET  /graph/health                 — six KG quality metrics from Postgres
 
 Auth model:
@@ -21,8 +22,9 @@ Auth model:
   - All POSTs/DELETEs require `X-Graph-Admin-Token` (matching the pattern
     used by `/graph/backfill`). When `GRAPH_ADMIN_TOKEN` is unset, the
     write endpoints are open — same dev-default posture as the backfill
-    route. Exception: a non-dry run of /kg/orphan-gc or
-    /kg/recount-cooccurrence requires the token to be configured (LUM-952).
+    route. Exception: a non-dry run of /kg/orphan-gc,
+    /kg/recount-cooccurrence or /kg/repair-merge-links requires the token to
+    be configured (LUM-952).
 """
 
 import hmac
@@ -101,16 +103,6 @@ _SETTING_META: dict[str, dict] = {
         "default": 100,
         "description": "Max co-occurrence edge writes per ingestion event.",
     },
-    "graph_viz_max_nodes": {
-        "type": "int",
-        "default": 150,
-        "description": "Max nodes returned by the graph view API (/graph/ego).",
-    },
-    "graph_viz_max_edges": {
-        "type": "int",
-        "default": 300,
-        "description": "Max edges returned by the graph view API (/graph/ego).",
-    },
     "decay_half_life_relates_to": {
         "type": "int",
         "default": 365,
@@ -143,8 +135,6 @@ _SETTING_RANGES: dict[str, tuple] = {
     "graph_cooccurrence_threshold": (1, None),
     "graph_min_mention_count": (1, None),
     "graph_max_cooccurrence_pairs": (1, None),
-    "graph_viz_max_nodes": (1, None),
-    "graph_viz_max_edges": (1, None),
     "decay_half_life_relates_to": (1, None),
     "decay_half_life_mentions": (1, None),
     "decay_half_life_discussed_in": (1, None),
@@ -335,24 +325,19 @@ def kg_job_status():
     dedup_last_auto_merged: int | None = None
     dedup_last_queued: int | None = None
     dedup_last_candidate_count: int | None = None
+    dedup_last_failed: bool = False
     try:
-        run_row = meta.fetch_one(
-            "SELECT started_at, finished_at, auto_merged, queued_for_review, candidate_count "
-            "FROM deduplication_runs "
-            "WHERE user_id = 'default' AND finished_at IS NOT NULL "
-            "ORDER BY finished_at DESC LIMIT 1"
-        )
-        if run_row:
-            dedup_last_run = run_row["finished_at"].isoformat() if run_row["finished_at"] else None
-            dedup_last_auto_merged = run_row.get("auto_merged")
-            dedup_last_queued = run_row.get("queued_for_review")
-            dedup_last_candidate_count = run_row.get("candidate_count")
+        from quality.deduplication import dedup_run_in_progress
+        from quality.deduplication import latest_dedup_summary
 
-        in_progress = meta.fetch_one(
-            "SELECT run_id FROM deduplication_runs "
-            "WHERE user_id = 'default' AND finished_at IS NULL LIMIT 1"
-        )
-        dedup_running = in_progress is not None
+        # Sum of each member's latest finished run (latest batch only).
+        summary = latest_dedup_summary(meta)
+        dedup_last_run = summary["last_run"]
+        dedup_last_auto_merged = summary["last_auto_merged"]
+        dedup_last_queued = summary["last_queued_for_review"]
+        dedup_last_candidate_count = summary["last_candidate_count"]
+        dedup_last_failed = summary["last_failed"]
+        dedup_running = dedup_run_in_progress(meta)
     except Exception:
         _log.warning("kg_job_status: failed to read deduplication_runs", exc_info=True)
 
@@ -365,6 +350,7 @@ def kg_job_status():
             "last_auto_merged": dedup_last_auto_merged,
             "last_queued_for_review": dedup_last_queued,
             "last_candidate_count": dedup_last_candidate_count,
+            "last_failed": dedup_last_failed,
         },
     }
 
@@ -377,16 +363,15 @@ def kg_job_status():
 @router.post("/kg/trigger-weekly", status_code=202)
 def kg_trigger_weekly(background_tasks: BackgroundTasks, request: Request):
     _require_admin(request)
+    from quality.deduplication import dedup_run_in_progress
+
     meta = config.get_metadata_store()
     try:
-        in_progress = meta.fetch_one(
-            "SELECT run_id FROM deduplication_runs "
-            "WHERE user_id = 'default' AND finished_at IS NULL LIMIT 1"
-        )
+        in_progress = dedup_run_in_progress(meta)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"DB error: {exc}") from exc
 
-    if in_progress is not None:
+    if in_progress:
         raise HTTPException(
             status_code=409,
             detail=(
@@ -417,10 +402,11 @@ def kg_trigger_weekly(background_tasks: BackgroundTasks, request: Request):
 # applies the stop list before an entity is stored, in every graph mode, and the
 # graph service only projects what Core kept. Its own copy (loader, file and
 # these routes) edited a list nothing read, and was lost on every recreate.
-# The routes stay so the legacy `/mgm` page shows a clear message.
+# The routes stay so a caller still gets a clear message.
 
 _STOP_LIST_MOVED = (
-    "The stop-entity list is managed by Lumogis Core (/graph/mgm); "
+    "The stop-entity list is managed by Lumogis Core (Settings, "
+    "Names Lumogis won't learn); "
     "the graph service does not use one."
 )
 
@@ -469,11 +455,25 @@ def _require_destructive_allowed(request: Request, dry_run: bool) -> None:
         raise HTTPException(status_code=503, detail="graph store unavailable")
 
 
+def _require_old_data_moved() -> None:
+    """409 while nodes from the time without sign-in are ahead of their rows (LUM-31)."""
+    from graph.legacy_owner import adopt_default_nodes
+
+    if not adopt_default_nodes():
+        raise HTTPException(
+            status_code=409,
+            detail="Data from the time without sign-in is still moving. Try again later; "
+            "the graph service log says what it waits for.",
+        )
+
+
 @router.post("/kg/orphan-gc")
 def kg_orphan_gc(body: OrphanGcRequest, request: Request):
     _require_destructive_allowed(request, body.dry_run)
     from graph.reconcile import garbage_collect_orphan_nodes
 
+    if not body.dry_run:
+        _require_old_data_moved()  # nodes waiting for their owner are no orphans
     result = garbage_collect_orphan_nodes(limit=body.limit, dry_run=body.dry_run, force=body.force)
     _log.info(
         "kg/orphan-gc: dry_run=%s force=%s orphans_found=%d deleted_ok=%d refused=%s",
@@ -491,7 +491,36 @@ def kg_recount_cooccurrence(body: RecountRequest, request: Request):
     _require_destructive_allowed(request, body.dry_run)
     from graph.reconcile import recount_cooccurrence
 
+    if not body.dry_run:
+        _require_old_data_moved()
     return recount_cooccurrence(user_id=body.user_id, dry_run=body.dry_run)
+
+
+class RepairMergeLinksRequest(BaseModel):
+    dry_run: bool = True
+    plan: str | None = None
+    max_items: int = Field(default=100, ge=0)
+
+
+@router.post("/kg/repair-merge-links")
+def kg_repair_merge_links(body: RepairMergeLinksRequest, request: Request):
+    """Applying takes ``dry_run: false`` and the ``plan`` code of a preview; 409 when the
+    affected links changed since that preview."""
+    _require_destructive_allowed(request, body.dry_run)
+    if not body.dry_run and not body.plan:
+        raise HTTPException(
+            status_code=422, detail="Run a dry run first and pass its plan code as `plan`."
+        )
+    from graph.merge_repair import repair_merge_links
+
+    result = repair_merge_links(plan=None if body.dry_run else body.plan, max_items=body.max_items)
+    if result["refused"]:
+        raise HTTPException(
+            status_code=409,
+            detail="The affected links changed since that preview. Nothing was changed; "
+            "run a dry run again.",
+        )
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -508,8 +537,7 @@ def graph_health(request: Request):
 
     Per the plan §"KG service routes (new)", this endpoint is gated by
     `X-Graph-Admin-Token`. (Core's existing copy is unauthenticated, but
-    KG's same-named route is admin-only because operators reach it via
-    the mgm UI's authenticated request, and external monitoring should
+    KG's same-named route is admin-only; external monitoring should
     use `/health` instead.)
     """
     _require_admin(request)
@@ -524,6 +552,7 @@ def graph_health(request: Request):
     except Exception:
         return JSONResponse(content={"error": "Postgres unreachable"}, status_code=503)
 
+    # LUM-985: still "default" only; household-wide counts are not in scope (see LUM-985 closure)
     user_id = "default"
 
     duplicate_candidate_count = 0

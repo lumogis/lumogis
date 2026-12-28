@@ -14,6 +14,9 @@ vi.mock("../../../src/auth/AuthProvider", () => ({
 vi.mock("../../../src/pwa/useOnlineStatus", () => ({ useOnlineStatus: () => true }));
 vi.mock("../../../src/components/SecureAddressNotice", () => ({ SecureAddressNotice: () => null }));
 
+vi.mock("../../../src/components/shell/SmallModelNotice", () => ({ SmallModelNotice: () => null }));
+vi.mock("../../../src/components/shell/SpeakerRequestLine", () => ({ SpeakerRequestLine: () => null }));
+
 import { ShellBanners } from "../../../src/components/shell/ShellBanners";
 
 describe("ShellBanners (LUM-1009)", () => {

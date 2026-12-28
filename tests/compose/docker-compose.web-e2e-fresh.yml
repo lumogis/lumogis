@@ -10,6 +10,8 @@
 #     `docker compose port caddy 80`), so several runs and a live stack never collide;
 #   - each container has a memory cap and is the kernel's first pick when memory runs out,
 #     so a runaway test stack cannot starve a household stack on the same machine;
+#   - web push is set up with throwaway keys and an invented push service (LUM-933), so the
+#     sign-out of a browser with notifications is tested without a real one;
 #   - an ownership label that the workflow's stale sweep uses (CI sets
 #     LUMOGIS_E2E_OWNER=ci; local runs get "local" and are never swept).
 # Memory caps: sampled peaks over a full suite run (docker stats every 15 s) were orchestrator 320,
@@ -36,6 +38,12 @@ services:
       LUMOGIS_BOOTSTRAP_ADMIN_PASSWORD_FILE: ""
       # Empty: CSRF judges Origin against scheme + Host (port kept).
       LUMOGIS_PUBLIC_ORIGIN: ""
+      # LUM-933: web-e2e-stack.sh makes the key pair per run; without one, push is simply not set up.
+      WEBPUSH_VAPID_PUBLIC_KEY: ${LUMOGIS_E2E_VAPID_PUBLIC_KEY:-}
+      WEBPUSH_VAPID_PRIVATE_KEY: ${LUMOGIS_E2E_VAPID_PRIVATE_KEY:-}
+      WEBPUSH_VAPID_SUBJECT: mailto:e2e@example.com
+      # Opens GET /api/v1/notifications/test, which sends the caller a test notification.
+      WEBPUSH_DEV_ECHO: "true"
     # Nothing in the lane needs a host port on Core: it is reached through Caddy.
     ports: !reset []
 
@@ -71,3 +79,21 @@ services:
     mem_limit: 512m
     memswap_limit: 512m
     ports: !reset []
+
+  # LUM-933: stands in for a browser maker's push service; Core reaches it as push-service:9000.
+  push-service:
+    <<: *web-e2e
+    image: python:3.12-slim-trixie
+    command: ["python", "/fake_push_service.py"]
+    init: true
+    mem_limit: 64m
+    memswap_limit: 64m
+    volumes:
+      - ./tests/compose/fake_push_service.py:/fake_push_service.py:ro
+    ports:
+      - "127.0.0.1::9000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:9000/')"]
+      interval: 5s
+      timeout: 5s
+      retries: 12

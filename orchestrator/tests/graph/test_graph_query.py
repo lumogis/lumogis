@@ -138,6 +138,9 @@ class MockMetadataStore:
         q = (query or "").lower()
         if "kg_settings" in q:
             return []
+        # _hidden_entity_ids (not the Hide clause inside the seed queries): nobody hid anything.
+        if "as id from entity_hidden" in q:
+            return []
         return self._entity_rows
 
 
@@ -289,7 +292,35 @@ class TestEgoMode:
         assert len(result["neighbors"]) == 1
         assert result["neighbors"][0]["neighbor_id"] == "eid-babbage"
         assert "summary" in result
-        assert "Charles Babbage" in result["summary"]
+        assert result["summary"] == (
+            "Ada Lovelace is named in the same sources as 1 other entry: Charles Babbage. "
+            "This does not say how they are related."
+        )
+
+    @pytest.mark.parametrize(
+        "names, said",
+        [
+            (["Bob", "Cleo"], "2 other entries: Bob, Cleo."),
+            (["A", "B", "C", "D", "E", "F"], "6 other entries: A, B, C, D, E…"),
+            ([None, None], "2 other entries."),
+        ],
+        ids=["two", "more-than-five", "no-names"],
+    )
+    def test_ego_summary_says_what_the_link_means(self, mock_graph, meta_ada, names, said):
+        mock_graph._query_results["RELATES_TO"] = [
+            {"neighbor_id": f"eid-{i}", "neighbor_name": n, "strength": 4}
+            for i, n in enumerate(names)
+        ]
+        from plugins.graph.query import query_graph_tool
+
+        result = json.loads(
+            query_graph_tool({"mode": "ego", "entity": "Ada Lovelace"}, user_id="u1")
+        )
+
+        assert result["summary"] == (
+            f"Ada Lovelace is named in the same sources as {said} "
+            "This does not say how they are related."
+        )
 
     # 3. entity not found in Postgres
     def test_ego_entity_not_found(self, mock_graph, meta_empty):
@@ -314,7 +345,10 @@ class TestEgoMode:
 
         assert result["found"] is True
         assert result["neighbors"] == []
-        assert "no connected entities" in result["summary"].lower()
+        assert result["summary"] == (
+            "Ada Lovelace is in the graph, but no other entry is named in enough of the "
+            "same sources yet."
+        )
 
     def test_ego_depth_used_is_always_1(self, mock_graph, meta_ada):
         """depth_used must always be 1 regardless of what depth is requested."""
@@ -389,8 +423,10 @@ class TestPathMode:
 
         assert result["found"] is True
         assert result["path_length"] == 2
-        assert "Ada Lovelace" in result["summary"]
-        assert "Project X" in result["summary"]
+        assert result["summary"] == (
+            "The graph links Ada Lovelace to Project X in 2 step(s): "
+            "Ada Lovelace → Charles Babbage → Project X. This does not say how they are related."
+        )
 
     # 6. from_entity not found
     def test_path_from_entity_not_found(self, mock_graph, meta_empty):
@@ -563,10 +599,10 @@ class TestContextBuilding:
         on_context_building(query="Tell me about Ada Lovelace", context_fragments=fragments)
 
         assert len(fragments) == 1
-        assert "Ada Lovelace" in fragments[0]
-        assert "Charles Babbage" in fragments[0]
-        assert "[Graph]" in fragments[0]
-        assert " (hint: type=relationship; confidence=" in fragments[0]
+        assert fragments == [
+            "[Graph] Ada Lovelace (PERSON) is named in the same sources as: "
+            "Charles Babbage (4 sources)."
+        ]
 
     # 16. entity below MIN_MENTION_COUNT threshold
     def test_injection_skipped_below_threshold(self, mock_graph):
@@ -949,15 +985,7 @@ class TestInjectionFormatting:
         fragments: list = []
         on_context_building(query="Tell me about Ada Lovelace", context_fragments=fragments)
         assert len(fragments) == 1
-        assert "(7)" in fragments[0], f"Expected '(7)' in injection line, got: {fragments[0]!r}"
-
-        fragments: list = []
-        on_context_building(query="Tell me about Ada Lovelace", context_fragments=fragments)
-        assert len(fragments) == 1
-        assert "None" not in fragments[0], (
-            f"Strength=None should not appear in injection line, got: {fragments[0]!r}"
-        )
-        assert "Charles Babbage" in fragments[0]
+        assert "Charles Babbage (7 sources)" in fragments[0]
 
 
 class TestContextHybridEntitySelection:
@@ -1109,3 +1137,31 @@ class TestQueryGraphToolUserId:
         lookups = [p for q, p in captured if "FROM entities" in q]
         assert lookups, "expected the entity lookup to run"
         assert all("B" in p and "A" not in p for p in lookups), lookups
+
+
+class TestEntryForFormOrder:
+    """LUM-968: a split leaves two entries that share every name."""
+
+    def test_resolve_entity_by_name_orders_by_exact_name_then_mentions_then_id(self):
+        from plugins.graph import query as q
+
+        seen: list[tuple[str, tuple]] = []
+
+        class Recorder(MockMetadataStore):
+            def fetch_one(self, query, params=None):
+                seen.append((" ".join(query.split()), tuple(params)))
+                return None
+
+        config._instances["metadata_store"] = Recorder()
+        q.resolve_entity_by_name("Peter", "default")
+        sql, params = next((s, p) for s, p in seen if "FROM entities" in s)
+        assert sql.endswith(q.ENTRY_FOR_FORM_ORDER_SQL)
+        assert params[-1] == "Peter"
+
+    def test_graph_resolver_order_equals_core_extraction_order(self):
+        """The graph service cannot import Core, so its copy is held equal here."""
+        from plugins.graph import query as q
+
+        from services import entities
+
+        assert q.ENTRY_FOR_FORM_ORDER_SQL == entities.ENTRY_FOR_FORM_ORDER_SQL

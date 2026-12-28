@@ -7,6 +7,7 @@ process_signal pipeline with mocked LLM, notifier, and persistence.
 No Docker or network required.
 """
 
+import json
 import uuid
 from datetime import datetime
 from datetime import timezone
@@ -356,3 +357,85 @@ class TestBuildProcessPrompt:
         prompt = _build_process_prompt("t", "")
         assert "<content>" in prompt
         assert "</content>" in prompt
+
+
+@pytest.mark.parametrize("failure", ["answer", "exception"])
+def test_a_failing_model_call_logs_no_subject(monkeypatch, caplog, failure):
+    from services import signal_processor
+    from services import structured_output
+
+    def call():
+        if failure == "exception":
+            raise RuntimeError("Secret subject")
+        return MagicMock(ok=False, reason="invalid")
+
+    monkeypatch.setattr(_config, "get_llm_provider", lambda *a, **k: MagicMock())
+    monkeypatch.setattr(_config, "get_model_config", lambda *a: {})
+    monkeypatch.setattr("services.privacy_mode.resolve_job_model", lambda m, u: m)
+    monkeypatch.setattr(structured_output, "structured_call", lambda *a, **k: call())
+
+    signal_processor._call_llm(
+        "Secret subject", "text", user_id="u", model_override="llama", task="email_classify"
+    )
+
+    assert "task=email_classify" in caplog.text
+    assert "Secret subject" not in caplog.text
+
+
+# ---- a reply that only repeats the prompt's example (LUM-1206) --------------
+
+
+def _reply_of(monkeypatch, answer: dict) -> dict:
+    """``_call_llm`` with a model that answers ``answer``, through the real parsing."""
+    from services import signal_processor
+
+    llm = MagicMock()
+    llm.chat.return_value = MagicMock(text=json.dumps(answer), stop_reason="stop")
+    monkeypatch.setattr(_config, "get_llm_provider", lambda *a, **k: llm)
+    monkeypatch.setattr(_config, "get_model_config", lambda *a: {})
+    monkeypatch.setattr("services.privacy_mode.resolve_job_model", lambda m, u: m)
+    return signal_processor._call_llm("Boats", "text", user_id="u", model_override="llama")
+
+
+def _example_in_prompt() -> dict:
+    prompt = _build_process_prompt("t", "c")
+    return json.loads(prompt.split("Example:\n")[1].split("\n")[0])
+
+
+def test_the_prompt_example_holds_no_real_content():
+    example = _example_in_prompt()
+    texts = [example["content_summary"], *example["topics"]]
+    texts += [e["name"] for e in example["entities"]]
+    assert all(t.startswith("<") and t.endswith(">") for t in texts)
+
+
+def test_a_reply_that_repeats_the_example_gives_nothing(monkeypatch):
+    example = _example_in_prompt()
+    example["content_summary"] = f"  {example['content_summary'].upper()}. "
+    reply = _reply_of(monkeypatch, example)
+    assert "content_summary" not in reply  # process_signal then uses the title
+    assert reply["topics"] == [] and reply["entities"] == []
+
+
+def test_a_copy_without_the_brackets_is_dropped_too(monkeypatch):
+    example = _example_in_prompt()
+    bare = lambda t: t.strip("<>")  # noqa: E731
+    example["content_summary"] = bare(example["content_summary"])
+    example["topics"] = [bare(t) for t in example["topics"]]
+    example["entities"] = [{**e, "name": bare(e["name"])} for e in example["entities"]]
+    reply = _reply_of(monkeypatch, example)
+    assert "content_summary" not in reply
+    assert reply["topics"] == [] and reply["entities"] == []
+
+
+def test_a_normal_reply_is_unchanged(monkeypatch):
+    answer = {
+        "content_summary": "The boats are ready.",
+        "topics": ["rowing", "<topic>"],
+        "entities": [{"name": "Ruderclub", "type": "ORG"}, {"name": "<name>", "type": "ORG"}],
+        "importance_score": 0.5,
+    }
+    reply = _reply_of(monkeypatch, answer)
+    assert reply["content_summary"] == "The boats are ready."
+    assert reply["topics"] == ["rowing"]
+    assert reply["entities"] == [{"name": "Ruderclub", "type": "ORG"}]

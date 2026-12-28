@@ -25,6 +25,8 @@ class CategoryItem(BaseModel):
     is_custom: bool
     is_protected: bool
     sort: int
+    parent: str  # "" = is a category, else the category this label is in
+    hint: str  # what belongs here, for the sorting
 
 
 class TaxonomyResponse(BaseModel):
@@ -42,6 +44,9 @@ class CategoryPatchItem(BaseModel):
     label: str | None = None
     enabled: bool | None = None
     sort: int | None = None
+    # A new item without ``parent`` is a label in Admin; ``""`` makes it a category.
+    parent: str | None = None
+    hint: str | None = None  # "" goes back to the default
 
 
 class TaxonomyPatch(BaseModel):
@@ -88,6 +93,12 @@ class RulesPatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     rules: list[RuleItem] = Field(default_factory=list)
+
+
+class RuleSwitch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool
 
 
 class ReclassifyResponse(BaseModel):

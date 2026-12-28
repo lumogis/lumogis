@@ -49,7 +49,7 @@ Read-only: `docker compose exec` into a running Caddy only, never `run` or a res
 
 When the orchestrator process **is** running, richer read-only probes (Postgres, Qdrant, capability registry, etc.) belong on the authenticated admin surface **`GET /admin/health`**, implemented in **`orchestrator/routes/admin.py`** — not a second parallel **`python -m orchestrator.doctor`** CLI. That dedicated in-process doctor module is deferred until the revisit gates in **`docs/decisions/061-lum-199-lumogis-doctor.md`** fire.
 
-Use your **normal admin credentials / bearer token** for **`/admin/health`** when **`AUTH_ENABLED=true`**. Docker healthchecks use **`/healthz`** (no JWT) by design — the app documents that healthchecks cannot send a Bearer while **`/admin/health`** requires auth when auth is on; do **not** disable auth or bypass admin gates as a “convenience” for health checks.
+Use your **normal admin credentials / bearer token** for **`/admin/health`**. Docker healthchecks use **`/healthz`** (no JWT) by design — the app documents that healthchecks cannot send a Bearer while **`/admin/health`** requires auth; do **not** bypass admin gates as a “convenience” for health checks.
 
 ## CI parity / `make compose-test-doctor`
 
@@ -180,6 +180,8 @@ If `GRAPH_MODE=service` but `COMPOSE_FILE` does not include `docker-compose.falk
 ### `.env` config-edit safelist
 
 Slice 2 lets doctor **append a missing, non-secret key** to `${LUMOGIS_REPO_ROOT}/.env`. It is deliberately conservative:
+
+The keys are `EMBEDDING_MODEL`, `GRAPH_MODE`, `ORCHESTRATOR_HOST_PORT` and `RERANKER_BACKEND`, each with the value Lumogis uses when the key is absent, so adding one changes nothing.
 
 - **Append-only.** Only adds a key that is **absent** (including commented-out forms). It never modifies, reorders, or deletes existing lines — so operator comments and secrets are never at risk.
 - **Opt-in twice.** Off unless **`LUMOGIS_DOCTOR_ALLOW_ENV_EDITS=1`** is set **and** you pass `--fix --apply` (`--yes` rules unchanged). Detection rows are only surfaced when the opt-in is set.

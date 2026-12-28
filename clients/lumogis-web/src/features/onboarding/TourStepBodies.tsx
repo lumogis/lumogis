@@ -88,15 +88,15 @@ export function AiStep({ busy, onHandoff }: TourStepProps): JSX.Element {
         it.
       </p>
       <p className="m-0">
-        You can also use an online AI, such as Claude or ChatGPT, from{" "}
-        <strong>Settings → AI models</strong>. Online AI is off until you allow it there; then add a key.
+        You can also use an online AI, such as Claude or ChatGPT. An admin allows it in{" "}
+        <strong>Settings → Privacy</strong>; then add a key in <strong>Settings → AI models</strong>.
       </p>
       <div className="flex flex-wrap gap-2">
         <Button
           type="button"
           variant="outline"
           className="h-auto whitespace-normal py-2 text-left"
-          onClick={() => onHandoff("/settings/models")}
+          onClick={() => onHandoff("/settings/privacy")}
           disabled={busy}
         >
           Choose local or online AI — this finishes the tour

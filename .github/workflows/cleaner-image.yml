@@ -1,0 +1,52 @@
+# LUM-1124 — builds the text cleaner's image and checks it live: it answers, it has no way to the
+# internet, nothing of a text reaches its logs, and the longest text fits its memory ceiling.
+#
+# A workflow of its own, as paperless-integration.yml: only changes to the cleaner need the
+# download of about 3 GB, and `ci.yml` has no per-job path filter for pushes.
+name: Cleaner image
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: [main, master, dev]
+    paths:
+      - "services/lumogis-cleaner/**"
+      - "docker-compose.cleaner.yml"
+      - "orchestrator/tests/test_cleaner_container.py"
+      - ".github/workflows/cleaner-image.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: cleaner-image
+  cancel-in-progress: false
+
+jobs:
+  cleaner-image:
+    # Runner chosen as in ci.yml (LUM-788).
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
+    timeout-minutes: 60
+    env:
+      # One fixed name: the next run replaces it, so the runner never collects old images.
+      LUMOGIS_CLEANER_IMAGE: lumogis-cleaner:ci
+      LUMOGIS_REQUIRE_CLEANER_IMAGE: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Unit tests in the image's own packages
+        run: make test-cleaner-image
+
+      - name: Build the image
+        run: docker build -t "$LUMOGIS_CLEANER_IMAGE" services/lumogis-cleaner
+
+      - name: Check the running container
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: |
+          python -m pip install -q "pytest>=9,<10" "PyYAML>=6,<7"
+          python -m pytest --noconftest -q -rs orchestrator/tests/test_cleaner_container.py

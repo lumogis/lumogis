@@ -84,6 +84,24 @@ test.describe("Chat home, phone", () => {
     });
     expect(over).toBeLessThanOrEqual(1);
   });
+
+  test("on a phone the box is below the heading and the suggestions", async ({ page }) => {
+    // LUM-1047 fix pass (E1): the box sits where it stays after the first message.
+    await openEmptyChat(page);
+    const home = page.getByTestId("chat-home");
+    const form = home.locator("form").filter({ has: page.getByLabel("Message", { exact: true }) });
+    const heading = (await home.getByRole("heading", { level: 1 }).boundingBox())!;
+    const box = (await form.boundingBox())!;
+    expect(heading.y).toBeLessThan(box.y);
+    const gate = page.getByTestId("wow-gate");
+    if (await gate.isVisible().catch(() => false)) {
+      const g = (await gate.boundingBox())!;
+      expect(heading.y).toBeLessThan(g.y);
+      expect(g.y).toBeLessThan(box.y);
+    }
+    const height = await page.evaluate(() => innerHeight);
+    expect(box.y).toBeGreaterThan(0.5 * height);
+  });
 });
 
 test.describe("Chat home, phone with the keyboard open", () => {

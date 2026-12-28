@@ -78,8 +78,8 @@ function installMocks(page: Page): { organizePatched: () => boolean } {
       contentType: "application/json",
       body: JSON.stringify({
         categories: [
-          { slug: "promotional_bulk", label: "Promotional / bulk", enabled: true, is_custom: false, is_protected: false, sort: 0 },
-          { slug: "other", label: "Other", enabled: true, is_custom: false, is_protected: true, sort: 1 },
+          { slug: "promotional_bulk", label: "Offers", parent: "", hint: "", enabled: true, is_custom: false, is_protected: false, sort: 0 },
+          { slug: "other", label: "Other", parent: "family_personal", hint: "", enabled: true, is_custom: false, is_protected: true, sort: 1 },
         ],
       }),
     });
@@ -93,6 +93,10 @@ function installMocks(page: Page): { organizePatched: () => boolean } {
     await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ signals: [], total: 0 }) });
   });
 
+  page.route(`**/me/email-sources/${SOURCE_ID}/folders`, async (route) => {
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ folders: [] }) });
+  });
+
   page.route(`**/me/email-sources/${SOURCE_ID}/organize`, async (route) => {
     if (route.request().method() === "PATCH") {
       patched = true;
@@ -100,6 +104,19 @@ function installMocks(page: Page): { organizePatched: () => boolean } {
         status: 202,
         contentType: "application/json",
         body: JSON.stringify({ updated: true, apply_to_existing: false }),
+      });
+      return;
+    }
+    if (route.request().method() === "GET") {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          organize_label: false,
+          organize_label_categories: null,
+          organize_folder: false,
+          organize_folder_categories: [],
+        }),
       });
       return;
     }
@@ -126,7 +143,7 @@ test.describe("email organize settings", () => {
     await expect(page.getByRole("heading", { name: "Organize my mailbox" })).toBeVisible();
 
     // Enable labelling and save.
-    await page.getByRole("checkbox", { name: /Label my emails/ }).check();
+    await page.getByRole("checkbox", { name: /labels in my mailbox/ }).check();
     await page.getByRole("button", { name: "Save" }).click();
 
     await expect(page.getByTestId("organize-save-msg")).toContainText(/Lumogis will organize/i, {

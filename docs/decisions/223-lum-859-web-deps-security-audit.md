@@ -1,7 +1,7 @@
 # ADR-223: Lumogis Web dependency advisories — scoped overrides, one time-boxed allowlist entry, ESLint 10 (LUM-859)
 **Status:** Finalised (canonical copy: `docs/decisions/223-lum-859-web-deps-security-audit.md`)
 **Created:** 2026-11-06
-**Last updated:** 2026-11-06 (finalised by verification)
+**Last updated:** 2026-12-23 (LUM-1129)
 **Decided by:** claude-opus-5-5 (exploration, automated workflow (LUM-859)); finalised by claude-fable-5-1 (verification (LUM-859))
 **Linear:** LUM-859
 
@@ -63,3 +63,5 @@ Clear every advisory that has a published fix with **narrowly scoped, caret-rang
 - 2026-11-06: Finalised by verification — implementation confirmed decision (one process deviation: single commit instead of eight; Playwright lane deferred to a gate:pre-main child). Finalised copy at docs/decisions/223-lum-859-web-deps-security-audit.md
 - 2026-11-10: public-boundary wording (LUM-898).
 - 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-22: The revisit condition "moves off Node 20" fired (LUM-868). The web toolchain is on Node 24, with vitest 5, jsdom 31, jest-dom 8, axe-core 4.14 and `@types/node` 24. Still capped: react-router 8 needs React 19.2; TypeScript 6 is outside the `openapi-typescript` peer range (^5), and TypeScript 7 is also outside the `typescript-eslint` range (<6.1).
+- 2026-12-23: The same rule now covers the pip half (LUM-1129). CVE-2026-137940 affects every Pillow release up to 13.0.0 and has no fixed release, so `scripts/pip_audit_allowlist.py` suppresses that one advisory, in Core's two requirements files only, while pip-audit lists no fix and Core's own code does not use `ImageMath`, until its `review_by` date (2027-01-16). `pip-audit --ignore-vuln` was rejected: it has no expiry and ignores the id everywhere. Remove the entry when a Pillow above 13.0.0 is published.

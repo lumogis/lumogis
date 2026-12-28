@@ -2,7 +2,7 @@
 
 **Status:** Finalised
 **Created:** 2026-05-27
-**Last updated:** 2026-05-27
+**Last updated:** 2026-12-25
 **Decided by:** exploration (LUM-124) (Claude Opus 4.7); **revised 2026-05-27** during plan review R1 (GPT-5.2); **finalised 2026-05-27** by verification — implementation matches Decision (see Lumogis product commit on **`agent/lum-124`**).
 
 ## Context
@@ -69,8 +69,9 @@ Revisit this decision when **any** of the following becomes true:
 - 2026-05-27: Finalised by verification — code review: `orchestrator/routes/chat.py`, `services/lumogis-graph/graph/query.py`, migration **`026-entities-memory-type.sql`**, `memory_types.py`, writer placeholder path; tests green under **`cd orchestrator && .venv/bin/python -m pytest`** + graph package tests.
 - 2026-11-23: **Amended by [ADR 282](282-lum-1006-chat-context-injection-shape.md)** (LUM-1006). The memory-as-hint instruction moved from the `_inject_context` ack scaffolding into the per-request chat **system note**; there is no ack message any more. `LUMOGIS_MEMORY_HINT_ENABLED` keeps its meaning. The entity `memory_type` / confidence parts of this ADR are unchanged.
 - 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-25: **Amended by [ADR 415](415-lum-1174-graph-lines-say-what-a-link-means.md)** (LUM-1174). A graph line carries no `type`, `confidence` or `last_seen` any more. The derived confidence, the half-lives and their settings, the threshold and the stale-days setting are removed; the formula stays readable in this record. The hint in the system note and `LUMOGIS_MEMORY_HINT_ENABLED` are unchanged, and so are the columns `memory_type` and `last_verified_at`.
 
-## Implementation notes (as-shipped)
+## Implementation notes (as shipped on 2026-05-27; the first two no longer hold, see the status history)
 
 - Canonical string literals live in **`services/lumogis-graph/graph/memory_types.py`**.
 - **`[Graph]`** lines append the frozen suffix **` (hint: type=…; confidence=…; last_seen=…)`** from **`on_context_building`** (`query.py`).

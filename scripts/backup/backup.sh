@@ -8,6 +8,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/lib/common.sh"
 # shellcheck source=lib/files.sh
 source "${SCRIPT_DIR}/lib/files.sh"
+# shellcheck source=lib/marks.sh
+source "${SCRIPT_DIR}/lib/marks.sh"
 
 POSTGRES_HOST="${POSTGRES_HOST:-postgres}"
 POSTGRES_USER="${POSTGRES_USER:-lumogis}"
@@ -16,15 +18,36 @@ QDRANT_URL="${QDRANT_URL:-http://qdrant:6333}"
 
 cmd="${1:-run}"
 
+# Refuse before writing or deleting anything while Core would refuse a data folder
+# the backup can see (LUM-1058). A refused run leaves no lock, no temp folder, no
+# snapshot and no prune. Any unexpected failure of the check refuses too.
+require_data_folders_in_place() {
+  local rc=0
+  marks_check_data_folders || rc=$?
+  if (( rc == 0 )); then
+    return 0
+  fi
+  exit 1
+}
+
+# A backup that refuses or fails writes no record: the admin backup card sees only
+# the last good snapshot and warns backup_stale once it is older than
+# BACKUP_STALE_HOURS. A "last backup failed because..." record would be a new status
+# mechanism, not built (LUM-1058); whoever changes how a run reports its result is
+# the one to add it here.
 run_backup() {
   if [[ "$(env_default BACKUP_ENABLED true)" == "false" ]]; then
     log_info "BACKUP_ENABLED=false — skipping run"
     exit 0
   fi
 
+  require_data_folders_in_place
+
   if ! acquire_backup_lock; then
     exit 0
   fi
+  # Before the disk check, so the leftover's space counts as free.
+  clear_snapshot_tmp
 
   # Manifests finalised before LUM-892 are 0600 (mktemp); the non-root orchestrator
   # reads them for the status card.
@@ -246,7 +269,10 @@ run_backup() {
 
 case "$cmd" in
   run) run_backup ;;
-  prune) prune_snapshots ;;
+  prune)
+    require_data_folders_in_place
+    prune_snapshots
+    ;;
   *)
     echo "Usage: backup.sh run|prune" >&2
     exit 2

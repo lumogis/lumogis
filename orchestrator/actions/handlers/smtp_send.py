@@ -34,6 +34,7 @@ import logging
 import os
 import re
 import time
+from email.message import EmailMessage
 from email.utils import parseaddr
 from typing import Optional
 
@@ -42,6 +43,7 @@ from actions.handlers.imap_writeback import _load_owned_source
 from actions.handlers.imap_writeback import _parse_imap_url
 from actions.handlers.imap_writeback import _signal_url
 from actions.registry import register_action
+from adapters.email_smtp_sender import reads_as
 from models.actions import ActionResult
 from models.actions import ActionSpec
 from pydantic import BaseModel
@@ -71,6 +73,10 @@ _MAX_REFERENCE_BYTES = 2048
 # letting it reach SMTP and fail as a send-time refusal; the adapter's CR/LF
 # rejection is the second, header-injection-specific line of defence.
 _ADDR_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+# What separates or wraps addresses in a mail header. With `=?` (an encoded word) a
+# header can read one "address" as two, or as another one than the member saw.
+_ADDR_SEPARATORS = frozenset(',;<>()"\\')
 
 # LUM-698: a combined ceiling across to+cc+bcc, enforced at proposal CREATE
 # (422) rather than at send. Without it a pathological recipient list would
@@ -108,21 +114,36 @@ def _check_recipient_cap(*lists: list[str]) -> None:
         raise ValueError(f"too many recipients: {total} (max {_MAX_RECIPIENTS} across to+cc+bcc)")
 
 
-def _validate_recipient(addr: str) -> str:
+def _validate_shape(addr: str) -> str:
     a = (addr or "").strip()
     if any(ch in a for ch in "\r\n") or any(ord(ch) < 32 for ch in a):
         raise ValueError("recipient contains a control character")
-    if not _ADDR_RE.match(a):
+    if not _ADDR_RE.match(a) or "=?" in a or _ADDR_SEPARATORS.intersection(a):
+        raise ValueError(f"malformed recipient address: {a!r}")
+    return a
+
+
+def _validate_recipient(addr: str) -> str:
+    a = _validate_shape(addr)
+    # The same read-back as `build_message`, so that no reply is approved and then refused.
+    try:
+        probe = EmailMessage()
+        probe["To"] = a
+        usable = reads_as(probe["To"], [a])
+    except Exception:  # the stdlib parser also raises AttributeError and the like
+        usable = False
+    if not usable:
         raise ValueError(f"malformed recipient address: {a!r}")
     return a
 
 
 class EmailReplyInput(BaseModel):
-    """Reply to a surfaced message. The mailbox + original sender are recovered
+    """Reply to a surfaced message. The mailbox and the recipients are recovered
     from the signal — never client-set. No ``from`` field (From is invariant).
 
     ``cc``/``bcc`` (LUM-698) are the only client-set recipients here: the primary
-    recipient is still always the original sender, derived from the signal."""
+    recipients are the mail's ``Reply-To``, else its sender
+    (:func:`_reply_addresses`)."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -242,7 +263,9 @@ class ResolvedTarget(BaseModel):
     @field_validator("from_addr", "mailto_addr")
     @classmethod
     def _check_addrs(cls, v: str) -> str:
-        return _validate_recipient(v)
+        # Shape only: one address the builder refuses is skipped at send time and must
+        # not invalidate the whole batch. `resolve_targets` already leaves such out.
+        return _validate_shape(v)
 
     @field_validator("subject")
     @classmethod
@@ -282,7 +305,8 @@ class EmailSaveDraftInput(BaseModel):
     Two mutually-exclusive shapes, enforced at create (a bad shape is a 422, never a
     dead-lettered proposal at execute): a **reply** draft carries ``signal_id`` (the
     mailbox, original sender, and threading are recovered from the signal — no ``to``);
-    a **compose** draft carries ``source_id`` + non-empty ``to`` + ``subject``. No
+    a **compose** draft carries ``source_id`` + non-empty ``to`` + ``subject``, which
+    may be empty. No
     ``from`` field (From is the mailbox's own account)."""
 
     model_config = ConfigDict(extra="forbid")
@@ -318,7 +342,7 @@ class EmailSaveDraftInput(BaseModel):
 
         * **reply-draft**   — ``signal_id``, **no** ``to``
         * **forward-draft** — ``signal_id`` **+ non-empty** ``to``   (NEW)
-        * **compose-draft** — ``source_id`` + non-empty ``to`` + ``subject``
+        * **compose-draft** — ``source_id`` + non-empty ``to`` + ``subject`` (may be empty)
 
         Note for future readers (LUM-695 / reply-all): "a reply draft carries no
         recipients" now means no ``to`` specifically — ``cc``/``bcc`` are legal on
@@ -332,7 +356,8 @@ class EmailSaveDraftInput(BaseModel):
         if is_compose:
             if not self.to:
                 raise ValueError("compose-draft requires a non-empty recipient list")
-            if not (self.subject and self.subject.strip()):
+            # Empty is fine, as for sending; only a missing one is refused.
+            if self.subject is None:
                 raise ValueError("compose-draft requires a subject")
         # signal-based: `to` absent → reply-draft; `to` non-empty → forward-draft.
         # An explicitly-empty list is neither, and is a client bug worth naming.
@@ -360,9 +385,34 @@ def _normalize_addr(addr: str) -> str:
 def _signal_row(signal_id: str) -> Optional[dict]:
     ms = config.get_metadata_store()
     return ms.fetch_one(
-        "SELECT from_addr, title FROM signals WHERE signal_id = %s LIMIT 1",
+        "SELECT from_addr, reply_to, title, email_message_id FROM signals "
+        "WHERE signal_id = %s LIMIT 1",
         (signal_id,),
     )
+
+
+def _reply_addresses(row: dict) -> list[str]:
+    """Who gets the answer to a stored mail: its ``Reply-To``, else its sender.
+    Only addresses :func:`_validate_recipient` accepts."""
+
+    def _usable(addresses) -> list[str]:
+        out = []
+        for address in addresses:
+            try:
+                out.append(_validate_recipient(str(address or "")))
+            except ValueError:
+                continue
+        return out
+
+    return _usable(row.get("reply_to") or []) or _usable([row.get("from_addr")])
+
+
+def _check_reply_cap(to: list[str], cc: list[str], bcc: list[str]) -> None:
+    """The limit with the real number of reply addresses, known only at execution."""
+    try:
+        _check_recipient_cap(to, cc, bcc)
+    except ValueError as exc:
+        raise PermanentActionError("too_many_recipients", str(exc)) from exc
 
 
 # ---------------------------------------------------------------------------
@@ -386,7 +436,8 @@ def _is_first_contact(user_id: str, to_addrs: list[str]) -> bool:
 
     received = ms.fetch_all(
         "SELECT DISTINCT lower(from_addr) AS a FROM signals "
-        "WHERE user_id = %s AND lower(from_addr) = ANY(%s)",
+        # Hidden mail does not make its sender someone the user knows.
+        "WHERE user_id = %s AND NOT sender_hidden AND lower(from_addr) = ANY(%s)",
         (user_id, targets),
     )
     known.update(str(r["a"]) for r in (received or []) if r.get("a"))
@@ -410,8 +461,8 @@ def _is_first_contact(user_id: str, to_addrs: list[str]) -> bool:
 def _recipients_for_annotation(payload: dict, user_id: str) -> list[str]:
     """The recipient list a proposal would send to, from the raw payload.
 
-    Compose carries ``to`` directly (the caller's own input). Reply's recipient is
-    the original sender, recovered from the signal's ``from_addr`` — but scoped to a
+    Compose carries ``to`` directly (the caller's own input). Reply's recipients are
+    :func:`_reply_addresses` of the signal — but scoped to a
     signal the caller **owns** (``signals.user_id``): a reply is only valid on your
     own-mailbox signals (LUM-650), so a non-owned/shared ``signal_id`` resolves to no
     recipient here → the caller fails closed (``first_contact=True``) rather than
@@ -435,11 +486,12 @@ def _recipients_for_annotation(payload: dict, user_id: str) -> list[str]:
     if isinstance(signal_id, str) and signal_id:
         ms = config.get_metadata_store()
         row = ms.fetch_one(
-            "SELECT from_addr FROM signals WHERE signal_id = %s AND user_id = %s LIMIT 1",
+            "SELECT from_addr, reply_to FROM signals WHERE signal_id = %s AND user_id = %s LIMIT 1",
             (signal_id, user_id),
         )
-        if row and row.get("from_addr"):
-            return [str(row["from_addr"]), *extra]
+        to = _reply_addresses(row or {})
+        if to:
+            return [*to, *extra]
     # No resolvable PRIMARY recipient: a cc/bcc-only list still fails closed via
     # the caller when empty, but if cc/bcc were supplied they are real recipients.
     return extra
@@ -599,26 +651,36 @@ def _finalize_send(
     accepted_cc = _accepted(cc_addrs)
     accepted_bcc = _accepted(bcc_addrs)
     if accepted_to or accepted_cc or accepted_bcc:
-        _record_sent_log(
-            user_id=user_id,
-            source_id=source_id,
-            to_addrs=accepted_to,
-            subject=subject,
-            message_id=result.message_id,
-            in_reply_to=in_reply_to,
-            action=action,
-            cc_addrs=accepted_cc,
-            bcc_addrs=accepted_bcc,
-            proposal_id=proposal_id,
-        )
+        try:
+            _record_sent_log(
+                user_id=user_id,
+                source_id=source_id,
+                to_addrs=accepted_to,
+                subject=subject,
+                message_id=result.message_id,
+                in_reply_to=in_reply_to,
+                action=action,
+                cc_addrs=accepted_cc,
+                bcc_addrs=accepted_bcc,
+                proposal_id=proposal_id,
+            )
+        except Exception as exc:  # noqa: BLE001 - the mail already went; a failure would resend it
+            # The type only: the text of the error can name addresses.
+            _log.warning(
+                "smtp_send: sent log not written action=%s proposal_id=%s type=%s",
+                action,
+                proposal_id,
+                type(exc).__name__,
+            )
     if refused:
         # LUM-793: the PREFIX is imported, not spelled, because `dead_letter`
-        # persists `str(exc)` and not the `recipients_refused` code — so this
+        # persists `str(exc)` and not the `partly_refused` code — so this
         # prose is the only record on the proposal row that a partial happened,
         # and `send_outcome` parses it back out. Editing the wording here without
         # the constant would silently downgrade every future partial to "sent".
+        # Its own code: the others have the mail, so this must never be retried.
         raise PermanentActionError(
-            "recipients_refused",
+            "partly_refused",
             f"{RECIPIENTS_REFUSED_PREFIX}{', '.join(sorted(refused))}",
         )
     return ActionResult(success=True, output=f"smtp:{action}")
@@ -783,6 +845,14 @@ def _refetch_original(
     except Exception as exc:  # noqa: BLE001 - degrade gracefully, never hard-fail
         _log.info("smtp_send: reply re-fetch miss (%s); degrading", type(exc).__name__)
         return (None, None, None)
+
+
+def _stored_thread(row: dict) -> tuple[Optional[str], Optional[str]]:
+    """``(In-Reply-To, References)`` from the ``Message-ID`` saved on arrival, for a mail
+    that is no longer in the inbox. ``(None, None)`` without one."""
+    message_id = _clean_header_token(row.get("email_message_id"))
+    references = _truncate_references(_build_references(None, None, message_id))
+    return (message_id or None, references or None)
 
 
 def _resolve_attachment_parts(attachment_ids: list[str], *, user_id: str) -> list:
@@ -972,9 +1042,10 @@ def _email_reply(input: dict, *, user_id: str, proposal_id: int | None = None) -
     source = _load_owned_source(source_id, user_id)
 
     sig = _signal_row(parsed.signal_id) or {}
-    reply_to = str(sig.get("from_addr") or "").strip()
-    if not reply_to:
+    to = _reply_addresses(sig)
+    if not to:
         raise PermanentActionError("no_reply_to", "original sender address unknown")
+    _check_reply_cap(to, parsed.cc, parsed.bcc)
 
     # Re-fetch original Subject + Message-ID + References (bounded, read-only).
     # Degrade gracefully if the original was moved/trashed by LUM-645/646, or if
@@ -982,6 +1053,8 @@ def _email_reply(input: dict, *, user_id: str, proposal_id: int | None = None) -
     orig_subject, orig_message_id, orig_references = _refetch_original(source, uidvalidity, uid)
     if orig_subject is None:
         orig_subject = str(sig.get("title") or "")
+    if orig_message_id is None:
+        orig_message_id, orig_references = _stored_thread(sig)
     subject = parsed.subject or _re_subject(orig_subject)
 
     conn = _resolve_smtp(source_id, user_id)
@@ -993,7 +1066,7 @@ def _email_reply(input: dict, *, user_id: str, proposal_id: int | None = None) -
     attachments = _resolve_attachment_parts(parsed.attachment_ids, user_id=user_id)
     msg = sender.build_message(
         from_addr=conn.username,
-        to=[reply_to],
+        to=to,
         subject=subject,
         body=parsed.body,
         in_reply_to=orig_message_id,  # None on a re-fetch miss (graceful)
@@ -1017,7 +1090,7 @@ def _email_reply(input: dict, *, user_id: str, proposal_id: int | None = None) -
         result=result,
         user_id=user_id,
         source_id=source_id,
-        to_addrs=[reply_to],
+        to_addrs=to,
         subject=subject,
         in_reply_to=orig_message_id,
         action="reply",
@@ -1182,7 +1255,7 @@ def _email_save_draft(input: dict, *, user_id: str) -> ActionResult:
         source = _load_owned_source(source_id, user_id)  # ownership gate
 
         sig = _signal_row(parsed.signal_id) or {}
-        reply_to = str(sig.get("from_addr") or "").strip()
+        reply_to = _reply_addresses(sig)
         if not reply_to and not is_forward_draft:
             # A forward needs no original sender (you choose the recipients).
             raise PermanentActionError("no_reply_to", "original sender address unknown")
@@ -1197,7 +1270,10 @@ def _email_save_draft(input: dict, *, user_id: str) -> ActionResult:
             references = None
         else:
             subject = parsed.subject or _re_subject(orig_subject)
-            to = [reply_to]
+            to = reply_to
+            _check_reply_cap(to, parsed.cc, parsed.bcc)
+            if orig_message_id is None:
+                orig_message_id, orig_references = _stored_thread(sig)
             in_reply_to = orig_message_id
             references = orig_references
     else:
@@ -1315,6 +1391,9 @@ def run_unsubscribe_batch(
 ) -> tuple[list[str], list[str]]:
     """Send one unsubscribe message **per target**, sequentially. ``(sent, skipped)``.
 
+    A target whose address is refused, or whose send gets no answer, is in neither
+    list: it is not marked, so its sender stays listed.
+
     Never one message with many recipients: the unsubscribe addresses of every
     other sender would appear in ``To:``, leaking the user's whole subscription
     list to each recipient.
@@ -1349,22 +1428,32 @@ def run_unsubscribe_batch(
             continue
         if sent and pace_seconds > 0:
             time.sleep(pace_seconds)
-        msg = sender.build_message(
-            from_addr=conn.username,  # From is ALWAYS us — never the sender
-            to=[target.mailto_addr],
-            subject=target.subject,
-            body="unsubscribe",
-        )
-        sender.send(
-            msg,
-            host=conn.host,
-            port=conn.port,
-            username=conn.username,
-            app_password=conn.password,
-            user_id=user_id,
-            auth_type=conn.auth_type,
-            access_token=conn.oauth_access_token,
-        )
+        try:
+            msg = sender.build_message(
+                from_addr=conn.username,  # From is ALWAYS us — never the sender
+                to=[target.mailto_addr],
+                subject=target.subject,
+                body="unsubscribe",
+            )
+            sender.send(
+                msg,
+                host=conn.host,
+                port=conn.port,
+                username=conn.username,
+                app_password=conn.password,
+                user_id=user_id,
+                auth_type=conn.auth_type,
+                access_token=conn.oauth_access_token,
+            )
+        except PermanentActionError as exc:
+            if exc.code not in ("recipients_refused", "bad_recipient", "no_answer"):
+                raise  # e.g. a wrong password, which must not be tried once per target
+            # A dead unsubscribe address, or a send that may have gone out. Neither is
+            # marked, so the sender stays listed.
+            _log.warning(
+                "email_unsubscribe_passed_over source_id=%s code=%s", parsed.source_id, exc.code
+            )
+            continue
         unsub.mark_unsubscribed(user_id, parsed.source_id, target.from_addr)
         sent.append(target.from_addr)
 
@@ -1418,6 +1507,9 @@ def _email_unsubscribe(input: dict, *, user_id: str) -> ActionResult:
     parts = [f"unsubscribed from {len(sent)} sender(s)"]
     if skipped:
         parts.append(f"{len(skipped)} already done")
+    passed_over = len(parsed.targets) - len(sent) - len(skipped)
+    if passed_over:
+        parts.append(f"{passed_over} refused or without an answer")
     return ActionResult(
         success=True,
         output="; ".join(parts),

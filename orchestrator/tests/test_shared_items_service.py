@@ -156,6 +156,21 @@ def test_files_resource_id_stringified(monkeypatch):
     assert items[0]["resource_id"] == "7"
 
 
+def test_a_document_shows_its_name_not_its_path(monkeypatch):
+    upload = config.resolve_uploads_path() / "alice" / f"{'a' * 32}_tax.pdf"
+    paths = ["imported://alice/3/trip.txt", str(upload)]
+    store = _ColumnAwareStore(
+        {
+            "file_index": [
+                {"published_from": n, "user_id": "alice", "file_path": p, "updated_at": None}
+                for n, p in enumerate(paths)
+            ]
+        }
+    )
+    _install(monkeypatch, store)
+    assert [i["label"] for i in svc.list_my_shared_items("alice")] == ["trip.txt", "tax.pdf"]
+
+
 def test_isolation_never_shows_another_members_items(monkeypatch):
     """The privacy merge-gate: member B's shared items never appear for A."""
     store = _ColumnAwareStore(

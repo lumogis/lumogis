@@ -361,8 +361,9 @@ def test_admin_diagnostics_tasks_default_config(client, monkeypatch) -> None:
     for r in rows:
         assert r["configured"] == []
         assert r["resolved_from"] == "default"
-        # LUM-927: the temporal judge default resolves too.
-        assert r["resolved_model"] == "llama"
+        # LUM-927: the temporal judge default resolves too. LUM-878: chat_cloud's empty
+        # default is "the first usable online model" (the router picks it).
+        assert r["resolved_model"] == ("" if r["task"] == "chat_cloud" else "llama")
         assert r["default_skip_reason"] is None
 
 
@@ -478,7 +479,7 @@ def test_admin_diagnostics_lists_ollama_once(client, monkeypatch) -> None:
     from services import admin_diagnostics
 
     rows, warns = admin_diagnostics._tasks_block("admin-o")
-    assert warns == [] and len(rows) == 10
+    assert warns == [] and len(rows) == 14
     assert len(calls) - before == 1
 
 
@@ -503,3 +504,47 @@ def test_graph_store_row_disabled_mode_message_unchanged(monkeypatch) -> None:
     row = admin_diagnostics._graph_store_row()
     assert row.status == "not_configured"
     assert row.message == "GRAPH_BACKEND is not falkordb"
+
+
+# --- LUM-975: structured-output counts per task -----------------------------
+
+
+def test_admin_diagnostics_lists_structured_output_counts_per_task(client, monkeypatch) -> None:
+    from models.structured_tasks import SessionSummaryReply
+
+    from services import structured_output as so
+
+    _task_setup(monkeypatch)
+    so.reset_counts()
+    try:
+        for reply in ('{"summary": "SECRET-CONTENT"}', "not json"):
+            so.parse_structured(reply, SessionSummaryReply, task="session_summary", model="llama")
+        by_task = {r["task"]: r for r in _tasks_get(client, monkeypatch)["tasks"]}
+    finally:
+        so.reset_counts()
+    rows = by_task["session_summary"]["structured_output"]
+    assert [(r["model"], r["outcome"], r["count"]) for r in rows] == [
+        ("llama", "invalid_json", 1),
+        ("llama", "ok", 1),
+    ]
+    assert set(rows[0]) == {
+        "model",
+        "outcome",
+        "count",
+        "retried",
+        "schema_rejected",
+        "constrained",
+        "empty",
+    }
+    # Counts carry no member and no content (the counter key has no user field).
+    assert "user" not in json.dumps(rows) and "SECRET-CONTENT" not in json.dumps(rows)
+
+
+def test_admin_diagnostics_structured_output_is_empty_until_a_task_runs(
+    client, monkeypatch
+) -> None:
+    from services import structured_output as so
+
+    _task_setup(monkeypatch)
+    so.reset_counts()
+    assert all(r["structured_output"] == [] for r in _tasks_get(client, monkeypatch)["tasks"])

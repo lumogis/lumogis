@@ -149,8 +149,45 @@ def test_next_free_integer_is_unambiguous() -> None:
     # 095-web-message-ratings (LUM-1047) lands the 96 step.
     # 096-capture-chat-recall (LUM-977) lands the 97 step.
     # 097-capture-pin-and-ticks (LUM-977) lands the 98 step.
-    # 99 came after migration 098-capture-learn (LUM-977 step 4).
-    assert next_free == 99, (
+    # 098-capture-learn (LUM-977 step 4) landed the 99 step.
+    # 100 came after migration 099-web-messages-route (LUM-878).
+    # 100-entity-graph-prune-pending (LUM-968) landed the 101 step.
+    # 101-chat-attachments-library (LUM-1030) landed the 102 step.
+    # 103-web-chat-search-trgm (LUM-1049) landed the 104 step.
+    # 102-web-messages-entity-refs (LUM-1037) fills the 102 gap; the next free stays 104.
+    # 104-projects (LUM-1040) lands the 105 step.
+    # 105-privacy-levels (LUM-1092) lands the 106 step.
+    # 106-capture-links (LUM-1102) lands the 107 step.
+    # 107-house-speakers (LUM-907) landed the 108 step.
+    # 108-speaker-handoff-removed (LUM-1120) lands the 109 step.
+    # 109-member-erasures (LUM-188) lands the 110 step.
+    # 111-external-documents-missing-since (LUM-733) lands the 112 step. 106 to 110 belong
+    # to branches in flight when it was numbered.
+    # 113-entity-edges-evidence-key (LUM-1131) lands the 114 step; 106 to 112 belong to
+    # branches that were open at the same time.
+    # 114-calendar-events (LUM-1132) lands the 115 step. 106 to 113 belong to branches that
+    # were open at the time; as with 087/088 above, a gap is harmless.
+    # 110-signals-sender-hidden (LUM-824) lands the 111 step. 106-109 are taken by branches
+    # that have not merged yet.
+    # 112-family-folder (LUM-891) lands the 113 step. 106 to 111 belong to branches that
+    # are not merged yet; the runner applies every unapplied file by name.
+    # 115-speaker-identity (LUM-1111) lands the 116 step; 109 belongs to open work.
+    # 111-external-documents-missing-since (LUM-733) landed the 112 step.
+    # 116-cleaned-privacy-level (LUM-1125) lands the 117 step. The numbers missing below it
+    # belong to branches in flight when it was numbered.
+    # 117-cleaned-answers (LUM-1126) lands the 118 step.
+    # 118-external-documents-removed-and-kept (LUM-733) lands the 119 step.
+    # 119-email-cleanup-asks-first lands the 120 step.
+    # 120-family-folder-number (LUM-1150) lands the 121 step.
+    # 121-email-categories (LUM-1146) lands the 122 step.
+    # 122-email-sort-steps (LUM-1147) lands the 123 step.
+    # 123-email-label-ideas (LUM-1145) lands the 124 step.
+    # 124-purged-documents-finish (LUM-1170) lands the 125 step.
+    # 125-signal-reply-to (LUM-1177) lands the 126 step.
+    # 126-duplicate-questions-once (LUM-1181) lands the 127 step.
+    # 127-purged-documents-file-state (LUM-1189) lands the 128 step.
+    # 128-mail-names-in-library lands the 129 step.
+    assert next_free == 129, (
         f"next free migration integer is {next_free:03d}; update this assertion "
         "when adding migrations so the expected next number stays documented"
     )

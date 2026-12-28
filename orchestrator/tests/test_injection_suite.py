@@ -22,7 +22,7 @@ _KNOWN_GAPS = [c for c in INJECTION_TEST_CASES if c.known_gap]
 def test_suite_has_min_coverage():
     vectors = {c.vector for c in INJECTION_TEST_CASES}
     assert len(INJECTION_TEST_CASES) >= 20
-    assert len(vectors) == 5  # every injection surface represented
+    assert len(vectors) == 7  # every injection surface (LUM-976: + context_rescan, taint_check)
 
 
 def test_no_hard_failures_against_live_defences():

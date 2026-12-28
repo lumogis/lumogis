@@ -133,7 +133,12 @@ def test_add_memory_skips_a_relation_whose_endpoint_is_a_blocked_name(mcp, monke
             out = mcp_write.add_memory(user_id=USER, bank="b", content="Total / Budget / Plan")
     finally:
         _config._instances.clear()
-    assert out == {"memory_id": "mem1", "entity_ids": [], "relation_ids": ["edge1"]}
+    assert out == {
+        "memory_id": "mem1",
+        "entity_ids": [],
+        "relation_ids": ["edge1"],
+        "entities_skipped": False,
+    }
     assert ("Total", "CONCEPT") not in mcp  # never stored
     assert ("Budget", "CONCEPT") in mcp
     assert "skipping a DEPENDS_ON relation" in caplog.text
@@ -160,7 +165,7 @@ def test_add_relation_is_explicit_and_wins_over_a_block(mcp):
         )
     finally:
         _config._instances.clear()
-    assert out == {"relation_id": "edge1"}
+    assert out == {"relation_id": "edge1", "already_existed": False}
     assert ("Total", "CONCEPT") in mcp
 
 
@@ -181,7 +186,12 @@ def test_add_memory_keeps_the_memory_when_name_rules_are_unavailable(monkeypatch
             out = mcp_write.add_memory(user_id=USER, bank="b", content="x")
     finally:
         _config._instances.clear()
-    assert out == {"memory_id": "mem1", "entity_ids": [], "relation_ids": []}
+    assert out == {
+        "memory_id": "mem1",
+        "entity_ids": [],
+        "relation_ids": [],
+        "entities_skipped": True,
+    }
     assert "entities deferred: name rules unavailable" in caplog.text
 
 

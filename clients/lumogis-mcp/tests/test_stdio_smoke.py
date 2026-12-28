@@ -160,7 +160,12 @@ def core_app(monkeypatch):
     monkeypatch.setattr(
         mw,
         "add_memory",
-        lambda **k: {"memory_id": "smoke-mem", "entity_ids": [], "relation_ids": []},
+        lambda **k: {
+            "memory_id": "smoke-mem",
+            "entity_ids": [],
+            "relation_ids": [],
+            "entities_skipped": False,
+        },
     )
 
     token = _install_token_store(monkeypatch, scopes=["mcp:read", "mcp:write"])
@@ -217,8 +222,15 @@ def test_stdio_smoke_initialize_list_and_tool_calls(core_app):
         },
     }
 
+    guide_req = {
+        "jsonrpc": "2.0",
+        "id": 5,
+        "method": "resources/read",
+        "params": {"uri": "lumogis://graph-guide"},
+    }
+
     responses = mcp_stdio_roundtrip(
-        env, [init_req, initialized, list_req, recall_req, write_req]
+        env, [init_req, initialized, list_req, recall_req, write_req, guide_req]
     )
     assert len(responses) >= 4
     init_resp, list_resp, recall_resp, write_resp = (
@@ -226,6 +238,11 @@ def test_stdio_smoke_initialize_list_and_tool_calls(core_app):
     )
 
     assert "result" in init_resp, init_resp
+    # Core's own instructions and graph guide reach the desktop client.
+    assert "lumogis://graph-guide" in init_resp["result"]["instructions"]
+    guide = responses[4]["result"]["contents"][0]["text"]
+    assert guide == (REPO_ROOT / "docs" / "LUMOGIS_SCHEMA.md").read_text(encoding="utf-8")
+
     tool_names = {t["name"] for t in list_resp["result"]["tools"]}
     assert "recall" in tool_names
     assert "memory.search" in tool_names
@@ -234,8 +251,10 @@ def test_stdio_smoke_initialize_list_and_tool_calls(core_app):
     recall_tool = next(t for t in list_resp["result"]["tools"] if t["name"] == "recall")
     assert recall_tool.get("annotations", {}).get("readOnlyHint") is True
 
-    assert "isError" not in recall_resp.get("result", {}) or recall_resp["result"].get("isError") is False
-    assert "memories" in json.dumps(recall_resp)
-
-    assert "isError" not in write_resp.get("result", {}) or write_resp["result"].get("isError") is False
-    assert "smoke-mem" in json.dumps(write_resp)
+    # The bridge passes on the text block and structuredContent, with the same data.
+    for resp in (recall_resp, write_resp):
+        result = resp["result"]
+        assert not result.get("isError"), resp
+        assert json.loads(result["content"][0]["text"]) == result["structuredContent"]
+    assert "memories" in recall_resp["result"]["structuredContent"]
+    assert write_resp["result"]["structuredContent"]["memory_id"] == "smoke-mem"

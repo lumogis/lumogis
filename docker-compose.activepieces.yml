@@ -1,5 +1,9 @@
 # Optional: Activepieces automation UI — http://localhost:8080
 #
+# It answers on this computer only (the port is bound to 127.0.0.1): it holds
+# the database login and runs its flows unsandboxed. To use it from another
+# computer, see docs/extending/extending-the-stack.md.
+#
 # Enable by adding to COMPOSE_FILE in .env:
 #   COMPOSE_FILE=docker-compose.yml:docker-compose.gpu.yml:docker-compose.activepieces.yml
 #
@@ -20,7 +24,7 @@ services:
   activepieces:
     image: activepieces/activepieces:latest
     ports:
-      - "8080:80"
+      - "127.0.0.1:8080:80"
     environment:
       AP_ENGINE_EXECUTABLE_PATH: dist/packages/engine/main.js
       AP_POSTGRES_HOST: postgres

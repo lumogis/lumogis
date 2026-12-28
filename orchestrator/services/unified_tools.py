@@ -45,7 +45,9 @@ _log = logging.getLogger(__name__)
 # The three first-party tools always present in :mod:`services.tools` before
 # plugins. Everything else in ``TOOL_SPECS`` arrived via
 # ``Event.TOOL_REGISTERED`` (graph plugin, KG proxy, or other plugins).
-_CORE_LLM_TOOL_NAMES: frozenset[str] = frozenset(("search_files", "read_file", "query_entity"))
+_CORE_LLM_TOOL_NAMES: frozenset[str] = frozenset(
+    ("search_files", "read_file", "query_entity", "house_state", "house_timeline")
+)
 
 # Align with remediation plan: core → plugin → mcp → proxy → capability, then
 # action registry-only rows.
@@ -116,6 +118,10 @@ def _classify_inprocess_spec(
 ) -> tuple[str, str, str, str, str | None, bool]:
     """Return (source, source_id, transport, origin_tier, why_na, available)."""
     if spec.name in _CORE_LLM_TOOL_NAMES:
+        from services.tools import spec_available
+
+        if not spec_available(spec):
+            return ("core", "core", "llm_loop", "local", spec.unavailable_reason, False)
         return ("core", "core", "llm_loop", "local", None, True)
     if (
         spec.name == "query_graph"
@@ -138,7 +144,7 @@ def _classify_inprocess_spec(
 def _resolve_query_graph_proxy_handler() -> Any:
     """Return service-mode proxy handler when the optional KG module ships; else None."""
     # The ``except ImportError`` is a leftover from when the graph modules could be
-    # stripped; both always ship since ADR 229. Removing the fallback is a separate change.
+    # stripped; both always ship since ADR 239. Removing the fallback is a separate change.
     try:
         from services import graph_query_proxy as gqp
 
@@ -329,7 +335,9 @@ def build_tool_catalog(
     if mcp_tools is None:
         from mcp_server import MCP_TOOLS_FOR_MANIFEST
 
-        mcp_tools = list(MCP_TOOLS_FOR_MANIFEST)
+        import config
+
+        mcp_tools = list(MCP_TOOLS_FOR_MANIFEST) if config.is_mcp_enabled() else []
     if capability_registry is None:
         import config
 
@@ -571,20 +579,22 @@ def prepare_llm_tools_for_request(
     is true and at least one OOP tool is eligible, returns a *new* list
     (base copy + extra defs) and sets :data:`OOP_TOOL_ROUTES` for the request.
 
-    The ``user_id`` is reserved for a future per-user filter; discovery is
-    global today.
+    The base list leaves out an in-process tool whose ``available`` check is false
+    (the house tools while Home Assistant is not connected, LUM-908); it is
+    ``TOOLS`` itself when nothing is left out. The ``user_id`` is reserved for a
+    future per-user filter; discovery is global today.
     """
-    del user_id
     from services import tools as tools_mod
 
     if not _catalog_flag():
-        return tools_mod.TOOLS, None
+        return tools_mod.offered_tool_definitions(user_id), None
     if capability_registry is None:
         import config
 
         capability_registry = config.get_capability_registry()
     try:
-        base = tools_mod.TOOLS
+        base = tools_mod.offered_tool_definitions(user_id)
+        # Every spec name, offered or not: a capability must not claim a hidden core name.
         base_names = {s.name for s in tools_mod.TOOL_SPECS}
         routes, extras = _collect_oop_eligible(capability_registry, base_names)
         if not routes:
@@ -594,7 +604,10 @@ def prepare_llm_tools_for_request(
         return merged, tok
     except Exception:
         _log.warning("prepare_llm_tools_for_request: falling back to TOOLS", exc_info=True)
-        return tools_mod.TOOLS, None
+        try:
+            return tools_mod.offered_tool_definitions(user_id), None
+        except Exception:  # noqa: BLE001 — fail closed: the unconditional tools only
+            return tools_mod.unconditional_tool_definitions(), None
 
 
 def _catalog_flag() -> bool:
@@ -633,11 +646,16 @@ def oop_routes_scope(routes: Mapping[str, OopCapabilityToolRoute] | None) -> Ite
         OOP_TOOL_ROUTES.reset(tok)
 
 
-def try_run_oop_capability_tool(name: str, input_: dict, *, user_id: str) -> str | None:
+def try_run_oop_capability_tool(
+    name: str, input_: dict, *, user_id: str, force_ask_reason: str | None = None
+) -> str | None:
     """If the current request registered an OOP route for *name*, execute it.
 
     Returns ``None`` if this is not an OOP tool for this request. Otherwise
     returns a string (JSON error or tool body text) suitable for the LLM.
+
+    ``force_ask_reason`` (LUM-976): the chat taint check escalated this call to Ask. It is
+    never executed; the result is the fixed ``needs_approval`` payload.
     """
     from services.execution import PermissionCheck
     from services.execution import ToolAuditEnvelope
@@ -703,6 +721,7 @@ def try_run_oop_capability_tool(name: str, input_: dict, *, user_id: str) -> str
                 # (not just wiring for LUM-618).
                 "is_community": route.is_community,
                 "external_endpoints": list(route.external_endpoints),
+                "forced_ask_reason": force_ask_reason,
             },
         )
         persist_tool_audit_envelope(e)
@@ -731,7 +750,12 @@ def try_run_oop_capability_tool(name: str, input_: dict, *, user_id: str) -> str
         invoke_method=route.invoke_method,
         output_schema=route.output_schema,
         required_scopes=list(route.required_scopes),
+        force_ask=force_ask_reason is not None,
     )
+    if res.denied and force_ask_reason is not None:
+        from services.turn_taint import needs_approval_result
+
+        return needs_approval_result(route.tool_name, force_ask_reason)
     if res.denied:
         # LUM-612: a scope denial carries a structured JSON payload naming the
         # missing scopes — surface it so the LLM/user can request the grant. A

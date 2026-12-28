@@ -31,7 +31,7 @@ function settingsViewFiles(): string[] {
     .flatMap((f) => [...read(f).matchAll(VIEW_IMPORT)].map((m) => `features/${m[1]}/${m[2]}.tsx`));
   const local = direct
     .filter((f) => f.startsWith("features/models/"))
-    .flatMap((f) => [...read(f).matchAll(/from "\.\/(\w+)";/g)].map((m) => `features/models/${m[1]}.tsx`));
+    .flatMap((f) => [...read(f).matchAll(/from "\.\/(?!use[A-Z])(\w+)";/g)].map((m) => `features/models/${m[1]}.tsx`));
   return [...new Set([...direct, ...nested, ...local])];
 }
 

@@ -4,9 +4,10 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { Link, MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
+import { ApiError } from "../../../src/api/client";
 import { DocumentDetailView } from "../../../src/features/documents/DocumentDetailView";
 
 const deleteMutate = vi.fn();
@@ -70,6 +71,7 @@ function renderDetail() {
       <MemoryRouter initialEntries={["/documents/5"]}>
         <Routes>
           <Route path="/documents/:documentId" element={<DocumentDetailView />} />
+          <Route path="/documents" element={<p>library page</p>} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -305,5 +307,127 @@ describe("DocumentDetailView", () => {
       await screen.findByText(/contact your administrator/i),
     ).toBeTruthy();
     expect(screen.getByText(/reference: document #5/i)).toBeTruthy();
+  });
+
+  // LUM-1030 W7: "Ask about this document" opens a new chat with the document attached.
+  it("shows Ask about this document when the document has passages, and it opens a chat with it attached", async () => {
+    const user = userEvent.setup();
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    let state: unknown = null;
+    function Chat(): JSX.Element {
+      state = useLocation().state;
+      return <p data-testid="chat-route">chat</p>;
+    }
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/documents/5"]}>
+          <Routes>
+            <Route path="/documents/:documentId" element={<DocumentDetailView />} />
+          <Route path="/documents" element={<p>library page</p>} />
+            <Route path="/chat" element={<Chat />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    await user.click(await screen.findByTestId("document-ask"));
+    expect(await screen.findByTestId("chat-route")).toBeInTheDocument();
+    expect(state).toEqual({ newChat: true, attachDocumentId: 5 });
+  });
+
+  it("hides Ask about this document while the document has no passages yet", async () => {
+    vi.mocked(useDocument).mockReturnValue({
+      data: { ...BASE_DOC, chunk_count: 0 },
+      isLoading: false,
+      error: null,
+    } as unknown as ReturnType<typeof useDocument>);
+    renderDetail();
+    await screen.findByTestId("document-detail");
+    expect(screen.queryByTestId("document-ask")).toBeNull();
+  });
+
+  it("an address that is not a plain document id shows the invalid-id state, not document 5", async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/documents/5abc"]}>
+          <Routes>
+            <Route path="/documents/:documentId" element={<DocumentDetailView />} />
+          <Route path="/documents" element={<p>library page</p>} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText("Invalid document id.")).toBeInTheDocument();
+  });
+
+  // A delete that failed says so
+
+  it("stays and says so when nothing was deleted; a new try clears it and leaves", async () => {
+    deleteMutate.mockRejectedValueOnce(
+      new ApiError(503, JSON.stringify({ detail: { error: "document_delete_unavailable" } })),
+    );
+    let finish!: (value: unknown) => void;
+    deleteMutate.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+    const user = userEvent.setup();
+    renderDetail();
+
+    await deleteViaMenu(user);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Lumogis couldn't delete this document. Part of Lumogis is starting or unavailable.",
+    );
+    expect(screen.queryByText("library page")).toBeNull();
+
+    await deleteViaMenu(user);
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    finish({ deleted: true, partial: false, document_id: 5, errors: [] });
+    expect(await screen.findByText("library page")).toBeTruthy();
+  });
+
+  it.each([
+    ["in_family_folder", "This document is in the family folder. Move or delete the file there instead."],
+    ["in_library_folder", "This document follows a library folder. Delete the file there instead."],
+  ])("says where to delete a document refused as %s", async (error, sentence) => {
+    deleteMutate.mockRejectedValue(
+      new ApiError(409, JSON.stringify({ detail: { error, message: sentence } })),
+    );
+    const user = userEvent.setup();
+    renderDetail();
+
+    await deleteViaMenu(user);
+    expect(await screen.findByRole("alert")).toHaveTextContent(sentence);
+  });
+
+  it("does not carry a partial deletion over to another document", async () => {
+    vi.mocked(useDocument).mockImplementation(
+      (_client, id) =>
+        ({
+          data: { ...BASE_DOC, document_id: id, display_name: id === 5 ? "notes.txt" : "other.txt" },
+          isLoading: false,
+          error: null,
+        }) as unknown as ReturnType<typeof useDocument>,
+    );
+    deleteMutate.mockResolvedValue({ deleted: true, partial: true, document_id: 5, errors: ["qdrant: down"] });
+
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter initialEntries={["/documents/5"]}>
+          <Link to="/documents/6">go to other</Link>
+          <Routes>
+            <Route path="/documents/:documentId" element={<DocumentDetailView />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    await deleteViaMenu(user);
+    expect(await screen.findByText("Deletion incomplete:")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("link", { name: "go to other" }));
+    expect(await screen.findByRole("button", { name: "More actions for other.txt" })).toBeInTheDocument();
+    expect(screen.queryByText("Deletion incomplete:")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry cleanup" })).toBeNull();
+    expect(deleteMutate.mock.calls).toEqual([[5]]);
   });
 });

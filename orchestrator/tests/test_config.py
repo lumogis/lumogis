@@ -19,6 +19,29 @@ def test_get_metadata_store_returns_same_instance():
     assert a is b
 
 
+def test_a_store_opened_late_does_not_replace_the_one_in_place(monkeypatch):
+    """A store that somebody put in place while this one was connecting stays (LUM-1148)."""
+    stand_in = object()
+    opened = []
+
+    class _LateStore:
+        def __init__(self, **_kwargs):
+            self.closed = False
+            opened.append(self)
+            config._instances["metadata_store"] = stand_in
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setattr("adapters.postgres_store.PostgresStore", _LateStore)
+    monkeypatch.delenv("METADATA_STORE_BACKEND", raising=False)
+    config._instances.pop("metadata_store", None)
+
+    assert config.get_metadata_store() is stand_in
+    assert config._instances["metadata_store"] is stand_in
+    assert [store.closed for store in opened] == [True]
+
+
 def test_get_embedder_returns_same_instance():
     a = config.get_embedder()
     b = config.get_embedder()

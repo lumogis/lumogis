@@ -8,7 +8,7 @@
 # only when this is green (or with a recorded skip_smoke_reason). Also dispatchable on
 # its own against a published version, as a rehearsal before a release.
 #
-#   files    the four install files (staged artifact, or downloaded from a published
+#   files    the install files (staged artifact, or downloaded from a published
 #            Release like a household), checksum-verified; the previous stable's files
 #   smoke    one install per (runner, suite): install, graph, upgrade, secure-address
 #   smoke-cloud-llm   MS-006 on amd64 (optional: needs SMOKE_CLOUD_LLM_KEY)
@@ -25,6 +25,10 @@
 # only in this repository, and on refs/heads/main. Third-party actions: immutable SHA pins (ADR 037).
 # No pull_request trigger, no inherited secrets, no top-level concurrency (the caller's
 # release-assets group already serialises releases).
+#
+# In-app update (Settings -> Update now) is not smoked yet: the previous stable release
+# has no updater to start from. When two releases carry it, add a suite that updates the
+# older install through the household API, and add its check id to the release checklist.
 #
 # Runner budget, first gated release (0.14.0-rc.3, run 44633846363, 2026-11-19):
 #   minutes per cell (amd64 / arm64): install 8 / 5, graph 7 / 6, upgrade 7 / 5,
@@ -46,7 +50,7 @@ on:
         required: true
       expect:
         type: string
-        default: "stt,signin,graph-switch"
+        default: "stt,signin,graph-switch,gpu-file"
       skip_reason:
         type: string
         default: ""
@@ -68,7 +72,7 @@ on:
       expect:
         description: Features the release must have; empty for 0.13.x
         type: string
-        default: "stt,signin,graph-switch"
+        default: "stt,signin,graph-switch,gpu-file"
       suites:
         description: Comma list (rehearsal)
         type: string
@@ -164,6 +168,10 @@ jobs:
               exit 1
             fi
           done
+          # Older releases have no graphics card file; FILES-001 requires it when expected.
+          if grep -q ' docker-compose.gpu.yml$' smoke-files/SHA256SUMS; then
+            curl -fsSL -o smoke-files/docker-compose.gpu.yml "https://github.com/lumogis/lumogis/releases/download/v${VERSION}/docker-compose.gpu.yml"
+          fi
 
       - name: Verify the checksums
         if: steps.plan.outputs.skip != 'true'
@@ -196,6 +204,10 @@ jobs:
             for f in docker-compose.yml example.env image-digests.txt SHA256SUMS; do
               curl -fsSL -o "smoke-previous/$f" "https://github.com/lumogis/lumogis/releases/download/v${prev}/$f" || ok=false
             done
+            # The graphics card file, when that release lists it: the checksums cover it.
+            if grep -qs ' docker-compose.gpu.yml$' smoke-previous/SHA256SUMS; then
+              curl -fsSL -o smoke-previous/docker-compose.gpu.yml "https://github.com/lumogis/lumogis/releases/download/v${prev}/docker-compose.gpu.yml" || ok=false
+            fi
             if [[ "$ok" != "true" ]]; then
               echo "::warning::v${prev} has no install files (before 0.13.0); the upgrade suite will report na"
               prev=""

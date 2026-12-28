@@ -22,6 +22,8 @@ export interface EmailSearchHit extends EmailSignalRow {
   snippet: string;
   /** The stored text was capped, so a miss inside this message may be an artefact. */
   body_truncated?: boolean;
+  /** Arrived while its sender was hidden: only search shows it. */
+  sender_hidden?: boolean;
 }
 
 /**

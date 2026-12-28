@@ -23,6 +23,7 @@ import {
   type OAuthDeviceStartResponse,
   type OAuthDevicePollResponse,
 } from "../../api/emailSources";
+import { safeHttpUrl } from "../../util/safeHttpUrl";
 
 // The network seam — injected in tests so the panel's state machine can be
 // driven without a live provider. The defaults are the real API functions.
@@ -222,6 +223,8 @@ export function OAuthDevicePanel({
   }
 
   // starting | waiting
+  // The provider supplies both addresses: link the first http(s) one, else show the plain address.
+  const signInUrl = safeHttpUrl(flow?.verification_uri_complete) ?? safeHttpUrl(flow?.verification_uri);
   return (
     <div className="grid gap-2 text-sm">
       <h3 className="m-0 text-base font-semibold">Connect {providerLabel}</h3>
@@ -235,14 +238,18 @@ export function OAuthDevicePanel({
           <p aria-label="Device code" className="m-0 font-mono text-2xl font-bold tracking-widest">
             {flow.user_code}
           </p>
-          <a
-            href={flow.verification_uri_complete || flow.verification_uri}
-            target="_blank"
-            rel="noreferrer noopener"
-            className="text-accent-text underline underline-offset-2"
-          >
-            Open the {providerLabel} sign-in page
-          </a>
+          {signInUrl ? (
+            <a
+              href={signInUrl}
+              target="_blank"
+              rel="noreferrer noopener"
+              className="text-accent-text underline underline-offset-2"
+            >
+              Open the {providerLabel} sign-in page
+            </a>
+          ) : (
+            <p className="break-all">Sign-in page: {flow.verification_uri}</p>
+          )}
           <p role="status">Waiting for you to approve sign-in…</p>
           <p>Lumogis reads message headers only, and never sends anything without asking.</p>
         </>

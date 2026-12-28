@@ -7,7 +7,7 @@
 
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { BookOpen } from "lucide-react";
+import { BookOpen, Globe } from "lucide-react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { IngestLimits } from "../../src/api/chatAttachments";
@@ -140,5 +140,48 @@ describe("AddMenu with a mouse", () => {
     pointer(false);
     setup({ disabled: true });
     expect(screen.getByRole("button", { name: "Attach a file or photo" })).toBeDisabled();
+  });
+});
+
+describe("AddMenu checked rows (LUM-56)", () => {
+  const row = (checked: boolean, onSelect = vi.fn()) => ({
+    key: "web-search",
+    label: "Search the web",
+    icon: Globe,
+    checked,
+    description: "Sends a few words from your message to public search engines.",
+    onSelect,
+  });
+
+  it("with a mouse a checked row is a menuitemcheckbox with aria-checked and its description", async () => {
+    pointer(false);
+    const onSelect = vi.fn();
+    setup({ extraRows: [row(true, onSelect)] });
+    await userEvent.click(screen.getByRole("button", { name: "Attach a file or photo" }));
+    const item = await screen.findByRole("menuitemcheckbox", { name: /Search the web/ });
+    expect(item).toHaveAttribute("aria-checked", "true");
+    expect(item).toHaveTextContent("Sends a few words from your message to public search engines.");
+    await userEvent.click(item);
+    expect(onSelect).toHaveBeenCalledTimes(1);
+  });
+
+  it("an unchecked row says aria-checked false; a row without `checked` stays a plain menuitem", async () => {
+    pointer(false);
+    setup({ extraRows: [row(false), { key: "library", label: "From your Library", icon: BookOpen, onSelect: vi.fn() }] });
+    await userEvent.click(screen.getByRole("button", { name: "Attach a file or photo" }));
+    expect(await screen.findByRole("menuitemcheckbox", { name: /Search the web/ })).toHaveAttribute("aria-checked", "false");
+    expect(screen.getByRole("menuitem", { name: "From your Library" })).toBeInTheDocument();
+  });
+
+  it("on a touch screen the row is a switch in the sheet, with a check mark when on", async () => {
+    pointer(true);
+    const onSelect = vi.fn();
+    setup({ extraRows: [row(true, onSelect)] });
+    await userEvent.click(screen.getByRole("button", { name: "Attach a file or photo" }));
+    const sw = await screen.findByRole("switch", { name: /Search the web/ });
+    expect(sw).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByTestId("add-menu-check")).toBeInTheDocument();
+    await userEvent.click(sw);
+    expect(onSelect).toHaveBeenCalledTimes(1);
   });
 });

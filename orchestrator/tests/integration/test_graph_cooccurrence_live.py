@@ -4,7 +4,7 @@
 
 The writer computes the count as the number of distinct evidence items two
 entities share in ``entity_relations`` and writes it monotonically; the recount
-is the only path that lowers it. A mocked metadata store can only check SQL
+is the only path that lowers or removes it. A mocked metadata store can only check SQL
 strings, so this module runs the real aggregate against Postgres and the real
 Cypher against FalkorDB, for one throwaway user.
 
@@ -165,7 +165,7 @@ def test_stale_lower_snapshot_cannot_lower_count(stores):
     assert _count(gs, uid, a, b) == 3
 
 
-def test_recount_lowers_inflated_edge_and_skips_typed_and_zero(stores):
+def test_recount_lowers_inflated_edge_removes_unshared_and_skips_typed(stores):
     ms, gs, uid = stores
     a, b = _entity(ms, gs, uid), _entity(ms, gs, uid)
     g, h = _entity(ms, gs, uid), _entity(ms, gs, uid)
@@ -201,6 +201,6 @@ def test_recount_lowers_inflated_edge_and_skips_typed_and_zero(stores):
     result = recount_cooccurrence(user_id=uid)
 
     assert _count(gs, uid, a, b) == 2
-    assert _count(gs, uid, g, h) == 4  # no shared evidence: left alone, not zeroed
+    assert _count(gs, uid, g, h) is None  # no shared evidence: the link goes
     assert _count(gs, uid, e, f) is None  # typed edge never stamped
-    assert result["edges_changed"] == 1 and result["zero_skipped"] == 1
+    assert result["edges_changed"] == 1 and result["edges_removed"] == 1

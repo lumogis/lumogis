@@ -229,6 +229,10 @@ def test_payload_dispatch_classes_validate_their_payloads():
         WebhookEvent.ENTITY_MERGED: {"winner_id": "w", "loser_id": "l", "user_id": "u1"},
         WebhookEvent.ENTITY_DELETED: {"entity_id": "e", "user_id": "u1", "projection_ids": ["p"]},
         WebhookEvent.NOTE_CAPTURED: {"note_id": "n", "user_id": "u1"},
+        WebhookEvent.EVIDENCE_REMOVED: {
+            "user_id": "u1",
+            "refs": [{"evidence_type": "DOCUMENT", "evidence_id": "/d.md"}],
+        },
         WebhookEvent.AUDIO_TRANSCRIBED: {"audio_id": "a", "file_path": "/x.wav", "user_id": "u1"},
         WebhookEvent.DOCUMENT_SHARED: {
             "file_path": "/d.pdf",
@@ -241,6 +245,10 @@ def test_payload_dispatch_classes_validate_their_payloads():
                     "entity_type": "PERSON",
                 }
             ],
+        },
+        WebhookEvent.ENTITY_UNSHARED: {
+            "user_id": "u1",
+            "refs": [{"src_entity_id": "e1", "proj_entity_id": "s1"}],
         },
     }
     for event, model_cls in _PAYLOAD_BY_EVENT.items():
@@ -286,3 +294,20 @@ def test_context_response_roundtrip():
     resp = ContextResponse(fragments=["[Graph] ada is a mathematician"])
     restored = ContextResponse.model_validate_json(resp.model_dump_json())
     assert restored == resp
+
+
+def test_entity_unshared_payload_is_ids_only_and_rejects_personal_scope():
+    """LUM-1083: ids only, never names; `personal` is not a teardown scope."""
+    from models.webhook import EntityUnsharedPayload
+    from models.webhook import UnsharedEntityRef
+
+    assert set(UnsharedEntityRef.model_fields) == {"src_entity_id", "proj_entity_id"}
+    assert set(EntityUnsharedPayload.model_fields) == {"user_id", "target_scope", "refs"}
+    p = EntityUnsharedPayload.model_validate(
+        {"user_id": "u1", "refs": [{"src_entity_id": "e", "proj_entity_id": "p"}]}
+    )
+    assert p.target_scope == "shared"
+    with pytest.raises(ValidationError):
+        EntityUnsharedPayload.model_validate(
+            {"user_id": "u1", "target_scope": "personal", "refs": []}
+        )

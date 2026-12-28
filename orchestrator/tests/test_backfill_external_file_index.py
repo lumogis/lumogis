@@ -243,3 +243,15 @@ def test_rows_are_written_under_their_own_user(wire):
 
     assert {w["user_id"] for w in written} == {"alice", "bob"}
     assert all(w["logical_path"].endswith("0") == (w["user_id"] == "alice") for w in written)
+
+
+def test_a_row_without_a_content_hash_is_not_backfilled(wire):
+    """An empty hash marks a document that was only read in part; the next poll reads it."""
+    held_back = _ext("paperless://s/documents/1")
+    held_back["file_hash"] = ""
+    store = _Store(external=[held_back, _ext("paperless://s/documents/2")])
+    written = wire(store)
+
+    backfill.run(dry_run=False)
+
+    assert [w["logical_path"] for w in written] == ["paperless://s/documents/2"]

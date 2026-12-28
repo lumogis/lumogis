@@ -75,21 +75,23 @@ IMAGE_SERVICE = {
     "lumogis-backup": "backup",
     "lumogis-caddy": "caddy",
     "lumogis-graph": "lumogis-graph",
+    "lumogis-cleaner": "lumogis-cleaner",
 }
 SUITES = ("install", "graph", "upgrade", "secure-address", "cloud-llm")
-FEATURES = ("stt", "signin", "graph-switch")
+FEATURES = ("stt", "signin", "graph-switch", "gpu-file")
 
 # Planned check ids per suite, in run order. Every one of them is written as
 # ``fail: not run`` before the first check, so a killed job still lists what did not run.
 PLANNED: dict[str, list[str]] = {
     "install": [
         "FILES-001", "MS-001", "SETUP-CLAIM", "MS-001-DIGESTS", "MS-001-STEADY", "MS-003",
-        "MS-004", "MS-008", "VOICE-PROFILE", "VOICE", "MS-005", "MS-011", "MS-010",
+        "MS-004", "MS-008", "VOICE-PROFILE", "VOICE", "VOICE-SPEAK", "MS-005", "MS-011", "MS-010",
         "RUNNER-FOOTPRINT",
     ],
     "graph": [
         "FILES-001", "MS-001", "SETUP-CLAIM", "GRAPH-ON", "GRAPH-ENTITIES", "GRAPH-BACKUP",
-        "GRAPH-RESTORE", "GRAPH-OFF", "RUNNER-FOOTPRINT",
+        "GRAPH-RESTORE", "GRAPH-OFF", "WEBSEARCH-ON", "WEBSEARCH-OFF", "CLEANER-ON",
+        "CLEANER-OFF", "RUNNER-FOOTPRINT",
     ],
     "upgrade": [
         "FILES-001", "UPGRADE-PREV", "UPGRADE-PULL", "UPGRADE-SIGNIN", "UPGRADE-BACK",
@@ -97,7 +99,13 @@ PLANNED: dict[str, list[str]] = {
     "secure-address": ["FILES-001", "SECURE-ADDRESS"],
     "cloud-llm": ["FILES-001", "MS-001", "SETUP-CLAIM", "MS-006"],
 }
-NOT_REQUIRED = {"RUNNER-FOOTPRINT", "MS-006"}
+# WEBSEARCH-ON / WEBSEARCH-OFF (LUM-56): required once one release run is green on amd64 and
+# arm64; then remove them from NOT_REQUIRED. Until then a Docker Hub pull limit, an arm64
+# surprise or a slow health check shows in the summary table without burning a version.
+# CLEANER-ON / CLEANER-OFF (LUM-1128): the same rule; the image is about 2.5 GB.
+NOT_REQUIRED = {
+    "RUNNER-FOOTPRINT", "MS-006", "WEBSEARCH-ON", "WEBSEARCH-OFF", "CLEANER-ON", "CLEANER-OFF",
+}
 CHECK_IDS = frozenset(
     {i for ids in PLANNED.values() for i in ids}
     | {"MS-009", "RUNNER-DISK", "SUITE-MISSING", "RESULTS-INVALID", "RESULTS-DUPLICATE",
@@ -284,7 +292,7 @@ class Api:
 
     def _once(
         self, method: str, path: str, body: Optional[bytes], headers: dict[str, str],
-        use_auth: bool, timeout: float,
+        use_auth: bool, timeout: float, raw_ok: bool = False,
     ) -> tuple[int, Any]:
         hdrs = dict(headers)
         if use_auth and self.auth == "token" and self.token:
@@ -294,10 +302,13 @@ class Api:
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 status, raw = resp.status, resp.read()
+                ctype = resp.headers.get("Content-Type", "")
         except urllib.error.HTTPError as exc:
-            status, raw = exc.code, exc.read()
+            status, raw, ctype = exc.code, exc.read(), ""
         except (urllib.error.URLError, OSError, ConnectionError) as exc:
             return 0, f"{type(exc).__name__}: {exc}"
+        if raw_ok and status == 200:
+            return status, (raw, ctype)  # an audio answer: bytes and content type
         text = raw.decode("utf-8", "replace")
         try:
             return status, json.loads(text)
@@ -307,6 +318,7 @@ class Api:
     def request(
         self, method: str, path: str, *, json_body: Any = None, raw_body: Optional[bytes] = None,
         content_type: Optional[str] = None, auth: bool = True, timeout: float = 30,
+        raw_ok: bool = False,
     ) -> tuple[int, Any]:
         headers: dict[str, str] = {}
         body = raw_body
@@ -315,10 +327,10 @@ class Api:
             headers["Content-Type"] = "application/json"
         if content_type:
             headers["Content-Type"] = content_type
-        status, data = self._once(method, path, body, headers, auth, timeout)
+        status, data = self._once(method, path, body, headers, auth, timeout, raw_ok)
         if status == 401 and auth and self.auth == "token" and self.password:
             if self.relogin():
-                status, data = self._once(method, path, body, headers, auth, timeout)
+                status, data = self._once(method, path, body, headers, auth, timeout, raw_ok)
         return status, data
 
     def get(self, path: str, **kw: Any) -> tuple[int, Any]:
@@ -617,7 +629,7 @@ def tail(text: str, n: int = 300) -> str:
 
 # --------------------------------------------------------------------------- shared steps
 
-def verify_files(files_dir: Path) -> str:
+def verify_files(files_dir: Path, expect: set[str] = frozenset()) -> str:
     sums = Path(files_dir) / "SHA256SUMS"
     if not sums.exists():
         raise CheckFailed("SHA256SUMS missing")
@@ -636,8 +648,10 @@ def verify_files(files_dir: Path) -> str:
             bad.append(f"{name} differs")
     listed = {ln.partition("  ")[2].strip().lstrip("*") for ln in
               sums.read_text(encoding="utf-8").splitlines() if ln.strip()}
-    bad += [f"{name} not listed" for name in ("docker-compose.yml", "example.env", "image-digests.txt")
-            if name not in listed]
+    required = ["docker-compose.yml", "example.env", "image-digests.txt"]
+    if "gpu-file" in expect:
+        required.append("docker-compose.gpu.yml")
+    bad += [f"{name} not listed" for name in required if name not in listed]
     if bad:
         raise CheckFailed("checksum mismatch: " + ", ".join(bad))
     return f"{n} files match SHA256SUMS"
@@ -746,11 +760,15 @@ def fresh_install(ctx: Ctx) -> str:
             "(deliberate: release moves only after the smoke)")
 
 
-def claim_admin(ctx: Ctx, expect_signin: Optional[bool] = None) -> str:
-    """SETUP-CLAIM: the first API call after healthy (keeps the open-claim window short)."""
+def claim_admin(ctx: Ctx, expect_signin: Optional[bool] = None, always_on: bool = False) -> str:
+    """SETUP-CLAIM: the first API call after healthy (keeps the open-claim window short).
+
+    ``always_on``: this release asks for sign-in whatever ``.env`` says (LUM-31). Fresh
+    installs do not need it, their ``example.env`` says so; older releases read the line.
+    """
     assert ctx.compose is not None
     env = ctx.compose.read_env()
-    auth_on = env.get("AUTH_ENABLED", "").lower() == "true"
+    auth_on = always_on or env.get("AUTH_ENABLED", "").lower() == "true"
     ctx.api = Api(core_url(), "token" if auth_on else "none")
     if expect_signin is None:
         expect_signin = "signin" in ctx.expect
@@ -1011,6 +1029,54 @@ def voice_transcribe(ctx: Ctx) -> str:
     return f"{hits}/{len(want)} words; text={text!r}; provider={data.get('provider')}; model={data.get('model')}"
 
 
+VOICE_SPEAK_TEXT = "The freezer list has peas and bread."
+
+
+def voice_speak(ctx: Ctx) -> str:
+    """Spoken answers (LUM-1042): speak a sentence, then transcribe Lumogis's own audio back."""
+    if ctx.status.get("VOICE-PROFILE") == "na":
+        raise NotApplicable("no speech-to-text profile")
+    st, d = ctx.api.get("/api/v1/admin/diagnostics")
+    tts = d.get("text_to_speech", {}) if st == 200 and isinstance(d, dict) else {}
+    # The smoke tests the Release files as shipped: it sets no TTS_* of its own.
+    if tts.get("backend", "none") == "none":
+        raise NotApplicable("text-to-speech off in example.env")
+
+    seen = {"state": None}
+
+    def ready() -> Any:
+        status, doc = ctx.api.get("/api/v1/admin/diagnostics")
+        block = doc.get("text_to_speech", {}) if status == 200 and isinstance(doc, dict) else {}
+        seen["state"] = block.get("model_state")
+        if seen["state"] == "ready":
+            return True
+        return Pending(f"model_state={seen['state']}")
+
+    # Its own 15-minute budget, counted from the start of this check: the voice model installs
+    # after the speech model, so it starts late in VOICE's window.
+    try:
+        ctx.wait(ready, 900, 10, "text_to_speech.model_state ready")
+    except WaitTimeout as exc:
+        raise CheckFailed(f"voice model download did not finish (state={seen['state']})") from exc
+    status, data = ctx.api.request(
+        "POST", "/api/v1/voice/speak", json_body={"text": VOICE_SPEAK_TEXT}, timeout=180,
+        raw_ok=True)
+    if status != 200:
+        detail = data.get("detail") if isinstance(data, dict) else None
+        code = detail.get("code") if isinstance(detail, dict) else tail(str(data), 80)
+        raise CheckFailed(f"speech synthesis failed: HTTP {status} {code}")
+    audio, ctype = data
+    if "audio/mpeg" not in ctype or len(audio) < 2048:
+        raise CheckFailed(f"speech synthesis answered {ctype!r}, {len(audio)} bytes")
+    status, back = ctx.api.post_multipart(
+        "/api/v1/voice/transcribe", {}, {"file": ("lumogis-speak.mp3", "audio/mpeg", audio)},
+        timeout=180)
+    text = str(back.get("text", "")) if status == 200 and isinstance(back, dict) else ""
+    if "freezer" not in text.lower():
+        raise CheckFailed(f"round trip did not contain 'freezer': HTTP {status} text={text!r}")
+    return f"{len(audio)} bytes of {ctype}; round trip: {text!r}"
+
+
 # ---- egress (MS-005)
 
 def egress_rules(ips: list[str]) -> list[list[str]]:
@@ -1244,7 +1310,7 @@ def suite_install(ctx: Ctx) -> None:
     _start(ctx)
     egress_rules_remove()  # a stale chain from a killed run must not poison MS-005
     try:
-        ctx.run("FILES-001", lambda: verify_files(ctx.files_dir))
+        ctx.run("FILES-001", lambda: verify_files(ctx.files_dir, ctx.expect))
         if ctx.status.get("FILES-001") == "fail":
             return
         prepare_install(ctx, ctx.files_dir, ctx.version)
@@ -1259,6 +1325,7 @@ def suite_install(ctx: Ctx) -> None:
         ctx.run("MS-008", lambda: diagnostics_ok(ctx), after=("MS-004",))
         ctx.run("VOICE-PROFILE", lambda: voice_profile(ctx), after=("MS-001",))
         ctx.run("VOICE", lambda: voice_transcribe(ctx), after=("VOICE-PROFILE",))
+        ctx.run("VOICE-SPEAK", lambda: voice_speak(ctx), after=("VOICE",))
         ctx.run("MS-005", lambda: egress_guarded_chat(ctx), after=both)
         ctx.run("MS-011", lambda: restart_check(ctx), after=both)
         ctx.run("MS-010", lambda: stop_start(ctx), after=both + ("MS-004",))
@@ -1458,10 +1525,146 @@ def graph_off(ctx: Ctx) -> str:
     return "graph off; services healthy; search still hits"
 
 
+def websearch_status(ctx: Ctx) -> tuple[int, Any]:
+    return ctx.api.get("/api/v1/admin/web-search")
+
+
+def _has_websearch(ctx: Ctx) -> bool:
+    """The staged Release compose file defines the ``searxng`` service (LUM-56)."""
+    try:
+        text = (ctx.files_dir / "docker-compose.yml").read_text(encoding="utf-8")
+    except OSError:
+        return False
+    return "\n  searxng:" in text
+
+
+def _websearch_why(status: Any, data: Any) -> str:
+    if not isinstance(data, dict):
+        return f"web-search HTTP {status}"
+    why = f"state={data.get('state')}"
+    if data.get("failed_code"):
+        why += f" failed_code={data.get('failed_code')}"
+    return why
+
+
+def websearch_on(ctx: Ctx) -> str:
+    compose = ctx.compose
+    assert compose is not None
+    if not _has_websearch(ctx):
+        raise NotApplicable(f"no web search in {ctx.version}")
+    status, data = ctx.api.post_json("/api/v1/admin/web-search/enable", {"confirm": True})
+    if status != 202:
+        raise CheckFailed(f"web search enable answered {status}: {data if status == 409 else ''}")
+
+    def on() -> Any:
+        st, d = websearch_status(ctx)
+        state = d.get("state") if isinstance(d, dict) else None
+        if state in ("start_failed", "unreachable"):
+            raise CheckFailed(f"web search state {state}")
+        if state == "on" and isinstance(d, dict) and d.get("config_written") is True:
+            return True
+        return Pending(_websearch_why(st, d))
+
+    ctx.wait(on, 15 * 60, 15, "web search state on")
+    if "websearch" not in profiles_of(compose):
+        raise CheckFailed(f"COMPOSE_PROFILES lacks websearch: {profiles_of(compose)}")
+    return "web search on; settings file written"
+
+
+def websearch_off(ctx: Ctx) -> str:
+    compose = ctx.compose
+    assert compose is not None
+    status, _ = ctx.api.post_json("/api/v1/admin/web-search/disable", {})
+    if status != 202:
+        raise CheckFailed(f"web search disable answered {status}")
+
+    def off() -> Any:
+        st, d = websearch_status(ctx)
+        state = d.get("state") if isinstance(d, dict) else None
+        if state == "stop_failed":
+            raise CheckFailed("web search state stop_failed")
+        if state == "off":
+            return True
+        return Pending(_websearch_why(st, d))
+
+    ctx.wait(off, 10 * 60, 15, "web search state off")
+    wait_healthy(ctx, 10)
+    return "web search off; services healthy"
+
+
+# ---- text cleaner (LUM-1128)
+
+CLEANER_MIN_MEMORY_GB = 14
+# Runs in the Core container. Asking through Core's routes would need an online model key.
+_CLEANER_PROBE = (
+    "import config\n"
+    "text = 'Marta Lindqvist rang about the leaking tap.'\n"
+    "found = config.get_text_cleaner().find(text)\n"
+    "print('FOUND' if any('Lindqvist' in text[f.start:f.end] for f in found) else 'MISSED')\n"
+)
+
+
+def cleaner_status(ctx: Ctx) -> tuple[int, Any]:
+    return ctx.api.get("/api/v1/admin/text-cleaner")
+
+
+def _cleaner_why(status: Any, data: Any) -> str:
+    if not isinstance(data, dict):
+        return f"text-cleaner HTTP {status}"
+    return f"state={data.get('state')} failed_code={data.get('failed_code')}"
+
+
+def cleaner_on(ctx: Ctx) -> str:
+    compose = ctx.compose
+    assert compose is not None
+    st, d = cleaner_status(ctx)
+    if st == 404 or not isinstance(d, dict):
+        raise NotApplicable(f"no text cleaner in {ctx.version}")
+    if d.get("turn_on", {}).get("block") == "low_memory":
+        raise NotApplicable(f"the text cleaner needs {CLEANER_MIN_MEMORY_GB} GB of memory")
+    st, answer = ctx.api.post_json("/api/v1/admin/text-cleaner/enable", {})
+    if st != 202:
+        raise CheckFailed(f"text cleaner enable answered {st}: {answer if st == 409 else ''}")
+
+    def on() -> Any:
+        st, d = cleaner_status(ctx)
+        state = d.get("state") if isinstance(d, dict) else None
+        if state == "start_failed":
+            raise CheckFailed(f"text cleaner {_cleaner_why(st, d)}")
+        if state == "on":
+            return True
+        return Pending(_cleaner_why(st, d))
+
+    ctx.wait(on, 25 * 60, 15, "text cleaner state on")
+    probe = compose.exec("orchestrator", "python", "-c", _CLEANER_PROBE)
+    if "FOUND" not in probe.stdout:
+        raise CheckFailed("the text cleaner did not find the made-up name")
+    return "text cleaner on; a made-up name was found"
+
+
+def cleaner_off(ctx: Ctx) -> str:
+    st, _ = ctx.api.post_json("/api/v1/admin/text-cleaner/disable", {})
+    if st != 202:
+        raise CheckFailed(f"text cleaner disable answered {st}")
+
+    def off() -> Any:
+        st, d = cleaner_status(ctx)
+        state = d.get("state") if isinstance(d, dict) else None
+        if state == "stop_failed":
+            raise CheckFailed(f"text cleaner {_cleaner_why(st, d)}")
+        if state == "off":
+            return True
+        return Pending(_cleaner_why(st, d))
+
+    ctx.wait(off, 10 * 60, 15, "text cleaner state off")
+    wait_healthy(ctx, 10)
+    return "text cleaner off; services healthy"
+
+
 def suite_graph(ctx: Ctx) -> None:
     _start(ctx)
     try:
-        ctx.run("FILES-001", lambda: verify_files(ctx.files_dir))
+        ctx.run("FILES-001", lambda: verify_files(ctx.files_dir, ctx.expect))
         if ctx.status.get("FILES-001") == "fail":
             return
         prepare_install(ctx, ctx.files_dir, ctx.version)
@@ -1472,11 +1675,24 @@ def suite_graph(ctx: Ctx) -> None:
         if ctx.status.get("GRAPH-ON") == "na":
             for cid in ("GRAPH-ENTITIES", "GRAPH-BACKUP", "GRAPH-RESTORE", "GRAPH-OFF"):
                 ctx.record(cid, "na", f"no graph switch in {ctx.version}", 0, True)
+            for cid in ("WEBSEARCH-ON", "WEBSEARCH-OFF", "CLEANER-ON", "CLEANER-OFF"):
+                ctx.record(cid, "na", f"no graph switch in {ctx.version}", 0, False)
         else:
             ctx.run("GRAPH-ENTITIES", lambda: graph_entities(ctx), after=("GRAPH-ON",))
             ctx.run("GRAPH-BACKUP", lambda: graph_backup(ctx), after=("GRAPH-ENTITIES",))
             ctx.run("GRAPH-RESTORE", lambda: graph_restore(ctx), after=("GRAPH-BACKUP",))
             ctx.run("GRAPH-OFF", lambda: graph_off(ctx), after=("GRAPH-ON",))
+            # LUM-56: no real search engine is called; this turns SearXNG on and off only.
+            ctx.run("WEBSEARCH-ON", lambda: websearch_on(ctx), after=("GRAPH-OFF",))
+            if ctx.status.get("WEBSEARCH-ON") == "na":
+                ctx.record("WEBSEARCH-OFF", "na", f"no web search in {ctx.version}", 0, False)
+            else:
+                ctx.run("WEBSEARCH-OFF", lambda: websearch_off(ctx), after=("WEBSEARCH-ON",))
+            ctx.run("CLEANER-ON", lambda: cleaner_on(ctx), after=("GRAPH-OFF",))
+            if ctx.status.get("CLEANER-ON") == "na":
+                ctx.record("CLEANER-OFF", "na", "the text cleaner was not turned on", 0, False)
+            else:
+                ctx.run("CLEANER-OFF", lambda: cleaner_off(ctx), after=("CLEANER-ON",))
         ctx.run("RUNNER-FOOTPRINT", lambda: footprint(ctx), required=False)
     finally:
         _finish(ctx)
@@ -1496,7 +1712,7 @@ def update_status_check(ctx: Ctx) -> str:
 def suite_upgrade(ctx: Ctx) -> None:
     _start(ctx)
     try:
-        ctx.run("FILES-001", lambda: verify_files(ctx.files_dir))
+        ctx.run("FILES-001", lambda: verify_files(ctx.files_dir, ctx.expect))
         if ctx.status.get("FILES-001") == "fail":
             return
         if not ctx.previous_version or ctx.previous_dir is None:
@@ -1554,7 +1770,7 @@ def suite_upgrade(ctx: Ctx) -> None:
             prof_before = [p.strip() for p in before_env.get("COMPOSE_PROFILES", "").split(",")]
             if "stt" not in prof_before and any("stt" in s for s in compose.container_map()):
                 raise CheckFailed("the update switched speech-to-text on")
-            if now_env.get("AUTH_ENABLED", "").lower() == "true":
+            if prev_auth_on["v"]:
                 st, _ = ctx.api.post_json("/api/v1/auth/login",
                                           {"email": ADMIN_EMAIL, "password": ctx.api.password or ""},
                                           auth=False)
@@ -1562,11 +1778,12 @@ def suite_upgrade(ctx: Ctx) -> None:
                     raise CheckFailed(f"previous admin cannot sign in after the update ({st})")
             else:
                 st, d = ctx.api.get("/api/v1/setup/status", auth=False)
-                if st == 200 and isinstance(d, dict) and d.get("needs_setup"):
-                    raise CheckFailed("sign-in off but setup is open after the update")
-                me, _ = ctx.api.get("/api/v1/auth/me")
-                if me != 200:
-                    raise CheckFailed(f"/auth/me answered {me} after the update")
+                if st != 200 or not isinstance(d, dict) or not d.get("needs_setup"):
+                    raise CheckFailed("no account yet, but setup is not open after the update")
+                me, _ = ctx.api.get("/api/v1/auth/me", auth=False)
+                if me != 401:
+                    raise CheckFailed(f"/auth/me answered {me} without sign-in after the update")
+                return "sign-in required after the update; setup open for the first account"
             search_hits(ctx)
             return update_status_check(ctx)
 
@@ -1575,17 +1792,15 @@ def suite_upgrade(ctx: Ctx) -> None:
         def signin() -> str:
             compose = ctx.compose
             assert compose is not None
-            if prev_auth_on["v"] or "signin" not in ctx.expect:
-                raise NotApplicable("previous release already had sign-in on, or not expected")
-            compose.set_env("AUTH_ENABLED", "true")
-            compose.up()
-            ctx.refresh_env_secrets()
-            wait_healthy(ctx, 10)
+            if prev_auth_on["v"]:
+                raise NotApplicable("previous release already had sign-in on")
+            # Nothing to switch on: .env still says AUTH_ENABLED=false (LUM-31).
             if not compose.read_env().get("AUTH_SECRET"):
                 raise CheckFailed("entrypoint did not write AUTH_SECRET")
-            claim_admin(ctx)
+            claim_admin(ctx, always_on=True)
             search_hits(ctx)
-            return "sign-in turned on, claimed, old data found under the new admin"
+            update_status_check(ctx)
+            return "claimed without touching .env; old data found under the new admin"
 
         ctx.run("UPGRADE-SIGNIN", signin, after=("UPGRADE-PULL",))
 
@@ -1793,7 +2008,7 @@ def secure_address_run(ctx: Ctx, ci_value: str) -> str:
 def suite_secure_address(ctx: Ctx) -> None:
     _start(ctx)
     try:
-        ctx.run("FILES-001", lambda: verify_files(ctx.files_dir))
+        ctx.run("FILES-001", lambda: verify_files(ctx.files_dir, ctx.expect))
         if ctx.status.get("FILES-001") == "fail":
             return
         value = os.environ.get("SMOKE_HOME_DNS_CI_VALUE", "")
@@ -1829,7 +2044,7 @@ def suite_cloud_llm(ctx: Ctx) -> None:
         if not key:
             ctx.na_all("no SMOKE_CLOUD_LLM_KEY")
             return
-        ctx.run("FILES-001", lambda: verify_files(ctx.files_dir))
+        ctx.run("FILES-001", lambda: verify_files(ctx.files_dir, ctx.expect))
         if ctx.status.get("FILES-001") == "fail":
             return
         prepare_install(ctx, ctx.files_dir, ctx.version, extra_env={"OLLAMA_EXTRA_MODELS": ""})
@@ -2013,7 +2228,7 @@ def _common(p: argparse.ArgumentParser) -> None:
     p.add_argument("--version", required=True)
     p.add_argument("--arch", required=True)
     p.add_argument("--out", required=True)
-    p.add_argument("--expect", default="stt,signin,graph-switch")
+    p.add_argument("--expect", default="stt,signin,graph-switch,gpu-file")
     p.add_argument("--deadline-min", type=float, default=80)
     p.add_argument("--work-dir")
     p.add_argument("--loopback", action="store_true")

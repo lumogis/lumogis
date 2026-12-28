@@ -213,6 +213,25 @@ def list_users() -> list[InternalUser]:
     return [_row_to_internal(r) for r in rows]
 
 
+class LastAdminError(Exception):
+    """The change would leave the household without an active admin."""
+
+
+def refuse_last_admin_in_transaction(ms, user_id: str) -> None:
+    """Raise :class:`LastAdminError` when ``user_id`` is the only active admin.
+
+    Call it first in any transaction that takes an admin away (demote, disable, delete),
+    before any other ``users`` row is locked. It locks every active admin in id order, so
+    two such changes at the same moment queue up: the second one counts what the first
+    one left.
+    """
+    admins = ms.fetch_all(
+        "SELECT id FROM users WHERE role = 'admin' AND disabled = FALSE ORDER BY id FOR UPDATE"
+    )
+    if [str(a["id"]) for a in admins or []] == [user_id]:
+        raise LastAdminError(user_id)
+
+
 def update_role(
     user_id: str,
     role: Role,
@@ -228,10 +247,14 @@ def update_role(
     * Any other change (promotion, ``user`` → ``guest``) bumps
       ``token_version`` only: the next refresh re-reads the role from the
       database, so nobody is signed out.
+
+    Raises :class:`LastAdminError` for the demotion of the only active admin.
     """
     ms = config.get_metadata_store()
     rev: CredentialRevocation | None = None
     with ms.transaction():
+        if role != "admin":
+            refuse_last_admin_in_transaction(ms, user_id)
         row = ms.fetch_one("SELECT role FROM users WHERE id = %s FOR UPDATE", (user_id,))
         if row is None:
             return None
@@ -241,7 +264,11 @@ def update_role(
         ms.execute("UPDATE users SET role = %s WHERE id = %s", (role, user_id))
         if old_role == "admin" and role != "admin":
             rev = revoke_credentials_in_transaction(
-                ms, user_id, revoke_invites=True, by_admin_user_id=by_admin_user_id
+                ms,
+                user_id,
+                revoke_invites=True,
+                revoke_speakers=True,
+                by_admin_user_id=by_admin_user_id,
             )
         else:
             rev = revoke_credentials_in_transaction(
@@ -268,6 +295,11 @@ def set_display_name(user_id: str, display_name: str | None) -> InternalUser | N
     return get_user_by_id(user_id)
 
 
+# LUM-907: kept as literals here (services.speaker imports this module's neighbours).
+_SPEAKER_USER_ID = "ha-speakers"
+_SPEAKER_LABEL = "Home Assistant speakers"
+
+
 def _label(user: InternalUser | None) -> str | None:
     """The one attribution-label precedence (LUM-585): display name → email local part → None."""
     if user is None:
@@ -285,7 +317,7 @@ def display_label_for(user_id: str) -> str | None:
     """Resolve a user id to their attribution label, or ``None`` (LUM-585).
 
     Precedence: the admin-set ``display_name`` (when non-empty) → the email
-    local-part (``tommstar`` from ``tommstar@pm.me``) → ``None``. Returns the
+    local-part (``alex`` from ``alex@example.com``) → ``None``. Returns the
     label only, **never** the full email. ``None`` (missing/deleted user, the
     synthetic single-user ``default``, or no email) makes the caller fall back
     to the generic "Shared with your household" indicator.
@@ -294,6 +326,8 @@ def display_label_for(user_id: str) -> str | None:
     # attribute to; kept as a literal to avoid the auth<->users import cycle.
     if not user_id or user_id == "default":
         return None
+    if user_id == _SPEAKER_USER_ID:  # LUM-907: the household speaker principal is not a users row
+        return _SPEAKER_LABEL
     return _label(get_user_by_id(user_id))
 
 
@@ -308,7 +342,16 @@ def display_labels_for(user_ids: Iterable[str]) -> dict[str, str | None]:
     if not wanted:
         return {}
     by_id = {u.id: u for u in list_users()}
-    return {uid: (None if uid == "default" else _label(by_id.get(uid))) for uid in wanted}
+    return {
+        uid: (
+            None
+            if uid == "default"
+            else _SPEAKER_LABEL
+            if uid == _SPEAKER_USER_ID
+            else _label(by_id.get(uid))
+        )
+        for uid in wanted
+    }
 
 
 @dataclass(frozen=True)
@@ -321,6 +364,7 @@ class CredentialRevocation:
     sessions: list = field(default_factory=list)  # auth_sessions rows (id, user_id, revoked_at)
     invite_ids: list = field(default_factory=list)  # list[str]
     push_subscriptions_removed: int = 0
+    speaker_tokens: list = field(default_factory=list)  # list[{"id", "label"}]
 
     @property
     def actor_user_id(self) -> str:
@@ -335,6 +379,7 @@ def revoke_credentials_in_transaction(
     revoke_sessions: bool = True,
     revoke_invites: bool = False,
     revoke_push: bool = False,
+    revoke_speakers: bool = False,
     by_admin_user_id: str | None = None,
 ) -> CredentialRevocation:
     """The one door for revoking what a user holds (LUM-885).
@@ -343,17 +388,25 @@ def revoke_credentials_in_transaction(
     :func:`finish_credential_revocation` (or :func:`revoke_all_credentials`).
     Writing another inline "bump + revoke" copy reintroduces the drift behind
     security audit #2 ID-001. Credential kinds covered: access JWTs (via
-    ``token_version``), refresh sessions, ``lmcp_`` MCP tokens, and (opt-in)
+    ``token_version``), refresh sessions, emailed password-reset links and their
+    waiting mail (whenever sessions are revoked), ``lmcp_`` MCP tokens, and (opt-in)
     the unredeemed invites the user minted, and (opt-in, LUM-917) Web Push
-    subscriptions (deleted, not kept: a delivery handle, not a credential). A new
+    subscriptions (deleted, not kept: a delivery handle, not a credential), and
+    (opt-in) the ``lspk_`` speaker tokens the user made as an admin. A new
     kind a user can hold must be added here and checked against its owner at use.
 
+    A reset link must not outlive a sign-out. The realistic remediation sequence
+    (a member requests an email reset, gets impatient, an admin resets the password
+    directly) would otherwise leave a live, unexpired link in a mail archive pointed
+    at the account that was just remediated. It lives here so every path inherits it.
+
     The caller MUST already hold an open transaction. ``ms`` is passed only to
-    the two ``auth_sessions`` in-transaction helpers; ``cascade_revoke_for_user``
-    and the invite revoke call ``config.get_metadata_store()`` and join the
-    caller's transaction **by thread affinity** (LUM-816,
-    ``postgres_store.py``; ``isolated_transaction()`` yields ``self``). A change
-    to that affinity (LUM-822) must re-run the live atomicity tests.
+    the two ``auth_sessions`` in-transaction helpers and the reset-link cancel;
+    ``cascade_revoke_for_user`` and the invite revoke call
+    ``config.get_metadata_store()`` and join the caller's transaction **by thread
+    affinity** (LUM-816, ``postgres_store.py``; ``isolated_transaction()`` yields
+    ``self``). A change to that affinity (LUM-822) must re-run the live atomicity
+    tests.
 
     Order matters (D9): the ``token_version`` bump runs first so the ``users``
     row lock is taken before anything else is revoked.
@@ -361,12 +414,17 @@ def revoke_credentials_in_transaction(
     # Local imports keep ``services.users`` light at module load and avoid the
     # ``users`` <-> ``mcp_tokens`` <-> ``auth`` import cycles. Each step is
     # called through its module so tests can patch it.
+    from services.speaker import tokens as _speaker_tokens
+
     from services import auth_sessions as _auth_sess
     from services import mcp_tokens as _mcp_tokens
+    from services import password_reset as _password_reset
     from services import user_invites as _user_invites
     from services import webpush as _webpush
 
     _auth_sess.bump_token_version_in_transaction(ms, user_id)
+    if revoke_sessions:
+        _password_reset.invalidate_for_user(ms, user_id)
     mcp_tokens: list = []
     sessions: list = []
     invite_ids: list = []
@@ -381,6 +439,11 @@ def revoke_credentials_in_transaction(
     push_removed = 0
     if revoke_push:
         push_removed = _webpush.delete_all_for_user_in_transaction(user_id)
+    speaker_tokens: list = []
+    if revoke_speakers:
+        speaker_tokens = _speaker_tokens.revoke_all_made_by(
+            ms, user_id, by_user_id=by_admin_user_id
+        )
     return CredentialRevocation(
         user_id=user_id,
         by_admin_user_id=by_admin_user_id,
@@ -388,6 +451,7 @@ def revoke_credentials_in_transaction(
         sessions=list(sessions),
         invite_ids=list(invite_ids),
         push_subscriptions_removed=int(push_removed),
+        speaker_tokens=list(speaker_tokens),
     )
 
 
@@ -405,7 +469,7 @@ def finish_credential_revocation(
     member's open live-event streams (LUM-917), right after the ``token_version``
     cache, for every caller.
     """
-    from auth import invalidate_sid_cache
+    from auth import invalidate_session_family_cache
     from auth import invalidate_token_version_cache
 
     from services import auth_sessions as _auth_sess
@@ -414,7 +478,7 @@ def finish_credential_revocation(
 
     for r in rev.sessions:
         try:
-            invalidate_sid_cache(r["id"])
+            invalidate_session_family_cache(r["family_id"])
         except Exception:
             _log.exception("finish_credential_revocation: sid cache invalidation failed")
     try:
@@ -485,6 +549,13 @@ def finish_credential_revocation(
             )
         except Exception:
             _log.exception("finish_credential_revocation: push removal log failed")
+    if rev.speaker_tokens:
+        try:
+            from services.speaker import tokens as _speaker_tokens
+
+            _speaker_tokens.announce_ended(rev.speaker_tokens, actor_user_id=actor)
+        except Exception:
+            _log.exception("finish_credential_revocation: speaker token announcement failed")
 
 
 def revoke_all_credentials(
@@ -499,7 +570,8 @@ def revoke_all_credentials(
     """Revoke everything in one transaction, then run the post-commit half.
 
     Used by "log out everywhere". Invites are left alone: they are a household
-    object, and a member's pending invites should not die on a sign-out. The
+    object, and a member's pending invites should not die on a sign-out. An open
+    password-reset link and its waiting mail die with the sessions. The
     member's Web Push subscriptions are deleted, so a signed-out device stops
     receiving notifications (LUM-917).
     """
@@ -524,7 +596,8 @@ def set_disabled(
     by_admin_user_id: str | None = None,
 ) -> InternalUser | None:
     """Disable or re-enable a user. Disabling revokes everything the user holds
-    (MCP tokens, auth sessions, ``token_version``, and the invites they sent)
+    (MCP tokens, auth sessions, ``token_version``, password-reset links, and the
+    invites they sent)
     through :func:`revoke_credentials_in_transaction`.
 
     Atomicity contract (D7): the revocation and the ``disabled`` flag commit in
@@ -534,12 +607,19 @@ def set_disabled(
     ``by_admin_user_id`` is the acting admin; the cascade audits are attributed
     to them. ``delete_user`` does not call this function; it uses the same
     helper. Re-enabling does not un-revoke anything (an admin re-mints invites).
+
+    Raises :class:`LastAdminError` when it would disable the only active admin.
     """
     ms = config.get_metadata_store()
     if disabled:
         with ms.transaction():
+            refuse_last_admin_in_transaction(ms, user_id)
             rev = revoke_credentials_in_transaction(
-                ms, user_id, revoke_invites=True, by_admin_user_id=by_admin_user_id
+                ms,
+                user_id,
+                revoke_invites=True,
+                revoke_speakers=True,
+                by_admin_user_id=by_admin_user_id,
             )
             ms.execute("UPDATE users SET disabled = TRUE WHERE id = %s", (user_id,))
         finish_credential_revocation(rev, clear_permission_cache=True)
@@ -552,52 +632,32 @@ def set_disabled(
 
 
 def delete_user(user_id: str, *, by_admin_user_id: str | None = None) -> bool:
-    """Hard-delete a user. Returns True if a row was removed.
+    """Delete a member and all their data. Returns True if the account existed.
 
-    MCP tokens are revoked and **retained** (ADR 017 forensic rows);
-    unredeemed invites the user sent are revoked and kept. Per-user rows in
-    ``connector_permissions`` and ``routine_do_tracking`` are NOT cascaded --
-    they are RETAINED for forensic value. The local cache, however, must be
-    cleared so that a same-id re-create does not see stale pre-delete entries.
-    Personal instructions (``member_instructions``) are deleted; other per-user
-    rows wait for LUM-188.
+    See :func:`services.user_erasure.erase_member`, which also returns the receipt.
     """
-    ms = config.get_metadata_store()
+    from services import user_erasure
+
+    return user_erasure.erase_member(user_id, by_admin_user_id=by_admin_user_id) is not None
+
+
+def verify_own_password(user_id: str, current_password: str) -> None:
+    """Check a signed-in member's password before a sensitive change.
+
+    Raises:
+        LookupError: user row missing.
+        PermissionError: user disabled.
+        WrongCurrentPasswordError: the password does not verify.
+    """
     user = get_user_by_id(user_id)
     if user is None:
-        return False
-    # Cache-clear placement (plan ``per_user_connector_permissions`` D5):
-    # immediately BEFORE the DELETE so that any FK-violation rollback
-    # leaves a benign cold cache (next read repopulates from DB) rather
-    # than a stale hot cache that grants disabled access.
-    from permissions import clear_cache_for_user
-
-    clear_cache_for_user(user_id)
-    from auth import invalidate_sid_cache
-
-    # SCOPE-EXEMPT: auth_sessions has no memory scope — owner-scoped by user_id
-    # (sid LRU hygiene). Every session id, revoked or not.
-    sess_rows = ms.fetch_all("SELECT id FROM auth_sessions WHERE user_id = %s", (user_id,))
-    with ms.transaction():
-        locked = ms.fetch_one("SELECT id FROM users WHERE id = %s FOR UPDATE", (user_id,))
-        if locked is None:
-            # A concurrent delete won; the route keeps its 404.
-            return False
-        rev = revoke_credentials_in_transaction(
-            ms, user_id, revoke_invites=True, by_admin_user_id=by_admin_user_id
-        )
-        # SCOPE-EXEMPT: auth_sessions rows are keyed by user_id only (purge on user delete).
-        ms.execute("DELETE FROM auth_sessions WHERE user_id = %s", (user_id,))
-        # SCOPE-EXEMPT: the deleted member's own instructions row (LUM-1018).
-        ms.execute("DELETE FROM member_instructions WHERE user_id = %s", (user_id,))
-        ms.execute("DELETE FROM users WHERE id = %s", (user_id,))
-    finish_credential_revocation(rev, clear_permission_cache=True)
-    for row in sess_rows:
-        try:
-            invalidate_sid_cache(row["id"])
-        except Exception:
-            _log.exception("delete_user: sid cache invalidation failed")
-    return True
+        raise LookupError("user not found")
+    if user.disabled:
+        raise PermissionError("account disabled")
+    try:
+        _ph.verify(user.password_hash, current_password)
+    except VerificationError:
+        raise WrongCurrentPasswordError()
 
 
 def count_users() -> int:
@@ -701,25 +761,34 @@ def _apply_new_password(
     new_password: str,
     *,
     by_admin_user_id: str | None = None,
+    revoke_invites: bool = False,
+    revoke_push: bool = False,
+    new_email: str | None = None,
 ) -> None:
     """Replace ``password_hash`` and revoke everything the user holds.
+
+    ``revoke_invites`` and ``revoke_push`` also end what the account handed out:
+    its open invites and its push subscriptions (LUM-31). ``new_email`` changes the
+    address in the same transaction, so no reset link can go to the old one.
 
     Revokes MCP tokens, auth sessions and bumps ``token_version`` through
     :func:`revoke_credentials_in_transaction` (LUM-885). Callers must enforce
     authz. Post-commit: clears the in-process caches and writes the audits.
 
-    Also consumes any outstanding forgot-password token for the user (LUM-65).
-    This lives here rather than in each caller so every existing path inherits
-    it — admin reset, CLI ``scripts.reset_password``, self-service change, and
-    the reset redeem itself. Otherwise the realistic remediation sequence (a
-    member requests an email reset, gets impatient, an admin resets the
-    password directly) would leave a live, unexpired link in a mail archive
-    pointed at the account that was just remediated.
+    The one door also cancels any open reset link.
     """
     ms = config.get_metadata_store()
     with ms.isolated_transaction() as tx:
+        if new_email is not None:
+            tx.execute("UPDATE users SET email = %s WHERE id = %s", (new_email, user_id))
         rev = apply_new_password_in_transaction(
-            tx, user_id, new_password, by_admin_user_id=by_admin_user_id
+            tx,
+            user_id,
+            new_password,
+            by_admin_user_id=by_admin_user_id,
+            revoke_invites=revoke_invites,
+            revoke_push=revoke_push,
+            revoke_speakers=new_email is not None,
         )
     finish_password_change(rev)
 
@@ -730,6 +799,9 @@ def apply_new_password_in_transaction(
     new_password: str,
     *,
     by_admin_user_id: str | None = None,
+    revoke_invites: bool = False,
+    revoke_push: bool = False,
+    revoke_speakers: bool = False,
 ) -> CredentialRevocation:
     """The DB half of a password change, run inside the caller's transaction.
 
@@ -742,26 +814,22 @@ def apply_new_password_in_transaction(
 
     Revokes MCP tokens on every path (LUM-885), as well as the sessions, and
     bumps ``token_version`` (the helper owns the bump; the password ``UPDATE``
-    does not).
-
-    Also consumes any outstanding forgot-password token for the user. This lives
-    here rather than in each caller so every path inherits it — admin reset, CLI
-    ``scripts.reset_password``, self-service change, and the reset redeem
-    itself. Otherwise the realistic remediation sequence (a member requests an
-    email reset, gets impatient, an admin resets the password directly) would
-    leave a live, unexpired link in a mail archive pointed at the account that
-    was just remediated.
+    does not). The helper also cancels any outstanding forgot-password link.
     """
-    from services import password_reset as _password_reset
-
     validate_password_policy(new_password)
     pw_hash = hash_password(new_password)
     tx.execute(
         "UPDATE users SET password_hash = %s WHERE id = %s",
         (pw_hash, user_id),
     )
-    _password_reset.invalidate_for_user(tx, user_id)
-    return revoke_credentials_in_transaction(tx, user_id, by_admin_user_id=by_admin_user_id)
+    return revoke_credentials_in_transaction(
+        tx,
+        user_id,
+        by_admin_user_id=by_admin_user_id,
+        revoke_invites=revoke_invites,
+        revoke_push=revoke_push,
+        revoke_speakers=revoke_speakers,
+    )
 
 
 def finish_password_change(rev: CredentialRevocation) -> None:
@@ -778,15 +846,7 @@ def change_own_password(user_id: str, current_password: str, new_password: str) 
         WrongCurrentPasswordError: current password does not verify.
         PasswordPolicyViolationError: new password fails policy or equals current.
     """
-    user = get_user_by_id(user_id)
-    if user is None:
-        raise LookupError("user not found")
-    if user.disabled:
-        raise PermissionError("account disabled")
-    try:
-        _ph.verify(user.password_hash, current_password)
-    except VerificationError:
-        raise WrongCurrentPasswordError()
+    verify_own_password(user_id, current_password)
     if new_password == current_password:
         raise PasswordPolicyViolationError("new password must differ from current password")
     _apply_new_password(user_id, new_password)
@@ -813,8 +873,21 @@ def cli_reset_password(
     email: str | None,
     user_id: str | None,
     new_password: str,
+    make_admin: bool = False,
+    new_email: str | None = None,
 ) -> None:
-    """Local operator entrypoint — resolve by email or id and apply a new password."""
+    """Local operator entrypoint — resolve by email or id and apply a new password.
+
+    Whoever runs this may be shutting somebody else out, so it also revokes the
+    invites that account made: an open admin invite would be a way back in.
+    ``new_email`` says the account changes hands. It replaces the sign-in address
+    (an emailed password reset would go to the previous owner) and removes the
+    push subscriptions, which are the previous owner's devices, and the speaker
+    tokens that account made.
+
+    ``make_admin`` also enables the account and gives it the admin role: the way
+    back in when no enabled admin is left (LUM-31).
+    """
     if email and user_id:
         raise ValueError("specify exactly one of email or user_id")
     if email:
@@ -825,7 +898,22 @@ def cli_reset_password(
         raise ValueError("email or user_id is required")
     if user is None:
         raise LookupError("user not found")
-    _apply_new_password(user.id, new_password)
+    if new_email is not None:
+        new_email = validate_user_email(new_email)
+        other = get_user_by_email(new_email)
+        if other is not None and other.id != user.id:
+            raise ValueError("another account already uses the new email address")
+    # First: a refused password must leave address, role and state untouched.
+    _apply_new_password(
+        user.id,
+        new_password,
+        revoke_invites=True,
+        revoke_push=new_email is not None,
+        new_email=new_email,
+    )
+    if make_admin:
+        update_role(user.id, "admin")
+        set_disabled(user.id, False)
 
 
 def get_onboarding_completed_at(user_id: str) -> datetime | None:

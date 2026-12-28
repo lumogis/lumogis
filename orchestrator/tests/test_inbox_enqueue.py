@@ -1,20 +1,18 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Proptagon Pty Ltd
-"""Unit tests for LUM-330 inbox enqueue / stability / poll fast-path."""
+"""Unit tests for LUM-330 inbox enqueue and stability. The look: test_inbox_look.py."""
 
 from __future__ import annotations
 
 import json
-from datetime import datetime
-from datetime import timezone
 from pathlib import Path
 from unittest.mock import MagicMock
-from unittest.mock import patch
 
 import pytest
 from models.ingest import IngestResult
 
 import config
+from services import inbox_look
 from services import ingest as ingest_mod
 
 
@@ -138,70 +136,6 @@ def test_ingest_folder_rejects_symlink_escape(
     assert stats.skipped == 1
 
 
-def test_inbox_poll_should_ingest_when_no_row_then_true(
-    inbox_tree: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    f = inbox_tree / "new.txt"
-    f.write_text("data", encoding="utf-8")
-    meta = MagicMock()
-    meta.fetch_one.return_value = None
-    monkeypatch.setattr(config, "get_metadata_store", lambda: meta)
-    assert ingest_mod.inbox_poll_should_ingest(f, user_id="owner-1") is True
-
-
-def test_inbox_poll_should_ingest_when_mtime_unchanged_then_false(
-    inbox_tree: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    f = inbox_tree / "indexed.txt"
-    f.write_text("data", encoding="utf-8")
-    st = f.stat()
-    from datetime import datetime
-    from datetime import timezone
-
-    updated = datetime.fromtimestamp(st.st_mtime, tz=timezone.utc)
-    meta = MagicMock()
-    meta.fetch_one.return_value = {"updated_at": updated}
-    monkeypatch.setattr(config, "get_metadata_store", lambda: meta)
-    assert ingest_mod.inbox_poll_should_ingest(f, user_id="owner-1") is False
-
-
-def test_inbox_poll_mtime_fast_path_skips_file_hash_on_second_tick(
-    inbox_tree: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    f = inbox_tree / "indexed.txt"
-    f.write_text("data", encoding="utf-8")
-    st = f.stat()
-    indexed_at = datetime.fromtimestamp(st.st_mtime, tz=timezone.utc)
-    poll_passes = 0
-
-    def fetch_one(sql: str, params: tuple[object, ...]) -> dict | None:
-        nonlocal poll_passes
-        if "updated_at" in sql:
-            if poll_passes == 0:
-                poll_passes += 1
-                return None
-            return {"updated_at": indexed_at}
-        if "file_hash" in sql:
-            return None
-        return None
-
-    meta = MagicMock()
-    meta.fetch_one.side_effect = fetch_one
-    monkeypatch.setattr(config, "get_metadata_store", lambda: meta)
-    monkeypatch.setattr(ingest_mod, "wait_for_stable_file", lambda *_a, **_k: True)
-    monkeypatch.setattr(
-        config,
-        "get_extractors",
-        lambda: {".txt": lambda _p: ""},
-    )
-
-    with patch.object(ingest_mod, "_file_hash", wraps=ingest_mod._file_hash) as hash_spy:
-        ingest_mod._run_inbox_poll()
-        assert hash_spy.call_count == 1
-        ingest_mod._run_inbox_poll()
-        assert hash_spy.call_count == 1
-
-
 def test_get_inbox_mode_malformed_coerces_off(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("LUMOGIS_INBOX_MODE", "not-a-mode")
     assert config.get_inbox_mode() == "off"
@@ -229,7 +163,10 @@ def test_quarantine_sidecar_shape(inbox_tree: Path, monkeypatch: pytest.MonkeyPa
         raise ValueError("extract failed")
 
     monkeypatch.setattr(ingest_mod, "ingest_file", _boom)
-    ingest_mod.enqueue_inbox_file(f, user_id="owner-1", source="watcher")
+    monkeypatch.setattr(inbox_look, "QUARANTINE_AFTER_S", 0)
+    monkeypatch.setattr(inbox_look, "LOOK_INTERVAL_S", 0)  # no pause between the tries
+    for _ in range(3):
+        ingest_mod.enqueue_inbox_file(f, user_id="owner-1", source="watcher")
     qdir = config.get_quarantine_path()
     sidecars = list(qdir.glob("*.error.json"))
     assert len(sidecars) == 1

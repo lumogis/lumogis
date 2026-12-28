@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Callable
 from typing import Sequence
 
@@ -15,6 +16,8 @@ from services.memory import store_session
 from services.memory import summarize_session
 
 from services import ollama_model_install
+
+_log = logging.getLogger(__name__)
 
 
 def summarise_and_store(
@@ -36,11 +39,15 @@ def summarise_and_store(
 
     * ``empty_summary_error``: an empty summary is a failure — raise it before anything
       is stored, so a good stored summary is never overwritten with ``""``;
-    * ``stop_before_entities``: called right before entity extraction; ``True`` aborts
-      (a chat deleted while the job was summarising) and the result is ``None``;
+    * ``stop_before_entities``: "was the chat deleted?", asked before and after entity
+      extraction and once more after the save; ``True`` aborts and the result is
+      ``None``. After the save, also a failed one, what was saved is removed first
+      (LUM-969);
     * ``entity_ids_prefix``: entity ids already stored for this session, kept ahead of
       the new ones (de-duplicated in order) so ``store_session``'s overwrite keeps them;
     * ``strict``: a Postgres failure in ``store_session`` raises.
+
+    Both summary jobs pass ``stop_before_entities``.
 
     Returns the stored entity ids, or ``None`` when ``stop_before_entities`` aborted.
     """
@@ -48,6 +55,10 @@ def summarise_and_store(
     from events import Event
 
     summary = summarize_session(summary_messages, session_id=session_id, user_id=user_id)
+    # Considered, not filed (LUM-975): on the legacy ``session_end`` path an empty summary is
+    # still stored (it overwrites a stored one). That is as before for a cut-off reply or a
+    # failed credential; the narrowed JSON-shaped-reply rule adds nothing the old raw-JSON
+    # overwrite did not. Skipping ``store_session`` on an empty summary here would close it.
     if empty_summary_error is not None and not (summary.summary or "").strip():
         raise empty_summary_error
 
@@ -55,6 +66,9 @@ def summarise_and_store(
         return None
 
     entities = extract_entities(extraction_text, user_id=user_id)
+    # The model call above is slow: ask again before anything is written.
+    if stop_before_entities is not None and stop_before_entities():
+        return None
     new_ids = store_entities(
         entities,
         evidence_id=session_id,
@@ -63,7 +77,22 @@ def summarise_and_store(
     )
     entity_ids = list(dict.fromkeys([*entity_ids_prefix, *new_ids]))
 
-    store_session(summary, user_id=user_id, entity_ids=entity_ids, strict=strict)
+    try:
+        store_session(summary, user_id=user_id, entity_ids=entity_ids, strict=strict)
+    except Exception:
+        # A save that failed half-way for a deleted chat is cleaned up, not retried.
+        try:
+            deleted = stop_before_entities is not None and stop_before_entities()
+        except Exception:
+            deleted = False
+        if not deleted:
+            raise
+    else:
+        # A delete that came while saving was undone by the write.
+        deleted = stop_before_entities is not None and stop_before_entities()
+    if deleted:
+        purge_deleted_chat(user_id=user_id, session_id=session_id)
+        return None
 
     hooks.fire_background(
         Event.SESSION_ENDED,
@@ -77,11 +106,43 @@ def summarise_and_store(
     return entity_ids
 
 
+def purge_deleted_chat(*, user_id: str, session_id: str) -> None:
+    """Remove whatever a summary job saved for a chat the member has deleted.
+
+    Raises while any part is left, so the queue runs the job again and the job's early
+    "already deleted" check comes back here. That also covers a job killed between saving
+    and cleaning up, and a retry record that could not be reopened for the sweeper.
+    """
+    from services.memory_purge import purge_session_memory
+
+    if purge_session_memory(user_id=user_id, session_id=session_id).partial:
+        raise RuntimeError("could not remove what was saved for a deleted chat")
+
+
 @register_batch_handler("session_end", SessionEndPayload, ready=ollama_model_install.jobs_may_run)
 def handle(*, user_id: str, payload: SessionEndPayload, job_id: int) -> None:
     from services.memory_purge import is_conversation_purged
 
     if is_conversation_purged(user_id=user_id, session_id=payload.session_id):
+        purge_deleted_chat(user_id=user_id, session_id=payload.session_id)
+        return
+
+    # Imported here, not at the top: conversations imports memory, and tests patch
+    # ``services.conversations.assert_writable_conversation_id``.
+    from services.conversations import ConversationNotFoundError
+    from services.conversations import assert_writable_conversation_id
+
+    # This check, not the one in ``store_session``, keeps entity rows clean:
+    # ``summarise_and_store`` writes entities before it saves.
+    try:
+        assert_writable_conversation_id(user_id, payload.session_id)
+    except ConversationNotFoundError:
+        # Another member's chat or summary, or a shared copy (LUM-1139). Ids only.
+        _log.info(
+            "session_end skipped: chat id not writable user_id=%s session_id=%s",
+            user_id,
+            payload.session_id,
+        )
         return
 
     msg_dicts = [{"role": m.role, "content": m.content} for m in payload.messages]
@@ -91,4 +152,7 @@ def handle(*, user_id: str, payload: SessionEndPayload, job_id: int) -> None:
         session_id=payload.session_id,
         summary_messages=msg_dicts,
         extraction_text=session_text,
+        stop_before_entities=lambda: is_conversation_purged(
+            user_id=user_id, session_id=payload.session_id
+        ),
     )

@@ -151,7 +151,7 @@ def test_entrypoint_rotates_change_me_in_production_only():
     )
 
 
-def test_entrypoint_refuses_placeholder_auth_secret_when_auth_enabled():
+def test_entrypoint_refuses_placeholder_auth_secret():
     """Entrypoint must hard-fail before uvicorn when AUTH_SECRET is a placeholder.
 
     Mirrors the Python-side guard in :func:`main._enforce_auth_consistency`
@@ -160,7 +160,7 @@ def test_entrypoint_refuses_placeholder_auth_secret_when_auth_enabled():
     and operator-readable, not buried in a Python traceback.
     """
     text = _entrypoint()
-    assert "AUTH_ENABLED" in text, "entrypoint must check AUTH_ENABLED"
+    assert "AUTH_ENABLED" not in text, "sign-in is always on (LUM-31)"
     assert "AUTH_SECRET" in text, "entrypoint must check AUTH_SECRET"
     # The refusal must actually exit non-zero — without this assertion an
     # operator could miss the warning in the log and uvicorn would still boot.

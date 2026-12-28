@@ -88,4 +88,17 @@ describe("check-pwa-dist.mjs precache guardrail", () => {
     expect(r.status).toBe(1);
     expect(r.stderr).toContain("runtimeCaching");
   });
+
+  it("fails when the service worker or a bundle points at a source map (WEB-005)", () => {
+    const sw = run(makeDist(`${GOOD_SW}\n//# sourceMappingURL=sw.js.map\n`));
+    expect(sw.status).toBe(1);
+    expect(sw.stderr).toContain("dist/sw.js: points at a source map");
+
+    const dir = makeDist(GOOD_SW);
+    mkdirSync(path.join(dir, "assets"));
+    writeFileSync(path.join(dir, "assets", "index-a.js"), "let a;\n//# sourceMappingURL=index-a.js.map");
+    const bundle = run(dir);
+    expect(bundle.status).toBe(1);
+    expect(bundle.stderr).toContain("dist/assets/index-a.js: points at a source map");
+  });
 });

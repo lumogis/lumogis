@@ -48,12 +48,14 @@ _SIGNALS_DDL = """
 CREATE TABLE signals (
     signal_id        UUID PRIMARY KEY,
     user_id          TEXT NOT NULL DEFAULT 'default',
+    sender_hidden BOOLEAN NOT NULL DEFAULT FALSE,
     source_id        TEXT NOT NULL DEFAULT '',
     title            TEXT NOT NULL DEFAULT '',
     url              TEXT NOT NULL DEFAULT '',
     content_summary  TEXT NOT NULL DEFAULT '',
     from_addr        TEXT NOT NULL DEFAULT '',
     from_display     TEXT NOT NULL DEFAULT '',
+    reply_to         TEXT[] NOT NULL DEFAULT '{}',
     scope            TEXT NOT NULL DEFAULT 'personal',
     published_from   UUID REFERENCES signals(signal_id) ON DELETE CASCADE,
     created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -294,6 +296,7 @@ def real_search(db, monkeypatch):
             ("relevance_score", "FLOAT NOT NULL DEFAULT 0"),
             ("notified", "BOOLEAN NOT NULL DEFAULT FALSE"),
             ("category", "TEXT NOT NULL DEFAULT ''"),
+            ("extra_labels", "TEXT[] NOT NULL DEFAULT '{}'"),
             ("source_url", "TEXT"),
             ("source_label", "TEXT"),
             ("email_message_id", "TEXT NOT NULL DEFAULT ''"),

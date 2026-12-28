@@ -88,7 +88,7 @@ def test_store_edge_graph_projection_failure_is_swallowed(monkeypatch):
 
 
 def test_store_edge_upsert_idempotent():
-    """Same (user,bank,src,dst,rel) twice → one row, same durable id (ON CONFLICT)."""
+    """Same (user,bank,src,dst,rel,evidence) twice → one row, same durable id (ON CONFLICT)."""
 
     class _FakeStore:
         def __init__(self):
@@ -96,12 +96,11 @@ def test_store_edge_upsert_idempotent():
 
         def execute(self, sql, params=None):
             if "INSERT INTO entity_edges" in sql:
-                eid, uid, bank, src, dst, rel, _ev = params
-                self.rows.setdefault((uid, bank, src, dst, rel), eid)  # DO NOTHING on conflict
+                eid, *key = params
+                self.rows.setdefault(tuple(key), eid)  # DO NOTHING on conflict
 
         def fetch_one(self, sql, params=None):
-            uid, bank, src, dst, rel = params
-            key = (uid, bank, src, dst, rel)
+            key = tuple(params)
             return {"id": self.rows[key]} if key in self.rows else None
 
     import config as _cfg
@@ -495,3 +494,29 @@ def test_purge_preserves_cooccurrence_relates_to(monkeypatch):
     assert ("s", "d", "RELATES_TO") in fake.rels  # aggregate preserved
     assert fake.rels[("s", "d", "RELATES_TO")]["co_occurrence_count"] == 3
     assert ("x", "y", "RELATES_TO") not in fake.rels  # pure typed deleted
+
+
+# ---------------------------------------------------------------------------
+# One row per evidence, one graph edge per relation (LUM-1131)
+# ---------------------------------------------------------------------------
+
+_RETIRED = [
+    {"bank": "coding", "src_entity_id": "s", "dst_entity_id": "d", "relation_type": "PART_OF"}
+]
+
+
+def test_purge_leaves_the_edge_while_another_row_states_the_relation(monkeypatch):
+    ms, gs = Mock(), Mock()
+    ms.fetch_all.return_value = [{"id": "other"}]
+    monkeypatch.setattr(config, "get_graph_store", lambda bank=None: gs)
+    entity_edges.purge_graph_projections_for_edges(_RETIRED, user_id="u", ms=ms)
+    gs.query.assert_not_called()
+    assert ms.fetch_all.call_args.args[1] == ("u", "coding", "s", "d", "PART_OF")
+
+
+def test_purge_deletes_nothing_when_postgres_cannot_answer(monkeypatch):
+    ms, gs = Mock(), Mock()
+    ms.fetch_all.side_effect = RuntimeError("postgres down")
+    monkeypatch.setattr(config, "get_graph_store", lambda bank=None: gs)
+    entity_edges.purge_graph_projections_for_edges(_RETIRED, user_id="u", ms=ms)
+    gs.query.assert_not_called()

@@ -78,7 +78,7 @@ def queue_note_learn(ms: MetadataStore, *, user_id: str, capture_id: str) -> Lea
         row = captures.lock_capture_row(ms, user_id=user_id, capture_id=capture_id)
         if row is None:
             raise _not_found()
-        detail = captures.get_capture(ms, user_id=user_id, capture_id=capture_id)
+        detail = captures.get_capture(ms, user_id=user_id, capture_id=capture_id, with_links=False)
         if captures.is_checklist_text(detail.text):
             raise NoteIsChecklist(capture_id)
         if not captures.has_learnable_words(detail):
@@ -125,7 +125,7 @@ def run_note_learn(*, user_id: str, capture_id: str, job_id: int) -> None:
     ms = config.get_metadata_store()
     capture_id = _canonical(capture_id)
     try:
-        detail = captures.get_capture(ms, user_id=user_id, capture_id=capture_id)
+        detail = captures.get_capture(ms, user_id=user_id, capture_id=capture_id, with_links=False)
     except HTTPException:
         # An earlier attempt may have stored links after the note's delete committed
         # and then failed: nothing else would ever remove them.
@@ -213,9 +213,9 @@ def remove_note_entries(
     name". The caller passes the tombstones to
     :func:`after_note_entries_removed` once it has committed.
 
-    NOTE (LUM-977): the graph keeps the note's own ``Note`` node. Races the member
-    lock does not cover, all rare: (a) a late ``ENTITY_CREATED`` can re-stub a graph
-    node for a note deleted mid-Learn; (b) a Learn of another note can link an entry
+    NOTE (LUM-977): races the member lock does not cover, all rare: (a) a late
+    ``ENTITY_CREATED`` can re-stub a graph node for a note deleted mid-Learn (the
+    hourly graph cleanup removes it, LUM-969); (b) a Learn of another note can link an entry
     in the instant this removes it, and that link is lost (extraction takes no member
     lock, LUM-966 residual 5); (c) a merge of a stored entry before the job's last
     step moves this note's link to the winner, which the prune then removes until the

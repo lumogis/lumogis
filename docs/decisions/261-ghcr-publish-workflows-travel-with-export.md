@@ -67,3 +67,4 @@ ADR 037 decisions 2–5 stand. Its decision 1 now reads: the workflow **runs** o
 - 2026-12-07: public-boundary wording (LUM-1065)
 - 2026-12-07: References reworded for the public tree (no change to the decision).
 - 2026-12-08: References reworded for the public tree (no change to the decision).
+- 2026-12-24: Amended (LUM-1153): a push to public `main` publishes the tag `main` only, not `latest` (this replaces the two statements above that it does). `release-assets.yml` moves `latest` with `release` and `X.Y`. The attestation guard is one job, `guard`, so the required check is never skipped.

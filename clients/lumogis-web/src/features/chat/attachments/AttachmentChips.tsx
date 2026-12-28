@@ -55,7 +55,7 @@ export function AttachmentChips({ chips, onRemove, onRetry }: AttachmentChipsPro
             <span className="truncate font-medium text-foreground">{chip.name}</span>
             <span className={chip.phase === "failed" ? "truncate text-destructive" : "truncate text-muted-foreground"}>
               {statusText(chip)}
-              {chip.phase === "ready" ? <span className="sr-only">{`, ${formatBytes(chip.size)}`}</span> : null}
+              {chip.phase === "ready" && chip.size > 0 ? <span className="sr-only">{`, ${formatBytes(chip.size)}`}</span> : null}
             </span>
             {chip.phase === "uploading" ? (
               // A native <progress> (implicit progressbar role): the fill needs no inline width.

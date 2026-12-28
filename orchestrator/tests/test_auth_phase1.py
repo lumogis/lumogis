@@ -30,6 +30,8 @@ from datetime import timezone
 import jwt
 import pytest
 from fastapi.testclient import TestClient
+from tests._auth_session_fake import family_state_row
+from tests._auth_session_fake import is_family_state_query
 
 
 def _csrf_origin_headers() -> dict[str, str]:
@@ -62,6 +64,8 @@ class FakeUsersStore:
         self.invites: dict[str, dict] = {}
         # LUM-917: Web Push subscriptions, keyed by row id.
         self.webpush_subscriptions: dict[int, dict] = {}
+        # LUM-1149: speaker tokens, keyed by id. They have a maker, not a ``user_id``.
+        self.speaker_tokens: dict[str, dict] = {}
 
     def ping(self) -> bool:
         return True
@@ -120,6 +124,12 @@ class FakeUsersStore:
                 "ip_hash": ih,
                 "ua_hash": uh,
             }
+            return
+
+        if q.startswith("update users set email ="):
+            email, uid = params
+            if uid in self.rows:
+                self.rows[uid]["email"] = email
             return
 
         if q.startswith("update users set role ="):
@@ -183,6 +193,15 @@ class FakeUsersStore:
         q = " ".join(query.split()).lower()
         self.stmt_log.append(q)
         p = params or ()
+        # LUM-188: the erasure deletes every per-user table with one statement shape.
+        if q.startswith("with gone as (delete from "):
+            rows = getattr(self, q.split()[5], None)
+            if not isinstance(rows, dict):
+                return {"n": 0}
+            gone = [k for k, v in rows.items() if v["user_id"] == str(p[0])]
+            for k in gone:
+                del rows[k]
+            return {"n": len(gone)}
         # LUM-885 row locks used by update_role / delete_user.
         if q.startswith("select role from users where id = %s for update"):
             row = self.rows.get(str(p[0]))
@@ -277,17 +296,9 @@ class FakeUsersStore:
                 return None
             return dict(srow)
 
-        if (
-            "select revoked_at from auth_sessions where id =" in q
-            and "user_id =" in q
-            and len(p) == 2
-        ):
+        if is_family_state_query(q):
             self.sid_revoked_lookup_calls += 1
-            sid, uid = str(p[0]), str(p[1])
-            srow = self.auth_sessions.get(sid)
-            if not srow or srow["user_id"] != uid:
-                return None
-            return {"revoked_at": srow["revoked_at"]}
+            return family_state_row(self.auth_sessions, p)
 
         return None
 
@@ -357,6 +368,14 @@ class FakeUsersStore:
                 if tok["user_id"] == uid and tok.get("revoked_at") is None:
                     tok["revoked_at"] = now
                     out.append(dict(tok))
+            return out
+        if q.startswith("update speaker_tokens set revoked_at") and "returning" in q:
+            by, maker = p
+            out = []
+            for tok in self.speaker_tokens.values():
+                if tok["created_by"] == str(maker) and tok["revoked_at"] is None:
+                    tok.update(revoked_at=now, revoked_by=by)
+                    out.append({"id": tok["id"], "label": tok["label"]})
             return out
         if "update user_invites set revoked_at" in q and "where created_by" in q:
             out = []
@@ -931,7 +950,7 @@ def test_enforce_auth_consistency_opens_setup_on_empty_install(
     [
         (
             "BLOCKED_NO_MIGRATION",
-            "AUTH_ENABLED=true but the instance_setup table is missing: database "
+            "The instance_setup table is missing: database "
             "migration 085 did not apply. Check the migration lines above, fix the "
             "cause, and restart.",
         ),
@@ -965,7 +984,7 @@ def test_enforce_auth_consistency_refuses_when_bootstrap_env_set_but_no_user(
     from services.instance_setup import BootState
 
     boot_state(BootState.BLOCKED_BOOTSTRAP_FAILED)
-    with pytest.raises(RuntimeError, match="AUTH_ENABLED=true but users table is empty") as exc:
+    with pytest.raises(RuntimeError, match="The users table is empty") as exc:
         main._enforce_auth_consistency()
     assert "LUMOGIS_BOOTSTRAP_ADMIN_EMAIL" in str(exc.value)
     assert "AUTH_ENABLED=false" not in str(exc.value)
@@ -1632,6 +1651,167 @@ def test_second_login_keeps_prior_device_refresh(users_store, auth_env):
 
 
 # ---------------------------------------------------------------------------
+# LUM-1215 — "Keep me signed in" and the lifetime of the refresh cookie
+# ---------------------------------------------------------------------------
+
+_MONTH = 30 * 24 * 3600
+_DAY = 24 * 3600
+
+
+@pytest.fixture
+def month_env(auth_env, monkeypatch):
+    """The default refresh lifetime, so the 24 h cap of an unticked sign-in shows."""
+    monkeypatch.setenv("REFRESH_TOKEN_TTL_SECONDS", str(_MONTH))
+
+
+def _sign_in(client, **extra):
+    client.cookies.clear()
+    body = {"email": "alice@home.lan", "password": "verylongpassword12", **extra}
+    return client.post("/api/v1/auth/login", json=body)
+
+
+def _renew(client, token):
+    client.cookies.clear()
+    return client.post(
+        "/api/v1/auth/refresh",
+        cookies={"lumogis_refresh": token},
+        headers=_csrf_origin_headers(),
+    )
+
+
+def _cookie(resp):
+    """(refresh token, lower-cased attributes) of the response's ``Set-Cookie``."""
+    pair, *attrs = [part.strip() for part in resp.headers["set-cookie"].split(";")]
+    name, _, value = pair.partition("=")
+    assert name == "lumogis_refresh"
+    return value.strip('"'), {k.lower(): v for k, _, v in (a.partition("=") for a in attrs)}
+
+
+def _claims(token):
+    return jwt.decode(token, options={"verify_signature": False})
+
+
+def _assert_session_only(users_store, resp):
+    token, attrs = _cookie(resp)
+    assert "max-age" not in attrs and "expires" not in attrs
+    assert "httponly" in attrs
+    assert attrs["samesite"].lower() == "strict"
+    assert attrs["path"] == "/api/v1/auth"
+    claims = _claims(token)
+    assert claims["keep"] is False
+    assert claims["exp"] - claims["iat"] == _DAY
+    stored = users_store.auth_sessions[claims["jti"]]["expires_at"]
+    assert abs(stored.timestamp() - claims["exp"]) < 5
+    return token
+
+
+def _assert_kept(resp):
+    token, attrs = _cookie(resp)
+    assert attrs["max-age"] == str(_MONTH)
+    assert "keep" not in _claims(token)
+    return token
+
+
+@pytest.mark.parametrize("extra", [{}, {"keep_signed_in": True}])
+def test_login_when_kept_signed_in_then_cookie_has_the_lifetime(users_store, month_env, extra):
+    with _client_with_admin(users_store) as client:
+        resp = _sign_in(client, **extra)
+    assert resp.status_code == 200
+    _assert_kept(resp)
+
+
+def test_refresh_when_unticked_then_every_renewal_stays_session_only(users_store, month_env):
+    with _client_with_admin(users_store) as client:
+        resp = _sign_in(client, keep_signed_in=False)
+        assert resp.status_code == 200
+        token = _assert_session_only(users_store, resp)
+        for _ in range(3):
+            resp = _renew(client, token)
+            assert resp.status_code == 200, resp.text
+            token = _assert_session_only(users_store, resp)
+
+
+def test_refresh_when_ticked_or_minted_before_the_claim_then_cookie_has_the_lifetime(
+    users_store, month_env
+):
+    with _client_with_admin(users_store) as client:
+        token = _assert_kept(_sign_in(client))
+        resp = _renew(client, token)
+        assert resp.status_code == 200, resp.text
+        claims = _claims(_assert_kept(resp))
+
+        # A token from before this change carries no ``keep`` claim.
+        old = jwt.encode(
+            {k: claims[k] for k in ("sub", "jti", "iat", "exp", "typ")},
+            os.environ["LUMOGIS_JWT_REFRESH_SECRET"],
+            algorithm="HS256",
+        )
+        import hashlib
+
+        users_store.auth_sessions[claims["jti"]]["refresh_token_hash"] = hashlib.sha256(
+            old.encode()
+        ).hexdigest()
+        resp = _renew(client, old)
+        assert resp.status_code == 200, resp.text
+        _assert_kept(resp)
+
+
+def test_refresh_lifetime_when_configured_below_a_day_then_both_kinds_use_it(users_store, auth_env):
+    # ``auth_env`` sets REFRESH_TOKEN_TTL_SECONDS=3600.
+    with _client_with_admin(users_store) as client:
+        for keep in (True, False):
+            token, _ = _cookie(_sign_in(client, keep_signed_in=keep))
+            assert _claims(token)["exp"] - _claims(token)["iat"] == 3600
+
+
+def test_refresh_when_the_browser_replays_a_copied_token_then_both_are_signed_out(
+    users_store, month_env
+):
+    with _client_with_admin(users_store) as client:
+        copied, _ = _cookie(_sign_in(client))
+        app = copied
+        for _ in range(2):
+            resp = _renew(client, app)
+            assert resp.status_code == 200, resp.text
+            app, _ = _cookie(resp)
+        assert _renew(client, copied).status_code == 401
+        assert _renew(client, app).status_code == 401
+
+
+def test_refresh_when_two_sign_ins_alternate_then_both_keep_working(users_store, month_env):
+    with _client_with_admin(users_store) as client:
+        tokens = [_cookie(_sign_in(client))[0], _cookie(_sign_in(client))[0]]
+        for _ in range(3):
+            for i, token in enumerate(tokens):
+                resp = _renew(client, token)
+                assert resp.status_code == 200, resp.text
+                tokens[i], _ = _cookie(resp)
+
+
+@pytest.mark.parametrize("value", ["maybe", "yes", "false", 1, 0, None])
+def test_login_when_keep_signed_in_is_no_boolean_then_422_and_no_cookie(
+    users_store, month_env, value
+):
+    with _client_with_admin(users_store) as client:
+        resp = _sign_in(client, keep_signed_in=value)
+    assert resp.status_code == 422
+    assert "set-cookie" not in resp.headers
+
+
+@pytest.mark.parametrize(("age", "status"), [(_DAY - 3600, 200), (_DAY + 3600, 401)])
+def test_refresh_when_unticked_token_is_a_day_old_then_refused(
+    users_store, month_env, monkeypatch, age, status
+):
+    with _client_with_admin(users_store) as client:
+        real_time = time.time
+        with monkeypatch.context() as past:
+            past.setattr(time, "time", lambda: real_time() - age)
+            token, _ = _cookie(_sign_in(client, keep_signed_in=False))
+        resp = _renew(client, token)
+    assert resp.status_code == status, resp.text
+
+
+# ---------------------------------------------------------------------------
 # LUM-243 — per-request sid revocation lookup (TTL LRU + invalidate hooks)
 # ---------------------------------------------------------------------------
 
@@ -1711,7 +1891,8 @@ def test_sid_gate_skips_legacy_access_token_without_sid_claim(users_store, auth_
     assert auth_mod.jwt_revocation_failure_reason(payload) is None
 
 
-def test_sid_revocation_db_flake_fail_closed_then_retries(users_store, auth_env, monkeypatch):
+@pytest.mark.parametrize("lookup", ["select token_version from users", "as family_live"])
+def test_token_check_db_failure_is_503_then_retries(users_store, auth_env, monkeypatch, lookup):
     monkeypatch.setenv("LUMOGIS_REQUIRE_SID_REVOCATION_CHECK", "true")
     import auth as auth_mod
 
@@ -1720,7 +1901,7 @@ def test_sid_revocation_db_flake_fail_closed_then_retries(users_store, auth_env,
 
     def flaky_fetch(query: str, params: tuple | None = None):
         qlow = query.lower()
-        if "select revoked_at from auth_sessions" in qlow:
+        if lookup in qlow and "for share" not in qlow:
             calls["n"] += 1
             if calls["n"] == 1:
                 raise RuntimeError("simulated db flake")
@@ -1733,44 +1914,12 @@ def test_sid_revocation_db_flake_fail_closed_then_retries(users_store, auth_env,
             "/api/v1/auth/login",
             json={"email": "alice@home.lan", "password": "verylongpassword12"},
         )
-        payload = auth_mod.verify_token(login.json()["access_token"])
-        assert payload is not None
-        assert auth_mod.jwt_revocation_failure_reason(payload) == "invalid token"
-        assert auth_mod.jwt_revocation_failure_reason(payload) is None
-
-
-def test_rotate_refresh_invalidates_prior_sid_under_sid_gate(users_store, auth_env, monkeypatch):
-    monkeypatch.setenv("LUMOGIS_REQUIRE_SID_REVOCATION_CHECK", "true")
-
-    with _client_with_admin(users_store) as client:
-        login = client.post(
-            "/api/v1/auth/login",
-            json={"email": "alice@home.lan", "password": "verylongpassword12"},
-        )
-        assert login.status_code == 200
-        first_access = login.json()["access_token"]
-        cookie = login.cookies.get("lumogis_refresh")
-        assert cookie
-
-        client.cookies.clear()
-        rotated = client.post(
-            "/api/v1/auth/refresh",
-            cookies={"lumogis_refresh": cookie},
-            headers=_csrf_origin_headers(),
-        )
-        assert rotated.status_code == 200, rotated.text
-        second_access = rotated.json()["access_token"]
-
-        old_denied = client.get(
-            "/api/v1/auth/me",
-            headers={"Authorization": f"Bearer {first_access}"},
-        )
-        new_ok = client.get(
-            "/api/v1/auth/me",
-            headers={"Authorization": f"Bearer {second_access}"},
-        )
-        assert old_denied.status_code == 401
-        assert new_ok.status_code == 200
+        bearer = {"Authorization": f"Bearer {login.json()['access_token']}"}
+        auth_mod.invalidate_token_version_cache(login.json()["user"]["id"])
+        # Refused, but not as "signed out": a 401 would send the Web client to sign-in.
+        down = client.get("/api/v1/auth/me", headers=bearer)
+        assert (down.status_code, down.json()) == (503, {"error": "auth check unavailable"})
+        assert client.get("/api/v1/auth/me", headers=bearer).status_code == 200
 
 
 def test_rotate_refresh_fails_when_the_row_was_revoked_after_the_read(

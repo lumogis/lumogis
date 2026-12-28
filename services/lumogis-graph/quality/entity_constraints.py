@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Proptagon Pty Ltd
+# VENDORED FROM orchestrator/services/entity_constraints.py — DO NOT EDIT BY HAND.
+# Run `make sync-vendored` after changing the canonical Core copy.
 """Constraint validation layer — Pass 2 of the KG Quality Pipeline.
 
 Runs data quality rules against ingested entities and writes violations to the
@@ -339,7 +341,9 @@ def check_alias_uniqueness(user_id: str) -> int:
     """Corpus-level check: two distinct entities sharing the same alias value.
 
     Returns count of new violations inserted (one per involved entity per duplicate alias).
-    Never raises.
+    A pair made by splitting an entry shares its other names by design, so it is reported
+    here too; considered, not filed: the rule is a WARNING for the admin and the pair is in
+    ``known_distinct_entity_pairs`` (LUM-968). Never raises.
     """
     rule = "alias_uniqueness"
     ms = config.get_metadata_store()

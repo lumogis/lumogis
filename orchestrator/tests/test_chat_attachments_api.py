@@ -502,3 +502,77 @@ def test_get_when_read_started_a_minute_ago_then_still_reading(api, alice, store
         "UPDATE chat_attachments SET read_started_at = %s WHERE id = %s::uuid", (started, aid)
     )
     assert api.get(f"{URL}/{aid}", headers=alice).json()["status"] == "reading"
+
+
+# ── LUM-1030: a Library document attached by id ────────────────────────────────
+
+LIBRARY = f"{URL}/library"
+
+
+def _seed_doc(store, *, owner="alice", chunks=3, path=None) -> int:
+    store.execute("INSERT INTO users (id) VALUES ('alice'), ('bob') ON CONFLICT DO NOTHING")
+    return store.fetch_one(
+        "INSERT INTO file_index (file_path, user_id, chunk_count) VALUES (%s, %s, %s) RETURNING id",
+        (path or f"/uploads/{owner}/{uuid.uuid4().hex[:6]}_lease.pdf", owner, chunks),
+    )["id"]
+
+
+def test_R1_attach_library_201_with_a_ready_chip(api, alice, store):
+    doc = _seed_doc(store)
+    r = api.post(LIBRARY, headers=alice, json={"document_id": doc})
+    assert r.status_code == 201, r.text
+    body = r.json()
+    assert (body["source"], body["status"], body["size_bytes"]) == ("library", "ready", 0)
+    assert body["has_text"] is True and body["error"] is None
+    assert body["filename"].endswith("_lease.pdf") and body["kind"] == "document"
+    assert body["text_truncated"] is False and body["ocr_pages_skipped"] == 0
+
+
+def test_R2_a_document_that_is_missing_or_not_the_members_is_404(api, alice, store):
+    bobs = _seed_doc(store, owner="bob")
+    for doc in (bobs, 999_999):
+        r = api.post(LIBRARY, headers=alice, json={"document_id": doc})
+        assert r.status_code == 404 and r.json()["detail"] == {"error": "document_not_found"}
+
+
+def test_R3_a_document_without_chunks_is_409(api, alice, store):
+    doc = _seed_doc(store, chunks=0)
+    r = api.post(LIBRARY, headers=alice, json={"document_id": doc})
+    assert r.status_code == 409 and r.json()["detail"] == {"error": "document_not_indexed"}
+
+
+def test_R4_twenty_pending_rows_make_the_21st_a_429(api, alice, store):
+    doc = _seed_doc(store)
+    for _ in range(20):
+        assert api.post(LIBRARY, headers=alice, json={"document_id": doc}).status_code == 201
+    r = api.post(LIBRARY, headers=alice, json={"document_id": doc})
+    assert r.status_code == 429 and r.json()["detail"] == {"error": "too_many_pending"}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"document_id": 0},
+        {"document_id": -1},
+        {"document_id": "7"},
+        {"document_id": 2**31},
+        {"document_id": 7, "x": 1},
+        {},
+    ],
+)
+def test_R5_a_bad_body_is_422(api, alice, body):
+    assert api.post(LIBRARY, headers=alice, json=body).status_code == 422
+
+
+def test_R6_attach_library_when_not_signed_in_is_401(api):
+    assert api.post(LIBRARY, json={"document_id": 1}).status_code == 401
+
+
+def test_R7_a_library_row_polls_deletes_and_does_not_retry(api, alice, store, tmp_path):
+    doc = _seed_doc(store)
+    aid = api.post(LIBRARY, headers=alice, json={"document_id": doc}).json()["attachment_id"]
+    polled = api.get(f"{URL}/{aid}", headers=alice)
+    assert polled.status_code == 200 and polled.json()["source"] == "library"
+    assert api.post(f"{URL}/{aid}/retry", headers=alice).status_code == 409
+    assert api.delete(f"{URL}/{aid}", headers=alice).status_code == 204
+    assert _row(store, aid) is None

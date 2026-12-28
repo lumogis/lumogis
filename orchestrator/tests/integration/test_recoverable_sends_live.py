@@ -499,6 +499,25 @@ def test_heuristic_resolves_a_pre_migration_row_in_sql(store):
     assert send_outcome.resolve_send_outcome(row, user_id="alice").state == "not_sent"
 
 
+def test_heuristic_leaves_the_row_of_another_proposal(store):
+    """Two mails with one subject: the row that names a proposal belongs to it."""
+    from services import send_outcome
+
+    other = _seed_dead(store)
+    pid = _seed_dead(store)
+    store.execute(
+        "INSERT INTO email_sent_log "
+        "(user_id, source_id, to_addrs, subject, sent_at, proposal_id) "
+        "SELECT 'alice', 'src-1', ARRAY['x@example.com'], 'Dinner', finished_at, %s "
+        "FROM action_proposals WHERE id = %s",
+        (other, pid),
+    )
+    (row,) = [
+        r for r in action_proposals.list_recoverable_sends("alice") if r["proposal_id"] == pid
+    ]
+    assert send_outcome.resolve_send_outcome(row, user_id="alice").state == "not_sent"
+
+
 def test_heuristic_does_not_cross_users(store):
     """The fallback matches on subject + mailbox + time, all of which two
     household members can share. `user_id` is what keeps it honest."""

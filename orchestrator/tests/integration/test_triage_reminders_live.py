@@ -44,6 +44,7 @@ _SIGNALS_DDL = """
 CREATE TABLE signals (
     signal_id        UUID PRIMARY KEY,
     user_id          TEXT NOT NULL DEFAULT 'default',
+    sender_hidden BOOLEAN NOT NULL DEFAULT FALSE,
     source_id        TEXT NOT NULL DEFAULT '',
     title            TEXT NOT NULL DEFAULT '',
     url              TEXT NOT NULL DEFAULT '',
@@ -58,6 +59,7 @@ CREATE TABLE signals (
     category         TEXT NOT NULL DEFAULT '',
     from_addr        TEXT NOT NULL DEFAULT '',
     from_display     TEXT NOT NULL DEFAULT '',
+    reply_to         TEXT[] NOT NULL DEFAULT '{}',
     scope            TEXT NOT NULL DEFAULT 'personal',
     published_from   UUID,
     source_url       TEXT,

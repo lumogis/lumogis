@@ -26,6 +26,7 @@ import pytest
 from fastapi.testclient import TestClient
 from models.api_v1 import STEPS_MAX
 from models.api_v1 import THINKING_MAX_CHARS
+from models.api_v1 import ChatMessageDTO
 from models.api_v1 import ConversationContinueRequest
 from models.api_v1 import DocumentCitationDTO
 from models.api_v1 import MessageStep
@@ -288,6 +289,16 @@ def test_finish_turn_saves_answer_when_display_columns_fail(store):
     assert second[5] == "other"  # the model is not a display column: it is still saved
 
 
+@pytest.mark.parametrize(("steps", "kept_local"), [([STEP], True), (None, False)])
+def test_finish_turn_when_steps_are_lost_then_the_answer_stays_home(store, steps, kept_local):
+    store.reject_display = True
+    _finish(thinking="reasoning", steps=steps)
+    assert len(store.updates) == 2
+    saved = store.updates[1][1]
+    assert saved[4] is None
+    assert saved[7] is kept_local  # route_kept_local_seen
+
+
 def test_finish_turn_strips_nul_from_thinking_and_steps(store):
     _finish(thinking="a\x00b", steps=[{**STEP, "label": "x\x00y"}])
     params = store.updates[0][1]
@@ -413,6 +424,48 @@ def test_documents_steps_split_attachments():
         {"kind": "documents", "label": "Searched your documents", "count": 2},
         {"kind": "documents", "label": "Read your attached files", "count": 1},
     ]
+
+
+def test_a_file_looked_up_by_its_name_has_its_own_step():
+    named = _dto("cv.pdf", 7).model_copy(update={"chunk_index": None, "score_kind": "name"})
+    assert _documents_steps([named, _dto("a.pdf", 1)], set()) == [
+        {"kind": "documents", "label": "Looked up files by name", "count": 1},
+        {"kind": "documents", "label": "Searched your documents", "count": 1},
+    ]
+
+
+def test_C7_a_split_library_attachment_counts_as_attached():
+    """LUM-1030: a Library row has no ``stored_path``; its scoped citations carry the document's
+    path, so ``attachment_paths`` is built from ``index_path`` and they read "Read your
+    attached files", not "Searched your documents"."""
+    from datetime import datetime
+    from datetime import timezone
+
+    from services.chat_attachments import TurnAttachment
+
+    def _att(**kw):
+        base = dict(
+            id="a1",
+            filename="x.pdf",
+            kind="document",
+            stored_path=None,
+            stored_suffix=".pdf",
+            mime_type="application/pdf",
+            text="t",
+            text_truncated=False,
+            current=True,
+            created_at=datetime.now(timezone.utc),
+        )
+        return TurnAttachment(**{**base, **kw})
+
+    library = _att(source="library", document_id=3, doc_file_path="/u/b/x.pdf")
+    upload = _att(id="a2", stored_path="/u/a/up.pdf")
+    assert library.index_path == "/u/b/x.pdf" and upload.index_path == "/u/a/up.pdf"
+    assert _att(source="library", document_id=3).index_path is None
+
+    paths = {a.index_path for a in [library, upload] if a.index_path}
+    steps = _documents_steps([_dto("/u/b/x.pdf", 3, 0), _dto("/u/b/x.pdf", 3, 1)], paths, 1)
+    assert [(s["label"], s["count"]) for s in steps] == [("Read your attached files", 1)]
 
 
 def test_documents_steps_attachments_only():
@@ -575,9 +628,7 @@ def test_import_wraps_jsonb_columns():
         "source_refs": [{"a": 1}],
         "steps": [STEP],
     }
-    inserted, skipped = user_export._insert_rows_for_table(
-        meta, "web_messages", [row], on_conflict=True
-    )
+    inserted, skipped = user_export._insert_rows_for_table(meta, "web_messages", [row])
     assert (inserted, skipped) == (1, 0)
     (sql, values) = meta.calls[0]
     cols = [c.strip() for c in sql.split("(", 1)[1].split(")", 1)[0].split(",")]
@@ -596,7 +647,6 @@ def test_import_leaves_null_jsonb_alone_and_other_tables_untouched():
         meta,
         "web_messages",
         [{"message_id": "m", "user_id": "n", "source_refs": None, "steps": None}],
-        on_conflict=False,
     )
     assert all(v is None or not isinstance(v, Json) for v in meta.calls[0][1])
 
@@ -605,7 +655,6 @@ def test_import_leaves_null_jsonb_alone_and_other_tables_untouched():
         meta,
         "sessions",
         [{"session_id": "s", "user_id": "n", "topics": ["a", "b"], "source_refs": [{"a": 1}]}],
-        on_conflict=False,
     )
     values = meta.calls[0][1]
     assert not any(isinstance(v, Json) for v in values)
@@ -687,7 +736,9 @@ def test_summary_transcript_sql_selects_no_thinking(monkeypatch):
     selects = [q for q in s.sql if "web_messages" in q]
     assert selects, "the transcript read must be a web_messages SELECT"
     for q in selects:
-        assert "thinking" not in q.lower() and "steps" not in q.lower() and "SELECT *" not in q
+        assert "thinking" not in q.lower() and "SELECT *" not in q
+    # Steps are read to know an answer about the house (LUM-908); none reaches the transcript.
+    assert "steps" not in repr(t)
     assert "SECRET" not in repr(t)
 
 
@@ -701,6 +752,9 @@ def test_summary_transcript_never_reads_thinking_into_the_prompt(monkeypatch):
     monkeypatch.setattr(handler_mod, "session_summary_model", lambda uid: "llama")
     monkeypatch.setattr(handler_mod, "_stored_entity_ids", lambda u, sid: [])
     monkeypatch.setattr("services.memory_purge.is_conversation_purged", lambda **kw: False)
+    # This store answers every ``fetch_one`` with a leaf row, which the owner rule (LUM-1139)
+    # would read as someone else's row; the owner rule is not what this test is about.
+    monkeypatch.setattr("services.conversations.assert_writable_conversation_id", lambda u, c: None)
 
     def summarise(messages, session_id=None, *, user_id=None):
         seen["summarise"].append(messages)
@@ -910,3 +964,73 @@ def test_a_household_shared_projection_returns_no_messages(api, sessions_ms):
     assert body["messages"] == []
     assert body["is_owner"] is False and body["read_only"] is True
     assert "SECRET" not in resp.text
+
+
+# ── characters Postgres refuses (LUM-1188) ───────────────────────────────────
+
+
+def test_finish_turn_sends_only_storable_values_on_the_first_attempt(store):
+    eid = str(uuid.uuid4())
+    _finish(
+        content="hel\x00lo \ud83d",
+        model="lla\x00ma",
+        source_refs=[{"snippet": "a\x00b\ud83d"}],
+        thinking="th\x00ink\ud83d",
+        steps=[{**STEP, "label": "La\x00b\ud83d"}],
+        entity_refs=[{"entity_id": eid, "text": "An\x00na\ud83d"}],
+    )
+    assert len(store.updates) == 1
+    params = store.updates[0][1]
+    content, _status, _cut, thinking, steps, model, refs, entities = params[:8]
+    assert (content, model, thinking) == ("hello \ufffd", "llama", "think\ufffd")
+    assert json.loads(refs) == [{"snippet": "ab\ufffd"}]
+    assert json.loads(steps)[0]["label"] == "Lab\ufffd"
+    # The hint is kept: hints are matched by their text.
+    assert json.loads(entities) == [{"entity_id": eid, "text": "Anna\ufffd"}]
+
+
+class _BeginStore:
+    """What ``begin_turn`` asks of the store for a new chat; keeps every written parameter."""
+
+    def __init__(self):
+        self.written: list[tuple[str, tuple]] = []
+
+    @contextmanager
+    def transaction(self):
+        yield
+
+    def fetch_one(self, sql, params=None):
+        if "FOR UPDATE" in sql:
+            return {
+                "user_id": "u",
+                "message_count": 0,
+                "title": "",
+                "title_set_by_user": False,
+                "current_leaf_id": None,
+            }
+        return None
+
+    def execute(self, sql, params=None):
+        self.written.append((sql, params))
+
+
+def test_begin_turn_writes_a_clean_question_title_seed_and_label_list(monkeypatch):
+    s = _BeginStore()
+    monkeypatch.setitem(config._instances, "metadata_store", s)
+    monkeypatch.setattr(conv, "_LIVE_ANSWERS", set())
+    conv.begin_turn(
+        user_id="u",
+        conversation_id=str(uuid.uuid4()),
+        user_message_id=str(uuid.uuid4()),
+        after_message_id=None,
+        question="Wh\x00at\ud83d?",
+        seed=[ChatMessageDTO(role="user", content="se\x00ed")],
+        model="llama",
+        cleaned={"text": "cl\x00ean", "hidden": ["x\ud83d"]},
+    )
+    inserted = [p[4] for q, p in s.written if q.startswith("INSERT INTO web_messages")]
+    assert inserted == ["seed", "What\ufffd?", ""]
+    (saved,) = [p[0] for q, p in s.written if "SET cleaned" in q]
+    assert json.loads(saved) == {"text": "clean", "hidden": ["x\ufffd"]}
+    (title,) = [p[2] for q, p in s.written if "title = COALESCE" in q]
+    assert title == "What\ufffd?"

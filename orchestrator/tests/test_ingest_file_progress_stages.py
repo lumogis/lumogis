@@ -101,3 +101,56 @@ def test_ingest_file_includes_graph_stage_when_not_disabled(
 
     _run_ingest(monkeypatch, graph_mode=graph_mode, on_progress=on_progress)
     assert stages[-1] == "graph"
+
+
+def _ingest_new_file_without_chunk_fakes(monkeypatch, extracted: str):
+    """A file with no document yet, through the real chunker."""
+    from services.ingest import ingest_file
+
+    path = _write_tmp(extracted)
+    mock_ms = MagicMock()
+    mock_ms.fetch_one.return_value = None
+    mock_emb = MagicMock()
+    mock_emb.embed_batch.side_effect = lambda texts: [[0.0] * 768 for _ in texts]
+
+    monkeypatch.setattr("services.ingest.config.get_metadata_store", lambda: mock_ms)
+    monkeypatch.setattr("services.ingest.config.get_vector_store", lambda: MagicMock())
+    monkeypatch.setattr("services.ingest.config.get_embedder", lambda: mock_emb)
+    monkeypatch.setattr("services.ingest.config.get_injection_scanner", lambda: MagicMock())
+    monkeypatch.setattr(
+        "services.ingest.config.get_extractors",
+        lambda: {".txt": lambda p: open(p, encoding="utf-8").read()},
+    )
+    monkeypatch.setattr("services.ingest.config.get_graph_mode", lambda: "disabled")
+    monkeypatch.setattr(
+        "services.ingest.sanitise_at_ingest",
+        lambda text, **kw: {
+            "text": text,
+            "blocked_high": False,
+            "injection_flagged": False,
+            "pattern_hits": [],
+            "max_severity": None,
+        },
+    )
+    try:
+        with (
+            patch("services.ingest.hooks.fire"),
+            patch("services.ingest._emit_document_ingested_and_entities"),
+        ):
+            result = ingest_file(path, user_id="alice")
+    finally:
+        os.unlink(path)
+    return result, mock_ms
+
+
+def test_file_without_text_and_without_document_reports_no_text(monkeypatch) -> None:
+    result, mock_ms = _ingest_new_file_without_chunk_fakes(monkeypatch, "")
+    assert result.no_text is True
+    assert result.skipped is True
+    assert not any("INSERT INTO file_index" in c.args[0] for c in mock_ms.execute.call_args_list)
+
+
+def test_file_with_text_does_not_report_no_text(monkeypatch) -> None:
+    result, _ = _ingest_new_file_without_chunk_fakes(monkeypatch, "Hello, there is text.\n")
+    assert result.chunk_count > 0
+    assert result.no_text is False

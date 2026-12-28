@@ -18,7 +18,11 @@ The Lumogis mark is a **node constellation** — a dominant central node connect
 | `logo-horizontal-dark.svg` | Horizontal lockup on dark |
 | `logo-stacked-light.svg` | Stacked lockup on white |
 | `logo-stacked-dark.svg` | Stacked lockup on dark |
-| `github-social-preview.svg` | 1280×640 — upload at GitHub → Settings → General → Social preview |
+| `github-social-preview.svg` | 1280×640 — source of the social preview picture |
+| `github-social-preview.png` | 1280×640 — upload at GitHub → Settings → General → Social preview |
+| `screenshots/chat.png` | README: a question and its answer with sources (made-up household) |
+| `screenshots/library.png` | README: the Library (made-up household) |
+| `screenshots/phone.png` | README: the chat on a phone (made-up household) |
 | `readme-banner.svg` | 1280×320 — top of README: `![Lumogis](branding/readme-banner.svg)` |
 | `favicon.svg` | 32×32 — browser tab, lumogis.com/lumogis.ai |
 
@@ -117,11 +121,13 @@ Add the banner to the top of `README.md`:
 
 ## GitHub Social Preview
 
-Upload `branding/github-social-preview.svg` (convert to PNG first if GitHub rejects SVG):
+Upload `branding/github-social-preview.png`:
 
 **GitHub → Repository → Settings → General → Social preview → Edit → Upload image**
 
-Recommended: open the SVG in a browser, screenshot at 1280×640, save as PNG.
+The PNG is rendered from `github-social-preview.svg` at 1280×640 with the repository's own font files (`clients/lumogis-web/src/design/fonts/`); render it again after changing the SVG.
+
+The three README pictures come from a running Lumogis with an invented household: `make web-readme-pictures`.
 
 ---
 

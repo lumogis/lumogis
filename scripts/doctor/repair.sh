@@ -210,11 +210,10 @@ ENV_VALUE_RE = re.compile(r"^[A-Za-z0-9_./:@=+,-]+$")
 # Built-in safety net used only if env-safelist.json is missing/invalid. Each
 # value is a non-secret default that is safe to add when the key is absent.
 ENV_SAFELIST_FALLBACK: dict[str, str] = {
-    "EMBEDDING_MODEL": "BAAI/bge-small-en-v1.5",
-    "LUMOGIS_DEFAULT_LLM": "llama3.1:8b",
-    "GRAPH_MODE": "off",
+    "EMBEDDING_MODEL": "nomic-embed-text",
+    "GRAPH_MODE": "disabled",
     "ORCHESTRATOR_HOST_PORT": "8000",
-    "RERANKER_BACKEND": "bge",
+    "RERANKER_BACKEND": "none",
 }
 
 

@@ -139,6 +139,80 @@ def delete_entries_in_transaction(
     return tombstones
 
 
+def forget_item(*, user_id: str, evidence_type: str, evidence_id: str, lives_sql: str) -> bool:
+    """Remove the links of an item that is gone, and the entries only it named.
+
+    ``lives_sql`` is the caller's constant condition, with ``{user}`` and ``{item}``
+    places, never input. Stricter than a deletion: a leftover may have been worked on
+    since, so an entry with a typed link or an edit stays and loses only this link.
+    False, and nothing changed, when the item lives or the member is gone.
+    """
+    from services import entities as entity_service
+    from services import entity_edit
+
+    ms = config.get_metadata_store()
+    with ms.transaction():
+        # The member's entry lock, as every entry edit takes it.
+        ms.execute("SET LOCAL lock_timeout = '5s'")
+        ms.fetch_one(entity_edit._LOCK_SQL, (entity_edit.ENTITY_NAMES_ADVISORY_KEY1, user_id))
+        row = ms.fetch_one(
+            # SCOPE-EXEMPT: the member's own rows; only their existence is read.
+            "SELECT EXISTS (SELECT 1 FROM users WHERE id = %(user)s) AND NOT "
+            + lives_sql.format(user="%(user)s", item="%(item)s")
+            + " AS gone",
+            {"user": user_id, "item": evidence_id},
+        )
+        if row is None or row.get("gone") is not True:
+            return False
+        # Another read may be linking one of these to a living item. A new link
+        # needs a lock on its entry, so it waits, or was committed and is seen below.
+        locked = ms.fetch_all(
+            # SCOPE-EXEMPT: the member's own entries, bound by user_id.
+            "SELECT entity_id FROM entities WHERE user_id = %s AND entity_id IN ("
+            "  SELECT source_id FROM entity_relations "
+            "  WHERE evidence_type = %s AND evidence_id = %s AND user_id = %s"
+            ") ORDER BY entity_id FOR UPDATE",
+            (user_id, evidence_type, evidence_id, user_id),
+        )
+        orphans = entity_service.orphan_entry_ids(
+            ms,
+            user_id=user_id,
+            evidence_type=evidence_type,
+            evidence_id=evidence_id,
+            keep_linked=True,
+            keep_edited=True,
+        )
+        # Only the locked entries: a link added since stays, for the next pass.
+        links = ms.fetch_all(
+            "DELETE FROM entity_relations "
+            # SCOPE-EXEMPT: the member's own mentions, bound by user_id.
+            "WHERE evidence_type = %s AND evidence_id = %s AND user_id = %s "
+            "AND source_id = ANY(%s::uuid[]) "
+            "RETURNING source_id",
+            (evidence_type, evidence_id, user_id, [str(r["entity_id"]) for r in locked]),
+        )
+        locked_ids = {str(r["entity_id"]) for r in locked}
+        tombstones = delete_entries_in_transaction(
+            ms,
+            user_id=user_id,
+            # An entry linked only after the lock keeps its link, so it stays too.
+            entity_ids=[e for e in orphans if str(e) in locked_ids],
+            graph_enabled=config.get_graph_mode() != "disabled",
+        )
+    for tombstone in tombstones:
+        try:
+            after_delete_commit(tombstone)
+        except Exception:  # noqa: BLE001 - its own sweep retries
+            _log.warning(
+                "leftover names: after-delete work not started entity_id=%s",
+                tombstone.entity_id,
+                exc_info=True,
+            )
+    if links:
+        _log.info("leftover names removed: links=%d entries=%d", len(links), len(tombstones))
+    return True
+
+
 def _qdrant_filters(t: Tombstone) -> list[dict]:
     ids = [t.entity_id]
     return [

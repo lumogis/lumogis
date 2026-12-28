@@ -9,6 +9,8 @@ normal 200 {ok:false}.
 
 from __future__ import annotations
 
+import imaplib
+import ssl
 from contextlib import contextmanager
 
 import pytest
@@ -163,3 +165,94 @@ def test_password_never_logged(env, monkeypatch, caplog):
         with _client() as client:
             client.post("/me/email-sources/test", json=_body(password="s3cr3t-app-pw"))
     assert "s3cr3t-app-pw" not in caplog.text
+
+
+_SENTINEL = "SSH-2.0-OpenSSH_9.6 on 10.0.0.1"
+
+
+def _probe_failures():
+    from imapclient.exceptions import LoginError
+    from services.egress_guard import EgressBlockedError
+    from services.email_credentials import ImapHostBlockedError
+
+    from services import imap_transport as it
+
+    blocked = EgressBlockedError.__new__(EgressBlockedError)
+    RuntimeError.__init__(blocked, _SENTINEL)
+    return [
+        (LoginError(_SENTINEL), "imap_login_failed"),
+        (ConnectionRefusedError(_SENTINEL), "mailbox_unreachable"),
+        (TimeoutError(_SENTINEL), "mailbox_unreachable"),
+        (ssl.SSLError(_SENTINEL), "mailbox_unreachable"),
+        (imaplib.IMAP4.error(_SENTINEL), "mailbox_unreachable"),  # not a mail server
+        (blocked, "egress_blocked"),
+        (ImapHostBlockedError(_SENTINEL), "egress_blocked"),
+        (it.ImapEgressProxyError(host="h", port=1, message=_SENTINEL), "egress_blocked"),
+    ]
+
+
+@pytest.mark.parametrize("index", range(8))
+def test_a_failed_test_answers_with_a_code_and_never_the_servers_words(
+    index, env, monkeypatch, caplog
+):
+    exc, code = _probe_failures()[index]
+
+    def boom(*a, **k):
+        raise exc
+
+    monkeypatch.setattr(imap_transport, "probe", boom)
+    with _client() as client:
+        resp = client.post("/me/email-sources/test", json=_body())
+    assert resp.status_code == 200
+    assert resp.json()["error"] == code
+    assert _SENTINEL not in resp.text and _SENTINEL not in caplog.text
+
+
+def test_unusable_settings_answer_with_a_code(env, monkeypatch):
+    from services import connector_credentials as ccs
+    from services import email_credentials as ec
+
+    cases = [
+        (ec.ImapHostBlockedError(_SENTINEL), "egress_blocked"),
+        (ec.ImapHostUnresolvedError(_SENTINEL), "mailbox_unreachable"),
+        (ValueError(_SENTINEL), "imap_settings_invalid"),
+        (ccs.CredentialUnavailable(_SENTINEL), "credential_unavailable"),
+    ]
+    with _client() as client:
+        for exc, code in cases:
+
+            def refuse(payload, exc=exc):
+                raise exc
+
+            monkeypatch.setattr(ec, "_connection_from_payload", refuse)
+            resp = client.post("/me/email-sources/test", json=_body())
+            assert resp.json()["error"] == code
+            assert _SENTINEL not in resp.text
+
+
+def test_a_real_server_that_is_not_imap_is_unreachable(env):
+    """The real client against a real port that greets like SSH."""
+    import socket
+    import threading
+
+    from services import email_credentials as ec
+
+    with socket.create_server(("127.0.0.1", 0)) as server:
+
+        def _greet():
+            conn, _ = server.accept()
+            with conn:
+                conn.sendall(_SENTINEL.encode() + b"\r\n")
+
+        threading.Thread(target=_greet, daemon=True).start()
+        conn = ec.ImapConnection(
+            host="127.0.0.1",
+            port=server.getsockname()[1],
+            username="u",
+            use_ssl=False,
+            auth_type="app_password",
+            password="p",
+        )
+        with pytest.raises(Exception) as exc:
+            imap_transport.probe(conn, timeout=5)
+    assert imap_transport.classify_probe_failure(exc.value) == "network"

@@ -17,6 +17,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 import { describeError } from "../../copy/errors";
 import { notifyDone, notifyError } from "../../copy/feedback";
 import { pickStartModel } from "../chat/startModel";
+import { DISCOVERY_QUERY_KEY } from "./useModelPull";
 
 export const DEFAULT_MODEL_HELP =
   "New chat keeps the model of the chat you were in until you leave the chat page.";
@@ -34,16 +35,22 @@ export function DefaultModelBlock({ isAdmin }: { isAdmin: boolean }): JSX.Elemen
     queryFn: () => client.getJson<ModelsResponse>("/api/v1/models"),
   });
 
+  const refresh = (): void => {
+    void queryClient.invalidateQueries({ queryKey: MODELS_QUERY_KEY });
+    // The standard model block says whether new chats start with that model.
+    void queryClient.invalidateQueries({ queryKey: DISCOVERY_QUERY_KEY });
+  };
+
   const saveM = useMutation({
     mutationFn: (modelId: string) => setHouseholdDefaultModel(client, modelId),
     onSuccess: (res) => {
       const label = q.data?.models.find((m) => m.id === res.default_model_id)?.label ?? res.default_model_id;
       notifyDone(`New chats now start with ${label}.`);
-      void queryClient.invalidateQueries({ queryKey: MODELS_QUERY_KEY });
+      refresh();
     },
     onError: (e) => {
       notifyError(describeError(e, { action: "save the default model", codes: DEFAULT_MODEL_ERROR_CODES }));
-      void queryClient.invalidateQueries({ queryKey: MODELS_QUERY_KEY });
+      refresh();
     },
   });
 

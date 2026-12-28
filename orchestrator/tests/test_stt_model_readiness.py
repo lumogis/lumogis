@@ -82,8 +82,8 @@ def _use(monkeypatch: pytest.MonkeyPatch, fake) -> None:
 def _join(timeout: float = 5.0) -> None:
     end = time.monotonic() + timeout
     while time.monotonic() < end:
-        with rd._lock:
-            if rd._worker is None:
+        with rd.STT._lock:
+            if rd.STT._worker is None:
                 return
         time.sleep(0.01)
     raise AssertionError("worker did not finish")
@@ -117,7 +117,7 @@ def test_post_ok_but_still_missing_is_failed(monkeypatch):
     fake = FakeInstaller(installed=[False, False])
     _use(monkeypatch, fake)
     assert rd.ensure_model_sync() == "failed"
-    assert rd._next_attempt_at > time.monotonic()
+    assert rd.STT._next_attempt_at > time.monotonic()
 
 
 def test_unreachable_state_and_backoff_grows(monkeypatch):
@@ -126,7 +126,7 @@ def test_unreachable_state_and_backoff_grows(monkeypatch):
     waits = []
     for _ in range(8):
         assert rd.ensure_model_sync() == "unreachable"
-        waits.append(rd._next_attempt_at - time.monotonic())
+        waits.append(rd.STT._next_attempt_at - time.monotonic())
     assert 28 < waits[0] <= 30
     assert 58 < waits[1] <= 60  # doubles
     assert max(waits) <= 900  # capped
@@ -140,7 +140,7 @@ def test_unknown_model_id_from_engine(monkeypatch):
     fake = FakeInstaller(installed=[False], install=boom)
     _use(monkeypatch, fake)
     assert rd.ensure_model_sync() == "unknown_model"
-    assert rd._next_attempt_at - time.monotonic() > 800  # 15 minutes, not 30 s
+    assert rd.STT._next_attempt_at - time.monotonic() > 800  # 15 minutes, not 30 s
 
 
 @pytest.mark.parametrize("bad", ["../x", "a/b/c", "a?b", "a b", "a/../b", "-x", "a" * 101])
@@ -228,7 +228,7 @@ def test_miss_in_failed_does_not_force_install(monkeypatch):
     before = (fake.installed_calls, fake.install_calls)
     for _ in range(3):
         rd.note_model_missing()
-    assert rd._worker is None
+    assert rd.STT._worker is None
     assert (fake.installed_calls, fake.install_calls) == before
 
 
@@ -264,7 +264,7 @@ def test_install_read_timeout_floors_backoff(monkeypatch):
     fake = FakeInstaller(installed=[False], install=slow)
     _use(monkeypatch, fake)
     assert rd.ensure_model_sync() == "failed"
-    assert rd._next_attempt_at - time.monotonic() >= 598
+    assert rd.STT._next_attempt_at - time.monotonic() >= 598
 
 
 def test_note_model_missing_after_ready_reinstalls(monkeypatch):
@@ -293,7 +293,7 @@ def test_note_model_missing_does_not_force_unknown_model(monkeypatch):
     assert rd.state() == "unknown_model"
     before = fake.install_calls
     rd.note_model_missing()
-    assert rd._worker is None and fake.install_calls == before
+    assert rd.STT._worker is None and fake.install_calls == before
 
 
 def test_click_during_download_does_not_log_the_hint(monkeypatch, caplog):
@@ -393,7 +393,7 @@ def test_not_applicable_for_none_and_fake(monkeypatch):
         monkeypatch.setenv("STT_BACKEND", backend)
         assert rd.state() == "not_applicable"
         rd.start(sched)
-        assert rd._worker is None
+        assert rd.STT._worker is None
     assert sched.added == []
 
 
@@ -420,10 +420,10 @@ def test_retry_job_stays_registered_after_ready(monkeypatch):
     assert job["max_instances"] == 1 and job["seconds"] == 30
     before = fake.installed_calls
     rd._retry_tick()
-    assert rd._worker is None and fake.installed_calls == before  # ready: a lock and a compare
-    with rd._lock:
-        rd._state = "failed"
-        rd._next_attempt_at = 0.0
+    assert rd.STT._worker is None and fake.installed_calls == before  # ready: a lock and a compare
+    with rd.STT._lock:
+        rd.STT._state = "failed"
+        rd.STT._next_attempt_at = 0.0
     rd._retry_tick()
     _join()
     assert fake.installed_calls == before + 1
@@ -472,3 +472,129 @@ def test_model_state_literals_match():
 def test_readiness_module_imports_no_adapters():
     src = Path(rd.__file__).read_text()
     assert not re.search(r"^\s*(from|import)\s+adapters\b", src, re.M)
+
+
+# ── text-to-speech instance (LUM-1042) ────────────────────────────────────
+
+_TTS_MODEL = "speaches-ai/Kokoro-82M-v1.0-ONNX"
+
+
+def _tts_env(monkeypatch: pytest.MonkeyPatch, fake) -> None:
+    monkeypatch.setenv("TTS_BACKEND", "speaches")
+    monkeypatch.setenv("TTS_SIDECAR_URL", "http://127.0.0.1:9")
+    monkeypatch.delenv("TTS_MODEL", raising=False)
+    monkeypatch.setattr(config, "get_text_to_speech", lambda: fake)
+    # STT is applicable (autouse env): give it an engine so its state is the one set by the test.
+    monkeypatch.setattr(config, "get_speech_to_text", lambda: FakeInstaller())
+
+
+def _join_tts(timeout: float = 5.0) -> None:
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        with rd.TTS._lock:
+            if rd.TTS._worker is None:
+                return
+        time.sleep(0.01)
+    raise AssertionError("tts worker did not finish")
+
+
+@pytest.mark.parametrize("stt_state", ["installing", "unknown"])
+def test_tts_waits_for_stt_ready(monkeypatch, stt_state):
+    fake = FakeInstaller(installed=[False, True])
+    _tts_env(monkeypatch, fake)
+    rd.STT._state = stt_state  # type: ignore[assignment]
+    assert rd.TTS.kick() is False
+    assert rd.TTS.kick(force=True) is False
+    assert fake.install_calls == 0 and rd.TTS._state == "unknown"
+    rd.STT._state = "ready"
+    assert rd.TTS.kick() is True
+    _join_tts()
+    assert fake.install_calls == 1 and fake.models[0] == _TTS_MODEL
+    assert rd.TTS.state() == "ready"
+
+
+def test_tts_installs_after_stt_unknown_model(monkeypatch):
+    """A broken STT_MODEL settles in ``unknown_model``; the voice is not held back."""
+    fake = FakeInstaller(installed=[True])
+    _tts_env(monkeypatch, fake)
+    rd.STT._state = "unknown_model"
+    assert rd.TTS.kick() is True
+    _join_tts()
+    assert rd.TTS.state() == "ready"
+
+
+def test_tts_miss_does_not_force_past_stt(monkeypatch):
+    fake = FakeInstaller(installed=[False, True])
+    _tts_env(monkeypatch, fake)
+    rd.STT._state = "installing"
+    rd.TTS.note_model_missing()
+    assert fake.install_calls == 0 and rd.TTS._state == "unknown"
+
+
+def test_tts_not_applicable_when_backend_none(monkeypatch):
+    monkeypatch.setenv("TTS_BACKEND", "none")
+    assert rd.TTS.state() == "not_applicable"
+
+
+def test_retry_tick_kicks_both(monkeypatch):
+    kicked: list[str] = []
+    monkeypatch.setattr(rd.STT, "kick", lambda **k: kicked.append("stt"))
+    monkeypatch.setattr(rd.TTS, "kick", lambda **k: kicked.append("tts"))
+    rd._retry_tick()
+    assert kicked == ["stt", "tts"]
+
+
+def test_states_are_independent(monkeypatch):
+    stt_fake = FakeInstaller(installed=[True])
+    _use(monkeypatch, stt_fake)
+    assert rd.ensure_model_sync() == "ready"
+    monkeypatch.setenv("TTS_BACKEND", "speaches")
+    monkeypatch.setenv("TTS_SIDECAR_URL", "http://127.0.0.1:9")
+    monkeypatch.setenv("TTS_MODEL", "bad id")
+    monkeypatch.setattr(config, "get_text_to_speech", lambda: FakeInstaller())
+    assert rd.TTS.ensure_model_sync() == "unknown_model"
+    assert rd.STT._state == "ready" and rd.STT._failures == 0
+
+
+def test_tts_log_event_name_and_messages(monkeypatch, caplog):
+    caplog.set_level(logging.INFO)
+    monkeypatch.setenv("TTS_MODEL", "bad id")
+    _tts_env(monkeypatch, FakeInstaller())
+    monkeypatch.setenv("TTS_MODEL", "bad id")
+    assert rd.TTS.ensure_model_sync() == "unknown_model"
+    text = "\n".join(r.getMessage() for r in caplog.records)
+    assert "event=tts_model_state" in text and "TTS_MODEL" in text and "STT_MODEL" not in text
+    fake = FakeInstaller(installed=[True])
+    _use(monkeypatch, fake)
+    caplog.clear()
+    assert rd.ensure_model_sync() == "ready"
+    assert "event=stt_model_state" in "\n".join(r.getMessage() for r in caplog.records)
+
+
+def test_start_with_only_tts_applicable(monkeypatch):
+    monkeypatch.setenv("STT_BACKEND", "none")
+    fake = FakeInstaller(installed=[True])
+    _tts_env(monkeypatch, fake)
+    jobs: list[dict] = []
+
+    class _Sched:
+        def add_job(self, fn, **kw):
+            jobs.append(kw)
+
+    rd.start(_Sched())
+    _join_tts()
+    assert fake.installed_calls >= 1 and rd.TTS.state() == "ready"
+    assert [j["id"] for j in jobs] == ["stt_model_readiness_retry"]
+
+
+def test_start_with_both_off_registers_nothing(monkeypatch):
+    monkeypatch.setenv("STT_BACKEND", "none")
+    monkeypatch.setenv("TTS_BACKEND", "none")
+    jobs: list[dict] = []
+
+    class _Sched:
+        def add_job(self, fn, **kw):
+            jobs.append(kw)
+
+    rd.start(_Sched())
+    assert jobs == []

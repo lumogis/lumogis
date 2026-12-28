@@ -53,6 +53,21 @@ def store_memory(
         (memory_id, user_id, bank, content, tags, metadata_json),
     )
 
+    embed_memory(memory_id, user_id=user_id, bank=bank, content=content, embedder=embedder, vs=vs)
+
+    return memory_id
+
+
+def embed_memory(
+    memory_id: str,
+    *,
+    user_id: str,
+    bank: str,
+    content: str,
+    embedder=None,
+    vs=None,
+) -> bool:
+    """Write the search point of a stored memory; False when that failed (logged)."""
     try:
         embedder = embedder or config.get_embedder()
         vs = vs or config.get_vector_store()
@@ -72,8 +87,8 @@ def store_memory(
             memory_id,
             exc,
         )
-
-    return memory_id
+        return False
+    return True
 
 
 def get_memory(memory_id: str, *, user_id: str, ms=None) -> MemoryRow | None:

@@ -56,6 +56,7 @@ scripts/test-env.sh run --tier 2 -- bash -c 'cd orchestrator && python -m pytest
 - **Tier 1** runs the command in the test-runner image (`docker/test-runner/Dockerfile`) with **no network**. It covers `make test`, `make lint`, `make test-kg`, `make test-lumogis-mcp`, `cd clients/lumogis-web && npm run codegen:check`, and `make web-test`, `make web-lint` and `make web-codegen web-build` (the build needs the generated client, as in CI). The image holds dependencies only. Your worktree is mounted at its own path and the command runs as you.
 - **Tier 2** adds throwaway databases (`docker/test-env/compose.dbs.yml`): Postgres 16.8 with `postgres/init.sql` and every migration applied, Qdrant, and FalkorDB. They sit on an internal network with no host ports, keep their data in tmpfs, and are removed when the command ends, even when it fails. The command sees `POSTGRES_*`, `LUMOGIS_INTEGRATION_POSTGRES_DSN`, `QDRANT_URL` and `FALKORDB_URL`, and runs with `LUMOGIS_REQUIRE_INTEGRATION_DB=1`, so the modules that use the integration-database guard (`orchestrator/tests/integration/_pgguard.py`) fail instead of skipping when a backend is unreachable. Some live modules still call `pytest.skip` themselves; the `integration lane` line at the end of the run counts what skipped.
 - **`--tier auto`** (the default) picks tier 2 when the command is `make test` (it collects `orchestrator/tests/integration`) or mentions integration tests, or when your diff against `origin/dev` touches a path in `docker/test-env/tier2-paths.txt`. Otherwise it picks tier 1. Run `scripts/test-env.sh tier` to see the choice and the reason.
+- **Fixtures.** `--with home-assistant` adds a throwaway Home Assistant Core (pinned, offline) to the tier-2 project, with a fixed house: `light.porch`, `light.hallway`, `light.kitchen`, `lock.front_door`, `alarm_control_panel.house_alarm` (test code `0000`), `switch.garage_door_opener` and `script.leave_home`, which reaches the lock and the alarm. Last night (18:00 to 06:00 in `LUMOGIS_TEST_HA_TZ`, default `Asia/Kolkata`) is replayed into its history and logbook relative to the run, and a Frigate stub serves the same night's events. Home Assistant records every call that could operate the lock, the alarm or the garage in `sensor.lumogis_test_off_limits_calls`, so a test can prove that none happened. A preparation step creates an owner token and a non-admin user token at start-up; the command gets them, the URLs and the zone through the environment only (`LUMOGIS_TEST_HA_URL`, `LUMOGIS_TEST_HA_TOKEN`, `LUMOGIS_TEST_HA_USER_TOKEN`, `LUMOGIS_TEST_FRIGATE_URL`, `LUMOGIS_TEST_HA_TZ`), and nothing is published on a host port. The fixture is added when you pass `--with home-assistant` or when your diff touches a path in `docker/test-env/ha-paths.txt`, never because the command names it; `--with none` turns the automatic choice off. `make test-env-home-assistant` runs its smoke test, and `scripts/test-env.sh fixtures` shows the choice. The first run pulls the Home Assistant image (about 1 GB).
 
 The first run builds the image, which is the only step that uses the network. The tag is a hash of the requirements files, the web lockfile and the Dockerfile, so the image rebuilds only when one of them changes. Shortcuts: `make test-env-build`, `make test-env-test`, `make test-env-integration`. If a run is killed hard, `scripts/test-env.sh gc` lists leftover tier-2 projects and `gc --apply` removes them.
 
@@ -83,29 +84,18 @@ make web-build
 
 ### Browser tests
 
-`make web-e2e-prove` runs the Playwright suite against a stack. `LUMOGIS_E2E_SUITE=journey` runs the core journeys only; `full` is the default. CI runs it against a **fresh** stack without Ollama, so no real-model tests run there and no documents are indexed.
+`make web-e2e-prove` runs the Playwright suite against a stack. `LUMOGIS_E2E_SUITE=journey` runs the core journeys only; `full` is the default. CI runs it against a **fresh** stack without Ollama, so no real-model tests run there and no documents are indexed. The stack steps (credentials, build, start, readiness, the run, diagnostics, teardown) live in `.github/scripts/web-e2e-stack.sh`, which CI calls and a local run can call too; `LUMOGIS_E2E_EXTRA_SPECS` adds spec files to the journey set.
+
+The script also makes throwaway web push keys and starts an invented push service. Against any other stack, `signout-push-live.spec.ts` skips.
 
 To run the browser suite as CI does, start from the repository root (a stack of your own, on its own project name):
 
 ```bash
-cp -n .env.example .env
 export COMPOSE_PROJECT_NAME=lumogis-web-e2e-local
-export COMPOSE_FILE=docker-compose.yml:tests/compose/docker-compose.web-e2e-ci.yml:tests/compose/docker-compose.web-e2e-fresh.yml
-export LUMOGIS_E2E_COMPOSE_FILES=$COMPOSE_FILE LUMOGIS_E2E_ENV_FILE=config/test.env.example LUMOGIS_PUBLIC_ORIGIN=
-docker compose --env-file config/test.env.example build orchestrator lumogis-web stack-control caddy
-docker compose --env-file config/test.env.example up -d --wait postgres qdrant stack-control lumogis-web orchestrator caddy
-port=$(docker compose --env-file config/test.env.example port caddy 80 | head -1); port=${port##*:}
-pg=$(docker compose --env-file config/test.env.example port postgres 5432 | head -1); pg=${pg##*:}
-curl -s "http://127.0.0.1:$port/api/v1/setup/status"          # expect: {"needs_setup":true}
-export PLAYWRIGHT_BASE_URL=http://127.0.0.1:$port LUMOGIS_E2E_SETUP_BASE_URL=http://127.0.0.1:$port
-export POSTGRES_HOST=127.0.0.1 POSTGRES_PORT=$pg POSTGRES_USER=lumogis POSTGRES_PASSWORD=lumogis-dev POSTGRES_DB=lumogis
-pw=$(openssl rand -base64 24 | tr -d '/+=\n'); mpw=$(openssl rand -base64 24 | tr -d '/+=\n')
-export LUMOGIS_WEB_SMOKE_EMAIL=e2e-admin-local@example.com LUMOGIS_WEB_SMOKE_PASSWORD=$pw
-export LUMOGIS_E2E_SETUP_EMAIL=$LUMOGIS_WEB_SMOKE_EMAIL LUMOGIS_E2E_SETUP_PASSWORD=$pw
-export DEMO_MEMBER_EMAIL=e2e-member-local@example.com DEMO_MEMBER_PASSWORD=$mpw
-CI=1 LUMOGIS_E2E_EXPECT_ADMIN=1 LUMOGIS_E2E_FRESH_STACK=1 LUMOGIS_E2E_NO_EMBEDDER=1 make web-e2e-prove
-node clients/lumogis-web/scripts/playwright-skip-summary.mjs clients/lumogis-web/playwright-report/results.json
-docker compose --env-file config/test.env.example down -v --remove-orphans
+bash .github/scripts/web-e2e-stack.sh up --env-out /tmp/web-e2e.env
+bash .github/scripts/web-e2e-stack.sh run --env-in /tmp/web-e2e.env --suite full
+bash .github/scripts/web-e2e-stack.sh summary
+bash .github/scripts/web-e2e-stack.sh down; rm -f /tmp/web-e2e.env
 ```
 
 The test and CI compose files are in [`tests/compose/`](../../tests/compose/README.md). A `.env` that you (or a test target) copied from `config/test.env.example` before they moved there names the old paths: copy the example again.
@@ -131,7 +121,7 @@ The test pulls and then deletes only that throwaway model.
 - Lint and unit tests for the orchestrator and stack-control (`.github/workflows/ci.yml`), with path-gated Docker jobs such as the doctor and backup integration tests.
 - The OpenAPI snapshot, generated web types and breaking-change check (below).
 - The changelog check (below).
-- Browser tests on pull requests that touch the web, Core, compose or Caddy files. A pull request from a fork does not start that stack.
+- Browser tests on pull requests that touch the web, Core, compose or Caddy files. A pull request from a fork starts that stack too, on GitHub's machines. There the full suite runs in three shards (`LUMOGIS_E2E_SHARD=1/3`), and `e2e-ok` is the one result.
 
 Describe in the pull request what you ran.
 
@@ -146,7 +136,7 @@ cd orchestrator && python -m scripts.dump_openapi --pretty --sort-keys \
 
 The script loads the app without a running orchestrator. `make web-codegen` regenerates `clients/lumogis-web/src/api/generated/openapi.d.ts` from the committed snapshot. `make openapi-check` (alias of `make web-codegen-check`) compares the snapshot with a fresh dump, offline. See [`clients/lumogis-web/README.md`](../../clients/lumogis-web/README.md) for the live-pull option.
 
-CI also runs [oasdiff](https://github.com/oasdiff/oasdiff) on the snapshot and fails a pull request on a breaking or potentially breaking change ([ADR 060](../decisions/060-lum-302-openapi-breaking-change-classifier.md)). If your change has to break the contract, say why in the pull request; do not add an oasdiff ignore file without a reviewer's agreement.
+CI also runs [oasdiff](https://github.com/oasdiff/oasdiff) on the snapshot and fails a pull request into a release branch on a breaking or potentially breaking change (a push, or a pull request into `dev`, only lists it) ([ADR 060](../decisions/060-lum-302-openapi-breaking-change-classifier.md)). If your change has to break the contract, say why in the pull request; do not add an oasdiff ignore file without a reviewer's agreement.
 
 To run it locally you need **Go 1.26+** and the pinned CLI, `go install github.com/oasdiff/oasdiff@v1.15.2` (the same pin as `ci.yml`), then:
 

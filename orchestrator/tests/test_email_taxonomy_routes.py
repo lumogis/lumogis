@@ -51,11 +51,13 @@ def test_get_defaults(client):
     assert r.status_code == 200
     cats = r.json()["categories"]
     assert [c["slug"] for c in cats] == [
+        "family_personal",
+        "admin",
+        "updates",
+        "promotional_bulk",
         "school",
         "insurance_renewal",
         "bills_finance",
-        "family_personal",
-        "promotional_bulk",
         "other",
     ]
     assert cats[-1]["is_protected"] is True

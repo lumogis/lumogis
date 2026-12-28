@@ -20,6 +20,8 @@ earlier designs.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 import config
@@ -117,6 +119,75 @@ def test_a_failed_name_lookup_never_breaks_search(monkeypatch):
     assert doc_svc.display_name_for_path(USER, PAPERLESS)  # non-empty, no raise
 
 
+# --- an upload is named without its storage id (LUM-1082) --------------------
+
+HEX = "ebeaf701535e4c0e9a3b2f1d0c9b8a7f"  # 32 lowercase hex, as uuid4().hex
+
+
+@pytest.fixture
+def UP(monkeypatch, tmp_path):
+    # Resolved, because resolve_uploads_path() resolves and stored upload paths are too.
+    up = (tmp_path / "uploads").resolve()
+    monkeypatch.setenv("LUMOGIS_UPLOADS_PATH", str(up))
+    return up
+
+
+def test_an_upload_is_named_without_its_storage_id(UP):
+    path = f"{UP}/u1/{HEX}_household-insurance.md"
+    assert doc_svc.display_name_for({"file_path": path}) == "household-insurance.md"
+    assert doc_svc.display_name_for_path("u1", path) == "household-insurance.md"
+
+
+def test_a_shared_upload_under_its_owners_folder_also_loses_the_id(UP):
+    assert doc_svc.display_name_for_path("u2", f"{UP}/u1/{HEX}_x.pdf") == "x.pdf"
+
+
+def test_a_watched_folder_file_that_starts_with_32_hex_keeps_its_name(UP):
+    path = f"/data/docs/{HEX}_notes.md"
+    assert doc_svc.display_name_for({"file_path": path}) == f"{HEX}_notes.md"
+    assert doc_svc.display_name_for_path("u1", path) == f"{HEX}_notes.md"
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        f"u1/sub/{HEX}_x.md",  # too deep
+        f"{HEX}_x.md",  # no user folder
+        f"u1/{HEX.upper()}_x.md",  # uppercase
+        f"u1/{HEX}_",  # nothing after the prefix
+        f"u1/{HEX[:31]}_x.md",  # 31 hex
+    ],
+)
+def test_only_the_storage_shape_is_stripped(UP, tail):
+    path = f"{UP}/{tail}"
+    leaf = Path(path).name
+    assert doc_svc.display_name_for({"file_path": path}) == leaf
+    assert doc_svc.display_name_for_path("u1", path) == leaf
+
+
+def test_a_stored_display_name_still_wins_over_the_path(UP):
+    row = {"file_path": f"{UP}/u1/{HEX}_x.pdf", "display_name": "Insurance"}
+    assert doc_svc.display_name_for(row) == "Insurance"
+
+
+def test_an_upload_name_needs_no_query(UP, monkeypatch):
+    st = _NameStore("unused")
+    monkeypatch.setattr(config, "get_metadata_store", lambda: st)
+
+    assert doc_svc.display_name_for_path("u1", f"{UP}/u1/{HEX}_x.pdf") == "x.pdf"
+    assert st.queries == 0
+
+
+def test_an_upload_name_survives_a_failing_uploads_setting(UP, monkeypatch):
+    def _boom():
+        raise OSError("uploads root unreadable")
+
+    monkeypatch.setattr(config, "resolve_uploads_path", _boom)
+
+    path = f"{UP}/u1/{HEX}_x.pdf"
+    assert doc_svc.upload_leaf_name(path) == f"{HEX}_x.pdf"
+
+
 # --- purge marks the ledger; it must never delete it -------------------------
 
 
@@ -169,9 +240,10 @@ def test_an_existing_undo_timestamp_is_preserved():
     assert "COALESCE(reversed_at, NOW())" in st.statements[0][0]
 
 
-def test_purging_a_paperless_document_sets_only_purged_at():
+def test_purging_a_paperless_document_sets_no_reversed_at():
     """`external_documents` has no `reversed_at` column at all (024) and no
-    content-slot index to free, so naming it here would be unrunnable SQL."""
+    content-slot index to free, so naming it here would be unrunnable SQL. A delete here
+    also stops the paperless check from restoring the document."""
     st = _MarkStore()
 
     document_purge._mark_external_ledger_purged(st, user_id=USER, file_path=PAPERLESS)
@@ -179,7 +251,8 @@ def test_purging_a_paperless_document_sets_only_purged_at():
     sql, params = st.statements[0]
     assert sql.startswith("UPDATE external_documents")
     assert "reversed_at" not in sql
-    assert "purged_at = NOW()" in sql
+    assert "purged_at = COALESCE(purged_at, NOW())" in sql
+    assert "removed_upstream_at = NULL" in sql
 
 
 def test_purging_an_uploaded_document_touches_no_ledger():
@@ -304,3 +377,37 @@ def test_the_ingest_prefers_the_real_title_over_the_fallback(monkeypatch):
 
     assert 'display_name=(title or "").strip()' in src
     assert "Paperless document" in src
+
+
+@pytest.mark.parametrize(
+    "kind,title,name,file_type",
+    [
+        ("email", "invoice.pdf", "invoice.pdf", ""),
+        ("email", "Hello. See you", "Hello. See you", ""),
+        ("email", "", "(no subject)", ""),
+        ("paperless", "invoice.pdf", "invoice.pdf", "pdf"),
+        ("paperless", "", "Paperless document 42", ""),
+    ],
+)
+def test_the_stored_row_of_a_mail_and_of_a_paperless_document(
+    monkeypatch, kind, title, name, file_type
+):
+    from tests.helpers.ingest_harness import Harness
+
+    from services import ingest
+
+    h = Harness(monkeypatch, existing=None)
+    ingest.ingest_external_document(
+        user_id=USER,
+        source_id="src",
+        external_kind=kind,
+        external_document_id="42",
+        content="hello there",
+        poll_watermark="2026-11-24T00:00:00Z",
+        stored_source_poll_cursor=None,
+        title=title,
+    )
+
+    (params,) = [c.args[1] for c in h.ms.fetch_one.call_args_list if "INTO file_index" in c.args[0]]
+    # (file_path, file_hash, file_type, chunk_count, ocr_used, user_id, display_name)
+    assert (params[2], params[6]) == (file_type, name)

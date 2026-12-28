@@ -2,7 +2,8 @@
 # Copyright (C) 2026 Proptagon Pty Ltd
 """Standing per-sender suppression (LUM-697).
 
-**v1 supports exactly one action: ``hide``** — the message is never surfaced,
+**v1 supports exactly one action: ``hide``** — the message is stored with
+``signals.sender_hidden`` set (ADR 377): search finds it, nothing else shows it,
 and **no IMAP operation is performed**. Nothing is written to the mailbox,
 nothing to ``email_organize_log``, and no adapter session is opened.
 
@@ -14,9 +15,8 @@ verified during review:
   (``email_imap_source.py:695``). ``mark_read`` lives on ``apply_writeback``, a
   different method with a different reverse-token shape, so every ``mark_read``
   rule would have raised and been swallowed silently, forever.
-* ``reconcile_tick`` finds pending work via ``_pending_for_op``, a LEFT JOIN
-  over **``signals``**. A suppressed message is deliberately never persisted, so
-  no retry sweep can ever reach it.
+* ``reconcile_tick`` finds pending work via ``_pending_for_op``, which skips
+  hidden mail on purpose, so no retry sweep can ever reach it.
 * ``undo_tick`` reverses only ``{label, move}``, so a suppression ``trash`` row
   would have been reachable by no undo path at all.
 
@@ -108,23 +108,73 @@ def set_rule(user_id: str, source_id: str, from_addr: str, action: str = "hide")
 def clear_rule(user_id: str, source_id: str, from_addr: str) -> int:
     """Remove a rule. Returns the number of rows removed (0 → 404 at the route).
 
-    **Go-forward only.** A hidden message has no ``signals`` row and the IMAP
-    poll cursor has advanced past its UID, so clearing a rule cannot resurface
-    anything already hidden — only the LUM-711 backfill could. The UI must say
-    "stop hiding future mail", not "restore".
+    Mail that arrived while the rule was active comes back with its original
+    date. Mail hidden before migration 110 was never stored, so it does not.
+
+    One transaction, so a failure cannot remove the rule and leave its mail hidden
+    with nothing left to un-hide it. Two statements, because the DELETE waits for a
+    message being saved under this rule (``signal_processor._persist`` holds a lock on
+    it) and only a statement that starts afterwards can see that message.
     """
+    addr = from_addr.strip().lower()
     ms = config.get_metadata_store()
-    rows = (
-        ms.fetch_all(
-            "DELETE FROM email_sender_rule "
-            # SCOPE-EXEMPT: caller's own suppression rule, keyed on their own user_id.
-            "WHERE user_id = %s AND source_id = %s::uuid AND from_addr = %s RETURNING id",
-            (user_id, str(source_id), from_addr.strip().lower()),
+    with ms.transaction():
+        rows = (
+            ms.fetch_all(
+                "DELETE FROM email_sender_rule "
+                # SCOPE-EXEMPT: caller's own suppression rule, keyed on their own user_id.
+                "WHERE user_id = %s AND source_id = %s::uuid AND from_addr = %s RETURNING id",
+                (user_id, str(source_id), addr),
+            )
+            or []
+        )
+        if rows:
+            ms.execute(
+                "UPDATE signals SET sender_hidden = FALSE "
+                # SCOPE-EXEMPT: owner-only write, for the rule just removed.
+                "WHERE user_id = %s AND source_id = %s AND lower(from_addr) = %s "
+                "AND sender_hidden",
+                (user_id, str(source_id), addr),
+            )
+    invalidate_cache(user_id)
+    return len(rows)
+
+
+def hidden_mail(user_id: str) -> list[dict]:
+    """How much of the caller's mail is hidden, per mailbox, including removed ones."""
+    return (
+        config.get_metadata_store().fetch_all(
+            # A mailbox can be renamed, and each message keeps the name of its day.
+            # SCOPE-EXEMPT: the caller's own hidden mail, not a household read.
+            "SELECT g.source_id, COUNT(*) AS count, "
+            "COALESCE((array_agg(g.source_label ORDER BY g.created_at DESC) "
+            "  FILTER (WHERE g.source_label IS NOT NULL))[1], '') AS name, "
+            "NOT EXISTS (SELECT 1 FROM sources s "
+            "  WHERE s.id::text = g.source_id AND s.user_id = %s) AS removed "
+            "FROM signals g WHERE g.user_id = %s AND g.sender_hidden "
+            "GROUP BY g.source_id ORDER BY MAX(g.created_at) DESC",
+            (user_id, user_id),
         )
         or []
     )
-    invalidate_cache(user_id)
-    return len(rows)
+
+
+def show_mail_of_removed_mailbox(user_id: str, source_id: str) -> int:
+    """Un-hide everything from a mailbox that is gone. Returns how many messages.
+
+    ``email_sender_rule`` cascades on ``sources``, so once the mailbox is gone there
+    is no rule left to clear. While it still exists this does nothing: there, the
+    rules decide and :func:`clear_rule` is the way back.
+    """
+    rows = config.get_metadata_store().fetch_all(
+        # SCOPE-EXEMPT: owner-only write, for a mailbox the caller removed.
+        "UPDATE signals SET sender_hidden = FALSE "
+        "WHERE user_id = %s AND source_id = %s AND sender_hidden "
+        "AND NOT EXISTS (SELECT 1 FROM sources s WHERE s.id::text = %s AND s.user_id = %s) "
+        "RETURNING signal_id",
+        (user_id, str(source_id), str(source_id), user_id),
+    )
+    return len(rows or [])
 
 
 def list_rules(user_id: str, *, source_id: str | None = None) -> list[dict]:

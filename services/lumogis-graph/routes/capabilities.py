@@ -17,13 +17,9 @@ Field rules per the extraction plan §"Manifest detail":
     evaluates to True (rc is a pre-release). If we said `"0.3.0"` here,
     every Core instance still on the `0.3.0rc*` line would be marked
     INCOMPATIBLE and KG would silently fail registry discovery.
-  - `management_url` is the ABSOLUTE URL operators reach for the /mgm
-    page. The default `http://lumogis-graph:8001/mgm` is in-network only
-    (Docker bridge); deployments behind a reverse proxy MUST override
-    `KG_MANAGEMENT_URL` to the externally resolvable URL. We log a
-    startup WARNING from `main.py` if the value looks like the default
-    AND any of `LUMOGIS_PUBLIC_HOSTNAME`, `LUMOGIS_BEHIND_PROXY=true`,
-    or a non-loopback `EXTERNAL_BASE_URL` is set.
+  - `management_url` is optional and unset by default: the service has no
+    admin page of its own (the household admin tools live in Lumogis Web
+    Settings). It is advertised only when `KG_MANAGEMENT_URL` is set.
   - `tools[]` order matches Pass 2 step 10 implementation order.
 """
 
@@ -47,25 +43,9 @@ _log = logging.getLogger(__name__)
 _MIN_CORE_VERSION = "0.3.0rc1"
 
 
-def _kg_base_url() -> str:
-    """Default in-network URL Core uses to reach this service.
-
-    Read at import time so the manifest is a constant. The default matches
-    `docker-compose.graph.yml` (service name `lumogis-graph`, port 8001).
-    Operators MUST override `KG_BASE_URL` if they rename the service or
-    expose it on a non-default port.
-    """
-    return os.environ.get("KG_BASE_URL", "http://lumogis-graph:8001").rstrip("/")
-
-
-def _kg_management_url() -> str:
-    """Operator-browser-reachable URL for the /mgm page.
-
-    Defaults to the in-network base URL + /mgm. This is reachable ONLY from
-    inside the Docker bridge network; production deployments behind a
-    reverse proxy MUST override `KG_MANAGEMENT_URL`.
-    """
-    return os.environ.get("KG_MANAGEMENT_URL", f"{_kg_base_url()}/mgm")
+def _kg_management_url() -> str | None:
+    """Optional operator URL, advertised only when `KG_MANAGEMENT_URL` is set."""
+    return os.environ.get("KG_MANAGEMENT_URL", "").strip() or None
 
 
 # ---------------------------------------------------------------------------

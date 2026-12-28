@@ -8,7 +8,9 @@ import logging
 from dataclasses import replace
 
 import pytest
+from services.task_models import STANDARD
 from services.task_models import TASKS
+from services.task_models import code_default
 from tests._task_models_support import BIG
 from tests._task_models_support import CLOUD
 from tests._task_models_support import LLAMA
@@ -32,20 +34,24 @@ def _boom(*a, **k):
 
 _EXPECTED = {
     #                      default  local  tools  threads destr  email
-    "signal_enrichment": ("llama", False, False, False, False, False),
-    "email_classify": ("llama", True, False, True, False, True),
-    "email_reply_draft": ("llama", True, False, True, False, True),
-    "email_compose_refine": ("llama", True, False, True, False, True),
-    "entity_extraction": ("llama", True, False, False, False, False),
-    "relation_extraction": ("llama", False, False, False, False, False),
-    "session_summary": ("llama", True, False, True, False, False),
-    "routine_weekly_review": ("llama", True, False, True, False, False),
-    "temporal_extract": ("llama", True, False, True, False, False),
+    "signal_enrichment": (STANDARD, False, False, False, False, False),
+    "calendar_enrichment": (STANDARD, True, False, True, False, False),
+    "email_classify": (STANDARD, True, False, True, False, True),
+    "email_reply_draft": (STANDARD, True, False, True, False, True),
+    "email_compose_refine": (STANDARD, True, False, True, False, True),
+    "entity_extraction": (STANDARD, True, False, False, False, False),
+    "relation_extraction": (STANDARD, False, False, False, False, False),
+    "session_summary": (STANDARD, True, False, True, False, False),
+    "routine_weekly_review": (STANDARD, True, False, True, False, False),
+    "temporal_extract": (STANDARD, True, False, True, False, False),
     "temporal_judge": ("llama", True, False, True, True, False),
+    "web_query": (STANDARD, True, False, True, False, False),
+    "chat_local": (STANDARD, True, False, True, False, False),
+    "chat_cloud": ("", False, False, True, False, False),
 }
 
 
-def test_registry_has_exactly_the_ten_tasks():
+def test_registry_has_exactly_these_tasks():
     assert list(TASKS) == list(_EXPECTED)
     for name, spec in TASKS.items():
         got = (
@@ -88,11 +94,14 @@ def test_empty_table_returns_code_default_with_no_io(monkeypatch):
     monkeypatch.setattr(config, "_resolve_config_file", _boom)
     monkeypatch.setattr(config.yaml, "safe_load", _boom)
     monkeypatch.setattr(privacy_mode, "effective_privacy_mode", _boom)
+    # `allows` swallows the AssertionError above (it fails closed), so a privacy read
+    # must also trip here to fail the test.
+    monkeypatch.setattr(privacy_mode, "allows", _boom)
     monkeypatch.setattr(task_models, "is_on_box_local", _boom)
     for _ in range(2):  # the second pass proves the empty table is cached
         for name, spec in TASKS.items():
             for uid in (None, "u1"):
-                assert task_models.resolve_task_model(name, user_id=uid) == spec.default
+                assert task_models.resolve_task_model(name, user_id=uid) == code_default(spec)
 
 
 def test_first_usable_entry_wins_and_later_entries_not_evaluated(monkeypatch):
@@ -393,6 +402,9 @@ def test_yaml_entries_make_no_ollama_call(monkeypatch):
 def test_local_entry_reads_no_privacy_setting(monkeypatch):
     install(monkeypatch, tasks={"session_summary": ["llama"]})
     monkeypatch.setattr(privacy_mode, "effective_privacy_mode", _boom)
+    # `allows` swallows the AssertionError above (it fails closed), so a privacy read
+    # must also trip here to fail the test.
+    monkeypatch.setattr(privacy_mode, "allows", _boom)
     monkeypatch.setattr(config, "get_metadata_store", _boom)
     assert task_models.resolve_task_model("session_summary", user_id="u1") == "llama"
     exp = task_models.explain_task("session_summary", user_id="u1")
@@ -425,6 +437,9 @@ def test_destructive_task_returns_on_box_first_entry_unchecked(monkeypatch, capl
     )
     monkeypatch.setattr(config, "model_disabled_reason", _boom)
     monkeypatch.setattr(privacy_mode, "effective_privacy_mode", _boom)
+    # `allows` swallows the AssertionError above (it fails closed), so a privacy read
+    # must also trip here to fail the test.
+    monkeypatch.setattr(privacy_mode, "allows", _boom)
     assert task_models.resolve_task_model("temporal_judge", user_id="u1") == "judge-local"
     # An unknown entry is not on-box proven: the code default is used (LUM-983).
     install(monkeypatch, tasks={"temporal_judge": ["qwen-judge"]})
@@ -718,3 +733,22 @@ def test_model_lookup_matches_get_model_config(monkeypatch):
 def test_big_model_fixture_is_local():
     # Guards the shared fixture other test files rely on.
     assert "ollama" in BIG["base_url"]
+
+
+def test_web_query_is_local_only():
+    assert task_models.TASKS["web_query"].local_only is True
+    assert task_models.TASKS["web_query"].email_boundary is False
+
+
+def test_calendar_enrichment_skips_cloud_and_hosted_ollama_entries(monkeypatch):
+    hosted = dict(LLAMA, model="big:cloud")
+    install(
+        monkeypatch,
+        models={"claude": dict(CLOUD), "hosted": hosted},
+        tasks={"calendar_enrichment": ["claude", "hosted"]},
+    )
+    grant_key(monkeypatch, present=True)
+    set_policy(monkeypatch, "allow_cloud")
+    exp = task_models.explain_task("calendar_enrichment", user_id="u1")
+    assert [e.skip_reason for e in exp.entries] == ["not_on_box", "not_on_box"]
+    assert task_models.resolve_task_model("calendar_enrichment", user_id="u1") == "llama"

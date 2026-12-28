@@ -39,6 +39,13 @@ export const conversationListQueryKey = [...conversationsQueryKey, "list"] as co
 /** LUM-1048: other members' shared chats; prefix invalidation refreshes both lists. */
 export const householdConversationListQueryKey = [...conversationListQueryKey, "household"] as const;
 
+/**
+ * LUM-1049: chat search results. Shares the list prefix on purpose, so every
+ * `invalidateQueries({ queryKey: conversationsQueryKey })` also refreshes search. Never
+ * `setQueriesData` over `conversationsQueryKey`: search pages have another shape.
+ */
+export const conversationSearchQueryKey = [...conversationsQueryKey, "search"] as const;
+
 export function conversationSectionQueryKey(section: ConversationSection) {
   return section === "household" ? householdConversationListQueryKey : conversationListQueryKey;
 }
@@ -167,5 +174,7 @@ export function invalidateConversation(queryClient: QueryClient, conversationId:
       ? Promise.resolve()
       : queryClient.invalidateQueries({ queryKey: conversationDetailQueryKey(conversationId) }),
     queryClient.invalidateQueries({ queryKey: conversationListQueryKey }),
+    // A rename, delete or share shows in search at once (LUM-1049).
+    queryClient.invalidateQueries({ queryKey: conversationSearchQueryKey }),
   ]);
 }

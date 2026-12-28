@@ -281,3 +281,11 @@ def test_orchestrator_owns_caddy_home():
     entry = (REPO / "orchestrator" / "docker-entrypoint.sh").read_text()
     assert '_lum_own_tree owned "$_LUM_DEFAULT_CADDY_HOME"' in entry
     assert "/caddy-home" in (REPO / "orchestrator" / "Dockerfile").read_text()
+
+
+def test_compose_runs_caddy_through_the_preflight():
+    caddy = yaml.safe_load(COMPOSE.read_text())["services"]["caddy"]
+    assert caddy["entrypoint"] == ["/bin/sh", "/etc/caddy/preflight.sh"]
+    assert caddy["command"][0] == "caddy"
+    assert "./docker/caddy/preflight.sh:/etc/caddy/preflight.sh:ro" in caddy["volumes"]
+    assert "AUTH_ENABLED" not in caddy["environment"]  # sign-in is always on (LUM-31)

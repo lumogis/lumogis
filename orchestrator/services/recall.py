@@ -24,6 +24,7 @@ Design notes (see .cursor/plans/LUM-295-tempr-recall-fusion.plan.md):
 from __future__ import annotations
 
 import logging
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from datetime import timezone
@@ -44,6 +45,10 @@ _LEG_TIMEOUT_S = 5.0
 _MAX_LIMIT = 100
 
 _VALID_STRATEGIES = ("semantic", "bm25", "graph", "temporal")
+
+# Recalls run in parallel: load the reranker once, and one predict at a time
+# (a shared tokenizer can raise "Already borrowed").
+_RERANK_LOCK = threading.Lock()
 
 
 # ---------------------------------------------------------------------------
@@ -320,24 +325,25 @@ def recall(
         return []
 
     if rerank:
-        reranker = reranker if reranker is not None else config.get_recall_reranker()
-        if reranker is not None:
-            fanin = results[:_RERANK_FANIN]
-            candidates = [
-                {"text": row["content"], "memory_id": mid} for mid, _s, _src, row in fanin
-            ]
-            try:
-                reranked = reranker.rerank(query, candidates, limit)
-                by_id = {mid: (score, src, row) for mid, score, src, row in results}
-                ordered = []
-                for c in reranked:
-                    mid = c.get("memory_id")
-                    if mid in by_id:
-                        score, src, row = by_id[mid]
-                        ordered.append((mid, score, src, row))
-                results = ordered
-            except Exception as exc:  # noqa: BLE001 — rerank failure → keep RRF order.
-                _log.warning("recall rerank failed (kept RRF order): %s", exc)
+        with _RERANK_LOCK:
+            reranker = reranker if reranker is not None else config.get_recall_reranker()
+            if reranker is not None:
+                fanin = results[:_RERANK_FANIN]
+                candidates = [
+                    {"text": row["content"], "memory_id": mid} for mid, _s, _src, row in fanin
+                ]
+                try:
+                    reranked = reranker.rerank(query, candidates, limit)
+                    by_id = {mid: (score, src, row) for mid, score, src, row in results}
+                    ordered = []
+                    for c in reranked:
+                        mid = c.get("memory_id")
+                        if mid in by_id:
+                            score, src, row = by_id[mid]
+                            ordered.append((mid, score, src, row))
+                    results = ordered
+                except Exception as exc:  # noqa: BLE001 — rerank failure → keep RRF order.
+                    _log.warning("recall rerank failed (kept RRF order): %s", exc)
 
     out: list[RecalledMemory] = []
     for mid, score, src, row in results[:limit]:

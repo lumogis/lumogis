@@ -13,6 +13,8 @@ a spy so the security seams are isolated.
 
 from __future__ import annotations
 
+from unittest.mock import MagicMock
+
 import pytest
 from auth import UserContext
 from tests._fakes import MockVectorStore
@@ -52,6 +54,9 @@ class _SharedProjectionStore:
 
     def fetch_all(self, query: str, params=None):
         return []
+
+    def new_lock_connection(self):
+        return MagicMock()  # the document share lock
 
 
 @pytest.fixture
@@ -345,7 +350,9 @@ class _ListStore:
 
 def test_admin_list_shared_items_aggregates_isolates_and_truncates(monkeypatch):
     rows = {
-        "file_index": [{"published_from": 7, "user_id": "bob", "label": "insurance.pdf"}],
+        "file_index": [
+            {"published_from": 7, "user_id": "bob", "label": "imported://bob/3/insurance.pdf"}
+        ],
         "notes": [{"published_from": "n-1", "user_id": "amy", "label": "x" * 200}],
     }
     # The signals arm raises — it must not blank the whole list (per-arm isolation).

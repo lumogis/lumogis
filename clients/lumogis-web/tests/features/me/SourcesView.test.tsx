@@ -193,6 +193,22 @@ describe("SourcesView", () => {
     expect(screen.queryByText(/Last checked/)).not.toBeInTheDocument();
   });
 
+  it("shows a calendar's trouble in words and does not offer to remove it", async () => {
+    const s = setup({
+      sources: [
+        sourceRow({ name: "Family", source_type: "caldav", last_poll_error_code: "events_unreadable" }),
+      ],
+    });
+    const user = userEvent.setup();
+    renderView(s);
+    expect(await screen.findByText("Calendar")).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent("Some events in this calendar couldn't be read.");
+    // Nothing in the app can add it again.
+    await user.click(screen.getByRole("button", { name: "Actions for Family" }));
+    expect(await screen.findByRole("menuitem", { name: "Pause" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Remove" })).not.toBeInTheDocument();
+  });
+
   it("removing asks for confirmation first", async () => {
     const s = setup();
     const user = userEvent.setup();

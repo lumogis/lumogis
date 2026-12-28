@@ -357,6 +357,8 @@ def reply_all(body: ReplyAllRequest, request: Request) -> ReplyAllResponse:
     ``smtp_send.fetch_original_headers``, shared with the send path so the two
     cannot drift.
     """
+    from actions.handlers.smtp_send import _reply_addresses
+    from actions.handlers.smtp_send import _signal_row
     from actions.handlers.smtp_send import fetch_original_headers
 
     from services import email_credentials
@@ -364,12 +366,13 @@ def reply_all(body: ReplyAllRequest, request: Request) -> ReplyAllResponse:
 
     caller = get_user(request)
     owned = _assert_owned_signal(body.signal_id, caller.user_id)
-    sender = _signal_sender(body.signal_id, caller.user_id)
+    stored = _signal_row(body.signal_id) or {}  # ownership is checked above
+    reply_addrs = _reply_addresses(stored)
 
     headers = fetch_original_headers(owned.source, owned.uidvalidity, owned.uid)
     if headers is None:
         return ReplyAllResponse(
-            to=[sender] if sender else [],
+            to=reply_addrs,
             cc=[],
             degraded=True,
             dropped_self=False,
@@ -388,7 +391,10 @@ def reply_all(body: ReplyAllRequest, request: Request) -> ReplyAllResponse:
         own_addr = ""
 
     result = email_reply_all.reply_all_recipients(
-        headers, own_addr=own_addr, sender_addr=sender or ""
+        headers,
+        own_addr=own_addr,
+        sender_addr=str(stored.get("from_addr") or ""),
+        reply_addrs=reply_addrs,
     )
     return ReplyAllResponse(
         to=result.to,
@@ -398,20 +404,6 @@ def reply_all(body: ReplyAllRequest, request: Request) -> ReplyAllResponse:
         truncated=result.truncated,
         large_thread=result.large_thread,
     )
-
-
-def _signal_sender(signal_id: str, user_id: str) -> str:
-    """The stored ``from_addr`` for the caller's own signal ("" when absent)."""
-    import config
-
-    ms = config.get_metadata_store()
-    # SCOPE-EXEMPT: ownership is already established by `_assert_owned_signal`
-    # above; this reads one column of that same signal, bound to the caller.
-    row = ms.fetch_one(
-        "SELECT from_addr FROM signals WHERE signal_id = %s AND user_id = %s LIMIT 1",
-        (str(signal_id), user_id),
-    )
-    return str((row or {}).get("from_addr") or "").strip()
 
 
 class OwnedSignal(NamedTuple):

@@ -5,8 +5,10 @@
 These tests exercise the full graph pipeline end-to-end on the RC stack:
 Core (``api`` fixture, login when ``AUTH_ENABLED=true``) plus the lumogis-graph
 service (``kg_api`` fixture, ``LUMOGIS_GRAPH_BASE_URL``). Core serves only
-``/graph/health`` and ``/graph/mgm``; ``/graph/stats|ego|path|search|backfill``
-live in the KG service, so every graph call here goes to ``kg_api``.
+``/graph/health``; the graph service serves ``/graph/backfill`` and
+``/tools/query_graph``. Graph reads go through ``query_graph`` (ego and path
+modes) and Core's ``/api/v1/kg/search``; the graph service has no by-name browse
+routes (LUM-960).
 
 Requirements:
   - the seeded ``lumogis-test`` RC stack in service mode (``GRAPH_MODE=service``)
@@ -27,7 +29,10 @@ import time
 import uuid
 
 import pytest
-from _smoke_auth import current_user_id, file_index_row, llm_wait_s
+from _graph_tool import query_graph
+from _smoke_auth import current_user_id
+from _smoke_auth import file_index_row
+from _smoke_auth import llm_wait_s
 
 pytestmark = [pytest.mark.integration]
 
@@ -53,10 +58,10 @@ def _poll(predicate, *, timeout=60, interval=2, desc="condition"):
 
 def _graph_available(kg) -> bool:
     """Return True if the graph backend is configured and reachable."""
-    r = kg.get("/graph/stats")
+    r = kg.get("/health")
     if r.status_code != 200:
         return False
-    return r.json().get("available", False) is True
+    return r.json().get("falkordb") is True
 
 
 def _start_backfill(kg, *, timeout=60, interval=5):
@@ -72,27 +77,42 @@ def _start_backfill(kg, *, timeout=60, interval=5):
     return r
 
 
-def _wait_for_entity(kg, needle, timeout=None, *, exclude=()):
-    """Poll /graph/search until an entity whose name contains *needle* appears.
+def _wait_for_entity(api, needle, timeout=None, *, exclude=()):
+    """Poll Core ``GET /api/v1/kg/search`` until an entry whose name contains *needle* appears.
 
-    Names in *exclude* are ignored (used to find a second, distinct entity).
+    Names in *exclude* are ignored (used to find a second, distinct entry).
+    Returns ``(entity_id, name)``. Postgres has the row before the graph holds the
+    node, so use :func:`_wait_for_graph_entity` before asserting on FalkorDB.
     Raises AssertionError naming the needle on timeout (never skips).
     """
     timeout = llm_wait_s(90) if timeout is None else timeout
 
     def _found():
-        r = kg.get("/graph/search", params={"q": needle, "limit": 5})
+        r = api.get("/api/v1/kg/search", params={"q": needle, "limit": 5})
         if r.status_code != 200:
             return None
-        for hit in r.json().get("results", []):
+        for hit in r.json().get("entities", []):
             name = hit.get("name") or ""
             if needle.lower() in name.lower() and name not in exclude:
-                return name
+                return hit["entity_id"], name
         return None
 
-    return _poll(
-        _found, timeout=timeout, interval=3, desc=f"entity matching {needle!r} in graph search"
-    )
+    return _poll(_found, timeout=timeout, interval=3, desc=f"entry matching {needle!r} in search")
+
+
+def _wait_for_graph_entity(kg, name, user_id, timeout=None):
+    """Poll ``query_graph`` ego until the graph holds *name* (``found`` is true).
+
+    Every FalkorDB-presence assertion goes through this: a Postgres row exists
+    before the projection does.
+    """
+    timeout = llm_wait_s(90) if timeout is None else timeout
+
+    def _in_graph():
+        out = query_graph(kg, mode="ego", entity=name, user_id=user_id)
+        return out if out.get("found") is True else None
+
+    return _poll(_in_graph, timeout=timeout, interval=3, desc=f"{name!r} in the graph (ego)")
 
 
 # ---------------------------------------------------------------------------
@@ -131,7 +151,14 @@ def ingested_doc(graph_api, api, inbox_dir):
     token = f"graphinteg_{uuid.uuid4().hex[:10]}"
     # Per-run names: a search cannot match an entity left from an earlier run on a
     # persistent volume.
-    suffix = token[-6:].upper()
+    # A pronounceable surname, not hex: with "Dr. Sarah 279C84" llama3.2:3b stored the
+    # person as "Dr. Sarah", so no second entry carried the suffix (LUM-1087).
+    rnd = uuid.uuid4().int
+    suffix = ""
+    for _ in range(3):
+        suffix += "bdfgklmnprstvz"[rnd % 14] + "aeiou"[(rnd // 14) % 5]
+        rnd //= 70
+    suffix = suffix.capitalize()
     person = f"Sarah {suffix}"
     org = f"Meridian {suffix} Corp"
     test_file = inbox_dir / f"{token}.txt"
@@ -169,7 +196,7 @@ def ingested_doc(graph_api, api, inbox_dir):
 class TestFullIngestPipeline:
     def test_document_node_created_and_stamped(self, api, graph_api, ingested_doc):
         """After ingest, graph_projected_at should be stamped, the row filed under
-        the seeded owner (LUM-884), and the graph should hold at least one node."""
+        the seeded owner (LUM-884), and the graph should hold the extracted entry."""
 
         def _projected():
             row = file_index_row(ingested_doc["token"])
@@ -185,11 +212,9 @@ class TestFullIngestPipeline:
             "inbox file must be filed under the seeded owner (INBOX_OWNER_USER_ID)"
         )
 
-        stats = graph_api.get("/graph/stats")
-        assert stats.status_code == 200
-        body = stats.json()
-        assert body.get("available") is True
-        assert body.get("node_count", 0) >= 1
+        _, name = _wait_for_entity(api, ingested_doc["suffix"])
+        ego = _wait_for_graph_entity(graph_api, name, current_user_id(api))
+        assert ego["found"] is True
 
 
 # ---------------------------------------------------------------------------
@@ -199,15 +224,12 @@ class TestFullIngestPipeline:
 
 class TestReconciliationHealsGap:
     def test_backfill_projects_unstamped_rows(self, graph_api):
-        """POST /graph/backfill replays stale rows. After backfill, the
-        reconciliation counters in /graph/stats should reflect the work done."""
+        """POST /graph/backfill replays stale rows; the graph stays available."""
         _start_backfill(graph_api)
 
         time.sleep(5)
 
-        stats = graph_api.get("/graph/stats")
-        assert stats.status_code == 200
-        assert stats.json().get("available") is True
+        assert _graph_available(graph_api)
 
 
 # ---------------------------------------------------------------------------
@@ -227,72 +249,65 @@ class TestSelfHealingSmokeTest:
 
 
 # ---------------------------------------------------------------------------
-# Test 4 — /graph/ego API returns correct shape
+# Test 4 — query_graph ego returns the expected shape
 # ---------------------------------------------------------------------------
 
 
-class TestEgoAPI:
-    def test_ego_returns_correct_shape(self, graph_api, ingested_doc):
-        """GET /graph/ego returns the expected response structure."""
-        entity_name = _wait_for_entity(graph_api, ingested_doc["suffix"])
-        r = graph_api.get("/graph/ego", params={"entity": entity_name})
-        assert r.status_code == 200
-        body = r.json()
+class TestGraphQueryEgo:
+    def test_ego_returns_correct_shape(self, api, graph_api, ingested_doc):
+        """query_graph mode=ego returns found, entity_name and neighbors."""
+        _, entity_name = _wait_for_entity(api, ingested_doc["suffix"])
+        body = _wait_for_graph_entity(graph_api, entity_name, current_user_id(api))
 
-        assert "available" in body
-        assert body["available"] is True
-        assert "nodes" in body
-        assert "edges" in body
-        assert "entity_id" in body
-        assert "entity_name" in body
-        assert "truncated" in body
+        assert body["found"] is True
+        assert body["entity"] == entity_name
+        assert "neighbors" in body
 
-    def test_ego_ignores_user_id_query_param(self, graph_api, ingested_doc):
-        """user_id in query string must be ignored; route uses auth-derived user_id."""
-        entity_name = _wait_for_entity(graph_api, ingested_doc["suffix"])
-        r = graph_api.get(
-            "/graph/ego",
-            params={"entity": entity_name, "user_id": "evil_injected_user"},
+    def test_search_ignores_user_id_query_param(self, api, ingested_doc):
+        """user_id in the query string must be ignored; Core scopes by the signed-in member."""
+        suffix = ingested_doc["suffix"]
+        _wait_for_entity(api, suffix)
+        plain = api.get("/api/v1/kg/search", params={"q": suffix, "limit": 50})
+        evil = api.get(
+            "/api/v1/kg/search",
+            params={"q": suffix, "limit": 50, "user_id": "evil_injected_user"},
         )
-        assert r.status_code == 200
-        body = r.json()
-        assert body.get("available") is True
+        assert plain.status_code == 200
+        assert evil.status_code == 200
+        ids = lambda r: {e["entity_id"] for e in r.json()["entities"]}  # noqa: E731
+        assert ids(evil) == ids(plain)
 
 
 # ---------------------------------------------------------------------------
-# Test 5 — /graph/path returns path or truthful no-path
+# Test 5 — query_graph path returns a path or a truthful no-path
 # ---------------------------------------------------------------------------
 
 
-class TestPathAPI:
-    def test_path_with_known_entities(self, graph_api, ingested_doc):
-        """GET /graph/path returns path_found and correct response structure."""
+class TestGraphQueryPath:
+    def test_path_with_known_entities(self, api, graph_api, ingested_doc):
+        """query_graph mode=path between the two per-run entries answers with a boolean."""
         # The document names a person and an organisation, both carrying the per-run
-        # suffix; extraction should yield two distinct entities.
-        a = _wait_for_entity(graph_api, ingested_doc["suffix"])
-        b = _wait_for_entity(graph_api, ingested_doc["suffix"], exclude=(a,))
-        r = graph_api.get("/graph/path", params={"from_entity": a, "to_entity": b})
-        assert r.status_code == 200
-        body = r.json()
+        # suffix; extraction should yield two distinct entries.
+        _, a = _wait_for_entity(api, ingested_doc["suffix"])
+        _, b = _wait_for_entity(api, ingested_doc["suffix"], exclude=(a,))
+        user_id = current_user_id(api)
+        _wait_for_graph_entity(graph_api, a, user_id)
+        _wait_for_graph_entity(graph_api, b, user_id)
+        body = query_graph(graph_api, mode="path", from_entity=a, to_entity=b, user_id=user_id)
+        assert isinstance(body.get("found"), bool)
 
-        assert "available" in body
-        assert body["available"] is True
-        assert "path_found" in body
-        assert "nodes" in body
-        assert "edges" in body
-
-    def test_path_between_unconnected_entities(self, graph_api):
-        """Path between entities with no connection returns path_found=False gracefully."""
+    def test_path_between_unconnected_entities(self, api, graph_api):
+        """Path between made-up names returns found=False gracefully."""
         fake_a = f"nonexistent_entity_{uuid.uuid4().hex[:8]}"
         fake_b = f"nonexistent_entity_{uuid.uuid4().hex[:8]}"
-        r = graph_api.get(
-            "/graph/path",
-            params={"from_entity": fake_a, "to_entity": fake_b},
+        body = query_graph(
+            graph_api,
+            mode="path",
+            from_entity=fake_a,
+            to_entity=fake_b,
+            user_id=current_user_id(api),
         )
-        assert r.status_code == 200
-        body = r.json()
-        assert body.get("available") is True
-        assert body.get("found") is False or body.get("path_found") is False
+        assert body.get("found") is False
 
 
 # ---------------------------------------------------------------------------
@@ -301,20 +316,28 @@ class TestPathAPI:
 
 
 class TestGracefulDegradation:
-    def test_endpoints_degrade_gracefully_when_graph_absent(self, kg_api):
-        """When graph is unavailable, all viz endpoints return structured JSON, not 500.
+    def test_endpoints_degrade_gracefully_when_graph_absent(self, api, kg_api):
+        """The health route and query_graph answer structured JSON, never a 500.
 
         This test uses the raw kg_api fixture (not graph_api) so it runs
         even when FalkorDB is not configured. If graph IS available, the
         test verifies normal responses instead — both are valid.
         """
-        for endpoint in ["/graph/ego?entity=test", "/graph/stats", "/graph/search?q=test"]:
-            r = kg_api.get(endpoint)
-            assert r.status_code == 200, f"{endpoint} returned {r.status_code}"
-            body = r.json()
-            assert "available" in body or "results" in body, (
-                f"{endpoint} should return structured JSON, got: {body}"
-            )
+        r = kg_api.get("/health")
+        assert r.status_code == 200
+        body = r.json()
+        assert isinstance(body.get("falkordb"), bool)
+        assert isinstance(body.get("postgres"), bool)
+
+        out = query_graph(
+            kg_api,
+            mode="ego",
+            entity=f"nonexistent_entity_{uuid.uuid4().hex[:8]}",
+            user_id=current_user_id(api),
+        )
+        # Graph store present: a structured "not found". Absent: the tool's own
+        # "available: false" answer. Both are structured replies, never a 500.
+        assert out.get("found") is False or out.get("available") is False
 
 
 # ---------------------------------------------------------------------------
@@ -323,10 +346,11 @@ class TestGracefulDegradation:
 
 
 class TestReconciliationIdempotency:
-    def test_double_backfill_is_idempotent(self, graph_api):
-        """Running backfill twice should not create duplicate nodes."""
-        stats_before = graph_api.get("/graph/stats").json()
-        node_count_before = stats_before.get("node_count", 0)
+    def test_double_backfill_is_idempotent(self, api, graph_api, ingested_doc):
+        """Running backfill twice should not create duplicate neighbours or lose any."""
+        user_id = current_user_id(api)
+        _, name = _wait_for_entity(api, ingested_doc["suffix"])
+        before = _wait_for_graph_entity(graph_api, name, user_id)["neighbors"]
 
         _start_backfill(graph_api)
 
@@ -336,12 +360,11 @@ class TestReconciliationIdempotency:
 
         time.sleep(10)
 
-        stats_after = graph_api.get("/graph/stats").json()
-        node_count_after = stats_after.get("node_count", 0)
+        after = query_graph(graph_api, mode="ego", entity=name, user_id=user_id)["neighbors"]
 
-        assert node_count_after >= node_count_before, (
-            "Node count should not decrease after double backfill"
-        )
+        assert len(after) >= len(before), "Neighbours should not decrease after double backfill"
+        names = [n.get("neighbor_name") for n in after]
+        assert len(names) == len(set(names)), f"duplicate neighbour after backfill: {names}"
 
 
 # ---------------------------------------------------------------------------
@@ -350,18 +373,15 @@ class TestReconciliationIdempotency:
 
 
 class TestAuthScoping:
-    def test_user_id_param_is_ignored(self, graph_api):
+    def test_user_id_param_is_ignored(self, api, ingested_doc):
         """Passing user_id in query params must not override auth-derived scoping."""
-        r_normal = graph_api.get("/graph/stats")
-        r_evil = graph_api.get("/graph/stats", params={"user_id": "evil"})
+        suffix = ingested_doc["suffix"]
+        _wait_for_entity(api, suffix)
+        plain = api.get("/api/v1/kg/search", params={"q": suffix, "limit": 50})
+        evil = api.get("/api/v1/kg/search", params={"q": suffix, "limit": 50, "user_id": "evil"})
 
-        assert r_normal.status_code == 200
-        assert r_evil.status_code == 200
-
-        r_ego = graph_api.get(
-            "/graph/ego",
-            params={"entity": "test", "user_id": "evil"},
-        )
-        assert r_ego.status_code == 200
-        body = r_ego.json()
-        assert "available" in body
+        assert plain.status_code == 200
+        assert evil.status_code == 200
+        assert {e["entity_id"] for e in evil.json()["entities"]} == {
+            e["entity_id"] for e in plain.json()["entities"]
+        }

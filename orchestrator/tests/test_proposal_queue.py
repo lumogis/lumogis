@@ -303,30 +303,11 @@ def test_ready_row_is_not_treated_as_deferred(_fake_proposal_store, monkeypatch)
 
 
 # ---------------------------------------------------------------------------
-# LUM-762 — the sweeper flag says what it gates.
-#
-# `ACTION_PROPOSALS_QUEUE_ENABLED` gated a SWEEPER and never gated a queue, which
-# is part of why this module read as a live queue for three releases. Tested as a
-# pure resolver rather than through APScheduler registration: NO test in this tree
-# exercises lifespan job registration for any queue (not batch_queue, not the purge
-# sweeper), so building that harness for an env rename would be disproportionate —
-# and the precedence is the part that can actually be wrong.
+# LUM-762 — the sweeper flag. Tested as a pure resolver rather than through
+# APScheduler registration: NO test in this tree exercises lifespan job registration
+# for any queue (not batch_queue, not the purge sweeper), so building that harness
+# for one flag would be disproportionate.
 # ---------------------------------------------------------------------------
-
-
-def test_sweeper_flag_prefers_the_new_name() -> None:
-    from main import _proposal_sweeper_enabled
-
-    env = {"ACTION_PROPOSALS_SWEEPER_ENABLED": "false", "ACTION_PROPOSALS_QUEUE_ENABLED": "true"}
-    assert _proposal_sweeper_enabled(env) is False
-
-
-def test_sweeper_flag_honours_the_legacy_name(caplog) -> None:
-    from main import _proposal_sweeper_enabled
-
-    with caplog.at_level("WARNING"):
-        assert _proposal_sweeper_enabled({"ACTION_PROPOSALS_QUEUE_ENABLED": "false"}) is False
-    assert any("deprecated" in r.message for r in caplog.records), "must warn, not silently accept"
 
 
 def test_sweeper_flag_defaults_on_and_parses_falsey() -> None:

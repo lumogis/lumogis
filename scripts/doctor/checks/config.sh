@@ -49,11 +49,10 @@ def _load_env_safelist() -> dict:
     """Editable-key safelist for set_env_key detection (LUM-341). Override via
     LUMOGIS_DOCTOR_ENV_SAFELIST_FILE, else shipped manifest, else built-in."""
     fallback = {
-        "EMBEDDING_MODEL": "BAAI/bge-small-en-v1.5",
-        "LUMOGIS_DEFAULT_LLM": "llama3.1:8b",
-        "GRAPH_MODE": "off",
+        "EMBEDDING_MODEL": "nomic-embed-text",
+        "GRAPH_MODE": "disabled",
         "ORCHESTRATOR_HOST_PORT": "8000",
-        "RERANKER_BACKEND": "bge",
+        "RERANKER_BACKEND": "none",
     }
     candidates = []
     override = os.environ.get("LUMOGIS_DOCTOR_ENV_SAFELIST_FILE", "").strip()
@@ -120,7 +119,6 @@ def main() -> int:
                 "Add the key to .env (see .env.example).",
             )
 
-    auth_raw = keys_found.get("AUTH_ENABLED", "false").strip().lower()
     handled_watch_keys: set[str] = set()  # keys whose own row below replaces the generic warn
 
     def _unq(name: str) -> str:
@@ -135,54 +133,49 @@ def main() -> int:
         "the orchestrator says so at start-up)"
     )
 
-    if auth_raw == "true":
-        # LUM-981: with no pinned origin Lumogis accepts the address in the browser.
-        if not _unq("LUMOGIS_PUBLIC_ORIGIN"):
-            row(
-                "config",
-                "LUMOGIS_PUBLIC_ORIGIN",
-                "ok",
-                "LUMOGIS_PUBLIC_ORIGIN is not set; the origin is derived from the address in the browser",
-                "",
-            )
-        if _unq("AUTH_SECRET") in PLACEHOLDERS:
-            handled_watch_keys.add("AUTH_SECRET")
-            row("config", "AUTH_SECRET", "ok", generated_msg.format(name="AUTH_SECRET"), "")
-        # LUM-885: the orchestrator refuses to boot with auth on when its refresh
-        # secret is missing, a placeholder, or equal to AUTH_SECRET. Resolve it
-        # the way auth._refresh_secret() does (first non-empty of the two names).
-        # The entrypoint generates JWT_REFRESH_SECRET when LUMOGIS_JWT_REFRESH_SECRET
-        # is unset and it is missing or a placeholder. Values are never printed.
-        lum_refresh = _unq("LUMOGIS_JWT_REFRESH_SECRET")
-        refresh_resolved = lum_refresh or _unq("JWT_REFRESH_SECRET")
-        access_secret = _unq("AUTH_SECRET")
-        if not lum_refresh and refresh_resolved in PLACEHOLDERS:
-            handled_watch_keys.add("JWT_REFRESH_SECRET")
-            row(
-                "config",
-                "JWT_REFRESH_SECRET",
-                "ok",
-                generated_msg.format(name="JWT_REFRESH_SECRET"),
-                "",
-            )
-        elif refresh_resolved in PLACEHOLDERS or (
-            access_secret and refresh_resolved == access_secret
-        ):
-            handled_watch_keys.add("JWT_REFRESH_SECRET")
-            row(
-                "config",
-                "JWT_REFRESH_SECRET",
-                "error",
-                "AUTH_ENABLED=true needs a refresh secret distinct from AUTH_SECRET; the orchestrator refuses to boot otherwise",
-                "Set JWT_REFRESH_SECRET (or LUMOGIS_JWT_REFRESH_SECRET) to the output of: openssl rand -hex 32",
-            )
-
-    # The credential key is generated in both modes, unless LUMOGIS_CREDENTIAL_KEYS is set.
-    if (
-        _unq("LUMOGIS_CREDENTIAL_KEY") in PLACEHOLDERS
-        and not _unq("LUMOGIS_CREDENTIAL_KEYS")
-        and (auth_raw == "true" or "LUMOGIS_CREDENTIAL_KEY" in keys_found)
+    # LUM-981: with no pinned origin Lumogis accepts the address in the browser.
+    if not _unq("LUMOGIS_PUBLIC_ORIGIN"):
+        row(
+            "config",
+            "LUMOGIS_PUBLIC_ORIGIN",
+            "ok",
+            "LUMOGIS_PUBLIC_ORIGIN is not set; the origin is derived from the address in the browser",
+            "",
+        )
+    if _unq("AUTH_SECRET") in PLACEHOLDERS:
+        handled_watch_keys.add("AUTH_SECRET")
+        row("config", "AUTH_SECRET", "ok", generated_msg.format(name="AUTH_SECRET"), "")
+    # LUM-885: the orchestrator refuses to boot when its refresh
+    # secret is missing, a placeholder, or equal to AUTH_SECRET. Resolve it
+    # the way auth._refresh_secret() does (first non-empty of the two names).
+    # The entrypoint generates JWT_REFRESH_SECRET when LUMOGIS_JWT_REFRESH_SECRET
+    # is unset and it is missing or a placeholder. Values are never printed.
+    lum_refresh = _unq("LUMOGIS_JWT_REFRESH_SECRET")
+    refresh_resolved = lum_refresh or _unq("JWT_REFRESH_SECRET")
+    access_secret = _unq("AUTH_SECRET")
+    if not lum_refresh and refresh_resolved in PLACEHOLDERS:
+        handled_watch_keys.add("JWT_REFRESH_SECRET")
+        row(
+            "config",
+            "JWT_REFRESH_SECRET",
+            "ok",
+            generated_msg.format(name="JWT_REFRESH_SECRET"),
+            "",
+        )
+    elif refresh_resolved in PLACEHOLDERS or (
+        access_secret and refresh_resolved == access_secret
     ):
+        handled_watch_keys.add("JWT_REFRESH_SECRET")
+        row(
+            "config",
+            "JWT_REFRESH_SECRET",
+            "error",
+            "Lumogis needs a refresh secret distinct from AUTH_SECRET; the orchestrator refuses to boot otherwise",
+            "Set JWT_REFRESH_SECRET (or LUMOGIS_JWT_REFRESH_SECRET) to the output of: openssl rand -hex 32",
+        )
+
+    # The credential key is generated too, unless LUMOGIS_CREDENTIAL_KEYS is set.
+    if _unq("LUMOGIS_CREDENTIAL_KEY") in PLACEHOLDERS and not _unq("LUMOGIS_CREDENTIAL_KEYS"):
         handled_watch_keys.add("LUMOGIS_CREDENTIAL_KEY")
         row(
             "config",
@@ -207,8 +200,15 @@ def main() -> int:
                 "Replace placeholder values before production; see orchestrator/docker-entrypoint.sh and .env.example.",
             )
 
-    if "AUTH_ENABLED" in keys_found:
-        row("config", "AUTH_ENABLED", "ok", "AUTH_ENABLED is set (informational)", "")
+    # LUM-31: sign-in is always on. "true" stays in .env for older versions only.
+    if _unq("AUTH_ENABLED") and _unq("AUTH_ENABLED").lower() != "true":
+        row(
+            "config",
+            "AUTH_ENABLED",
+            "ok",
+            "AUTH_ENABLED in .env is ignored; Lumogis always asks for sign-in",
+            "",
+        )
     if "GRAPH_MODE" in keys_found:
         row("config", "GRAPH_MODE", "ok", "GRAPH_MODE is set (informational)", "")
     # LUM-341 — slice-2 .env edits are fully opt-in: only surface missing

@@ -111,6 +111,17 @@ describe("MeNotificationsView", () => {
     quiet_hours_end: null,
   };
 
+  // LUM-1038: the weekly line never goes through ntfy, so its ntfy cell is not changeable.
+  const weeklyRow = {
+    notification_type: "privacy_weekly",
+    tier: "informational",
+    channels: [
+      { channel: "ntfy", enabled: false, effective: false, mutable: false, tier_default: false },
+      { channel: "web_push", enabled: true, effective: true, mutable: true, tier_default: true },
+      { channel: "in_app", enabled: true, effective: true, mutable: true, tier_default: true },
+    ],
+  };
+
   function mockFetch(
     fetchImpl: (input: RequestInfo, init?: RequestInit) => Promise<Response>,
   ) {
@@ -298,6 +309,72 @@ describe("MeNotificationsView", () => {
     await waitFor(() => expect(screen.getByRole("checkbox", { name: "Signal received — ntfy" })).toBeInTheDocument());
     fireEvent.click(screen.getByRole("checkbox", { name: "Signal received — ntfy" }));
     await waitFor(() => expect(patched).toBe(true));
+  });
+
+  it("LUM-1038: the weekly line has a plain label and a fixed ntfy cell", async () => {
+    const withWeekly = { ...samplePrefs, types: [...samplePrefs.types, weeklyRow] };
+    const fetchImpl = vi.fn(async (input: RequestInfo) => {
+      const u = String(input);
+      if (u.includes("/api/v1/auth/me")) return jsonResponse(200, user);
+      if (u.includes("/api/v1/me/notification-preferences")) return jsonResponse(200, withWeekly);
+      if (u.includes("/api/v1/notifications/vapid-public-key")) {
+        return jsonResponse(503, { detail: { error: "webpush_not_configured" } });
+      }
+      if (/\/api\/v1\/notifications\/subscriptions$/.test(u)) return jsonResponse(200, { subscriptions: [] });
+      if (u.includes("/api/v1/me/notifications")) return jsonResponse(200, samplePayload);
+      return jsonResponse(404, {});
+    });
+    const store = new AccessTokenStore();
+    const client = new ApiClient({ tokens: store, fetchImpl: fetchImpl as unknown as typeof fetch });
+    render(
+      <AuthProvider client={client} tokens={store} skipRefreshOnMount>
+        <MeNotificationsView />
+      </AuthProvider>,
+    );
+    const ntfy = await screen.findByRole("checkbox", { name: "What went online (weekly) — ntfy" });
+    expect(ntfy).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByRole("checkbox", { name: "What went online (weekly) — Browser" })).not.toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
+  });
+
+  it("W4: no speaker card, and speaker_request is labelled as admins only", async () => {
+    const speakerRow = {
+      notification_type: "speaker_request",
+      tier: "actionable",
+      channels: [
+        { channel: "ntfy", enabled: true, effective: true, mutable: true, tier_default: true },
+        { channel: "web_push", enabled: true, effective: true, mutable: true, tier_default: true },
+        { channel: "in_app", enabled: true, effective: true, mutable: true, tier_default: true },
+      ],
+    };
+    const withSpeaker = { ...samplePrefs, types: [...samplePrefs.types, speakerRow] };
+    const calls: string[] = [];
+    const fetchImpl = vi.fn(async (input: RequestInfo) => {
+      const u = String(input);
+      calls.push(u);
+      if (u.includes("/api/v1/auth/me")) return jsonResponse(200, user);
+      if (u.includes("/api/v1/me/notification-preferences")) return jsonResponse(200, withSpeaker);
+      if (u.includes("/api/v1/notifications/vapid-public-key")) {
+        return jsonResponse(503, { detail: { error: "webpush_not_configured" } });
+      }
+      if (/\/api\/v1\/notifications\/subscriptions$/.test(u)) return jsonResponse(200, { subscriptions: [] });
+      if (u.includes("/api/v1/me/notifications")) return jsonResponse(200, samplePayload);
+      return jsonResponse(404, {});
+    });
+    const store = new AccessTokenStore();
+    const client = new ApiClient({ tokens: store, fetchImpl: fetchImpl as unknown as typeof fetch });
+    render(
+      <AuthProvider client={client} tokens={store} skipRefreshOnMount>
+        <MeNotificationsView />
+      </AuthProvider>,
+    );
+    expect(await screen.findByRole("checkbox", { name: "Speaker approvals (admins only) — ntfy" })).toBeInTheDocument();
+    expect(screen.queryByText("Speaker hand-offs and approvals")).toBeNull();
+    expect(screen.queryByText(/read personal answers aloud/i)).toBeNull();
+    expect(screen.queryByText(/questions from speakers/i)).toBeNull();
+    expect(calls.some((u) => u.includes("speaker-prefs"))).toBe(false);
   });
 
   it("out-of-tier cell disabled with explanation", async () => {

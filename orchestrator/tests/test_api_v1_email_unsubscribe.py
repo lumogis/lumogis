@@ -10,7 +10,10 @@ limiter is its own bucket rather than sharing the LLM budget.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from routes.api_v1 import email_unsubscribe as route_mod
 
@@ -69,6 +72,10 @@ class _Store:
                     i += 1
             return dict(row)
         return None
+
+    @contextmanager
+    def transaction(self):
+        yield
 
     def fetch_all(self, q, params=None):
         ql = " ".join((q or "").lower().split())
@@ -316,6 +323,68 @@ def test_rules_bucket_is_isolated_from_the_draft_bucket(client):
     for i in range(route_mod._RULES_LIMIT + 2):
         c.post("/api/v1/email/sender-rules", json={"source_id": _SID, "from_addr": f"b{i}@x.com"})
     assert all(len(q) == 0 for q in email_send._draft_calls.values())
+
+
+# --------------------------------------------------------------------------- #
+# hidden mail of a removed mailbox (LUM-824)
+# --------------------------------------------------------------------------- #
+@pytest.fixture
+def hidden(client, monkeypatch):
+    """What the service was asked to show; the SQL is tested live elsewhere."""
+    asked: list[tuple[str, str]] = []
+
+    def show(user_id, source_id):
+        asked.append((user_id, source_id))
+        return 3 if source_id == _SID else 0
+
+    row = {"source_id": _SID, "name": "Mail", "count": 3, "removed": True}
+    monkeypatch.setattr(email_sender_rules, "show_mail_of_removed_mailbox", show)
+    monkeypatch.setattr(
+        email_sender_rules, "hidden_mail", lambda user_id: [row] if user_id == _UID else []
+    )
+    return client[0], asked
+
+
+def test_lists_and_shows_hidden_mail_for_the_signed_in_person(hidden):
+    c, asked = hidden
+    assert c.get("/api/v1/email/hidden-mail").json() == {
+        "mailboxes": [{"source_id": _SID, "name": "Mail", "count": 3, "removed": True}]
+    }
+    r = c.post("/api/v1/email/hidden-mail/show", json={"source_id": _SID})
+    assert (r.status_code, r.json()) == (200, {"shown": 3})
+    assert asked == [(_UID, _SID)]
+
+
+def test_showing_hidden_mail_404s_when_there_is_none_and_refuses_extra_fields(hidden):
+    c, _ = hidden
+    url = "/api/v1/email/hidden-mail/show"
+    assert c.post(url, json={"source_id": "other"}).status_code == 404
+    assert c.post(url, json={"source_id": _SID, "user_id": "user-B"}).status_code == 422
+
+
+def test_showing_hidden_mail_is_rate_limited(hidden):
+    c, _ = hidden
+    url = "/api/v1/email/hidden-mail/show"
+    codes = [
+        c.post(url, json={"source_id": _SID}).status_code for _ in range(route_mod._RULES_LIMIT + 1)
+    ]
+    assert codes == [200] * route_mod._RULES_LIMIT + [429]
+
+
+def test_showing_hidden_mail_refuses_a_cross_site_request(hidden, monkeypatch):
+    _, asked = hidden
+    monkeypatch.setattr("auth.auth_enabled", lambda: True)
+    # The router alone: the full app's sign-in check would answer 401 first.
+    app = FastAPI()
+    app.include_router(route_mod.router)
+    app.dependency_overrides[route_mod.require_user] = lambda: None
+    r = TestClient(app).post(
+        "/api/v1/email/hidden-mail/show",
+        json={"source_id": _SID},
+        headers={"Origin": "https://evil.example"},
+    )
+    assert r.status_code == 403
+    assert asked == []
 
 
 # --------------------------------------------------------------------------- #

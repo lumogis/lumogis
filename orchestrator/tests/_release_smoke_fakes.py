@@ -178,6 +178,8 @@ class FakeCore:
                     )
                 )
                 self.send_response(status)
+                if isinstance(payload, bytes):  # an audio answer (LUM-1042 /voice/speak)
+                    self.send_header("Content-Type", "audio/mpeg")
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)

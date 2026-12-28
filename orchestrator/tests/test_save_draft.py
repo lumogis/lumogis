@@ -82,7 +82,7 @@ class _FakeStore:
         ql = (q or "").lower()
         if "select url from signals" in ql:
             return {"url": self.signal["url"]}
-        if "from_addr, title from signals" in ql:
+        if "from_addr, reply_to, title, email_message_id from signals" in ql:
             return {"from_addr": self.signal["from_addr"], "title": self.signal["title"]}
         return None
 
@@ -200,6 +200,12 @@ def test_save_draft_input_accepts_reply_and_compose():
     smtp_send.EmailSaveDraftInput.model_validate({"signal_id": "s", "body": "b"})
     smtp_send.EmailSaveDraftInput.model_validate(
         {"source_id": _SID, "to": ["a@x.com"], "subject": "s", "body": "b"}
+    )
+
+
+def test_save_draft_input_accepts_an_empty_subject():
+    smtp_send.EmailSaveDraftInput.model_validate(
+        {"source_id": _SID, "to": ["a@x.com"], "subject": "", "body": "b"}
     )
 
 

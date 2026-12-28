@@ -7,7 +7,7 @@
 // restored from a backup) would still be served, and turning it into an <a
 // href> is precisely the published stored-XSS technique (CVE-2025-68673).
 
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ApiClient } from "../../../src/api/client";
@@ -192,9 +192,64 @@ describe("SubscriptionsView", () => {
     expect(await screen.findByRole("button", { name: "Hide future mail" })).toBeInTheDocument();
 
     rerender(view(makeClient([row({ suppressed_as: "hide" })])));
-    // "Stop hiding", never "Restore" — clearing a rule is go-forward only.
+    // "Stop hiding", never "Restore" — mail hidden before it was kept can't return.
     expect(await screen.findByRole("button", { name: "Stop hiding" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /restore/i })).toBeNull();
+  });
+
+  it("says what hiding does to search before setting the rule", async () => {
+    const client = makeClient([row()]);
+    render(view(client));
+    fireEvent.click(await screen.findByRole("button", { name: "Hide future mail" }));
+
+    const dialog = await screen.findByRole("alertdialog", {
+      name: "Hide future mail from Retailer?",
+    });
+    expect(dialog).toHaveTextContent(/Search still finds it/);
+    expect(dialog).toHaveTextContent(/that mail comes back/);
+    expect(client.postJson).not.toHaveBeenCalled();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Hide future mail" }));
+    await waitFor(() =>
+      expect(client.postJson).toHaveBeenCalledWith(
+        "/api/v1/email/sender-rules",
+        { source_id: SRC, from_addr: "news@retailer.example", action: "hide" },
+        expect.anything(),
+      ),
+    );
+  });
+
+  it("sets no rule when the hide confirmation is cancelled", async () => {
+    const client = makeClient([row()]);
+    render(view(client));
+    fireEvent.click(await screen.findByRole("button", { name: "Hide future mail" }));
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(client.postJson).not.toHaveBeenCalled();
+  });
+
+  it("repeats the search consequence on a hidden sender only", async () => {
+    render(
+      view(
+        makeClient([
+          row({ from_addr: "a@x.com", from_display: "A", suppressed_as: "hide" }),
+          row({ from_addr: "b@x.com", from_display: "B" }),
+        ]),
+      ),
+    );
+    await screen.findByText("A");
+    const notes = screen.getAllByTestId("hidden-sender-note");
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toHaveTextContent(/Search still finds it/);
+  });
+
+  it("says on Stop hiding that the kept mail is back", async () => {
+    const client = makeClient([row({ suppressed_as: "hide" })]);
+    render(view(client));
+    fireEvent.click(await screen.findByRole("button", { name: "Stop hiding" }));
+    expect(await screen.findByText(/shows up again, including mail Lumogis kept/)).toBeInTheDocument();
+    expect(client.delete).toHaveBeenCalledTimes(1);
   });
 
   it("shows an empty state rather than a blank panel", async () => {

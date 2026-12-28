@@ -37,6 +37,7 @@ from dataclasses import dataclass
 from dataclasses import field
 from email.message import EmailMessage
 from email.utils import formatdate
+from email.utils import getaddresses
 from email.utils import make_msgid
 from email.utils import parseaddr
 from typing import Iterable
@@ -44,6 +45,7 @@ from typing import Optional
 
 from actions.errors import PermanentActionError
 from services.egress_guard import EgressBlockedError
+from services.send_outcome import NO_ANSWER_ERROR
 
 _log = logging.getLogger(__name__)
 
@@ -77,6 +79,12 @@ class SendResult:
 
 # Bounded — an outbound submission must never hang a worker thread indefinitely.
 _SEND_TIMEOUT_SECONDS = 30.0
+
+
+def reads_as(header: str, wanted: list[str]) -> bool:
+    """True when the header is read, as ``send_message`` reads it, as these addresses."""
+    read = [address for _, address in getaddresses([header])]
+    return [a.lower() for a in read] == [a.lower() for a in wanted]
 
 
 class SmtpSender:
@@ -188,6 +196,13 @@ class SmtpSender:
         if references:
             msg["References"] = references
         msg.set_content(body)
+        # The recipients are read back from the headers, as `send_message` reads
+        # them: an address that reads as something else must not be sent to.
+        for name, wanted in (("To", to_list), ("Cc", cc_list), ("Bcc", bcc_list)):
+            if wanted and not reads_as(msg[name], wanted):
+                raise PermanentActionError(
+                    "bad_recipient", f"a {name} address can't be used as it is written"
+                )
 
         parts = list(attachments)
         if parts:
@@ -219,6 +234,10 @@ class SmtpSender:
         so the handler records the sent-log for the accepted set and then
         surfaces the partial failure (plan §Error handling contract).
 
+        A lost line, a timeout or a reply without a 4xx or 5xx code (other than
+        success) while the message is being sent raises ``no_answer``: the server
+        may have taken it.
+
         ``auth_type="xoauth2"`` (LUM-686) authenticates with ``AUTH XOAUTH2`` and
         the reused OAuth ``access_token`` instead of ``smtp.login``.
         """
@@ -231,7 +250,21 @@ class SmtpSender:
                     self._authenticate(smtp, username, app_password, auth_type, access_token)
                     # send_message returns a dict of refused recipients; it only
                     # RAISES SMTPRecipientsRefused when EVERY recipient is refused.
-                    refused = smtp.send_message(msg) or {}
+                    try:
+                        refused = smtp.send_message(msg) or {}
+                    # The line dropped or the server said nothing: it may have the
+                    # mail. SMTPException is an OSError, so the order matters.
+                    except smtplib.SMTPServerDisconnected as exc:
+                        raise PermanentActionError("no_answer", NO_ANSWER_ERROR) from exc
+                    # A garbled reply, or one without a code, is no answer either.
+                    except smtplib.SMTPResponseException as exc:
+                        if 400 <= exc.smtp_code <= 599:
+                            raise
+                        raise PermanentActionError("no_answer", NO_ANSWER_ERROR) from exc
+                    except smtplib.SMTPException:  # an answer: handled below
+                        raise
+                    except OSError as exc:
+                        raise PermanentActionError("no_answer", NO_ANSWER_ERROR) from exc
                 finally:
                     try:
                         smtp.quit()

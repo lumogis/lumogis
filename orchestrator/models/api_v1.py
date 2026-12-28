@@ -25,6 +25,7 @@ the OpenAPI snapshot has a stable schema component named ``AuditEntry``
 
 from __future__ import annotations
 
+from datetime import date
 from datetime import datetime
 from enum import Enum
 from typing import Annotated
@@ -75,6 +76,62 @@ class DocumentCitationDTO(BaseModel):
     # LUM-972: the page(s) the cited chunk came from (1-based; absent when unknown).
     page_start: int | None = None
     page_end: int | None = None
+    # LUM-1037: whose file this is, for the reader; never stored. None = not counted.
+    whose: Literal["yours", "household"] | None = None
+
+
+ChatRouteReason = Literal[
+    "local_first",
+    "too_long_for_local",
+    "kept_local:email",
+    "kept_local:photo",
+    "kept_local:history",
+    "kept_local:memory",
+    "kept_local:unlabelled",
+    "kept_local:money",
+    "kept_local:id_document",
+    "ask_online",
+    "named_model",
+    "local_only_policy",
+    "no_cloud_model",
+    "privacy_fallback",
+    "approved_cleaned",
+]
+
+
+class ChatRouteDTO(BaseModel):
+    """LUM-878: where an answer was made. No text, paths or ids."""
+
+    model_config = _RES
+    # ``cleaned`` (LUM-1126): online, as text with names and numbers hidden that was approved.
+    path: Literal["local", "cloud", "cleaned"]
+    # True when the member chose Auto (``model`` is then the model Auto used).
+    auto: bool
+    # The model that answered (after any privacy fallback).
+    model: str
+    reasons: List[ChatRouteReason]
+    # A piece Auto keeps on this computer (a filed email, a photo, ...) went online raw,
+    # by the member's own choice of model.
+    kept_local_sent: bool
+    # LUM-1126: names and numbers hidden in the text that was sent (``cleaned`` only).
+    hidden_items: int = 0
+
+
+class EntryRefDTO(BaseModel):
+    """LUM-1037: a name in an answer that links to an entry the reader can open."""
+
+    model_config = _RES
+    entity_id: str
+    text: str = Field(max_length=200)
+
+
+class WebSourceDTO(BaseModel):
+    """A web page whose text reached the model on a searched turn (LUM-56)."""
+
+    model_config = _RES
+    url: str = Field(max_length=2048)
+    title: str = Field(max_length=200)
+    host: str = Field(max_length=253)
 
 
 class LumogisChatExtensions(BaseModel):
@@ -86,6 +143,15 @@ class LumogisChatExtensions(BaseModel):
     conversation: dict | None = None
     # LUM-1017: what this turn did with each attachment it carried (current turn only).
     attachments: List[ChatAttachmentTurnInfo] | None = None
+    # LUM-878: where this answer was made (Lumogis Web route; the SSE first chunk carries
+    # the same object).
+    route: ChatRouteDTO | None = None
+    # LUM-1037: names of entries the asker can see, found in the finished answer (non-stream
+    # responses of a saved turn; the SSE sends the same list on its last model-side chunk).
+    entities: List[EntryRefDTO] | None = None
+    # LUM-56: the web pages whose text reached the model (a searched turn only; ``None``
+    # when empty). The SSE first chunk carries the same list.
+    web_sources: List[WebSourceDTO] | None = None
 
 
 class ChatCompletionRequest(BaseModel):
@@ -93,7 +159,14 @@ class ChatCompletionRequest(BaseModel):
     model: str = Field(default="claude", max_length=64)
     messages: List[ChatMessageDTO] = Field(min_length=1, max_length=200)
     stream: bool = True
-    document_id: int | None = None
+    document_id: int | None = Field(
+        default=None,
+        description=(
+            "Retired. A request that sets it is refused with 422 document_chat_removed; "
+            "attach the document with POST /api/v1/chat/attachments/library and send its "
+            "attachment id instead."
+        ),
+    )
     # LUM-994 — save this turn in the chat ``conversation_id``. UUID strings, the
     # route validates them. ``user_message_id`` is required with ``conversation_id``;
     # ``after_message_id`` (the last saved message the client had) is the stale-view
@@ -111,6 +184,21 @@ class ChatCompletionRequest(BaseModel):
     # /chat/attachments``). Needs ``conversation_id``; each item is a UUID, and the route
     # validates them and rejects duplicates.
     attachment_ids: list[str] = Field(default_factory=list, max_length=10)
+    # LUM-878 — "Ask online": answer this Auto turn through the online model. Only with
+    # ``model: "auto"`` (422 ``route_hint_requires_auto`` otherwise); ignored when the
+    # member or the household is local only.
+    route_hint: Literal["cloud"] | None = None
+    # LUM-1040 — file a NEW saved chat in this project (a UUID of a project the member can
+    # see). Needs ``conversation_id``; an existing chat keeps its stored project.
+    project_id: str | None = Field(default=None, max_length=36)
+    # LUM-56 — search the web for this message. Per message sent while the chat's toggle is
+    # on; ignored when web search is off or the member's privacy level does not allow online
+    # lookups (the answer then shows a not-run step), never a 4xx because of web search's
+    # state. A real boolean: "yes" and 1 are refused (422), like the other consent flags.
+    web_search: bool = Field(default=False, strict=True)
+    # LUM-1042 — the member is talking (voice mode): Core asks for a short spoken-style answer.
+    # Saved like any turn. A real boolean: "yes" and 1 are refused (422).
+    voice: bool = Field(default=False, strict=True)
 
 
 class ChatCompletionResponse(BaseModel):
@@ -122,6 +210,148 @@ class ChatCompletionResponse(BaseModel):
     message: ChatMessageDTO
     finished_at: datetime
     lumogis: LumogisChatExtensions | None = None
+
+
+CleanedStayHomeReason = Literal[
+    "health",
+    "money_paper",
+    "id_document",
+    "too_long",
+    "no_online_model",
+    "cleaner_off",
+    "cleaner_unavailable",
+    "cleaner_busy",
+    "names_unavailable",
+    "labels_unavailable",
+    "check_failed",
+]
+
+
+class CleanedQuestionRequest(BaseModel):
+    """LUM-1126: ask for a preview of a question with names and numbers hidden.
+
+    Exactly one of ``question`` (a new one) and ``question_message_id`` (a saved question of
+    ``conversation_id``, asked again online). For a chat that is not saved send its turns in
+    ``history`` and one ``temporary_chat_id`` (a UUID) for the whole chat, so that a person
+    keeps the same label. For a saved chat Core reads the turns itself.
+    """
+
+    model_config = _REQ
+    model: str = Field(default="auto", max_length=64)
+    question: str | None = Field(default=None, min_length=1, max_length=100_000)
+    question_message_id: str | None = Field(default=None, max_length=36)
+    conversation_id: str | None = Field(default=None, max_length=36)
+    temporary_chat_id: str | None = Field(default=None, max_length=36)
+    history: List[ChatMessageDTO] = Field(default_factory=list, max_length=200)
+    attachment_ids: list[str] = Field(default_factory=list, max_length=10)
+
+
+class CleanedPart(BaseModel):
+    """One part of the text, as it would be sent. ``source`` is shown to the member only."""
+
+    model_config = _RES
+    id: str
+    kind: Literal["earlier", "extract", "question"]
+    role: Literal["user", "assistant"]
+    source: str | None = None
+    text: str
+
+
+class CleanedItem(BaseModel):
+    """A hidden (or shown again) name or number and what is behind it."""
+
+    model_config = _RES
+    label: str
+    value: str
+    type: str
+    # Hidden only to be safe.
+    unsure: bool
+    # False for ID, bank and card numbers: they never go online.
+    can_show: bool
+    shown: bool
+
+
+class CleanedLeftOut(BaseModel):
+    """An earlier turn or a passage that stays at home, and why."""
+
+    model_config = _RES
+    kind: Literal["earlier", "extract"]
+    reason: Literal["health", "money_paper", "id_document", "photo", "unsure"]
+    source: str | None = None
+
+
+class CleanedPreview(BaseModel):
+    """Exactly what would be sent (``system`` and ``text``). ``digest`` approves it."""
+
+    model_config = _RES
+    id: str
+    model: str
+    digest: str
+    system: str
+    text: str
+    hidden_items: int
+    expires_in_s: int
+    parts: list[CleanedPart]
+    items: list[CleanedItem]
+
+
+class CleanedQuestionResponse(BaseModel):
+    """``ready`` with a preview, or ``stays_home`` with a reason and nothing sent."""
+
+    model_config = _RES
+    state: Literal["ready", "stays_home"]
+    reason: CleanedStayHomeReason | None = None
+    left_out: list[CleanedLeftOut] = Field(default_factory=list)
+    preview: CleanedPreview | None = None
+
+
+class CleanedChange(BaseModel):
+    """The member's choices, always the whole wanted state (an empty list undoes)."""
+
+    model_config = _REQ
+    show: list[Annotated[str, Field(max_length=40)]] = Field(default_factory=list, max_length=500)
+    hide: list[Annotated[str, Field(min_length=1, max_length=200)]] = Field(
+        default_factory=list, max_length=200
+    )
+    remove: list[Annotated[str, Field(max_length=40)]] = Field(default_factory=list, max_length=50)
+
+
+class CleanedSend(BaseModel):
+    """Approve the preview with this ``digest`` and send it.
+
+    A saved chat needs a new ``user_message_id`` and, once it has messages,
+    ``after_message_id``, like ``POST /chat/completions``.
+    """
+
+    model_config = _REQ
+    digest: str = Field(pattern="^[0-9a-f]{64}$")
+    user_message_id: str | None = Field(default=None, max_length=36)
+    after_message_id: str | None = Field(default=None, max_length=36)
+
+
+class CleanedSentItem(BaseModel):
+    model_config = _RES
+    label: str
+    value: str
+    type: str
+
+
+class CleanedSentResponse(BaseModel):
+    """What one answer sent online, for its owner only."""
+
+    model_config = _RES
+    model: str
+    sent_at: datetime
+    system: str
+    text: str
+    items: list[CleanedSentItem]
+
+
+class HiddenNames(BaseModel):
+    """``GET`` and ``PUT /api/v1/hidden-names``: one person per line, other names after commas."""
+
+    model_config = _REQ
+    names: list[str]
 
 
 class ChatFollowUpsRequest(BaseModel):
@@ -169,6 +399,10 @@ class ModelDescriptor(BaseModel):
     # LUM-1017. True when Core can send this model an image (``models.yaml`` ``vision`` key, or
     # Ollama's own ``capabilities`` for a pulled model). Lumogis Web may offer photos on it.
     accepts_images: bool = False
+    # LUM-1047. ``models.yaml`` ``subscription: true``: reached through a subscription plan, not
+    # per-token. Lumogis Web groups it under "Subscription". Display only; not an availability or
+    # privacy signal.
+    subscription: bool = False
 
 
 class ModelsResponse(BaseModel):
@@ -181,6 +415,16 @@ class ModelsResponse(BaseModel):
         default=None,
         description="The household default model for new chats; null when no model is configured.",
     )
+    # LUM-878: "Ask online" can be offered under a local Auto answer (cloud allowed for
+    # this member and an online model usable).
+    auto_can_go_online: bool = False
+    # "small": the home runs on the small model. "slow" (admins): this computer no longer
+    # has what the standard model needs.
+    model_notice: Literal["small", "slow"] | None = None
+    # LUM-1126: online models that can be asked with a preview (names and numbers hidden, text
+    # approved). Empty when that is switched off, not allowed at the member's level, or the
+    # text cleaner is off.
+    cleaned_models: List[str] = Field(default_factory=list)
 
 
 class HouseholdDefaultModelRequest(BaseModel):
@@ -196,16 +440,38 @@ class HouseholdDefaultModelResponse(BaseModel):
 # ── Memory / search ──────────────────────────────────────────────────
 
 
+class TextSpan(BaseModel):
+    """A highlighted part of a text: Unicode code-point offsets, end exclusive."""
+
+    model_config = _RES
+    # The descriptions land in the OpenAPI document, so other clients see the unit.
+    start: int = Field(ge=0, description="Unicode code-point offset (not UTF-16 units), inclusive.")
+    end: int = Field(ge=0, description="Unicode code-point offset (not UTF-16 units), exclusive.")
+
+
 class MemorySearchHit(BaseModel):
     model_config = _RES
     id: str
     score: float
     title: Optional[str] = None
+    # Raw passage text (Markdown kept), at most 2,000 characters. Clients show `excerpt`
+    # and keep `snippet` for the full passage.
     snippet: str = Field(max_length=2_000)
     source: Optional[str] = None
     created_at: Optional[datetime] = None
     scope: Literal["personal", "shared", "system"] = "personal"
     owner_user_id: Optional[str] = None
+    excerpt: str = Field(
+        default="",
+        description=(
+            "Plain text (Markdown removed): a window of snippet around the searched words, "
+            "at most 160 code points plus a leading and trailing '…' when cut. Empty when "
+            "the server could not make one."
+        ),
+    )
+    highlights: list[TextSpan] = Field(
+        default_factory=list, description="Where the searched words are in excerpt."
+    )
 
 
 class MemorySearchResponse(BaseModel):
@@ -260,19 +526,6 @@ class EntityCard(BaseModel):
     @property
     def is_shared(self) -> bool:
         return self.share_status == "shared"
-
-
-class RelatedEntity(BaseModel):
-    model_config = _RES
-    entity_id: str
-    name: str
-    relation: str
-    weight: Optional[float] = None
-
-
-class RelatedEntitiesResponse(BaseModel):
-    model_config = _RES
-    related: List[RelatedEntity]
 
 
 class EntitySearchResponse(BaseModel):
@@ -349,6 +602,51 @@ class EntityMentionsResponse(BaseModel):
     total: int
 
 
+# Kinds of item that can connect two entries. AI-tool additions are not items a
+# member can open, so they never connect entries (LUM-196).
+ConnectionItemKind = Literal["document", "chat", "note"]
+
+
+class EntityConnectionCounts(BaseModel):
+    model_config = _RES
+    document: int = 0
+    chat: int = 0
+    # Notes are owner-only items, and both entries' relations on a note belong to
+    # the note's owner, so this is 0 unless the viewer owns the head entry.
+    note: int = 0
+
+
+class EntityConnectionExample(BaseModel):
+    model_config = _RES
+    kind: ConnectionItemKind
+    ref_id: str  # file_index.id / session_id / captures.id the VIEWER can open
+    title: str  # <= 120 chars, same as "Mentioned in"
+    # When Lumogis recorded both entries on this item: the later of the two
+    # entity_relations.created_at. Not the item's own date (a re-import moves it).
+    shared_at: datetime
+
+
+class EntityConnection(BaseModel):
+    model_config = _RES
+    # The row the viewer sees and Web links to: for the owner, their own source
+    # row even when a household copy exists; for anyone else, the household copy.
+    entity_id: str
+    name: str
+    type: Optional[str] = None  # raw entity_type
+    kind: EntityKind
+    shared: EntityConnectionCounts
+    total_shared: int  # distinct items, = sum of shared
+    last_shared_at: Optional[datetime] = None  # max(shared_at) over the shared items
+    examples: List[EntityConnectionExample]  # <= 3, by shared_at newest first
+
+
+class EntityConnectionsResponse(BaseModel):
+    model_config = _RES
+    connections: List[EntityConnection]
+    total: int  # connections before the cap
+    truncated: bool  # total > len(connections)
+
+
 _EntityAlias = Annotated[str, Field(min_length=1, max_length=256)]
 
 
@@ -368,7 +666,9 @@ class EntityEditRequest(BaseModel):
     model_config = _REQ
     name: Optional[str] = Field(default=None, min_length=1, max_length=256)
     aliases_add: List[_EntityAlias] = Field(default_factory=list, max_length=50)
-    aliases_remove: List[_EntityAlias] = Field(default_factory=list, max_length=50)
+    # Removals are bounded by what is stored; an entry can hold more than 50 other
+    # names after a merge (LUM-1024).
+    aliases_remove: List[_EntityAlias] = Field(default_factory=list, max_length=1000)
     entity_type: Optional[str] = Field(default=None, min_length=1, max_length=32)
     version: int = Field(ge=1)
 
@@ -642,15 +942,36 @@ class AdminSharedItem(BaseModel):
     """
 
     model_config = _RES
-    resource_type: Literal["notes", "audio_memos", "sessions", "files", "entities", "signals"]
+    resource_type: Literal[
+        "notes", "audio_memos", "sessions", "files", "entities", "signals", "projects"
+    ]
     resource_id: str
     source_owner_id: Optional[str] = None
     label: Optional[str] = None
+    #: The member who shared it was deleted (LUM-188): there is no private original, so
+    #: unsharing deletes the item for good.
+    owner_deleted: bool = False
+    #: An admin can give the item to another member (only items of a deleted member).
+    can_transfer: bool = False
 
 
 class AdminSharedItemsResponse(BaseModel):
     model_config = _RES
     items: List[AdminSharedItem]
+
+
+class AdminTransferRequest(BaseModel):
+    """The member who gets a deleted member's shared item (LUM-188)."""
+
+    model_config = ConfigDict(extra="forbid")
+    user_id: str = Field(min_length=1, max_length=200)
+
+
+class AdminTransferResult(BaseModel):
+    model_config = _RES
+    resource_type: str
+    resource_id: str
+    new_owner_id: str
 
 
 class AdminUnshareResult(BaseModel):
@@ -708,6 +1029,17 @@ class WebPushSubscriptionInput(BaseModel):
         default=None,
         description="Optional; omit to use defaults (true/new insert).",
     )
+
+
+class WebPushSubscriptionEndpoint(BaseModel):
+    """``DELETE …/notifications/subscriptions`` — the browser's own endpoint.
+
+    In the body, never the address: the endpoint is a delivery secret and would
+    end up in access logs. Same type as ``subscribe``, so both normalise alike.
+    """
+
+    model_config = _REQ
+    endpoint: AnyHttpUrl
 
 
 class WebPushSubscriptionCreated(BaseModel):
@@ -802,6 +1134,11 @@ class CaptureCreateRequest(BaseModel):
         description="Client-generated UUID for idempotent replay (local_capture_id).",
     )
     tags: _TagList = None
+    destination: Literal["personal", "family"] = Field(
+        default="personal",
+        description="'family' shares the note with the household as soon as it has words. "
+        "Ignored when the request replays an earlier create.",
+    )
 
     @model_validator(mode="after")
     def _cap_tag_count(self) -> "CaptureCreateRequest":
@@ -877,6 +1214,53 @@ class CaptureTranscriptSummary(BaseModel):
 LearnStatus = Literal["never", "learning", "learned", "changed", "failed"]
 
 
+LinkState = Literal["waiting", "read", "not_read"]
+# One vocabulary, six copies (page_quality.Reason, link_reader.ReadReason, this Literal, the
+# SQL CHECK in 106-capture-links.sql, noteLinkWords.reasonSentence keys, and captures.RETRYABLE
+# a subset of it): test_reason_vocabulary_parity keeps them equal.
+LinkReason = Literal[
+    "privacy_level",
+    "refused",
+    "unreachable",
+    "too_large",
+    "not_a_page",
+    "bot_challenge",
+    "login_wall",
+    "cookie_wall",
+    "error_page",
+    "needs_javascript",
+    "too_little_text",
+    "busy",
+    "failed",
+    "private_link",
+]
+
+
+class CaptureLinkSummary(BaseModel):
+    """One link saved in a note and what Core made of the page behind it (LUM-1102).
+
+    ``can_retry`` is computed by the server; clients show "Read the page" only when it
+    is true and must not work it out themselves. Page text is never in an API response.
+    """
+
+    model_config = _RES
+    id: str
+    url: str = Field(max_length=2048)
+    state: LinkState
+    reason: Optional[LinkReason] = None  # set only when state == "not_read"
+    page_title: Optional[str] = Field(default=None, max_length=300)
+    page_site: Optional[str] = Field(default=None, max_length=200)
+    page_published: Optional[date] = None
+    can_retry: bool = False
+
+
+class CaptureLinksReadResponse(BaseModel):
+    """Answer to ``POST /api/v1/captures/{id}/links/{link_id}/read``."""
+
+    model_config = _RES
+    status: Literal["queued", "nothing_to_read", "privacy_level"]
+
+
 class CaptureDetail(BaseModel):
     """Full capture row with nested attachment and transcript summaries.
 
@@ -912,6 +1296,10 @@ class CaptureDetail(BaseModel):
     learned_at: Optional[datetime] = None  # last successful Learn
     attachments: List[CaptureAttachmentSummary] = []
     transcripts: List[CaptureTranscriptSummary] = []
+    # LUM-1102: the links the note holds (at most three) and what became of their pages.
+    links: List[CaptureLinkSummary] = []
+    # A ``note_links`` job for this note is pending or running; clients poll on it.
+    links_pending: bool = False
 
 
 class CaptureListItem(BaseModel):
@@ -932,6 +1320,10 @@ class CaptureListItem(BaseModel):
     learned: bool = False  # learned at least once; "changed" shows on the note only
     attachment_count: int = 0
     transcript_count: int = 0
+    # LUM-1102: the first read link's page title, and a quiet mark when no link was read
+    # and one failed for a reason other than the privacy level.
+    link_page_title: Optional[str] = None
+    link_not_read: bool = False
     created_at: datetime
     updated_at: datetime
 
@@ -1261,7 +1653,9 @@ class AdminDiagnosticsCore(BaseModel):
         ),
     )
     core_version: str = Field(description="Running Core semver string.")
-    mcp_enabled: bool = Field(description="Whether the MCP server package initialised.")
+    mcp_enabled: bool = Field(
+        description="Whether AI apps can connect: the MCP server is installed and switched on."
+    )
     mcp_auth_required: bool = Field(
         description="Whether ``MCP_AUTH_TOKEN`` is set (clients must send a bearer token).",
     )
@@ -1391,6 +1785,17 @@ class AdminDiagnosticsWarning(BaseModel):
     message: str
 
 
+SpeechModelStateLiteral = Literal[
+    "not_applicable",
+    "unknown",
+    "installing",
+    "ready",
+    "unreachable",
+    "unknown_model",
+    "failed",
+]
+
+
 class AdminDiagnosticsSpeechToText(BaseModel):
     """Speech-to-text readiness slice (foundation STT — see ``speech_to_text`` ADR chunk)."""
 
@@ -1404,21 +1809,30 @@ class AdminDiagnosticsSpeechToText(BaseModel):
     model: Optional[str] = Field(
         default=None, description="The configured ``STT_MODEL`` (a model id, not a secret)."
     )
-    model_state: Optional[
-        Literal[
-            "not_applicable",
-            "unknown",
-            "installing",
-            "ready",
-            "unreachable",
-            "unknown_model",
-            "failed",
-        ]
-    ] = Field(
+    model_state: Optional[SpeechModelStateLiteral] = Field(
         default=None,
         description=(
             "Whether the engine has the speech model: ``ready`` once installed. "
             "``None`` when STT is off."
+        ),
+    )
+
+
+class AdminDiagnosticsTextToSpeech(BaseModel):
+    """Text-to-speech readiness slice (LUM-1042): the home voice used by voice mode."""
+
+    model_config = ConfigDict(extra="ignore", protected_namespaces=())
+    backend: Literal["none", "fake_tts", "speaches"]
+    speak_available: bool
+    endpoint: str = Field(default="/api/v1/voice/speak")
+    model: Optional[str] = Field(default=None, description="The configured ``TTS_MODEL``.")
+    voice: Optional[str] = Field(default=None, description="The configured ``TTS_VOICE``.")
+    model_state: Optional[SpeechModelStateLiteral] = Field(
+        default=None,
+        description=(
+            "Whether the engine has the voice model (the same states as speech-to-text). "
+            "``failed`` also covers an invalid ``TTS_*`` setting. ``None`` when the "
+            "home voice is off."
         ),
     )
 
@@ -1457,6 +1871,27 @@ class AdminDiagnosticsTaskEntry(BaseModel):
     )
 
 
+class AdminDiagnosticsStructuredCount(BaseModel):
+    """How often one model's answers to one task were usable, since Core started (LUM-975).
+
+    Counts only: no user id, no content. ``outcome`` is the terminal outcome of a call; clients
+    must tolerate an outcome value they do not know.
+    """
+
+    model_config = _RES
+    model: str
+    outcome: Literal[
+        "ok", "invalid_json", "schema_mismatch", "truncated", "timeout", "unavailable", "error"
+    ]
+    count: int
+    retried: int = Field(description="Of ``count``, how many came after a second attempt.")
+    schema_rejected: int = Field(
+        description="Of ``count``, how many came after the server rejected the grammar."
+    )
+    constrained: int = Field(description="Of ``count``, how many were sent with a grammar.")
+    empty: int = Field(description="Of ``count``, how many ``ok`` replies held none of the fields.")
+
+
 class AdminDiagnosticsTask(BaseModel):
     """A background model task: its rules, its list and the model it resolves to (LUM-877)."""
 
@@ -1478,6 +1913,12 @@ class AdminDiagnosticsTask(BaseModel):
     default_skip_reason: Optional[AdminDiagnosticsTaskSkipReason] = Field(
         default=None,
         description="Why the code default will fail downstream; ``None`` means it is usable.",
+    )
+    structured_output: List[AdminDiagnosticsStructuredCount] = Field(
+        default_factory=list,
+        description=(
+            "Structured-output outcomes since Core started, per model. Empty until the task runs."
+        ),
     )
 
 
@@ -1503,6 +1944,14 @@ class TranscriptionResult(BaseModel):
     provider: str
     model: Optional[str] = None
     segments: List[TranscriptionSegment] = Field(default_factory=list)
+
+
+class VoiceSpeakRequest(BaseModel):
+    """``POST /api/v1/voice/speak`` — the household's voice and model decide; no field for them."""
+
+    model_config = _REQ
+    # The configured TTS_MAX_CHARS (at most 4000) is checked in the service.
+    text: str = Field(min_length=1, max_length=4000)
 
 
 class VoiceTranscribeResponse(BaseModel):
@@ -1783,6 +2232,7 @@ class AdminDiagnosticsResponse(BaseModel):
     )
     warnings: List[AdminDiagnosticsWarning]
     speech_to_text: AdminDiagnosticsSpeechToText
+    text_to_speech: AdminDiagnosticsTextToSpeech
     inbox: AdminDiagnosticsInbox
     tasks: List[AdminDiagnosticsTask] = Field(
         default_factory=list,
@@ -1839,6 +2289,35 @@ class OllamaCatalogEntry(BaseModel):
     tags: Optional[list[str]] = None
 
 
+class StandardModelStatus(BaseModel):
+    """The home's standard local model and what this computer can run (admins only)."""
+
+    model_config = _RES
+    model_id: str
+    label: str
+    # ``None`` until a choice has been loaded.
+    source: Optional[Literal["first_run", "existing", "operator", "admin"]] = None
+    reason: Optional[
+        Literal["ok", "memory", "no_card", "ollama_elsewhere", "operator", "existing", "admin"]
+    ] = None
+    notice: Optional[Literal["small", "slow"]] = None
+    check_reason: Literal["ok", "memory", "no_card", "ollama_elsewhere"]
+    memory_bytes: Optional[int] = None
+    # Gemma's memory on the graphics card while it is loaded and the card file is on.
+    on_card_bytes: Optional[int] = None
+    card_too_small: bool = False
+    # ``None``: Ollama did not answer.
+    gemma_installed: Optional[bool] = None
+    small_installed: Optional[bool] = None
+    # Set when another local household default decides for chats, Auto and speakers.
+    chat_default_label: Optional[str] = None
+
+
+class StandardModelRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    model_id: Literal["gemma-standard", "llama"]
+
+
 class OllamaDiscoveryResponse(BaseModel):
     model_config = _RES
     local: list[OllamaLocalModel]
@@ -1848,6 +2327,7 @@ class OllamaDiscoveryResponse(BaseModel):
     default_model: Optional[str] = None
     machine_memory_bytes: Optional[int] = None
     suggestions: list[OllamaSuggestedModel] = Field(default_factory=list)
+    standard: StandardModelStatus
 
 
 class OllamaDeleteResponse(BaseModel):
@@ -1958,6 +2438,16 @@ class IngestLimitsResponse(BaseModel):
 # "uploading" is a Web-only state (before Core has the file).
 AttachmentStatus = Literal["uploading", "reading", "ready", "failed"]
 LibraryState = Literal["filing", "kept", "removed", "not_filed", "failed"]
+# LUM-1030: "library" is a document already in the Library, attached by id and read live.
+AttachmentSource = Literal["upload", "library"]
+
+
+class ChatAttachmentLibraryRequest(BaseModel):
+    """``POST /api/v1/chat/attachments/library``: attach a Library document by id."""
+
+    model_config = _REQ
+    # ``file_index.id`` is SERIAL (int4); ``strict`` refuses "7".
+    document_id: int = Field(gt=0, le=2**31 - 1, strict=True)
 
 
 class ChatAttachmentResponse(BaseModel):
@@ -1976,6 +2466,8 @@ class ChatAttachmentResponse(BaseModel):
     # > 0 means "Read the first N pages" (N = ``pages_read_limit``).
     ocr_pages_skipped: int = 0
     pages_read_limit: int | None = None
+    # Library rows: status "ready", size_bytes 0, has_text True; the text is read each turn.
+    source: AttachmentSource = "upload"
 
 
 class MessageAttachmentDTO(BaseModel):
@@ -1987,6 +2479,7 @@ class MessageAttachmentDTO(BaseModel):
     kind: Literal["image", "document"]
     document_id: int | None = None
     library: LibraryState
+    source: AttachmentSource = "upload"
 
 
 class ChatAttachmentTurnInfo(BaseModel):
@@ -2035,6 +2528,8 @@ class ConversationSummary(_ConversationShareMixin):
     scope: str = "personal"
     message_count: int | None = None
     pinned: bool = False  # LUM-1014: the owner pinned this saved chat
+    # LUM-1040: the project the caller filed their OWN chat in; null on every other row.
+    project_id: str | None = None
     # LUM-1048 — "Shared by {member}" on another member's shared row (LUM-585 label:
     # display name, else email local part; never the full email). None for the caller's
     # own rows, a system row, or an owner who cannot be resolved.
@@ -2048,19 +2543,24 @@ STEPS_MAX = 20
 
 
 class MessageStep(BaseModel):
-    """One thing an answer did: documents searched, or a tool called (LUM-1013).
+    """One thing an answer did: documents searched, a tool called, or the web searched
+    (LUM-1013, LUM-56).
 
     The same shape is sent over SSE, saved in ``web_messages.steps`` and returned here.
-    Never carries tool arguments or results.
+    Never carries tool arguments or results. A web step carries the query Core sent.
     """
 
     model_config = _RES
-    kind: Literal["documents", "tool"]
+    kind: Literal["documents", "tool", "web"]
     label: str = Field(max_length=80)
-    count: int | None = None  # documents only
+    count: int | None = None  # documents and web
     tool: str | None = Field(default=None, max_length=128)  # tool only
     write: bool = False
     ran: bool = True
+    query: str | None = Field(default=None, max_length=200)  # web only
+    # LUM-976: a sensitive tool call Lumogis did not run because it needs the member's
+    # approval; ``ran`` is False with it.
+    needs_approval: bool = False
 
 
 class ConversationMessage(BaseModel):
@@ -2091,6 +2591,12 @@ class ConversationMessage(BaseModel):
     # True when any version's text differs from this one (an edit); False when every
     # version asks the same thing (regenerates): the Web draws the arrows on the answer.
     siblings_differ: bool = False
+    # LUM-878: where this answer was made; None for a user message or an answer saved
+    # before routing.
+    route: ChatRouteDTO | None = None
+    # LUM-1037: hints rechecked per reader on every read; None for a question, an answer
+    # saved before LUM-1037, or when no saved name is one this reader may open.
+    entity_refs: list[EntryRefDTO] | None = None
     # LUM-1047: the caller's own rating of this answer. Set only by ``GET /conversations/{id}``
     # (and routes that return that detail); null on every other response that carries messages,
     # such as append-message.
@@ -2119,6 +2625,7 @@ class ConversationDetail(_ConversationShareMixin):
     model: str | None = None
     read_only: bool = False
     pinned: bool = False  # LUM-1014
+    project_id: str | None = None  # LUM-1040: only for the owner
 
 
 class ConversationListResponse(BaseModel):
@@ -2128,6 +2635,39 @@ class ConversationListResponse(BaseModel):
     # LUM-1014: the caller's pinned saved chats, newest pin first; filled on the first page
     # only (no cursor). Pinned chats are not repeated in ``conversations``.
     pinned: list[ConversationSummary] = Field(default_factory=list)
+
+
+class ConversationSearchMatch(BaseModel):
+    """Where the words were found in one chat (LUM-1049)."""
+
+    model_config = _RES
+    field: Literal["title", "message", "summary"]
+    # Set only for field == "message": the matching message, the caller's own.
+    message_id: str | None = None
+    role: Literal["user", "assistant"] | None = None
+    # Plain text (Markdown removed), at most SNIPPET_CHARS code points plus two "…".
+    snippet: str
+    highlights: list[TextSpan] = Field(default_factory=list)
+    # The matching message is not on the version of the chat shown now.
+    in_other_version: bool = False
+
+
+class ConversationSearchHit(ConversationSummary):
+    """A chat list row plus where it matched."""
+
+    model_config = _RES
+    # Redeclared so the OpenAPI document says what the response carries.
+    summary: str = Field(
+        default="", description="Always empty on a search hit; show match.snippet."
+    )
+    shared_summary: str | None = Field(default=None, description="Always null on a search hit.")
+    match: ConversationSearchMatch
+
+
+class ConversationSearchResponse(BaseModel):
+    model_config = _RES
+    results: list[ConversationSearchHit]
+    next_cursor: str | None = None
 
 
 class ConversationSummariseResponse(BaseModel):
@@ -2180,6 +2720,9 @@ class DocumentSummary(BaseModel):
     # falls back to the generic indicator. (Distinct from ``display_name`` above,
     # which is the *document's* filename.)
     shared_by: str | None = None
+    # LUM-891: shared because its file is in the family folder. It leaves Family with its
+    # file, so share, unshare and delete are refused for it.
+    in_family_folder: bool = False
 
     @property
     def is_shared(self) -> bool:
@@ -2203,6 +2746,45 @@ class DocumentDetail(DocumentSummary):
 class DocumentListResponse(BaseModel):
     model_config = _RES
     documents: list[DocumentSummary]
+    has_more: bool = False
+
+
+class DocumentProjectRef(BaseModel):
+    model_config = _RES
+    project_id: str
+    name: str
+
+
+class DocumentSearchHit(BaseModel):
+    """One document found by name, by content, or both (LUM-173)."""
+
+    model_config = _RES
+    document_id: int
+    display_name: str
+    file_path: str
+    file_type: str
+    scope: Literal["personal", "shared", "system"]
+    is_owner: bool
+    indexed_at: datetime | None = None
+    matched_in: list[Literal["name", "content"]]
+    name_highlights: list[TextSpan] = Field(
+        default_factory=list, description="Where the searched words are in display_name."
+    )
+    excerpt: str = Field(
+        default="",
+        description="Plain text around the searched words; empty when only the name matched.",
+    )
+    highlights: list[TextSpan] = Field(
+        default_factory=list, description="Where the searched words are in excerpt."
+    )
+    projects: list[DocumentProjectRef] = Field(default_factory=list)
+
+
+class DocumentSearchResponse(BaseModel):
+    model_config = _RES
+    hits: list[DocumentSearchHit]
+    degraded: bool = False
+    reason: Literal["embedder_not_ready", "vector_store_unavailable"] | None = None
 
 
 class DocumentDeleteResponse(BaseModel):
@@ -2251,6 +2833,7 @@ class ConversationCreateRequest(BaseModel):
     model_config = _REQ
     title: str = ""
     model: str = ""
+    project_id: str | None = None  # LUM-1040
 
 
 class ConversationPatchRequest(BaseModel):
@@ -2258,6 +2841,65 @@ class ConversationPatchRequest(BaseModel):
     title: str | None = None
     model: str | None = None
     pinned: bool | None = None  # LUM-1014
+    # LUM-1040: a UUID moves the chat into a project, null takes it out, absent keeps it
+    # (the route reads ``model_fields_set``).
+    project_id: str | None = None
+
+
+class ProjectCreateRequest(BaseModel):
+    """``POST /projects`` (LUM-1040). The route strips and enforces 1..80 / <= 2000."""
+
+    model_config = _REQ
+    name: str = Field(max_length=200)
+    instructions: str = Field(default="", max_length=4000)
+
+
+class ProjectUpdateRequest(BaseModel):
+    """``PUT /projects/{id}``: an absent field is unchanged; ``instructions: ""`` clears."""
+
+    model_config = _REQ
+    name: str | None = Field(default=None, max_length=200)
+    instructions: str | None = Field(default=None, max_length=4000)
+
+
+class ProjectOut(BaseModel):
+    model_config = _RES
+    project_id: str
+    name: str
+    instructions: str
+    scope: Literal["personal", "shared"]
+    is_owner: bool
+    chat_count: int  # the caller's own chats in it
+    file_count: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class ProjectListResponse(BaseModel):
+    model_config = _RES
+    projects: list[ProjectOut]
+
+
+class ProjectFileAddRequest(BaseModel):
+    model_config = _REQ
+    document_id: int = Field(gt=0)
+
+
+class ProjectFileOut(BaseModel):
+    model_config = _RES
+    id: str  # chat_attachments.id
+    # Per reader: the id of the copy THIS caller can open; null when they cannot, for everyone.
+    document_id: int | None
+    # The live name of that copy; for an unavailable file the owner's stored name, else null.
+    filename: str | None
+    kind: Literal["image", "document"]
+    available: bool
+    household_can_read: bool | None  # owner only; null for other members
+
+
+class ProjectFileListResponse(BaseModel):
+    model_config = _RES
+    files: list[ProjectFileOut]
 
 
 class MessageRatingRequest(BaseModel):
@@ -2285,6 +2927,91 @@ class AnswerRatingCount(BaseModel):
 class AnswerRatingsResponse(BaseModel):
     model_config = _RES
     models: list[AnswerRatingCount]  # sorted by (up + down) desc, then model asc (None last)
+
+
+class OnlineModelCount(BaseModel):
+    model_config = _RES
+    model: str  # model id as recorded (``chat_route.model``); "" when the row had none
+    questions: int = Field(ge=0)
+
+
+class OnlineKindCount(BaseModel):
+    model_config = _RES
+    kind: str  # a DataClass value from the row's counts, never "typed"
+    questions: int = Field(ge=0)  # online questions that carried at least one piece of this kind
+
+
+class OnlineChat(BaseModel):
+    model_config = _RES
+    conversation_id: str  # the caller's own chat (owner-keyed read)
+    title: str  # conversations.chat_list_title(...)
+    # Saved assistant rows with an online route this week. Regenerated versions and failed
+    # attempts (status 'error') each count once: the unit is a saved answer, not a request.
+    answers: int = Field(ge=1)
+    models: list[str]  # distinct web_messages.model, most recent first
+    last_at: datetime  # newest online answer in the week
+    kept_local_sent: bool  # any of them sent something Auto keeps on this computer
+
+
+class OnlineBackgroundTask(BaseModel):
+    model_config = _RES
+    task: Literal["signal_enrichment", "relation_extraction"]
+    model: str
+
+
+class OnlineActivityResponse(BaseModel):
+    """``GET /api/v1/me/online-activity``: the caller's week (LUM-1038)."""
+
+    model_config = _RES
+    week: int = Field(ge=0, le=1)
+    week_start: datetime  # aware, member's zone
+    week_end: datetime  # exclusive; for week 0 the page says "so far"
+    timezone: str  # IANA name actually used ("UTC" on fallback)
+    timezone_source: Literal["saved", "browser", "server", "utc"]
+    # chat_route rows with path online: the unit is a request Lumogis started sending,
+    # failed attempts included (D9).
+    online_questions: int = Field(ge=0)
+    # The part of online_questions sent as text the member approved (path cleaned, LUM-1128).
+    cleaned_questions: int = Field(ge=0)
+    local_questions: int = Field(ge=0)  # chat_route rows with path "local" (member's own page only)
+    by_model: list[OnlineModelCount]  # online rows only, questions desc then model asc
+    kinds: list[OnlineKindCount]  # online rows only, questions desc then kind asc
+    chats: list[OnlineChat]  # newest last_at first, at most MAX_CHATS
+    more_chats: int = Field(ge=0)  # chats beyond MAX_CHATS
+    # max(0, online_questions - saved online answers): other apps, temporary chats, deleted
+    # chats, and questions asked again after an empty failed answer (a Retry deletes that
+    # question and its blank error answer while the route row stays).
+    other_online: int = Field(ge=0)
+    recorded_since: datetime | None  # applied_at of migration 099; None when unreadable
+    lookup_models: list[str]  # models asked with tools whose CURRENT config has tools: true
+    connected_app_last_used_at: datetime | None
+    background_online: list[OnlineBackgroundTask]
+    checks_failed: list[Literal["lookups", "connected_apps", "background"]]
+
+
+class HouseholdOnlineMember(BaseModel):
+    model_config = _RES
+    user_id: str
+    label: str | None  # users.display_labels_for; None for "default"
+    online_questions: int = Field(ge=0)
+    cleaned_questions: int = Field(ge=0)  # part of online_questions
+
+
+class HouseholdOnlineActivityResponse(BaseModel):
+    """``GET /api/v1/admin/online-activity``: online counts only (LUM-1038).
+
+    Deliberately no field holding a time finer than the week, a title, a kind, a chat id or
+    a local count; a test pins the field set.
+    """
+
+    model_config = _RES
+    week: int = Field(ge=0, le=1)
+    week_start: datetime
+    week_end: datetime
+    timezone: str  # the admin's zone
+    timezone_source: Literal["saved", "browser", "server", "utc"]
+    members: list[HouseholdOnlineMember]  # every user, label asc (None last), then user_id
+    by_model: list[OnlineModelCount]  # household-wide, online rows only
 
 
 class ConversationBranchRequest(BaseModel):
@@ -2461,6 +3188,276 @@ class AdminKnowledgeGraphToggleResponse(BaseModel):
     state: Literal["starting", "stopping"]
 
 
+# --------------------------------------------------------------------------- web search
+# Turn the optional SearXNG service on and off from Settings → Web search (LUM-56).
+
+WebSearchState = Literal[
+    "on", "off", "starting", "stopping", "start_failed", "stop_failed", "unreachable"
+]
+WebSearchFailedCode = Literal["compose_failed", "timeout", "unreachable", "busy"]
+WebSearchBlock = Literal[
+    "checkout",
+    "compose_too_old",
+    "stack_control_unreachable",
+    "env_unwritable",
+    "already_on",
+    "already_off",
+    "busy",
+]
+
+
+class AdminWebSearchTurnOn(BaseModel):
+    model_config = _RES
+    available: bool
+    block: Optional[WebSearchBlock] = Field(default=None, description="Why not, when unavailable.")
+
+
+class AdminWebSearchTurnOff(BaseModel):
+    model_config = _RES
+    available: bool
+    block: Optional[WebSearchBlock] = Field(default=None, description="Why not, when unavailable.")
+
+
+class AdminWebSearchStatus(BaseModel):
+    """``GET /api/v1/admin/web-search``. Admin-only; codes and booleans only, no URLs."""
+
+    model_config = _RES
+    state: WebSearchState
+    install_kind: Literal["release", "checkout", "unknown"]
+    turn_on: AdminWebSearchTurnOn
+    turn_off: AdminWebSearchTurnOff
+    failed_code: Optional[WebSearchFailedCode] = None
+    config_written: bool = Field(
+        description="Core wrote SearXNG's settings file into its config volume."
+    )
+    household_level_allows: bool = Field(
+        description=(
+            "The household privacy level allows online lookups (not the admin's own choice); "
+            "false when it cannot be read."
+        ),
+    )
+
+
+class AdminWebSearchToggleRequest(BaseModel):
+    """``POST .../enable`` body. ``confirm`` must be a real boolean; nothing else is accepted."""
+
+    model_config = ConfigDict(extra="forbid")
+    confirm: bool = Field(
+        default=False,
+        strict=True,
+        description="Confirms the disclosure of what leaves this computer. Ignored by disable.",
+    )
+
+
+class AdminWebSearchToggleResponse(BaseModel):
+    model_config = _RES
+    state: Literal["starting", "stopping"]
+
+
+# ------------------------------------------------------------------------- text cleaner
+# Turn the optional lumogis-cleaner service on and off (LUM-1124).
+
+TextCleanerBlock = Literal[
+    "checkout",
+    "compose_too_old",
+    "stack_control_unreachable",
+    "env_unwritable",
+    "already_on",
+    "already_off",
+    "busy",
+    "low_memory",
+    "memory_unknown",
+]
+
+
+class AdminTextCleanerButton(BaseModel):
+    model_config = _RES
+    available: bool
+    block: Optional[TextCleanerBlock] = Field(
+        default=None, description="Why not, when unavailable."
+    )
+
+
+class AdminTextCleanerStatus(BaseModel):
+    """``GET /api/v1/admin/text-cleaner``. Admin-only; codes and numbers only."""
+
+    model_config = _RES
+    state: Literal[
+        "on", "off", "starting", "stopping", "start_failed", "stop_failed", "unreachable"
+    ]
+    install_kind: Literal["release", "checkout", "unknown"]
+    turn_on: AdminTextCleanerButton
+    turn_off: AdminTextCleanerButton
+    failed_code: Optional[Literal["compose_failed", "timeout", "unreachable", "busy"]] = None
+    needs_memory_gb: int = Field(description="The memory this computer needs to run it.")
+    has_memory_gb: Optional[int] = Field(
+        default=None, description="This computer's memory; null when it can't be read."
+    )
+
+
+class AdminTextCleanerToggleResponse(BaseModel):
+    model_config = _RES
+    state: Literal["starting", "stopping"]
+
+
+# --------------------------------------------------------------------------- app update
+# In-app update from Settings → Health and backups (LUM-1088).
+
+AppUpdateRefusalCode = Literal[
+    "checkout",
+    "install_unknown",
+    "auth_off",
+    "version_pinned",
+    "image_pinned",
+    "backups_off",
+    "no_stack_control",
+    "no_manifest",
+    "manifest_unavailable",
+    "manifest_invalid",
+    "manual_steps",
+    "too_old",
+    "compose_changed",
+    "graph_busy",
+    "part_busy",
+    "in_progress",
+    "previous_run_unresolved",
+]
+
+AppUpdateRunCode = Literal[
+    "preflight_failed",
+    "compose_invalid",
+    "capture_failed",
+    "pull_failed",
+    "version_mismatch",
+    "compose_mismatch",
+    "backup_failed",
+    "backup_skipped",
+    "backup_partial",
+    "up_failed",
+    "health_failed",
+    "migrations_failed",
+    "safety_backup_failed",
+    "restore_failed",
+    "tags_not_restored",
+    "rollback_up_failed",
+    "rollback_health_failed",
+    "stopped",
+    "interrupted",
+    "launch_failed",
+    "no_stack_control",
+]
+
+# AppUpdateRefusalCode plus the two codes only the POST can answer.
+AppUpdateErrorCode = Literal[
+    "checkout",
+    "install_unknown",
+    "auth_off",
+    "version_pinned",
+    "image_pinned",
+    "backups_off",
+    "no_stack_control",
+    "no_manifest",
+    "manifest_unavailable",
+    "manifest_invalid",
+    "manual_steps",
+    "too_old",
+    "compose_changed",
+    "graph_busy",
+    "part_busy",
+    "in_progress",
+    "previous_run_unresolved",
+    "target_changed",
+    "launch_failed",
+]
+
+
+class AppUpdateError(BaseModel):
+    """Body of every 409 / 502 / 503 from ``POST /api/v1/admin/update``.
+
+    ``{"code": …}`` rather than the graph route's ``{"detail": …}``: the panel
+    switches on a code, not on prose.
+    """
+
+    model_config = _RES
+    code: AppUpdateErrorCode
+    latest_version: Optional[str] = None  # target_changed
+    detail_code: Optional[str] = (
+        None  # launch_failed: stack-control's code or stack_control_outdated
+    )
+
+
+class AppUpdateManualStep(BaseModel):
+    model_config = _RES
+    id: str
+    introduced_in: str
+    text: str
+    doc_url: str
+
+
+class AppUpdateRefusal(BaseModel):
+    model_config = _RES
+    code: AppUpdateRefusalCode
+    min_version: Optional[str] = None  # too_old
+    manual_steps: List[AppUpdateManualStep] = Field(default_factory=list)  # manual_steps
+
+
+class AppUpdateRun(BaseModel):
+    model_config = _RES
+    run_id: str
+    phase: Literal[
+        "starting",
+        "preflight",
+        "downloading",
+        "backing_up",
+        "restarting",
+        "checking",
+        "rolling_back",
+        "done",
+    ]
+    result: Optional[Literal["succeeded", "failed", "rolled_back", "rollback_failed"]] = None
+    code: Optional[AppUpdateRunCode] = None
+    from_version: Optional[str] = None
+    target_version: str
+    snapshot_id: Optional[str] = None
+    safety_snapshot_id: Optional[str] = None
+    restored: bool = False
+    started_at: str
+    updated_at: Optional[str] = None
+    finished_at: Optional[str] = None
+    health_timeout_sec: Optional[int] = None
+    log_file: Optional[str] = None
+    # True for Core-derived results (interrupted, launch_failed without a file): the
+    # panel keeps polling, because a late status file replaces them.
+    derived: bool = False
+
+
+class AdminAppUpdateState(BaseModel):
+    model_config = _RES
+    current_version: str
+    latest_version: Optional[str] = None
+    release_url: Optional[str] = None
+    notes_markdown: Optional[str] = None
+    notes_truncated: bool = False
+    can_update: bool = False
+    refusal: Optional[AppUpdateRefusal] = None
+    run: Optional[AppUpdateRun] = None
+
+
+class AppUpdateRunResponse(BaseModel):
+    model_config = _RES
+    run: Optional[AppUpdateRun] = None
+
+
+class AppUpdateStartRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    target_version: str = Field(pattern=r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
+
+
+class AppUpdateStartResponse(BaseModel):
+    model_config = _RES
+    run_id: str
+
+
 class ErrorResponse(BaseModel):
     model_config = _RES
     error: str  # stable machine code
@@ -2485,8 +3482,6 @@ __all__ = [
     "RecentSession",
     "RecentSessionsResponse",
     "EntityCard",
-    "RelatedEntity",
-    "RelatedEntitiesResponse",
     "EntitySearchResponse",
     "RiskTier",
     "DeniedActionItem",
@@ -2533,6 +3528,7 @@ __all__ = [
     "AdminDiagnosticsFoundationSignals",
     "AdminDiagnosticsWarning",
     "AdminDiagnosticsSpeechToText",
+    "AdminDiagnosticsTextToSpeech",
     "AdminDiagnosticsInbox",
     "AdminDiagnosticsTaskSkipReason",
     "AdminDiagnosticsTaskEntry",
@@ -2540,6 +3536,7 @@ __all__ = [
     "TranscriptionSegment",
     "TranscriptionResult",
     "VoiceTranscribeResponse",
+    "VoiceSpeakRequest",
     "StackStatusServiceItem",
     "StackStatusStorageItem",
     "StackStatusOllamaModel",
@@ -2626,6 +3623,47 @@ class EntityMoveMentionsResponse(BaseModel):
     moved: int
     source: EntityCard
     target: EntityCard
+
+
+# ── split an entry that is really two (LUM-968) ─────────────────────────────
+
+
+class EntitySplitRequest(BaseModel):
+    model_config = _REQ
+    version: int = Field(ge=1)  # the original (path) entry
+    name: str = Field(min_length=1, max_length=256)  # the new entry's name
+    # entity_relations.id is SERIAL (int4): an out-of-range id is a 422, not a 503
+    relation_ids: List[Annotated[int, Field(ge=1, le=2147483647)]] = Field(
+        min_length=1, max_length=300
+    )
+    # Extra other names only. The server always adds every name of the original.
+    other_names: List[_EntityAlias] = Field(default_factory=list, max_length=1000)
+    remove_from_original: List[_EntityAlias] = Field(default_factory=list, max_length=1000)
+
+
+class EntitySplitGroup(BaseModel):
+    model_config = _RES
+    items: List[EntityMovableMention]
+    co_mentioned: List[str]  # at most 3 names, most common first
+    first_at: datetime
+    last_at: datetime
+
+
+class EntitySplitSuggestionsResponse(BaseModel):
+    model_config = _RES
+    groups: List[EntitySplitGroup]
+    ungrouped: List[EntityMovableMention]
+    total: int  # every mention the owner can open
+    truncated: bool  # total > 300
+
+
+class EntitySplitResponse(BaseModel):
+    model_config = _RES
+    original: EntityCard
+    new: EntityCard
+    moved: int
+    shared_copy: bool  # the new entry got a household copy
+    search_ready: bool  # the new entry's search point was written
 
 
 # ── delete, hide, names Lumogis won't learn (LUM-966) ───────────────────────
@@ -2743,14 +3781,31 @@ class MeShellState(BaseModel):
         description="Approvals, pending proposals and recoverable sends awaiting the user.",
     )
     voice_available: bool = Field(description="A speech-to-text backend is configured.")
+    home_voice_available: bool = Field(
+        description=(
+            "Spoken answers can use the household's own voice: a text-to-speech backend "
+            "is configured and its voice model is installed."
+        ),
+    )
     online_ai_allowed: bool = Field(
         description="The effective privacy mode allows remote (online) AI models.",
     )
     knowledge_graph_on: bool = Field(description="The knowledge graph is enabled.")
+    speaker_linked: bool = Field(
+        default=False,
+        description="An admin linked this person to a Home Assistant person, phone and voiceprint.",
+    )
+    web_search_available: bool = Field(
+        description=(
+            "Web search is on and the member's privacy level allows online lookups, so the "
+            "chat can offer Search the web (LUM-56)."
+        ),
+    )
     feeds_on: bool = Field(
         description="The user has at least one feed or web-page (rss/page) source.",
     )
     paperless_on: bool = Field(description="The user has at least one Paperless source.")
+    connected_apps_on: bool = Field(description="AI apps can connect to this Lumogis.")
     mailbox_count: int = Field(ge=0, description="How many email (IMAP) sources the user has.")
     account_label: Optional[str] = Field(
         description=(
@@ -2762,7 +3817,16 @@ class MeShellState(BaseModel):
 
 # ── Admin Apps (LUM-1061) ────────────────────────────────────────────
 
-AppPartId = Literal["email", "feeds", "paperless", "knowledge_graph", "voice"]
+AppPartId = Literal[
+    "email",
+    "feeds",
+    "paperless",
+    "knowledge_graph",
+    "voice",
+    "web_search",
+    "home_assistant",
+    "text_cleaner",
+]
 AppPartStatus = Literal[
     "on", "set_up", "not_set_up", "not_installed", "changing", "needs_attention"
 ]

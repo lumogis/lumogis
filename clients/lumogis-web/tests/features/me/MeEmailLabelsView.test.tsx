@@ -19,22 +19,33 @@ beforeEach(() => {
   seedSignedInDevice("u1");
 });
 
+const cat = (slug: string, label: string, parent = "", extra: Record<string, unknown> = {}) => ({
+  slug, label, parent, enabled: true, is_custom: false, is_protected: false, sort: 0, hint: "", ...extra,
+});
 const DEFAULTS = {
   categories: [
-    { slug: "school", label: "School", enabled: true, is_custom: false, is_protected: false, sort: 0 },
-    { slug: "receipts", label: "Receipts", enabled: true, is_custom: true, is_protected: false, sort: 1 },
-    { slug: "other", label: "Other", enabled: true, is_custom: false, is_protected: true, sort: 0 },
+    cat("family_personal", "People"),
+    cat("admin", "Admin"),
+    cat("updates", "Updates"),
+    cat("school", "School", "admin", { hint: "from a school" }),
+    cat("receipts", "Receipts", "admin", { is_custom: true }),
+    cat("other", "Other", "family_personal", { is_protected: true }),
   ],
 };
 
 /** A fake API: records PUT bodies and reclassify calls. */
-function fakeApi(rules: unknown[] = []) {
+function fakeApi(rules: unknown[] = [], refuse = "") {
   const taxPuts: unknown[] = [];
   const rulePuts: unknown[] = [];
   const resorted: string[] = [];
+  const saves: unknown[] = [];
   const fetchImpl = vi.fn(async (input: RequestInfo, init?: RequestInit) => {
     const u = String(input);
     if (u.includes("/auth/me")) return jsonResponse(200, { id: "u1", email: "u@home.lan", role: "user" });
+    if (u.endsWith("/own-words/save")) {
+      saves.push(JSON.parse(String(init?.body)));
+      return jsonResponse(200, { rules: [] });
+    }
     if (u.includes("/reclassify")) {
       resorted.push(u);
       return jsonResponse(200, { slug: "school", scanned: 3, moved: 1, failed: 0 });
@@ -44,12 +55,15 @@ function fakeApi(rules: unknown[] = []) {
       return jsonResponse(200, { rules });
     }
     if (u.includes("/email-taxonomy")) {
-      if (init?.method === "PUT") taxPuts.push(JSON.parse(String(init.body)));
+      if (init?.method === "PUT") {
+        taxPuts.push(JSON.parse(String(init.body)));
+        if (refuse) return jsonResponse(422, { detail: { code: refuse } });
+      }
       return jsonResponse(200, DEFAULTS);
     }
     return jsonResponse(404, {});
   }) as unknown as typeof fetch;
-  return { fetchImpl, taxPuts, rulePuts, resorted };
+  return { fetchImpl, taxPuts, rulePuts, resorted, saves };
 }
 
 async function openMenu(name: string) {
@@ -77,24 +91,83 @@ describe("MeEmailLabelsView", () => {
     vi.restoreAllMocks();
   });
 
-  it("lists labels, marks your own, and keeps Other to Re-sort only", async () => {
-    renderView(fakeApi().fetchImpl);
-    expect(await screen.findByRole("button", { name: "Actions for School" })).toBeInTheDocument();
-    expect(screen.getByText("Your own")).toBeInTheDocument();
-    // Guidance copy: rules first, model may suggest one of your own labels (LUM-631).
-    expect(screen.getByText(/on-device model may suggest one of your own labels/i)).toBeInTheDocument();
-    const menu = await openMenu("Actions for Other");
-    expect(within(menu).getAllByRole("menuitem").map((m) => m.textContent)).toEqual(["Re-sort old mail"]);
-  });
-
-  it("adds a label from its name alone, making the internal name", async () => {
+  it("shows each category with its labels, and People can't be turned off", async () => {
     const api = fakeApi();
     renderView(api.fetchImpl);
-    await screen.findByRole("button", { name: "Actions for School" });
-    fireEvent.change(screen.getByLabelText("Label name"), { target: { value: "School" } });
+    expect(await screen.findByRole("button", { name: "Actions for School" })).toBeInTheDocument();
+    expect(screen.getByText("Your own")).toBeInTheDocument();
+    expect(screen.getByText("from a school")).toBeInTheDocument();
+    expect(screen.getByText("Mail Lumogis isn't sure about goes here too.")).toBeInTheDocument();
+    // "Other" is not a row of its own.
+    expect(screen.queryByRole("button", { name: "Actions for Other" })).toBeNull();
+    const people = await openMenu("Actions for People");
+    expect(within(people).getAllByRole("menuitem").map((m) => m.textContent)).toEqual([
+      "Rename",
+      "What belongs here",
+      "Add a label",
+      "Re-sort unsure mail",
+    ]);
+  });
+
+  it("adds a label in a category, making the internal name", async () => {
+    const api = fakeApi();
+    renderView(api.fetchImpl);
+    const menu = await openMenu("Actions for Updates");
+    await userEvent.click(within(menu).getByRole("menuitem", { name: "Add a label" }));
+    fireEvent.change(screen.getByLabelText("New label in Updates"), { target: { value: "School" } });
     fireEvent.click(screen.getByRole("button", { name: "Add label" }));
     // "school" exists, so the new one is school_2.
-    await waitFor(() => expect(api.taxPuts).toContainEqual({ categories: [{ slug: "school_2", label: "School" }] }));
+    await waitFor(() =>
+      expect(api.taxPuts).toContainEqual({
+        categories: [{ slug: "school_2", label: "School", parent: "updates" }],
+      }),
+    );
+  });
+
+  it("adds a category", async () => {
+    const api = fakeApi();
+    renderView(api.fetchImpl);
+    fireEvent.change(await screen.findByLabelText("Category name"), { target: { value: "Club" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add category" }));
+    await waitFor(() =>
+      expect(api.taxPuts).toContainEqual({ categories: [{ slug: "club", label: "Club", parent: "" }] }),
+    );
+  });
+
+  it("moves a label to another category", async () => {
+    const api = fakeApi();
+    renderView(api.fetchImpl);
+    const menu = await openMenu("Actions for School");
+    await userEvent.click(within(menu).getByRole("menuitem", { name: "Move to another category" }));
+    await userEvent.click(screen.getByRole("combobox", { name: "Move School to" }));
+    await userEvent.click(await screen.findByRole("option", { name: "Updates" }));
+    await userEvent.click(screen.getByRole("button", { name: "Move" }));
+    await waitFor(() =>
+      expect(api.taxPuts).toContainEqual({ categories: [{ slug: "school", parent: "updates" }] }),
+    );
+  });
+
+  it("saves what belongs in a label", async () => {
+    const api = fakeApi();
+    renderView(api.fetchImpl);
+    const menu = await openMenu("Actions for School");
+    await userEvent.click(within(menu).getByRole("menuitem", { name: "What belongs here" }));
+    fireEvent.change(screen.getByLabelText("What belongs in School"), { target: { value: "the club" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(api.taxPuts).toContainEqual({ categories: [{ slug: "school", hint: "the club" }] }),
+    );
+  });
+
+  it("says what to do when a category still has labels", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const api = fakeApi([], "category_has_labels");
+    renderView(api.fetchImpl);
+    const menu = await openMenu("Actions for Admin");
+    await userEvent.click(within(menu).getByRole("menuitem", { name: "Turn off" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Turn off Admin?" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Turn off" }));
+    expect(await screen.findByText("Move or remove its labels first.")).toBeInTheDocument();
   });
 
   it("renames a label from its menu", async () => {
@@ -114,7 +187,7 @@ describe("MeEmailLabelsView", () => {
     let menu = await openMenu("Actions for School");
     await userEvent.click(within(menu).getByRole("menuitem", { name: "Turn off" }));
     let dialog = await screen.findByRole("alertdialog", { name: "Turn off School?" });
-    expect(within(dialog).getByText(/moves to Other/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/stays in Admin/)).toBeInTheDocument();
     await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
     expect(api.taxPuts).toEqual([]);
@@ -160,6 +233,21 @@ describe("MeEmailLabelsView", () => {
     await waitFor(() => expect(api.rulePuts).toContainEqual({ rules: [] }));
   });
 
+  it("keeps a rule made since the list was loaded when another is deleted", async () => {
+    const rule = (rule_id: string, word: string) => ({ rule_id, priority: 50, match: { subject_contains: [word] }, category: "school", enabled: true });
+    const rules = [rule("r1", "invoice")];
+    const api = fakeApi(rules);
+    renderView(api.fetchImpl);
+    const sentence = "subject contains invoice → School";
+    expect(await screen.findByText(sentence)).toBeInTheDocument();
+    rules.push(rule("moved_1", "trip")); // on the server only
+    const menu = await openMenu(`Actions for rule: ${sentence}`);
+    await userEvent.click(within(menu).getByRole("menuitem", { name: "Delete rule" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Delete this rule?" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(api.rulePuts).toEqual([{ rules: [rule("moved_1", "trip")] }]));
+  });
+
   it("adds a message-text rule (LUM-630)", async () => {
     const api = fakeApi();
     renderView(api.fetchImpl);
@@ -169,10 +257,13 @@ describe("MeEmailLabelsView", () => {
     await userEvent.click(await screen.findByRole("option", { name: "School" }));
     await userEvent.click(screen.getByRole("button", { name: "Add rule" }));
     await waitFor(() =>
-      expect(api.rulePuts).toContainEqual({
-        rules: [expect.objectContaining({ category: "school", match: { body_contains: ["field trip"] } })],
+      expect(api.saves).toContainEqual({
+        categories: [],
+        rules: [{ slug: "school", match: { body_contains: ["field trip"] } }],
       }),
     );
+    // Added beside the others, not by writing the whole list again.
+    expect(api.rulePuts).toEqual([]);
   });
 
   it("says so plainly when the labels cannot load", async () => {
@@ -187,5 +278,44 @@ describe("MeEmailLabelsView", () => {
       await screen.findByText(/Lumogis couldn't load your labels\. Something went wrong on Lumogis's side/),
     ).toBeInTheDocument();
     expect(screen.queryByText(/boom/)).not.toBeInTheDocument();
+  });
+});
+
+describe("MeEmailLabelsView rules on and off", () => {
+  const rule = (rule_id: string, enabled: boolean) => ({
+    rule_id,
+    priority: -20,
+    match: { sender: ["office@school.example"] },
+    category: "admin",
+    enabled,
+  });
+  let originalFetch: typeof fetch;
+  beforeEach(() => {
+    originalFetch = globalThis.fetch;
+  });
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  it.each([
+    [false, "Turn on"],
+    [true, "Turn off"],
+  ])("a rule that is enabled=%s offers %s and switches only itself", async (enabled, action) => {
+    const api = fakeApi([rule("moved_abc", enabled)]);
+    renderView(api.fetchImpl);
+    const row = (await screen.findByText("Made when you moved a mail")).closest("li") as HTMLElement;
+    expect(within(row).queryByText("Off") !== null).toBe(!enabled);
+
+    const menu = await openMenu("Actions for rule: from office@school.example → Admin");
+    await userEvent.click(within(menu).getByRole("menuitem", { name: action }));
+
+    await waitFor(() => {
+      const call = vi
+        .mocked(api.fetchImpl)
+        .mock.calls.find(([, init]) => init?.method === "PATCH");
+      expect(String(call?.[0])).toMatch(/email-classification-rules\/moved_abc$/);
+      expect(JSON.parse(String(call?.[1]?.body))).toEqual({ enabled: !enabled });
+    });
+    expect(api.rulePuts).toEqual([]);
   });
 });

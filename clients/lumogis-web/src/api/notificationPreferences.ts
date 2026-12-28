@@ -17,7 +17,15 @@ export type NotificationType =
   // LUM-648: appear in GET /api/v1/me/notification-preferences immediately
   // (the backend iterates every NotificationType).
   | "signal_needs_you"
-  | "signal_morning_brief";
+  | "signal_morning_brief"
+  // LUM-1038: the Monday "what went online" line (never sent through ntfy).
+  | "privacy_weekly"
+  // LUM-907 / LUM-1120: a speaker asked for something to be done; only admins receive these.
+  | "speaker_request"
+  // LUM-1111: a speaker gave this member a personal answer; also tells admins when one was wrong.
+  | "speaker_answered_you"
+  | "speaker_wrong_person"
+  | "speaker_token_ended";
 
 export interface NotificationPreferenceCell {
   channel: ChannelId;

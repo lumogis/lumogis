@@ -5,7 +5,9 @@
 **Last updated:** 2026-11-11
 **Decided by:** claude-opus-5-5 (exploration (LUM-941))
 **Finalised by:** verification 2026-11-11 (claude-opus-5-5)
-**Relates:** [ADR 229](229-lum-855-kg-agpl-relicence.md) (KG relicence; this ADR resolves the CDN loads it left open at `:195`)
+**Relates:** ADR 229 (KG relicence; this ADR resolves the CDN loads it left open at `:195`)
+
+ADR 229 is kept outside this repository; [ADR 239](239-lum-855-kg-publication-as-built.md) says what shipped.
 
 ## Context
 
@@ -65,3 +67,4 @@ Tests pin the vendored files' SHA-256 so the copies can't drift. They also fail 
 - 2026-11-11: Revised during plan review (round 1) (scope of the "no CDN" claim, `.gitattributes`, cache header without `public`, guard scope, ADR 229 link). Decision unchanged.
 - 2026-11-11: Finalised by verification. The implementation confirmed the decision. Verification also moved `x-cloak` from `<body>` to `#shell`, a pre-existing defect the offline proof exposed; that is an addition, not a deviation from the decision.
 - 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-25: links to ADR 229 became plain text; that record is no longer in this repository (no change to the decision).

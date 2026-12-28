@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import logging
 import re
+import unicodedata
 from dataclasses import dataclass
 from urllib.parse import parse_qs
 from urllib.parse import unquote
@@ -104,11 +105,16 @@ def _parse_mailto(uri: str) -> tuple[str, str]:
         subject = (qs.get("subject") or [""])[0].strip()
     except Exception:  # noqa: BLE001 - a malformed query must not lose the address
         subject = ""
-    # CR/LF here would be header injection at send time. build_message rejects it
-    # too, but dropping it at parse means it never reaches the database.
-    if any(c in subject for c in "\r\n"):
-        subject = ""
-    return first, subject[:200]
+    # A control character would be header injection, or a refused send that stops
+    # the batch. Dropped at parse, it never reaches the database.
+    return first, _clean_subject(subject)[:200]
+
+
+def _clean_subject(subject: str) -> str:
+    """``subject``, or "" when it has a control character or a line break."""
+    if any(unicodedata.category(c) in ("Cc", "Zl", "Zp") for c in subject):
+        return ""
+    return subject
 
 
 def _parse_https(uri: str) -> str:
@@ -270,7 +276,13 @@ def resolve_targets(
     an unsubscribe. Resolving here rather than at execute also means the payload
     the user approved is byte-for-byte the payload that sends — a message
     arriving between approval and execute cannot change where the mail goes.
+
+    A stored address that can't be sent to counts as none, and a broken sender
+    address is skipped, so that one of them can't make the whole proposal invalid.
     """
+    from actions.handlers.smtp_send import _validate_recipient
+    from actions.handlers.smtp_send import _validate_shape
+
     ms = config.get_metadata_store()
     resolved: list[dict] = []
     skipped: list[str] = []
@@ -283,14 +295,19 @@ def resolve_targets(
             (user_id, str(source_id), addr),
         )
         mailto = str((row or {}).get("mailto_addr") or "")
-        if not mailto:
+        try:
+            _validate_recipient(mailto)
+            _validate_shape(addr)  # shape only: nothing is sent to the sender's address
+        except ValueError:
             skipped.append(addr)
             continue
         resolved.append(
             {
                 "from_addr": addr,
                 "mailto_addr": mailto,
-                "subject": str((row or {}).get("mailto_subject") or "") or "unsubscribe",
+                # Cleaned again: a row can be older than the check at parse.
+                "subject": _clean_subject(str((row or {}).get("mailto_subject") or ""))
+                or "unsubscribe",
             }
         )
     return resolved, skipped

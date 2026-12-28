@@ -11,6 +11,8 @@ keyword-only argument and ignores any ``user_id`` inside ``input_``. The
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 
@@ -58,6 +60,24 @@ def test_graph_query_path_passes_user_id_keyword(captured):
     assert captured["user_id"] == "alice"
     assert "user_id" not in captured["spec"]
     assert captured["spec"]["mode"] == "path"
+    assert captured["spec"]["from_entity"] == "Ada"
+    assert captured["spec"]["to_entity"] == "Babbage"
+
+
+def test_graph_query_path_gives_the_tool_the_names_it_reads(monkeypatch):
+    """Against the real ``query_graph_tool``: both ends arrive, so it looks them up."""
+    import graph.query as gq
+    from kg_mcp.server import graph_query_path
+
+    import config
+
+    monkeypatch.setattr(config, "get_graph_store", lambda: object())
+    monkeypatch.setattr(gq, "resolve_entity_by_name", lambda name, user_id: None)
+
+    result = json.loads(graph_query_path("Ada", "Babbage")["output"])
+
+    assert "error" not in result
+    assert (result["from_entity"], result["to_entity"]) == ("Ada", "Babbage")
 
 
 def test_graph_query_mentions_passes_user_id_keyword(captured):

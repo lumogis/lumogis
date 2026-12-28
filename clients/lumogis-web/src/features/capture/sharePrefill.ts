@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Proptagon Pty Ltd
 //
-// A share (`/capture?title=&text=&url=`: the Android share target, the LUM-978 bookmarklet) opens
-// a new note in the editor, filled in (LUM-977 step 2b, P3). A shared link goes into the note's
-// text on its own line; the `url` field is not written by new Web notes.
+// A share (`/capture?title=&text=&url=`: the "Save to Lumogis" browser button, and Android phones
+// that still have the app's old manifest) is shown on the notes page and, once
+// the member saves it, opens a new note in the editor, filled in. A shared link goes into the note's text on its own line; the `url` field is not written by new Web notes.
 
 /** Align with capture API caps (`CapturePatchRequest`). */
 export const MAX_CAPTURE_TITLE = 256;

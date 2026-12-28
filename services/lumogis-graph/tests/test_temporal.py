@@ -225,52 +225,80 @@ def _utc(y, m, d, hh=0, mm=0, ss=0):
     return datetime(y, m, d, hh, mm, ss, tzinfo=timezone.utc)
 
 
+def _stamp_writes(gs):
+    return [(c, p) for c, p in gs.queries if "SET r.valid_at" in c]
+
+
 def test_stamp_evidence_applies_min_rule_with_fixed_format(gs):
-    gs.seed("MATCH ()-[r:MENTIONS]->()", [{"rid": 7, "edge_uid": None}])
+    gs.seed("[r:MENTIONS]->()", [{"rid": 7, "src": 1}])
+    gs.seed("SET r.valid_at", [{"cnt": 1}])
     n = temporal.stamp_valid_at_for_evidence(
         gs, evidence_id="note-1", valid_at=_utc(2025, 3, 1, 12), user_id="u1"
     )
     assert n == 1
-    set_queries = [(c, p) for c, p in gs.queries if "SET r.valid_at" in c]
-    assert len(set_queries) == 1
-    cypher, params = set_queries[0]
-    # min-rule shape: only ever moves valid_at backward
-    assert "CASE WHEN r.valid_at IS NULL OR $v < r.valid_at" in cypher
-    assert params["v"] == "2025-03-01T12:00:00Z"  # fixed format, not isoformat()
-    assert "created_at = coalesce(r.created_at" in cypher
+    ((cypher, params),) = _stamp_writes(gs)
+    # min-rule shape: only ever moves valid_at backward, and keeps the earlier value
+    assert "CASE WHEN r.valid_at IS NULL OR row.v < r.valid_at" in cypher
+    assert "ELSE r.valid_at END" in cypher
+    assert params["rows"]["7"]["v"] == "2025-03-01T12:00:00Z"  # fixed format, not isoformat()
+    assert "r.created_at = coalesce(r.created_at, $created_at)" in cypher
     assert "contradiction_count = coalesce(r.contradiction_count, 0)" in cypher
     # edge_uid assigned app-side per edge, coalesce-guarded
-    assert "r.edge_uid = coalesce(r.edge_uid, $edge_uid)" in cypher
-    assert params["edge_uid"]
+    assert "r.edge_uid = coalesce(r.edge_uid, row.uid)" in cypher
+    assert params["rows"]["7"]["uid"]
 
 
-def test_stamp_preserves_existing_edge_uid(gs):
-    gs.seed("MATCH ()-[r:MENTIONS]->()", [{"rid": 7, "edge_uid": "keep-me"}])
+def test_stamp_writes_all_edges_in_one_query_with_a_uid_each(gs):
+    gs.seed("[r:MENTIONS]->()", [{"rid": i, "src": 1} for i in range(5)])
+    gs.seed("[r:DISCUSSED_IN]->(s)", [{"rid": 9, "src": 2}])
     temporal.stamp_valid_at_for_evidence(
         gs, evidence_id="note-1", valid_at=_utc(2025, 3, 1), user_id="u1"
     )
-    _, params = [(c, p) for c, p in gs.queries if "SET r.valid_at" in c][0]
-    assert params["edge_uid"] == "keep-me"
+    ((cypher, params),) = _stamp_writes(gs)
+    assert params["rids"] == [0, 1, 2, 3, 4, 9]
+    assert params["srcs"] == [1, 2]
+    assert len({r["uid"] for r in params["rows"].values()}) == 6  # never a shared uid
+    # FalkorDB scans every edge once per UNWIND row in this shape: never go back to it.
+    assert "UNWIND" not in cypher
 
 
-def test_stamp_pairs_recanonicalises_direction(gs):
-    gs.seed("MATCH (a)-[r:RELATES_TO]->(b)", [{"rid": 3, "edge_uid": "x"}])
+def test_stamp_writes_are_split_into_batches(gs):
+    rows = [{"rid": i, "src": 1, "v": "2025-01-01T00:00:00Z"} for i in range(1001)]
+    gs.seed("SET r.valid_at", [{"cnt": 1}])
+    assert temporal.write_edge_stamps(gs, rows) == 3
+    assert [len(p["rids"]) for _, p in _stamp_writes(gs)] == [500, 500, 1]
+
+
+def test_stamp_pairs_recanonicalises_direction_and_keeps_to_the_pairs(gs):
+    gs.seed(
+        "MATCH (a)-[r:RELATES_TO]->(b)",
+        [
+            {"rid": 3, "src": 1, "a_id": "aaa", "b_id": "zzz"},
+            {"rid": 4, "src": 1, "a_id": "aaa", "b_id": "yyy"},  # not asked for
+        ],
+    )
     temporal.stamp_valid_at_for_pairs(
-        gs, pairs=[("zzz", "aaa")], valid_at=_utc(2025, 1, 1), user_id="u1"
+        gs, pairs=[("zzz", "aaa"), ("bbb", "yyy")], valid_at=_utc(2025, 1, 1), user_id="u1"
     )
-    match_q = [(c, p) for c, p in gs.queries if "RELATES_TO" in c][0]
-    assert match_q[1]["a_id"] == "aaa"  # lower→higher per ADR-038
-    assert match_q[1]["b_id"] == "zzz"
+    reads = [p for c, p in gs.queries if "RELATES_TO" in c]
+    assert len(reads) == 1  # one read for all pairs
+    assert reads[0]["a_ids"] == ["aaa", "bbb"]  # lower→higher per ADR-038
+    assert reads[0]["b_ids"] == ["yyy", "zzz"]
+    assert _stamp_writes(gs)[0][1]["rids"] == [3]
 
 
-def test_valid_at_min_rule_never_advances_on_recurrence(gs):
-    """The stamp Cypher itself carries the guard: a later $v never overwrites."""
-    gs.seed("MATCH ()-[r:MENTIONS]->()", [{"rid": 1, "edge_uid": "e1"}])
-    temporal.stamp_valid_at_for_evidence(
-        gs, evidence_id="n", valid_at=_utc(2026, 6, 1), user_id="u1"
-    )
-    cypher, _ = [(c, p) for c, p in gs.queries if "SET r.valid_at" in c][0]
-    assert "ELSE r.valid_at END" in cypher  # keeps earlier value when $v >= existing
+def test_stamp_without_matching_edges_writes_nothing(gs):
+    at = _utc(2025, 1, 1)
+    assert temporal.stamp_valid_at_for_pairs(gs, pairs=[], valid_at=at, user_id="u1") == 0
+    assert temporal.stamp_valid_at_for_pairs(gs, pairs=[("a", "b")], valid_at=at, user_id="u1") == 0
+    assert _stamp_writes(gs) == []
+
+
+def test_min_rule_fragment_has_one_source():
+    """LUM-569: the writer, the stamp pass and the backfill build on temporal.py."""
+    graph_dir = Path(temporal.__file__).parent
+    for name in ("writer.py", "reconcile.py"):
+        assert "coalesce(r.edge_uid" not in (graph_dir / name).read_text(encoding="utf-8"), name
 
 
 # ---------------------------------------------------------------------------
@@ -325,7 +353,7 @@ def test_apply_invalidation_truncates_reason(gs):
 def test_invalid_at_absence_means_currently_valid(gs):
     """No sentinel strings: nothing in this module writes invalid_at except
     apply_invalidation, and no code path emits an empty-string timestamp."""
-    gs.seed("MATCH ()-[r:MENTIONS]->()", [{"rid": 1, "edge_uid": "e"}])
+    gs.seed("[r:MENTIONS]->()", [{"rid": 1, "src": 1}])
     temporal.stamp_valid_at_for_evidence(
         gs, evidence_id="n", valid_at=_utc(2026, 1, 1), user_id="u1"
     )
@@ -574,7 +602,7 @@ def test_discussed_in_cypher_identical_when_flag_off(gs, mock_metadata_store, mo
     q = [(c, p) for c, p in gs.queries if "DISCUSSED_IN" in c][0]
     assert q[0] == (
         "MATCH (e) WHERE e.lumogis_id = $eid AND e.user_id = $uid "
-        "MATCH (s:Session) WHERE s.lumogis_id = $sid "
+        "MATCH (s:Session) WHERE s.lumogis_id = $sid AND s.user_id = $uid "
         "MERGE (e)-[r:DISCUSSED_IN]->(s) "
         "SET r.timestamp = $now, r.user_id = $uid"
     )
@@ -645,9 +673,10 @@ def test_entity_merge_transfer_preserves_temporal_properties(gs):
         "contradiction_count": 2,
     }
     gs.seed(
-        "MATCH (loser)-[r]->(target)",
-        [{"rel_type": "MENTIONS", "target_id": "t1", "props": dict(loser_props)}],
+        "MATCH (loser)-[r]->(other)",
+        [{"rel_type": "MENTIONS", "other_id": "t1", "other_nid": 5, "props": dict(loser_props)}],
     )
+    gs.seed("MATCH (w)", [{"nid": 1}])
     writer._transfer_outgoing_edges(gs, "winner", "loser", "u1")
     create_qs = [(c, p) for c, p in gs.queries if "CREATE" in c]
     assert len(create_qs) == 1
@@ -658,16 +687,17 @@ def test_entity_merge_transfer_preserves_temporal_properties(gs):
 
 def test_entity_merge_leaves_exactly_one_relates_to_edge_per_pair(gs):
     """RELATES_TO transfer MERGEs by canonical pair and reconciles properties
-    on collision (sum counts, earliest valid_at, winner edge_uid, invalid_at
+    on collision (larger count, earliest valid_at, winner edge_uid, invalid_at
     only when both carried it)."""
     from graph import writer
 
     gs.seed(
-        "MATCH (loser)-[r]->(target)",
+        "MATCH (loser)-[r]->(other)",
         [
             {
                 "rel_type": "RELATES_TO",
-                "target_id": "zzz-entity",
+                "other_id": "zzz-entity",
+                "other_nid": 5,
                 "props": {
                     "co_occurrence_count": 3,
                     "last_seen_at": "2026-01-05T00:00:00+00:00",
@@ -683,7 +713,7 @@ def test_entity_merge_leaves_exactly_one_relates_to_edge_per_pair(gs):
     )
     # winner already holds a VALID edge for the pair (no invalid_at)
     gs.seed(
-        "MATCH (a)-[r:RELATES_TO]->(b) WHERE a.lumogis_id = $a_id",
+        "MATCH (a)-[r:RELATES_TO]->(b) WHERE id(a) = $from_nid",
         [
             {
                 "props": {
@@ -698,6 +728,7 @@ def test_entity_merge_leaves_exactly_one_relates_to_edge_per_pair(gs):
             }
         ],
     )
+    gs.seed("MATCH (w)", [{"nid": 1}])
     writer._transfer_outgoing_edges(gs, "winner-entity", "loser-entity", "u1")
 
     merges = [(c, p) for c, p in gs.queries if "MERGE (a)-[r:RELATES_TO]->(b)" in c]
@@ -705,13 +736,13 @@ def test_entity_merge_leaves_exactly_one_relates_to_edge_per_pair(gs):
     cypher, params = merges[0]
     assert "CREATE" not in cypher
     # canonical direction after winner substitution (winner-entity < zzz-entity)
-    assert params["a_id"] == "winner-entity" and params["b_id"] == "zzz-entity"
-    assert params["co_occurrence_count"] == 5  # summed
+    assert (params["from_nid"], params["to_nid"]) == (1, 5)
+    assert params["co_occurrence_count"] == 3  # the larger; the recount after the merge raises it
     assert params["valid_at"] == "2025-01-01T00:00:00Z"  # earliest kept
     assert params["created_at"] == "2025-01-01T00:00:00Z"
     assert params["edge_uid"] == "winner-uid"  # winner side kept on collision
     # invalid_at only if BOTH carried it — winner edge was valid, so dropped
-    assert "invalid_at" not in params
+    assert params["invalid_at"] is None  # SET ... = NULL removes it
     assert params["contradiction_count"] == 1  # max(1, 0) — history not lost
     # last_seen_at: later of the two, original string preserved
     assert params["last_seen_at"] == "2026-03-01T00:00:00+00:00"
@@ -721,11 +752,12 @@ def test_entity_merge_relates_to_no_collision_copies_props(gs):
     from graph import writer
 
     gs.seed(
-        "MATCH (loser)-[r]->(target)",
+        "MATCH (loser)-[r]->(other)",
         [
             {
                 "rel_type": "RELATES_TO",
-                "target_id": "aaa-entity",
+                "other_id": "aaa-entity",
+                "other_nid": 5,
                 "props": {
                     "co_occurrence_count": 4,
                     "user_id": "u1",
@@ -738,12 +770,13 @@ def test_entity_merge_relates_to_no_collision_copies_props(gs):
         ],
     )
     # no existing winner-pair edge seeded → collision read returns []
+    gs.seed("MATCH (w)", [{"nid": 1}])
     writer._transfer_outgoing_edges(gs, "winner-entity", "loser-entity", "u1")
     merges = [(c, p) for c, p in gs.queries if "MERGE (a)-[r:RELATES_TO]->(b)" in c]
     assert len(merges) == 1
     _, params = merges[0]
     # canonicalised: aaa-entity < winner-entity
-    assert params["a_id"] == "aaa-entity" and params["b_id"] == "winner-entity"
+    assert (params["from_nid"], params["to_nid"]) == (5, 1)
     assert params["edge_uid"] == "loser-uid"  # copied unchanged, uid stays live
     assert params["invalid_at"] == "2026-01-01T00:00:00Z"  # no resurrection
     assert params["contradiction_count"] == 3
@@ -761,15 +794,14 @@ def test_backfill_normalises_bare_isoformat_last_seen_at(gs):
     from graph.reconcile import backfill_temporal_properties
 
     gs.seed(
-        "MATCH ()-[r:RELATES_TO]->() WHERE r.valid_at IS NULL",
-        [{"rid": 1, "last_seen": "2026-06-30T21:02:39.866123+00:00", "ts": None}],
+        "MATCH (a)-[r:RELATES_TO]->() WHERE r.valid_at IS NULL",
+        [{"rid": 1, "src": 1, "last_seen": "2026-06-30T21:02:39.866123+00:00", "ts": None}],
     )
+    gs.seed("SET r.valid_at", [{"cnt": 1}])
     result = backfill_temporal_properties(gs=gs, batch_size=500)
-    writes = [(c, p) for c, p in gs.queries if "SET r.valid_at = coalesce(r.valid_at, $v)" in c]
-    assert len(writes) == 1
-    _, params = writes[0]
-    assert params["v"] == "2026-06-30T21:02:39Z"  # fixed-format, byte-comparable
-    assert params["uid"]
+    ((_, params),) = _stamp_writes(gs)
+    assert params["rows"]["1"]["v"] == "2026-06-30T21:02:39Z"  # fixed-format, byte-comparable
+    assert params["rows"]["1"]["uid"]
     assert result["edges_stamped"] == 1
 
 
@@ -777,27 +809,29 @@ def test_backfill_write_is_coalesce_guarded(gs):
     from graph.reconcile import backfill_temporal_properties
 
     gs.seed(
-        "MATCH ()-[r:MENTIONS]->() WHERE r.valid_at IS NULL",
-        [{"rid": 2, "last_seen": None, "ts": "2026-01-01T00:00:00Z"}],
+        "MATCH (a)-[r:MENTIONS]->() WHERE r.valid_at IS NULL",
+        [{"rid": 2, "src": 1, "last_seen": None, "ts": "2026-01-01T00:00:00Z"}],
     )
     backfill_temporal_properties(gs=gs, batch_size=500)
-    cypher, params = [(c, p) for c, p in gs.queries if "SET r.valid_at = coalesce" in c][0]
-    assert "r.created_at = coalesce(r.created_at, $v)" in cypher
-    assert "r.edge_uid = coalesce(r.edge_uid, $uid)" in cypher
+    ((cypher, params),) = _stamp_writes(gs)
+    # A proxy date fills an absent valid_at; it never replaces one a live stamp wrote.
+    assert "SET r.valid_at = coalesce(r.valid_at, row.v)" in cypher
+    assert "r.created_at = coalesce(r.created_at, row.v)" in cypher
+    assert "r.edge_uid = coalesce(r.edge_uid, row.uid)" in cypher
     assert "r.contradiction_count = coalesce(r.contradiction_count, 0)" in cypher
-    assert params["v"] == "2026-01-01T00:00:00Z"  # timestamp fallback source
+    assert params["rows"]["2"]["v"] == "2026-01-01T00:00:00Z"  # timestamp fallback source
 
 
 def test_backfill_edge_without_any_timestamp_falls_back_to_now(gs):
     from graph.reconcile import backfill_temporal_properties
 
     gs.seed(
-        "MATCH ()-[r:DISCUSSED_IN]->() WHERE r.valid_at IS NULL",
-        [{"rid": 3, "last_seen": None, "ts": None}],
+        "MATCH (a)-[r:DISCUSSED_IN]->() WHERE r.valid_at IS NULL",
+        [{"rid": 3, "src": 1, "last_seen": None, "ts": None}],
     )
     backfill_temporal_properties(gs=gs, batch_size=500)
-    _, params = [(c, p) for c, p in gs.queries if "SET r.valid_at = coalesce" in c][0]
-    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", params["v"])
+    ((_, params),) = _stamp_writes(gs)
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", params["rows"]["3"]["v"])
 
 
 def test_backfill_idempotent_second_run_noop(gs):
@@ -806,20 +840,20 @@ def test_backfill_idempotent_second_run_noop(gs):
 
     result = backfill_temporal_properties(gs=gs, batch_size=500)
     assert result["edges_stamped"] == 0
-    assert not [c for c, _ in gs.queries if "SET r.valid_at = coalesce(r.valid_at, $v)" in c]
+    assert _stamp_writes(gs) == []
 
 
-def test_backfill_terminates_on_static_batch(gs):
-    """A write failure that leaves rows unstamped must not loop forever —
-    the pass stops when a batch yields no previously-unseen edge ids."""
+def test_backfill_terminates_when_a_full_batch_stamps_nothing(gs):
+    """The read keeps returning rows that no write reaches: stop, do not spin."""
     from graph.reconcile import backfill_temporal_properties
 
     gs.seed(
-        "MATCH ()-[r:RELATES_TO]->() WHERE r.valid_at IS NULL",
-        [{"rid": 9, "last_seen": None, "ts": None}],
+        "MATCH (a)-[r:RELATES_TO]->() WHERE r.valid_at IS NULL",
+        [{"rid": 9, "src": 1, "last_seen": None, "ts": None}],
     )
     result = backfill_temporal_properties(gs=gs, batch_size=1)  # batch == rows
-    assert result["edges_stamped"] == 1  # processed once, then terminated
+    assert result["edges_scanned"] == 1 and result["edges_stamped"] == 0
+    assert len(_stamp_writes(gs)) == 1
 
 
 def test_backfill_stamps_evidence_nodes_with_backfill_status(gs):
@@ -1008,3 +1042,88 @@ def test_backfill_evidence_pass_respects_recency_cutoff(gs):
     for cypher, params in stamp_qs:
         assert "< $cutoff" in cypher
         assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", params["cutoff"])
+        # an episode an operator re-queued can be older than the cutoff
+        assert "n.temporal_retry IS NULL" in cypher
+
+
+# ---------------------------------------------------------------------------
+# Re-queue of judge_failed episodes (LUM-568, absorbed by LUM-569)
+# ---------------------------------------------------------------------------
+
+
+def _use_graph(monkeypatch, gs):
+    import config as kg_config
+
+    monkeypatch.delenv("GRAPH_ADMIN_TOKEN", raising=False)
+    monkeypatch.setitem(kg_config._instances, "graph_store:personal", gs)
+
+
+def test_retry_failed_route_requeues_only_judge_failed(monkeypatch, gs):
+    _use_graph(monkeypatch, gs)
+    monkeypatch.setenv("LUMOGIS_FF_TEMPORAL_KG", "true")
+    gs.seed("MATCH (n:Note)", [{"cnt": 2}])
+    gs.seed("MATCH (n:Session)", [{"cnt": 1}])
+    r = _routes_client().post("/graph/temporal/retry-failed")
+    assert r.status_code == 200
+    assert r.json() == {"status": "requeued", "episodes": 3}
+    assert {p["status"] for _, p in gs.queries} == {"judge_failed"}
+
+
+def test_retry_failed_route_409_when_temporal_validity_is_off(monkeypatch, gs):
+    _use_graph(monkeypatch, gs)
+    monkeypatch.delenv("LUMOGIS_FF_TEMPORAL_KG", raising=False)
+    assert _routes_client().post("/graph/temporal/retry-failed").status_code == 409
+    assert gs.queries == []
+
+
+def test_retry_failed_route_guards(monkeypatch, gs):
+    _use_graph(monkeypatch, None)
+    assert _routes_client().post("/graph/temporal/retry-failed").status_code == 503
+    monkeypatch.setenv("GRAPH_ADMIN_TOKEN", "s3cret-token-value")
+    assert _routes_client().post("/graph/temporal/retry-failed").status_code == 403
+
+
+def test_a_new_stamp_clears_the_retry_marker(gs):
+    temporal.stamp_temporal_checked(
+        gs, evidence_id="n1", evidence_type="NOTE", user_id="u1", status="ok"
+    )
+    assert gs.nodes[("n1", "u1")]["props"]["temporal_retry"] is None
+
+
+# ---------------------------------------------------------------------------
+# shortest_path — no path through a superseded fact when the flag is on
+# ---------------------------------------------------------------------------
+
+
+def test_shortest_path_unchanged_flag_off(gs, monkeypatch):
+    monkeypatch.delenv("LUMOGIS_FF_TEMPORAL_KG", raising=False)
+    from auth import UserContext
+    from graph.query import shortest_path
+    from visibility import visible_cypher_fragment
+
+    user = UserContext(user_id="u1")
+    a_vis, _ = visible_cypher_fragment(user, alias="a")
+    b_vis, _ = visible_cypher_fragment(user, alias="b")
+    shortest_path(gs, "e1", "e2", "u1")
+    assert gs.queries[0][0] == (
+        "MATCH (a), (b) "
+        f"WHERE a.lumogis_id = $from_id AND {a_vis} "
+        f"  AND b.lumogis_id = $to_id   AND {b_vis} "
+        "WITH a, b "
+        "CALL algo.SPpaths({sourceNode: a, targetNode: b, "
+        "maxLen: 4, pathCount: 1, relDirection: 'both'}) "
+        "YIELD path "
+        "RETURN [n IN nodes(path) | n.lumogis_id] AS node_ids, "
+        "       [n IN nodes(path) | n.name] AS node_names, "
+        "       length(path) AS path_length"
+    )
+
+
+def test_shortest_path_filters_edges_flag_on(gs, monkeypatch):
+    monkeypatch.setenv("LUMOGIS_FF_TEMPORAL_KG", "true")
+    from graph.query import shortest_path
+
+    shortest_path(gs, "e1", "e2", "u1")
+    cypher, _ = gs.queries[0]
+    assert "r.invalid_at IS NULL AND r.expired_at IS NULL" in cypher
+    assert "pathCount: 25" in cypher

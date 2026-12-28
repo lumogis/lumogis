@@ -103,9 +103,8 @@ def test_images_on_an_earlier_user_message_when_translated_then_only_that_messag
     assert out[2] == {"role": "user", "content": "second"}
 
 
-def test_chat_sends_temperature_only_when_given():
-    # LUM-1063: the port keyword reaches the request when set, and nothing is sent otherwise.
-    # chat_stream calls _build_kwargs without it, so its default (None) adds nothing there.
+def test_chat_never_sends_a_temperature():
+    # The port keyword is accepted and dropped: the API refuses it.
     msgs = [{"role": "user", "content": "hi"}]
-    assert _sent_kwargs(msgs, temperature=0.2)["temperature"] == 0.2
+    assert "temperature" not in _sent_kwargs(msgs, temperature=0.2)
     assert "temperature" not in _sent_kwargs(msgs)

@@ -99,8 +99,7 @@ def _write_annotations(title: str) -> Any:
 # output (FastMCP enforces this via its tool-arg Pydantic adapter).
 #
 # Identity: every tool reads the caller from `auth.current_mcp_user()`, set by
-# `auth.auth_middleware` from a verified Core access JWT (or the single-user
-# "default" when AUTH_ENABLED=false). Tools never take `user_id`;
+# `auth.auth_middleware` from a verified Core access JWT. Tools never take `user_id`;
 # `_GraphFastMCP.call_tool` refuses one (LUM-915).
 # ---------------------------------------------------------------------------
 
@@ -137,8 +136,8 @@ def graph_query_path(
     output = query_graph_tool(
         {
             "mode": "path",
-            "from": from_entity,
-            "to": to_entity,
+            "from_entity": from_entity,
+            "to_entity": to_entity,
             "max_depth": max_depth,
         },
         user_id=user_id,

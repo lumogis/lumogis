@@ -13,7 +13,9 @@ from services.unified_tools import build_tool_catalog_for_user
 from services import tools as services_tools
 
 # Mirrors ``services.unified_tools._CORE_LLM_TOOL_NAMES`` (not exported; keep test stable).
-_CORE_THREE = frozenset({"search_files", "read_file", "query_entity"})
+_CORE_THREE = frozenset(
+    {"search_files", "read_file", "query_entity", "house_state", "house_timeline"}
+)
 
 
 def _isolated_build(**kwargs):
@@ -56,7 +58,7 @@ def test_deterministic_order_repeated_builds(monkeypatch: pytest.MonkeyPatch) ->
 def test_core_sources_for_builtin_three() -> None:
     # Snapshot only the three always-core tools; ignore plugin-proxy noise.
     core_specs = [s for s in services_tools.TOOL_SPECS if s.name in _CORE_THREE]
-    if len(core_specs) < 3:
+    if len(core_specs) < len(_CORE_THREE):
         pytest.skip("core tool slice unavailable in this environment")
     cat = _isolated_build(tool_specs=core_specs)
     for e in cat.entries:

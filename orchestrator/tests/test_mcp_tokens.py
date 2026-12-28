@@ -415,6 +415,15 @@ def test_verify_returns_none_for_known_prefix_wrong_hash(store, caplog):
     assert "hash mismatch" in msgs
 
 
+def test_verify_returns_none_for_a_known_prefix_with_an_umlaut_after_it(store):
+    """It used to raise UnicodeEncodeError, so the caller saw a 500 instead of a 401."""
+    from services.mcp_tokens import mint
+    from services.mcp_tokens import verify
+
+    _, plaintext = mint("alice", "x")
+    assert verify(plaintext[:-1] + "\u00e4") is None
+
+
 def test_verify_returns_none_for_revoked_token(store):
     """Partial unique index hides revoked rows; `verify()` returns None."""
     from services.mcp_tokens import mint

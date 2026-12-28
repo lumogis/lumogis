@@ -44,6 +44,24 @@ function stream(parts: string[], opts: { hold?: boolean; signal?: AbortSignal } 
   return new Response(body, { status: 200, headers: { "Content-Type": "text/event-stream" } });
 }
 
+/** The chunk Core flags when the model failed (LUM-1188). */
+const modelError = (content: string): string =>
+  `data: ${JSON.stringify({
+    id: "c",
+    object: "chat.completion.chunk",
+    created: 1,
+    model: "claude",
+    choices: [{ index: 0, delta: { content }, finish_reason: null }],
+    lumogis: { error: true },
+  })}\n\n`;
+const FAILED = "The model could not answer.";
+const failed = (...before: string[]): Response =>
+  stream([...before, modelError(FAILED), chunk("", "stop"), "data: [DONE]\n\n"]);
+const step = `data: ${JSON.stringify({
+  choices: [{ index: 0, delta: {}, finish_reason: null }],
+  lumogis: { step: { kind: "tool", label: "Searched your files", write: false, ran: true } },
+})}\n\n`;
+
 const ok = (text: string): Response => stream([chunk(text), chunk("", "stop"), "data: [DONE]\n\n"]);
 
 function setup(responses: Array<(init: RequestInit) => Response | Promise<Response>>) {
@@ -216,5 +234,220 @@ describe("useTemporaryChat", () => {
     expect(hook.result.current.turns[0]!.state).toBe("unsent");
     await act(() => hook.result.current.send("q2"));
     expect(hook.result.current.turns.map((t) => t.question)).toEqual(["q2"]);
+  });
+
+  it("LUM-1188: a model error on a new question is an error turn with the sentence and no text; Retry asks again without it", async () => {
+    const { hook, bodies, cb } = setup([() => failed(), () => ok("a1"), () => ok("a2")]);
+    await act(() => hook.result.current.send("q1"));
+    expect(hook.result.current.turns).toEqual([
+      expect.objectContaining({ question: "q1", text: "", state: "error", errorDetail: FAILED }),
+    ]);
+    expect(cb.onError).toHaveBeenLastCalledWith(FAILED);
+    expect(cb.onAnnounce).not.toHaveBeenCalledWith("Lumogis answered");
+    await act(() => hook.result.current.retry());
+    await act(() => hook.result.current.send("q2"));
+    expect(bodies[1]!.messages).toEqual([{ role: "user", content: "q1" }]);
+    expect(JSON.stringify(bodies[2]!.messages)).not.toContain(FAILED);
+  });
+
+  it("LUM-1188: a model error on an edit puts all earlier turns back and reopens the edit box", async () => {
+    const { hook, cb } = setup([() => ok("a1"), () => ok("a2"), () => failed()]);
+    await act(() => hook.result.current.send("q1"));
+    await act(() => hook.result.current.send("q2"));
+    const before = hook.result.current.turns;
+    const id = before[0]!.userMessageId;
+    await act(() => hook.result.current.edit(id, "q1 edited"));
+    expect(hook.result.current.turns).toEqual(before);
+    expect(cb.onReopenEdit).toHaveBeenCalledWith(id, "q1 edited");
+    expect(cb.onError).toHaveBeenLastCalledWith(FAILED);
+  });
+
+  it("LUM-1188: a model error on a regenerate keeps the old answer", async () => {
+    const { hook } = setup([() => ok("old"), () => failed()]);
+    await act(() => hook.result.current.send("q1"));
+    const before = hook.result.current.turns;
+    await act(() => hook.result.current.regenerate());
+    expect(hook.result.current.turns).toEqual(before);
+  });
+
+  it("LUM-1188: the blank piece after a tool round is not answer text: the old answer comes back", async () => {
+    const { hook } = setup([() => ok("old"), () => failed(step, chunk("\n\n"))]);
+    await act(() => hook.result.current.send("q1"));
+    const before = hook.result.current.turns;
+    await act(() => hook.result.current.regenerate());
+    expect(hook.result.current.turns).toEqual(before);
+  });
+
+  it("LUM-1188: a blank piece is kept in the text of an answer", async () => {
+    const { hook } = setup([() => stream([chunk("\n\n"), chunk("after"), chunk("", "stop"), "data: [DONE]\n\n"])]);
+    await act(() => hook.result.current.send("q1"));
+    expect(hook.result.current.turns[0]!.text).toBe("\n\nafter");
+    expect(hook.result.current.turns[0]!.state).toBe("complete");
+  });
+
+  it("LUM-1188: a model error after some text keeps the text without the sentence and leaves it out of the next request", async () => {
+    const { hook, bodies } = setup([() => failed(chunk("half")), () => ok("a2")]);
+    await act(() => hook.result.current.send("q1"));
+    expect(hook.result.current.turns[0]).toMatchObject({ text: "half", state: "error", errorDetail: FAILED });
+    await act(() => hook.result.current.send("q2"));
+    expect(bodies[1]!.messages).toEqual([{ role: "user", content: "q2" }]);
+  });
+
+  const wrote = `data: ${JSON.stringify({
+    choices: [{ index: 0, delta: {}, finish_reason: null }],
+    lumogis: { step: { kind: "tool", label: "Sent an email", write: true, ran: true } },
+  })}\n\n`;
+
+  it.each(["edit", "regenerate"] as const)(
+    "LUM-1188: a model error on an %s after a write action ran keeps the new turn and its step",
+    async (how) => {
+      const { hook, cb } = setup([() => ok("old"), () => failed(wrote, chunk("\n\n"))]);
+      await act(() => hook.result.current.send("q1"));
+      const id = hook.result.current.turns[0]!.userMessageId;
+      await act(() => (how === "edit" ? hook.result.current.edit(id, "q1b") : hook.result.current.regenerate()));
+      expect(hook.result.current.turns).toEqual([
+        expect.objectContaining({ state: "error", errorDetail: FAILED }),
+      ]);
+      expect(hook.result.current.turns[0]!.steps).toEqual([expect.objectContaining({ write: true, ran: true })]);
+      expect(cb.onReopenEdit).not.toHaveBeenCalled();
+    },
+  );
+
+  const approved = { id: "d1", digest: "abc", model: "claude" };
+
+  it("LUM-1188: a model error on an approved cleaned question gives the question back to the composer", async () => {
+    const { hook, cb } = setup([() => failed()]);
+    await act(() => hook.result.current.send("q1", approved));
+    expect(hook.result.current.turns).toEqual([]);
+    expect(cb.onRestoreComposer).toHaveBeenCalledWith("q1");
+    expect(cb.onError).toHaveBeenLastCalledWith(FAILED);
+    expect(cb.onAnnounce).not.toHaveBeenCalledWith("Lumogis answered");
+  });
+
+  it("LUM-1188: a model error on an approved cleaned question after a write action ran stays as a failed turn", async () => {
+    const { hook, cb } = setup([() => failed(wrote)]);
+    await act(() => hook.result.current.send("q1", approved));
+    expect(hook.result.current.turns).toEqual([expect.objectContaining({ question: "q1", state: "error" })]);
+    expect(cb.onRestoreComposer).not.toHaveBeenCalled();
+  });
+
+  it("LUM-1188: Stop after a model error has arrived wins: nothing is shown as failed", async () => {
+    let arrived = false;
+    const { hook, cb } = setup([
+      (init) => {
+        const res = stream([modelError(FAILED)], { hold: true, signal: init.signal as AbortSignal });
+        arrived = true;
+        return res;
+      },
+    ]);
+    let pending: Promise<void> = Promise.resolve();
+    act(() => {
+      pending = hook.result.current.send("q1");
+    });
+    await waitFor(() => expect(arrived).toBe(true));
+    // Let the flagged chunk be read before Stop.
+    await act(() => new Promise<void>((r) => setTimeout(r, 30)));
+    act(() => hook.result.current.stop());
+    await act(() => pending);
+    expect(hook.result.current.turns).toEqual([]);
+    expect(cb.onRestoreComposer).toHaveBeenCalledWith("q1");
+    expect(cb.onAnnounce).toHaveBeenCalledWith("Answer stopped");
+    expect(cb.onError).not.toHaveBeenCalledWith(FAILED);
+  });
+
+  const emptyAnswer = (...before: string[]): Response => stream([...before, chunk("", "stop"), "data: [DONE]\n\n"]);
+
+  it("a regenerate with an empty answer after a write action ran keeps the new turn and its step", async () => {
+    const { hook } = setup([() => ok("old"), () => emptyAnswer(wrote)]);
+    await act(() => hook.result.current.send("q1"));
+    await act(() => hook.result.current.regenerate());
+    expect(hook.result.current.turns).toEqual([expect.objectContaining({ state: "error", text: "" })]);
+    expect(hook.result.current.turns[0]!.steps).toEqual([expect.objectContaining({ write: true, ran: true })]);
+  });
+
+  it("a regenerate with an empty answer and no write action puts the old answer back", async () => {
+    const { hook } = setup([() => ok("old"), () => emptyAnswer(step)]);
+    await act(() => hook.result.current.send("q1"));
+    await act(() => hook.result.current.regenerate());
+    expect(hook.result.current.turns).toEqual([expect.objectContaining({ state: "complete", text: "old" })]);
+  });
+
+  /** Send, wait for the step to arrive, press Stop. */
+  async function stopAfterStep(hook: ReturnType<typeof setup>["hook"], go: () => Promise<void>): Promise<void> {
+    let pending: Promise<void> = Promise.resolve();
+    act(() => {
+      pending = go();
+    });
+    await waitFor(() => expect(hook.result.current.turns.at(-1)?.steps).toHaveLength(1));
+    act(() => hook.result.current.stop());
+    await act(() => pending);
+  }
+  const held = (...parts: string[]) => (init: RequestInit): Response =>
+    stream(parts, { hold: true, signal: init.signal as AbortSignal });
+
+  it.each([undefined, approved])(
+    "Stop after a write action ran on a new question keeps the turn and its step (cleaned: %o)",
+    async (cleaned) => {
+      const { hook, cb } = setup([held(wrote, chunk("\n\n"))]);
+      await stopAfterStep(hook, () => hook.result.current.send("q1", cleaned));
+      expect(hook.result.current.turns).toEqual([expect.objectContaining({ question: "q1", state: "aborted" })]);
+      expect(hook.result.current.turns[0]!.steps).toEqual([expect.objectContaining({ write: true, ran: true })]);
+      expect(cb.onRestoreComposer).not.toHaveBeenCalled();
+      expect(cb.onAnnounce).toHaveBeenCalledWith("Answer stopped");
+    },
+  );
+
+  it.each(["edit", "regenerate"] as const)(
+    "Stop on an %s after a write action ran keeps the new turn and its step",
+    async (how) => {
+      const { hook, bodies, cb } = setup([() => ok("a1"), () => ok("old"), held(wrote), () => ok("a3")]);
+      await act(() => hook.result.current.send("q1"));
+      await act(() => hook.result.current.send("q2"));
+      const first = hook.result.current.turns[0]!;
+      const id = hook.result.current.turns[1]!.userMessageId;
+      await stopAfterStep(hook, () =>
+        how === "edit" ? hook.result.current.edit(id, "q2b") : hook.result.current.regenerate(),
+      );
+      expect(hook.result.current.turns).toEqual([
+        first,
+        expect.objectContaining({ question: how === "edit" ? "q2b" : "q2", text: "", state: "aborted" }),
+      ]);
+      expect(hook.result.current.turns[1]!.steps).toEqual([expect.objectContaining({ write: true, ran: true })]);
+      expect(cb.onReopenEdit).not.toHaveBeenCalled();
+      expect(cb.onRestoreComposer).not.toHaveBeenCalled();
+      // The stopped turn has no answer, so it is not sent back as an empty one.
+      await act(() => hook.result.current.send("q3"));
+      expect(bodies[3]!.messages).toEqual([
+        { role: "user", content: "q1" },
+        { role: "assistant", content: "a1" },
+        { role: "user", content: "q3" },
+      ]);
+    },
+  );
+
+  it("Stop after a read-only step on a new question removes it and gives the text back", async () => {
+    const { hook, cb } = setup([held(step)]);
+    await stopAfterStep(hook, () => hook.result.current.send("q1"));
+    expect(hook.result.current.turns).toEqual([]);
+    expect(cb.onRestoreComposer).toHaveBeenCalledWith("q1");
+  });
+
+  it("Stop on a regenerate after a read-only step puts the old answer back", async () => {
+    const { hook } = setup([() => ok("old"), held(step)]);
+    await act(() => hook.result.current.send("q1"));
+    const before = hook.result.current.turns;
+    await stopAfterStep(hook, () => hook.result.current.regenerate());
+    expect(hook.result.current.turns).toEqual(before);
+  });
+
+  it("an edit whose answer is only a zero character puts the earlier turns back", async () => {
+    const { hook, cb } = setup([() => ok("a1"), () => ok("a2"), () => ok("\0")]);
+    await act(() => hook.result.current.send("q1"));
+    await act(() => hook.result.current.send("q2"));
+    const before = hook.result.current.turns;
+    const id = before[0]!.userMessageId;
+    await act(() => hook.result.current.edit(id, "q1b"));
+    expect(hook.result.current.turns).toEqual(before);
+    expect(cb.onReopenEdit).toHaveBeenCalledWith(id, "q1b");
   });
 });

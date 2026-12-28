@@ -30,20 +30,31 @@
 
 import { hashKey, type QueryClient, type QueryKey } from "@tanstack/react-query";
 
-import { deleteOwnWebPushRowForSubscription } from "../api/webPush";
+import {
+  deleteOwnWebPushRowForSubscription,
+  getVapidPublicKey,
+  subscribeWebPushOnce,
+  webPushMaterial,
+  type WebPushChoices,
+} from "../api/webPush";
 import type { ApiClient } from "../api/client";
 import { clearInviteOnboardingHint } from "../api/invites";
 import { clearCachedEmailActivated } from "../features/email/activation";
+import { clearOnlineWeekSeen } from "../features/me/onlineWeekSeen";
 import { clearPersistedThreads } from "../features/chat/threadStore";
 import { setLastOpenConversationId } from "../features/chat/useConversations";
 import { purgeCleanRows, resetCaptureNotesModuleState } from "../pwa/captureOutbox";
 import { clearAllDrafts } from "../pwa/drafts";
+import { clearShareOwner } from "../pwa/shareInbox";
 import { clearPersistedQueryCache } from "../pwa/queryPersistence";
 import {
   closeShownNotifications,
+  createBrowserPushSubscription,
   getExistingBrowserPushSubscription,
+  isWebPushSupported,
   unsubscribeBrowserPush,
 } from "../pwa/webPushBrowser";
+import { detectPlatform } from "../pwa/install/platform";
 
 /** Device marker: the member who last completed a sign-in reconcile. User id only. */
 export const LAST_SIGNED_IN_USER_KEY = "lumogis:last-signed-in-user";
@@ -51,6 +62,17 @@ export const LAST_SIGNED_IN_USER_KEY = "lumogis:last-signed-in-user";
 export const TAB_OWNER_KEY = "lumogis:tab-owner";
 /** Cross-tab sign-out signal (D13): a fresh random nonce, no user data. */
 export const SIGNED_OUT_PING_KEY = "lumogis:signed-out-ping";
+/**
+ * Members whose push was on in this browser when they logged out, with their choices:
+ * `{ [userId]: { notify_on_signals, notify_on_shared_scope } }` (LUM-933). Kept across members on
+ * purpose: only the same member's next sign-in reads and removes their own entry.
+ */
+export const PUSH_RESTORE_KEY = "lumogis:push-restore";
+/**
+ * LUM-1215: a sign-in was made inside this iOS Home Screen app. No user data, kept at sign-out.
+ * Browser tabs never write it, so it stays absent even if iOS copied their storage into the app.
+ */
+export const OWN_SIGN_IN_KEY = "lumogis:own-sign-in";
 
 const DEFAULT_BROWSER_TIMEOUT_MS = 1000;
 const DEFAULT_SERVER_TIMEOUT_MS = 2500;
@@ -156,6 +178,9 @@ async function runWipe(queryClient: QueryClient, opts: WipeOptions | undefined):
     resetCaptureNotesModuleState();
   });
   await step("capture-notes-clean", () => bounded(purgeCleanRows(), IDB_WIPE_TIMEOUT_MS, false));
+  // LUM-978: the next share must not be stamped with the member who left. Waiting shares stay (they
+  // are the only copy) and stay tagged with their owner.
+  await step("share-owner", () => bounded(clearShareOwner().then(() => true), IDB_WIPE_TIMEOUT_MS, false));
   await step("queries", () => {
     if (keep) {
       const keepHash = hashKey(keep);
@@ -167,6 +192,7 @@ async function runWipe(queryClient: QueryClient, opts: WipeOptions | undefined):
   });
   await step("query-cache", () => clearPersistedQueryCache());
   await step("email-hint", () => clearCachedEmailActivated());
+  await step("online-week-seen", () => clearOnlineWeekSeen());
   if (!keep) {
     // Full (sign-out) wipe only: the reconcile must keep the invite hint, because
     // `InviteRedemptionPage` writes it for the invitee just after `adoptSession`.
@@ -226,6 +252,40 @@ export function isCrossTabSignOut(
   return ev.key === LAST_SIGNED_IN_USER_KEY && ev.newValue !== null && ev.newValue !== reconciledUserId;
 }
 
+/** The shared keys as this tab saw them when its member was reconciled. */
+export interface SessionMarks {
+  marker: string | null;
+  tabOwner: string | null;
+  ping: string | null;
+}
+
+/** Read the marks now; `null` when browser storage is unreadable. */
+export function readSessionMarks(): SessionMarks | null {
+  try {
+    return {
+      marker: globalThis.localStorage.getItem(LAST_SIGNED_IN_USER_KEY),
+      tabOwner: globalThis.sessionStorage.getItem(TAB_OWNER_KEY),
+      ping: globalThis.localStorage.getItem(SIGNED_OUT_PING_KEY),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * LUM-933: did this tab miss the end of its session? A tab in the back/forward cache, or a frozen
+ * one, gets no `storage` events, so it compares the marks when it comes back. Only a CHANGE since
+ * the reconcile counts: an incomplete wipe leaves the previous member's marker in place, and that
+ * must not sign the present member out each time they return to the tab. Pure.
+ */
+export function isSessionOver(userId: string, atReconcile: SessionMarks | null, now: SessionMarks | null): boolean {
+  if (!atReconcile || !now) return false;
+  if (now.ping !== atReconcile.ping) return true;
+  const movedOn = (then: string | null, current: string | null): boolean =>
+    current !== null && current !== userId && current !== then;
+  return movedOn(atReconcile.marker, now.marker) || movedOn(atReconcile.tabOwner, now.tabOwner);
+}
+
 // --- bounded helpers ------------------------------------------------------------
 
 function bounded<T>(work: Promise<T>, ms: number, fallback: T): Promise<T> {
@@ -248,13 +308,154 @@ async function currentBrowserSubscription(ms: number): Promise<PushSubscription 
   return bounded(getExistingBrowserPushSubscription(), ms, null);
 }
 
+// --- push restore (LUM-933) ---------------------------------------------------------
+
+type PushRestoreMap = Record<string, WebPushChoices>;
+
+function readPushRestore(): PushRestoreMap {
+  try {
+    const raw: unknown = JSON.parse(globalThis.localStorage.getItem(PUSH_RESTORE_KEY) ?? "{}");
+    return raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as PushRestoreMap) : {};
+  } catch {
+    return {};
+  }
+}
+
+function setPushRestore(userId: string, choices: WebPushChoices | null): void {
+  try {
+    const rest = Object.entries(readPushRestore()).filter(([id]) => id !== userId);
+    if (choices) rest.push([userId, choices]);
+    if (rest.length === 0) globalThis.localStorage.removeItem(PUSH_RESTORE_KEY);
+    else globalThis.localStorage.setItem(PUSH_RESTORE_KEY, JSON.stringify(Object.fromEntries(rest)));
+  } catch {
+    /* storage disabled: push stays off until the member turns it on */
+  }
+}
+
+interface PushRestoreRun {
+  controller: AbortController;
+  done: Promise<boolean>;
+}
+let pushRestoreRun: PushRestoreRun | null = null;
+
+/**
+ * Stop a restore that is still running and wait (bounded) until it has cleaned up. Everything that
+ * changes who owns this browser's push calls this first: logout, the next member's sign-in, and a
+ * member's own change in Settings. So a late restore never undoes what they did.
+ */
+async function stopPushRestore(ms: number): Promise<void> {
+  const run = pushRestoreRun;
+  if (!run) return;
+  pushRestoreRun = null;
+  run.controller.abort();
+  await bounded(run.done, ms, false);
+}
+
+/**
+ * The signed-in member turned on, changed or removed browser notifications by hand (Settings →
+ * Notifications): that choice wins, so the one saved at their last logout is dropped, also when the
+ * change itself then fails. Never throws.
+ */
+export async function forgetPushRestore(client: ApiClient): Promise<void> {
+  const userId = client.getSessionUserId();
+  if (userId !== null) setPushRestore(userId, null);
+  await stopPushRestore(DEFAULT_BROWSER_TIMEOUT_MS);
+}
+
+async function runPushRestore(client: ApiClient, userId: string, signal: AbortSignal): Promise<boolean> {
+  const live = (): boolean => !signal.aborted && client.getSessionUserId() === userId;
+  let sub: PushSubscription | null = null;
+  let sent = false;
+  let restored = false;
+  try {
+    const saved = readPushRestore();
+    const choices = Object.hasOwn(saved, userId) ? saved[userId] : undefined;
+    if (!choices || !isWebPushSupported() || Notification.permission !== "granted") return false;
+    const { public_key } = await getVapidPublicKey(client);
+    if (!live()) return false;
+    sub = await createBrowserPushSubscription(public_key);
+    const material = webPushMaterial(sub);
+    if (live() && material) {
+      sent = true;
+      const ok = await subscribeWebPushOnce(
+        client,
+        {
+          ...material,
+          user_agent: navigator.userAgent.slice(0, 256),
+          notify_on_signals: choices.notify_on_signals === true,
+          notify_on_shared_scope: choices.notify_on_shared_scope === true,
+        },
+        signal,
+      );
+      restored = ok && live();
+      if (restored) setPushRestore(userId, null);
+    }
+  } catch {
+    /* the entry stays, so the next load tries again */
+  }
+  // The session ended meanwhile. Once the request went out, the server may hold a row for this
+  // member, so the browser must drop the subscription. Before that there is no row, and when
+  // somebody else is signed in by now the browser's one subscription may be theirs: leave it.
+  if (!live() && (sent || client.getSessionUserId() === null)) await unsubscribeBrowserPush(sub);
+  return restored;
+}
+
+/**
+ * After a sign-in reconcile: turn push back on when this same member had it on in this browser at
+ * their last logout and the browser still allows notifications. Never asks for permission. A
+ * failure keeps the entry, so the next load tries again, unless the member changes notifications
+ * by hand first (`forgetPushRestore`). Resolves true when push is back on. Never throws. Runs in
+ * the background: nothing may wait for it without a bound (the wait for the push worker can hang).
+ */
+export async function restorePushForMember(client: ApiClient, userId: string): Promise<boolean> {
+  await stopPushRestore(DEFAULT_BROWSER_TIMEOUT_MS);
+  if (client.getSessionUserId() !== userId) return false;
+  const controller = new AbortController();
+  const run: PushRestoreRun = { controller, done: runPushRestore(client, userId, controller.signal) };
+  pushRestoreRun = run;
+  const restored = await run.done;
+  if (pushRestoreRun === run) pushRestoreRun = null;
+  return restored;
+}
+
+// --- the iOS Home Screen app's own sign-in (LUM-1215) --------------------------------
+
+function isIosHomeScreenApp(): boolean {
+  const platform = detectPlatform();
+  return platform.os === "ios" && platform.standalone;
+}
+
+/** A sign-in was just made here. Never throws. */
+export function markOwnSignIn(): void {
+  try {
+    if (isIosHomeScreenApp()) globalThis.localStorage.setItem(OWN_SIGN_IN_KEY, "1");
+  } catch {
+    /* storage disabled: the app asks for the sign-in again at its next cold start */
+  }
+}
+
+/**
+ * iOS copies the browser's cookies into a Home Screen app when it is added. True while the app has
+ * no sign-in of its own, so its refresh cookie, if any, is the browser's. False when storage cannot
+ * be read. Never throws.
+ */
+export function holdsCopiedSignIn(): boolean {
+  try {
+    return isIosHomeScreenApp() && globalThis.localStorage.getItem(OWN_SIGN_IN_KEY) === null;
+  } catch {
+    return false;
+  }
+}
+
 // --- push teardown (explicit logout) ---------------------------------------------
 
 /**
  * Explicit logout only, before `POST /auth/logout` (the access token is still live).
  * Deletes this member's server row for the browser's push subscription when the session
  * is valid or refreshable, closes notifications on screen, and ALWAYS unsubscribes the
- * browser. Every step is bounded and failures are ignored. Never throws.
+ * browser. When the server confirms the row is gone, the member's choices are kept for their
+ * next sign-in here (`restorePushForMember`); a browser they had already removed in Settings has
+ * no row, so it stays off. Every step is bounded and failures are ignored. Never throws.
  */
 export async function teardownPushForLogout(
   client: ApiClient,
@@ -263,18 +464,21 @@ export async function teardownPushForLogout(
   const browserMs = opts.browserTimeoutMs ?? DEFAULT_BROWSER_TIMEOUT_MS;
   const serverMs = opts.serverTimeoutMs ?? DEFAULT_SERVER_TIMEOUT_MS;
   try {
+    await stopPushRestore(browserMs);
     const sub = await currentBrowserSubscription(browserMs);
     if (!sub) return;
 
+    const userId = client.getSessionUserId();
     const controller = new AbortController();
     const serverStep = async (): Promise<void> => {
-      const out = await deleteOwnWebPushRowForSubscription(client, sub, controller.signal);
+      let out = await deleteOwnWebPushRowForSubscription(client, sub, controller.signal);
       if (out === "unauthorized") {
         // Idle device: the 900 s access token expired but the refresh session may live.
         // `tryRefresh` is identity-checked (D15) and never fires `onAuthExpired`.
-        const refreshed = await client.tryRefresh();
-        if (refreshed) await deleteOwnWebPushRowForSubscription(client, sub, controller.signal);
+        const refreshed = await client.tryRefresh({ whileSigningOut: true });
+        if (refreshed) out = await deleteOwnWebPushRowForSubscription(client, sub, controller.signal);
       }
+      if (userId !== null && typeof out === "object") setPushRestore(userId, out.deleted);
     };
     await bounded(
       serverStep().catch(() => undefined),
@@ -305,6 +509,20 @@ function readTabOwner(): string | null {
     return globalThis.sessionStorage.getItem(TAB_OWNER_KEY);
   } catch {
     return null;
+  }
+}
+
+/**
+ * LUM-933: what belongs to this tab alone, dropped before a tab whose session ended loads again:
+ * its chat threads and its owner tag. The next boot's reconcile then goes by the browser's marker,
+ * so it leaves the present member's drafts and push alone, and still wipes for anyone else.
+ */
+export function forgetTabState(): void {
+  clearPersistedThreads();
+  try {
+    globalThis.sessionStorage.removeItem(TAB_OWNER_KEY);
+  } catch {
+    /* ignored */
   }
 }
 
@@ -346,6 +564,10 @@ export async function reconcileSignedInMember(
     (tabOwner !== null && tabOwner !== userId) ||
     (opts.previousUserIdInTab !== null && opts.previousUserIdInTab !== userId);
 
+  // A restore still running for the previous member finishes its clean-up before this member can
+  // turn push on, so it never drops this member's subscription.
+  await stopPushRestore(opts.browserTimeoutMs ?? DEFAULT_BROWSER_TIMEOUT_MS);
+
   let complete = true;
   if (mustWipe) {
     try {
@@ -371,4 +593,5 @@ export async function reconcileSignedInMember(
 export function __resetClientStateBoundaryForTests(): void {
   wipeTail = Promise.resolve();
   lastWipe = null;
+  pushRestoreRun = null;
 }

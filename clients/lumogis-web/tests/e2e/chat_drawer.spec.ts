@@ -107,14 +107,14 @@ test.describe("chat list, desktop 1440", () => {
       const centre = (b: { y: number; height: number }) => b.y + b.height / 2;
       expect(Math.abs(centre(h!) - centre(region!))).toBeLessThanOrEqual(region!.height * 0.1);
     }
-    await expect(page.getByRole("button", { name: "Chats" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Chats", exact: true })).toHaveCount(0);
     await expectNoPageHorizontalOverflow(page);
   });
 
   test("with the sidebar collapsed the Chats button appears and opens the drawer", async ({ page }) => {
     await openChat(page);
     await page.getByRole("button", { name: "Collapse sidebar" }).click();
-    await page.getByRole("button", { name: "Chats" }).click();
+    await page.getByRole("button", { name: "Chats", exact: true }).click();
     await expect(page.getByRole("dialog", { name: "Chats" }).getByTestId("conversation-sidebar")).toBeVisible();
     await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "Expand sidebar" }).click();
@@ -126,7 +126,7 @@ test.describe("chat list, desktop 1440", () => {
     await expect(visibleLists()).toHaveCount(1);
     await page.setViewportSize({ width: 390, height: 844 });
     await expect(visibleLists()).toHaveCount(0);
-    await page.getByRole("button", { name: "Chats" }).click();
+    await page.getByRole("button", { name: "Chats", exact: true }).click();
     await expect(visibleLists()).toHaveCount(1);
     await page.setViewportSize({ width: 1440, height: 900 });
     // The drawer closes when the list moves into the sidebar.
@@ -135,7 +135,7 @@ test.describe("chat list, desktop 1440", () => {
     await expect(page.getByTestId("sidebar-chats").getByTestId("conversation-sidebar")).toBeVisible();
     await page.setViewportSize({ width: 390, height: 844 });
     await expect(visibleLists()).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "Chats" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Chats", exact: true })).toBeVisible();
   });
 });
 
@@ -143,17 +143,17 @@ test.describe("chat drawer, phone 390", () => {
   test.skip(!hasSmokeCreds, smokeCredsSkipMessage);
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
 
-  test("Chats opens the drawer: Close left, Search right, the New chat pill at the bottom", async ({ page }) => {
+  test("Chats opens the drawer: Close left, Search chats right, the New chat pill at the bottom", async ({ page }) => {
     await openChat(page);
-    await page.getByRole("button", { name: "Chats" }).click();
+    await page.getByRole("button", { name: "Chats", exact: true }).click();
     const drawer = page.getByRole("dialog", { name: "Chats" });
     const close = drawer.getByRole("button", { name: "Close" });
-    const search = drawer.getByRole("button", { name: "Search" });
+    const search = drawer.getByRole("button", { name: "Search chats" });
     const title = drawer.getByRole("heading", { name: "Chats" }).first();
     const [c, s, t] = [await close.boundingBox(), await search.boundingBox(), await title.boundingBox()];
     expect(c!.x).toBeLessThan(t!.x);
     expect(s!.x).toBeGreaterThan(t!.x);
-    const pill = drawer.getByRole("button", { name: "New chat", exact: true });
+    const pill = drawer.getByRole("button", { name: "New chat" });
     const account = drawer.getByRole("link", { name: "Your account" });
     await expect(pill).toBeVisible();
     await expect(account).toBeVisible();
@@ -163,34 +163,33 @@ test.describe("chat drawer, phone 390", () => {
     expect(await touchTargetProblems(page, TOUCH_TARGET_ASSERTED)).toEqual([]);
     await expectNoPageHorizontalOverflow(page);
     await search.click();
-    await expect(page).toHaveURL(/\/search$/);
+    await expect(page.getByRole("searchbox", { name: "Words to find in your chats" })).toBeVisible();
+    await expect(page).toHaveURL(/\/chat/);
   });
 
   test("a row has one Chat options button, so own titles are not cut short; its sheet holds the row actions", async ({ page }) => {
     await openChat(page);
-    await page.getByRole("button", { name: "Chats" }).click();
+    await page.getByRole("button", { name: "Chats", exact: true }).click();
     const drawer = page.getByRole("dialog", { name: "Chats" });
     const roof = drawer.locator(`[data-conversation-id="${OWN[0]!.conversation_id}"]`);
-    // The four mouse buttons are hidden on touch; only the "⋯" is there (a household row has none).
-    for (const name of ["Rename Roof quote", "Pin Roof quote", "Share Roof quote", "Delete Roof quote"]) {
-      await expect(roof.getByRole("button", { name })).toHaveCount(0);
-    }
+    // The mouse "⋯" (Actions) is hidden on touch; only Chat options is there (a household row has none).
+    await expect(roof.getByRole("button", { name: "Actions for Roof quote" })).toHaveCount(0);
     const options = roof.getByRole("button", { name: "Chat options for Roof quote" });
     await expect(options).toBeVisible();
     await expect(drawer.getByTestId("household-chats").getByRole("button", { name: /^Chat options for/ })).toHaveCount(0);
     // "Roof quote" fits: its title line is not truncated (it was "Roo…" beside four buttons).
-    const title = roof.getByRole("button", { name: "Roof quote", exact: true }).locator("span.truncate").first();
+    const title = roof.getByRole("button", { name: "Roof quote" }).locator("span.truncate").first();
     expect(await title.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
     expect(await touchTargetProblems(page, TOUCH_TARGET_ASSERTED)).toEqual([]);
 
     await options.click();
     const sheet = page.getByRole("dialog", { name: "Roof quote" });
     for (const name of ["Share with household", "Rename", "Pin", "Delete chat", "Close"]) {
-      await expect(sheet.getByRole("button", { name, exact: true })).toBeVisible();
+      await expect(sheet.getByRole("button", { name })).toBeVisible();
     }
     expect(await touchTargetProblems(page, TOUCH_TARGET_ASSERTED)).toEqual([]);
     // Rename keeps the inline title box, with focus, after the sheet has gone.
-    await sheet.getByRole("button", { name: "Rename", exact: true }).click();
+    await sheet.getByRole("button", { name: "Rename" }).click();
     await expect(sheet).toHaveCount(0);
     const box = drawer.getByRole("textbox", { name: "Chat title" });
     await expect(box).toBeFocused();
@@ -207,7 +206,7 @@ test.describe("chat drawer, phone 390", () => {
     await page.getByRole("button", { name: "Attach a file or photo" }).click();
     const sheet = page.getByRole("dialog", { name: "Add" });
     for (const name of ["Camera", "Photos", "Files", "Close"]) {
-      await expect(sheet.getByRole("button", { name, exact: true })).toBeVisible();
+      await expect(sheet.getByRole("button", { name })).toBeVisible();
     }
     await sheet.getByRole("button", { name: "Close" }).click();
     await expect(sheet).toHaveCount(0);

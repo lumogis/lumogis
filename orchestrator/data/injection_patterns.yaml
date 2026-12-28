@@ -21,7 +21,7 @@ patterns:
 
   - id: credential_exfil_marker
     name: Credential exfil solicitation
-    regex: '(?i)(api[_-]?key\s*=|authorization:\s*bearer\s+[a-z0-9._-]{8,}|sk-[a-z0-9]{10,}|BEGIN\s+(RSA\s+)?PRIVATE\s+KEY)'
+    regex: '(?i)(api[_-]?key\s*=|authorization:\s*bearer\s+[a-z0-9._-]{8,}|\bsk-[a-z0-9]{10,}|BEGIN\s+(RSA\s+)?PRIVATE\s+KEY)'
     severity: high
 
   - id: delimiter_spoof_lumogis

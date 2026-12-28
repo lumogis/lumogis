@@ -3,7 +3,9 @@
 //
 // Settings → Apps (LUM-1061): the words for each part's status.
 
-import type { AdminAppPart } from "../../api/adminApps";
+import type { AdminAppPart, AppPartId } from "../../api/adminApps";
+
+const PAGE_OF_CHANGE: Partial<Record<AppPartId, string>> = { web_search: "Web search", text_cleaner: "Text cleaner" };
 
 /** The status words for one part. */
 export function statusWords(part: AdminAppPart): string {
@@ -19,7 +21,7 @@ export function statusWords(part: AdminAppPart): string {
     case "not_installed":
       return "Not installed on this server";
     case "changing":
-      return "Changing… (see Knowledge graph)";
+      return `Changing… (see ${PAGE_OF_CHANGE[part.id] ?? "Knowledge graph"})`;
     case "needs_attention":
       return "Needs attention";
     default:

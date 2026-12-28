@@ -147,6 +147,20 @@ PROVIDERS: tuple[ProviderInfo, ...] = (
 )
 
 
+# Mail providers where an address belongs to a person, not to an organisation. Compared by
+# exact domain: writing to someone there makes them "someone you know" (email_sorter).
+PRIVATE_MAIL_DOMAINS: frozenset[str] = frozenset(
+    """
+    gmail.com googlemail.com outlook.com outlook.de hotmail.com hotmail.de hotmail.co.uk
+    live.com live.de msn.com icloud.com me.com mac.com yahoo.com yahoo.de yahoo.co.uk
+    yahoo.com.au ymail.com aol.com gmx.de gmx.net gmx.at gmx.ch gmx.com web.de freenet.de
+    t-online.de posteo.de posteo.net mailbox.org proton.me protonmail.com protonmail.ch pm.me
+    tutanota.com tuta.com fastmail.com fastmail.fm hey.com bigpond.com bigpond.net.au
+    optusnet.com.au iinet.net.au bluewin.ch
+    """.split()
+)
+
+
 def list_providers() -> list[ProviderInfo]:
     """All known providers, in display order."""
     return list(PROVIDERS)

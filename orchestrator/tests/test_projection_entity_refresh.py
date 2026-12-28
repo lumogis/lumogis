@@ -11,6 +11,7 @@ the Qdrant point **then** re-check the row, deleting the point if the row is gon
 from __future__ import annotations
 
 import logging
+import re
 from unittest.mock import MagicMock
 
 import pytest
@@ -151,7 +152,8 @@ def test_R4_happy_path_copies_the_live_row_and_upserts_with_the_returned_id(wire
         "RETURNING",
     ):
         assert needle in update_sql, needle
-    assert "share_origin" not in update_sql
+    # Read as p.share_origin (LUM-891), never written.
+    assert not re.search(r"[\s,]share_origin\s*=", update_sql)
     assert "INSERT" not in update_sql
 
     embed.assert_called_once_with("Hans Meier (live) PERSON")

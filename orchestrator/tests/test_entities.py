@@ -227,8 +227,13 @@ class TestExtractEntities:
     def test_empty_and_null_words_are_not_aliases(self, mock_get_llm):
         """LUM-1007: "May" was stored with the other name "null"."""
         payload = [
-            {"name": "May", "entity_type": "CONCEPT", "aliases": ["null", "", " ", "None", "May"]},
+            {
+                "name": "May",
+                "entity_type": "CONCEPT",
+                "aliases": ["null", None, "", " ", "None", "May"],
+            },
             {"name": "Anna Becker", "entity_type": "person", "aliases": "Anna"},
+            {"name": "Ola Berg", "entity_type": "PERSON", "aliases": ["Ola\u00a0 B."]},
             {"name": "null", "entity_type": "PERSON"},
             {"name": "Westway", "entity_type": "Organization", "aliases": ["Westway", 7]},
         ]
@@ -236,8 +241,9 @@ class TestExtractEntities:
 
         result = {e.name: e for e in extract_entities("text")}
 
-        assert set(result) == {"May", "Anna Becker", "Westway"}
+        assert set(result) == {"May", "Anna Becker", "Westway", "Ola Berg"}
         assert result["May"].aliases == []
+        assert result["Ola Berg"].aliases == ["Ola B."]  # no-break space collapsed
         assert result["Anna Becker"].aliases == ["Anna"]
         assert result["Anna Becker"].entity_type == "PERSON"
         assert result["Westway"].entity_type == "ORG"
@@ -794,6 +800,32 @@ class TestEntitiesExtractRoute:
         assert resp.status_code == 422
 
 
+class TestEntitiesExtractPayload:
+    def test_chat_uuid_is_written_in_lower_case(self):
+        from services.batch_handlers.entities_extract import EntitiesExtractPayload
+
+        chat = "0b9f6f5e-8d8a-4c55-9a2e-6a1f3c2d7e10"
+        payload = EntitiesExtractPayload(text="t", evidence_id=chat.upper())
+
+        assert payload.evidence_id == chat
+
+    @pytest.mark.parametrize(
+        ("evidence_id", "evidence_type"),
+        [
+            ("Sess-Free Text", "SESSION"),
+            ("0B9F6F5E-8D8A-4C55-9A2E-6A1F3C2D7E10", "DOCUMENT"),
+        ],
+    )
+    def test_other_ids_stay_as_sent(self, evidence_id, evidence_type):
+        from services.batch_handlers.entities_extract import EntitiesExtractPayload
+
+        payload = EntitiesExtractPayload(
+            text="t", evidence_id=evidence_id, evidence_type=evidence_type
+        )
+
+        assert payload.evidence_id == evidence_id
+
+
 # ---------------------------------------------------------------------------
 # Route: POST /session/end triggers entity extraction
 # ---------------------------------------------------------------------------
@@ -870,49 +902,36 @@ class TestResolveEntity:
         entity = ExtractedEntity(name="Alice", entity_type="PERSON", context_tags=["leadership"])
         assert resolve_entity(entity, None) == "new"
 
-    def test_two_tag_overlap_returns_merge(self):
-        entity = ExtractedEntity(
-            name="Alice", entity_type="PERSON", context_tags=["leadership", "finance"]
-        )
-        existing = self._existing(["leadership", "finance", "strategy"])
-        assert resolve_entity(entity, existing) == "merge"
+    _CASES = [
+        (["finance"], ["engineering", "strategy"]),
+        (["leadership", "finance"], ["leadership", "strategy"]),
+        ([], ["a", "b"]),
+        (["a"], []),
+        (["a", "b"], ["a", "b", "c"]),
+    ]
 
-    def test_exactly_two_tag_overlap_returns_merge(self):
-        entity = ExtractedEntity(
-            name="Alice", entity_type="PERSON", context_tags=["leadership", "engineering"]
-        )
-        existing = self._existing(["leadership", "engineering"])
-        assert resolve_entity(entity, existing) == "merge"
+    @pytest.mark.parametrize("incoming_tags,existing_tags", _CASES)
+    def test_any_existing_match_merges(self, incoming_tags, existing_tags):
+        entity = ExtractedEntity(name="Alice", entity_type="PERSON", context_tags=incoming_tags)
+        assert resolve_entity(entity, self._existing(existing_tags)) == "merge"
 
-    def test_one_tag_overlap_returns_ambiguous(self):
-        entity = ExtractedEntity(
-            name="Alice", entity_type="PERSON", context_tags=["leadership", "finance"]
-        )
-        existing = self._existing(["leadership", "strategy"])
-        assert resolve_entity(entity, existing) == "ambiguous"
-
-    def test_zero_tag_overlap_returns_new(self):
-        entity = ExtractedEntity(name="Alice", entity_type="PERSON", context_tags=["finance"])
-        existing = self._existing(["engineering", "strategy"])
-        assert resolve_entity(entity, existing) == "new"
-
-    def test_empty_entity_tags_always_returns_new(self):
-        entity = ExtractedEntity(name="Alice", entity_type="PERSON", context_tags=[])
-        existing = self._existing(["leadership", "finance"])
-        assert resolve_entity(entity, existing) == "new"
-
-    def test_empty_existing_tags_always_returns_new(self):
-        entity = ExtractedEntity(name="Alice", entity_type="PERSON", context_tags=["leadership"])
-        existing = self._existing([])
-        assert resolve_entity(entity, existing) == "new"
+    def test_never_returns_ambiguous(self):
+        results = {
+            resolve_entity(
+                ExtractedEntity(name="Alice", entity_type="PERSON", context_tags=i),
+                self._existing(e),
+            )
+            for i, e in self._CASES
+        }
+        assert results == {"merge"}
 
 
 # ---------------------------------------------------------------------------
-# store_entities — ambiguous resolution writes to review_queue
+# store_entities — a name match is the same entry (LUM-1007)
 # ---------------------------------------------------------------------------
 
 
-class TestAmbiguousResolution:
+class TestNameMatchIsTheSameEntry:
     def _setup(self, existing_entity=None):
         ms = TrackingMetadataStore(existing_entity=existing_entity)
         vs = MockVectorStore()
@@ -925,54 +944,329 @@ class TestAmbiguousResolution:
     def teardown_method(self):
         _config._instances.clear()
 
-    @patch("services.entities.hooks.fire_background")
-    def test_ambiguous_match_logs_to_review_queue(self, mock_fire):
-        # 1 overlapping tag → ambiguous
-        existing = {
+    def _anna(self, tags):
+        return {
             "entity_id": str(uuid.uuid4()),
-            "name": "Alice",
+            "name": "Anna Becker",
+            "entity_type": "PERSON",
             "aliases": [],
-            "context_tags": ["leadership", "finance"],
+            "context_tags": tags,
             "mention_count": 1,
+            "is_staged": False,
         }
-        ms, _ = self._setup(existing_entity=existing)
-        entity = ExtractedEntity(
-            name="Alice",
-            entity_type="PERSON",
-            context_tags=["leadership", "engineering"],  # overlap = 1 → ambiguous
-        )
 
-        store_entities([entity], evidence_id="sess-amb", evidence_type="SESSION", user_id="u1")
-
-        review_calls = [q for q, _ in ms.executed if "INSERT INTO review_queue" in q]
-        assert len(review_calls) == 1
-
-        # A new entity row is also inserted (conservative: keep separate)
-        insert_calls = [q for q, _ in ms.executed if "INSERT INTO entities" in q]
-        assert len(insert_calls) == 1
+    def _assert_joined(self, ms, existing, ids):
+        assert not any("INSERT INTO entities" in q for q, _ in ms.executed)
+        assert not any("INSERT INTO review_queue" in q for q, _ in ms.executed)
+        rel = [p for q, p in ms.executed if "INSERT INTO entity_relations" in q]
+        assert len(rel) == 1 and rel[0][0] == existing["entity_id"]
+        counted = [p for q, p in ms.executed if "mention_count = mention_count + 1" in q]
+        assert len(counted) == 1 and counted[0][-1] == existing["entity_id"]
+        assert ids == [existing["entity_id"]]
 
     @patch("services.entities.hooks.fire_background")
-    def test_zero_tag_overlap_creates_separate_entity_no_review_queue(self, mock_fire):
-        existing = {
-            "entity_id": str(uuid.uuid4()),
-            "name": "Alice",
-            "aliases": [],
-            "context_tags": ["engineering"],
-            "mention_count": 1,
-        }
+    def test_zero_tag_overlap_merges_into_existing(self, mock_fire):
+        existing = self._anna(["insurance", "home"])
         ms, _ = self._setup(existing_entity=existing)
         entity = ExtractedEntity(
-            name="Alice",
-            entity_type="PERSON",
-            context_tags=["finance"],  # 0 overlap → new
+            name="Anna Becker", entity_type="PERSON", context_tags=["education", "school"]
         )
 
-        store_entities([entity], evidence_id="sess-new", evidence_type="SESSION", user_id="u1")
+        ids = store_entities(
+            [entity], evidence_id="/docs/school.pdf", evidence_type="DOCUMENT", user_id="u1"
+        )
 
-        review_calls = [q for q, _ in ms.executed if "INSERT INTO review_queue" in q]
-        assert len(review_calls) == 0
-        insert_calls = [q for q, _ in ms.executed if "INSERT INTO entities" in q]
-        assert len(insert_calls) == 1
+        self._assert_joined(ms, existing, ids)
+
+    @patch("services.entities.hooks.fire_background")
+    def test_one_tag_overlap_merges_without_review_row(self, mock_fire):
+        existing = self._anna(["leadership", "engineering"])
+        ms, _ = self._setup(existing_entity=existing)
+        entity = ExtractedEntity(
+            name="Anna Becker", entity_type="PERSON", context_tags=["leadership", "finance"]
+        )
+
+        ids = store_entities(
+            [entity], evidence_id="sess-amb", evidence_type="SESSION", user_id="u1"
+        )
+
+        self._assert_joined(ms, existing, ids)
+
+    @patch("services.entities.hooks.fire_background")
+    def test_merge_keeps_canonical_name_and_stored_kind(self, mock_fire):
+        existing = self._anna(["home"])
+        ms, _ = self._setup(existing_entity=existing)
+        entity = ExtractedEntity(
+            name="Anna Becker",
+            entity_type="CONCEPT",
+            aliases=["Anna"],
+            context_tags=["school"],
+        )
+
+        store_entities([entity], evidence_id="d", evidence_type="DOCUMENT", user_id="u1")
+
+        kwargs = mock_fire.call_args.kwargs
+        assert kwargs["name"] == "Anna Becker"
+        assert kwargs["entity_type"] == "PERSON"
+        update_params = next(p for q, p in ms.executed if "UPDATE entities" in q)
+        assert "Anna" in update_params[0]
+
+    def test_extraction_never_writes_review_queue(self):
+        import inspect
+
+        import services.entities as entities_module
+
+        assert "INSERT INTO review_queue" not in inspect.getsource(entities_module)
+
+
+# ---------------------------------------------------------------------------
+# Alias chaining guard, merge caps, tidying (LUM-1007)
+# ---------------------------------------------------------------------------
+
+
+def _entry(**kw):
+    row = {
+        "entity_id": str(uuid.uuid4()),
+        "name": "Anna Becker",
+        "entity_type": "PERSON",
+        "aliases": [],
+        "context_tags": [],
+        "mention_count": 1,
+        "is_staged": False,
+    }
+    row.update(kw)
+    return row
+
+
+def _store_into(existing, entity, *, already=False, skip_quality_gate=True, user="u"):
+    ms = TrackingMetadataStore(
+        existing_entity=existing, already_recorded=existing if already else None
+    )
+    _config._instances.update(
+        {"metadata_store": ms, "vector_store": MockVectorStore(), "embedder": MockEmbedder()}
+    )
+    with patch("services.entities.hooks.fire_background"):
+        store_entities(
+            [entity],
+            evidence_id="ev-x",
+            evidence_type="DOCUMENT",
+            user_id=user,
+            skip_quality_gate=skip_quality_gate,
+        )
+    return ms
+
+
+class TestAliasChainingGuard:
+    def teardown_method(self):
+        _config._instances.clear()
+
+    def test_alias_only_match_does_not_add_the_mentions_other_names(self):
+        existing = _entry(aliases=["Anna"], context_tags=["home"])
+        entity = ExtractedEntity(
+            name="Anna", entity_type="PERSON", aliases=["Anna Schmidt"], context_tags=["school"]
+        )
+
+        ms = _store_into(existing, entity)
+
+        assert not any("INSERT INTO entities" in q for q, _ in ms.executed)
+        params = next(p for q, p in ms.executed if "UPDATE entities" in q)
+        assert params[0] == ["Anna"]
+        assert "home" in params[1] and "school" in params[1]
+
+    def test_canonical_match_adds_the_mentions_other_names(self):
+        existing = _entry()
+        entity = ExtractedEntity(name="Anna Becker", entity_type="PERSON", aliases=["Anna"])
+
+        ms = _store_into(existing, entity)
+
+        params = next(p for q, p in ms.executed if "UPDATE entities" in q)
+        assert params[0] == ["Anna"]
+
+    def test_alias_only_match_recorded_branch_adds_no_other_names(self):
+        existing = _entry(aliases=["Anna"], context_tags=["home"])
+        entity = ExtractedEntity(
+            name="Anna", entity_type="PERSON", aliases=["Anna Schmidt"], context_tags=["school"]
+        )
+
+        ms = _store_into(existing, entity, already=True)
+
+        params = next(p for q, p in ms.executed if "UPDATE entities" in q)
+        assert params[0] == ["Anna"]
+        assert "school" in params[1]
+
+
+class TestMergeCaps:
+    def teardown_method(self):
+        _config._instances.clear()
+
+    def test_merge_adds_other_names_up_to_the_limit(self):
+        stored = [f"a{i}" for i in range(49)]
+        existing = _entry(aliases=stored)
+        entity = ExtractedEntity(name="Anna Becker", entity_type="PERSON", aliases=["x1", "x2"])
+
+        ms = _store_into(existing, entity)
+
+        params = next(p for q, p in ms.executed if "UPDATE entities" in q)
+        assert len(params[0]) == 50
+        assert params[0][:49] == stored
+        assert params[0][-1] == "x1"
+
+    def test_merge_never_trims_an_entry_over_the_limit(self):
+        stored = [f"a{i}" for i in range(55)]
+        existing = _entry(aliases=stored)
+        entity = ExtractedEntity(name="Anna Becker", entity_type="PERSON", aliases=["x1"])
+
+        ms = _store_into(existing, entity)
+
+        params = next(p for q, p in ms.executed if "UPDATE entities" in q)
+        assert params[0] == stored
+
+    def test_merge_adds_tags_up_to_twenty(self):
+        stored = [f"t{i}" for i in range(19)]
+        entity = ExtractedEntity(
+            name="Anna Becker", entity_type="PERSON", context_tags=["n1", "n2", "n3"]
+        )
+        ms = _store_into(_entry(context_tags=stored), entity)
+        params = next(p for q, p in ms.executed if "UPDATE entities" in q)
+        assert len(params[1]) == 20 and params[1][-1] == "n1"
+
+        long = [f"t{i}" for i in range(25)]
+        ms = _store_into(_entry(context_tags=long), entity)
+        params = next(p for q, p in ms.executed if "UPDATE entities" in q)
+        assert params[1] == long
+
+    def test_merge_does_not_add_a_case_variant_of_a_stored_other_name(self):
+        existing = _entry(aliases=["Anna"])
+        entity = ExtractedEntity(name="Anna Becker", entity_type="PERSON", aliases=["ANNA", "Ann"])
+
+        ms = _store_into(existing, entity)
+
+        params = next(p for q, p in ms.executed if "UPDATE entities" in q)
+        assert params[0] == ["Anna", "Ann"]
+
+
+class TestEveryWriterIsTidied:
+    def teardown_method(self):
+        _config._instances.clear()
+
+    def test_names_are_composed_and_collapsed_before_lookup_and_insert(self):
+        ms = TrackingMetadataStore()
+        lookups: list[tuple] = []
+        original = ms.fetch_one
+
+        def spy(query, params=None):
+            if "FROM entities" in query and "entity_relations" not in query:
+                lookups.append(params)
+            return original(query, params)
+
+        ms.fetch_one = spy  # type: ignore[method-assign]
+        _config._instances.update(
+            {"metadata_store": ms, "vector_store": MockVectorStore(), "embedder": MockEmbedder()}
+        )
+        entity = ExtractedEntity(
+            name="Mu\u0308ller\u00a0 GmbH", entity_type="ORG", aliases=["M\u00a0G", ""]
+        )
+
+        with patch("services.entities.hooks.fire_background"):
+            store_entities(
+                [entity],
+                evidence_id="e",
+                evidence_type="DOCUMENT",
+                user_id="u",
+                skip_quality_gate=True,
+            )
+
+        assert lookups[0][1] == "M\u00fcller GmbH"
+        insert = next(p for q, p in ms.executed if "INSERT INTO entities" in q)
+        assert insert[1] == "M\u00fcller GmbH"
+        assert insert[3] == ["M G"]
+
+    def test_an_empty_name_after_tidying_is_skipped(self):
+        ms = TrackingMetadataStore()
+        _config._instances.update(
+            {"metadata_store": ms, "vector_store": MockVectorStore(), "embedder": MockEmbedder()}
+        )
+        entity = ExtractedEntity(name="  ", entity_type="ORG")
+
+        ids = store_entities(
+            [entity],
+            evidence_id="e",
+            evidence_type="DOCUMENT",
+            user_id="u",
+            skip_quality_gate=True,
+        )
+
+        assert ids == []
+        assert ms.executed == []
+
+
+class _StatefulStore(TrackingMetadataStore):
+    """A store whose name lookup finds the row the first INSERT wrote."""
+
+    def __init__(self):
+        super().__init__()
+        self.row: dict | None = None
+
+    def execute(self, query, params=None):
+        super().execute(query, params)
+        if "INSERT INTO entities" in query:
+            self.row = {
+                "entity_id": params[0],
+                "name": params[1],
+                "entity_type": params[2],
+                "aliases": list(params[3]),
+                "context_tags": list(params[4]),
+                "mention_count": 1,
+                "is_staged": False,
+            }
+
+    def fetch_one(self, query, params=None):
+        if query.lstrip().startswith("INSERT INTO entity_relations"):
+            return super().fetch_one(query, params)
+        if "FROM entity_relations" in query:
+            return None
+        return self.row
+
+
+def test_two_documents_naming_anna_becker_give_one_entry():
+    ms = _StatefulStore()
+    _config._instances.update(
+        {"metadata_store": ms, "vector_store": MockVectorStore(), "embedder": MockEmbedder()}
+    )
+    try:
+        with patch("services.entities.hooks.fire_background"):
+            first = store_entities(
+                [
+                    ExtractedEntity(
+                        name="Anna Becker",
+                        entity_type="PERSON",
+                        context_tags=["insurance", "home"],
+                    )
+                ],
+                evidence_id="/docs/policy.pdf",
+                evidence_type="DOCUMENT",
+                user_id="u1",
+                skip_quality_gate=True,
+            )
+            second = store_entities(
+                [
+                    ExtractedEntity(
+                        name="Anna Becker",
+                        entity_type="PERSON",
+                        aliases=["Anna"],
+                        context_tags=["education", "school"],
+                    )
+                ],
+                evidence_id="/docs/term.pdf",
+                evidence_type="DOCUMENT",
+                user_id="u1",
+                skip_quality_gate=True,
+            )
+    finally:
+        _config._instances.clear()
+
+    assert sum("INSERT INTO entities" in q for q, _ in ms.executed) == 1
+    assert first == second and len(first) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -1288,20 +1582,19 @@ class TestMentionCountedOncePerEvidence:
             self._run(ms)
             assert not any("is_staged = FALSE" in q for q, _ in ms.executed)
 
-    def test_ambiguous_repeat_creates_no_duplicate(self):
-        """Ambiguous match stored a second time for one evidence → no new entity, no
-        review_queue row (the first store already made them)."""
-        first = self._existing(context_tags=["x", "y"])
+    def test_different_topic_repeat_counts_once(self):
+        """A mention whose tags share nothing with the entry joins it, counted once; the
+        same evidence again changes no count and adds no entity or review row."""
+        first = self._existing(context_tags=["a", "z"])
         ms = TrackingMetadataStore(existing_entity=first)
-        ms._existing["context_tags"] = ["a", "z"]  # one overlapping tag → ambiguous
-        self._run(ms)
-        assert sum("INSERT INTO entities" in q for q, _ in ms.executed) == 1
-        assert sum("INSERT INTO review_queue" in q for q, _ in ms.executed) == 1
-        # the repeat: the fresh row from the first store is the one related to ev-1
+        self._run(ms)  # incoming tags ["a", "b"]
+        assert not any("INSERT INTO entities" in q for q, _ in ms.executed)
+        assert sum("mention_count = mention_count + 1" in q for q, _ in ms.executed) == 1
         again = TrackingMetadataStore(existing_entity=first, already_recorded=first)
         self._run(again)
         assert not any("INSERT INTO entities" in q for q, _ in again.executed)
         assert not any("INSERT INTO review_queue" in q for q, _ in again.executed)
+        assert not any("mention_count" in q for q, _ in again.executed)
 
     def test_document_reingest_does_not_inflate_counts(self):
         row = self._existing()
@@ -1426,3 +1719,28 @@ def test_store_entities_raise_on_error_names_no_entry():
     with pytest.raises(EntityStoreFailed) as exc:
         store_entities(list(found), raise_on_error=True, **kw)
     assert "Ada" not in str(exc.value) and exc.value.__cause__ is None
+
+
+def test_existing_lookup_prefers_exact_name_then_mentions_then_id():
+    """LUM-968: the ``existing`` lookup picks the exact-name entry, then mentions, then id."""
+    from services import entities
+
+    seen: list[tuple[str, tuple]] = []
+
+    class Recorder(TrackingMetadataStore):
+        def fetch_one(self, query, params=None):
+            if "FROM entities" in query and "FROM entity_relations" not in query:
+                seen.append((" ".join(query.split()), tuple(params)))
+            return super().fetch_one(query, params)
+
+    ent = ExtractedEntity(name="Peter", entity_type="PERSON", aliases=[], context_tags=["a", "b"])
+    try:
+        entities._upsert_entity(
+            ent, "doc.txt", "DOCUMENT", "u1", Recorder(), MockEmbedder(), MockVectorStore()
+        )
+    except Exception:  # noqa: BLE001 - only the first lookup matters here
+        pass
+    sql, params = seen[0]
+    assert sql.endswith(entities.ENTRY_FOR_FORM_ORDER_SQL)
+    assert entities.ENTRY_FOR_FORM_ORDER_SQL.startswith("ORDER BY (lower(name) = lower(%s)) DESC")
+    assert params == ("u1", "Peter", "Peter", "Peter")

@@ -156,6 +156,18 @@ describe("EmailMailboxSetupForm (guided)", () => {
     expect(await screen.findByText(/oauth-email-setup\.md/)).toBeInTheDocument();
   });
 
+  it("WEB-004: links the app-password page only when its address is http(s)", async () => {
+    const { unmount } = renderForm(makeFetch());
+    await userEvent.click(await screen.findByRole("button", { name: /^Gmail/ }));
+    expect(screen.getByRole("link", { name: /app passwords/i })).toHaveAttribute("href", GMAIL.app_password_url);
+    unmount();
+
+    renderForm(makeFetch({ providers: { providers: [{ ...GMAIL, app_password_url: "javascript:alert(1)" }] } }));
+    await userEvent.click(await screen.findByRole("button", { name: /^Gmail/ }));
+    expect(screen.getByText(/, create an app password:/)).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /app passwords/i })).toBeNull();
+  });
+
   it("gates Save behind a successful test", async () => {
     renderForm(makeFetch());
     const u = await pickGmailAndFill();
@@ -195,6 +207,22 @@ describe("EmailMailboxSetupForm (guided)", () => {
     await u.click(screen.getByRole("button", { name: /test connection/i }));
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(/verified on the first sync/i));
     expect(screen.getByRole("button", { name: /add mailbox/i })).not.toBeDisabled();
+  });
+
+  // LUM-914: the test answers with a code; the form words it and shows nothing else.
+  it.each([
+    ["imap_login_failed", /didn't accept this email address and password/i],
+    ["mailbox_unreachable", /couldn't connect to that mail server/i],
+    ["egress_blocked", /isn't allowed to connect to that mail server/i],
+    ["imap_settings_invalid", /connection settings can't be used/i],
+    ["SENTINEL from an older server", /^Couldn't connect to this mailbox\.$/],
+  ])("a failed test is worded from its code: %s", async (code, copy) => {
+    renderForm(makeFetch({ probe: { ok: false, message_count: null, folders: [], error: code } }));
+    const u = await pickGmailAndFill();
+    await u.click(screen.getByRole("button", { name: /test connection/i }));
+    expect(await screen.findByText(copy)).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain(code);
+    expect(screen.getByRole("button", { name: /add mailbox/i })).toBeDisabled();
   });
 
   // LUM-650 — the "let Lumogis send as me" opt-in (credential opt-in only; the
@@ -856,5 +884,33 @@ describe("LUM-770 no server-supplied string reaches the DOM", () => {
     await saveAndReadError(fetchFailingSave("decrypt failed for user_id=default host=SEKRIT.internal", 503));
     expect(document.body.textContent).not.toContain("SEKRIT");
     expect(document.body.textContent).not.toContain("user_id");
+  });
+
+  it("makes folders into labels in Admin, not the inbox, each with its own folder", async () => {
+    const folder = (name: string, role: string | null = null) => ({ name, role, hidden: false, selected: true });
+    const inner = makeFetch({
+      probe: { ok: true, folders: [folder("INBOX", "inbox"), folder("Kids Club")] },
+    });
+    const puts: { url: string; body: unknown }[] = [];
+    renderForm(((input: RequestInfo, init?: RequestInit) => {
+      if (init?.method === "PUT") puts.push({ url: String(input), body: JSON.parse(String(init.body)) });
+      return inner(input, init);
+    }) as typeof fetch);
+    const u = await pickGmailAndFill();
+    await u.click(screen.getByRole("button", { name: /test connection/i }));
+    await waitFor(() => expect(screen.getByRole("status")).toBeInTheDocument());
+    expect(screen.queryByRole("checkbox", { name: "INBOX" })).toBeNull();
+    await u.click(screen.getByRole("button", { name: /add mailbox/i }));
+    // The folder answer is refused here (404); the mailbox is connected all the same.
+    await waitFor(() =>
+      expect(puts).toContainEqual({
+        url: expect.stringContaining("/me/email-sources/src-1/folders/kids_club"),
+        body: { path: "Kids Club", existing: true },
+      }),
+    );
+    expect(puts).toContainEqual({
+      url: expect.stringContaining("/email-taxonomy"),
+      body: { categories: [{ slug: "kids_club", label: "Kids Club", enabled: true, sort: 0, parent: "admin" }] },
+    });
   });
 });

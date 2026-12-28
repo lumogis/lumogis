@@ -15,7 +15,6 @@ tests/test_two_user_isolation.py::test_two_users_can_ingest_same_path.
 
 from __future__ import annotations
 
-import types
 import uuid
 
 from services.point_ids import caldav_signal_id
@@ -108,8 +107,12 @@ def test_store_session_uses_user_namespaced_point_id(monkeypatch):
     import config as _config
 
     captured_upserts: list[dict] = []
+    captured_deletes: list[tuple[str, dict]] = []
 
     class _CapturingVS:
+        def delete_where(self, collection: str, filter: dict) -> None:
+            captured_deletes.append((collection, filter))
+
         def upsert(self, *, collection: str, id: str, vector, payload: dict) -> None:
             captured_upserts.append({"collection": collection, "id": id, "payload": payload})
 
@@ -121,7 +124,11 @@ def test_store_session_uses_user_namespaced_point_id(monkeypatch):
         def execute(self, *_a, **_kw):
             return None
 
-        def fetch_one(self, *_a, **_kw):
+        def fetch_one(self, q, p=None):
+            # An accepted upsert. This fake holds no rows, so it never refuses bob an id that
+            # alice saved; the test is about point-id namespacing, not ownership (LUM-1139).
+            if str(q).lstrip().startswith("INSERT INTO sessions"):
+                return {"session_id": p[0]}
             return None
 
     # Replace the autouse mocks with capturing ones for this test only.
@@ -138,6 +145,21 @@ def test_store_session_uses_user_namespaced_point_id(monkeypatch):
 
     memory_mod.store_session(summary, user_id="alice")
     memory_mod.store_session(summary, user_id="bob")
+
+    # The clean-up before each upsert reaches only that member's personal copy of this session.
+    assert captured_deletes == [
+        (
+            "conversations",
+            {
+                "must": [
+                    {"key": "session_id", "match": {"value": summary.session_id}},
+                    {"key": "user_id", "match": {"value": member}},
+                    {"key": "scope", "match": {"value": "personal"}},
+                ]
+            },
+        )
+        for member in ("alice", "bob")
+    ]
 
     conversations_upserts = [u for u in captured_upserts if u["collection"] == "conversations"]
     assert len(conversations_upserts) == 2, (
@@ -188,30 +210,24 @@ def _build_source_config(user_id: str):
     )
 
 
-def _fake_event(uid_value: str):
-    """Minimal fake CalDAV event accepted by CalendarAdapter._event_to_signal.
-
-    `_event_to_signal` only really needs `event.vobject_instance.vevent.uid`;
-    every other attribute is read via `getattr(..., None)` with a safe
-    fallback. SimpleNamespace returns the default for missing attrs.
-    """
-    vevent = types.SimpleNamespace(uid=uid_value)
-    vobject_instance = types.SimpleNamespace(vevent=vevent)
-    return types.SimpleNamespace(vobject_instance=vobject_instance)
+def test_an_events_uid_cannot_name_another_events_occurrence():
+    slot = "2026-12-24T09:00:00+00:00"
+    of_the_series = caldav_signal_id("alice", "meeting", slot)
+    assert caldav_signal_id("alice", f"meeting::{slot}") != of_the_series
+    assert caldav_signal_id("alice", f"meeting{slot}") != of_the_series
 
 
 def test_caldav_adapter_passes_source_user_id_to_signal_id_helper():
-    """CalendarAdapter._event_to_signal MUST namespace signal_id with
+    """CalendarAdapter.to_signal MUST namespace signal_id with
     self._config.user_id, not a hardcoded "default" or a missed-rename.
 
-    Unit-level scope: bypasses the live `caldav` library entirely. Live
-    CalDAV is an explicit accepted-CI-risk for this chunk (no Radicale
-    container in CI; no plan-level commitment to add one).
+    The library itself is covered in ``test_calendar_adapter.py``.
     """
     from datetime import datetime
     from datetime import timezone
 
     from adapters.calendar_adapter import CalendarAdapter
+    from models.calendar import CalendarOccurrence
 
     alice_cfg = _build_source_config("alice")
     bob_cfg = _build_source_config("bob")
@@ -220,12 +236,20 @@ def test_caldav_adapter_passes_source_user_id_to_signal_id_helper():
     adapter_bob = CalendarAdapter(bob_cfg)
 
     now = datetime.now(timezone.utc)
-    sig_alice = adapter_alice._event_to_signal(_fake_event("evt-1"), now)
-    sig_bob = adapter_bob._event_to_signal(_fake_event("evt-1"), now)
-
-    assert sig_alice is not None and sig_bob is not None, (
-        "fake event was rejected by _event_to_signal"
+    occ = CalendarOccurrence(
+        uid="evt-1",
+        occurrence="",
+        title="Event",
+        location="",
+        description="",
+        starts_at=now,
+        ends_at=now,
+        all_day=False,
+        object_url="",
     )
+    sig_alice = adapter_alice.to_signal(occ, timezone.utc)
+    sig_bob = adapter_bob.to_signal(occ, timezone.utc)
+
     assert sig_alice.signal_id == caldav_signal_id("alice", "evt-1"), (
         "B11 regression: CalDAV adapter did not namespace signal_id with "
         f"self._config.user_id for Alice. got={sig_alice.signal_id!r} "

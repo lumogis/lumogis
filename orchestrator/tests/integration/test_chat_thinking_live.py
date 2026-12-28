@@ -294,7 +294,10 @@ def test_i3_export_then_import_restores_source_refs_thinking_and_steps(ms):
             "Searched your documents",
             "Searched your files",
         ]
-        assert row["source_refs"] == REFS
+        # Library documents are not in this chat's export, so their numbers are dropped.
+        assert row["source_refs"] == [
+            {**r, "document_id": None} if r.get("document_id") else r for r in REFS
+        ]
     finally:
         _drop_chat(ms, cid)
         users_svc.delete_user(src.id)

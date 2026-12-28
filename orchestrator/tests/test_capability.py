@@ -135,7 +135,7 @@ def test_management_url_optional_and_excluded_when_none():
 def test_management_url_set_roundtrips():
     """When set, `management_url` survives a JSON round trip and lands on
     the deserialised model with the exact string value."""
-    url = "https://lumogis.example.com/graph/mgm"
+    url = "https://lumogis.example.com/admin"
     manifest = _sample_manifest(management_url=url)
     restored = CapabilityManifest.model_validate_json(manifest.model_dump_json())
 

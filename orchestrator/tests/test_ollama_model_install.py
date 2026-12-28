@@ -17,6 +17,7 @@ import httpx
 import ollama_client
 import pytest
 import services.ollama_model_install as mod
+import services.standard_model as standard_model
 
 EMBEDDER = "nomic-embed-text"
 CHAT = "llama3.2:3b"
@@ -81,6 +82,11 @@ def env(monkeypatch):
     monkeypatch.delenv("EMBEDDING_MODEL", raising=False)
     monkeypatch.delenv("OLLAMA_EXTRA_MODELS", raising=False)
     mod._reset_for_tests()
+    # A home that already existed: the start-up list is the variable's alone, as before.
+    monkeypatch.setattr(
+        standard_model, "_choice", standard_model.Choice("llama", "existing", "existing", False)
+    )
+    monkeypatch.setattr(standard_model, "_loaded", True)
     clock = Clock()
     monkeypatch.setattr(mod, "time", SimpleNamespace(monotonic=clock, sleep=lambda s: None))
     fake = FakeOllama()
@@ -337,6 +343,49 @@ def test_failed_item_does_not_stop_cycle(env, monkeypatch):
     assert mod.public_status().state == "ready"
     assert [c for c in env.fake.calls if c.startswith("pull:")] == ["pull:a"]
     assert f"show:{EMBEDDER}" not in env.fake.calls
+
+
+def _choose_gemma_during(env, events):
+    def stream():
+        env.mp.setattr(
+            standard_model,
+            "_choice",
+            standard_model.Choice("gemma-standard", "admin", "admin", True),
+        )
+        yield from events()
+
+    return stream
+
+
+@pytest.mark.parametrize("first_fails", [False, True])
+def test_a_choice_made_during_a_download_is_not_missed(env, first_fails):
+    gemma = "gemma4:12b-it-qat"
+    env.fake.present = {EMBEDDER}
+
+    def events():
+        if first_fails:
+            raise RuntimeError("boom")
+        yield _ev("C", 1, 1)
+
+    env.fake.streams[CHAT] = _choose_gemma_during(env, events)
+    env.fake.streams[gemma] = [_ev("G", 1, 1)]
+    mod._run_cycle()
+    assert [c for c in env.fake.calls if c.startswith("pull:")] == [f"pull:{CHAT}", f"pull:{gemma}"]
+    # A failed model that left the list does not fail the pass.
+    assert mod.public_status().state == "ready"
+
+
+def test_a_failing_model_ends_the_pass(env):
+    env.fake.present = {EMBEDDER}
+
+    def stream():
+        raise RuntimeError("boom")
+        yield  # pragma: no cover
+
+    env.fake.streams[CHAT] = stream
+    mod._run_cycle()
+    assert env.fake.calls.count(f"pull:{CHAT}") == 1
+    assert mod.public_status().state == "failed"
 
 
 def test_stall_aborts_stream(env):
@@ -614,3 +663,63 @@ def test_public_status_never_contains_model_names(env, monkeypatch, scenario):
     for text in dumped:
         for needle in (EMBEDDER, "llama3.2", CUSTOM, "secret-family", "sha256"):
             assert needle not in text
+
+
+# ── Warm-up of the bigger standard model (LUM-1085) ─────────────────────────
+
+
+@pytest.fixture
+def warmed(env, monkeypatch):
+    calls = []
+    monkeypatch.setattr(ollama_client, "warm_up", lambda name: calls.append(name))
+    return calls
+
+
+def _gemma_home(env):
+    env.mp.setattr(
+        standard_model, "_choice", standard_model.Choice("gemma-standard", "first_run", "ok", True)
+    )
+    env.fake.present = {EMBEDDER, CHAT, "gemma4:12b-it-qat"}
+
+
+def test_the_bigger_model_is_loaded_once_after_a_start(env, warmed):
+    _gemma_home(env)
+    mod._worker_main()
+    mod._worker_main()
+    assert warmed == ["gemma4:12b-it-qat"]
+    assert mod.public_status().state == "ready"
+
+
+def test_a_small_model_home_loads_nothing(env, warmed):
+    env.fake.present = {EMBEDDER, CHAT}
+    mod._worker_main()
+    assert warmed == []
+
+
+def test_a_choice_loaded_late_is_still_warmed_up(env, warmed):
+    env.fake.present = {EMBEDDER, CHAT}
+    mod._worker_main()
+    _gemma_home(env)
+    mod._worker_main()
+    assert warmed == ["gemma4:12b-it-qat"]
+
+
+def test_nothing_is_loaded_before_the_download_is_ready(env, warmed):
+    _gemma_home(env)
+    env.fake.present = set()
+    env.mp.setattr(mod, "_install_one", lambda item: "failed")
+    mod._worker_main()
+    assert warmed == []
+
+
+def test_a_failed_warm_up_changes_nothing_else(env, monkeypatch, caplog):
+    _gemma_home(env)
+
+    def boom(name):
+        raise RuntimeError("secret detail")
+
+    monkeypatch.setattr(ollama_client, "warm_up", boom)
+    mod._worker_main()
+    assert mod.public_status().state == "ready"
+    assert mod.jobs_may_run() is True
+    assert "secret detail" not in caplog.text

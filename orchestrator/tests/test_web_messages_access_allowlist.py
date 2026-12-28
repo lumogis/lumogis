@@ -13,8 +13,17 @@ Deliberately branch-blind readers (they want every row, whatever version it belo
 * ``queue_chat_summary`` / ``sweep_quiet_chats`` (``services/conversations.py``): a live
   ``streaming`` answer on any version means "not yet".
 * ``answer_rating_counts`` (``services/conversations.py``): admin counts every rated version.
-* ``services/memory_purge.py``: deleting a chat deletes every version.
+* ``services/memory_purge.py``: deleting a chat deletes every version, and looks at
+  every version to find the copies of the chat (branch from here).
 * ``services/user_export.py``: the account export carries every version.
+* ``history_label`` (``services/routing.py``, LUM-878): any version that held a piece Auto
+  keeps on this computer keeps the chat's later history local.
+* ``services/online_activity.py`` (LUM-1038): "What went online" lists every saved answer
+  that went online, whatever version it belongs to (a regenerated or edited version asked
+  the model again, so each one is a question that went online).
+* ``services/chat_search.py`` (LUM-1049): chat search reads every version on purpose (a word
+  in an older version is found and offered, never switched); the shown path is chosen first
+  via ``shown_path``.
 """
 
 from __future__ import annotations
@@ -32,8 +41,16 @@ _STATEMENT = re.compile(
 ALLOWLIST: dict[str, str] = {
     "services/conversations.py": "owns the tree: shown path, begin_turn, fork, summary reads",
     "services/chat_attachments.py": "joins a message's seq/ids for the earlier-files path filter",
-    "services/memory_purge.py": "deletes every version of a purged chat",
+    "services/memory_purge.py": (
+        "deletes every version of a purged chat; finds the copies of a deleted chat"
+    ),
     "services/user_export.py": "exports and imports every version of a member's chats",
+    "services/routing.py": "history_label reads every version's route flags (fails closed)",
+    "services/online_activity.py": "counts every version's online answers (What went online)",
+    "services/chat_search.py": (
+        "chat search reads every version on purpose (a word in an older version is found and "
+        "offered, never switched); the shown path is chosen first via shown_path"
+    ),
 }
 
 

@@ -3,9 +3,11 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import main
+import pytest
 from fastapi.testclient import TestClient
 from services.index_bootstrap import begin_folder_scan
 from services.index_bootstrap import complete_folder_scan
@@ -53,7 +55,7 @@ def test_bundled_start_library_index_queues_when_ready(monkeypatch) -> None:
 
     monkeypatch.setenv("LUMOGIS_DEFER_LIBRARY_INDEX", "1")
     monkeypatch.setenv("AUTH_ENABLED", "false")
-    with TestClient(main.app) as client:
+    with TestClient(main.app, client=("127.0.0.1", 50000)) as client:
         client.app.state.embedding_ready = True
         with patch(
             "services.ingest.enqueue_initial_ingest_scan",
@@ -63,6 +65,28 @@ def test_bundled_start_library_index_queues_when_ready(monkeypatch) -> None:
     assert resp.status_code == 200
     assert resp.json()["status"] == "queued"
     enqueue.assert_called_once()
+
+
+@pytest.mark.parametrize("peer", ["192.168.1.50", "172.18.0.1", "::ffff:192.168.1.50", "unknown"])
+def test_bundled_start_library_index_refuses_other_machines(monkeypatch, peer) -> None:
+    """The route bypasses auth, so the loopback check is its only gate (LUM-914)."""
+    monkeypatch.setenv("LUMOGIS_DEFER_LIBRARY_INDEX", "1")
+    monkeypatch.setenv("AUTH_ENABLED", "false")
+    with TestClient(main.app, client=(peer, 50000)) as client:
+        client.app.state.embedding_ready = True
+        with patch("services.ingest.enqueue_initial_ingest_scan") as enqueue:
+            resp = client.post("/bundled/start-library-index")
+    assert resp.status_code == 403
+    enqueue.assert_not_called()
+
+
+@pytest.mark.parametrize("peer", ["127.0.0.1", "127.8.8.8", "::1", "::ffff:127.0.0.1"])
+def test_client_is_loopback_accepts_every_loopback_form(peer) -> None:
+    assert main._client_is_loopback(SimpleNamespace(client=SimpleNamespace(host=peer)))
+
+
+def test_client_is_loopback_fails_closed_without_a_peer() -> None:
+    assert not main._client_is_loopback(SimpleNamespace(client=None))
 
 
 def test_prior_library_index_exists_false_without_rows(monkeypatch) -> None:

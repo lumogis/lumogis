@@ -15,12 +15,10 @@ import type { EntityCard } from "../../../src/api/search";
 import { EntityCardPanel } from "../../../src/features/memory/EntityCard";
 
 const getEntityMock = vi.fn();
-const getRelatedMock = vi.fn();
 const editEntityMock = vi.fn();
 
 vi.mock("../../../src/api/search", () => ({
   getEntity: (...a: unknown[]) => getEntityMock(...a),
-  getRelatedEntities: (...a: unknown[]) => getRelatedMock(...a),
   // LUM-581 — EntityCard now renders <EntityShareToggle>, which imports these.
   isEntityShared: (s: string | undefined) => s === "shared",
   publishEntity: vi.fn(),
@@ -47,12 +45,10 @@ const INITIAL: EntityCard = {
 describe("EntityCardPanel — partial-card fetch failure (LUM-512 review fix)", () => {
   beforeEach(() => {
     getEntityMock.mockReset();
-    getRelatedMock.mockReset();
   });
 
   it("shows an error + retry while still rendering the initialCard when the fetch fails", async () => {
     getEntityMock.mockRejectedValue(new Error("boom"));
-    getRelatedMock.mockRejectedValue(new Error("boom"));
 
     render(
       <MemoryRouter>
@@ -85,9 +81,7 @@ const FULL: EntityCard = {
 describe("EntityCardPanel — Edit names (LUM-161)", () => {
   beforeEach(() => {
     getEntityMock.mockReset();
-    getRelatedMock.mockReset();
     editEntityMock.mockReset();
-    getRelatedMock.mockResolvedValue({ related: [] });
   });
 
   function mount(props: Partial<React.ComponentProps<typeof EntityCardPanel>> = {}) {
@@ -156,9 +150,7 @@ describe("EntityCardPanel — Edit names (LUM-161)", () => {
 describe("EntityCardPanel — This is wrong… (LUM-967)", () => {
   beforeEach(() => {
     getEntityMock.mockReset();
-    getRelatedMock.mockReset();
     editEntityMock.mockReset();
-    getRelatedMock.mockResolvedValue({ related: [] });
   });
 
   function mount(props: Partial<React.ComponentProps<typeof EntityCardPanel>> = {}) {
@@ -222,8 +214,6 @@ describe("EntityCardPanel — This is wrong… (LUM-967)", () => {
 describe("EntityCardPanel — It's the same as… (LUM-965)", () => {
   beforeEach(() => {
     getEntityMock.mockReset();
-    getRelatedMock.mockReset();
-    getRelatedMock.mockResolvedValue({ related: [] });
   });
 
   function mount(props: Partial<React.ComponentProps<typeof EntityCardPanel>> = {}) {
@@ -239,8 +229,9 @@ describe("EntityCardPanel — It's the same as… (LUM-965)", () => {
     getEntityMock.mockResolvedValue({ ...FULL, type: "PERSON" });
     mount({ allowEdit: true });
     await userEvent.click(await screen.findByRole("button", { name: /^This is wrong…/ }));
-    // Kind, merge and (LUM-966) Delete.
-    expect(await screen.findAllByRole("menuitem")).toHaveLength(3);
+    // Kind, merge, (LUM-968) split and (LUM-966) Delete.
+    expect(await screen.findAllByRole("menuitem")).toHaveLength(4);
+    expect(await screen.findByRole("menuitem", { name: "These are two different…" })).toBeInTheDocument();
     expect(await screen.findByRole("menuitem", { name: "Delete…" })).toBeInTheDocument();
     await userEvent.click(await screen.findByRole("menuitem", { name: "It's the same as…" }));
     expect(await screen.findByTestId("entity-merge-dialog")).toBeInTheDocument();

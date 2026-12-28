@@ -127,7 +127,7 @@ describe("MeExportView", () => {
         if (u.includes("/api/v1/auth/me")) return jsonResponse(200, user);
         if (u.includes("/data-inventory")) return jsonResponse(200, inv);
         if (u.includes("/me/export") && init?.method === "POST") {
-          return new Response(new Blob([new Uint8Array([1, 2, 3])]), {
+          return new Response(new Uint8Array([1, 2, 3]), {
             status: 200,
             headers: { "Content-Disposition": 'attachment; filename="e.zip"' },
           });

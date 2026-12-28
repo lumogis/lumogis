@@ -56,6 +56,7 @@ LUM-754. Do not move this file back, and do not re-add skip-marked stubs —
 
 from __future__ import annotations
 
+import contextlib
 import uuid
 from typing import Any
 from typing import Optional
@@ -170,6 +171,9 @@ class _ScopedStore:
         return sid
 
     # ----- query plumbing ---------------------------------------------------
+
+    def transaction(self):
+        return contextlib.nullcontext()
 
     def execute(self, query: str, params: tuple | None = None) -> None:
         self._dispatch(query, params or ())

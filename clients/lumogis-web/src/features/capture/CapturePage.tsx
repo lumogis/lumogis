@@ -6,7 +6,6 @@
 // above the grid shows the matching notes in the same grid (step 3).
 
 import { Plus } from "lucide-react";
-import { useEffect } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 
 import { useAuth } from "../../auth/AuthProvider";
@@ -23,10 +22,10 @@ import { NotesSearchBox } from "./NotesSearchBox";
 import { OlderNotesBanner } from "./OlderNotesBanner";
 import type { NoteSummary } from "./noteSummary";
 import { focusKeyboardProxy } from "./plusFocus";
-import { shareSeed } from "./sharePrefill";
+import { ShareReview } from "./ShareReview";
 import { useDeviceNotes } from "./useDeviceNotes";
 import { useNotesList } from "./useNotesList";
-import { matchesDeviceNote, searchTerm, useNotesSearch } from "./useNotesSearch";
+import { noteSearchView, searchTerm, useNotesSearch } from "./useNotesSearch";
 
 export function CapturePage(): JSX.Element {
   const { client, user } = useAuth();
@@ -39,29 +38,19 @@ export function CapturePage(): JSX.Element {
   const q = searchTerm(searchParams.get("q"));
   const search = useNotesSearch(client, q);
 
-  // A share opens a new note in the editor, filled in. The query string goes with the replace.
-  useEffect(() => {
-    const seed = shareSeed(searchParams);
-    if (!seed) return;
-    navigate("/capture/new", { replace: true, state: { seed } });
-  }, [searchParams, navigate]);
-
   const listNotes = list.data?.pages.flatMap((p) => p.captures) ?? [];
   const offlineNoData = !list.data && (list.fetchStatus === "paused" || (!online && !list.isError));
   const listSettled = list.isSuccess || list.isError || offlineNoData;
 
   // While searching: the server's matches, plus this device's matching notes and the unsent edits
   // of matched ones. Offline (or after a failed search) only this device's notes are searched.
-  const searchOffline = !online || (q !== "" && search.fetchStatus === "paused");
-  const found = q && !searchOffline ? (search.data?.pages.flatMap((p) => p.captures) ?? []) : [];
-  const foundIds = new Set(found.map((c) => c.id));
-  const deviceMatches = q
-    ? device.pending.filter(
-        (r) => matchesDeviceNote(r, q) || (!!r.server_capture_id && foundIds.has(r.server_capture_id)),
-      )
-    : [];
-  const searchFailed = !!q && !searchOffline && search.isError;
-  const searchSettled = searchOffline || (search.isSuccess && !search.isPlaceholderData);
+  const {
+    offline: searchOffline,
+    found,
+    deviceMatches,
+    failed: searchFailed,
+    settled: searchSettled,
+  } = noteSearchView({ q, online, search, devicePending: device.pending });
 
   const openNew = (): void => {
     focusKeyboardProxy();
@@ -77,9 +66,10 @@ export function CapturePage(): JSX.Element {
         title="Notes"
         info={help.capture.about}
         docs={pageDocs("capture")}
-        description="Write a note. Lumogis can use it in chat as soon as it's saved."
+        description="Write a note. Chat can draw on it as soon as it's saved."
       />
 
+      <ShareReview ownerId={ownerId} />
       <OlderNotesBanner />
       <LegacyDeviceNotes rows={device.legacy} ownerId={ownerId} onChanged={() => void device.refresh()} />
 

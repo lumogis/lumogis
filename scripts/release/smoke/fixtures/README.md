@@ -25,4 +25,4 @@ If espeak output transcribes below the threshold, regenerate with `piper` in a t
 container, same sentence, and note it here.
 
 Check it against the engine the release ships (Speaches 0.8.3, model
-`Systran/faster-whisper-base.en`) before committing a new file.
+`Systran/faster-whisper-small.en`) before committing a new file.

@@ -62,12 +62,8 @@ def store():
     try:
         yield st, table
     finally:
-        try:
-            st._conn.autocommit = True
-            st.execute(f"DROP TABLE IF EXISTS {table}")
-            st._conn.close()
-        except Exception:  # pragma: no cover - best-effort cleanup
-            pass
+        st.execute(f"DROP TABLE IF EXISTS {table}")
+        st.close()
 
 
 def _committed(table: str) -> set[str]:
@@ -181,3 +177,38 @@ def test_invalidate_for_user_survives_a_missing_table_inside_a_transaction(store
         "the CLI lockout-recovery path must still change the password when "
         "migration 073 is absent — that is the whole point of the guard"
     )
+
+
+class _RollBack(Exception):
+    pass
+
+
+def test_sign_out_everywhere_survives_missing_reset_tables(store, monkeypatch):
+    """Both migration-073 tables gone, on the real schema, inside a transaction that is
+    rolled back: the one door still bumps ``token_version`` and stays usable.
+
+    The renames make the tables missing here: CI's database is migrated.
+    """
+    import services.users as users_svc
+
+    import config
+
+    st, _table = store
+    monkeypatch.setitem(config._instances, "metadata_store", st)
+    uid = uuid.uuid4().hex
+
+    with pytest.raises(_RollBack):
+        with st.isolated_transaction() as tx:
+            tx.execute(
+                "INSERT INTO users (id, email, password_hash, role) VALUES (%s, %s, 'x', 'user')",
+                (uid, f"lum1173-{uid[:8]}@home.lan"),
+            )
+            tv0 = tx.fetch_one("SELECT token_version FROM users WHERE id = %s", (uid,))
+            tx.execute("ALTER TABLE password_reset_tokens RENAME TO lum1173_gone_tokens")
+            tx.execute("ALTER TABLE system_mail_outbox RENAME TO lum1173_gone_outbox")
+
+            users_svc.revoke_credentials_in_transaction(tx, uid, revoke_push=True)
+
+            tv = tx.fetch_one("SELECT token_version FROM users WHERE id = %s", (uid,))
+            assert tv["token_version"] == tv0["token_version"] + 1
+            raise _RollBack

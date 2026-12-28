@@ -43,7 +43,6 @@ This applies to every browser and to the installed app alike. At home, the free 
 - One secure address belongs to **one computer**. Moving Lumogis with a backup keeps the name; running the same backup on two computers at once does not work, and the page warns about it.
 - If the workspace is wiped, Lumogis gets a new name. The page says so; the old address stops working.
 - If Caddy publishes HTTPS on another host port (`CADDY_HTTPS_HOST_PORT`), the address includes that port.
-- **Sign-in off:** anyone on your home network who opens the address uses Lumogis as its admin, as with the plain address. Turn sign-in on first.
 - **Testing with staging.** Setting `LUMOGIS_HOME_DNS_ACME_STAGING=true` in `.env` switches to Let's Encrypt's test certificates. Every `.app` name is HSTS-preloaded, so a browser refuses a staging certificate with no way past it: check with `curl -k` or `openssl s_client`, and use the real certificates (`false`) for phone tests. To switch, edit `.env` and run `docker compose up -d` (`docker compose restart` keeps the old value). Lumogis re-applies the site on its own within a few minutes, with no Turn off and on, and the page shows "issuing" until the new certificate is served.
 - **Turn off** on the same page removes the name from the name service and the site from Caddy. Devices go back to the plain address.
 
@@ -59,7 +58,7 @@ If you already run your own way into your home network, or an HTTPS proxy or tun
 
 - Point it at Caddy on port 80 (**`http://127.0.0.1:80`** on the host). Never at port 8000.
 - Set **`LUMOGIS_PUBLIC_ORIGIN`** in `.env` to the HTTPS address people open, so cookies and CSRF checks match the browser origin exactly and emailed links (password reset, invites) use it. Lumogis never builds an email link from the request's `Host`. To create the first admin account through that address, set it first, or create the admin at the computer's home network address.
-- Keep sign-in on, and set the trusted proxy below so each device gets its own login limit.
+- Set the trusted proxy below so each device gets its own login limit.
 
 ### Rate limits behind your own front end
 
@@ -83,6 +82,5 @@ On many home networks, **Avahi** or **mDNS** advertises a friendly hostname such
 
 - **Never forward port 8000.** It is published on `127.0.0.1` only; reach Core through Caddy (port 80 or your own front end).
 - **Do not** expose Lumogis directly to the public internet (no raw router port forwarding to port 80 or 8000). Unauthenticated or weakly authenticated instances on the open internet are an easy target.
-- **A public hostname is internet-facing.** If your own front end publishes Lumogis on a public name, keep sign-in on, use strong passwords, and put an access check in front of it when the stack holds sensitive personal data.
-- **Sign-in off on a public hostname is flagged.** When `AUTH_ENABLED=false` and `CADDY_DOMAIN` names a public hostname, the Caddy container prints a WARNING block each time it starts (`docker compose logs caddy`). It does not refuse to start. Names under `.local`, `.lan`, `.home.arpa`, `.internal`, `.test`, `.localhost` and `.ts.net`, single-label names and private IP addresses count as private. Caddy cannot see a tunnel or a router port forward, so a public install with `CADDY_DOMAIN=:80` gets no warning.
+- **A public hostname is internet-facing.** If your own front end publishes Lumogis on a public name, use strong passwords, and put an access check in front of it when the stack holds sensitive personal data.
 - **LibreChat** (the optional `librechat` profile) is published on `127.0.0.1:3080` only and is not behind Caddy. Use Lumogis Web from other devices.

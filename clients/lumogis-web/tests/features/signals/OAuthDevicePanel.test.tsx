@@ -68,6 +68,31 @@ describe("OAuthDevicePanel", () => {
     });
   });
 
+  // WEB-004 — both addresses come from the provider.
+  it("links the plain address when the complete one is not http(s)", async () => {
+    const start = vi.fn().mockResolvedValue({ ...FLOW, verification_uri_complete: "javascript:alert(1)" });
+    const poll = vi.fn().mockResolvedValue({ status: "pending" });
+    renderPanel({ start, poll });
+
+    expect(await screen.findByRole("link", { name: /Outlook\.com sign-in/i })).toHaveAttribute(
+      "href",
+      FLOW.verification_uri,
+    );
+  });
+
+  it("shows a javascript: address as text, never as a link", async () => {
+    const start = vi.fn().mockResolvedValue({
+      ...FLOW,
+      verification_uri: "javascript:alert(1)",
+      verification_uri_complete: "javascript:alert(2)",
+    });
+    const poll = vi.fn().mockResolvedValue({ status: "pending" });
+    renderPanel({ start, poll });
+
+    expect(await screen.findByText("Sign-in page: javascript:alert(1)")).toBeInTheDocument();
+    expect(screen.queryByRole("link")).toBeNull();
+  });
+
   // LUM-691 — import-scope parity: forwarded into the start body only when set.
   it("forwards importScope/importSince/importBefore into the start body when provided", async () => {
     const start = vi.fn().mockResolvedValue(FLOW);

@@ -35,7 +35,11 @@ vi.mock("../../../src/auth/AuthProvider", () => ({ useAuth: () => ({ client: {} 
 
 import { EmailInboxView } from "../../../src/features/email/EmailInboxView";
 
-function wire(cc: string[], extra: Record<string, unknown> = {}) {
+function wire(
+  cc: string[],
+  extra: Record<string, unknown> = {},
+  mail: Record<string, unknown> = {},
+) {
   mocks.listSources.mockResolvedValue({
     sources: [
       {
@@ -52,6 +56,7 @@ function wire(cc: string[], extra: Record<string, unknown> = {}) {
     category: "", category_label: "", scope: "personal",
     published_at: "2026-07-20T09:00:00Z", content_summary: "",
     from_addr: "sender@example.com", from_display: "Sender", importance_score: 0.9,
+    ...mail,
   };
   mocks.listSignals.mockImplementation((_c: unknown, p?: { triaged?: string }) =>
     Promise.resolve(p?.triaged ? { signals: [], total: 0 } : { signals: [s], total: 1 }),
@@ -127,7 +132,10 @@ describe("Reply all", () => {
 
     await openReplyAll(user);
 
-    expect(await screen.findByText(/replying to the sender only/i)).toBeInTheDocument();
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      await within(dialog).findByText("Couldn't read the other recipients, so nobody is in Cc."),
+    ).toBeInTheDocument();
     expect(screen.getByLabelText("Cc")).toHaveValue("");
   });
 
@@ -139,7 +147,8 @@ describe("Reply all", () => {
 
     await openReplyAll(user);
 
-    expect(await screen.findByText(/replying to the sender only/i)).toBeInTheDocument();
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByText(/so nobody is in Cc/i)).toBeInTheDocument();
     expect(screen.getByLabelText("Cc")).toBeInTheDocument();
   });
 
@@ -156,9 +165,10 @@ describe("Reply all", () => {
 
     await openReplyAll(user);
 
-    const notice = await screen.findByText(/another household member's mailbox/i);
+    const dialog = await screen.findByRole("dialog");
+    const notice = await within(dialog).findByText(/another household member's mailbox/i);
     expect(notice.closest("[role=alert]")).not.toBeNull();
-    expect(screen.queryByText(/replying to the sender only/i)).toBeNull();
+    expect(screen.queryByText(/so nobody is in Cc/i)).toBeNull();
   });
 
   it("shows the truncation count BEFORE send, not after", async () => {
@@ -168,7 +178,10 @@ describe("Reply all", () => {
 
     await openReplyAll(user);
 
-    expect(await screen.findByText(/7 further recipients were left out/i)).toBeInTheDocument();
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      await within(dialog).findByText(/7 further recipients were left out/i),
+    ).toBeInTheDocument();
   });
 
   it("warns prominently on a large thread", async () => {
@@ -179,8 +192,21 @@ describe("Reply all", () => {
 
     await openReplyAll(user);
 
-    const warning = await screen.findByText(/goes to 30 people/i);
+    const dialog = await screen.findByRole("dialog");
+    const warning = await within(dialog).findByText(
+      "Reply all added 31 people. Check the list before sending.",
+    );
     expect(warning.closest("[role=alert]")).not.toBeNull();
+  });
+
+  it("counts every reply address beside the Cc", async () => {
+    wire(["a@x.com"], { large_thread: true }, { reply_to: ["b@x.com", "c@x.com"] });
+    const user = userEvent.setup();
+    renderView();
+
+    await openReplyAll(user);
+
+    expect(await screen.findByText(/reply all added 3 people/i)).toBeInTheDocument();
   });
 
   it("a pre-filled Cc survives the composer's own split back into addresses", async () => {
@@ -291,5 +317,31 @@ describe("Reply all", () => {
     await waitFor(() => expect(screen.getByLabelText("Cc")).toBeInTheDocument());
     expect(sendMocks.fetchReplyAllRecipients).not.toHaveBeenCalled();
     expect(screen.getByTestId("cc-bcc-disclosure")).not.toHaveAttribute("open");
+  });
+});
+
+describe("the reply address (LUM-1177)", () => {
+  const SENTENCE =
+    "Your reply goes to billing@example.com. The sender, sender@example.com, asked for replies there.";
+
+  it.each(["Reply", "Reply all"])("%s goes to the Reply-To address", async (button) => {
+    wire([], {}, { reply_to: ["billing@example.com"] });
+    const user = userEvent.setup();
+    renderView();
+    await screen.findByTestId("email-card-s1");
+    await user.click(within(screen.getByTestId("email-card-s1")).getByText(button));
+
+    expect(await screen.findByRole("dialog")).toHaveTextContent(SENTENCE);
+  });
+
+  it("without a Reply-To nothing changes", async () => {
+    wire([], {}, { reply_to: [] });
+    const user = userEvent.setup();
+    renderView();
+    await openReplyAll(user);
+
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent("In reply to: sender@example.com");
+    expect(dialog).not.toHaveTextContent("asked for replies there");
   });
 });

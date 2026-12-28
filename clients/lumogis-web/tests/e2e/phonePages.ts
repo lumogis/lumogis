@@ -13,11 +13,14 @@ export const PHONE_SETTINGS_SLUGS: readonly string[] = [
   "appearance",
   "notifications",
   "phone",
+  "speakers",
   "models",
+  "privacy",
   "permissions",
   "shared",
   "wont-learn",
   "activity",
+  "online",
   "export",
   "apps",
   "email",
@@ -26,6 +29,9 @@ export const PHONE_SETTINGS_SLUGS: readonly string[] = [
   "connections",
   "connected-apps",
   "knowledge-graph",
+  "web-search",
+  "home-assistant",
+  "text-cleaner",
   "members",
   "health",
   "home-address",
@@ -43,11 +49,14 @@ export const PHONE_SETTINGS_TITLES: Readonly<Record<string, string>> = {
   "appearance": "Look and feel",
   "notifications": "Notifications",
   "phone": "Phone app",
+  "speakers": "Speakers",
   "models": "AI models",
+  "privacy": "Privacy",
   "permissions": "What Lumogis may do",
   "shared": "Shared with the household",
   "wont-learn": "Names Lumogis won't learn",
   "activity": "Activity",
+  "online": "What went online",
   "export": "Download my data",
   "apps": "Apps",
   "email": "Email",
@@ -56,6 +65,9 @@ export const PHONE_SETTINGS_TITLES: Readonly<Record<string, string>> = {
   "connections": "Connected services",
   "connected-apps": "Connected AI apps",
   "knowledge-graph": "Knowledge graph",
+  "web-search": "Web search",
+  "home-assistant": "Home Assistant",
+  "text-cleaner": "Text cleaner",
   "members": "Members and invites",
   "health": "Health and backups",
   "home-address": "Home address",
@@ -70,7 +82,9 @@ export const PHONE_SETTINGS_TITLES: Readonly<Record<string, string>> = {
 export const PHONE_SCOPED_SLUGS: readonly string[] = [
   "permissions",
   "shared",
+  "wont-learn",
   "activity",
+  "online",
   "connections",
   "connected-apps",
 ];
@@ -86,6 +100,9 @@ export const PHONE_DEVELOPER_SLUGS: readonly string[] = [
 /** Slugs whose page only an admin sees: the "members" glossary words are allowed there. */
 export const PHONE_ADMIN_SLUGS: readonly string[] = [
   "apps",
+  "web-search",
+  "home-assistant",
+  "text-cleaner",
   "members",
   "health",
   "home-address",
@@ -95,10 +112,11 @@ export const PHONE_ADMIN_SLUGS: readonly string[] = [
 /**
  * LUM-1048: the Settings pages a member with nothing set up sees: every slug minus the admin
  * and developer pages, minus the optional parts without an Add row (Paperless, Knowledge
- * graph). `tests/design/phonePages.test.ts` keeps it equal to `listedGroups()` for that member.
+ * graph, Speakers, Connected AI apps). `tests/design/phonePages.test.ts` keeps it equal to `listedGroups()` for that member.
  */
 export const PHONE_MEMBER_SLUGS: readonly string[] = PHONE_SETTINGS_SLUGS.filter(
-  (s) => !PHONE_ADMIN_SLUGS.includes(s) && !PHONE_DEVELOPER_SLUGS.includes(s) && s !== "paperless" && s !== "knowledge-graph",
+  (s) =>
+    !PHONE_ADMIN_SLUGS.includes(s) && !PHONE_DEVELOPER_SLUGS.includes(s) && !["paperless", "knowledge-graph", "speakers", "connected-apps"].includes(s),
 );
 
 /** The main routes (data routes are served from phoneFixtures.ts). */
@@ -108,6 +126,7 @@ export const PHONE_ROUTES: readonly string[] = [
   "/documents",
   "/search",
   "/email",
+  "/email/sorted",
   "/capture",
   "/settings",
 ];

@@ -7,6 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 
 import { AUTH_ERROR_LITERALS } from "../../src/api/auth";
 import { ApiClient } from "../../src/api/client";
@@ -20,6 +21,7 @@ import {
   useUser,
 } from "../../src/auth/AuthProvider";
 import { SIGN_IN_DOC_URL } from "../../src/copy/docLinks";
+import { SpeakerRequestPage } from "../../src/features/speaker/SpeakerRequestPage";
 
 function jsonResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -194,6 +196,63 @@ describe("AuthProvider — login flow", () => {
   });
 });
 
+describe("AuthProvider — a speaker request opened while signed out", () => {
+  it("asks for sign-in, then shows the request at the same address", async () => {
+    const id = "3f2b8c1e-9a4d-4e7b-8f10-2c6d5a9b1e04";
+    const tokens = new AccessTokenStore();
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/auth/refresh")) return jsonResponse(401, { detail: "missing refresh cookie" });
+      if (url.includes("/auth/me"))
+        return jsonResponse(200, { id: "u1", email: "alice@home.lan", role: "user" });
+      if (url.includes(`/speaker-requests/${id}`))
+        return jsonResponse(200, {
+          id,
+          kind: "action",
+          state: "done",
+          action_words: null,
+          utterance: null,
+          reason: null,
+          speaker_label: "Kitchen",
+          created_at: "2026-12-22T10:00:00Z",
+          expires_at: "2026-12-23T10:00:00Z",
+        });
+      return jsonResponse(404, { detail: "unexpected" });
+    });
+    const client = new ApiClient({ tokens, fetchImpl: fetchImpl as unknown as typeof fetch });
+    globalThis.fetch = withSetupStatus(() => loginResponse());
+
+    function Where(): JSX.Element {
+      return <span data-testid="where">{useLocation().pathname}</span>;
+    }
+
+    render(
+      <MemoryRouter initialEntries={[`/speaker/${id}`]}>
+        <AuthProvider client={client} tokens={tokens}>
+          <RequireAuth>
+            <Where />
+            <Routes>
+              <Route path="/speaker/:requestId" element={<SpeakerRequestPage />} />
+              <Route path="/chat" element={null} />
+            </Routes>
+          </RequireAuth>
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText(/email/i), "alice@home.lan");
+    await user.type(screen.getByLabelText(/password/i), "correct-horse-battery");
+    await user.click(screen.getByRole("button", { name: /sign in/i }));
+
+    expect(await screen.findByTestId("speaker-request")).toHaveAttribute("data-state", "done");
+    expect(screen.getByTestId("where")).toHaveTextContent(`/speaker/${id}`);
+
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.getByTestId("where")).toHaveTextContent("/chat");
+  });
+});
+
 describe("AuthProvider — adoptSession", () => {
   it("sets token, seeds ME cache, and advances gate for authenticated shell", async () => {
     const tokens = new AccessTokenStore();
@@ -287,6 +346,70 @@ describe("AuthProvider — onAuthExpired wiring", () => {
   });
 });
 
+describe("AuthProvider — an outage is not a sign-out (LUM-955)", () => {
+  const alice = { id: "u1", email: "alice@home.lan", role: "user" };
+  const outage = () => jsonResponse(503, { error: "auth check unavailable" });
+
+  function renderApp(answers: { refresh: () => Response; me: () => Response }) {
+    const tokens = new AccessTokenStore();
+    const fetchImpl = vi.fn(async (input: RequestInfo) =>
+      String(input).includes("/auth/refresh") ? answers.refresh() : answers.me(),
+    );
+    const client = new ApiClient({ tokens, fetchImpl: fetchImpl as unknown as typeof fetch });
+    render(
+      <AuthProvider client={client} tokens={tokens}>
+        <RequireAuth>
+          <MeProbe />
+        </RequireAuth>
+      </AuthProvider>,
+    );
+    const meCalls = () => fetchImpl.mock.calls.filter(([u]) => String(u).includes("/auth/me")).length;
+    return { meCalls };
+  }
+
+  const refocus = () => window.dispatchEvent(new Event("visibilitychange"));
+  const signedIn = () => expect(screen.getByTestId("me").textContent).toBe("alice@home.lan|user");
+
+  it("keeps the member signed in when /auth/me fails on focus, and signs out on a 401", async () => {
+    const answers = { refresh: () => loginResponse(), me: () => jsonResponse(200, alice) };
+    const { meCalls } = renderApp(answers);
+    await waitFor(signedIn);
+
+    answers.me = outage;
+    const before = meCalls();
+    refocus();
+    await waitFor(() => expect(meCalls()).toBeGreaterThan(before));
+    await new Promise((r) => setTimeout(r, 50));
+    signedIn();
+
+    answers.me = () => jsonResponse(401, { error: "invalid token" });
+    answers.refresh = () => jsonResponse(401, { detail: "invalid refresh token" });
+    refocus();
+    await waitFor(() => expect(screen.getByLabelText(/password/i)).toBeInTheDocument());
+  });
+
+  it.each([
+    ["the refresh", { refresh: () => jsonResponse(500, { detail: "x" }), me: outage }],
+    ["/auth/me", { refresh: () => loginResponse(), me: outage }],
+  ])("a page opened while %s fails waits and then signs in", async (_name, down) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const answers: { refresh: () => Response; me: () => Response } = { ...down };
+      const { meCalls } = renderApp(answers);
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(screen.queryByLabelText(/password/i)).toBeNull();
+      expect(meCalls()).toBeLessThan(5); // it polls, it does not spin
+
+      answers.refresh = () => loginResponse();
+      answers.me = () => jsonResponse(200, alice);
+      await vi.advanceTimersByTimeAsync(6_000);
+      await waitFor(signedIn);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("LoginForm — sign-in turned off", () => {
   it("C5 auth-off login 503 says so and links to About sign-in", async () => {
     const tokens = new AccessTokenStore();
@@ -332,5 +455,61 @@ describe("LoginForm — sign-in turned off", () => {
     expect(humaniseLoginError(0, "")).toBe(
       "Lumogis couldn't sign you in. Check your connection and try again.",
     );
+  });
+});
+
+describe("LoginForm — Keep me signed in (LUM-1215)", () => {
+  const HINT = /This sign-in ends when you close the browser, or after 24 hours with Lumogis closed\./;
+
+  async function renderForm() {
+    const sent: unknown[] = [];
+    globalThis.fetch = withSetupStatus((_url, init) => {
+      sent.push(JSON.parse(String(init?.body)));
+      return jsonResponse(401, { detail: "invalid credentials" });
+    });
+    const tokens = new AccessTokenStore();
+    const fetchImpl = (async () => jsonResponse(401, {})) as typeof fetch;
+    render(
+      <AuthProvider client={new ApiClient({ tokens, fetchImpl })} tokens={tokens}>
+        <RequireAuth>
+          <MeProbe />
+        </RequireAuth>
+      </AuthProvider>,
+    );
+    const box = await screen.findByRole("checkbox", { name: "Keep me signed in" });
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText(/email/i), "alice@home.lan");
+    await user.type(screen.getByLabelText(/password/i), "correct-horse-battery");
+    const submit = async () => {
+      const before = sent.length;
+      await user.click(screen.getByRole("button", { name: /sign in/i }));
+      await waitFor(() => expect(sent.length).toBe(before + 1));
+      await waitFor(() => expect(screen.getByRole("button", { name: "Sign in" })).toBeEnabled());
+      return sent[before] as { keep_signed_in?: boolean };
+    };
+    return { box, user, submit };
+  }
+
+  it("16 is ticked at first; the label and the keyboard change what is sent", async () => {
+    const { box, user, submit } = await renderForm();
+    expect(box).toBeChecked();
+    expect(screen.queryByText(HINT)).toBeNull();
+    expect((await submit()).keep_signed_in).toBe(true);
+
+    await user.click(screen.getByText("Keep me signed in"));
+    expect(box).not.toBeChecked();
+    expect(box).toHaveAccessibleDescription(HINT);
+    expect((await submit()).keep_signed_in).toBe(false);
+
+    box.focus();
+    await user.keyboard(" ");
+    expect(box).toBeChecked();
+    expect(screen.queryByText(HINT)).toBeNull();
+  });
+
+  it("17 keeps the autocomplete values password managers use", async () => {
+    await renderForm();
+    expect(screen.getByLabelText("Email")).toHaveAttribute("autocomplete", "username");
+    expect(screen.getByLabelText("Password")).toHaveAttribute("autocomplete", "current-password");
   });
 });

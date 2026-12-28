@@ -25,10 +25,9 @@ class Event:
     # `[Graph]` lines. Service-mode graph fragments are appended after the hook in
     # `routes/chat.py`.
     #
-    # LUM-124: v1 surfaces ``memory_type``, scalar ``confidence``, and staleness /
-    # ``last_verified_at`` only inside the frozen ``[Graph] … (hint: type=…; …)``
-    # plaintext suffix built in ``services/lumogis-graph/graph/query.py`` —
-    # do not add parallel structured kwargs to ``hooks.fire`` in v1.
+    # A ``[Graph]`` line is plain text that says which names are named in the same
+    # sources, with no score, type or date (``services/lumogis-graph/graph/query.py``,
+    # LUM-1174). Do not add parallel structured kwargs to ``hooks.fire``.
     CONTEXT_BUILDING = "on_context_building"
 
     # Fired by "Learn from this note", never by a save. ``note_id`` carries a **capture**
@@ -44,23 +43,35 @@ class Event:
     # webhook dispatcher (service).
     ENTITY_DELETED = "on_entity_deleted"
 
+    # LUM-1083: fired (fire_background) after a shared/system entity row is deleted
+    # and committed (a direct unshare, a document unshare or retraction, a purge).
+    # Kwargs: user_id, target_scope, refs=[{src_entity_id, proj_entity_id}] (ids
+    # only, never names). Subscribers: the graph writer (inprocess) or the webhook
+    # dispatcher (service). The handler is remove-only: it re-reads the shared row
+    # and deletes the node only when the row is gone.
+    ENTITY_UNSHARED = "on_entity_unshared"
+
+    # LUM-969 (ADR 412): fired (fire_background) after a document, chat or
+    # note was deleted, or a note, audio memo or chat unshared, and committed. Kwargs: user_id,
+    # refs=[{evidence_type, evidence_id}] (ids only, never names or content; a
+    # document's id is its path). Subscribers: the graph writer (inprocess) or the
+    # webhook dispatcher (service). The handler is remove-only: it re-reads the rows
+    # and deletes the item's node and its household copies only when they are gone.
+    EVIDENCE_REMOVED = "on_evidence_removed"
+
     # LUM-586: fired by the document-share entity cascade (off the request path,
     # from the share_document background job) once the Postgres+Qdrant shared
     # entity projections are committed. Carries the set of (source, projection)
     # entity ids so the KG service can MERGE the shared nodes and sweep incident
-    # RELATES_TO edges. Only consumed when GRAPH_MODE=service (the outbound
-    # webhook callback is wired by services/graph_webhook_dispatcher); with no
-    # registered listener the fire is a harmless no-op (in-process parity is a
-    # deferred follow-up).
+    # RELATES_TO edges. The graph writes the shared row's own name and kind; the
+    # payload name/kind are advisory (LUM-1083). Only consumed when
+    # GRAPH_MODE=service (the outbound webhook callback is wired by
+    # services/graph_webhook_dispatcher); with no registered listener the fire is
+    # a harmless no-op (in-process parity is a deferred follow-up).
     DOCUMENT_SHARED = "on_document_shared"
 
     SIGNAL_RECEIVED = "on_signal_received"
     FEEDBACK_RECEIVED = "on_feedback_received"
-    # LUM-645: fired post-persist for every LIVE-POLL classified email so the
-    # opt-in mailbox-organization hook can label/sort it (backfill is owned by
-    # the standing reconcile sweep, not this event).
-    EMAIL_SIGNAL_CLASSIFIED = "on_email_signal_classified"
-
     ACTION_EXECUTED = "on_action_executed"
     ACTION_REGISTERED = "on_action_registered"
     ROUTINE_ELEVATION_READY = "on_routine_elevation_ready"
@@ -69,3 +80,7 @@ class Event:
     # INGEST_CHUNK_READY is deferred to LUM-132 PreIngest hooks.
     INJECTION_FLAGGED = "on_injection_flagged"
     TOOL_CHAIN_CAP_TRIPPED = "on_tool_chain_cap_tripped"
+    # LUM-976: a sensitive chat tool call was escalated to Ask and not run.
+    # Payload: user_id, tool (Core-known name or None), reason, arg_kinds, is_write.
+    # No listener yet (a future approvals card, LUM-907): a no-op without one.
+    TOOL_CALL_FORCED_ASK = "on_tool_call_forced_ask"

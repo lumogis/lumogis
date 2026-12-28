@@ -1,19 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Proptagon Pty Ltd
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
 import { ChevronDown } from "lucide-react";
 
 import { useAuth } from "../../auth/AuthProvider";
-import { apiErrorFrom } from "../../api/client";
 import { ErrorAlert } from "../../components/page/ErrorAlert";
 import { PageSection } from "../../components/page/PageSection";
 import { Alert, AlertDescription } from "../../components/ui/alert";
 import { Button } from "../../components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../../components/ui/collapsible";
-import { describeError, type DescribedError } from "../../copy/errors";
-import { downloadBlob } from "../../lib/downloadBlob";
-import { parseFilenameFromContentDisposition } from "../../util/contentDisposition";
+import { useExportDownload } from "./useExportDownload";
 
 interface SectionSummary {
   name: string;
@@ -23,59 +19,28 @@ interface SectionSummary {
 
 export function MeExportView(): JSX.Element {
   const { client } = useAuth();
-  const [status, setStatus] = useState<string | null>(null);
-  const [error, setError] = useState<DescribedError | null>(null);
+  const { started, pending, error, download } = useExportDownload();
 
   const inv = useQuery({
     queryKey: ["me", "data-inventory"],
     queryFn: () => client.getJson<SectionSummary[]>("/api/v1/me/data-inventory"),
   });
 
-  async function doExport(): Promise<void> {
-    setStatus(null);
-    setError(null);
-    const fail = (e: unknown): void =>
-      setError(
-        describeError(e, {
-          action: "prepare your download",
-          statuses: { 413: "Archive too large; contact your admin." },
-        }),
-      );
-    try {
-      const res = await client.fetchOnce("/api/v1/me/export", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({}),
-      });
-      if (!res.ok) {
-        fail(await apiErrorFrom(res));
-        return;
-      }
-      const blob = await res.blob();
-      const cd = res.headers.get("Content-Disposition");
-      const name = parseFilenameFromContentDisposition(cd) ?? "export.zip";
-      downloadBlob(blob, name);
-      setStatus("Download started.");
-    } catch (e) {
-      fail(e);
-    }
-  }
-
   return (
     <PageSection
       title="Download my data"
-      description="Download a ZIP file with a copy of what Lumogis holds for you: your notes, documents, mail summaries, settings and more."
+      description="Download a ZIP file with a copy of what Lumogis holds for you: your notes, documents with their original files, mail summaries, settings and more. The README.txt inside says what is where."
     >
       <div className="flex flex-col gap-3">
         <div>
-          <Button type="button" onClick={() => void doExport()}>
+          <Button type="button" disabled={pending} onClick={() => void download()}>
             Download ZIP
           </Button>
         </div>
         <ErrorAlert error={error} />
-        {status ? (
+        {started ? (
           <Alert role="status">
-            <AlertDescription>{status}</AlertDescription>
+            <AlertDescription>Download started.</AlertDescription>
           </Alert>
         ) : null}
         {inv.isSuccess ? (

@@ -70,7 +70,7 @@ export function defaultFilename(mime: string): string {
 export async function transcribeVoice(
   client: ApiClient,
   blob: Blob,
-  opts: { language?: string; filename?: string } = {},
+  opts: { language?: string; filename?: string; signal?: AbortSignal } = {},
 ): Promise<VoiceTranscribeResponse> {
   const filename = opts.filename ?? defaultFilename(blob.type);
   const file = new File([blob], filename, { type: blob.type });
@@ -82,10 +82,30 @@ export async function transcribeVoice(
   const res = await client.fetch("/api/v1/voice/transcribe", {
     method: "POST",
     body: fd,
+    ...(opts.signal ? { signal: opts.signal } : {}),
   });
   if (!res.ok) {
     const { message, code } = await readErrorPayload(res);
     throw new ApiError(res.status, message, code);
   }
   return (await res.json()) as VoiceTranscribeResponse;
+}
+
+/**
+ * LUM-1042 — the household's voice: `POST /api/v1/voice/speak` returns the audio of one
+ * sentence. Throws ApiError with Core's `code` (`tts_disabled`, `tts_busy`, …); a FastAPI 422
+ * list body has no `code`, so the queue counts it as a skipped sentence.
+ */
+export async function speakText(client: ApiClient, text: string, signal?: AbortSignal): Promise<ArrayBuffer> {
+  const res = await client.fetch("/api/v1/voice/speak", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text }),
+    ...(signal ? { signal } : {}),
+  });
+  if (!res.ok) {
+    const { message, code } = await readErrorPayload(res);
+    throw new ApiError(res.status, message, code);
+  }
+  return res.arrayBuffer();
 }

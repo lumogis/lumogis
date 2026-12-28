@@ -58,11 +58,14 @@ matches_path() {
   if [[ "$file" == caddy/* ]]; then
     return 0
   fi
-  if [[ "$file" == docker-compose*.yml ]] || [[ "$file" == tests/compose/docker-compose*.yml ]]; then
+  if [[ "$file" == docker-compose*.yml ]] || [[ "$file" == tests/compose/docker-compose*.yml ]] || [[ "$file" == tests/compose/fake_push_service.py ]]; then
     return 0
   fi
   if [[ "$file" == ".github/workflows/web-e2e.yml" ]] \
     || [[ "$file" == ".github/scripts/sweep-stale-ci-stacks.sh" ]] \
+    || [[ "$file" == ".github/scripts/web-e2e-stack.sh" ]] \
+    || [[ "$file" == ".github/scripts/test-web-e2e-stack.sh" ]] \
+    || [[ "$file" == ".github/scripts/run-with-memory-watchdog.sh" ]] \
     || [[ "$file" == ".github/scripts/web-e2e-paths.sh" ]] \
     || [[ "$file" == ".github/scripts/test-web-e2e-paths.sh" ]]; then
     return 0
@@ -73,6 +76,10 @@ matches_path() {
   return 1
 }
 
+# A variable first, so that a failing git fails the script. --no-renames lists the old
+# path of a moved file; quotePath=false keeps a non-ASCII name unquoted.
+changed="$(git -c core.quotePath=false diff --no-renames --name-only "$BASE_SHA" "$HEAD_SHA")"
+
 should=false
 while IFS= read -r file || [[ -n "${file:-}" ]]; do
   [[ -z "${file}" ]] && continue
@@ -80,7 +87,7 @@ while IFS= read -r file || [[ -n "${file:-}" ]]; do
     should=true
     break
   fi
-done < <(git diff --name-only "$BASE_SHA" "$HEAD_SHA")
+done <<<"$changed"
 
 if [[ "$should" == true ]]; then
   echo "should_run=true" >>"$GITHUB_OUTPUT"

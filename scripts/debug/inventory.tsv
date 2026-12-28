@@ -14,7 +14,7 @@ m1-compat	make m1-compat-with-retry	integration	live FalkorDB	opt-in-heavy	1	0
 web-caddy-headers	make web-caddy-headers	none	stack + Caddy	opt-in-heavy	1	0
 caddy-client-ip	make caddy-client-ip-prove	none	stack + Caddy	opt-in-heavy	1	0
 caddy-config	make caddy-config-check	none	Docker only	local-dev	0	0
-web-unit	make web-test	web	Node >=20 in lumogis-web	local-dev	0	0
+web-unit	make web-test	web	Node 22.22.2+ or 24.15+ in lumogis-web	local-dev	0	0
 search-vitest	cd clients/lumogis-search && npm test	none	Node >=20	local-dev	0	0
 web-e2e	make web-e2e	web	stack + Caddy + smoke creds	opt-in-heavy	1	0
 web-e2e-prove	make web-e2e-prove	web	stack + smoke creds	opt-in-heavy	1	0

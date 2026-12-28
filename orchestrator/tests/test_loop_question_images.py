@@ -16,6 +16,7 @@ import pytest
 from models.llm import LLMEvent
 from models.llm import LLMResponse
 from models.llm import LLMToolCall
+from services.turn_taint import TurnProvenance
 from tests.test_loop_oop_tool_isolation import _Reg
 from tests.test_loop_oop_tool_isolation import _rsvc
 
@@ -89,9 +90,11 @@ def _last_user(call: dict) -> dict:
 
 
 def _read_only_names() -> list[str]:
-    from services.tools import TOOL_SPECS
+    from services.tools import offered_tool_specs
 
-    return [s.name for s in TOOL_SPECS if not s.is_write]
+    # What a turn with images is offered: read-only tools that are available now (the
+    # house tools are not while Home Assistant is not connected, LUM-908).
+    return [s.name for s in offered_tool_specs("u1") if not (s.is_write or s.egress)]
 
 
 # -- the question message -----------------------------------------------------------------
@@ -255,6 +258,38 @@ def test_ask_when_images_sent_then_only_read_only_base_tools_are_offered(
     assert "plugin_write" not in offered
 
 
+@pytest.fixture
+def egress_tool(monkeypatch):
+    """A read tool that sends data out, in the base registry."""
+    from models.tool_spec import ToolSpec
+
+    from services import tools as tools_mod
+
+    spec = ToolSpec(
+        name="plugin_lookup",
+        connector="plugin",
+        action_type="lookup_thing",
+        is_write=False,
+        egress=True,
+        definition={"name": "plugin_lookup", "description": "l", "parameters": {"type": "object"}},
+        handler=lambda input_, *, user_id: "{}",
+    )
+    monkeypatch.setattr(tools_mod, "TOOL_SPECS", [*tools_mod.TOOL_SPECS, spec])
+    monkeypatch.setattr(loop_mod, "TOOL_SPECS", tools_mod.TOOL_SPECS)
+    monkeypatch.setattr(tools_mod, "TOOLS", [*tools_mod.TOOLS, spec.definition])
+    monkeypatch.setattr(loop_mod, "TOOLS", tools_mod.TOOLS)
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_ask_when_images_sent_then_a_read_tool_that_sends_data_out_is_not_offered(
+    provider, egress_tool, stream
+):
+    _run(stream, use_tools=True)
+    _run(stream, use_tools=True, question_images=[IMG])
+    assert "plugin_lookup" in provider.calls[0]["tools"]
+    assert "plugin_lookup" not in provider.calls[1]["tools"]
+
+
 @pytest.mark.parametrize("stream", [False, True])
 def test_ask_when_no_images_then_the_full_tool_list_is_unchanged(
     provider, capability_tool, write_tool, stream
@@ -310,7 +345,7 @@ def test_ask_when_no_images_then_a_tool_call_by_name_is_dispatched_as_before(
     monkeypatch.setattr(
         loop_mod,
         "run_tool",
-        lambda name, args, *, user_id, auto_rag_point_ids=None: ran.append(name) or "{}",
+        lambda name, args, *, user_id, auto_rag_point_ids=None, **_kw: ran.append(name) or "{}",
     )
     provider.replies = [
         LLMResponse(
@@ -319,5 +354,28 @@ def test_ask_when_no_images_then_a_tool_call_by_name_is_dispatched_as_before(
             stop_reason="tool_calls",
         ),
     ]
-    _run(stream, use_tools=True)
+    # LUM-976: a write runs only with provenance showing nothing from outside the member.
+    _run(stream, use_tools=True, provenance=TurnProvenance(member_texts=["what is this?"]))
     assert ran == ["plugin_write"]
+
+
+# -- the steps of a turn that does not stream ----------------------------------------------
+
+
+@pytest.mark.parametrize("with_callback", [True, False])
+def test_ask_when_a_tool_runs_then_on_step_gets_its_step(provider, monkeypatch, with_callback):
+    monkeypatch.setattr(
+        loop_mod, "run_tool", lambda name, args, *, user_id, auto_rag_point_ids=None: "{}"
+    )
+    provider.replies = [
+        LLMResponse(
+            text="",
+            tool_calls=[LLMToolCall(id="c1", name="search_files", arguments={"query": "x"})],
+            stop_reason="tool_calls",
+        ),
+        LLMResponse(text="found it", stop_reason="stop"),
+    ]
+    steps: list[dict] = []
+    kw = {"on_step": steps.append} if with_callback else {}
+    assert _run(False, use_tools=True, **kw) == "found it"
+    assert [s["tool"] for s in steps] == (["search_files"] if with_callback else [])

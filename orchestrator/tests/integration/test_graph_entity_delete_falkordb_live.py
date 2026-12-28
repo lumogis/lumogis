@@ -15,16 +15,15 @@ run with FalkorDB up and 0 skipped at verify: ``scripts/test-env.sh run --tier 2
 from __future__ import annotations
 
 import importlib.util
-import os
 import uuid
 
 import pytest
 from auth import UserContext
 from tests.integration._kg_live import _ent
 from tests.integration._kg_live import _version
+from tests.integration._kg_live import live_falkordb_store
 from tests.integration._kg_live import live_pg  # noqa: F401 — fixture
 from tests.integration._kg_live import world  # noqa: F401 — fixture
-from tests.integration._pgguard import require_postgres
 
 if importlib.util.find_spec("plugins.graph") is None:
     pytest.skip(
@@ -44,25 +43,7 @@ from services import entity_edit
 
 @pytest.fixture
 def gs():
-    from adapters.falkordb_store import FalkorDBStore
-
-    url = os.environ.get("FALKORDB_URL", "")
-    name = f"lum966_{uuid.uuid4().hex[:8]}"
-    try:
-        if not url:
-            raise RuntimeError("FALKORDB_URL not set")
-        store = FalkorDBStore(url=url, graph_name=name)
-        if not store.ping():
-            raise RuntimeError("FalkorDB ping failed")
-    except Exception as exc:  # pragma: no cover - env-dependent
-        require_postgres(exc, what="FalkorDB")
-    try:
-        yield store
-    finally:
-        try:
-            store._graph().delete()
-        except Exception:
-            pass
+    yield from live_falkordb_store("lum966_")
 
 
 @pytest.fixture

@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Proptagon Pty Ltd
 //
-// Vitest — links in a note's own words (LUM-977 step 2b, H1–H4).
+// Vitest — links in a note's own words (LUM-977 step 2b, H1–H3).
 
 import { describe, expect, it } from "vitest";
 
-import { findLinks, linkHost, safeHttpUrl } from "../../../src/features/capture/noteLinks";
+import { findLinks, linkHost } from "../../../src/features/capture/noteLinks";
 
 describe("findLinks", () => {
   it("H1 finds http and https links and strips a trailing full stop", () => {
@@ -23,17 +23,8 @@ describe("findLinks", () => {
   });
 });
 
-describe("safeHttpUrl", () => {
-  it("H4 keeps http and https only", () => {
-    expect(safeHttpUrl("https://a.example/p")).toBe("https://a.example/p");
-    expect(safeHttpUrl("http://a.example")).toBe("http://a.example");
-    expect(safeHttpUrl("javascript:alert(1)")).toBeNull();
-    expect(safeHttpUrl("data:text/html,x")).toBeNull();
-    expect(safeHttpUrl("example.com")).toBeNull();
-    expect(safeHttpUrl(null)).toBeNull();
-  });
-
-  it("linkHost shows the host without www", () => {
+describe("linkHost", () => {
+  it("shows the host without www", () => {
     expect(linkHost("https://www.example.com/a?b=1")).toBe("example.com");
   });
 });

@@ -22,6 +22,7 @@ from models.notifications import NotificationTierPolicyRow
 from models.notifications import NotificationType
 from models.notifications import NotificationTypePrefsRow
 from services.notifications.taxonomy import TYPE_TO_TIER
+from services.notifications.taxonomy import channel_allowed_for_type
 
 import config
 
@@ -130,7 +131,7 @@ def _build_cell(
     tier_policy: NotificationTierPolicyRow,
     sparse: dict[tuple[NotificationType, ChannelId], bool],
 ) -> NotificationPreferenceCell:
-    in_tier = channel in tier_policy.default_channels
+    in_tier = channel in tier_policy.default_channels and channel_allowed_for_type(ntype, channel)
     tier_default = in_tier
     stored = sparse.get((ntype, channel))
     if stored is None:
@@ -180,7 +181,10 @@ def _validate_patch_item(
 ) -> None:
     tier = TYPE_TO_TIER[item.notification_type]
     policy = tier_policies[tier]
-    if item.enabled and item.channel not in policy.default_channels:
+    if item.enabled and (
+        item.channel not in policy.default_channels
+        or not channel_allowed_for_type(item.notification_type, item.channel)
+    ):
         raise HTTPException(
             status_code=422,
             detail="preference_channel_not_in_tier",
@@ -339,6 +343,8 @@ def is_channel_enabled_for_emit(
     sparse: dict[tuple[NotificationType, ChannelId], bool] | None = None,
 ) -> bool:
     if channel not in tier_policy.default_channels:
+        return False
+    if not channel_allowed_for_type(notification_type, channel):
         return False
     if sparse is None:
         sparse = _load_sparse_prefs(user_id)

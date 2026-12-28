@@ -140,7 +140,12 @@ def test_write_scoped_token_allowed_on_write_tool_e2e(monkeypatch):
     monkeypatch.setattr(
         mw,
         "add_memory",
-        lambda **k: {"memory_id": "e2e-ok", "entity_ids": [], "relation_ids": []},
+        lambda **k: {
+            "memory_id": "e2e-ok",
+            "entity_ids": [],
+            "relation_ids": [],
+            "entities_skipped": False,
+        },
     )
 
     plaintext = _install_token_store(monkeypatch, scopes=["mcp:read", "mcp:write"])

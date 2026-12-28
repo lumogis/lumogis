@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Proptagon Pty Ltd
 //
-// Hand-written DTOs for memory search + KG endpoints.
-// Mirrors orchestrator/models/api_v1.py (MemorySearchHit, EntityCard,
-// RelatedEntity, RecentSession) per parent plan §"Phase 1 Pass 1.3".
+// Hand-written DTOs for the KG endpoints.
+// Mirrors orchestrator/models/api_v1.py (EntityCard, RecentSession) per parent plan §"Phase 1 Pass 1.3".
 //
 // These are kept hand-written intentionally until full codegen runs in CI
 // (Pass 1.1 item 1 generated stubs; these typed wrappers layer on top).
@@ -14,24 +13,7 @@ import { ApiError, type ApiClient } from "./client";
 
 export type MemoryScope = "personal" | "shared" | "system";
 
-// ── Memory / search DTOs ─────────────────────────────────────────────────
-
-export interface MemorySearchHit {
-  id: string;
-  score: number;
-  title: string | null;
-  snippet: string;
-  source: string | null;
-  created_at: string | null; // ISO-8601
-  scope: MemoryScope;
-  owner_user_id: string | null;
-}
-
-export interface MemorySearchResponse {
-  hits: MemorySearchHit[];
-  degraded: boolean;
-  reason: string | null;
-}
+// ── Recent sessions ──────────────────────────────────────────────────────
 
 export interface RecentSession {
   session_id: string;
@@ -75,17 +57,6 @@ export interface EntityCard {
 /** True when the entity is shared with the household (drives badge + filter). */
 export function isEntityShared(status: EntityShareStatus | undefined): boolean {
   return status === "shared";
-}
-
-export interface RelatedEntity {
-  entity_id: string;
-  name: string;
-  relation: string;
-  weight: number | null;
-}
-
-export interface RelatedEntitiesResponse {
-  related: RelatedEntity[];
 }
 
 export interface EntitySearchResponse {
@@ -164,6 +135,46 @@ export interface EntityMentionsResponse {
   total: number;
 }
 
+// ── LUM-196 — Connections on the entry page ──────────────────────────────
+
+/** Kinds of item that connect two entries; AI-tool additions are not items a member can open. */
+export type ConnectionItemKind = "document" | "chat" | "note";
+
+export interface EntityConnectionCounts {
+  document: number;
+  chat: number;
+  /** 0 unless the viewer owns the entry (notes are owner-only). */
+  note: number;
+}
+
+export interface EntityConnectionExample {
+  kind: ConnectionItemKind;
+  /** The id the VIEWER can open (their own copy or the household copy). */
+  ref_id: string;
+  title: string;
+  /** When Lumogis recorded both entries on this item. */
+  shared_at: string;
+}
+
+export interface EntityConnection {
+  /** The row the viewer sees and links to. */
+  entity_id: string;
+  name: string;
+  type: string | null;
+  kind: EntityKind;
+  shared: EntityConnectionCounts;
+  total_shared: number;
+  last_shared_at: string | null;
+  examples: EntityConnectionExample[];
+}
+
+export interface EntityConnectionsResponse {
+  connections: EntityConnection[];
+  /** Connections before the cap. */
+  total: number;
+  truncated: boolean;
+}
+
 /** The kinds a member can change an entry to (LUM-967); the server accepts them case-insensitively. */
 export type EntityTypeValue = "PERSON" | "ORG" | "PROJECT" | "CONCEPT";
 
@@ -217,6 +228,9 @@ export type EntityEditError =
         | "merge_not_found"
         | "loser_id_taken"
         | "relation_not_found"
+        // LUM-968 — splitting an entry.
+        | "split_takes_all"
+        | "not_an_other_name"
         // LUM-966 — delete, hide and the won't-learn list.
         | "own_entry"
         | "rule_not_found";
@@ -235,6 +249,8 @@ const _EDIT_ERROR_CODES = new Set([
   "merge_not_found",
   "loser_id_taken",
   "relation_not_found",
+  "split_takes_all",
+  "not_an_other_name",
   "own_entry",
   "rule_not_found",
   "nothing_to_change",
@@ -306,19 +322,6 @@ export function parseEntityEditError(e: unknown): EntityEditError | null {
 
 // ── Fetch helpers ─────────────────────────────────────────────────────────
 
-export async function memorySearch(
-  client: ApiClient,
-  q: string,
-  limit = 10,
-  signal?: AbortSignal,
-): Promise<MemorySearchResponse> {
-  const params = new URLSearchParams({ q, limit: String(limit) });
-  return client.getJson<MemorySearchResponse>(
-    `/api/v1/memory/search?${params.toString()}`,
-    { signal },
-  );
-}
-
 export async function kgSearch(
   client: ApiClient,
   q: string,
@@ -340,19 +343,6 @@ export async function getEntity(
   return client.getJson<EntityCard>(`/api/v1/kg/entities/${encodeURIComponent(entityId)}`, {
     signal,
   });
-}
-
-export async function getRelatedEntities(
-  client: ApiClient,
-  entityId: string,
-  limit = 20,
-  signal?: AbortSignal,
-): Promise<RelatedEntitiesResponse> {
-  const params = new URLSearchParams({ limit: String(limit) });
-  return client.getJson<RelatedEntitiesResponse>(
-    `/api/v1/kg/entities/${encodeURIComponent(entityId)}/related?${params.toString()}`,
-    { signal },
-  );
 }
 
 export async function listEntities(
@@ -384,6 +374,20 @@ export async function getEntityMentions(
   const q = qs.toString();
   return client.getJson<EntityMentionsResponse>(
     `/api/v1/kg/entities/${encodeURIComponent(entityId)}/mentions${q ? `?${q}` : ""}`,
+    { signal },
+  );
+}
+
+/** The other entries that appear in the same documents, chats or notes as this one (LUM-196). */
+export async function getEntityConnections(
+  client: ApiClient,
+  entityId: string,
+  limit = 25,
+  signal?: AbortSignal,
+): Promise<EntityConnectionsResponse> {
+  const qs = new URLSearchParams({ limit: String(limit) });
+  return client.getJson<EntityConnectionsResponse>(
+    `/api/v1/kg/entities/${encodeURIComponent(entityId)}/connections?${qs.toString()}`,
     { signal },
   );
 }
@@ -536,6 +540,69 @@ export async function moveMentions(
 ): Promise<EntityMoveMentionsResponse> {
   return client.postJson<EntityMoveMentionsRequest, EntityMoveMentionsResponse>(
     `/api/v1/kg/entities/${encodeURIComponent(entityId)}/mentions/move`,
+    body,
+  );
+}
+
+
+// ── Split an entry that is really two (LUM-968) ────────────────────────────
+
+export interface EntitySplitGroup {
+  items: EntityMovableMention[];
+  /** At most three names of other entries these mentions share, most common first. */
+  co_mentioned: string[];
+  first_at: string;
+  last_at: string;
+}
+
+export interface EntitySplitSuggestions {
+  groups: EntitySplitGroup[];
+  ungrouped: EntityMovableMention[];
+  /** Every mention the owner can open. */
+  total: number;
+  /** `total` is more than the 300 newest listed. */
+  truncated: boolean;
+}
+
+export interface EntitySplitRequest {
+  /** This (the original) entry's version. */
+  version: number;
+  name: string;
+  relation_ids: number[];
+  /** Extra other names only: the server always gives the new entry every name of this one. */
+  other_names: string[];
+  remove_from_original: string[];
+}
+
+export interface EntitySplitResponse {
+  original: EntityCard;
+  new: EntityCard;
+  moved: number;
+  shared_copy: boolean;
+  /** False when the new entry is not in search by meaning yet. */
+  search_ready: boolean;
+}
+
+/** The owner's mentions of an entry, grouped by the other entries they mention. */
+export async function getSplitSuggestions(
+  client: ApiClient,
+  entityId: string,
+  signal?: AbortSignal,
+): Promise<EntitySplitSuggestions> {
+  return client.getJson<EntitySplitSuggestions>(
+    `/api/v1/kg/entities/${encodeURIComponent(entityId)}/split-suggestions`,
+    { signal },
+  );
+}
+
+/** Split off a new entry that takes the chosen mentions. */
+export async function splitEntity(
+  client: ApiClient,
+  entityId: string,
+  body: EntitySplitRequest,
+): Promise<EntitySplitResponse> {
+  return client.postJson<EntitySplitRequest, EntitySplitResponse>(
+    `/api/v1/kg/entities/${encodeURIComponent(entityId)}/split`,
     body,
   );
 }

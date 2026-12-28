@@ -17,6 +17,7 @@ import {
   type SourceRow,
 } from "../../api/emailSources";
 import { hasSmtpCredential, listMyCredentials } from "../../api/connectorCredentials";
+import { fetchHiddenMail, HIDDEN_MAIL_KEY, messageCount } from "../../api/hiddenMail";
 import { RowActions } from "@/components/page/RowActions";
 import {
   AlertDialog,
@@ -33,10 +34,13 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Label } from "@/components/ui/label";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { describeError, type DescribedError } from "../../copy/errors";
 import { formatDateTime } from "../../util/formatTimestamp";
 import { AttachmentIngestToggle } from "../email/AttachmentIngestToggle";
 import { AttachmentRuleList } from "../email/AttachmentRuleList";
+import { RemovedMailboxHiddenMail } from "../email/RemovedMailboxHiddenMail";
 import { SubscriptionsView } from "../email/SubscriptionsView";
 import { EmailCleanupPass } from "./EmailCleanupPass";
 import { EmailMailboxSetupForm } from "./EmailMailboxSetupForm";
@@ -48,6 +52,19 @@ import { pollHealthMessage } from "./pollHealthMessage";
 // LUM-849: the autonomy page. Path, not label — the label changed and the path
 // deliberately did not (breaking a bookmarked security page is not reversible).
 const AUTONOMY_SURFACE = "/settings/permissions";
+
+const HIDDEN_MAIL_CHOICES = [
+  {
+    value: "keep",
+    label: "Keep it hidden",
+    description: "Search still finds it, and you can show it again later on this page.",
+  },
+  {
+    value: "show",
+    label: "Show it again",
+    description: "It joins the rest of your mail in Lumogis.",
+  },
+];
 
 // LUM-645: does this mailbox's provider display Lumogis labels? Resolve the source's
 // IMAP host against the provider registry; unknown ("Other") defaults to false so the
@@ -91,6 +108,7 @@ export function EmailSignalsView(): JSX.Element {
   const qc = useQueryClient();
   const [syncMsg, setSyncMsg] = useState<DescribedError | null>(null);
   const [removing, setRemoving] = useState<SourceRow | null>(null);
+  const [hiddenMailChoice, setHiddenMailChoice] = useState<"keep" | "show">("keep");
 
   // LUM-769: send state is the existence of an `smtp` credential row, so it comes
   // from a DIFFERENT endpoint than everything else on the card. One request for
@@ -113,6 +131,14 @@ export function EmailSignalsView(): JSX.Element {
     queryKey: ["email", "sources"],
     queryFn: () => listSources(client),
   });
+
+  // If this fails the remove dialog asks nothing, and hidden mail stays hidden.
+  const hiddenMailQ = useQuery({
+    queryKey: HIDDEN_MAIL_KEY,
+    queryFn: () => fetchHiddenMail(client),
+  });
+  const hiddenMail = hiddenMailQ.data?.mailboxes ?? [];
+  const removingHiddenCount = hiddenMail.find((m) => m.source_id === removing?.id)?.count ?? 0;
 
   const providersQ = useQuery({
     queryKey: ["email", "providers"],
@@ -138,10 +164,13 @@ export function EmailSignalsView(): JSX.Element {
 
   const [deleteMsg, setDeleteMsg] = useState<string | null>(null);
   const deleteM = useMutation({
-    mutationFn: (sourceId: string) => deleteSource(client, sourceId),
+    mutationFn: (vars: { id: string; showHiddenMail: boolean }) =>
+      deleteSource(client, vars.id, { showHiddenMail: vars.showHiddenMail }),
     onSuccess: () => {
       setDeleteMsg(null);
       notifyDone("Mailbox removed.");
+      void qc.invalidateQueries({ queryKey: HIDDEN_MAIL_KEY });
+      void qc.invalidateQueries({ queryKey: ["email", "signals"] });
       void qc.invalidateQueries({ queryKey: ["email", "sources"] });
       // LUM-769: removing a mailbox destroys its SMTP credential row too, so the
       // credentials query is stale. Only the two flows that create or destroy an
@@ -284,7 +313,12 @@ export function EmailSignalsView(): JSX.Element {
                               },
                               {
                                 label: "Remove mailbox",
-                                onSelect: () => setRemoving(src),
+                                onSelect: () => {
+                                  setHiddenMailChoice("keep");
+                                  // Senders hidden on this page since it loaded.
+                                  void hiddenMailQ.refetch();
+                                  setRemoving(src);
+                                },
                                 destructive: true,
                                 disabled: deleteM.isPending,
                               },
@@ -428,6 +462,11 @@ export function EmailSignalsView(): JSX.Element {
         </div>
       ) : null}
 
+      <RemovedMailboxHiddenMail
+        client={client}
+        mailboxes={hiddenMail.filter((m) => m.removed)}
+      />
+
       <AlertDialog open={removing !== null} onOpenChange={(open) => !open && setRemoving(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -437,6 +476,36 @@ export function EmailSignalsView(): JSX.Element {
               You can connect it again at any time.
             </AlertDialogDescription>
           </AlertDialogHeader>
+          {removingHiddenCount > 0 ? (
+            <div className="grid gap-2 text-sm">
+              <p id="hidden-mail-choice" className="m-0 font-medium">
+                {messageCount(removingHiddenCount)} from senders you hid
+              </p>
+              <RadioGroup
+                aria-labelledby="hidden-mail-choice"
+                value={hiddenMailChoice}
+                onValueChange={(v) => setHiddenMailChoice(v === "show" ? "show" : "keep")}
+                className="gap-3"
+              >
+                {HIDDEN_MAIL_CHOICES.map((c) => (
+                  <div key={c.value} className="flex items-start gap-2">
+                    <RadioGroupItem
+                      id={`hidden-mail-${c.value}`}
+                      value={c.value}
+                      className="mt-1"
+                    />
+                    <Label
+                      htmlFor={`hidden-mail-${c.value}`}
+                      className="flex flex-col items-start gap-0.5 font-normal"
+                    >
+                      <span>{c.label}</span>
+                      <span className="text-muted-foreground">{c.description}</span>
+                    </Label>
+                  </div>
+                ))}
+              </RadioGroup>
+            </div>
+          ) : null}
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
@@ -444,7 +513,10 @@ export function EmailSignalsView(): JSX.Element {
               onClick={() => {
                 if (removing) {
                   setDeleteMsg(null);
-                  deleteM.mutate(removing.id);
+                  deleteM.mutate({
+                    id: removing.id,
+                    showHiddenMail: removingHiddenCount > 0 && hiddenMailChoice === "show",
+                  });
                 }
                 setRemoving(null);
               }}

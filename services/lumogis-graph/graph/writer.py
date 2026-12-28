@@ -41,17 +41,20 @@ import threading
 import uuid
 from datetime import datetime
 from datetime import timezone
+from typing import Literal
 
 import config
-from graph.memory_types import MEMORY_TYPE_CORRECTION
+from graph import evidence_cleanup
 from graph.schema import EVIDENCE_TYPE_LABEL_MAP
 from graph.schema import MAX_TEXT_LENGTH
 from graph.schema import PERSONAL_SCOPE
 from graph.schema import EdgeType
 from graph.schema import NodeLabel
 from graph.schema import node_scope
+from graph.temporal import min_rule_set
 from graph.temporal import now_utc
 from graph.temporal import parse_graph_ts
+from graph.temporal import stamp_once_set
 from graph.temporal import temporal_feature_enabled
 from graph.temporal import to_graph_ts
 
@@ -87,17 +90,17 @@ def _preview(text: str | None) -> str:
 
 
 def _entity_row_for_projection(store, entity_id: str, user_id: str) -> dict | None:
-    """The ``entities`` row the projection labels and stamps from.
+    """The ``entities`` row the projection labels, names and stamps from.
 
-    The stored row is the **label authority** (LUM-967): an ``ENTITY_CREATED``
-    event that left extraction before a kind change committed carries the old
-    kind, and must not relabel the node back. Returns ``None`` only when there is
-    no row. **Raises** on a read failure — the label authority fails closed, so
-    ``project_entity`` stops before any graph write, the row stays stale and
-    reconcile retries.
+    The stored row is the **label and name authority** (LUM-967, LUM-1022): an
+    ``ENTITY_CREATED`` event that left extraction before a kind change, rename
+    or merge committed carries the old kind or name, and must not write it back.
+    Returns ``None`` only when there is no row. **Raises** on a read failure — the
+    authority fails closed, so ``project_entity`` stops before any graph write, the
+    row stays stale and reconcile retries.
     """
     row = store.fetch_one(
-        "SELECT memory_type, last_verified_at, entity_type, graph_projected_at, version "
+        "SELECT name, memory_type, last_verified_at, entity_type, graph_projected_at, version "
         "FROM entities WHERE entity_id = %s AND user_id = %s",
         (entity_id, user_id),
     )
@@ -266,6 +269,14 @@ def project_entity(
     change that commits mid-projection leaves the row stale for reconcile.
     A row-read failure raises before any graph write.
 
+    LUM-1022: the stored row's ``name`` is written the same way, so a late
+    ``ENTITY_CREATED`` carrying a pre-rename or pre-merge name cannot put it back
+    on the node; the event name is only the fallback when there is no row or its
+    name is empty.  This relies on every personal name writer bumping ``version``
+    (and clearing ``graph_projected_at``): the version-guarded stamp then keeps
+    the row stale when a rename commits mid-projection, and reconcile writes the
+    new name.
+
     Staged entities (is_staged=True) are skipped entirely — no node, no edges,
     no graph_projected_at stamp.  The reconciliation cycle will project them
     once they are promoted to is_staged=FALSE.
@@ -285,13 +296,14 @@ def project_entity(
             return
         mem = row or {}
         effective_type = mem.get("entity_type") or entity_type
+        effective_name = mem.get("name") or name
         expect_version = mem.get("version")
         label = NodeLabel.for_entity_type(effective_type)
         if converge_label and row is not None and row.get("graph_projected_at") is None:
             _converge_entity_label(gs, entity_id=entity_id, user_id=user_id, label=label)
         props: dict[str, object] = {
             "lumogis_id": entity_id,
-            "name": name,
+            "name": effective_name,
             "entity_type": effective_type,
             "user_id": user_id,
             # LUM-961: shared/system entity nodes are written only by
@@ -408,7 +420,7 @@ def project_session(
         try:
             cypher = (
                 "MATCH (e) WHERE e.lumogis_id = $eid AND e.user_id = $uid "
-                f"MATCH (s:{NodeLabel.SESSION}) WHERE s.lumogis_id = $sid "
+                f"MATCH (s:{NodeLabel.SESSION}) WHERE s.lumogis_id = $sid AND s.user_id = $uid "
                 f"MERGE (e)-[r:{EdgeType.DISCUSSED_IN}]->(s) "
                 "SET r.timestamp = $now, r.user_id = $uid"
             )
@@ -520,11 +532,9 @@ def project_note(
         "created_at": _now_iso(),
     }
     if published_from is not None:
-        # A shared/system projection node is not removed by unpublish (orchestrator
-        # unproject_note / unproject_audio_memo / unproject_session delete Postgres +
-        # Qdrant only); published_from lets the GC find it - see LUM-952 Later. Until
-        # then the owner also sees a published item twice in /graph/stats (personal
-        # node + projection node); no ego or mentions read follows DISCUSSED_IN to it.
+        # Unpublish removes this node through ``on_evidence_removed``, which finds it
+        # by published_from (LUM-969). While it is published the owner sees the item
+        # twice in a count of their nodes (personal node + projection node).
         props["published_from"] = published_from
     gs.create_node(labels=[NodeLabel.NOTE], properties=props)
     _log.debug("Graph: Note node merged note_id=%s", note_id)
@@ -548,7 +558,7 @@ def project_audio(
     separate ENTITY_CREATED events; this helper does not re-run extraction.
 
     ``scope`` / ``published_from`` follow :func:`project_session` (LUM-961).
-    The unpublish note at :func:`project_note` applies here too.
+    The unpublish comment at :func:`project_note` applies here too.
     """
     node_scope(scope, published_from)
     props: dict = {
@@ -582,7 +592,7 @@ def mark_entity_correction_on_graph(gs, *, entity_id: str, user_id: str) -> None
     try:
         rows = gs.query(
             cypher,
-            {"eid": str(entity_id), "uid": user_id, "mt": MEMORY_TYPE_CORRECTION},
+            {"eid": str(entity_id), "uid": user_id, "mt": "correction"},
         )
     except Exception:
         _log.warning(
@@ -657,6 +667,200 @@ def on_entity_created(
         )
 
 
+# --------------------------------------------------------------------------- #
+# Shared entity node: one converge step (LUM-1083)
+# --------------------------------------------------------------------------- #
+# Postgres is the authority for "is this entry shared"; the shared ``:Entity`` node
+# is a derived copy. Every writer of that node (the share event, the unshare event,
+# the daily reconcile, the orphan sweep) goes through ``_converge_shared_entity_node``
+# so a late event of either kind ends in the state the shared row dictates.
+
+ConvergeOutcome = Literal["written", "kept", "removed", "absent", "failed"]
+
+
+def _shared_entity_row(store, proj_entity_id: str, user_id: str, target_scope: str) -> dict | None:
+    """The shared/system ``entities`` row a shared node mirrors (LUM-1083).
+
+    ``None`` means "no **projectable** shared row": a shared row without
+    ``published_from`` counts as absent, so its node (if any) is removed;
+    ``reconcile_shared_entities`` never projects such a row, and nothing writes one
+    today (``published_from`` is set by every projection and the FK cascades).
+    **Raises** on a read failure, like :func:`_entity_row_for_projection`: the
+    authority fails closed.
+    """
+    row = store.fetch_one(
+        "SELECT name, entity_type, published_from::text AS published_from "
+        "FROM entities WHERE entity_id = %s AND user_id = %s AND scope = %s "
+        "AND published_from IS NOT NULL",
+        (proj_entity_id, user_id, target_scope),
+    )
+    return row or None
+
+
+def converge_shared_entity_node(
+    *,
+    user_id: str,
+    proj_entity_id: str,
+    target_scope: str = "shared",
+    ms=None,
+) -> ConvergeOutcome:
+    """Make the shared node match its shared row, writing it when the row exists.
+
+    The writer: used by the share event and the daily reconcile. Returns
+    ``"written"``, ``"removed"``, ``"absent"`` or ``"failed"`` and never
+    ``"kept"``. See :func:`_converge_shared_entity_node`.
+    """
+    return _converge_shared_entity_node(
+        user_id=user_id,
+        proj_entity_id=proj_entity_id,
+        target_scope=target_scope,
+        ms=ms,
+        write=True,
+    )
+
+
+def teardown_shared_entity_node(
+    *,
+    user_id: str,
+    proj_entity_id: str,
+    target_scope: str = "shared",
+    ms=None,
+) -> ConvergeOutcome:
+    """Remove the shared node when its row is gone; never write one.
+
+    The remove-only form: used by the unshare event and the orphan cleanup, so
+    ``GRAPH_MODE=inprocess`` gains no shared-node writer (ADR 158, LUM-603). Returns
+    ``"kept"`` (row present, nothing done), ``"removed"``, ``"absent"`` or
+    ``"failed"`` and never ``"written"``.
+    """
+    return _converge_shared_entity_node(
+        user_id=user_id,
+        proj_entity_id=proj_entity_id,
+        target_scope=target_scope,
+        ms=ms,
+        write=False,
+    )
+
+
+def _converge_shared_entity_node(
+    *,
+    user_id: str,
+    proj_entity_id: str,
+    target_scope: str = "shared",
+    ms=None,
+    write: bool,
+) -> ConvergeOutcome:
+    """The one converge step, under the per-entity projection lock.
+
+    Nothing inside the lock calls a function that takes it again (it is a
+    non-reentrant ``threading.Lock``).
+
+    1. Read the shared row; a read failure writes and deletes nothing.
+    2. No row: delete the node (``"removed"`` / ``"absent"``).
+       Row present and ``not write``: ``"kept"``.
+    3. Row present: MERGE the node with the **row's** name, kind and
+       ``published_from``. Even when that reports failure the node MERGE may have
+       succeeded (the edge sweep can fail after it), so go on to the re-check.
+    4. Re-check the row. Gone: delete what was written. A re-check that cannot
+       read deletes the node too (fail closed: never leave a written node
+       unverified) and clears ``graph_projected_at`` so reconcile re-projects a row
+       that does exist. Residual, accepted: if that clear also fails, a
+       still-shared entry's node stays absent until its row next changes.
+    5. Stamp ``graph_projected_at`` guarded on the written name, kind and
+       ``published_from`` (and only when the re-check still shows the same
+       ``published_from``), so a rename or a merge that committed meanwhile, before
+       or after the re-check, leaves the row stale for reconcile.
+       ``"written"`` means the node was written and the stamp **attempted**.
+    """
+    import projection as shared_projection
+
+    store = ms if ms is not None else config.get_metadata_store()
+    with _entity_projection_lock(user_id, proj_entity_id):
+        try:
+            row = _shared_entity_row(store, proj_entity_id, user_id, target_scope)
+        except Exception as exc:
+            _log.warning(
+                "Graph writer: shared row read failed proj=%s — %s",
+                proj_entity_id,
+                type(exc).__name__,
+            )
+            return "failed"
+
+        if row is None:
+            n = shared_projection.delete_shared_entity_node(
+                proj_entity_id=proj_entity_id, user_id=user_id, target_scope=target_scope
+            )
+            if n is None:
+                return "failed"
+            return "removed" if n > 0 else "absent"
+        if not write:
+            return "kept"
+
+        ok = shared_projection.project_entity_into_graph(
+            src_entity_id=row["published_from"],
+            proj_entity_id=proj_entity_id,
+            target_scope=target_scope,
+            actor_user_id=user_id,
+            name=row["name"] or "",
+            entity_type=row["entity_type"] or "",
+        )
+
+        try:
+            again = _shared_entity_row(store, proj_entity_id, user_id, target_scope)
+        except Exception as exc:
+            _log.warning(
+                "Graph writer: shared row re-check failed proj=%s — %s",
+                proj_entity_id,
+                type(exc).__name__,
+            )
+            shared_projection.delete_shared_entity_node(
+                proj_entity_id=proj_entity_id, user_id=user_id, target_scope=target_scope
+            )
+            try:
+                store.execute(
+                    "UPDATE entities SET graph_projected_at = NULL "
+                    "WHERE entity_id = %s AND user_id = %s",
+                    (proj_entity_id, user_id),
+                )
+            except Exception:
+                _log.warning(
+                    "Graph writer: could not clear graph_projected_at proj=%s", proj_entity_id
+                )
+            return "failed"
+        if again is None:
+            n = shared_projection.delete_shared_entity_node(
+                proj_entity_id=proj_entity_id, user_id=user_id, target_scope=target_scope
+            )
+            return "failed" if n is None else "removed"
+        if not ok:
+            return "failed"
+        if again["published_from"] != row["published_from"]:
+            # A merge re-pointed the row (and cleared its stamp) while the node was being
+            # written: leave it stale so reconcile writes the new source.
+            return "failed"
+
+        _stamp_graph_projected_at(
+            "entities",
+            "entity_id",
+            proj_entity_id,
+            user_id,
+            ms=store,
+            expect_entity_type=row["entity_type"],
+            expect_name=row["name"],
+            expect_published_from=row["published_from"],
+        )
+        return "written"
+
+
+def _ref_field(ref, key: str):
+    """One field of a shared-entity ref, as a dict or an object.
+
+    Refs arrive as plain dicts (webhook ``payload.model_dump()``); tolerate both
+    mapping and attribute access defensively.
+    """
+    return ref.get(key) if isinstance(ref, dict) else getattr(ref, key, None)
+
+
 def on_document_shared(
     *,
     file_path: str,
@@ -667,31 +871,24 @@ def on_document_shared(
 ) -> None:
     """Project a shared document's extracted entities into the shared graph (LUM-586).
 
-    Consumes :attr:`models.webhook.WebhookEvent.DOCUMENT_SHARED`. For each
-    ``{src_entity_id, proj_entity_id, name, entity_type}`` ref the orchestrator
-    already committed to Postgres+Qdrant, MERGE the shared ``:Entity`` node and
-    sweep incident ``RELATES_TO`` edges (``projection.project_entity_into_graph``),
-    then stamp ``graph_projected_at`` on the **shared** ``entities`` row so the
-    reconcile pass does not re-sweep it. A per-entity failure is left unstamped
-    and retried by ``reconcile_shared_entities`` on the next pass.
+    Consumes :attr:`models.webhook.WebhookEvent.DOCUMENT_SHARED`. For each ref the
+    orchestrator already committed to Postgres+Qdrant, the node is made to match the
+    **shared row** through :func:`converge_shared_entity_node`: the row's own name,
+    kind and ``published_from`` are written, never the payload's (LUM-1083, which
+    also closes the shared arm LUM-1022 left open). A row gone since the share was
+    queued (an unshare, a purge) means the node is deleted and nothing is written, so
+    a late event cannot bring an unshared name back. A per-ref failure is left
+    unstamped and retried by ``reconcile_shared_entities``.
     """
     gs = config.get_graph_store()
     if gs is None:
         return
-    import projection as shared_projection
 
     ms = config.get_metadata_store()
 
-    def _f(ent, key: str):
-        # Refs arrive as plain dicts (webhook payload.model_dump()); tolerate
-        # both mapping and attribute access defensively.
-        return ent.get(key) if isinstance(ent, dict) else getattr(ent, key, None)
-
     for ent in entities or []:
-        src_id = _f(ent, "src_entity_id")
-        proj_id = _f(ent, "proj_entity_id")
-        name = _f(ent, "name") or ""
-        etype = _f(ent, "entity_type") or ""
+        src_id = _ref_field(ent, "src_entity_id")
+        proj_id = _ref_field(ent, "proj_entity_id")
         if not src_id or not proj_id:
             continue
         # LUM-966: a source the member deleted since the share was queued. NOTE:
@@ -700,19 +897,89 @@ def on_document_shared(
         if _entity_deleted(ms, str(src_id), user_id):
             continue
         try:
-            ok = shared_projection.project_entity_into_graph(
-                src_entity_id=str(src_id),
+            converge_shared_entity_node(
+                user_id=user_id,
                 proj_entity_id=str(proj_id),
                 target_scope=target_scope,
-                actor_user_id=user_id,
-                name=name,
-                entity_type=etype,
+                ms=ms,
             )
         except Exception:
             _log.exception("Graph writer: DOCUMENT_SHARED projection failed proj=%s", proj_id)
+
+
+def on_entity_unshared(
+    *,
+    user_id: str,
+    refs: list,
+    target_scope: str = "shared",
+    **_kw,
+) -> None:
+    """Take unshared entries' shared nodes out of the graph (LUM-1083).
+
+    Consumes :attr:`models.webhook.WebhookEvent.ENTITY_UNSHARED`, fired after the
+    shared Postgres row was deleted and committed. Per ref it calls
+    :func:`teardown_shared_entity_node`: the shared row is re-read under the
+    per-entity lock and the node is deleted only when no row exists.
+
+    Remove-only, not a plain delete: a re-share between the unshare and this event
+    must keep its node (the row is re-read). Remove-only, not a write: shared-node
+    writes stay with the share event and the reconcile (ADR 158, LUM-603), which is
+    also why this handler may be registered in ``GRAPH_MODE=inprocess``. A forged or
+    replayed event can therefore only remove a node whose row is gone.
+
+    No in-handler retry on a failed row read: a sleep would hold one of the webhook
+    worker threads; the hourly shared-only orphan sweep is the retry. Never raises.
+    """
+    gs = config.get_graph_store()
+    if gs is None:
+        return
+    ms = config.get_metadata_store()
+
+    for ref in refs or []:
+        proj_id = _ref_field(ref, "proj_entity_id")
+        if not proj_id:
             continue
-        if ok:
-            _stamp_graph_projected_at("entities", "entity_id", str(proj_id), user_id, ms=ms)
+        try:
+            teardown_shared_entity_node(
+                user_id=user_id,
+                proj_entity_id=str(proj_id),
+                target_scope=target_scope,
+                ms=ms,
+            )
+        except Exception:
+            _log.exception("Graph writer: ENTITY_UNSHARED teardown failed proj=%s", proj_id)
+
+
+def on_evidence_removed(*, user_id: str, refs: list, **_kw) -> None:
+    """Take deleted or unshared items' nodes out of the graph (LUM-969, ADR 412).
+
+    Consumes :attr:`models.webhook.WebhookEvent.EVIDENCE_REMOVED`, fired after the
+    delete or unshare committed. Remove-only: the rows are read again and a node
+    with a row is kept, so a late, repeated or forged event cannot remove a live
+    item (and it may be registered in ``GRAPH_MODE=inprocess``, ADR 158). The
+    hourly pass is the retry. Never raises.
+    """
+    try:
+        gs = config.get_graph_store()
+        if gs is None:
+            return
+        ms = config.get_metadata_store()
+    except Exception as exc:
+        _log.warning("Graph writer: EVIDENCE_REMOVED failed error=%s", type(exc).__name__)
+        return
+    for ref in refs or []:
+        kind, item_id = _ref_field(ref, "evidence_type"), _ref_field(ref, "evidence_id")
+        if not kind or not item_id:
+            continue
+        try:
+            evidence_cleanup.remove_if_gone(
+                gs, ms, evidence_type=str(kind), evidence_id=str(item_id), user_id=user_id
+            )
+        except Exception as exc:
+            # Type only: the message can carry a file path.
+            _log.warning(
+                "Graph writer: EVIDENCE_REMOVED failed kind=%s error=%s", kind, type(exc).__name__
+            )
 
 
 def on_session_ended(
@@ -737,6 +1004,14 @@ def on_session_ended(
             topics=topics,
             entities=entities,
             entity_ids=entity_ids,
+            user_id=user_id,
+        )
+        # A chat deleted meanwhile leaves no summary, whichever event came first.
+        evidence_cleanup.remove_if_gone(
+            gs,
+            config.get_metadata_store(),
+            evidence_type="SESSION",
+            evidence_id=session_id,
             user_id=user_id,
         )
     except Exception:
@@ -808,20 +1083,28 @@ def on_feedback_received(
 
 
 def on_entity_merged(*, winner_id: str, loser_id: str, user_id: str, **_kw) -> None:
-    """Transfer edges from loser node to winner node (deduplicating), then delete loser."""
+    """Transfer edges from loser node to winner node (deduplicating), then delete loser.
+
+    The transfer keeps the larger of two co-occurrence counts; the recount after it
+    raises them to the shared evidence Postgres now has for the winner (LUM-569).
+
+    The loser node is deleted only once every edge has moved. Otherwise it stays, and
+    the daily orphan GC finishes the merge from its ``entity_merges`` record.
+    """
     gs = config.get_graph_store()
     if gs is None:
         return
 
     try:
-        _transfer_outgoing_edges(gs, winner_id, loser_id, user_id)
-        _transfer_incoming_edges(gs, winner_id, loser_id, user_id)
+        if not _transfer_all_edges(gs, winner_id, loser_id, user_id):
+            return
 
         cypher = (
             "MATCH (loser) WHERE loser.lumogis_id = $loser_id AND loser.user_id = $uid "
             "DETACH DELETE loser"
         )
         gs.query(cypher, {"loser_id": loser_id, "uid": user_id})
+        _update_cooccurrence_edges(gs, winner_id, user_id, None)
         _log.info(
             "Graph: entity merge complete winner=%s loser=%s (deleted)",
             winner_id,
@@ -891,7 +1174,7 @@ def on_entity_merged_unknown_loser(
     winner_id: str,
     loser_lumogis_id: str,
     user_id: str,
-) -> None:
+) -> bool:
     """Reconciliation-only variant of `on_entity_merged` for orphan FalkorDB nodes.
 
     Used by `reconcile.garbage_collect_orphan_nodes()` when an `ENTITY_MERGED`
@@ -909,34 +1192,39 @@ def on_entity_merged_unknown_loser(
         - Idempotent: re-running on a graph with no matching loser node is a
           no-op because `_transfer_*_edges` and the DETACH DELETE all run
           via `MATCH ... WHERE` clauses that simply find no rows.
+        - Returns True once the loser is gone; False when an edge could not be
+          moved, in which case the loser node is kept for the next pass.
 
     See the lumogis-graph extraction plan §"Webhook-loss recovery: per-event
     reconciliation mapping" for why this exists.
     """
     gs = config.get_graph_store()
     if gs is None:
-        return
+        return False
 
     try:
-        _transfer_outgoing_edges(gs, winner_id, loser_lumogis_id, user_id)
-        _transfer_incoming_edges(gs, winner_id, loser_lumogis_id, user_id)
+        if not _transfer_all_edges(gs, winner_id, loser_lumogis_id, user_id):
+            return False
 
         cypher = (
             "MATCH (loser) WHERE loser.lumogis_id = $loser_id AND loser.user_id = $uid "
             "DETACH DELETE loser"
         )
         gs.query(cypher, {"loser_id": loser_lumogis_id, "uid": user_id})
+        _update_cooccurrence_edges(gs, winner_id, user_id, None)
         _log.info(
             "Graph: orphan-node GC complete winner=%s loser_lumogis_id=%s (deleted)",
             winner_id,
             loser_lumogis_id,
         )
+        return True
     except Exception:
         _log.exception(
             "Graph writer: orphan-node GC failed winner=%s loser_lumogis_id=%s",
             winner_id,
             loser_lumogis_id,
         )
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -949,16 +1237,9 @@ def on_entity_merged_unknown_loser(
 # UTC); $edge_uid is an app-side uuid4 per edge write, coalesce-guarded so an
 # existing uid is never overwritten.
 
-# Min-rule (MENTIONS / DISCUSSED_IN): valid_at only ever moves backward;
-# created_at stamped once; contradiction_count initialised.
-_TEMPORAL_MIN_RULE_SUFFIX = (
-    ", "
-    "r.valid_at = CASE WHEN r.valid_at IS NULL OR $ts < r.valid_at "
-    "THEN $ts ELSE r.valid_at END, "
-    "r.created_at = coalesce(r.created_at, $ts), "
-    "r.edge_uid = coalesce(r.edge_uid, $edge_uid), "
-    "r.contradiction_count = coalesce(r.contradiction_count, 0)"
-)
+# Min-rule (MENTIONS / DISCUSSED_IN): the fragments come from graph.temporal, the
+# one source of them (LUM-569).
+_TEMPORAL_MIN_RULE_SUFFIX = ", " + min_rule_set("$ts", "$edge_uid")
 
 # RELATES_TO recurrence rule R1: an invalidated pair that GENUINELY co-occurs
 # again is a NEW validity interval — valid_at rewrites FORWARD to the episode
@@ -979,9 +1260,8 @@ _TEMPORAL_RELATES_TO_SUFFIX = (
     "WHEN r.invalid_at IS NOT NULL AND r.invalid_at < $ev_ts THEN $ev_ts "
     "WHEN r.invalid_at IS NOT NULL THEN r.valid_at "
     "WHEN r.valid_at IS NULL THEN $ts ELSE r.valid_at END, "
-    "    r.created_at = coalesce(r.created_at, $ts), "
-    "    r.edge_uid = coalesce(r.edge_uid, $edge_uid), "
-    "    r.contradiction_count = coalesce(r.contradiction_count, 0), "
+    + stamp_once_set("$ts", "$edge_uid")
+    + ", "
     "    r.invalid_at = CASE "
     "WHEN r.invalid_at IS NOT NULL AND r.invalid_at < $ev_ts THEN NULL "
     "ELSE r.invalid_at END"
@@ -1024,11 +1304,7 @@ def _stamp_temporal_on_merged_edge(
         gs.query(
             f"MATCH (a)-[r:{EdgeType.MENTIONS} {{evidence_id: $eid}}]->(b) "
             "WHERE id(a) = $aid AND id(b) = $bid "
-            "SET r.valid_at = CASE WHEN r.valid_at IS NULL OR $ts < r.valid_at "
-            "THEN $ts ELSE r.valid_at END, "
-            "r.created_at = coalesce(r.created_at, $ts), "
-            "r.edge_uid = coalesce(r.edge_uid, $edge_uid), "
-            "r.contradiction_count = coalesce(r.contradiction_count, 0)",
+            "SET " + min_rule_set("$ts", "$edge_uid"),
             {
                 "eid": evidence_id,
                 "aid": int(from_node_id),
@@ -1124,7 +1400,8 @@ def _update_cooccurrence_edges(gs, entity_id: str, user_id: str, evidence_id: st
     The write is MONOTONE: it only raises the stored value. Projections run on a
     4-worker pool (``webhook_queue.py``), and two of them can read Postgres at
     different moments; a plain SET would let the older, lower snapshot win.
-    Lowering an inflated edge is ``graph.reconcile.recount_cooccurrence``'s job.
+    Lowering an inflated edge, or removing one with no shared source left, is
+    ``graph.reconcile.recount_cooccurrence``'s job, which the daily pass runs.
 
     ``evidence_id`` given (webhook path): siblings are the entities co-mentioned
     in that evidence. ``None`` (reconcile, once per entity): siblings are every
@@ -1252,246 +1529,229 @@ def _ts_pick(loser_val: object, existing_val: object, *, latest: bool) -> object
     return loser_val if p_loser <= p_existing else existing_val
 
 
-def _reconcile_relates_to_props(loser: dict, existing: dict | None) -> dict:
-    """Merge loser-edge properties into a colliding winner-pair edge.
+def _reconcile_pair_props(loser: dict, existing: dict) -> dict:
+    """Merge a loser edge's properties into the winner's edge for the same pair.
 
-    LUM-104 collision semantics: sum co_occurrence_count, keep the earliest
-    valid_at/created_at, keep invalid_at only if BOTH edges carried it (any
-    valid interval wins — mirrors rule R1's recurrence semantics), keep the
-    winner-side edge_uid, keep the later last_seen_at (original string).
-    contradiction_count is increment-only history — keep the max, never
-    reset. Untracked keys (e.g. edge_quality): winner side wins.
+    LUM-104 collision semantics: keep the earliest valid_at/created_at, keep
+    invalid_at only if BOTH edges carried it (any valid interval wins — mirrors
+    rule R1's recurrence semantics), keep the winner-side edge_uid, keep the later
+    last_seen_at/timestamp (original string). contradiction_count is
+    increment-only history — keep the max, never reset. co_occurrence_count is a
+    count of distinct shared evidence (LUM-952), so two of them cannot be added:
+    keep the larger, a lower bound that the recount after the merge raises
+    (LUM-569). Untracked keys (e.g. edge_quality): winner side wins.
     """
-    if not existing:
-        final = dict(loser)
-        return final
     final = {**loser, **existing}
-    final["co_occurrence_count"] = int(loser.get("co_occurrence_count") or 0) + int(
-        existing.get("co_occurrence_count") or 0
-    )
-    for key in ("valid_at", "created_at"):
-        picked = _ts_pick(loser.get(key), existing.get(key), latest=False)
+    for key, latest in (
+        ("valid_at", False),
+        ("created_at", False),
+        ("last_seen_at", True),
+        ("timestamp", True),
+    ):
+        picked = _ts_pick(loser.get(key), existing.get(key), latest=latest)
         if picked is not None:
             final[key] = picked
-        else:
-            final.pop(key, None)
     if loser.get("invalid_at") and existing.get("invalid_at"):
-        final["invalid_at"] = _ts_pick(
-            loser.get("invalid_at"), existing.get("invalid_at"), latest=True
-        )
+        final["invalid_at"] = _ts_pick(loser["invalid_at"], existing["invalid_at"], latest=True)
     else:
         final.pop("invalid_at", None)
-    if existing.get("edge_uid"):
-        final["edge_uid"] = existing["edge_uid"]
-    elif loser.get("edge_uid"):
-        final["edge_uid"] = loser["edge_uid"]
-    final["contradiction_count"] = max(
-        int(loser.get("contradiction_count") or 0),
-        int(existing.get("contradiction_count") or 0),
-    )
-    picked_seen = _ts_pick(loser.get("last_seen_at"), existing.get("last_seen_at"), latest=True)
-    if picked_seen is not None:
-        final["last_seen_at"] = picked_seen
+    for key in ("co_occurrence_count", "contradiction_count"):
+        if key in final:
+            final[key] = max(int(loser.get(key) or 0), int(existing.get(key) or 0))
     return final
 
 
-def _transfer_relates_to_pair(
-    gs, winner_id: str, other_id: str | None, loser_props: dict, user_id: str
+def _merge_pair_edge(
+    gs, *, from_nid: int, to_nid: int, rel_type: str, loser_props: dict, user_id: str
 ) -> None:
-    """Transfer one loser RELATES_TO edge as a canonical-pair MERGE.
+    """Transfer one loser edge whose identity is (start, type, end).
 
-    The generic transfer dedup keys on ``r.evidence_id``, which RELATES_TO
-    edges never carry (``null = null`` is NULL in Cypher), so a CREATE could
-    leave TWO edges for one pair — breaking the one-edge-one-interval
-    invariant that edge_uid targeting, the min-rule, and R1 depend on.
-    MERGE by pair (re-canonicalised lower→higher after winner substitution,
-    ADR-038) + app-side property reconciliation instead.
+    Every edge type without an ``evidence_id`` is MERGE'd by pair where it is
+    written: RELATES_TO, DISCUSSED_IN and the typed entity edges. Deduplicating
+    those on ``r.evidence_id`` never matches (``null = null`` is NULL in Cypher), so
+    a CREATE would leave TWO edges for one pair, breaking the one-edge-one-interval
+    invariant that edge_uid targeting, the min-rule and R1 depend on (LUM-569).
+
+    The read has no ``user_id`` filter on the edge: it must see exactly the edge the
+    MERGE will match, or an edge from before edges carried ``user_id`` would be
+    overwritten by the loser's properties instead of reconciled.
     """
-    if not other_id or other_id == winner_id:
-        # A (winner, winner) self-pair has no canonical direction; the
-        # loser's self-referential edge dies with the loser node.
-        _log.debug("Graph writer: skipping self-pair RELATES_TO transfer")
-        return
-    lo, hi = (winner_id, other_id) if winner_id < other_id else (other_id, winner_id)
-    try:
-        existing_rows = gs.query(
-            "MATCH (a)-[r:RELATES_TO]->(b) WHERE a.lumogis_id = $a_id "
-            "AND b.lumogis_id = $b_id AND r.user_id = $uid "
-            "RETURN properties(r) AS props",
-            {"a_id": lo, "b_id": hi, "uid": user_id},
-        )
-        existing = dict(existing_rows[0].get("props") or {}) if existing_rows else None
-        final = _reconcile_relates_to_props(dict(loser_props or {}), existing)
-
-        set_pairs: list[str] = []
-        params: dict = {"a_id": lo, "b_id": hi, "uid": user_id}
-        # reserved: the query's own bindings — a graph-sourced property key
-        # matching one of these must never clobber the MATCH parameters
-        # (parameter-namespace injection; verify-plan security fix)
-        reserved = ("user_id", "invalid_at", "a_id", "b_id", "uid")
-        for key, val in final.items():
-            if key in reserved or not _SAFE_PROP_KEY.match(str(key)):
-                continue
-            set_pairs.append(f"r.{key} = ${key}")
-            params[key] = val
-        set_pairs.append("r.user_id = $uid")
-        # invalid_at is set explicitly or REMOVED (SET ... = NULL drops the
-        # property) so a dropped interval cannot linger on the merged edge.
-        if "invalid_at" in final:
-            set_pairs.append("r.invalid_at = $invalid_at")
-            params["invalid_at"] = final["invalid_at"]
-        else:
-            set_pairs.append("r.invalid_at = NULL")
-        gs.query(
-            "MATCH (a) WHERE a.lumogis_id = $a_id AND a.user_id = $uid "
-            "MATCH (b) WHERE b.lumogis_id = $b_id AND b.user_id = $uid "
-            "MERGE (a)-[r:RELATES_TO]->(b) "
-            "SET " + ", ".join(set_pairs),
-            params,
-        )
-    except Exception:
-        _log.exception(
-            "Graph writer: RELATES_TO pair transfer failed winner=%s other=%s",
-            winner_id,
-            other_id,
-        )
-
-
-def _create_transferred_edge(
-    gs, *, from_lumogis_id: str, to_lumogis_id: str, rel_type: str, props: dict, user_id: str
-) -> None:
-    """CREATE a transferred edge carrying the loser edge's FULL property map.
-
-    LUM-104: the previous fixed three-property map would strip every
-    temporal property on merge — dropping invalid_at resurrects a superseded
-    fact as valid, and dropping edge_uid orphans SUPERSEDES pointers.
-    rel_type and property keys are regex-guarded before interpolation.
-    """
-    if not rel_type or not _SAFE_REL_TYPE.match(str(rel_type)):
-        _log.warning("Graph writer: unsafe rel_type on edge transfer — skipped")
-        return
-    final = dict(props or {})
-    final.setdefault("user_id", user_id)
-    final.setdefault("timestamp", _now_iso())
-    prop_pairs: list[str] = []
-    params: dict = {"from_id": from_lumogis_id, "to_id": to_lumogis_id}
-    for key, val in final.items():
-        # reserved: never let a property key clobber the endpoint bindings
-        # (parameter-namespace injection; verify-plan security fix)
-        if key in ("from_id", "to_id") or not _SAFE_PROP_KEY.match(str(key)):
-            _log.warning("Graph writer: unsafe property key on edge transfer — skipped key")
-            continue
-        prop_pairs.append(f"{key}: ${key}")
-        params[key] = val
+    ends = {"from_nid": from_nid, "to_nid": to_nid}
+    final = dict(loser_props)
+    for row in gs.query(
+        f"MATCH (a)-[r:{rel_type}]->(b) WHERE id(a) = $from_nid AND id(b) = $to_nid "
+        "RETURN properties(r) AS props",
+        ends,
+    ):
+        final = _reconcile_pair_props(final, dict(row.get("props") or {}))
+    final["user_id"] = user_id
+    # Set or REMOVED (SET ... = NULL drops the property), so a dropped interval
+    # cannot linger on the merged edge.
+    final.setdefault("invalid_at", None)
+    names, params = _safe_props(final, reserved=ends)
     gs.query(
-        "MATCH (from_node) WHERE from_node.lumogis_id = $from_id "
-        "MATCH (to_node) WHERE to_node.lumogis_id = $to_id "
-        f"CREATE (from_node)-[:{rel_type} {{{', '.join(prop_pairs)}}}]->(to_node)",
-        params,
+        "MATCH (a) WHERE id(a) = $from_nid MATCH (b) WHERE id(b) = $to_nid "
+        f"MERGE (a)-[r:{rel_type}]->(b) SET " + ", ".join(f"r.{n} = ${n}" for n in names),
+        {**params, **ends},
     )
 
 
-def _transfer_outgoing_edges(gs, winner_id: str, loser_id: str, user_id: str) -> None:
-    """Transfer outgoing edges from loser to winner, skipping duplicates.
+def _create_evidence_edge(
+    gs, *, from_nid: int, to_nid: int, rel_type: str, props: dict, user_id: str
+) -> None:
+    """Transfer one loser edge keyed by ``evidence_id`` (MENTIONS), unless it exists.
 
-    Copies the full source-edge property map (LUM-104 — see
-    ``_create_transferred_edge``); RELATES_TO is MERGE'd by canonical pair
-    with reconciliation (see ``_transfer_relates_to_pair``).
+    Carries the loser edge's FULL property map (LUM-104): dropping invalid_at would
+    resurrect a superseded fact as valid, and dropping edge_uid would orphan
+    SUPERSEDES pointers.
     """
+    ends = {"from_nid": from_nid, "to_nid": to_nid}
+    exists = gs.query(
+        f"MATCH (a)-[r:{rel_type}]->(b) WHERE id(a) = $from_nid AND id(b) = $to_nid "
+        "AND r.evidence_id = $evidence_id RETURN count(r) AS cnt",
+        {**ends, "evidence_id": props["evidence_id"]},
+    )
+    if exists and exists[0].get("cnt", 0) > 0:
+        return
+    final = {"timestamp": _now_iso(), "user_id": user_id, **props}
+    names, params = _safe_props(final, reserved=ends)
+    gs.query(
+        "MATCH (a) WHERE id(a) = $from_nid MATCH (b) WHERE id(b) = $to_nid "
+        f"CREATE (a)-[:{rel_type} {{{', '.join(f'{n}: ${n}' for n in names)}}}]->(b)",
+        {**params, **ends},
+    )
+
+
+def _safe_props(props: dict, *, reserved) -> tuple[list[str], dict]:
+    """The property names safe to interpolate, and their parameters.
+
+    ``reserved`` are the query's own parameter names: a graph-sourced property key
+    must never clobber them (parameter-namespace injection).
+    """
+    names = [k for k in props if k not in reserved and _SAFE_PROP_KEY.match(str(k))]
+    if len(names) != len(props):
+        _log.warning("Graph writer: unsafe property key on edge transfer — skipped key")
+    return names, {k: props[k] for k in names}
+
+
+def _transfer_edges(gs, winner_id: str, loser_id: str, user_id: str, *, outgoing: bool) -> int:
+    """Move the loser's edges in one direction to the winner, without duplicates.
+
+    Returns how many edges should have moved but did not. Repeating the call is safe:
+    an edge that already moved is merged into itself.
+
+    Nodes are addressed by internal id. ``lumogis_id`` alone is not unique (a
+    Document's is its file path, which two members can share), so matching the far
+    end by it could attach the winner to another member's document.
+
+    Data from before every write stamped ``user_id`` (LUM-569, pinned by test):
+      * far end without ``user_id``: the edge is kept. The loser's own edge names
+        that exact node, so there is nothing to guess.
+      * far end owned by someone else: dropped with a warning.
+      * edge without ``user_id``: kept and stamped with the member's id.
+      * winner without a node of this member: nothing is moved, with a warning, and
+        every edge counts as not moved. The reconcile creates the node.
+    """
+    pattern = "(loser)-[r]->(other)" if outgoing else "(loser)<-[r]-(other)"
     rows = gs.query(
-        "MATCH (loser)-[r]->(target) WHERE loser.lumogis_id = $loser_id "
-        "RETURN type(r) AS rel_type, target.lumogis_id AS target_id, "
-        "properties(r) AS props",
+        f"MATCH {pattern} WHERE loser.lumogis_id = $loser_id "
+        "RETURN type(r) AS rel_type, id(other) AS other_nid, other.lumogis_id AS other_id, "
+        "other.user_id AS other_uid, properties(r) AS props",
         {"loser_id": loser_id},
     )
-    for row in rows:
-        rel_type = row.get("rel_type")
-        target_id = row.get("target_id")
-        props = dict(row.get("props") or {})
-        if rel_type == EdgeType.RELATES_TO:
-            _transfer_relates_to_pair(gs, winner_id, target_id, props, user_id)
-            continue
-        evidence_id = props.get("evidence_id", "")
-        exists = gs.query(
-            "MATCH (w)-[r]->(t) WHERE w.lumogis_id = $winner_id "
-            "AND t.lumogis_id = $target_id AND type(r) = $rel_type "
-            "AND r.evidence_id = $evidence_id RETURN count(r) AS cnt",
-            {
-                "winner_id": winner_id,
-                "target_id": target_id,
-                "rel_type": rel_type,
-                "evidence_id": evidence_id,
-            },
-        )
-        if exists and exists[0].get("cnt", 0) > 0:
-            continue
-        try:
-            _create_transferred_edge(
-                gs,
-                from_lumogis_id=winner_id,
-                to_lumogis_id=target_id,
-                rel_type=rel_type,
-                props=props,
-                user_id=user_id,
-            )
-        except Exception:
-            _log.exception(
-                "Graph writer: edge transfer failed winner=%s target=%s rel=%s",
-                winner_id,
-                target_id,
-                rel_type,
-            )
-
-
-def _transfer_incoming_edges(gs, winner_id: str, loser_id: str, user_id: str) -> None:
-    """Transfer incoming edges to loser over to winner, skipping duplicates.
-
-    Same full-property-map + RELATES_TO pair semantics as
-    ``_transfer_outgoing_edges``.
-    """
-    rows = gs.query(
-        "MATCH (source)-[r]->(loser) WHERE loser.lumogis_id = $loser_id "
-        "RETURN type(r) AS rel_type, source.lumogis_id AS source_id, "
-        "properties(r) AS props",
-        {"loser_id": loser_id},
+    if not rows:
+        return 0
+    winner = gs.query(
+        "MATCH (w) WHERE w.lumogis_id = $winner_id AND w.user_id = $uid "
+        "RETURN id(w) AS nid ORDER BY nid LIMIT 1",
+        {"winner_id": winner_id, "uid": user_id},
     )
+    if not winner:
+        _log.warning(
+            "Graph writer: merge winner=%s has no node — %d edge(s) of loser=%s left to reconcile",
+            winner_id,
+            len(rows),
+            loser_id,
+        )
+        return len(rows)
+    winner_nid = winner[0]["nid"]
+    failed = 0
     for row in rows:
         rel_type = row.get("rel_type")
-        source_id = row.get("source_id")
-        props = dict(row.get("props") or {})
-        if rel_type == EdgeType.RELATES_TO:
-            _transfer_relates_to_pair(gs, winner_id, source_id, props, user_id)
+        other_id = row.get("other_id")
+        if other_id in (winner_id, loser_id):
+            # It would relate the winner to itself (Postgres archives these too).
             continue
-        evidence_id = props.get("evidence_id", "")
-        exists = gs.query(
-            "MATCH (s)-[r]->(w) WHERE s.lumogis_id = $source_id "
-            "AND w.lumogis_id = $winner_id AND type(r) = $rel_type "
-            "AND r.evidence_id = $evidence_id RETURN count(r) AS cnt",
-            {
-                "source_id": source_id,
-                "winner_id": winner_id,
-                "rel_type": rel_type,
-                "evidence_id": evidence_id,
-            },
-        )
-        if exists and exists[0].get("cnt", 0) > 0:
-            continue
-        try:
-            _create_transferred_edge(
-                gs,
-                from_lumogis_id=source_id,
-                to_lumogis_id=winner_id,
-                rel_type=rel_type,
-                props=props,
-                user_id=user_id,
+        if row.get("other_uid") not in (None, user_id):
+            _log.warning(
+                "Graph writer: %s edge of loser=%s ends at another member's node — not moved",
+                rel_type,
+                loser_id,
             )
+            continue
+        if not rel_type or not _SAFE_REL_TYPE.match(str(rel_type)):
+            _log.warning("Graph writer: unsafe rel_type on edge transfer — skipped")
+            continue
+        props = dict(row.get("props") or {})
+        from_winner = outgoing
+        if rel_type == EdgeType.RELATES_TO:
+            if not other_id:
+                continue
+            # Stored lower → higher lumogis_id (ADR-038), whichever way it was read.
+            from_winner = winner_id < other_id
+        ends = (winner_nid, row["other_nid"])
+        from_nid, to_nid = ends if from_winner else ends[::-1]
+        try:
+            if props.get("evidence_id") and rel_type != EdgeType.RELATES_TO:
+                _create_evidence_edge(
+                    gs,
+                    from_nid=from_nid,
+                    to_nid=to_nid,
+                    rel_type=rel_type,
+                    props=props,
+                    user_id=user_id,
+                )
+            else:
+                _merge_pair_edge(
+                    gs,
+                    from_nid=from_nid,
+                    to_nid=to_nid,
+                    rel_type=rel_type,
+                    loser_props=props,
+                    user_id=user_id,
+                )
         except Exception:
             _log.exception(
-                "Graph writer: incoming edge transfer failed source=%s winner=%s rel=%s",
-                source_id,
+                "Graph writer: edge transfer failed winner=%s other=%s rel=%s",
                 winner_id,
+                other_id,
                 rel_type,
             )
+            failed += 1
+    return failed
+
+
+def _transfer_outgoing_edges(gs, winner_id: str, loser_id: str, user_id: str) -> int:
+    return _transfer_edges(gs, winner_id, loser_id, user_id, outgoing=True)
+
+
+def _transfer_incoming_edges(gs, winner_id: str, loser_id: str, user_id: str) -> int:
+    return _transfer_edges(gs, winner_id, loser_id, user_id, outgoing=False)
+
+
+def _transfer_all_edges(gs, winner_id: str, loser_id: str, user_id: str) -> bool:
+    """Move the loser's edges both ways; True when the loser node may be deleted."""
+    failed = _transfer_outgoing_edges(gs, winner_id, loser_id, user_id)
+    failed += _transfer_incoming_edges(gs, winner_id, loser_id, user_id)
+    if failed:
+        _log.error(
+            "Graph writer: merge winner=%s loser=%s: %d edge(s) not moved — loser node kept, "
+            "the daily orphan GC retries",
+            winner_id,
+            loser_id,
+            failed,
+        )
+    return not failed
 
 
 def _stamp_graph_projected_at(
@@ -1503,6 +1763,8 @@ def _stamp_graph_projected_at(
     *,
     expect_entity_type: str | None = None,
     expect_version: int | None = None,
+    expect_name: str | None = None,
+    expect_published_from: str | None = None,
 ) -> None:
     """UPDATE graph_projected_at = NOW() on the source Postgres row after a successful write.
 
@@ -1512,7 +1774,12 @@ def _stamp_graph_projected_at(
     re-projects it under the new kind. ``expect_version`` closes the change-and-
     change-back (ABA) case the kind check alone cannot see: every kind change bumps
     ``version``, so a projection that read the row before either change cannot stamp
-    after both.
+    after both. ``expect_name`` (LUM-1083) is the same guard for a shared row, which
+    never bumps ``version``: the stamp holds only while the stored name is the one
+    that was written. ``expect_published_from`` (LUM-1083) keeps a merge that
+    re-points the shared row after the converge's re-check from being stamped over:
+    the row stays stale and reconcile writes the new source. Each guard is its own
+    clause, appended in the order kind, version, name, source.
     """
     allowed_tables = {"entities", "file_index", "sessions", "notes", "audio_memos"}
     if table not in allowed_tables:
@@ -1525,12 +1792,19 @@ def _stamp_graph_projected_at(
             f"WHERE {id_col} = %s AND user_id = %s"
         )
         params: tuple = (id_val, user_id)
-        if expect_entity_type is not None and table == "entities":
-            sql += " AND entity_type IS NOT DISTINCT FROM %s"
-            params = (id_val, user_id, expect_entity_type)
+        if table == "entities":
+            if expect_entity_type is not None:
+                sql += " AND entity_type IS NOT DISTINCT FROM %s"
+                params += (expect_entity_type,)
             if expect_version is not None:
                 sql += " AND version = %s"
                 params += (expect_version,)
+            if expect_name is not None:
+                sql += " AND name IS NOT DISTINCT FROM %s"
+                params += (expect_name,)
+            if expect_published_from is not None:
+                sql += " AND published_from::text IS NOT DISTINCT FROM %s"
+                params += (expect_published_from,)
         store.execute(sql, params)
     except Exception:
         _log.exception(
@@ -1635,7 +1909,8 @@ def sweep_code_structure(gs, *, user_id: str, files: list[str], ingest_run_id: s
     Write-new-then-sweep-old: removes file-scoped nodes whose ``ingest_run_id``
     differs from the current run (DETACH DELETE also drops incident structural
     edges). Library nodes (no ``file`` prop, shared across files) are MERGEd and
-    not file-swept; stale unreferenced libraries are harmless and GC'able later.
+    not file-swept; ``sweep_code_structure_run`` removes the unreferenced ones.
+    Used when a run covers only part of the configured roots.
     Returns the number of files swept. Never raises — logs and continues.
     """
     swept = 0
@@ -1656,3 +1931,44 @@ def sweep_code_structure(gs, *, user_id: str, files: list[str], ingest_run_id: s
         except Exception:
             _log.warning("codegraph_sweep_failed file=%s run=%s", file_rel, ingest_run_id)
     return swept
+
+
+def sweep_code_structure_run(
+    gs, *, user_id: str, bank: str, keep_files: list[str], ingest_run_id: str
+) -> bool:
+    """Delete every CODE_STRUCTURE row an earlier run left in this bank (LUM-536).
+
+    Only for a run that walked the full configured root set: whatever it did not
+    stamp belongs to a deleted or renamed file, or to a call or import that is no
+    longer in the source. ``keep_files`` are files that exist but were not indexed
+    this time (unreadable, or over the size limit); their nodes and outgoing edges
+    stay. Edges go first, so a Library is unreferenced by the time the last query
+    looks. Never raises: returns False when a query failed, and the next full run
+    finishes the job.
+    """
+    params = {
+        "uid": user_id,
+        "etype": _CODE_STRUCTURE_EVIDENCE_TYPE,
+        "bank": bank,
+        "run": ingest_run_id,
+    }
+    stale = (
+        "n.user_id = $uid AND n.evidence_type = $etype "
+        "AND n.bank = $bank AND n.ingest_run_id <> $run"
+    )
+    try:
+        gs.query(
+            "MATCH (n:Component)-[r]->() WHERE n.user_id = $uid AND n.bank = $bank "
+            "AND r.evidence_type = $etype AND r.ingest_run_id <> $run "
+            "AND NOT n.file IN $keep DELETE r",
+            {**params, "keep": keep_files},
+        )
+        gs.query(
+            f"MATCH (n:Component) WHERE {stale} AND NOT n.file IN $keep DETACH DELETE n",
+            {**params, "keep": keep_files},
+        )
+        gs.query(f"MATCH (n:Library) WHERE {stale} AND NOT (n)<-[]-() DELETE n", params)
+    except Exception:
+        _log.warning("codegraph_full_sweep_failed run=%s", ingest_run_id, exc_info=True)
+        return False
+    return True

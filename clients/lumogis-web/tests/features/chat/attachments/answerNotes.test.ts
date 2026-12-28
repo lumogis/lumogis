@@ -23,4 +23,24 @@ describe("answerNotes", () => {
     const info = [{ attachment_id: "a1", image_sent: true, text: "whole" }] as const;
     expect(answerNotes(info, [photo], true)).toEqual([]);
   });
+
+  // LUM-1030 W9: a Library document the reader lost reaches the model as nothing.
+  it("says a Library document was not available when the model got none of it", () => {
+    const lease = { attachment_id: "l1", filename: "Lease", kind: "document", document_id: null, library: "removed", source: "library" } as const;
+    const info = [{ attachment_id: "l1", image_sent: false, text: "none" }] as const;
+    expect(answerNotes(info, [lease])).toEqual(["Lease was not available to Lumogis for this answer, so it answered without it."]);
+  });
+
+  it("adds no photo note for a Library photo: it is read as text and never sent as an image", () => {
+    const libPhoto = { attachment_id: "p1", filename: "Receipt", kind: "image", document_id: 3, library: "kept", source: "library" } as const;
+    expect(answerNotes([{ attachment_id: "p1", image_sent: false, text: "whole" }], [libPhoto], true)).toEqual([]);
+    expect(answerNotes([{ attachment_id: "p1", image_sent: false, text: "whole" }], [libPhoto], false)).toEqual([]);
+  });
+
+  it("adds no such note for an upload, or for a Library document the model did read", () => {
+    const upload = { attachment_id: "u1", filename: "Lease", kind: "document", document_id: 3, library: "kept" } as const;
+    const lib = { attachment_id: "l1", filename: "Lease", kind: "document", document_id: 3, library: "kept", source: "library" } as const;
+    expect(answerNotes([{ attachment_id: "u1", image_sent: false, text: "none" }], [upload])).toEqual([]);
+    expect(answerNotes([{ attachment_id: "l1", image_sent: false, text: "whole" }], [lib])).toEqual([]);
+  });
 });

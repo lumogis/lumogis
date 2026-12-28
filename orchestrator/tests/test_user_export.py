@@ -138,6 +138,34 @@ def test_restore_capture_media_rewrites_user_prefix(tmp_path, monkeypatch):
     assert expected.read_bytes() == payload
 
 
+def test_restore_capture_media_takes_the_exporter_or_default_folder_only(tmp_path, monkeypatch):
+    import services.media_storage as ms
+
+    monkeypatch.setattr(ms, "_CAPTURE_MEDIA_ROOT", tmp_path)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("captures/media/default/c1/a1/old.png", b"mine")
+        zf.writestr("captures/media/user-other/c2/a2/blob.png", b"not mine")
+    warns: list[str] = []
+    with zipfile.ZipFile(buf) as zf:
+        n = user_export._restore_capture_media_from_zip(
+            zf, exporting_user_id="user-old", new_user_id="user-new", receipt_warnings=warns
+        )
+    assert n == 1
+    assert (tmp_path / "user-new/c1/a1/old.png").read_bytes() == b"mine"
+    assert [p.name for p in tmp_path.rglob("*.png")] == ["old.png"]
+    assert warns == ["capture_media_unexpected_zip_path:captures/media/user-other/c2/a2/blob.png"]
+
+
+def test_graph_names_from_an_archive():
+    safe = user_export._safe_graph_names
+    assert safe(["AudioMemo", "Entity"], {"lumogis_id": 1, "published_from": 2})
+    assert not safe(["Person) DELETE (n"], {})
+    assert not safe(["Note"], {"x = 1": 2})
+    assert not safe(["Note\n"], {})
+    assert not safe([None], {})
+
+
 def test_decide_pruning_keeps_minimum_floor():
     base = datetime(2026, 1, 1, tzinfo=timezone.utc)
     archives = [
@@ -344,3 +372,58 @@ def test_export_user_writes_per_bank_falkordb_sections(monkeypatch, tmp_path):
         section_names = {s["name"] for s in manifest["sections"]}
         assert "falkordb/coding/nodes.json" in section_names
         assert "falkordb/personal/nodes.json" in section_names
+
+
+# ─── Import helpers (rows, order, chat sources) ─────────────────────────────
+
+
+def test_originals_come_before_their_shared_copies():
+    rows = [{"n": 1, "published_from": "x"}, {"n": 2, "published_from": None}, {"n": 3}]
+    assert [r["n"] for r in user_export._originals_first(rows)] == [2, 3, 1]
+
+
+def test_chat_sources_get_the_new_document_number_or_none():
+    refs = [{"document_id": 4}, {"document_id": 5}, {"document_id": "4"}, {"title": "a page"}]
+    user_export._translate_source_refs([{"source_refs": refs}, {"source_refs": None}], {4: 40}, {})
+    assert [r.get("document_id") for r in refs] == [40, None, None, None]
+    assert "document_id" not in refs[3]
+
+
+def test_a_row_with_an_invalid_column_name_is_counted():
+    class Meta:
+        def execute(self, *_a, **_k):
+            pass
+
+    rows = [{"user_id": "u", "bad name)": 1}, {"user_id": "u"}]
+    assert user_export._insert_rows_for_table(Meta(), "notes", rows) == (1, 1)
+
+
+def test_only_failures_in_a_row_end_the_embedding_of_memories(monkeypatch):
+    class Meta:
+        def fetch_all(self, *_a, **_k):
+            return [{"id": str(n), "bank": "personal", "content": "c"} for n in range(8)]
+
+    calls: list[str] = []
+
+    def every_other_one_fails(memory_id, **_k):
+        calls.append(memory_id)
+        return int(memory_id) % 2 == 0
+
+    monkeypatch.setattr(user_export.memories, "embed_memory", every_other_one_fails)
+
+    assert user_export._embed_imported_memories(Meta(), "u", embedder=None, vs=None) == 4
+    assert len(calls) == 8
+
+
+def test_a_collision_check_that_cannot_run_is_not_a_pass(monkeypatch):
+    class Down:
+        def fetch_all(self, *_a, **_k):
+            raise ConnectionError("down")
+
+    monkeypatch.setattr(user_export.config, "get_metadata_store", Down)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("postgres/notes.json", json.dumps([{"note_id": "n"}]))
+
+    with zipfile.ZipFile(buf) as zf, pytest.raises(ConnectionError):
+        user_export._parent_uuid_collisions(zf)

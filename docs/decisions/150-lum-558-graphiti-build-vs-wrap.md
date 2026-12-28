@@ -5,6 +5,8 @@
 **Last updated:** 2026-07-02
 **Decided by:** exploration (LUM-558) (Fable 5); evidence pinned to getzep/graphiti main `f4330dc0bb39a3dd7356cdb67d0cc8ae16e5de53` (2026-07-02)
 
+ADR 229 is kept outside this repository; [ADR 239](239-lum-855-kg-publication-as-built.md) says what shipped.
+
 ## Context
 
 LUM-104 (bi-temporal edges, contradiction detection, provenance on the FalkorDB KG) is blocked on a go/no-go: wrap **Graphiti** (getzep/graphiti, Apache-2.0, v0.29.2, first-party FalkorDB driver) as the temporal-KG core, or build proprietary on the shipped single-axis `valid_until` leg (ADR-133, TEMPR recall fusion). Constraints shaping the decision: ADR-015 (one household graph with scope-column union, because FalkorDB cannot cross-graph union — the load-bearing constraint), ADR-138 (coarse per-bank FalkorDB graphs, `group_id=bank` precedent from LUM-293), ADR-042 (KG export boundary; single strip-list source; `GRAPH_MODE` default `disabled`), ADR-066 (external-memory-service foreclosure), and the local-model + latency posture (Ollama/LiteLLM).
@@ -29,7 +31,7 @@ LUM-104 (bi-temporal edges, contradiction detection, provenance on the FalkorDB 
 
 ## Consequences
 
-**Easier:** ADR-015 scope union and ADR-138 bank graphs stay untouched; ~~the ADR-042 export boundary stays untouched; the premium SKU remains self-contained (no third-party runtime in the paid differentiator);~~ *(both retired 2026-11-07 by [ADR 229](229-lum-855-kg-agpl-relicence.md) — ADR-042 is superseded and there is no paid differentiator. **The build-clean-room verdict stands** on its decisive reason, the ADR-015 conformance failure in §2; the self-contained-SKU argument must not be cited again.)* LUM-104 has a concrete borrowed spec (schema, contradiction semantics, prompt discipline) instead of an open design space; no new pip dependency, no bundled-lock (LUM-470) regeneration.
+**Easier:** ADR-015 scope union and ADR-138 bank graphs stay untouched; ~~the ADR-042 export boundary stays untouched; the premium SKU remains self-contained (no third-party runtime in the paid differentiator);~~ *(both retired 2026-11-07 by ADR 229 — ADR-042 is superseded and there is no paid differentiator. **The build-clean-room verdict stands** on its decisive reason, the ADR-015 conformance failure in §2; the self-contained-SKU argument must not be cited again.)* LUM-104 has a concrete borrowed spec (schema, contradiction semantics, prompt discipline) instead of an open design space; no new pip dependency, no bundled-lock (LUM-470) regeneration.
 
 **Harder / owned:** Lumogis owns contradiction-detection quality on local models — the hardest thing Graphiti would have provided. LUM-104's hand-graded 50-episode-pair eval before auto-apply is the gate for that risk (wrap would not have removed it: Graphiti documents the same small-model structured-output failure mode). The Postgres↔graph temporal sync (`invalid_at` ↔ `valid_until`) becomes a Lumogis-owned invariant and must be an explicit LUM-104 acceptance criterion.
 
@@ -45,3 +47,4 @@ LUM-104 (bi-temporal edges, contradiction detection, provenance on the FalkorDB 
 
 - 2026-07-02: Draft created in exploration (LUM-558) (build verdict). Awaiting human checkpoint; LUM-104 remains blocked until Thomas accepts.
 - 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-25: links to ADR 229 became plain text; that record is no longer in this repository (no change to the decision).

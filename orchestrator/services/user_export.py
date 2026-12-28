@@ -33,6 +33,8 @@ import json
 import logging
 import os
 import re
+import stat
+import uuid
 import zipfile
 from datetime import datetime
 from datetime import timezone
@@ -58,7 +60,9 @@ from models.user_export import SectionSummary
 from visibility import authored_by_filter
 
 import config
+from services import document_purge
 from services import media_storage
+from services import memories
 from services import users as users_service
 
 _log = logging.getLogger(__name__)
@@ -78,6 +82,9 @@ _MAX_ARCHIVE_BYTES = int(os.environ.get("USER_EXPORT_MAX_ARCHIVE_BYTES", str(500
 _MAX_PER_ENTRY_BYTES = int(
     os.environ.get("USER_EXPORT_MAX_PER_ENTRY_BYTES", str(100 * 1024 * 1024))
 )
+
+# Left free for the manifest, the README and the ZIP's own directory.
+_ZIP_RESERVE_BYTES = 4 * 1024 * 1024
 
 _QDRANT_COLLECTIONS: tuple[str, ...] = (
     "documents",
@@ -99,6 +106,8 @@ _USER_EXPORT_TABLES: tuple[str, ...] = (
     "file_index",
     "entities",
     "sessions",
+    # LUM-1040: before web_conversations, which point at it (project_id FK).
+    "projects",
     "web_conversations",
     "web_messages",
     # LUM-1047: no scope column (user_id-only filter); listed here so it imports after
@@ -134,6 +143,7 @@ _USER_EXPORT_TABLES: tuple[str, ...] = (
     "captures",
     "capture_attachments",
     "capture_transcripts",
+    "capture_links",  # LUM-1102: pages read from links saved in notes
     # Notification prefs (migration 031) — per-user routing settings, no scope column.
     "notification_preferences",
     "notification_user_settings",
@@ -145,6 +155,10 @@ _USER_EXPORT_TABLES: tuple[str, ...] = (
     # composite PK (user_id, slug/rule_id), no scope column → user_id-only.
     "email_category_taxonomy",
     "email_classification_rule",
+    # Label suggestions turned down (migration 123); a per-user setting.
+    "email_label_turned_down",
+    # Which folder each category has in a mailbox (migration 121); after ``sources``.
+    "email_mailbox_folder",
     # Organize (label/move) history (migration 060) and outbound-send audit
     # (migration 062) — portable per-user content, no scope column.
     "email_organize_log",
@@ -172,18 +186,32 @@ _USER_EXPORT_TABLES: tuple[str, ...] = (
     # the archive (they are transient pre-send scratch, swept by proposal state).
     "email_attachment",
     "email_attachment_staged",
+    # LUM-1132: end, place and description of the member's calendar signals.
+    "calendar_events",
+    # LUM-727 — the user's own filing rules are user-owned configuration and
+    # travel with the ledger they act on. Before the ledger, which names them.
+    "email_attachment_rule",
     # LUM-702 — which email each auto-filed document came from, and how to take
     # it back. Provenance is user-owned content: without it an exported library
     # carries documents whose origin is unexplainable.
     "email_attachment_ingest_log",
-    # LUM-727 — the user's own filing rules are user-owned configuration and
-    # travel with the ledger they act on.
-    "email_attachment_rule",
     # Per-(user, signal) triage state (LUM-643) — durable, portable user-owned
     # decisions (needs-you / good-to-know / snoozed / done); composite PK
     # (user_id, signal_id), no scope column → user_id-only. FK targets (signals)
     # are exported alongside.
     "signal_triage",
+    # LUM-1111: who a speaker takes this member for, their choices, and their own log of
+    # decisions (signals only). In the archive, never imported (``_EXPORT_ONLY_TABLES``).
+    "speaker_member_identity",
+    "speaker_identity_log",
+)
+
+# Exported so the member has a copy, but skipped on import. Another install has another Home
+# Assistant, voiceprints and trial, so the speaker rows could only identify the wrong person
+# there. Staged mail files are not in the archive, so their rows are dead there and
+# ``storage_key`` names this install's folder.
+_EXPORT_ONLY_TABLES: frozenset[str] = frozenset(
+    {"speaker_member_identity", "speaker_identity_log", "email_attachment_staged"}
 )
 
 # Tables with a `user_id` column that are deliberately omitted from
@@ -226,18 +254,25 @@ _OMITTED_USER_TABLES: dict[str, str] = {
     # list and the document paths for the re-read offer, which are the member's own data.
     "entity_hidden": "excluded (hides point at other members' entries; not portable)",
     "entity_deletions": "excluded (delete retry tombstones, ids only; operational)",
+    # LUM-1111: the ten-minute copy of a voice conversation; its conversation row belongs to the
+    # household and is not exported.
+    "speaker_messages": "excluded (ten-minute copy of a household voice conversation)",
     "action_proposals": "excluded (Ask/Do proposal queue; operational, non-portable)",
     # LUM-1017: a chat attachment row names a stored file under this instance's uploads
     # folder. Once sent, the file is a Library document (``file_index``, exported); a file
     # that was never sent is a draft the 24 h sweep removes.
     "chat_attachments": (
-        "excluded (names files in this instance's uploads folder; sent ones are Library documents)"
+        "excluded (names files in this instance's uploads folder; sent ones are Library "
+        "documents; project files are Library links, so a project is exported without them)"
     ),
     # Bulk-cleanup job state (migration 061) — pending/backfilling/executing
     # state machine tied to this instance's live IMAP walk cursors, not
     # meaningful portable content. The organize log (undo-able outcomes it
     # produces) is exported; the job bookkeeping that drove it is not.
     "email_cleanup_job": "excluded (operational cleanup job state, non-portable)",
+    # Migration 122: kept 30 days, and a step names this install's mailbox and signal ids.
+    # ``email_organize_log.step_id`` is dropped on import (``_IMPORT_DROPPED_COLUMNS``).
+    "email_sort_step": "excluded (30-day list of sorting steps; holds ids of this install)",
     # Web Push subscription rows are per-user *device handles* —
     # endpoint URLs minted by the recipient's browser/push service
     # against this Lumogis origin. Replaying them at a destination
@@ -301,6 +336,8 @@ _OMITTED_USER_TABLES: dict[str, str] = {
 # same uniqueness contract).
 # ---------------------------------------------------------------------------
 _OMITTED_NON_USER_TABLES: dict[str, str] = {
+    # Migration 122: the mails of a step, reached only through ``email_sort_step``.
+    "email_sort_step_item": "excluded (mails of a sorting step; goes with email_sort_step)",
     # Household-shared connector credentials (per ADR
     # ``credential_scopes_shared_system``) — Fernet ciphertext sealed
     # with the household ``LUMOGIS_CREDENTIAL_KEY``. Per-user export
@@ -326,6 +363,7 @@ _TABLES_WITH_SCOPE: frozenset[str] = frozenset(
         "file_index",
         "entities",
         "sessions",
+        "projects",
         "web_conversations",
         "notes",
         "audio_memos",
@@ -343,19 +381,22 @@ _TABLES_WITH_SCOPE: frozenset[str] = frozenset(
 _PARENT_TABLES: tuple[tuple[str, str], ...] = (
     ("entities", "entity_id"),
     ("sessions", "session_id"),
+    ("projects", "project_id"),  # LUM-1040: web_conversations / chat_attachments point at it
     ("notes", "note_id"),
     ("audio_memos", "audio_id"),
     ("signals", "signal_id"),
     ("sources", "id"),
     ("deduplication_runs", "run_id"),
+    ("web_conversations", "conversation_id"),  # web_messages points at it
+    ("captures", "id"),  # attachments, transcripts and links point at it
 )
-_PARENT_TABLE_NAMES: frozenset[str] = frozenset(t for t, _ in _PARENT_TABLES)
 
 # Leaf tables with SERIAL/BIGSERIAL primary keys. On import we drop the
 # `id` column so Postgres allocates a fresh sequence value — re-using
 # the originating instance's serial id would either collide (unsafe in
 # the source-instance round-trip case) or skip a row that operators
-# expect to land.
+# expect to land. On an empty install a kept id would land, but the
+# sequence would later hand it out again and that insert would fail.
 _SERIAL_PK_TABLES: frozenset[str] = frozenset(
     {
         "file_index",
@@ -368,6 +409,10 @@ _SERIAL_PK_TABLES: frozenset[str] = frozenset(
         "feedback_log",
         "edge_scores",
         "dedup_candidates",
+        "speaker_identity_log",
+        "email_organize_log",
+        "external_documents",
+        "email_attachment_ingest_log",
     }
 )
 
@@ -382,6 +427,9 @@ _REDACTED_FIELD_SUFFIXES: tuple[str, ...] = (
 # Safe column-name regex; used as defence-in-depth before splicing
 # column names back into INSERT statements on the import path.
 _COL_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
+
+# Graph labels and property names are spliced into Cypher too; labels have capitals.
+_GRAPH_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 # ─── Pure helpers (no I/O — individually unit-testable) ─────────────────────
@@ -403,6 +451,13 @@ def _redact_credentials(user_row: dict) -> dict:
         else:
             out[key] = value
     return out
+
+
+def _safe_graph_names(labels, properties) -> bool:
+    """True when every label and property name of an archive's graph node is a plain name."""
+    return all(
+        isinstance(name, str) and _GRAPH_NAME_RE.fullmatch(name) for name in (*labels, *properties)
+    )
 
 
 def _validate_zip_entry_names(names: list[str]) -> list[str]:
@@ -512,6 +567,7 @@ def _validate_manifest(manifest: Manifest) -> list[str]:
             "falkordb",
             "user_record",
             "capture_media",
+            "document_files",
         }:
             errors.append(f"unknown section kind: {kind!r}")
     return errors
@@ -654,8 +710,8 @@ def _plan_capture_media_export(
 ) -> tuple[list[dict], list[dict]]:
     """Plan capture attachment blobs for the ZIP under ``captures/media/``.
 
-    Returns ``(included, omissions)``. Each *included* row is a dict with
-    ``zip_entry``, ``path`` (absolute :class:`Path` for :meth:`ZipFile.write`),
+    Returns ``(planned, omissions)``; :func:`_write_capture_media` copies the planned files.
+    Each *planned* row is a dict with ``zip_entry``, ``path`` (absolute :class:`Path`),
     ``storage_key``, ``attachment_id``, ``capture_id``, ``size_bytes``.
     ``path`` must not be serialised to JSON.
     """
@@ -689,7 +745,7 @@ def _plan_capture_media_export(
             continue
         try:
             path = media_storage.resolve_storage_key_file(sk, root=media_root)
-        except ValueError as exc:
+        except (ValueError, RuntimeError) as exc:  # RuntimeError: a link that points at itself
             omissions.append(
                 {
                     "attachment_id": att_id,
@@ -700,28 +756,24 @@ def _plan_capture_media_export(
                 }
             )
             continue
-        if not path.is_file():
-            omissions.append(
-                {
-                    "attachment_id": att_id,
-                    "capture_id": cap_id,
-                    "storage_key": sk,
-                    "reason": "missing_on_disk",
-                }
-            )
-            continue
         try:
-            sz = path.stat().st_size
+            st = path.stat()
+            reason = None if stat.S_ISREG(st.st_mode) else "missing_on_disk"
+        except (FileNotFoundError, NotADirectoryError):
+            reason = "missing_on_disk"
         except OSError:
+            reason = "stat_failed"
+        if reason:
             omissions.append(
                 {
                     "attachment_id": att_id,
                     "capture_id": cap_id,
                     "storage_key": sk,
-                    "reason": "stat_failed",
+                    "reason": reason,
                 }
             )
             continue
+        sz = st.st_size
         if sz > _MAX_PER_ENTRY_BYTES:
             omissions.append(
                 {
@@ -748,6 +800,213 @@ def _plan_capture_media_export(
     return included, omissions
 
 
+def _original_file_rows(
+    user_id: str, file_rows: list[dict], capture_keys: list[str], warnings: list[str]
+) -> list[dict]:
+    """``{"id", "path", "name"}`` for each file the member gave Lumogis, one per stored file.
+
+    Library documents come first, so a chat attachment that was filed there is one file.
+    Then every file in the folders the erasure deletes that no row brought, with the
+    ``folder`` it was found in: an upload can have no row. ``capture_keys`` are the files
+    that ``captures/media/`` already holds or names.
+    """
+    from services.documents import display_name_for
+    from services.documents import upload_leaf_name
+
+    from services import user_erasure  # it imports this module
+
+    rows = [
+        {"id": f"document-{r['id']}", "path": r.get("file_path"), "name": display_name_for(r)}
+        for r in file_rows
+        if r.get("published_from") is None  # the shared copy points at the same file
+    ]
+    try:
+        attached = config.get_metadata_store().fetch_all(
+            # SCOPE-EXEMPT: chat_attachments has no scope column; the exported member's own.
+            "SELECT id::text AS id, stored_path, original_filename FROM chat_attachments "
+            "WHERE user_id = %s AND stored_path IS NOT NULL ORDER BY created_at, id",
+            (user_id,),
+        )
+    except Exception as exc:
+        _log.exception("export: SELECT failed for chat attachments")
+        warnings.append(f"documents:files:{type(exc).__name__}")
+        attached = []
+    rows += [
+        {"id": f"chat-{r['id']}", "path": r["stored_path"], "name": r["original_filename"]}
+        for r in attached or []
+    ]
+    media_root = media_storage.capture_media_root()
+    seen = {os.path.realpath(os.path.join(media_root, key)) for key in capture_keys}
+    found = []
+    for r in rows:
+        if r["path"] and (real := os.path.realpath(r["path"])) not in seen:
+            seen.add(real)
+            found.append(r)
+
+    def unlisted(exc: OSError) -> None:
+        if isinstance(exc, (FileNotFoundError, NotADirectoryError)):
+            return  # nothing uploaded yet, or a stray file where a folder would be
+        _log.warning("export: a folder could not be listed (%s)", type(exc).__name__)
+        warnings.append(f"documents:files:{type(exc).__name__}")
+
+    uploads = config.resolve_uploads_path()
+    try:
+        folders = user_erasure.member_folders(user_id)
+    except OSError as exc:  # the Data check's folder
+        unlisted(exc)
+        folders = [("uploads", uploads / user_id), ("captures", Path(media_root) / user_id)]
+    n = 0
+    for label, folder in folders:
+        if label not in ("uploads", "captures", "moved_aside"):
+            continue  # the others hold what Lumogis made itself
+        for root, dirs, files in os.walk(folder, onerror=unlisted):
+            dirs.sort()
+            for file_name in sorted(files):
+                path = os.path.join(root, file_name)
+                real = os.path.realpath(path)
+                if real in seen:
+                    continue
+                seen.add(real)
+                n += 1
+                name = upload_leaf_name(str(uploads / user_id / file_name))
+                name = name.encode("utf-8", "replace").decode()  # a name that is not UTF-8
+                found.append({"id": f"upload-{n}", "path": path, "name": name, "folder": folder})
+    return found
+
+
+def _add_file(zf: zipfile.ZipFile, path: Path, zip_entry: str) -> tuple[int, str | None]:
+    """Put the file at ``path`` into the ZIP; return ``(size, None)``, or ``(size, reason)``.
+
+    It is read whole first: a read that breaks off must leave no cut-off entry, which the
+    import would restore as the file.
+    """
+    size = 0
+    try:
+        size = path.stat().st_size
+        if size > _MAX_PER_ENTRY_BYTES:
+            return size, "too_large"
+        if zf.fp.tell() + size + _ZIP_RESERVE_BYTES > _MAX_ARCHIVE_BYTES:
+            return size, "archive_full"
+        data = path.read_bytes()
+        if len(data) != size:  # still being written: the checks above don't hold for it
+            return size, "read_failed"
+        info = zipfile.ZipInfo.from_file(path, zip_entry, strict_timestamps=False)
+    except (FileNotFoundError, NotADirectoryError):
+        return size, "missing_on_disk"
+    except OSError:
+        return size, "read_failed"
+    zf.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED)
+    return size, None
+
+
+def _write_capture_media(zf: zipfile.ZipFile, planned: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Copy the planned note media into the ZIP; return (included, left out)."""
+    included: list[dict] = []
+    omissions: list[dict] = []
+    for ent in planned:
+        size, reason = _add_file(zf, ent["path"], ent["zip_entry"])
+        if reason is None:
+            included.append({**ent, "size_bytes": size})
+        else:
+            omissions.append(
+                {k: ent[k] for k in ("attachment_id", "capture_id", "storage_key")}
+                | {"reason": reason}
+            )
+    return included, omissions
+
+
+def _write_original_files(
+    zf: zipfile.ZipFile, user_id: str, rows: list[dict]
+) -> tuple[list[dict], list[dict]]:
+    """Copy the member's uploaded files into ``documents/files/``; return (included, left out).
+
+    A file that is missing or too big never fails the export: it is listed with the reason.
+    Call it after every other section, because it fills what is left of the size cap.
+    """
+    from services import external_document_index
+    from services import upload_storage
+
+    included: list[dict] = []
+    left_out: list[dict] = []
+    for row in rows:
+        path = Path(str(row["path"]))
+        entry = {"id": row["id"], "name": row["name"]}
+        if "folder" in row:  # found on disk, so it has to lie where it was found
+            owned = upload_storage.is_inside(Path(os.path.realpath(path)), row["folder"])
+        else:
+            owned = upload_storage.is_under_member_uploads(path, user_id)
+        if not owned:
+            if str(row["path"]).startswith(external_document_index.IMPORTED_SCHEME):
+                reason = "original_not_imported"
+            else:  # a watched folder, a mailbox or Paperless has it
+                reason = "not_stored_by_lumogis"
+        else:
+            safe = re.sub(r"[^\w.() -]+", "_", str(row["name"]))
+            safe = re.sub(r"\.{2,}", ".", safe).strip(". ")[-120:] or "file"
+            zip_entry = f"documents/files/{row['id']}-{safe}"
+            size, reason = _add_file(zf, path, zip_entry)
+            entry.update(zip_entry=zip_entry, size_bytes=size)
+        if reason is None:
+            included.append(entry)
+        else:
+            left_out.append({"id": row["id"], "name": row["name"], "reason": reason})
+    return included, left_out
+
+
+_README = """\
+Your Lumogis data
+=================
+
+This ZIP holds a copy of what Lumogis kept for you on {date}.
+
+documents/files/   The files you uploaded or attached in a chat, as you gave them,
+                   also those Lumogis found no text in. Files attached to a mail you
+                   haven't sent yet are not included.
+captures/media/    Photos and recordings from your notes, if you have any.
+postgres/          Everything else, one file per kind of data: notes.json, sessions.json
+                   (chat summaries), web_messages.json (chats), signals.json (mail and
+                   feeds), entities.json (people, places and things) and so on.
+qdrant/            The text Lumogis used for search.
+falkordb/          The knowledge graph's own copy, if Lumogis could read it here. Its
+                   entries, and the notes and documents its links come from, are in
+                   postgres/ (entities.json, entity_relations.json, entity_edges.json).
+users/             Your account. Passwords and secret keys are blanked.
+manifest.json      The list of all of this, with counts.
+
+The .json files open in any text editor. An admin can load this ZIP into another Lumogis
+as a new member; the files in documents/files/ then have to be uploaded again.
+{left_out}"""
+
+
+def _readme(left_out: list[dict], warnings: list[str]) -> str:
+    reasons = {
+        "not_stored_by_lumogis": "Lumogis only read this one; the original is where you keep it",
+        "original_not_imported": (
+            "the original did not come along when this data was imported; "
+            "if the ZIP imported then had it, it is there"
+        ),
+        "missing_on_disk": "the file was no longer there",
+        "too_large": "too big for this ZIP",
+        "archive_full": "the ZIP was full",
+        "read_failed": "it could not be read",
+    }
+    listing = ""
+    if left_out:
+        lines = [
+            f"  {o['name']}: {reasons.get(o['reason'], reasons['read_failed'])}" for o in left_out
+        ]
+        listing = "\nOriginal files that are not in this ZIP:\n" + "\n".join(lines) + "\n"
+    if warnings:
+        # "<store>:<name>:<error>"; the error class is for the manifest only.
+        parts = dict.fromkeys(w.rsplit(":", 1)[0].replace(":", "/") for w in warnings)
+        listing += (
+            "\nParts that could not be read while this ZIP was made. "
+            "Download it again to get them:\n" + "".join(f"  {p}\n" for p in parts)
+        )
+    today = datetime.now(timezone.utc).date().isoformat()
+    return _README.format(date=today, left_out=listing)
+
+
 def _restore_capture_media_from_zip(
     zf: zipfile.ZipFile,
     *,
@@ -759,10 +1018,11 @@ def _restore_capture_media_from_zip(
 
     Zip paths use the exporter's ``storage_key`` (``exporting_user_id`` prefix).
     Import rewrites ``capture_attachments.storage_key`` to ``new_user_id`` — we
-    mirror that mapping when writing files so rows and blobs stay aligned.
+    mirror that mapping when writing files so rows and blobs stay aligned. A file from
+    before sign-in is under ``default/``; any other folder is refused.
     """
     from_uid = str(exporting_user_id).strip()
-    prefix = f"{from_uid}/"
+    prefixes = (f"{from_uid}/", "default/")
     new_uid = str(new_user_id).strip()
     n_written = 0
     for name in zf.namelist():
@@ -771,8 +1031,8 @@ def _restore_capture_media_from_zip(
         rel = name[len("captures/media/") :]
         if not rel or rel == "index.json":
             continue
-        if rel.startswith(prefix):
-            new_sk = f"{new_uid}/{rel[len(prefix) :]}"
+        if rel.startswith(prefixes):
+            new_sk = f"{new_uid}/{rel.split('/', 1)[1]}"
         elif "/" not in rel:
             new_sk = f"{new_uid}/{rel}"
         else:
@@ -923,9 +1183,8 @@ def export_user(user_id: str) -> tuple[bytes, str]:
     The returned bytes are also the body of ``POST /api/v1/me/export`` —
     routes don't re-read the file from disk.
 
-    Raises ``RuntimeError`` only on impossible failures (Postgres
-    unreachable mid-export). Per-collection Qdrant / FalkorDB failures
-    are recorded as warnings in the manifest, not raised.
+    Raises ``RuntimeError`` only when the archive is over the size limit. A part that
+    cannot be read is recorded as a warning in the manifest and the README, not raised.
     """
     meta = config.get_metadata_store()
     vs = config.get_vector_store()
@@ -936,12 +1195,15 @@ def export_user(user_id: str) -> tuple[bytes, str]:
         input_summary={"target_user_id": user_id},
     )
 
+    other_warnings: list[str] = []  # besides the Qdrant and FalkorDB ones
+
     # User record (redacted credentials).
     user_row_dict: dict | None = None
     try:
         user_row_dict = meta.fetch_one("SELECT * FROM users WHERE id = %s", (user_id,))
-    except Exception:
+    except Exception as exc:
         _log.exception("export: failed to read user record")
+        other_warnings.append(f"users:record:{type(exc).__name__}")
     redacted_user = _redact_credentials(user_row_dict or {"id": user_id})
 
     # Postgres tables.
@@ -954,8 +1216,9 @@ def export_user(user_id: str) -> tuple[bytes, str]:
                 f"SELECT * FROM {table} WHERE {clause}",  # noqa: S608
                 params,
             )
-        except Exception:
+        except Exception as exc:
             _log.exception("export: SELECT failed for %s", table)
+            other_warnings.append(f"postgres:{table}:{type(exc).__name__}")
             rows = []
         pg_payload[table] = rows
         sections.append(
@@ -1021,19 +1284,12 @@ def export_user(user_id: str) -> tuple[bytes, str]:
     sections.append({"name": f"users/{user_id}.json", "kind": "user_record", "row_count": 1})
 
     att_rows = pg_payload.get("capture_attachments") or []
-    capture_included: list[dict] = []
+    capture_planned: list[dict] = []
     capture_omissions: list[dict] = []
     if att_rows:
-        capture_included, capture_omissions = _plan_capture_media_export(
+        capture_planned, capture_omissions = _plan_capture_media_export(
             user_id,
             att_rows,
-        )
-        sections.append(
-            {
-                "name": "captures/media/index.json",
-                "kind": "capture_media",
-                "row_count": len(capture_included),
-            }
         )
 
     manifest = {
@@ -1047,7 +1303,6 @@ def export_user(user_id: str) -> tuple[bytes, str]:
         "falkordb_banks": sorted(falkor_by_bank.keys()),
         "sections": sections,
         "falkordb_external_edge_count": falkor_external_count,
-        "warnings": qdrant_warnings + falkor_warnings,
         # Structured record of user-scoped Postgres tables that the
         # export deliberately omits — sourced from
         # ``_OMITTED_USER_TABLES`` so the manifest stays in lock-step
@@ -1057,18 +1312,12 @@ def export_user(user_id: str) -> tuple[bytes, str]:
             for table, reason in sorted(_OMITTED_USER_TABLES.items())
         ],
     }
-    if att_rows:
-        manifest["capture_media"] = {
-            "format": 1,
-            "attachment_row_count": len(att_rows),
-            "included_files": len(capture_included),
-            "omissions": capture_omissions,
-        }
 
-    # Build the zip in memory.
+    # Build the zip in memory. The manifest goes in last: it lists the original files,
+    # and which of those fit is known only once everything else is in.
     buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr("manifest.json", json.dumps(manifest, default=str, indent=2))
+    # Not strict: a file dated before 1980 is stored as 1980 instead of failing the export.
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED, strict_timestamps=False) as zf:
         zf.writestr(f"users/{user_id}.json", json.dumps(redacted_user, default=str, indent=2))
         for table, rows in pg_payload.items():
             zf.writestr(f"postgres/{table}.json", json.dumps(rows, default=str))
@@ -1086,13 +1335,53 @@ def export_user(user_id: str) -> tuple[bytes, str]:
         zf.writestr("falkordb/nodes.json", json.dumps(falkor_nodes, default=str))
         zf.writestr("falkordb/edges.json", json.dumps(falkor_edges, default=str))
         if att_rows:
+            capture_included, not_written = _write_capture_media(zf, capture_planned)
+            capture_omissions += not_written
             index_payload = [{k: v for k, v in e.items() if k != "path"} for e in capture_included]
             zf.writestr(
                 "captures/media/index.json",
                 json.dumps(index_payload, default=str),
             )
-            for ent in capture_included:
-                zf.write(ent["path"], ent["zip_entry"])
+            sections.append(
+                {
+                    "name": "captures/media/index.json",
+                    "kind": "capture_media",
+                    "row_count": len(capture_included),
+                }
+            )
+            manifest["capture_media"] = {
+                "format": 1,
+                "attachment_row_count": len(att_rows),
+                "included_files": len(capture_included),
+                "omissions": capture_omissions,
+            }
+        file_rows = _original_file_rows(
+            user_id,
+            pg_payload.get("file_index") or [],
+            [str(r["storage_key"]).strip() for r in att_rows if r.get("storage_key")],
+            other_warnings,
+        )
+        files_included, files_left_out = _write_original_files(zf, user_id, file_rows)
+        zf.writestr("documents/files/index.json", json.dumps(files_included, indent=2))
+        warnings = other_warnings + qdrant_warnings + falkor_warnings
+        manifest["warnings"] = warnings
+        media_left_out = [
+            {"name": f"captures/media/{o['storage_key']}", "reason": o["reason"]}
+            for o in capture_omissions
+        ]
+        zf.writestr("README.txt", _readme(files_left_out + media_left_out, warnings))
+        sections.append(
+            {
+                "name": "documents/files/index.json",
+                "kind": "document_files",
+                "row_count": len(files_included),
+            }
+        )
+        manifest["document_files"] = {
+            "included_files": len(files_included),
+            "omissions": files_left_out,
+        }
+        zf.writestr("manifest.json", json.dumps(manifest, default=str, indent=2))
 
     archive_bytes = buf.getvalue()
     if len(archive_bytes) > _MAX_ARCHIVE_BYTES:
@@ -1140,7 +1429,11 @@ def export_user(user_id: str) -> tuple[bytes, str]:
             "size_bytes": len(archive_bytes),
             "qdrant_warnings": qdrant_warnings,
             "falkordb_warnings": falkor_warnings,
+            "other_warnings": other_warnings,
             "section_count": len(sections),
+            "original_files": len(files_included),
+            "original_files_left_out": len(files_left_out),
+            "capture_media_left_out": len(capture_omissions),
         },
     )
     return archive_bytes, filename
@@ -1376,18 +1669,16 @@ def _parent_uuid_collisions(zf: zipfile.ZipFile) -> list[dict]:
             rows = json.loads(zf.read(entry))
         except Exception:
             continue
-        ids = [r[pk] for r in rows if r.get(pk) is not None]
+        ids = [str(r[pk]) for r in rows if r.get(pk) is not None]
         if not ids:
             continue
-        try:
-            existing = meta.fetch_all(
-                f"SELECT {pk} AS pk FROM {table} "  # noqa: S608
-                f"WHERE {pk} = ANY(%s)",
-                (ids,),
-            )
-        except Exception:
-            _log.exception("collision check failed for %s.%s", table, pk)
-            continue
+        # Cast, because Postgres won't compare a uuid column with a text array. A check
+        # that can't run stops the import (ADR 016).
+        existing = meta.fetch_all(
+            f"SELECT {pk} AS pk FROM {table} "  # noqa: S608
+            f"WHERE {pk}::text = ANY(%s)",
+            (ids,),
+        )
         clashes = [str(r["pk"]) for r in existing or []]
         if clashes:
             out.append({"table": table, "count": len(clashes), "sample_ids": clashes[:5]})
@@ -1551,6 +1842,23 @@ def _dry_run_import_impl(
 # ─── Import: real ───────────────────────────────────────────────────────────
 
 
+# Columns not carried over. They describe the install the archive came from (LUM-891: what
+# its family folder shared, the state of its files on disk, a share still waiting there),
+# name rows that are not exported (steps, proposals), undo something done there, or are
+# computed by the database, which refuses a value for them.
+_IMPORT_DROPPED_COLUMNS: dict[str, frozenset[str]] = {
+    "file_index": frozenset({"folder_share", "source_mtime_ns", "source_size"}),
+    "captures": frozenset({"share_when_ready"}),
+    "email_organize_log": frozenset({"step_id"}),
+    "web_messages": frozenset({"action_proposal_id"}),
+    "email_sent_log": frozenset({"proposal_id"}),
+    "action_log": frozenset({"reverse_action"}),
+    "audit_log": frozenset({"reverse_token", "reverse_action"}),
+    "memories": frozenset({"content_tsv"}),
+    "email_body_text": frozenset({"text_tsv", "digits_tsv"}),
+}
+
+
 def _strip_id_for_serial_table(table: str, row: dict) -> dict:
     """Drop the auto-allocated SERIAL ``id`` column on import.
 
@@ -1558,7 +1866,8 @@ def _strip_id_for_serial_table(table: str, row: dict) -> dict:
     with an existing destination row (forensic re-import case) or jump
     the destination's sequence forward by an unbounded amount. Letting
     Postgres allocate a fresh value is the safe default for these
-    tables; nothing depends on the id stability across instances.
+    tables. Only ``file_index`` ids are referred to, and those are
+    translated (:func:`_library_id_map`).
     """
     if table not in _SERIAL_PK_TABLES:
         return row
@@ -1628,7 +1937,34 @@ def _recount_imported_chats(meta, user_id: str) -> None:
 # LUM-1013: jsonb columns whose exported value is a Python list/dict. psycopg2 cannot adapt
 # those to jsonb on its own, so such a row was skipped on import (``source_refs``, before).
 _JSONB_IMPORT_COLUMNS: dict[str, frozenset[str]] = {
-    "web_messages": frozenset({"source_refs", "steps"}),
+    "web_messages": frozenset({"source_refs", "steps", "entity_refs", "cleaned"}),
+    "email_organize_log": frozenset({"reverse_token"}),
+    "email_classification_rule": frozenset({"match"}),
+    "signals": frozenset({"entities", "topics"}),
+    "memories": frozenset({"metadata"}),
+    "relevance_profiles": frozenset(
+        {
+            "tracked_locations",
+            "tracked_topics",
+            "tracked_entities",
+            "tracked_keywords",
+            "learned_topic_weights",
+            "learned_entity_weights",
+            "learned_category_weights",
+        }
+    ),
+    "review_decisions": frozenset({"payload"}),
+    "dedup_candidates": frozenset({"features"}),
+    "routines": frozenset({"steps"}),
+    "capture_attachments": frozenset({"metadata"}),
+    "sources": frozenset(
+        {
+            "organize_folder_categories",
+            "organize_label_categories",
+            "organize_category_since",
+            "organize_existing_at",
+        }
+    ),
 }
 
 
@@ -1675,29 +2011,67 @@ def _filter_ratings_for_import(meta, new_user_id: str, rows: list[dict]) -> tupl
     return kept, len(rows) - len(kept)
 
 
-def _insert_rows_for_table(
-    meta,
-    table: str,
-    rows: list[dict],
-    *,
-    on_conflict: bool,
-) -> tuple[int, int]:
-    """Bulk-insert ``rows`` into ``table``.
+def _filter_mailbox_rows_for_import(
+    meta, new_user_id: str, table: str, rows: list[dict]
+) -> tuple[list[dict], int]:
+    """Keep only rows about the new member's own mailboxes. A changed archive could name
+    another member's mailbox and mail, and later moves would run its token there.
+    Returns ``(kept, dropped_count)``."""
+    found = meta.fetch_all(
+        # SCOPE-EXEMPT: owner-keyed read of the new member's own just-imported sources.
+        "SELECT id::text AS id FROM sources WHERE user_id = %s",
+        (new_user_id,),
+    )
+    own = {f["id"] for f in found or []}
+    kept = []
+    for r in rows:
+        source_id = str(r.get("source_id"))
+        url = str(r.get("signal_url"))
+        if source_id in own and (
+            table != "email_organize_log" or url.startswith(f"imap://{source_id}/")
+        ):
+            kept.append({**r, "user_id": new_user_id})
+    return kept, len(rows) - len(kept)
 
-    Returns ``(inserted_count, conflict_skipped_count)``. ``inserted +
-    skipped`` is at most ``len(rows)``; rows with malformed column
-    names (defence-in-depth — should be impossible from a manifest-shaped
-    archive) are silently skipped without counting toward either bucket.
+
+def _null_unimported_projects(meta, new_user_id: str, rows: list[dict]) -> None:
+    """Keep a chat's ``project_id`` only when that project row was inserted by this import.
+
+    Another member's shared project is not in the archive, and a project row that failed its
+    own CHECK is not there either; a dangling id would abort the import with an FK error.
+    """
+    wanted = {str(r["project_id"]) for r in rows if r.get("project_id")}
+    if not wanted:
+        return
+    found = meta.fetch_all(
+        # SCOPE-EXEMPT: owner-keyed read of the new member's own just-imported projects.
+        "SELECT project_id::text AS pid FROM projects WHERE user_id = %s",
+        (new_user_id,),
+    )
+    present = {str(f["pid"]) for f in found or []}
+    for r in rows:
+        if r.get("project_id") and str(r["project_id"]) not in present:
+            r["project_id"] = None
+
+
+def _insert_rows_for_table(meta, table: str, rows: list[dict]) -> tuple[int, int]:
+    """Insert ``rows`` into ``table``; return ``(inserted_count, not_imported_count)``.
+
+    A plain ``INSERT``, so a row that is already there counts as not imported.
     """
     inserted = 0
     skipped = 0
+    kinds: set[str] = set()
     for raw in rows:
         row = _strip_id_for_serial_table(table, raw)
+        dropped = _IMPORT_DROPPED_COLUMNS.get(table, frozenset())
+        row = {k: v for k, v in row.items() if k not in dropped}
         if not row:
             continue
         cols = list(row.keys())
         if not all(_COL_RE.match(c) for c in cols):
-            _log.warning("import: skipping row with invalid column in %s", table)
+            skipped += 1
+            kinds.add("invalid column name")
             continue
         col_list = ", ".join(cols)
         placeholders = ", ".join(["%s"] * len(cols))
@@ -1708,8 +2082,6 @@ def _insert_rows_for_table(
             Json(row[c]) if c in jsonb_cols and row[c] is not None else row[c] for c in cols
         )
         sql = f"INSERT INTO {table} ({col_list}) VALUES ({placeholders})"  # noqa: S608
-        if on_conflict:
-            sql += " ON CONFLICT DO NOTHING"
         try:
             # One savepoint per row (LUM-1018): Postgres aborts the whole transaction on
             # any statement error, so a row that breaks a CHECK (an oversize
@@ -1723,10 +2095,180 @@ def _insert_rows_for_table(
             else:
                 meta.execute(sql, values)
             inserted += 1
-        except Exception:
+        except Exception as exc:
             skipped += 1
-            _log.debug("import: insert failed for %s row (likely conflict)", table)
+            kinds.add(type(exc).__name__)
+    if skipped:
+        # No row content: the database's message can quote it.
+        _log.warning(
+            "import: %d %s row(s) not imported (%s)", skipped, table, ", ".join(sorted(kinds))
+        )
     return inserted, skipped
+
+
+def _give_imported_paths(
+    rows: list[dict], exporting_user_id: str, new_user_id: str
+) -> dict[str, str]:
+    """Give each document from disk a path no folder contains; return ``old -> new``.
+
+    Under its old path a folder check or a prune would take it for a file that is gone, or
+    for one that belongs to whoever has a file there now. Paperless and mail documents keep
+    their path. The new member's id is part of the path, so that two imports of the same
+    number and name never share one.
+    """
+    from services.documents import UPLOAD_ID_PREFIX
+
+    from services import external_document_index as ext_index
+
+    paths: dict[str, str] = {}
+    for r in rows:
+        old = r.get("file_path")
+        if r.get("published_from") is not None or not isinstance(old, str) or not old:
+            continue
+        if ext_index.is_external_path(old):
+            continue
+        name = Path(old).name
+        # An upload is stored as <uploads>/<member>/<32 hex>_<name>.
+        if Path(old).parent.name in (exporting_user_id, "default"):
+            m = UPLOAD_ID_PREFIX.match(name)
+            name = name[m.end() :] if m else name
+        paths[old] = f"{ext_index.IMPORTED_SCHEME}{new_user_id}/{r['id']}/{name}"
+    originals = {r["id"]: r.get("file_path") for r in rows if r.get("published_from") is None}
+    for r in rows:
+        source = r.get("published_from")
+        if source is None:
+            old = r.get("file_path")
+        else:
+            old = originals.get(source) if type(source) is int else None
+        if isinstance(old, str) and old in paths:
+            r["file_path"] = paths[old]
+    return paths
+
+
+def _originals_first(rows: list[dict]) -> list[dict]:
+    """A shared copy points at its original (``published_from``), which must be in first."""
+    return sorted(rows, key=lambda r: r.get("published_from") is not None)
+
+
+def _library_id_map(meta, new_user_id: str, rows: list[dict]) -> dict[int, int]:
+    """``archive id -> new id`` for the originals in ``rows``, matched by ``file_path``."""
+    found = meta.fetch_all(
+        # SCOPE-EXEMPT: owner-keyed read of the new member's own just-imported documents.
+        "SELECT id, file_path FROM file_index WHERE user_id = %s AND published_from IS NULL",
+        (new_user_id,),
+    )
+    new_ids = {f["file_path"]: f["id"] for f in found or []}
+    return {
+        r["id"]: new_ids[r["file_path"]]
+        for r in rows
+        if r.get("published_from") is None
+        and isinstance(r.get("file_path"), str)
+        and r["file_path"] in new_ids
+    }
+
+
+def _insert_library(
+    meta, new_user_id: str, rows: list[dict]
+) -> tuple[int, int, dict[int, int], set[int]]:
+    """Insert ``file_index`` rows; return ``(inserted, not_imported, archive id -> new id,
+    archive ids of the originals whose shared copy is in)``.
+
+    Originals first, then the shared copies under their original's new number. A copy
+    whose original is not there is not imported: no link beats a link to somebody else's
+    document.
+    """
+    originals = [r for r in rows if r.get("published_from") is None]
+    copies = [r for r in rows if r.get("published_from") is not None]
+    inserted, skipped = _insert_rows_for_table(meta, "file_index", originals)
+    ids = _library_id_map(meta, new_user_id, originals)
+    linked = [
+        {**r, "published_from": ids[r["published_from"]]}
+        for r in copies
+        if type(r["published_from"]) is int and r["published_from"] in ids
+    ]
+    more, more_skipped = _insert_rows_for_table(meta, "file_index", linked)
+    # A chat source may name the copy, so the copies need their new numbers too.
+    found = meta.fetch_all(
+        # SCOPE-EXEMPT: as above.
+        "SELECT id, published_from, scope FROM file_index "
+        "WHERE user_id = %s AND published_from IS NOT NULL",
+        (new_user_id,),
+    )
+    new_ids = {(f["published_from"], f["scope"]): f["id"] for f in found or []}
+    old_ids = {new: old for old, new in ids.items()}
+    shared: set[int] = set()
+    for r in linked:
+        key = (r["published_from"], r.get("scope"))
+        if key in new_ids:
+            ids[r.get("id")] = new_ids[key]
+            shared.add(old_ids[r["published_from"]])
+    skipped += more_skipped + len(copies) - len(linked)
+    return inserted + more, skipped, ids, shared
+
+
+def _translate_source_refs(
+    rows: list[dict], library_ids: dict[int, int], paths: dict[str, str]
+) -> None:
+    """Point each chat source at the document's new number and path, or at no document."""
+    for row in rows:
+        for ref in row.get("source_refs") or []:
+            if not isinstance(ref, dict):
+                continue
+            if isinstance(ref.get("file_path"), str) and ref["file_path"] in paths:
+                ref["file_path"] = paths[ref["file_path"]]
+            if ref.get("document_id") is not None or "household" in ref:
+                number = ref.get("document_id")
+                ref["document_id"] = library_ids.get(number) if type(number) is int else None
+                if ref["document_id"] is None:
+                    # Or a later read would link another document the reader sees at this path.
+                    ref.pop("household", None)
+
+
+def _import_graph_node(gs, node: dict, new_user_id: str, paths: dict[str, str]) -> bool:
+    """MERGE one archived graph node for the new member; ``False`` when it was not written."""
+    props = dict(node.get("properties") or {})
+    props["user_id"] = new_user_id
+    props["lumogis_id"] = node.get("lumogis_id")
+    labels = node.get("labels") or ["Node"]
+    if not _safe_graph_names(labels, props):
+        _log.warning("import: graph node with an unsafe name skipped")
+        return False
+    if "Document" in labels:  # keyed by its path
+        for key in ("lumogis_id", "file_path"):
+            if isinstance(props.get(key), str) and props[key] in paths:
+                props[key] = paths[props[key]]
+    try:
+        gs.create_node(labels=labels, properties=props)
+    except Exception:
+        _log.debug("import: falkor node create failed")
+        return False
+    return True
+
+
+def _embed_imported_memories(meta, new_user_id: str, *, embedder, vs) -> int:
+    """Make the new member's memories searchable again; return how many are not."""
+    rows = meta.fetch_all(
+        # SCOPE-EXEMPT: owner-keyed read of the new member's own just-imported memories.
+        "SELECT id, bank, content FROM memories WHERE user_id = %s",
+        (new_user_id,),
+    )
+    failed = in_a_row = 0
+    for r in rows or []:
+        # After three failures in a row the model is taken to be down: a hanging one must
+        # not hold the import for one timeout per memory.
+        if in_a_row < 3 and memories.embed_memory(
+            r["id"],
+            user_id=new_user_id,
+            bank=r["bank"],
+            content=r["content"],
+            embedder=embedder,
+            vs=vs,
+        ):
+            in_a_row = 0
+        else:
+            failed += 1
+            in_a_row += 1
+    return failed
 
 
 def _import_user_impl(
@@ -1758,6 +2300,12 @@ def _import_user_impl(
     falkor_nodes_imported = 0
     falkor_edges_imported = 0
     falkor_external_skipped = 0
+    library_ids: dict[int, int] = {}
+    shared_documents: set[int] = set()
+    document_paths: dict[str, str] = {}
+    memories_imported = 0
+    refused_passages = 0
+    refusal_kinds: set[str] = set()
 
     try:
         with zipfile.ZipFile(archive_path) as zf:
@@ -1862,6 +2410,8 @@ def _import_user_impl(
                     new_user_id = new_user.id
 
                     for table in _USER_EXPORT_TABLES:
+                        if table in _EXPORT_ONLY_TABLES:
+                            continue
                         entry = f"postgres/{table}.json"
                         if entry not in archive_names:
                             continue
@@ -1875,35 +2425,54 @@ def _import_user_impl(
                         # instance (where the original UUID does not
                         # exist as a `users` row).
                         for row in rows:
-                            if "user_id" in row:
-                                row["user_id"] = new_user_id
+                            row["user_id"] = new_user_id
                             if (
                                 table == "capture_attachments"
                                 and "storage_key" in row
                                 and row["storage_key"] is not None
                             ):
+                                # Whatever folder the row names, it is the new member's now:
+                                # an edited archive could name another member's.
                                 old_key = str(row["storage_key"])
-                                from_user = str(manifest.exporting_user_id)
-                                prefix = f"{from_user}/"
-                                if old_key.startswith(prefix):
-                                    row["storage_key"] = f"{new_user_id}/" + old_key[len(prefix) :]
-                                elif "/" not in old_key:
-                                    row["storage_key"] = f"{new_user_id}/{old_key}"
-                        on_conflict = table not in _PARENT_TABLE_NAMES
+                                leaf = old_key.split("/", 1)[-1]
+                                row["storage_key"] = f"{new_user_id}/{leaf}"
+                        rows = _originals_first(rows)
+                        dropped = 0
+                        if table == "file_index":
+                            # A row without a number (an edited archive) can't be named.
+                            numbered = [r for r in rows if type(r.get("id")) is int]
+                            dropped, rows = len(rows) - len(numbered), numbered
+                            document_paths = _give_imported_paths(
+                                rows, str(manifest.exporting_user_id), new_user_id
+                            )
+                        if table == "entity_relations":
+                            for row in rows:
+                                if row.get("evidence_type") == "DOCUMENT":
+                                    old = row.get("evidence_id")
+                                    if isinstance(old, str):
+                                        row["evidence_id"] = document_paths.get(old, old)
                         if table == "web_messages":
                             _sort_web_messages_for_import(rows)
                             _assign_import_parents(rows)
-                        dropped = 0
+                            _translate_source_refs(rows, library_ids, document_paths)
+                        if table == "web_conversations":
+                            _null_unimported_projects(meta, new_user_id, rows)
+                        if rows and table in ("email_mailbox_folder", "email_organize_log"):
+                            rows, dropped = _filter_mailbox_rows_for_import(
+                                meta, new_user_id, table, rows
+                            )
                         if table == "web_message_ratings":
                             rows, dropped = _filter_ratings_for_import(meta, new_user_id, rows)
-                        inserted, skipped = _insert_rows_for_table(
-                            meta,
-                            table,
-                            rows,
-                            on_conflict=on_conflict,
-                        )
+                        if table == "file_index":
+                            inserted, skipped, library_ids, shared_documents = _insert_library(
+                                meta, new_user_id, rows
+                            )
+                        else:
+                            inserted, skipped = _insert_rows_for_table(meta, table, rows)
                         if table == "web_messages":
                             _recount_imported_chats(meta, new_user_id)
+                        if table == "memories":
+                            memories_imported = inserted
                         sections_imported.append(
                             SectionSummary(
                                 name=entry,
@@ -1943,47 +2512,96 @@ def _import_user_impl(
                     )
                 )
 
-            # Qdrant — outside the transaction (different backend).
-            for entry in [n for n in archive_names if n.startswith("qdrant/")]:
-                coll = entry[len("qdrant/") : -len(".json")]
+            originals = sum(
+                1
+                for n in archive_names
+                if n.startswith("documents/files/") and not n.endswith("/index.json")
+            )
+            if originals:
+                receipt_warnings.append(f"document_files_not_restored:{originals}")
+
+            if memories_imported:
                 try:
-                    points = json.loads(zf.read(entry))
-                except Exception:
-                    _log.exception("import: failed to read %s", entry)
-                    continue
-                inserted_pts = 0
-                for pt in points:
-                    payload = pt.get("payload") or {}
-                    payload["user_id"] = new_user_id
-                    text = payload.get("text", "")
-                    vec: list[float] | None = None
-                    if text and coll == "documents":
-                        try:
-                            vec = embedder.embed(text)
-                        except Exception:
-                            qdrant_zero_vector_count += 1
+                    unsearchable = _embed_imported_memories(
+                        meta, new_user_id, embedder=embedder, vs=vs
+                    )
+                except Exception as exc:  # the account is committed: finish the import
+                    _log.warning("import: memories not embedded (%s)", type(exc).__name__)
+                    unsearchable = memories_imported
+                if unsearchable:
+                    receipt_warnings.append(f"memories_not_searchable:{unsearchable}")
+
+            # Qdrant — outside the transaction (different backend).
+            # The archive can carry text of a removed source, so the sweep looks again.
+            with document_purge.look_at_points_afterwards():
+                for entry in [n for n in archive_names if n.startswith("qdrant/")]:
+                    coll = entry[len("qdrant/") : -len(".json")]
+                    try:
+                        points = json.loads(zf.read(entry))
+                    except Exception:
+                        _log.exception("import: failed to read %s", entry)
+                        continue
+                    inserted_pts = 0
+                    for pt in points:
+                        payload = pt.get("payload") or {}
+                        payload["user_id"] = new_user_id
+                        # The archive's mark is for a vector that is not restored.
+                        payload["embed_space"] = ""
+                        point_id = pt["id"]
+                        if coll == "documents":
+                            # A new id: under the old one this would overwrite the passages of a
+                            # member who still has them here (documents have no parent collision).
+                            point_id = str(
+                                uuid.uuid5(uuid.NAMESPACE_URL, f"{new_user_id}::{point_id}")
+                            )
+                            old = payload.get("file_path")
+                            if isinstance(old, str):
+                                payload["file_path"] = document_paths.get(old, old)
+                            # A shared passage is found by its document's number. Without the
+                            # shared copy's row nobody could stop sharing it.
+                            number = payload.get("published_from")
+                            if number is not None:
+                                if type(number) is not int or number not in shared_documents:
+                                    continue
+                                payload["published_from"] = library_ids[number]
+                        text = payload.get("text", "")
+                        vec: list[float] | None = None
+                        if text and coll == "documents":
+                            try:
+                                vec = embedder.embed(text)
+                            except Exception:
+                                qdrant_zero_vector_count += 1
+                                try:
+                                    vec = [0.0] * embedder.vector_size
+                                except Exception:
+                                    vec = [0.0] * 768
+                        if vec is None:
                             try:
                                 vec = [0.0] * embedder.vector_size
                             except Exception:
                                 vec = [0.0] * 768
-                    if vec is None:
+                            qdrant_zero_vector_count += 1
                         try:
-                            vec = [0.0] * embedder.vector_size
-                        except Exception:
-                            vec = [0.0] * 768
-                        qdrant_zero_vector_count += 1
-                    try:
-                        vs.upsert(collection=coll, id=pt["id"], vector=vec, payload=payload)
-                        inserted_pts += 1
-                    except Exception:
-                        _log.debug("import: upsert failed for %s/%s", coll, pt.get("id"))
-                sections_imported.append(
-                    SectionSummary(
-                        name=entry,
-                        kind="qdrant",
-                        row_count=inserted_pts,
+                            vs.upsert(collection=coll, id=point_id, vector=vec, payload=payload)
+                            inserted_pts += 1
+                        except Exception as exc:
+                            refused_passages += 1
+                            refusal_kinds.add(type(exc).__name__)
+                    sections_imported.append(
+                        SectionSummary(
+                            name=entry,
+                            kind="qdrant",
+                            row_count=inserted_pts,
+                        )
                     )
+
+            if refused_passages:
+                _log.warning(
+                    "import: %d passage(s) not saved for search (%s)",
+                    refused_passages,
+                    ", ".join(sorted(refusal_kinds)),
                 )
+                receipt_warnings.append(f"passages_not_imported:{refused_passages}")
 
             # FalkorDB re-MERGE — best-effort (per-bank when present; else legacy personal).
             per_bank_nodes = sorted(
@@ -2005,17 +2623,8 @@ def _import_user_impl(
                     try:
                         nodes = json.loads(zf.read(nodes_entry))
                         for n in nodes:
-                            props = dict(n.get("properties") or {})
-                            props["user_id"] = new_user_id
-                            props["lumogis_id"] = n.get("lumogis_id")
-                            try:
-                                gs.create_node(
-                                    labels=n.get("labels") or ["Node"],
-                                    properties=props,
-                                )
+                            if _import_graph_node(gs, n, new_user_id, document_paths):
                                 falkor_nodes_imported += 1
-                            except Exception:
-                                _log.debug("import: falkor node create failed for bank %s", bank)
                     except Exception:
                         _log.exception("import: falkor nodes parse failed for bank %s", bank)
                     edges_entry = f"falkordb/{bank}/edges.json"
@@ -2037,17 +2646,8 @@ def _import_user_impl(
                     try:
                         nodes = json.loads(zf.read("falkordb/nodes.json"))
                         for n in nodes:
-                            props = dict(n.get("properties") or {})
-                            props["user_id"] = new_user_id
-                            props["lumogis_id"] = n.get("lumogis_id")
-                            try:
-                                gs.create_node(
-                                    labels=n.get("labels") or ["Node"],
-                                    properties=props,
-                                )
+                            if _import_graph_node(gs, n, new_user_id, document_paths):
                                 falkor_nodes_imported += 1
-                            except Exception:
-                                _log.debug("import: falkor node create failed")
                     except Exception:
                         _log.exception("import: falkor nodes parse failed")
                 if "falkordb/edges.json" in archive_names:

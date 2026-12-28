@@ -8,8 +8,7 @@
 # In a checkout:
 #   COMPOSE_FILE=docker-compose.yml:docker-compose.ghcr.yml docker compose up -d
 #
-# The default tag is `latest`, the head of public main (which only moves at
-# releases). Pin a release with LUMOGIS_VERSION=1.2.3 (no leading v); IMAGE_TAG is
+# The default tag is `latest`, the newest release. Pin a release with LUMOGIS_VERSION=1.2.3 (no leading v); IMAGE_TAG is
 # still read for one release, then removed.
 #
 # Compose v2 merge: `build: !reset null` drops the inherited build so Compose pulls,

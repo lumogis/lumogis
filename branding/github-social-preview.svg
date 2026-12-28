@@ -17,12 +17,9 @@
         <feMergeNode in="SourceGraphic"/>
       </feMerge>
     </filter>
-    <style type="text/css">
-      @import url("https://fonts.googleapis.com/css2?family=Syne:wght@700;800&amp;family=DM+Mono:wght@300&amp;display=swap");
-    </style>
   </defs>
   <rect width="1280" height="640" fill="#0D0D0F"/>
-  <g transform="translate(510 120) scale(2.6)">
+  <g transform="translate(512.6 107) scale(2.6)">
     <line x1="50" y1="50" x2="22" y2="24" stroke="#444444" stroke-width="2.5" stroke-linecap="round"/>
     <line x1="50" y1="50" x2="78" y2="28" stroke="#444444" stroke-width="2.5" stroke-linecap="round"/>
     <line x1="50" y1="50" x2="24" y2="72" stroke="#444444" stroke-width="2.5" stroke-linecap="round"/>
@@ -35,6 +32,6 @@
       <circle cx="50" cy="50" r="20" fill="url(#central)"/>
     </g>
   </g>
-  <text x="640" y="420" text-anchor="middle" font-family="Syne, system-ui, sans-serif" font-size="56" font-weight="800" fill="#FFFFFF" letter-spacing="-0.02em">Lumogis</text>
-  <text x="640" y="478" text-anchor="middle" font-family="&quot;DM Mono&quot;, ui-monospace, monospace" font-size="20" font-weight="300" fill="#888888" letter-spacing="0.01em">local ù private ù yours</text>
+  <text x="640" y="421" text-anchor="middle" font-family="Syne, system-ui, sans-serif" font-size="72" font-weight="800" fill="#FFFFFF" letter-spacing="-0.02em">Lumogis</text>
+  <text x="640" y="490" text-anchor="middle" font-family="&quot;Martian Mono&quot;, ui-monospace, monospace" font-size="28" font-weight="300" fill="#C9C9CF">A private AI for your household</text>
 </svg>

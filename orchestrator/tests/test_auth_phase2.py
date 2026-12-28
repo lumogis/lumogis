@@ -32,6 +32,7 @@ from pathlib import Path
 import jwt
 import pytest
 from fastapi.testclient import TestClient
+from tests._route_walk import _iter_api_routes
 
 # Register Phase-1 fakes + fixtures without importing fixture names (avoids F811 shadowing).
 pytest_plugins = ("tests.test_auth_phase1",)
@@ -194,8 +195,6 @@ _EXPECTED_ADMIN_PATHS: tuple[tuple[str, str], ...] = (
     ("GET", "/kg/settings"),
     ("POST", "/kg/settings"),
     ("DELETE", "/kg/settings/{key}"),
-    ("GET", "/graph/mgm"),
-    ("GET", "/graph/assets/{name}"),
     ("GET", "/kg/job-status"),
     ("POST", "/kg/trigger-weekly"),
     ("GET", "/kg/stop-entities"),
@@ -212,6 +211,7 @@ _EXPECTED_ADMIN_PATHS: tuple[tuple[str, str], ...] = (
     # LUM-970: the Data check, router-level dependency.
     ("GET", "/api/v1/admin/integrity"),
     ("GET", "/api/v1/admin/integrity/findings"),
+    ("GET", "/api/v1/admin/integrity/findings.csv"),
     ("POST", "/api/v1/admin/integrity/runs"),
     ("POST", "/api/v1/admin/integrity/findings/{finding_id}/actions/{action}"),
     ("GET", "/api/v1/admin/integrity/findings/{finding_id}/download"),
@@ -228,27 +228,6 @@ def _route_has_require_admin(route) -> bool:
             if getattr(sub, "call", None).__name__ == "require_admin":
                 return True
     return False
-
-
-def _iter_api_routes(app):
-    """Yield all :class:`APIRoute` instances, including under FastAPI
-    ``_IncludedRouter`` wrappers (route table flattening broke in newer
-    FastAPI — top-level ``app.routes`` no longer exposes nested paths)."""
-    from fastapi.routing import APIRoute
-    from fastapi.routing import APIRouter
-
-    def _walk(routes):
-        for route in routes:
-            if isinstance(route, APIRoute):
-                yield route
-            elif isinstance(route, APIRouter):
-                yield from _walk(route.routes)
-            elif type(route).__name__ == "_IncludedRouter":
-                yield from _walk(route.original_router.routes)
-            elif hasattr(route, "routes"):
-                yield from _walk(route.routes)
-
-    yield from _walk(app.routes)
 
 
 def test_every_admin_path_has_require_admin_dependency(users_store, auth_env):
@@ -285,7 +264,6 @@ def test_every_admin_path_has_require_admin_dependency(users_store, auth_env):
     "method,path",
     [
         ("GET", "/dashboard"),
-        ("GET", "/graph/assets/alpine-3.14.8.min.js"),
         ("POST", "/settings/restart"),
         ("GET", "/settings"),
         ("POST", "/backup"),
@@ -295,6 +273,7 @@ def test_every_admin_path_has_require_admin_dependency(users_store, auth_env):
         ("POST", "/api/v1/admin/users/x/password"),
         ("GET", "/api/v1/admin/integrity"),
         ("GET", "/api/v1/admin/integrity/findings"),
+        ("GET", "/api/v1/admin/integrity/findings.csv"),
         ("POST", "/api/v1/admin/integrity/runs"),
         ("POST", "/api/v1/admin/integrity/findings/1/actions/remove"),
         ("GET", "/api/v1/admin/integrity/findings/1/download"),
@@ -316,7 +295,6 @@ def test_admin_routes_return_401_when_unauthenticated(users_store, auth_env, met
     "method,path",
     [
         ("GET", "/dashboard"),
-        ("GET", "/graph/assets/alpine-3.14.8.min.js"),
         ("POST", "/settings/restart"),
         ("GET", "/settings"),
         ("POST", "/api/v1/admin/users"),
@@ -324,6 +302,7 @@ def test_admin_routes_return_401_when_unauthenticated(users_store, auth_env, met
         ("POST", "/api/v1/admin/users/x/password"),
         ("GET", "/api/v1/admin/integrity"),
         ("GET", "/api/v1/admin/integrity/findings"),
+        ("GET", "/api/v1/admin/integrity/findings.csv"),
         ("POST", "/api/v1/admin/integrity/runs"),
         ("POST", "/api/v1/admin/integrity/findings/1/actions/remove"),
         ("GET", "/api/v1/admin/integrity/findings/1/download"),
@@ -352,17 +331,6 @@ def test_dashboard_get_returns_200_for_admin(users_store, auth_env):
     assert resp.status_code == 200
 
 
-def test_graph_asset_returns_200_for_admin(users_store, auth_env):
-    """Sign-in on: an admin gets the vendored script, byte for byte (LUM-941)."""
-    from routes import admin as admin_routes
-
-    name = "alpine-3.14.8.min.js"
-    with _client(users_store) as client:
-        resp = client.get(f"/graph/assets/{name}", headers=_admin_headers(users_store))
-    assert resp.status_code == 200
-    assert resp.content == (admin_routes._GRAPH_VENDOR_DIR / name).read_bytes()
-
-
 def test_settings_get_returns_200_for_admin(users_store, auth_env):
     with _client(users_store) as client:
         resp = client.get("/settings", headers=_admin_headers(users_store))
@@ -378,27 +346,6 @@ def test_admin_routes_open_in_dev_mode(users_store, dev_env):
         # GET /dashboard is HTML; we just need a non-401/403.
         resp = client.get("/dashboard")
     assert resp.status_code == 200
-
-
-def test_graph_asset_served_in_dev_mode(users_store, dev_env):
-    """``AUTH_ENABLED=false``: the vendored graph scripts are served from disk (LUM-941).
-
-    No ``/graph/assets/../mgm`` case on purpose: httpx collapses dot segments
-    client-side, so that request is really ``GET /graph/mgm`` (legitimately 200).
-    ``%2e%2e%2f`` stays encoded and must 404.
-    """
-    import main
-    from routes import admin as admin_routes
-
-    name = "alpine-3.14.8.min.js"
-    with TestClient(main.app) as client:
-        resp = client.get(f"/graph/assets/{name}")
-        traversal = client.get("/graph/assets/%2e%2e%2fgraph_mgm.html")
-    assert resp.status_code == 200
-    assert resp.headers["content-type"].startswith("text/javascript")
-    assert resp.headers["cache-control"] == "max-age=31536000, immutable"
-    assert resp.content == (admin_routes._GRAPH_VENDOR_DIR / name).read_bytes()
-    assert traversal.status_code == 404
 
 
 # ---------------------------------------------------------------------------
@@ -579,7 +526,8 @@ def test_admin_users_delete_removes_target(users_store, auth_env):
             headers=_admin_headers(users_store),
         )
         assert resp.status_code == 200
-        assert resp.json() == {"ok": True}
+        assert resp.json()["ok"] is True
+        assert resp.json()["receipt"]["erased_user_id"] == target.id
         # Stay inside the context — TestClient.__exit__ runs the FastAPI
         # lifespan teardown which calls config.shutdown() and clears the
         # in-memory metadata-store override.

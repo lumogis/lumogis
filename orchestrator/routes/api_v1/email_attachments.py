@@ -58,6 +58,7 @@ from services.email_message_locate import organize_folder_for
 import config
 from services import email_attachment_staging as staging
 from services import email_attachments
+from services import upload_storage
 
 _log = logging.getLogger(__name__)
 
@@ -305,26 +306,22 @@ async def stage_attachment(request: Request, file: UploadFile = File(...)) -> St
     # Read with the per-attachment cap as a hard ceiling so a lying
     # Content-Length cannot make us buffer an unbounded upload.
     limit = email_attachments.max_attachment_bytes()
-    chunks: list[bytes] = []
-    total = 0
-    while True:
-        chunk = await file.read(_READ_CHUNK_BYTES)
-        if not chunk:
-            break
-        total += len(chunk)
-        if total > limit:
-            raise HTTPException(
-                status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                detail={"error": "attachment_too_large"},
-            )
-        chunks.append(chunk)
+    try:
+        content = await upload_storage.read_capped(
+            file, max_bytes=limit, chunk_bytes=_READ_CHUNK_BYTES
+        )
+    except upload_storage.UploadTooLarge:
+        raise HTTPException(
+            status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail={"error": "attachment_too_large"},
+        ) from None
 
     try:
         out = staging.stage(
             caller.user_id,
             file.filename or "",
             file.content_type or "application/octet-stream",
-            b"".join(chunks),
+            content,
         )
     except staging.AttachmentTooLargeError:
         raise HTTPException(

@@ -884,3 +884,220 @@ def test_checksum_skips_unusable_hashes_and_hand_managed_areas(env, monkeypatch)
         r.endswith(("empty.txt", "text.txt", "upper.txt", "edited.txt"))
         for r in res.checked_ok_refs
     )
+
+
+# ---------------------------------------------------------------------------
+# Shared text left behind by an earlier un-share
+# ---------------------------------------------------------------------------
+
+
+def _shared_chunks(env, path, source_id: int, prefix: str = "s", n: int = 3) -> list[str]:
+    ids = [f"{prefix}-{env.uid}-{i}" for i in range(n)]
+    for pid in ids:
+        env.vs.add(
+            "documents",
+            pid,
+            {
+                "user_id": env.uid,
+                "file_path": str(path),
+                "scope": "shared",
+                "published_from": source_id,
+            },
+        )
+    return ids
+
+
+def _private_chunk(env, path) -> str:
+    pid = f"private-{env.uid}"
+    env.vs.add("documents", pid, {"user_id": env.uid, "file_path": str(path), "scope": "personal"})
+    return pid
+
+
+def _shared_row(env, path, source_id: int) -> None:
+    env.pg.execute(
+        "INSERT INTO file_index (file_path, file_hash, file_type, chunk_count, user_id, scope, "
+        "published_from) VALUES (%s, 'h', 'txt', 3, %s, 'shared', %s)",
+        (str(path), env.uid, source_id),
+    )
+
+
+def _document_drafts(env) -> list:
+    return [d for d in checks.iter_vector_findings(checks.RunStats()) if d.user_id == env.uid]
+
+
+def _leftover_finding(env):
+    run = store.create_run("full", "admin", None)
+    store.upsert_findings(run, _document_drafts(env))
+    (finding,) = _mine(env, "vectors_orphaned")
+    return finding
+
+
+def test_leftover_shared_text_is_one_finding_per_document(env) -> None:
+    path, doc_id = _add_doc(env, "left.txt", chunk_count=1)
+    _private_chunk(env, path)
+    ids = _shared_chunks(env, path, doc_id)
+    (draft,) = _document_drafts(env)
+    assert draft.kind == "vectors_orphaned"
+    assert (draft.ref, draft.qdrant_point_id) == (f"qdrant:documents:{min(ids)}", min(ids))
+    assert draft.qdrant_collection == "documents" and draft.path == str(path)
+    assert draft.detail == {
+        "source": "file_index",
+        "source_id": str(path),
+        "shared_copy": True,
+        "published_from": doc_id,
+        "points": 3,
+    }
+
+
+def test_leftover_shared_text_is_found_without_any_row(env) -> None:
+    ids = _shared_chunks(env, env.uploads / "purged.txt", 987654)
+    (draft,) = _document_drafts(env)
+    assert draft.detail["points"] == len(ids) and draft.detail["shared_copy"] is True
+
+
+@pytest.mark.parametrize("case", ["same", "old_id", "other_path", "external", "in_flight"])
+def test_shared_text_that_is_still_shared_is_never_listed(env, case) -> None:
+    path, doc_id = _add_doc(env, "live.txt", chunk_count=1)
+    _private_chunk(env, path)
+    point_path, point_source = path, doc_id
+    if case == "same":
+        _shared_row(env, path, doc_id)
+    elif case == "old_id":  # a deleted member's row is its own source, its points not yet
+        _shared_row(env, path, doc_id)
+        env.pg.execute(
+            "UPDATE file_index SET published_from = id WHERE user_id = %s AND scope = 'shared'",
+            (env.uid,),
+        )
+    elif case == "other_path":  # no row at all for the points' path
+        _shared_row(env, path, doc_id)
+        point_path = env.uploads / "renamed.txt"
+    elif case == "external":
+        point_path = f"paperless://{env.uid}/9"
+    else:
+        point_path = env.uploads / "queued.txt"
+        _job(env, "ingest_upload", "running", str(point_path))
+    _shared_chunks(env, point_path, point_source)
+    assert [d for d in _document_drafts(env) if d.kind == "vectors_orphaned"] == []
+
+
+def test_remove_takes_all_leftover_shared_text_and_nothing_else(env) -> None:
+    path, doc_id = _add_doc(env, "left.txt", chunk_count=1)
+    private = _private_chunk(env, path)
+    _shared_chunks(env, path, doc_id)
+    # a chunk of another scope that names the same source is not shared text
+    env.vs.add(
+        "documents",
+        f"system-{env.uid}",
+        {
+            "user_id": env.uid,
+            "file_path": str(path),
+            "scope": "system",
+            "published_from": doc_id,
+        },
+    )
+    finding = _leftover_finding(env)
+
+    outcome = actions.apply_action(finding, "remove", "admin-1")
+
+    assert outcome.resolved
+    assert outcome.result == (
+        "The shared text was removed from search. The document itself was not changed."
+    )
+    assert set(env.vs.collections["documents"]) == {private, f"system-{env.uid}"}
+    assert env.pg.fetch_one("SELECT 1 AS x FROM file_index WHERE id = %s", (doc_id,))
+    assert env.pg.fetch_one("SELECT 1 AS x FROM audit_log WHERE id = %s", (outcome.audit_id,))
+    assert store.get_finding(finding["id"])["resolved_at"] is not None
+
+
+def test_remove_keeps_shared_text_of_another_source_on_the_same_path(env) -> None:
+    """The live copy's row has another path, so only its source id says it is live."""
+    _live, live_id = _add_doc(env, "live.txt", chunk_count=1)
+    _shared_row(env, _live, live_id)
+    path = env.uploads / "both.txt"
+    kept = _shared_chunks(env, path, live_id, prefix="kept")
+    _shared_chunks(env, path, 987654, prefix="dead")
+    finding = _leftover_finding(env)
+    assert finding["detail"]["published_from"] == 987654
+
+    actions.apply_action(finding, "remove", "admin-1")
+
+    assert set(env.vs.collections["documents"]) == set(kept)
+
+
+def test_remove_after_sharing_again_removes_nothing(env) -> None:
+    path, doc_id = _add_doc(env, "again.txt", chunk_count=1)
+    ids = _shared_chunks(env, path, doc_id)
+    finding = _leftover_finding(env)
+    _shared_row(env, path, doc_id)
+
+    with pytest.raises(actions.IntegrityActionError) as exc:
+        actions.apply_action(finding, "remove", "admin-1")
+
+    assert (exc.value.status, exc.value.error) == (409, "finding_resolved")
+    assert set(env.vs.collections["documents"]) == set(ids)
+
+
+def test_remove_looks_again_under_the_document_lock(env, monkeypatch) -> None:
+    """A share can finish between the re-check and the delete."""
+    import contextlib
+
+    path, doc_id = _add_doc(env, "race.txt", chunk_count=1)
+    ids = _shared_chunks(env, path, doc_id)
+    finding = _leftover_finding(env)
+    locked = []
+
+    @contextlib.contextmanager
+    def lock(document_id, *, required=False):
+        locked.append((document_id, required))
+        _shared_row(env, path, doc_id)
+        yield
+
+    monkeypatch.setattr("services.share_lock.share_document_lock", lock)
+    monkeypatch.setattr(actions, "share_document_lock", lock, raising=False)
+    with pytest.raises(actions.IntegrityActionError) as exc:
+        actions.apply_action(finding, "remove", "admin-1")
+    assert exc.value.status == 409 and locked == [(doc_id, True)]
+    assert set(env.vs.collections["documents"]) == set(ids)
+
+
+def test_remove_that_leaves_text_behind_keeps_the_finding_open(env, monkeypatch) -> None:
+    path, doc_id = _add_doc(env, "stuck.txt", chunk_count=1)
+    _shared_chunks(env, path, doc_id)
+    finding = _leftover_finding(env)
+    monkeypatch.setattr(env.vs, "delete_where", lambda *a: None)
+    with pytest.raises(actions.IntegrityActionError) as exc:
+        actions.apply_action(finding, "remove", "admin-1")
+    assert (exc.value.status, exc.value.error) == (502, "action_failed")
+    assert store.get_finding(finding["id"])["resolved_at"] is None
+
+
+@pytest.mark.parametrize("can_read_points", [True, False])
+def test_recheck_of_leftover_shared_text(env, monkeypatch, can_read_points) -> None:
+    path, doc_id = _add_doc(env, "re.txt", chunk_count=1)
+    _shared_chunks(env, path, doc_id)
+    finding = _leftover_finding(env)
+    if not can_read_points:
+        monkeypatch.setattr(env.vs, "retrieve_payloads", None)
+    assert checks.recheck_many([finding]) == {finding["id"]: True}
+    # a row found by id only: the fallback must carry published_from
+    _shared_row(env, env.uploads / "elsewhere.txt", doc_id)
+    assert checks.recheck_many([finding]) == {finding["id"]: False}
+
+
+@pytest.mark.parametrize("can_read_points", [True, False])
+def test_recheck_keeps_shared_text_that_was_only_partly_removed(
+    env, monkeypatch, can_read_points
+) -> None:
+    path, doc_id = _add_doc(env, "half.txt", chunk_count=1)
+    private = _private_chunk(env, path)
+    ids = _shared_chunks(env, path, doc_id)
+    finding = _leftover_finding(env)
+    if not can_read_points:
+        monkeypatch.setattr(env.vs, "retrieve_payloads", None)
+    # the point the finding is re-checked by is gone, two others are not
+    env.vs.delete("documents", finding["qdrant_point_id"])
+    assert checks.recheck_many([finding]) == {finding["id"]: True}
+    for pid in ids:
+        env.vs.delete("documents", pid)
+    assert checks.recheck_many([finding]) == {finding["id"]: False}
+    assert private in env.vs.collections["documents"]

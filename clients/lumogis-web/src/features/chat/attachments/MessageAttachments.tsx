@@ -29,7 +29,7 @@ export function MessageAttachments({ items }: { items: readonly MessageAttachmen
   return (
     <ul className="m-0 flex max-w-[85%] list-none flex-wrap justify-end gap-1.5 p-0" data-testid="message-attachments">
       {items.map((item) => {
-        const label = libraryLabel(item.library);
+        const label = libraryLabel(item.library, item.source);
         const href = item.library === "kept" && item.document_id !== null ? `/documents/${item.document_id}` : null;
         return (
           <li key={item.attachment_id} data-library={item.library} className="flex min-w-0 max-w-full flex-col items-end gap-0.5">
@@ -42,7 +42,7 @@ export function MessageAttachments({ items }: { items: readonly MessageAttachmen
                 <Name item={item} />
               </span>
             )}
-            {label !== null ? <span className="px-1 text-[0.7rem] text-muted-foreground">{label}</span> : null}
+            {label !== null ? <span className="px-1 text-xs text-muted-foreground">{label}</span> : null}
           </li>
         );
       })}

@@ -830,3 +830,25 @@ def test_replaying_a_create_of_an_old_failed_row_still_answers(ms):
     replay, code = captures.create_capture(ms, user_id=ME, body=body)
 
     assert (code, replay.status, replay.capture_id) == (200, "pending", created.capture_id)
+
+
+def test_switch_off_catches_up_when_the_copy_cannot_be_unshared(ms, embedder, vectors, monkeypatch):
+    """The index can go down between the point delete and ``unproject_note``."""
+    cap_id = _create(ms, text="private")
+    copy_id, _ = _share(ms, vectors, cap_id)
+    real = vectors.delete_where
+
+    def delete_where(collection, filter):
+        if any(c["key"] == "published_from" for c in filter["must"]):
+            raise ConnectionError("qdrant down")
+        real(collection, filter)
+
+    monkeypatch.setattr(vectors, "delete_where", delete_where)
+
+    assert _save(ms, cap_id, in_chat=False).state == "catching_up"
+    assert copy_id in ms.notes, "still shared"
+
+    monkeypatch.setattr(vectors, "delete_where", real)
+    _due(ms, cap_id)
+    assert capture_recall.sweep_recall_catch_up(ms) == 1
+    assert copy_id not in ms.notes

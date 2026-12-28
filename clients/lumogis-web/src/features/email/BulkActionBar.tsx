@@ -4,7 +4,7 @@
 // LUM-696: the bar that appears once something is selected.
 //
 // Presentational — it holds no selection state and issues no requests. There are
-// exactly TWO bulk data actions here, mark-done and snooze. `onDeselectAll` is
+// exactly TWO bulk triage actions here, mark-done and snooze, plus Move. `onDeselectAll` is
 // UI-only and deliberately named so: a prop called `onClear` sitting beside
 // `onDone`/`onSnooze` reads like a third mutating action, and the bulk *clear*
 // SQL exists only so undo can replay a "was untriaged" batch — it is never
@@ -12,6 +12,8 @@
 
 import { Button } from "@/components/ui/button";
 
+import type { CategoryItem } from "../../api/meEmailLabels";
+import { MoveMenu } from "./MoveMenu";
 import { SNOOZE_PRESETS } from "./triage";
 
 export interface BulkActionBarProps {
@@ -23,6 +25,9 @@ export interface BulkActionBarProps {
   onDeselectAll: () => void;
   snoozeOpen: boolean;
   onToggleSnooze: () => void;
+  /** Omit when none of the selected mail is the viewer's own. */
+  onMove?: (to: string) => void;
+  moveTargets?: CategoryItem[];
 }
 
 export function BulkActionBar({
@@ -33,6 +38,8 @@ export function BulkActionBar({
   onDeselectAll,
   snoozeOpen,
   onToggleSnooze,
+  onMove,
+  moveTargets = [],
 }: BulkActionBarProps): JSX.Element | null {
   if (count === 0) return null;
   return (
@@ -58,6 +65,9 @@ export function BulkActionBar({
       >
         Snooze
       </Button>
+      {onMove ? (
+        <MoveMenu taxonomy={moveTargets} disabled={busy} label="Move to…" onMove={onMove} />
+      ) : null}
       <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={onDeselectAll}>
         Clear selection
       </Button>

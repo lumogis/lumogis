@@ -6,7 +6,7 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { getModelDownload, parseModelDownload } from "../../src/api/setup";
+import { getModelDownload, getSmallModel, parseModelDownload } from "../../src/api/setup";
 
 const VALID = {
   state: "downloading",
@@ -75,5 +75,16 @@ describe("parseModelDownload", () => {
       "disk_full",
     );
     expect(parseModelDownload({ state: "failed", items: [], reason: "mystery" })?.reason).toBeNull();
+  });
+});
+
+describe("getSmallModel (LUM-1085)", () => {
+  it("is true only when the status says so", async () => {
+    respond(200, { needs_setup: true, small_model: true });
+    expect(await getSmallModel()).toBe(true);
+    respond(200, { needs_setup: true });
+    expect(await getSmallModel()).toBe(false);
+    respond(503, { small_model: true });
+    expect(await getSmallModel()).toBe(false);
   });
 });

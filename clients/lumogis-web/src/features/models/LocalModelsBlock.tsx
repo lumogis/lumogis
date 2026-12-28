@@ -10,15 +10,12 @@
 // and remove. Members cannot call discovery: they see the models they can use,
 // by name only.
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMemo, useState } from "react";
 
 import {
   deleteOllamaModel,
-  fetchActiveOllamaPullJob,
   fetchOllamaDiscovery,
-  fetchOllamaPullJob,
-  startOllamaPull,
   type OllamaDiscoveryResponse,
   type OllamaLocalModel,
 } from "../../api/adminOllama";
@@ -42,9 +39,10 @@ import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { Label } from "../../components/ui/label";
 import { describeError, type DescribedError } from "../../copy/errors";
+import { IS_STANDARD_LINE } from "../../copy/standardModel";
 import { fitBadge, formatGB } from "./fitWords";
-
-const DISCOVERY_QUERY_KEY = ["admin", "ollama-discovery"] as const;
+import { PullProgress } from "./PullProgress";
+import { DISCOVERY_QUERY_KEY, type ModelPull } from "./useModelPull";
 
 function modelBase(name: string | null | undefined): string {
   return name ? name.split(":")[0] : "";
@@ -56,6 +54,16 @@ function isSearchModel(name: string, embeddingModel: string | null | undefined):
 
 const bareTag = (t: string): string => (t.endsWith(":latest") ? t.slice(0, -":latest".length) : t);
 
+/** The name Lumogis gives an Ollama tag. */
+function aliasOf(name: string, disc: OllamaDiscoveryResponse): string | undefined {
+  return disc.alias_map[name] ?? disc.alias_map[bareTag(name)] ?? disc.alias_map[`${bareTag(name)}:latest`];
+}
+
+/** Background work runs on this model, so the server refuses to remove it. */
+function isStandardModel(name: string, disc: OllamaDiscoveryResponse | undefined): boolean {
+  return disc?.standard !== undefined && aliasOf(name, disc) === disc.standard.model_id;
+}
+
 /**
  * New chats start with this model now (discovery's `default_model`, fallback included).
  * The server clears a stored default on Remove; with none stored, new chats move to
@@ -64,8 +72,7 @@ const bareTag = (t: string): string => (t.endsWith(":latest") ? t.slice(0, -":la
 function isHouseholdDefault(name: string, disc: OllamaDiscoveryResponse | undefined): boolean {
   const def = disc?.default_model;
   if (!def) return false;
-  const alias = disc.alias_map[name] ?? disc.alias_map[bareTag(name)] ?? disc.alias_map[`${bareTag(name)}:latest`];
-  return bareTag(def) === bareTag(name) || alias === def;
+  return bareTag(def) === bareTag(name) || aliasOf(name, disc) === def;
 }
 
 function modelTitle(m: OllamaLocalModel): string {
@@ -77,8 +84,11 @@ function FitBadge({ fit }: { fit: OllamaLocalModel["fit"] }): JSX.Element | null
   return b ? <Badge variant={b.variant}>{b.text}</Badge> : null;
 }
 
-export function LocalModelsBlock({ isAdmin }: { isAdmin: boolean }): JSX.Element {
-  return isAdmin ? <AdminLocalModels /> : <MemberLocalModels />;
+type LocalModelsProps = { isAdmin: true; pull: ModelPull } | { isAdmin: false; pull?: never };
+
+/** `pull`: the page's shared download state. */
+export function LocalModelsBlock(props: LocalModelsProps): JSX.Element {
+  return props.isAdmin ? <AdminLocalModels pull={props.pull} /> : <MemberLocalModels />;
 }
 
 function MemberLocalModels(): JSX.Element {
@@ -109,15 +119,11 @@ function MemberLocalModels(): JSX.Element {
   );
 }
 
-function AdminLocalModels(): JSX.Element {
+function AdminLocalModels({ pull }: { pull: ModelPull }): JSX.Element {
   const { client } = useAuth();
-  const queryClient = useQueryClient();
   const [otherName, setOtherName] = useState("");
-  const [actionError, setActionError] = useState<DescribedError | null>(null);
-  const [pullWarning, setPullWarning] = useState<string | null>(null);
-  const [activeJobId, setActiveJobId] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<DescribedError | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<OllamaLocalModel | null>(null);
-  const terminalHandledRef = useRef<string | null>(null);
 
   const discovery = useQuery({
     queryKey: DISCOVERY_QUERY_KEY,
@@ -125,100 +131,30 @@ function AdminLocalModels(): JSX.Element {
     staleTime: 60_000,
   });
 
-  const refreshAfterChange = (): void => {
-    void queryClient.invalidateQueries({ queryKey: ["admin", "stack-status"] });
-    void queryClient.invalidateQueries({ queryKey: DISCOVERY_QUERY_KEY });
-    // The chat picker and "New chats start with" list the same models.
-    void queryClient.invalidateQueries({ queryKey: MODELS_QUERY_KEY });
-  };
-
-  const activePullOnMount = useQuery({
-    queryKey: ["admin", "ollama-pull-active"],
-    queryFn: () => fetchActiveOllamaPullJob(client),
-    staleTime: 0,
-  });
-
-  useEffect(() => {
-    const job = activePullOnMount.data?.job;
-    if (job && (job.status === "pending" || job.status === "running")) {
-      setActiveJobId(job.job_id);
-    }
-  }, [activePullOnMount.data]);
-
-  const pullJobQuery = useQuery({
-    queryKey: ["admin", "ollama-pull-job", activeJobId],
-    queryFn: () => fetchOllamaPullJob(client, activeJobId!),
-    enabled: activeJobId != null,
-    refetchInterval: (query) => {
-      const s = query.state.data?.status;
-      return s === "pending" || s === "running" ? 1500 : false;
-    },
-    refetchIntervalInBackground: true,
-  });
-
-  useEffect(() => {
-    const job = pullJobQuery.data;
-    if (!job) return;
-    if (job.status !== "succeeded" && job.status !== "failed") return;
-    if (terminalHandledRef.current === job.job_id) return;
-    terminalHandledRef.current = job.job_id;
-    if (job.status === "succeeded") {
-      setActionError(null);
-      const warning = job.qdrant_init_warning?.trim();
-      setPullWarning(warning ? warning : null);
-      refreshAfterChange();
-      setActiveJobId(null);
-      return;
-    }
-    setPullWarning(null);
-    // The job's own failure text is server text: admins get it under the plain sentence.
-    setActionError({
-      message: "Lumogis couldn't download that model. Try again.",
-      details: job.error_message?.trim() || null,
-      code: null,
-      status: null,
-    });
-    setActiveJobId(null);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- refreshAfterChange only invalidates queries
-  }, [pullJobQuery.data, queryClient]);
-
-  const pullM = useMutation({
-    mutationFn: (name: string) => startOllamaPull(client, name),
-    onMutate: () => {
-      setPullWarning(null);
-      terminalHandledRef.current = null;
-    },
-    onSuccess: (data) => {
-      setActionError(null);
-      setActiveJobId(data.job_id);
-    },
-    onError: (e) => {
-      setPullWarning(null);
-      setActionError(
-        describeError(e, {
-          action: "download that model",
-          statuses: { 409: "A model is already downloading. Wait for it to finish, then try again." },
-        }),
-      );
-    },
-  });
-
   const deleteM = useMutation({
     mutationFn: (name: string) => deleteOllamaModel(client, name),
     onSuccess: () => {
-      setActionError(null);
-      setPullWarning(null);
-      refreshAfterChange();
+      setDeleteError(null);
+      pull.clear();
+      pull.refreshModels();
     },
-    onError: (e) => setActionError(describeError(e, { action: "remove that model" })),
+    onError: (e) => {
+      pull.clear();
+      setDeleteError(describeError(e, { action: "remove that model", statuses: { 409: IS_STANDARD_LINE } }));
+      // The standard may have changed in another window.
+      pull.refreshModels();
+    },
   });
 
-  const pullJob = pullJobQuery.data;
-  const pullInFlight =
-    pullJob?.status === "pending" ||
-    pullJob?.status === "running" ||
-    (activeJobId != null && pullJobQuery.isPending);
-  const busy = pullM.isPending || deleteM.isPending || pullInFlight;
+  const startPull = (name: string): void => {
+    setDeleteError(null);
+    pull.start(name, "list");
+  };
+
+  // A download the standard model block started is shown there, not here.
+  const mine = pull.owner !== "standard";
+  const actionError = deleteError ?? (mine ? pull.error : null);
+  const busy = deleteM.isPending || pull.busy;
 
   const disc = discovery.data;
   const discoveryError = useMemo(
@@ -249,30 +185,13 @@ function AdminLocalModels(): JSX.Element {
         >
           <ErrorAlert error={discoveryError} className="mb-3" />
           <ErrorAlert error={actionError} className="mb-3" />
-          {pullWarning ? (
+          {mine && pull.warning ? (
             <p role="status" className="mb-3 text-sm text-destructive">
-              {pullWarning}
+              {pull.warning}
             </p>
           ) : null}
 
-          {pullInFlight && pullJob ? (
-            <div className="mb-3 max-w-sm" aria-busy="true">
-              <p className="mt-0 mb-1 text-sm">
-                Downloading {pullJob.model_name}
-                {pullJob.status_message ? ` — ${pullJob.status_message}` : ""}
-              </p>
-              {pullJob.progress_pct != null ? (
-                <progress
-                  value={pullJob.progress_pct}
-                  max={100}
-                  aria-label="Local AI download progress"
-                  className="h-2 w-full"
-                />
-              ) : (
-                <p className="m-0 text-sm text-muted-foreground">Preparing download…</p>
-              )}
-            </div>
-          ) : null}
+          {mine && pull.job ? <PullProgress job={pull.job} /> : null}
 
           {discovery.isPending ? (
             <LoadingPlaceholder label="Loading the models…">
@@ -299,16 +218,20 @@ function AdminLocalModels(): JSX.Element {
                     </span>
                   </span>
                   <FitBadge fit={m.fit} />
-                  <Button
-                    type="button"
-                    variant="destructive"
-                    size="sm"
-                    aria-label={`Remove ${modelTitle(m)}`}
-                    disabled={busy}
-                    onClick={() => setConfirmDelete(m)}
-                  >
-                    Remove
-                  </Button>
+                  {isStandardModel(m.name, disc) ? (
+                    <span className="text-xs text-muted-foreground">{IS_STANDARD_LINE}</span>
+                  ) : (
+                    <Button
+                      type="button"
+                      variant="destructive"
+                      size="sm"
+                      aria-label={`Remove ${modelTitle(m)}`}
+                      disabled={busy}
+                      onClick={() => setConfirmDelete(m)}
+                    >
+                      Remove
+                    </Button>
+                  )}
                 </li>
               ))}
             </ul>
@@ -335,7 +258,7 @@ function AdminLocalModels(): JSX.Element {
                     variant="outline"
                     aria-label={`Download ${s.display_name}`}
                     disabled={busy}
-                    onClick={() => pullM.mutate(s.name)}
+                    onClick={() => startPull(s.name)}
                   >
                     Download
                   </Button>
@@ -355,7 +278,7 @@ function AdminLocalModels(): JSX.Element {
                 disabled={busy}
               />
             </div>
-            <Button type="button" disabled={!other || busy} onClick={() => pullM.mutate(other)}>
+            <Button type="button" disabled={!other || busy} onClick={() => startPull(other)}>
               Download
             </Button>
           </div>

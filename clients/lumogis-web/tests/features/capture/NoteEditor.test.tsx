@@ -508,7 +508,7 @@ describe("links, tags and the chat switch", () => {
     await user.click(screen.getByRole("switch", { name: "Use in chat" }));
     await waitFor(() => expect(requestsOf(h, "PATCH", /srv-1$/)).toHaveLength(1));
     expect(requestsOf(h, "PATCH", /srv-1$/)[0]!.body).toEqual({ in_chat: false });
-    expect(screen.getByTestId("note-chat-helper").textContent).toMatch(/Chat won't use this note/);
+    expect(screen.getByTestId("note-chat-helper").textContent).toMatch(/^Chat won't draw on this note\./);
     await waitForStatus(/^Saved$/);
   });
 
@@ -942,6 +942,35 @@ describe("chrome", () => {
     await screen.findByTestId("capture-page");
     expect(document.querySelector(".lumogis-shell__bottom")).not.toBeNull();
   });
+
+  it("E51 in chat, the hint says Chat can draw on this note; the (i) beside Use in chat gives an example", async () => {
+    seedNote();
+    const user = userEvent.setup();
+    await openEditor();
+    expect(screen.getByTestId("note-chat-helper").textContent).toBe("Chat can draw on this note.");
+    await user.click(screen.getByRole("button", { name: "About Use in chat" }));
+    expect(await screen.findByText(/For example, ask/)).toBeInTheDocument();
+  });
+
+  it("E52 one frame holds the note and its controls, and the controls follow the text", async () => {
+    seedNote();
+    await openEditor();
+    const frame = screen.getByTestId("note-frame");
+    const inOrder = [
+      screen.getByLabelText("Title"),
+      noteBody(),
+      screen.getByRole("switch", { name: "Use in chat" }),
+      screen.getByRole("button", { name: "Checklist" }),
+    ];
+    for (const el of inOrder) expect(frame).toContainElement(el);
+    for (let i = 1; i < inOrder.length; i += 1) {
+      // DOCUMENT_POSITION_FOLLOWING: each control comes after the one before it.
+      expect(inOrder[i - 1]!.compareDocumentPosition(inOrder[i]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
+    // Nothing pushes the controls to the bottom of the window any more.
+    expect(screen.getByTestId("note-editor").className).not.toMatch(/min-h-\[70vh\]/);
+    expect(screen.getByTestId("note-chat-switch").parentElement!.className).not.toMatch(/mt-auto/);
+  });
 });
 
 describe("checklists and pinning (step 3)", () => {
@@ -1042,6 +1071,7 @@ describe("checklists and pinning (step 3)", () => {
     await renderThenOffline(h, ["/capture"]);
     await userEvent.setup().click(await screen.findByTestId("note-card"));
     await screen.findByTestId("note-editor-readonly");
+    expect(screen.getByTestId("note-frame")).toContainElement(screen.getByRole("switch", { name: "Use in chat" }));
     expect(screen.getByRole("button", { name: "Unpin" })).toBeDisabled();
     expect(screen.getByRole("checkbox", { name: "Tick milk" })).toHaveAttribute("aria-disabled", "true");
   });

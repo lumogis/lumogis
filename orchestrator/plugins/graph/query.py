@@ -4,4 +4,5 @@
 
 from graph.query import *  # noqa: F403
 from graph.query import _detect_entities_in_query  # noqa: F401
+from graph.query import _hidden_entity_ids  # noqa: F401
 from graph.query import select_context_entities  # noqa: F401

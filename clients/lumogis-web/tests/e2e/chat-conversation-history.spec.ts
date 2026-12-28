@@ -70,18 +70,17 @@ test.describe("LUM-994 saved chats (desktop)", () => {
     // `Reload` at /chat is a new chat (no redirect: nothing was open in this tab).
     const row = historyRow(page, chat.conversation_id);
     await expect(row).toBeVisible();
-    // VERIFY-PLAN: exact match — a substring also hits the row's "Rename/Share/Delete <title>" buttons.
+    // VERIFY-PLAN: exact match — a substring also hits the row's "Actions for <title>" button.
     await expect(row.getByRole("button", { name: title, exact: true })).toBeVisible();
     // Listed from its first message: no summary line has been made, and none is shown.
     await expect(row.locator("span.text-xs")).toHaveCount(0);
     await expect(page.getByTestId("conversation-sidebar").getByText("Today", { exact: true })).toBeVisible();
 
-    // The row's first button opens it (Rename, Pin, Share and Delete follow). On a desktop
-    // those four sit over the right half of the row and show on hover (LUM-1014 added Pin),
-    // so the title is clicked near its start, where a person clicks it, not at its centre.
+    // The row's first button opens it. LUM-1095: the row's one "⋯" (Actions) sits beside the
+    // title, not over it, so a click at the title's centre opens the chat.
     const open = row.getByRole("button").first();
     await open.scrollIntoViewIfNeeded();
-    await open.click({ position: { x: 12, y: 12 } });
+    await open.click();
     await expect(page).toHaveURL(new RegExp(`/chat/${chat.conversation_id}$`));
     const transcript = page.getByRole("region", { name: /conversation transcript/i });
     await expect(transcript.getByText("What did the roofer quote for the garage roof?")).toBeVisible();
@@ -129,6 +128,8 @@ test.describe("LUM-994 saved chats (desktop)", () => {
     const sheet = phone.getByRole("dialog", { name: "Chats" });
     const phoneRow = sheet.locator(`[data-conversation-id="${chat.conversation_id}"]`);
     await expect(phoneRow).toBeVisible();
+    // This tab has a mouse: hovering the row shows its "⋯" beside the title (LUM-1095), so a
+    // click at the title's centre opens the chat.
     await phoneRow.getByRole("button").first().click();
     await expect(phone).toHaveURL(new RegExp(`/chat/${chat.conversation_id}$`));
     await expect(
@@ -139,11 +140,17 @@ test.describe("LUM-994 saved chats (desktop)", () => {
     await page.bringToFront();
     const renamed = `${title} renamed`;
     const row = historyRow(page, chat.conversation_id);
-    await row.getByRole("button", { name: `Rename ${title}` }).click({ force: true });
+    await row.getByRole("button", { name: `Actions for ${title}` }).click();
+    await page.getByRole("menuitem", { name: "Rename" }).click();
     const field = page.getByRole("textbox", { name: "Chat title" });
     await field.fill(renamed);
+    // The new title shows before Core has saved it, so wait for the save: the other tab reads it from Core.
+    const saved = page.waitForResponse(
+      (r) => r.request().method() === "PUT" && r.url().endsWith(`/api/v1/conversations/${chat.conversation_id}`),
+    );
     await field.press("Enter");
     await expect(row.getByRole("button", { name: renamed, exact: true })).toBeVisible();
+    expect((await saved).ok()).toBe(true);
 
     await returnToTab(phone);
     await phone.getByRole("button", { name: "Chats" }).click();
@@ -154,7 +161,8 @@ test.describe("LUM-994 saved chats (desktop)", () => {
 
     // Delete on the desktop tab: gone from this list, and from the other tab's after focus.
     await page.bringToFront();
-    await row.getByRole("button", { name: `Delete ${renamed}` }).click({ force: true });
+    await row.getByRole("button", { name: `Actions for ${renamed}` }).click();
+    await page.getByRole("menuitem", { name: "Delete chat" }).click();
     await page.getByRole("alertdialog").getByRole("button", { name: "Delete chat" }).click();
     await expect(historyRow(page, chat.conversation_id)).toHaveCount(0);
 
@@ -175,7 +183,8 @@ test.describe("LUM-994 saved chats (desktop)", () => {
 
     const row = historyRow(page, chat.conversation_id);
     await expect(row).toBeVisible();
-    await row.getByRole("button", { name: `Delete ${title}` }).click({ force: true });
+    await row.getByRole("button", { name: `Actions for ${title}` }).click();
+    await page.getByRole("menuitem", { name: "Delete chat" }).click();
     await page.getByRole("alertdialog").getByRole("button", { name: "Delete chat" }).click();
 
     await expect(page).toHaveURL(/\/chat$/);

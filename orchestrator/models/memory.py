@@ -2,6 +2,7 @@
 # Copyright (C) 2026 Proptagon Pty Ltd
 from datetime import datetime
 from typing import Literal
+from typing import Optional
 
 from pydantic import BaseModel
 
@@ -21,6 +22,10 @@ class ContextHit(BaseModel):
     summary: str
     score: float
     scope: str = "personal"
+    # LUM-1102: "note_link" for a page read from a link saved in a note; ``host`` is
+    # the page's site (never a URL).
+    kind: Optional[str] = None
+    host: Optional[str] = None
 
 
 class DocumentContextHit(BaseModel):

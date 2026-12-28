@@ -15,7 +15,6 @@ export type PageWidth = "column" | "wide" | "full";
 /** Which page column a path gets. */
 export function pathToPageWidth(pathname: string): PageWidth {
   if (pathname === "/chat" || pathname.startsWith("/chat/")) return "full";
-  if (/^\/documents\/[^/]+\/chat\/?$/.test(pathname)) return "full";
   // Settings has its own menu beside the page, so it needs the menu's width on top.
   if (pathname === "/settings" || pathname.startsWith("/settings/")) return "wide";
   return "column";

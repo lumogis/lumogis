@@ -115,3 +115,9 @@ def test_one_click_is_case_and_whitespace_insensitive():
 @pytest.mark.parametrize("raw", ["", "<>", "))((", "not a uri at all", "<mailto:>", ","])
 def test_empty_and_garbage_headers_never_raise(raw):
     assert parse_list_unsubscribe(raw).is_empty()
+
+
+@pytest.mark.parametrize("char", ["%00", "%09", "%0B", "%1B", "%7F", "%C2%85", "%E2%80%A8"])
+def test_a_subject_with_a_control_character_counts_as_none(char):
+    out = parse_list_unsubscribe(f"<mailto:u@x.com?subject=stop{char}now>")
+    assert (out.mailto_addr, out.mailto_subject) == ("u@x.com", "")

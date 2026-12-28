@@ -21,6 +21,8 @@ class LLMProvider(Protocol):
         system: str | None = None,
         max_tokens: int = 4096,
         temperature: float | None = None,
+        response_schema: dict | None = None,
+        thinking: bool | None = None,
     ) -> LLMResponse:
         """Return one complete reply.
 
@@ -29,6 +31,14 @@ class LLMProvider(Protocol):
         models reject any value but their default with HTTP 400, so don't pass it on a path a
         cloud model can serve without checking. A wrapper must forward it only when it is not
         ``None``, so a provider written before this keyword still works.
+
+        ``response_schema=None`` likewise sends nothing. A JSON schema (LUM-975, built by
+        ``services.structured_output.schema_for``) asks a provider that can constrain its
+        reply to it to do so; an adapter that cannot constrain ignores it. A wrapper must
+        forward it only when it is not ``None``, and any new wrapper must forward it.
+
+        ``thinking=None`` leaves the model's own setting; ``False`` asks it not to think. A
+        wrapper forwards it only when it is not ``None``.
         """
         ...
 

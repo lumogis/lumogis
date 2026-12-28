@@ -11,10 +11,9 @@ returns ``None`` for every ``file_index`` query, so a ``read_file`` that skipped
 the visibility check would still look "denied" and pass. This fake **asserts**
 the SQL carries exactly the clause ``visible_filter`` builds for the caller, then
 filters rows with a Python model of that clause. It cannot execute SQL, so the
-statement itself is pinned by fragment assertions and proven once against a real
-Postgres at ``/verify-plan`` (``regexp_replace`` + ``ESCAPE '!'``; matrix row
-1.8.19 shows a literal-``%`` bug only a real driver exposes). No Postgres-backed
-unit fixture exists; an automated real-PG test stays optional-nightly.
+statement itself is pinned by fragment assertions and runs against a real Postgres in
+``tests/integration/test_document_search_live.py`` (LUM-173; a literal-``%`` bug is one
+only a real driver exposes).
 """
 
 from __future__ import annotations
@@ -66,7 +65,7 @@ class FileIndexStore:
     def _caller(self, query: str, params: tuple) -> str:
         q = _norm(query)
         for uid in self.allows_shared:
-            clause, _ = visible_filter(UserContext(user_id=uid))
+            clause, _ = visible_filter(UserContext(user_id=uid), qualifier=_qualifier(q))
             if _norm(clause) in q and uid in params:
                 return uid
         raise AssertionError(
@@ -105,28 +104,27 @@ class FileIndexStore:
             if self.raise_on_file_index:
                 raise self.raise_on_file_index
             me = self._caller(query, params)
-            pattern, limit = params[-2], params[-1]
-            # Undo the "!" escaping the code applies to LIKE metacharacters.
-            needle = _unescape(pattern[1:-1]).lower()
+            # The whole-word patterns carry one query word each ("% word %").
+            words = [p[2:-2].replace("\\", "") for p in params if _is_whole(p)]
             out = sorted(
-                {
-                    r["file_path"]
-                    for r in self.rows
-                    if self._visible(r, me) and needle in Path(r["file_path"]).name.lower()
-                }
+                (
+                    {**r, "id": i, "all_words": True}
+                    for i, r in enumerate(self.rows, 1)
+                    if self._visible(r, me)
+                    and all(w in Path(r["file_path"]).name.lower() for w in words)
+                ),
+                key=lambda r: r["file_path"],
             )
-            return [{"file_path": p} for p in out[:limit]]
+            return out[: params[-1]]
         return []
 
 
-def _unescape(escaped: str) -> str:
-    out, i = [], 0
-    while i < len(escaped):
-        if escaped[i] == "!" and i + 1 < len(escaped):
-            i += 1
-        out.append(escaped[i])
-        i += 1
-    return "".join(out)
+def _qualifier(sql: str) -> str:
+    return "fi" if "file_index fi " in sql else ""
+
+
+def _is_whole(param) -> bool:
+    return isinstance(param, str) and param.startswith("% ") and param.endswith(" %")
 
 
 @pytest.fixture
@@ -166,6 +164,22 @@ def test_read_file_owner_reads_own_indexed_file(store, library):
     f = _write(library, "a.txt", "hello A")
     store.add(f, A)
     assert _read(f, A)["content"] == "hello A"
+
+
+def test_read_file_reads_a_utf16_file_as_text(store, library):
+    """LUM-1188: what Windows saves as "Unicode"."""
+    f = library / "unicode.txt"
+    f.write_bytes("Garage code is 4711".encode("utf-16"))
+    store.add(f.resolve(), A)
+    assert _read(f.resolve(), A)["content"] == "Garage code is 4711"
+
+
+def test_read_file_gives_the_model_no_zero_characters(store, library):
+    """LUM-1188: a UTF-32 file has the same first two bytes as UTF-16."""
+    f = library / "wide.txt"
+    f.write_bytes("Garage code is 4711".encode("utf-32"))
+    store.add(f.resolve(), A)
+    assert _read(f.resolve(), A)["content"] == "Garage code is 4711"
 
 
 def test_read_file_shared_document_readable_by_member(store, library):
@@ -270,13 +284,27 @@ def test_fuzzy_filename_search_returns_only_visible_names(store):
     assert a_paths == ["/lib/report-a.pdf", "/lib/report-s.pdf"]
 
 
+def test_fuzzy_filename_search_names_an_upload_without_its_storage_id(store, monkeypatch, tmp_path):
+    from services.search import fuzzy_filename_search
+
+    hex_id = "ebeaf701535e4c0e9a3b2f1d0c9b8a7f"
+    up = (tmp_path / "uploads").resolve()
+    monkeypatch.setenv("LUMOGIS_UPLOADS_PATH", str(up))
+    path = f"{up}/{A}/{hex_id}_household-insurance.md"
+    store.add(path, A)
+    (hit,) = fuzzy_filename_search("insurance", user_id=A)
+    assert hit["name"] == "household-insurance.md"
+    assert hex_id in hit["path"]  # the raw path keeps the id on purpose
+
+
 def test_fuzzy_filename_search_escapes_like_wildcards(store):
     from services.search import fuzzy_filename_search
 
-    fuzzy_filename_search("50%_off!", user_id=A)
+    fuzzy_filename_search("50% off!", user_id=A)
     fuzzy_filename_search("a", user_id=A)
-    assert store.queries[0][1][-2] == "%50!%!_off!!%"
-    assert store.queries[1][1][-2] == "%a%"
+    assert "%50\\%%" in store.queries[0][1] and "%off%" in store.queries[0][1]
+    # A short word matches only at the start or end of a word of the name.
+    assert store.queries[1][1][:2] == ("% a%", "%a %")
 
 
 def test_fuzzy_filename_search_sql_shape(store):
@@ -284,14 +312,13 @@ def test_fuzzy_filename_search_sql_shape(store):
 
     fuzzy_filename_search("report", 7, user_id=B)
     sql, params = store.queries[0]
-    clause, cparams = visible_filter(UserContext(user_id=B))
+    clause, cparams = visible_filter(UserContext(user_id=B), qualifier="fi")
     n = _norm(sql)
-    assert "regexp_replace(file_path, '^.*/', '') ILIKE %s ESCAPE '!'" in n
-    assert "SELECT DISTINCT file_path" in n
-    assert "ORDER BY file_path" in n
-    assert "LIMIT %s" in n
+    assert "regexp_replace(fi.file_path, '^.*/', '')" in n  # the leaf, never the folder
     assert _norm(clause) in n
-    assert params == (*cparams, "%report%", 7)
+    assert "AND NOT (fi.published_from IS NOT NULL AND fi.user_id = %s)" in n
+    assert n.endswith("m.updated_at DESC, m.id DESC LIMIT %s")  # ranked before the limit
+    assert params == ("%report%", "% report %", *cparams, B, 7)
 
 
 def test_fuzzy_filename_search_empty_query_returns_nothing(store):

@@ -8,14 +8,26 @@
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ApiClient } from "../../../src/api/client";
+import type { ConversationSearchHit } from "../../../src/api/conversations";
 import { AccessTokenStore } from "../../../src/api/tokens";
 import { Sheet, SheetContent, SheetTitle } from "../../../src/components/ui/sheet";
 import { ChatListPanel, ConversationSidebar, subtitleFor } from "../../../src/features/chat/ConversationSidebar";
 import { groupConversationByEndedAt } from "../../../src/features/chat/conversationGroups";
+
+
+/**
+ * LUM-1095: with a mouse, a row's actions sit in one "⋯" menu beside the title. Open it for
+ * `title` and pick `item`.
+ */
+async function rowAction(user: ReturnType<typeof userEvent.setup>, title: string, item: string): Promise<void> {
+  await user.click(await screen.findByRole("button", { name: `Actions for ${title}` }));
+  await user.click(await screen.findByRole("menuitem", { name: item }));
+}
 
 describe("groupConversationByEndedAt", () => {
   const now = new Date("2026-06-01T15:00:00Z").getTime();
@@ -184,12 +196,12 @@ describe("ConversationSidebar", () => {
     const mine = row(A, { title: "My roof chat" });
     const shared = row(B, { title: "Anna's roof chat", is_owner: false, share_status: "shared" });
     renderSidebar(setup([{ conversations: [mine] }], undefined, [{ conversations: [shared] }]));
-    expect(await screen.findByRole("button", { name: "Delete My roof chat" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Share My roof chat" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Rename My roof chat" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Delete Anna's roof chat" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Share Anna's roof chat" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Rename Anna's roof chat" })).toBeNull();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Actions for My roof chat" }));
+    for (const name of ["Share with household", "Rename", "Delete chat"]) {
+      expect(await screen.findByRole("menuitem", { name })).toBeInTheDocument();
+    }
+    expect(screen.queryByRole("button", { name: "Actions for Anna's roof chat" })).toBeNull();
   });
 });
 
@@ -204,7 +216,7 @@ describe("ConversationSidebar rename", () => {
       req.method === "PUT" ? pending : undefined,
     );
     renderSidebar(ctx);
-    await user.click(await screen.findByRole("button", { name: "Rename Old name" }));
+    await rowAction(user, "Old name", "Rename");
     const field = screen.getByRole("textbox", { name: "Chat title" });
     expect(field).toHaveValue("Old name");
     await user.clear(field);
@@ -225,7 +237,7 @@ describe("ConversationSidebar rename", () => {
     const user = userEvent.setup();
     const ctx = setup([{ conversations: [row(A, { title: "Keep me" })] }]);
     renderSidebar(ctx);
-    await user.click(await screen.findByRole("button", { name: "Rename Keep me" }));
+    await rowAction(user, "Keep me", "Rename");
     await user.type(screen.getByRole("textbox", { name: "Chat title" }), " changed");
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("textbox", { name: "Chat title" })).toBeNull();
@@ -247,20 +259,35 @@ describe("ConversationSidebar rename", () => {
         </Sheet>
       </QueryClientProvider>,
     );
-    await user.click(await screen.findByRole("button", { name: "Rename Keep me" }));
+    await rowAction(user, "Keep me", "Rename");
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("textbox", { name: "Chat title" })).toBeNull();
     expect(onOpenChange).not.toHaveBeenCalled();
     expect(screen.getByRole("dialog", { name: "Chats" })).toBeInTheDocument();
   });
 
+  it("Rename from a row's menu keeps focus in the title box after another menu was opened (LUM-1095)", async () => {
+    const user = userEvent.setup();
+    renderSidebar(setup([{ conversations: [row(A, { title: "First" }), row(B, { title: "Second" })] }]));
+    await user.click(await screen.findByRole("button", { name: "Actions for First" }));
+    await screen.findByRole("menuitem", { name: "Rename" });
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await rowAction(user, "Second", "Rename");
+    const field = await screen.findByRole("textbox", { name: "Chat title" });
+    await waitFor(() => expect(field).toHaveFocus());
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.getByRole("textbox", { name: "Chat title" })).toHaveFocus();
+  });
+
   it("an empty or unchanged title is not sent", async () => {
     const user = userEvent.setup();
     const ctx = setup([{ conversations: [row(A, { title: "Same" })] }]);
     renderSidebar(ctx);
-    await user.click(await screen.findByRole("button", { name: "Rename Same" }));
+    await rowAction(user, "Same", "Rename");
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Chat title" })).toHaveFocus());
     await user.keyboard("{Enter}");
-    await user.click(screen.getByRole("button", { name: "Rename Same" }));
+    await rowAction(user, "Same", "Rename");
     await user.clear(screen.getByRole("textbox", { name: "Chat title" }));
     await user.keyboard("{Enter}");
     expect(ctx.requests.some((r) => r.method === "PUT")).toBe(false);
@@ -277,7 +304,7 @@ describe("ConversationSidebar rename", () => {
       return undefined;
     });
     renderSidebar(ctx);
-    await user.click(await screen.findByRole("button", { name: "Rename Old name" }));
+    await rowAction(user, "Old name", "Rename");
     const field = screen.getByRole("textbox", { name: "Chat title" });
     await user.clear(field);
     holdListReads = true;
@@ -293,7 +320,7 @@ describe("ConversationSidebar rename", () => {
 async function answerDelete(user: ReturnType<typeof userEvent.setup>, button: "Delete chat" | "Cancel"): Promise<void> {
   const dialog = await screen.findByRole("alertdialog");
   expect(dialog).toHaveTextContent("Delete this chat?");
-  expect(dialog).toHaveTextContent("It is deleted for good, with its messages.");
+  expect(dialog).toHaveTextContent("It is deleted for good, with its messages and what Lumogis learned only from it.");
   await user.click(within(dialog).getByRole("button", { name: button }));
 }
 
@@ -304,7 +331,7 @@ describe("ConversationSidebar delete", () => {
       req.method === "DELETE" ? json(200, { deleted: true, conversation_id: A, partial: false }) : undefined,
     );
     const { onDeleted } = renderSidebar(ctx, { activeId: A });
-    await user.click(await screen.findByRole("button", { name: "Delete Doomed" }));
+    await rowAction(user, "Doomed", "Delete chat");
     await answerDelete(user, "Delete chat");
     await waitFor(() => expect(screen.queryByRole("button", { name: /^Doomed/ })).toBeNull());
     expect(screen.getByRole("button", { name: /^Stays/ })).toBeInTheDocument();
@@ -316,7 +343,7 @@ describe("ConversationSidebar delete", () => {
     const user = userEvent.setup();
     const ctx = setup([{ conversations: [row(A, { title: "Safe" })] }]);
     const { onDeleted } = renderSidebar(ctx);
-    await user.click(await screen.findByRole("button", { name: "Delete Safe" }));
+    await rowAction(user, "Safe", "Delete chat");
     await answerDelete(user, "Cancel");
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
     expect(ctx.requests.some((r) => r.method === "DELETE")).toBe(false);
@@ -330,7 +357,7 @@ describe("ConversationSidebar delete", () => {
       req.method === "DELETE" ? json(200, { deleted: false, conversation_id: C, partial: true }) : undefined,
     );
     renderSidebar(ctx);
-    await user.click(await screen.findByRole("button", { name: "Delete Roof repair quote" }));
+    await rowAction(user, "Roof repair quote", "Delete chat");
     await answerDelete(user, "Delete chat");
     expect(await screen.findByText(/Deletion incomplete — some copies may remain\. Tap to retry\./)).toBeTruthy();
   });
@@ -341,7 +368,7 @@ describe("ConversationSidebar delete", () => {
       req.method === "DELETE" ? json(500, { detail: "boom" }) : undefined,
     );
     const { onDeleted } = renderSidebar(ctx);
-    await user.click(await screen.findByRole("button", { name: "Delete Stuck" }));
+    await rowAction(user, "Stuck", "Delete chat");
     await answerDelete(user, "Delete chat");
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("Lumogis couldn't delete this chat.");
@@ -370,8 +397,8 @@ describe("ConversationSidebar pins (LUM-1014)", () => {
       (req) => (req.method === "PUT" ? json(200, row(req.path.split("/").pop()!)) : undefined),
     );
     renderSidebar(ctx);
-    await user.click(await screen.findByRole("button", { name: "Pin Plain chat" }));
-    await user.click(await screen.findByRole("button", { name: "Unpin Kept chat" }));
+    await rowAction(user, "Plain chat", "Pin");
+    await rowAction(user, "Kept chat", "Unpin");
     const puts = ctx.requests.filter((r) => r.method === "PUT").map((r) => r.body);
     expect(puts).toEqual([{ pinned: true }, { pinned: false }]);
   });
@@ -385,7 +412,10 @@ describe("ConversationSidebar pins (LUM-1014)", () => {
       ),
     );
     await screen.findByText("Shared one");
-    expect(screen.queryByRole("button", { name: /^Pin / })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Actions for Shared one" })).toBeNull();
+    await userEvent.setup().click(screen.getByRole("button", { name: "Actions for Summary only" }));
+    expect(await screen.findByRole("menuitem", { name: "Rename" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: /^Pin/ })).toBeNull();
   });
 
   it("a 409 too_many_pinned says why", async () => {
@@ -394,7 +424,7 @@ describe("ConversationSidebar pins (LUM-1014)", () => {
       req.method === "PUT" ? json(409, { detail: { error: "too_many_pinned" } }) : undefined,
     );
     renderSidebar(ctx);
-    await user.click(await screen.findByRole("button", { name: "Pin Plain chat" }));
+    await rowAction(user, "Plain chat", "Pin");
     expect(await screen.findByRole("alert")).toHaveTextContent("You can pin up to 50 chats. Unpin one first.");
   });
 });
@@ -426,6 +456,7 @@ describe("ConversationSidebar Chat options sheet (touch screens)", () => {
     const sheet = await openOptions(user, "Roof quote");
     expect(within(sheet).getAllByRole("button").map((b) => b.textContent)).toEqual([
       "Share with household",
+      "Move to project…",
       "Rename",
       "Pin",
       "Delete chat",
@@ -609,9 +640,15 @@ describe("ConversationSidebar sections (LUM-1048)", () => {
 describe("ChatListPanel (LUM-1048)", () => {
   function renderPanel(variant: "sidebar" | "drawer") {
     const ctx = setup([{ conversations: [row(A)] }]);
-    const handlers = { onNewChat: vi.fn(), onTemporaryChat: vi.fn(), onSearch: vi.fn(), onAccount: vi.fn(), onOpen: vi.fn() };
+    const handlers = {
+      onNewChat: vi.fn(),
+      onTemporaryChat: vi.fn(),
+      onSearchChange: vi.fn(),
+      onAccount: vi.fn(),
+      onOpen: vi.fn(),
+    };
     const panel = (
-      <ChatListPanel variant={variant} client={ctx.client} accountLabel="Anna" {...handlers} />
+      <ChatListPanel variant={variant} client={ctx.client} accountLabel="Anna" search={null} {...handlers} />
     );
     render(
       <QueryClientProvider client={ctx.qc}>
@@ -641,20 +678,135 @@ describe("ChatListPanel (LUM-1048)", () => {
     const pill = screen.getByRole("button", { name: "New chat" });
     expect(pill.className).toMatch(/rounded-full/);
     expect(list.compareDocumentPosition(pill) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: "Search" }));
-    expect(h.onSearch).toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Search chats" }));
+    expect(h.onSearchChange).toHaveBeenCalledWith("");
     await user.click(account);
     expect(h.onAccount).toHaveBeenCalled();
     await user.click(pill);
     expect(h.onNewChat).toHaveBeenCalled();
   });
 
-  it("sidebar: the New chat pill comes first, then Temporary chat, then the list; no Search, no avatar", async () => {
+  it("sidebar: the New chat pill comes first, then Temporary chat, then the list; a Search chats button beside it, no avatar", async () => {
     renderPanel("sidebar");
     const pill = await screen.findByRole("button", { name: "New chat" });
     const temp = screen.getByRole("button", { name: "Temporary chat" });
     expect(pill.compareDocumentPosition(temp) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Search" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Search chats" })).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Your account" })).toBeNull();
+  });
+});
+
+describe("ChatListPanel search (LUM-1049, W8)", () => {
+  function Panel({ variant }: { variant: "sidebar" | "drawer" }) {
+    const [search, setSearch] = useState<string | null>(null);
+    return (
+      <ChatListPanel
+        variant={variant}
+        client={ctx.client}
+        accountLabel="Anna"
+        search={search}
+        onSearchChange={setSearch}
+        onNewChat={vi.fn()}
+        onTemporaryChat={vi.fn()}
+        onOpen={vi.fn()}
+        onOpenResult={onOpenResult}
+      />
+    );
+  }
+  let ctx: ReturnType<typeof setup>;
+  let onOpenResult = vi.fn<(hit: ConversationSearchHit) => void>();
+
+  function mount(variant: "sidebar" | "drawer") {
+    onOpenResult = vi.fn<(hit: ConversationSearchHit) => void>();
+    ctx = setup([{ conversations: [row(A)] }], (req) =>
+      req.path === "/api/v1/conversations/search"
+        ? json(200, {
+            results: [
+              {
+                ...row(B, { title: "Roof quote" }),
+                is_owner: true,
+                share_status: "personal",
+                match: { field: "message", message_id: "m-1", role: "assistant", snippet: "the roofer said", highlights: [{ start: 4, end: 10 }], in_other_version: false },
+              },
+            ],
+            next_cursor: null,
+          })
+        : undefined,
+    );
+    const tree = (
+      <QueryClientProvider client={ctx.qc}>
+        {variant === "drawer" ? (
+          <Sheet open>
+            <SheetContent side="left">
+              <SheetTitle>Chats</SheetTitle>
+              <Panel variant="drawer" />
+            </SheetContent>
+          </Sheet>
+        ) : (
+          <Panel variant="sidebar" />
+        )}
+      </QueryClientProvider>
+    );
+    return render(tree);
+  }
+
+  for (const variant of ["drawer", "sidebar"] as const) {
+    it(`${variant}: the Search chats button opens the field, typing shows results instead of the list, Escape clears then closes`, async () => {
+      const user = userEvent.setup();
+      mount(variant);
+      await screen.findByRole("button", { name: /^Chat 1/ });
+      const toggle = screen.getByRole("button", { name: "Search chats" });
+      expect(toggle).toHaveAttribute("aria-pressed", "false");
+      await user.click(toggle);
+      const field = await screen.findByRole("searchbox", { name: "Words to find in your chats" });
+      expect(field).toHaveFocus();
+      expect(screen.getByRole("button", { name: "Search chats" })).toHaveAttribute("aria-pressed", "true");
+      await user.type(field, "roofer");
+      expect(await screen.findByRole("list", { name: "Matching chats" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Temporary chat" })).toBeNull();
+      expect(screen.queryByTestId("conversation-sidebar")).toBeNull();
+      await user.click(screen.getByRole("button", { name: /Roof quote/ }));
+      expect(onOpenResult).toHaveBeenCalledWith(expect.objectContaining({ conversation_id: B }));
+      await user.keyboard("{Escape}"); // focus is on the result button now: the field is untouched
+      await user.click(field);
+      await user.keyboard("{Escape}");
+      expect(field).toHaveValue("");
+      expect(await screen.findByRole("button", { name: "Temporary chat" })).toBeInTheDocument();
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("searchbox", { name: "Words to find in your chats" })).toBeNull();
+      expect(screen.getByRole("button", { name: /^Chat 1/ })).toBeInTheDocument();
+    });
+  }
+
+  it("Escape in the field is not passed on, so the drawer stays open", async () => {
+    const user = userEvent.setup();
+    mount("drawer");
+    await user.click(await screen.findByRole("button", { name: "Search chats" }));
+    const field = await screen.findByRole("searchbox", { name: "Words to find in your chats" });
+    await user.type(field, "x");
+    await user.keyboard("{Escape}");
+    await user.keyboard("{Escape}");
+    expect(screen.getByRole("dialog", { name: "Chats" })).toBeInTheDocument();
+  });
+
+  it("one letter shows the hint and sends no search; Close search closes the field", async () => {
+    const user = userEvent.setup();
+    mount("sidebar");
+    await user.click(await screen.findByRole("button", { name: "Search chats" }));
+    await user.type(await screen.findByRole("searchbox", { name: "Words to find in your chats" }), "r");
+    expect(screen.getByText("Type at least 2 letters.")).toBeInTheDocument();
+    await new Promise((r) => setTimeout(r, 300));
+    expect(ctx.requests.some((r) => r.path.endsWith("/search"))).toBe(false);
+    await user.click(screen.getByRole("button", { name: "Close search" }));
+    expect(screen.queryByRole("searchbox")).toBeNull();
+  });
+
+  // VERIFY-PLAN: added — the hint read the debounced words and flashed while typing "roof".
+  it("two or more letters never show the short-word hint, even before the debounce settles", async () => {
+    const user = userEvent.setup();
+    mount("sidebar");
+    await user.click(await screen.findByRole("button", { name: "Search chats" }));
+    await user.type(await screen.findByRole("searchbox", { name: "Words to find in your chats" }), "roof");
+    expect(screen.queryByText("Type at least 2 letters.")).toBeNull();
   });
 });

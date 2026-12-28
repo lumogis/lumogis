@@ -194,9 +194,7 @@ def test_import_skips_a_refused_row_inside_its_own_savepoint():
         {"user_id": "u", "about_you": "ok two"},
     ]
     store = _SavepointStore(lambda p: len(p[1]) > 1000)
-    inserted, skipped = user_export._insert_rows_for_table(
-        store, "member_instructions", rows, on_conflict=False
-    )
+    inserted, skipped = user_export._insert_rows_for_table(store, "member_instructions", rows)
     assert (inserted, skipped) == (2, 1)
     assert [p[1] for p in store.inserted] == ["ok one", "ok two"]  # later rows still go in
     assert store.events == [

@@ -11,11 +11,8 @@ behaviour (H4, C11) is in ``test_setup_routes.py``.
 
 from __future__ import annotations
 
-import re
-
 import csrf
 import pytest
-from csrf import PRIVATE_NAME_SUFFIXES
 from csrf import _derived_origin
 from csrf import _origin_for
 from csrf import _peer_is_trusted
@@ -27,7 +24,6 @@ from csrf import require_same_origin
 from fastapi import HTTPException
 from routes.auth import _cookie_secure
 from starlette.requests import Request
-from tests.test_secret_sentinels import _REPO_ROOT
 
 TRUSTED_PEER = "172.20.0.5"
 OTHER_PEER = "203.0.113.9"
@@ -126,9 +122,22 @@ def test_c5_trusted_peer_scheme_comes_from_x_forwarded_proto():
 
 
 def test_c6_a_pinned_origin_is_still_exact(monkeypatch):
-    monkeypatch.setenv("LUMOGIS_PUBLIC_ORIGIN", "http://localhost")
+    monkeypatch.setenv("LUMOGIS_PUBLIC_ORIGIN", "http://localhost:8080")
     assert _refused(_request("192.168.1.20", origin="http://192.168.1.20"))
-    assert not _refused(_request("192.168.1.20", origin="http://localhost"))
+    assert not _refused(_request("192.168.1.20", origin="http://localhost:8080"))
+
+
+@pytest.mark.parametrize("value", ["http://localhost", "http://localhost/", "HTTP://Localhost"])
+def test_c6b_the_old_compose_default_is_not_a_pin(monkeypatch, value):
+    """LUM-31: compose files up to 0.13.x filled this in when nobody had chosen an address.
+
+    As a pin it would refuse the first-admin claim from any other address.
+    """
+    monkeypatch.setenv("LUMOGIS_PUBLIC_ORIGIN", value)
+    assert not _refused(_request("192.168.1.20", origin="http://192.168.1.20"))
+    assert not _refused(_request("localhost", origin="http://localhost"))
+    assert _refused(_request("192.168.1.20", origin="http://localhost"))
+    assert _refused(_request("192.168.1.20", origin="http://evil.example"))
 
 
 def test_c7_the_secure_zone_rule_is_unchanged():
@@ -281,18 +290,3 @@ def test_h2_no_host_header_is_refused():
 
 def test_h2_the_secure_zone_is_allowed():
     assert claim_host_allowed(_request("abcdefghijklmnopqrstuvwxyz.homes.lumogis.app")) is True
-
-
-def test_h3_private_name_suffixes_match_the_caddy_preflight_in_both_directions():
-    text = (_REPO_ROOT / "docker" / "caddy" / "preflight.sh").read_text()
-    case_line = next(
-        ln for ln in text.splitlines() if "localhost" in ln and "*.local" in ln and "|" in ln
-    )
-    patterns = [p.strip().strip("'") for p in case_line.split(")")[0].split("|")]
-    assert "localhost" in patterns, "preflight must list the bare name localhost"
-    from_preflight = set()
-    for pat in patterns:
-        m = re.fullmatch(r"\*\.([a-z.]+)", pat)
-        if m:
-            from_preflight.add(m.group(1))
-    assert from_preflight == set(PRIVATE_NAME_SUFFIXES)

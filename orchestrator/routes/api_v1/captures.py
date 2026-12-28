@@ -20,6 +20,7 @@ from typing import Optional
 import psycopg2
 from actions.audit import write_audit
 from auth import UserContext
+from authz import require_family_access
 from authz import require_user
 from fastapi import APIRouter
 from fastapi import BackgroundTasks
@@ -28,6 +29,7 @@ from fastapi import File
 from fastapi import Form
 from fastapi import HTTPException
 from fastapi import Query
+from fastapi import Request
 from fastapi import Response
 from fastapi import UploadFile
 from fastapi import status
@@ -37,6 +39,7 @@ from models.api_v1 import CaptureAttachmentSummary
 from models.api_v1 import CaptureCreated
 from models.api_v1 import CaptureCreateRequest
 from models.api_v1 import CaptureDetail
+from models.api_v1 import CaptureLinksReadResponse
 from models.api_v1 import CaptureListResponse
 from models.api_v1 import CapturePatchRequest
 from models.api_v1 import CaptureTextRequest
@@ -47,6 +50,8 @@ from models.api_v1 import OlderNotesAnswer
 from models.api_v1 import OlderNotesOffer
 from ports.metadata_store import MetadataStore
 from ports.metadata_store import PoolExhaustedError
+from rate_limit import RequestRateLimiter
+from services.privacy_mode import PrivacyLevelUnreadable
 from services.speech_to_text import SttDisabled
 from services.speech_to_text import SttProcessingError
 from services.speech_to_text import SttValidationError
@@ -55,7 +60,10 @@ from starlette.concurrency import run_in_threadpool
 import config
 from services import capture_recall
 from services import captures as capture_svc
+from services import media_storage
 from services import note_learn
+from services import note_links
+from services import upload_storage
 
 _log = logging.getLogger(__name__)
 
@@ -98,6 +106,24 @@ def _sync_recall(ms: MetadataStore, user_id: str, capture_id: str) -> None:
         capture_recall.sync_note_recall(ms, user_id=user_id, capture_id=capture_id)
     except Exception:  # noqa: BLE001
         _log.exception("capture recall sync failed capture_id=%s", capture_id)
+
+
+def _schedule_links(ms: MetadataStore, user_id: str, capture_id: str) -> None:
+    """Queue the read of the pages behind the note's links after a committed save.
+
+    Never fails the request (``schedule_link_read`` never raises; this guards the import
+    and any surprise): the next save, or "Read the page", schedules again.
+    """
+    try:
+        note_links.schedule_link_read(ms, user_id=user_id, capture_id=capture_id)
+    except Exception as exc:  # noqa: BLE001
+        _log.warning(
+            "capture link schedule failed capture_id=%s error=%s", capture_id, type(exc).__name__
+        )
+
+
+#: "Read the page" presses per member per minute.
+_link_read_limiter = RequestRateLimiter(max_requests=10, window_seconds=60)
 
 
 def _auto_transcribe(user_id: str, capture_id: str, attachment_id: str) -> None:
@@ -145,6 +171,7 @@ def _auto_transcribe(user_id: str, capture_id: str, attachment_id: str) -> None:
     summary="Create a capture (canonical)",
 )
 def create_capture(
+    request: Request,
     body: CaptureCreateRequest,
     response: Response,
     user: UserContext = Depends(require_user),
@@ -156,10 +183,18 @@ def create_capture(
     replay with the original ``capture_id``, whatever the note holds now;
     same ``client_id`` with different content → 409.
     """
+    if body.destination == "family":
+        if getattr(request.state, "phone_key", False):
+            # A phone key saves to its owner's own notes only (LUM-978).
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN, detail={"error": "own_notes_only"}
+            )
+        require_family_access(user)
     ms = config.get_metadata_store()
     out, code = capture_svc.create_capture(ms, user_id=user.user_id, body=body)
     if code == status.HTTP_201_CREATED:
         _sync_recall(ms, user.user_id, out.capture_id)
+        _schedule_links(ms, user.user_id, out.capture_id)
     response.status_code = code
     return out
 
@@ -203,6 +238,7 @@ def create_capture_text(
     out, code = capture_svc.create_capture(ms, user_id=user.user_id, body=canonical)
     if code == status.HTTP_201_CREATED:
         _sync_recall(ms, user.user_id, out.capture_id)
+        _schedule_links(ms, user.user_id, out.capture_id)
     response.status_code = code
     return out
 
@@ -367,6 +403,9 @@ def patch_capture(
             ),
         )
     _sync_recall(ms, user.user_id, capture_id)
+    # Before the answer's own read, so it already carries ``links_pending`` and the
+    # first-link rows.
+    _schedule_links(ms, user.user_id, capture_id)
     return capture_svc.get_capture(ms, user_id=user.user_id, capture_id=capture_id)
 
 
@@ -411,6 +450,7 @@ def delete_capture(capture_id: str, user: UserContext = Depends(require_user)):
     summary="Upload an attachment (multipart)",
 )
 async def upload_attachment(
+    request: Request,
     capture_id: str,
     response: Response,
     background: BackgroundTasks,
@@ -430,10 +470,25 @@ async def upload_attachment(
     ``audio/webm``, ``audio/mp4``, ``audio/mpeg``, ``audio/wav``.
     Size limits: images 10 MiB, audio 25 MiB (plan §12.2).
 
-    A new recording is transcribed automatically after the response.
+    A new recording is transcribed automatically after the response. A phone
+    key (``capture:write``) may add photos only.
     """
+    if getattr(request.state, "phone_key", False) and not (file.content_type or "").startswith(
+        "image/"
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail={"error": "photos_only"},
+        )
     ms = config.get_metadata_store()
-    body = await file.read()
+    limit = media_storage.max_upload_bytes(file.content_type)
+    try:
+        body = await upload_storage.read_capped(file, max_bytes=limit)
+    except upload_storage.UploadTooLarge as exc:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail={"error": "file_too_large", "limit_bytes": limit},
+        ) from exc
     # Threadpool: the insert waits on the capture row lock while a sync embeds.
     out, code = await run_in_threadpool(
         capture_svc.add_capture_attachment,
@@ -623,6 +678,47 @@ def post_capture_learn(capture_id: str, user: UserContext = Depends(require_user
         ),
     )
     return NoteLearnResponse(status=outcome)
+
+
+@router.post(
+    "/{capture_id}/links/{link_id}/read",
+    response_model=CaptureLinksReadResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    responses={
+        **_COMMON_LIVE,
+        404: {"description": "capture_not_found or link_not_found"},
+        429: {"description": "rate_limited — too many presses"},
+        503: {"description": "note_links_unavailable — the store or the privacy level"},
+    },
+    summary="Read the page behind one link of a note",
+)
+def post_capture_link_read(
+    capture_id: str, link_id: str, user: UserContext = Depends(require_user)
+):
+    """Read the page behind **this** link now, in the background ("Read the page").
+
+    The member's own choice for that one link, like opening it in a browser: it also
+    reads a link that looks private or one-time. Answers at once; the note's ``links``
+    tell how it went.
+    """
+    if not _link_read_limiter.check(user.user_id):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail={"error": "rate_limited"}
+        )
+    ms = config.get_metadata_store()
+    try:
+        outcome = note_links.request_read(
+            ms, user_id=user.user_id, capture_id=capture_id, link_id=link_id
+        )
+    except (psycopg2.Error, PoolExhaustedError, PrivacyLevelUnreadable) as exc:
+        _log.warning(
+            "capture link read failed capture_id=%s error=%s", capture_id, type(exc).__name__
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"error": "note_links_unavailable"},
+        ) from exc
+    return CaptureLinksReadResponse(status=outcome)
 
 
 @router.post(

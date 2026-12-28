@@ -11,7 +11,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
-import { MODELS_QUERY_KEY, type ModelsResponse } from "../../api/models";
+import { isAutoModel, MODELS_QUERY_KEY, type ModelsResponse } from "../../api/models";
 import type { MeShellState } from "../../api/meShell";
 import { useAuth } from "../../auth/AuthProvider";
 import { getStoredTheme, type ThemeMode } from "../../design/theme";
@@ -45,6 +45,8 @@ export function rowValueFor(slug: string, inputs: RowValueInputs): string | unde
       const id = inputs.models.default_model_id;
       const model = id ? inputs.models.models.find((m) => m.id === id) : undefined;
       if (!model) return "Not chosen yet";
+      // LUM-878: Auto is neither at home nor online; it starts on this computer.
+      if (isAutoModel(model)) return model.label;
       // The default model's own locality, then this person's privacy mode.
       const where = !model.is_local ? "online" : inputs.shell.online_ai_allowed ? "at home" : "at home only";
       return `${model.label} · ${where}`;

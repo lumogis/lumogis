@@ -141,6 +141,25 @@ describe("AdminMcpTokensView", () => {
     await waitFor(() => expect(deleted()).toBe(true));
   });
 
+  it("says so while connected AI apps are switched off (LUM-1192)", async () => {
+    mountWithTokens([], (u) =>
+      u.includes("/api/v1/me/shell") ? jsonResponse(200, { connected_apps_on: false }) : null,
+    );
+    // Signing in empties the query cache, so a note shown before that is gone for a moment.
+    await waitFor(() =>
+      expect(screen.getByText("Connected AI apps are switched off on this Lumogis.")).toBeInTheDocument(),
+    );
+  });
+
+  it("has no such note while they are on", async () => {
+    const fetchImpl = mountWithTokens([], (u) =>
+      u.includes("/api/v1/me/shell") ? jsonResponse(200, { connected_apps_on: true }) : null,
+    );
+    await waitFor(() => expect(fetchImpl.mock.calls.some((c) => String(c[0]).includes("/me/shell"))).toBe(true));
+    await screen.findByText(/choose a person to list their keys/i);
+    expect(screen.queryByText("Connected AI apps are switched off on this Lumogis.")).toBeNull();
+  });
+
   it("shows a retry state when the keys cannot load", async () => {
     mountWithTokens([], (u) => (u.includes("/mcp-tokens") ? jsonResponse(500, {}) : null));
     await pickTom(userEvent.setup());

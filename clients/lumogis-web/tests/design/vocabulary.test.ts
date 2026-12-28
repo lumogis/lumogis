@@ -33,6 +33,8 @@ const TOAST_ALLOWLIST: string[] = [];
 const TRUST_FILES = [
   "copy/errors.ts",
   "features/admin/AdminSharedItemsView.tsx",
+  // un-sharing only: the route answers with a sentence written for people
+  "features/chat/ShareConversation.tsx",
   "features/me/MeSharedItemsView.tsx",
 ];
 
@@ -252,15 +254,20 @@ describe("audience of files", () => {
       "features/admin/AdminAuditView.tsx",
       "features/admin/AdminConnectorCredentialsView.tsx",
       "features/admin/AdminConnectorPermissionsView.tsx",
+      "features/admin/AdminHouseView.tsx",
       "features/admin/AdminKnowledgeGraphView.tsx",
       "features/admin/AdminMcpTokensView.tsx",
+      "features/admin/AdminOnlineActivityView.tsx",
       "features/admin/AdminPrivacyModeView.tsx",
       "features/admin/AdminSearchSettingsView.tsx",
       "features/admin/AdminSecureAddressView.tsx",
       "features/admin/AdminSharedItemsView.tsx",
+      "features/admin/AdminStopPhrasesView.tsx",
       "features/admin/AdminSystemMailView.tsx",
       "features/admin/AdminSystemStatusView.tsx",
+      "features/admin/AdminTextCleanerView.tsx",
       "features/admin/AdminUsersView.tsx",
+      "features/admin/AdminWebSearchView.tsx",
       "features/admin/AnswerRatingsCard.tsx",
     ]);
   });
@@ -442,7 +449,7 @@ describe("toast ratchet", () => {
 });
 
 describe("trustServerMessage", () => {
-  it("appears only in the formatter and the two shared-items views", () => {
+  it("appears only in the formatter, the two shared-items views and un-sharing a chat", () => {
     const users = [...readTree()]
       .filter(([, src]) => /trustServerMessage/.test(stripComments(src)))
       .map(([file]) => file)

@@ -55,6 +55,24 @@ describe("useChatRowActions", () => {
     expect(onDeleted).toHaveBeenCalledWith("c1");
   });
 
+  it("a delete that deleted nothing keeps the chat in the list and says so", async () => {
+    const user = userEvent.setup();
+    const { qc, actions, onDeleted } = setup(() =>
+      jsonResponse(503, { detail: { error: "conversation_delete_unavailable" } }),
+    );
+    const list = { pages: [{ conversations: [{ conversation_id: "c1" }], pinned: [] }], pageParams: [undefined] };
+    qc.setQueryData(conversationListQueryKey, list);
+    let done: Promise<boolean> | undefined;
+    act(() => {
+      done = actions().remove("c1");
+    });
+    await user.click(await screen.findByRole("button", { name: "Delete chat" }));
+    await expect(done).resolves.toBe(false);
+    await waitFor(() => expect(actions().actionError?.message).toContain("couldn't delete this chat"));
+    expect(qc.getQueryData(conversationListQueryKey)).toEqual(list);
+    expect(onDeleted).not.toHaveBeenCalled();
+  });
+
   it("a refused confirmation deletes nothing", async () => {
     const user = userEvent.setup();
     const calls: string[] = [];

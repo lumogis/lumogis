@@ -21,11 +21,10 @@ rewritten for an out-of-process world. The big differences:
   `GRAPH_MODE != "inprocess"` so a misconfigured shared `.env` cannot
   cause Core and KG to scan the same Postgres rows in parallel.
 
-The router exposed at `router` aggregates the legacy backfill and viz
-routers exactly as Core's plugin did, so `main.py` can `app.include_router(
-graph.router)` and pick up `/graph/backfill` + the graph view routes
-(`/graph/ego`, `/graph/path`, `/graph/search`, `/graph/stats`) without
-restating each one.
+The router exposed at `router` wraps the backfill router, so `main.py` can
+`app.include_router(graph.router)` and pick up `/graph/backfill`. (The by-name
+graph view routes were retired in LUM-960; readers go through `query_graph`
+and Core's `/api/v1/kg/*`.)
 """
 
 import logging
@@ -84,6 +83,16 @@ def register_scheduled_jobs(scheduler) -> None:
     except Exception:
         _log.exception("graph: failed to register reconciliation job")
 
+    # LUM-1083: hourly shared-node backstop for a lost ENTITY_UNSHARED event; own
+    # try/except so a failure to add one job never stops the other.
+    try:
+        from graph.reconcile import register_shared_orphan_sweep
+
+        register_shared_orphan_sweep(scheduler)
+        _log.info("graph: shared orphan sweep scheduled (hourly, first run 60 s after start)")
+    except Exception:
+        _log.exception("graph: failed to register shared orphan sweep")
+
     try:
         from quality.edge_quality import run_weekly_quality_job
 
@@ -119,21 +128,18 @@ def register_scheduled_jobs(scheduler) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Combined router for /graph/backfill + the graph view routes
-# (/graph/ego, /graph/path, /graph/search, /graph/stats)
+# Router for /graph/backfill
 # ---------------------------------------------------------------------------
-# Imported lazily in main.py via `from graph import router`. The two child
-# routers below have no module-level side effects beyond defining
-# `APIRouter()` instances, so importing them here is safe.
+# Imported lazily in main.py via `from graph import router`. The child router
+# below has no module-level side effects beyond defining an `APIRouter()`
+# instance, so importing it here is safe.
 
 from fastapi import APIRouter as _APIRouter  # noqa: E402
 
 from graph.routes import router as _backfill_router  # noqa: E402
-from graph.viz_routes import router as _viz_router  # noqa: E402
 
 router = _APIRouter()
 router.include_router(_backfill_router)
-router.include_router(_viz_router)
 
 
 # Touch `config` to guarantee it is importable when this package is loaded

@@ -22,7 +22,7 @@ Welcome! This guide is a gentler on-ramp than [CONTRIBUTING.md](CONTRIBUTING.md)
    ```
 6. **Optional — run the full stack** (only if you need a live deployment or integration tests later):
    ```bash
-   cp .env.example .env
+   [ -f .env ] || cp .env.example .env
    docker compose up -d
    ```
    In a checkout this builds the Lumogis images from your code (households install from the release files instead — `docs/deployment/quickstart.md`). For integration tests after the stack is up, see `make test-integration` and `make compose-test` in [Testing and CI for contributors](docs/development/testing.md).
@@ -49,7 +49,7 @@ Copy everything inside the fence below into a **new** Cursor or Codex chat after
 I want to make my first contribution to Lumogis (lumogis/lumogis). Read these files first, in order:
 CONTRIBUTING-BEGINNERS.md, CONTRIBUTING.md, AGENTS.md, ARCHITECTURE.md.
 
-Then guide me step by step: verify Python 3.12 and Docker prerequisites, create a venv, run the CI-equivalent pip install from CONTRIBUTING.md (orchestrator/requirements.txt, orchestrator/requirements-dev.txt, stack-control/requirements-dev.txt), run make test (unit tests — no Docker), then optionally cp .env.example .env and docker compose up -d only if I need the live stack. Help me pick a good first issue from https://github.com/lumogis/lumogis/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22, create a branch, make the smallest safe change (prefer a new ingest extractor in orchestrator/adapters/ using @extractor per orchestrator/adapters/text_extractor.py and docs/extending/extractors.md if unsure), run make lint and make test, and prepare a PR that mentions the CLA and links the issue. Quote exact commands and errors; do not skip failed checks. Do not reference private maintainer docs or issue trackers not in this repository.
+Then guide me step by step: verify Python 3.12 and Docker prerequisites, create a venv, run the CI-equivalent pip install from CONTRIBUTING.md (orchestrator/requirements.txt, orchestrator/requirements-dev.txt, stack-control/requirements-dev.txt), run make test (unit tests — no Docker), then, only if I need the live stack, copy .env.example to .env (never over an existing .env) and run docker compose up -d. Help me pick a good first issue from https://github.com/lumogis/lumogis/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22, create a branch, make the smallest safe change (prefer a new ingest extractor in orchestrator/adapters/ using @extractor per orchestrator/adapters/text_extractor.py and docs/extending/extractors.md if unsure), run make lint and make test, and prepare a PR that mentions the CLA and links the issue. Quote exact commands and errors; do not skip failed checks. Do not reference private maintainer docs or issue trackers not in this repository.
 ```
 
 If your agent cannot open local files, clone `lumogis/lumogis` first or paste the contents of the files listed above.

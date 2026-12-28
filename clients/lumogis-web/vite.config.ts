@@ -78,6 +78,7 @@ export default defineConfig(({mode}) => {
         "/signals": {target: orchestrator, changeOrigin: false},
         "/sources": {target: orchestrator, changeOrigin: false},
         "/me/email-sources": {target: orchestrator, changeOrigin: false},
+        "/profile/learned": {target: orchestrator, changeOrigin: false},
         "/feedback": {target: orchestrator, changeOrigin: false},
         "/capabilities": {target: orchestrator, changeOrigin: false},
         "/dashboard": {target: orchestrator, changeOrigin: false},
@@ -111,7 +112,9 @@ export default defineConfig(({mode}) => {
     },
     build: {
       target: "es2022",
-      sourcemap: true,
+      // WEB-005: maps are written for local debugging, but no bundle points at them and the
+      // image drops them (Dockerfile), so source paths are never served.
+      sourcemap: "hidden",
       outDir: "dist",
     },
   };

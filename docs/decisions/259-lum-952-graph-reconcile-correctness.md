@@ -7,6 +7,8 @@
 **Finalised by:** verification 2026-11-12 (claude-opus-5-5)
 **Linear:** LUM-952 (absorbs LUM-953, LUM-956)
 
+**See also:** [ADR 412](412-lum-969-graph-forgets-deleted-items.md) cleans up the evidence nodes this cleanup leaves alone (`Document`, `Session`, `Note`, `AudioMemo`), against their own tables. [ADR 419](419-lum-1178-graph-links-follow-postgres.md) changes point 2: the recount now runs daily, removes links without a shared source and lowers household copies.
+
 ## Context
 
 The graph service's daily reconcile has three defects found by LUM-54's live tests:
@@ -60,3 +62,4 @@ The graph service's daily reconcile has three defects found by LUM-54's live tes
 - 2026-11-11: Revised at plan review (round 1). Projection writes are monotone, with the recount as the only lowering path; the guard covers personal labels only; deletes are batched by id; the evidence index migration was added; the page wording was made accurate.
 - 2026-11-11: Revised after Thomas's questions. The stop-list decision changed from "share via a mount" to "remove the dead copy", and the guard thresholds and threshold choice were recorded.
 - 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-25: Point 2 changed by ADR 419 (daily recount, links without a shared source go).

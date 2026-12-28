@@ -30,10 +30,16 @@ from qdrant_client.models import MatchValue
 from qdrant_client.models import Modifier
 from qdrant_client.models import PayloadSchemaType
 from qdrant_client.models import PointStruct
+from qdrant_client.models import PointVectors
 from qdrant_client.models import Prefetch
+from qdrant_client.models import Range
+from qdrant_client.models import SetPayload
+from qdrant_client.models import SetPayloadOperation
 from qdrant_client.models import SparseIndexParams
 from qdrant_client.models import SparseVector
 from qdrant_client.models import SparseVectorParams
+from qdrant_client.models import UpdateVectors
+from qdrant_client.models import UpdateVectorsOperation
 from qdrant_client.models import VectorParams
 
 _log = logging.getLogger(__name__)
@@ -43,6 +49,9 @@ _TOKEN_RE = re.compile(r"\b\w+\b")
 # The documents collection uses BM25 sparse vectors for hybrid search.
 _SPARSE_COLLECTION = "documents"
 _SPARSE_VECTOR_NAME = "bm25"
+
+#: Payload key: which vector space made the point's vector (services/search_refresh.py).
+_MARK = "embed_space"
 
 
 def _tok_hash(token: str) -> int:
@@ -56,6 +65,33 @@ def _tok_hash(token: str) -> int:
     return int.from_bytes(
         hashlib.md5(token.encode(), usedforsecurity=False).digest()[:4], "big"
     ) % (2**20)
+
+
+def _without_mark(payload: dict | None) -> dict:
+    """The payload as callers of ``search`` see it."""
+    return {k: v for k, v in (payload or {}).items() if k != _MARK}
+
+
+def _outdated_filter(space: str) -> Filter:
+    """Points neither renewed in ``space`` nor given up on in it (``-<space>``)."""
+    return Filter(must_not=[FieldCondition(key=_MARK, match=MatchAny(any=[space, f"-{space}"]))])
+
+
+def _skip_missing(ids: list[str], write) -> None:
+    """``write(ids)``; a point deleted meanwhile answers 404, then one by one."""
+    if not ids:
+        return
+    try:
+        write(ids)
+    except UnexpectedResponse as exc:
+        if exc.status_code != 404:
+            raise
+        for point_id in ids:
+            try:
+                write([point_id])
+            except UnexpectedResponse as one:
+                if one.status_code != 404:
+                    raise
 
 
 def _tokenize_bm25(text: str) -> tuple[list[int], list[float]]:
@@ -75,8 +111,30 @@ def _tokenize_bm25(text: str) -> tuple[list[int], list[float]]:
 
 
 class QdrantStore:
+    #: The space new vectors are in; ``None`` until the embedder has answered.
+    _embedding_space: str | None = None
+
     def __init__(self, url: str) -> None:
         self._client = QdrantClient(url=url)
+
+    def set_embedding_space(self, space: str) -> None:
+        self._embedding_space = space
+
+    def embedding_space(self) -> str | None:
+        return self._embedding_space
+
+    def _marked(self, vector, payload: dict) -> dict:
+        """A copy of ``payload`` that says which space made ``vector``.
+
+        A zero vector (an import) is in none. A payload that already has a mark keeps
+        it: its vector was copied from the point the mark came from.
+        """
+        dense = vector.get("") if isinstance(vector, dict) else vector
+        if not any(dense or []):
+            return {**payload, _MARK: ""}
+        if _MARK in payload:
+            return dict(payload)
+        return {**payload, _MARK: self._embedding_space or ""}
 
     def ping(self) -> bool:
         try:
@@ -209,6 +267,7 @@ class QdrantStore:
             )
 
     def upsert(self, collection: str, id: str, vector: list[float], payload: dict) -> None:
+        payload = self._marked(vector, payload)
         if collection == _SPARSE_COLLECTION:
             text = payload.get("text", "")
             indices, values = _tokenize_bm25(text) if text else ([], [])
@@ -282,7 +341,7 @@ class QdrantStore:
                         {
                             "id": str(r.id),
                             "score": r.score,
-                            "payload": r.payload,
+                            "payload": _without_mark(r.payload),
                             "score_space": "rrf",
                         }
                         for r in results.points
@@ -302,7 +361,12 @@ class QdrantStore:
             query_filter=query_filter,
         )
         return [
-            {"id": str(r.id), "score": r.score, "payload": r.payload, "score_space": "cosine"}
+            {
+                "id": str(r.id),
+                "score": r.score,
+                "payload": _without_mark(r.payload),
+                "score_space": "cosine",
+            }
             for r in results.points
         ]
 
@@ -311,7 +375,7 @@ class QdrantStore:
 
         Collections are created when the embedder first answers, so on a stack
         where none has run there is no ``conversations`` collection, and a missing
-        collection holds no point: a delete there has nothing to delete (ADR 325
+        collection holds no point: a count there is 0 and a delete has nothing to do (ADR 325
         decision 9 still refuses a delete only when a point cannot be deleted).
         Any other 404 (a misrouted proxy, a wrong path) or a failing existence
         check returns False, and the caller re-raises the original error.
@@ -346,6 +410,16 @@ class QdrantStore:
                 raise
             _log.debug("Qdrant collection '%s' does not exist; nothing to delete", collection)
 
+    def set_payload(self, collection: str, payload: dict, filter: dict) -> None:
+        q_filter = self._build_filter(filter)
+        try:
+            self._client.set_payload(
+                collection_name=collection, payload=payload, points=q_filter, wait=True
+            )
+        except UnexpectedResponse as exc:
+            if not self._collection_is_missing(collection, exc):
+                raise
+
     def count(self, collection: str) -> int:
         info = self._client.get_collection(collection_name=collection)
         return info.points_count or 0
@@ -353,11 +427,16 @@ class QdrantStore:
     def count_where(self, collection: str, filter: dict) -> int:
         """Exact server-side count of points matching a payload filter (LUM-584)."""
         q_filter = self._build_filter(filter)
-        result = self._client.count(
-            collection_name=collection,
-            count_filter=q_filter,
-            exact=True,
-        )
+        try:
+            result = self._client.count(
+                collection_name=collection,
+                count_filter=q_filter,
+                exact=True,
+            )
+        except UnexpectedResponse as exc:
+            if not self._collection_is_missing(collection, exc):
+                raise
+            return 0
         return result.count or 0
 
     def scroll_collection(
@@ -367,19 +446,30 @@ class QdrantStore:
         with_vectors: bool = False,
         batch_size: int = 100,
         file_path: str | None = None,
+        scope: str | None = None,
+        chunk_index_range: tuple[int, int] | None = None,
     ) -> list[dict]:
         """Return all points in *name* as plain dicts.
 
-        Used by backup/export and by the LUM-157 shared-document projection —
-        not part of the VectorStore Protocol. ``file_path`` narrows the scroll
-        to one document's chunks (selectivity for the projection path); combine
-        with ``user_id`` to scope to a single owner's copy of that document.
+        Used by backup/export, by the LUM-157 shared-document projection and by a
+        Library attachment's text read (LUM-1030) — not part of the VectorStore
+        Protocol. ``file_path`` narrows the scroll to one document's chunks
+        (selectivity for the projection path); combine with ``user_id`` to scope to
+        a single owner's copy of that document. ``scope`` with ``user_id`` and
+        ``file_path`` names one copy of a document (the owner of a shared document has
+        a personal and a shared copy under the same path); ``chunk_index_range=(lo, hi)``
+        reads one window of it (``lo <= chunk_index < hi``).
         """
         conds = []
         if user_id is not None:
             conds.append(FieldCondition(key="user_id", match=MatchValue(value=user_id)))
         if file_path is not None:
             conds.append(FieldCondition(key="file_path", match=MatchValue(value=file_path)))
+        if scope is not None:
+            conds.append(FieldCondition(key="scope", match=MatchValue(value=scope)))
+        if chunk_index_range is not None:
+            lo, hi = chunk_index_range
+            conds.append(FieldCondition(key="chunk_index", range=Range(gte=lo, lt=hi)))
         query_filter = Filter(must=conds) if conds else None
 
         points: list[dict] = []
@@ -429,21 +519,109 @@ class QdrantStore:
                 break
 
     def retrieve_payloads(
-        self, name: str, ids: list[str], *, payload_fields: list[str]
+        self, name: str, ids: list[str], *, payload_fields: list[str] | None
     ) -> dict[str, dict]:
         """``{id: payload}`` for the given point ids that still exist (one request).
 
-        Not part of the VectorStore Protocol (LUM-970 re-check of orphaned vectors).
+        ``payload_fields=None`` reads the whole payload. Not part of the VectorStore
+        Protocol (LUM-970 re-check of orphaned vectors, the search index renewal).
         """
         if not ids:
             return {}
         found = self._client.retrieve(
             collection_name=name,
             ids=list(ids),
-            with_payload=payload_fields,
+            with_payload=True if payload_fields is None else payload_fields,
             with_vectors=False,
         )
         return {str(pt.id): dict(pt.payload or {}) for pt in found}
+
+    # The renewal of the search index (services/search_refresh.py). Not part of the
+    # VectorStore Protocol, so it probes with ``getattr``.
+
+    def outdated_points(self, collection: str, space: str, batch_size: int):
+        """Yield lists of ``{"id", "payload"}`` of the points that need a new vector."""
+        offset = None
+        while True:
+            try:
+                batch, offset = self._client.scroll(
+                    collection_name=collection,
+                    scroll_filter=_outdated_filter(space),
+                    offset=offset,
+                    limit=batch_size,
+                    with_payload=True,
+                    with_vectors=False,
+                )
+            except UnexpectedResponse as exc:
+                if not self._collection_is_missing(collection, exc):
+                    raise
+                return
+            if batch:
+                # The id keeps its type: Qdrant does not find point 5 as "5".
+                yield [{"id": pt.id, "payload": dict(pt.payload or {})} for pt in batch]
+            if offset is None:
+                return
+
+    def count_outdated(self, collection: str, space: str) -> int:
+        try:
+            result = self._client.count(
+                collection_name=collection, count_filter=_outdated_filter(space), exact=True
+            )
+        except UnexpectedResponse as exc:
+            if not self._collection_is_missing(collection, exc):
+                raise
+            return 0
+        return result.count or 0
+
+    def update_vectors(self, collection: str, vectors: dict[str, list[float]], mark: str) -> None:
+        """Replace dense vectors in place and set their ``mark``; BM25 and the rest
+        of the payload stay. Never creates a point.
+
+        One request, so no vector of ours is left under a mark a writer set meanwhile.
+        Per point, vector first: a writer between the two keeps its vector, to be renewed.
+        """
+        _skip_missing(
+            list(vectors),
+            lambda ids: self._client.batch_update_points(
+                collection_name=collection,
+                update_operations=[
+                    op
+                    for i in ids
+                    for op in (
+                        UpdateVectorsOperation(
+                            update_vectors=UpdateVectors(
+                                points=[PointVectors(id=i, vector=vectors[i])]
+                            )
+                        ),
+                        SetPayloadOperation(
+                            set_payload=SetPayload(payload={_MARK: mark}, points=[i])
+                        ),
+                    )
+                ],
+                wait=True,
+            ),
+        )
+
+    def mark_points(self, collection: str, ids: list[str], value: str) -> None:
+        _skip_missing(
+            list(ids),
+            lambda some: self._client.set_payload(
+                collection_name=collection, payload={_MARK: value}, points=some, wait=True
+            ),
+        )
+
+    def vector_size(self, collection: str) -> int | None:
+        """The dense vector size of a collection, ``None`` when it does not exist."""
+        try:
+            info = self._client.get_collection(collection_name=collection)
+        except UnexpectedResponse as exc:
+            if not self._collection_is_missing(collection, exc):
+                raise
+            return None
+        vectors = info.config.params.vectors
+        if isinstance(vectors, dict):
+            vectors = vectors.get("")
+        return vectors.size if vectors is not None else None
 
     @staticmethod
     def _field_condition_from_clause(clause: dict) -> FieldCondition:

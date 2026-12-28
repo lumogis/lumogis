@@ -6,6 +6,8 @@
 
 import type { CaptureListItem } from "../../api/captures";
 import { isRowClean, NOTE_FIELD_KEYS, type DeviceNote, type NoteFields } from "../../pwa/captureOutbox";
+import { parseChecklist } from "./noteChecklist";
+import { linkHost } from "./noteLinks";
 
 export type NoteMark = "not_synced" | "not_in_chat" | "catching_up" | "learned";
 
@@ -29,6 +31,10 @@ export interface NoteSummary {
   recallState: "current" | "catching_up";
   /** Lumogis has learned from this note at least once (stays after an edit). */
   learned: boolean;
+  /** The title of the first page read from a link in the note (LUM-1102), if any. */
+  linkPageTitle: string | null;
+  /** No link of the note was read and one failed for a reason other than the privacy level. */
+  linkNotRead: boolean;
   updatedAt: string;
 }
 
@@ -80,6 +86,8 @@ export function fromServer(item: CaptureListItem, edit?: DeviceNote, now: number
     pinned: f.pinned,
     recallState: item.recall_state,
     learned: item.learned ?? false,
+    linkPageTitle: item.link_page_title ?? null,
+    linkNotRead: item.link_not_read ?? false,
     updatedAt: edit && edit.updated_at > item.updated_at ? edit.updated_at : item.updated_at,
   };
 }
@@ -101,9 +109,14 @@ export function fromDevice(row: DeviceNote, now: number = Date.now()): NoteSumma
     pinned: f.pinned,
     recallState: "current",
     learned: false,
+    linkPageTitle: null,
+    linkNotRead: false,
     updatedAt: row.updated_at,
   };
 }
+
+/** What a note looks like: the cards on the grid and the frame around the open note share it. */
+export const NOTE_SURFACE_CLASS = "rounded-lg border bg-card text-card-foreground shadow-xs";
 
 /** The marks a card carries: Not synced, Not in chat (switched off), Not in chat yet (catching up), Learned. */
 export function noteMarks(note: NoteSummary): NoteMark[] {
@@ -121,6 +134,22 @@ export const MARK_LABEL: Record<NoteMark, string> = {
   catching_up: "Not in chat yet",
   learned: "Learned",
 };
+
+/** The first non-blank line, trimmed, at most 80 characters. */
+export function firstLine(text: string): string {
+  const line = text.split("\n").find((l) => l.trim().length > 0);
+  return (line ?? "").trim().slice(0, 80);
+}
+
+/**
+ * What a note is called on a card or in a search result: its title, else its first open
+ * checklist item (or first line), else its link's host, else "Empty note".
+ */
+export function noteLabel(note: Pick<NoteSummary, "title" | "text" | "url">): string {
+  const items = parseChecklist(note.text);
+  const words = items ? ((items.find((i) => !i.checked) ?? items[0])?.text.slice(0, 80) ?? "") : firstLine(note.text);
+  return note.title.trim() || words || (note.url ? linkHost(note.url) : "Empty note");
+}
 
 /** One row per server id: a pending row over a clean one, then the newest `updated_at`. */
 export function pickRowPerServerId(rows: DeviceNote[]): Map<string, DeviceNote> {

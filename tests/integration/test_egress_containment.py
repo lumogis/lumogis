@@ -27,6 +27,7 @@ This is the plan's step-1 PoC made permanent. Marked integration + slow; run via
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import time
@@ -53,7 +54,15 @@ def _docker_available() -> bool:
     )
 
 
-pytestmark.append(pytest.mark.skipif(not _docker_available(), reason="Docker not available"))
+# A lane that skips silently reports green while proving nothing: CI sets
+# LUMOGIS_REQUIRE_DOCKER=1 so a missing Docker is a hard failure (as in test_email_imap_egress.py).
+if not _docker_available():
+    if os.environ.get("LUMOGIS_REQUIRE_DOCKER") == "1":
+        raise RuntimeError(
+            "LUMOGIS_REQUIRE_DOCKER=1 but Docker is unavailable — this lane would "
+            "have skipped silently and reported success."
+        )
+    pytestmark.append(pytest.mark.skipif(True, reason="Docker not available"))
 
 
 def _compose(*args: str, check: bool = True) -> subprocess.CompletedProcess:

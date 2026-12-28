@@ -1,0 +1,62 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Add Lumogis",
+        "description": "The address of your Lumogis and a speaker token from Settings, Apps, Home Assistant, Speakers.",
+        "data": {
+          "url": "Address of Lumogis",
+          "token": "Speaker token"
+        }
+      },
+      "reconfigure": {
+        "title": "Replace the speaker token",
+        "description": "A new speaker token from Lumogis: Settings, Apps, Home Assistant, Speakers.",
+        "data": {
+          "token": "Speaker token"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not reach Lumogis at that address.",
+      "invalid_auth": "Lumogis did not accept that speaker token.",
+      "sign_in_required": "Speakers need sign-in to be on in Lumogis.",
+      "unsupported_core": "This Lumogis does not understand this component. Update Lumogis or the component.",
+      "ha_too_old": "This component needs Home Assistant 2026.12.2 or later.",
+      "invalid_url": "Enter an address that starts with http:// or https://."
+    },
+    "abort": {
+      "already_configured": "This Lumogis is already added."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Lumogis",
+        "data": {
+          "timeout": "Seconds to wait for Lumogis"
+        }
+      }
+    }
+  },
+  "issues": {
+    "assist_reads_people": {
+      "title": "Home Assistant can tell anyone at a speaker who is home",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Stop Assist reading people and presence",
+            "description": "Assist can read these, so anyone at a speaker can ask who is home or whether a room sees someone: {entities}. Lumogis keeps these to people a speaker can identify. Submit to remove them from Assist's Expose list. This applies to every Assist conversation on this Home Assistant, including your own Assist chats in the app and dashboards; Google Assistant and Alexa keep their own settings. Lumogis checks people, device trackers, Frigate, Voxprint and Bermuda sensors, and motion, occupancy and presence sensors; other things you expose, such as other camera or location sensors, are your call. If one of these is exposed again later, this warning comes back."
+          }
+        },
+        "abort": {
+          "cannot_unexpose": "Home Assistant didn't accept the change. Remove them under Settings → Voice assistants → Expose."
+        }
+      }
+    },
+    "assist_check_failed": {
+      "title": "Lumogis couldn't check what Assist can read",
+      "description": "This Home Assistant release changed how exposed entities are read. Open Settings → Voice assistants → Expose and remove people, device trackers, camera, Voxprint and Bermuda sensors, and motion, occupancy and presence sensors yourself."
+    }
+  }
+}

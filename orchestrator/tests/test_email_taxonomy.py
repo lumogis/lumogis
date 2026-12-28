@@ -35,7 +35,7 @@ class FakeStore:
         self._txn_snapshot = None
 
     # -- helpers -------------------------------------------------------------
-    def add_signal(self, user_id, signal_id, source_id, title, category, imap=True):
+    def add_signal(self, user_id, signal_id, source_id, title, category, imap=True, extra=()):
         self.signals.append(
             {
                 "signal_id": signal_id,
@@ -43,6 +43,7 @@ class FakeStore:
                 "source_id": source_id,
                 "title": title,
                 "category": category,
+                "extra_labels": list(extra),
             }
         )
         if imap:
@@ -66,11 +67,7 @@ class FakeStore:
         p = params or ()
         if "from email_category_taxonomy" in q:
             uid = p[0]
-            return [
-                {"slug": s, "label": v["label"], "enabled": v["enabled"], "sort": v["sort"]}
-                for (u, s), v in self.tax.items()
-                if u == uid
-            ]
+            return [{"slug": s, **v} for (u, s), v in self.tax.items() if u == uid]
         if "from email_classification_rule" in q:
             uid = p[0]
             rows = [{"rule_id": rid, **v} for (u, rid), v in self.rules.items() if u == uid]
@@ -89,8 +86,14 @@ class FakeStore:
         q = query.lower()
         p = params or ()
         if "insert into email_category_taxonomy" in q:
-            uid, slug, label, enabled, sort = p
-            self.tax[(uid, slug)] = {"label": label, "enabled": enabled, "sort": sort}
+            uid, slug, label, enabled, sort, parent, hint = p
+            self.tax[(uid, slug)] = {
+                "label": label,
+                "enabled": enabled,
+                "sort": sort,
+                "parent": parent,
+                "hint": hint,
+            }
         elif "delete from email_category_taxonomy" in q:
             self.tax.pop((p[0], p[1]), None)
         elif "insert into email_classification_rule" in q:
@@ -107,13 +110,23 @@ class FakeStore:
             uid = p[0]
             for k in [k for k in self.rules if k[0] == uid]:
                 del self.rules[k]
-        elif "update signals set category = 'other'" in q:
+        elif "update email_category_taxonomy set parent" in q:
+            parent, uid, old = p
+            for (u, _slug), v in self.tax.items():
+                if u == uid and v.get("parent") == old:
+                    v["parent"] = parent
+        elif "update signals set extra_labels" in q:
+            slug, uid = p[0], p[1]
+            for r in self.signals:
+                if r["user_id"] == uid and slug in r["extra_labels"] and self._is_imap(r):
+                    r["extra_labels"] = [x for x in r["extra_labels"] if x != slug]
+        elif "update signals set category = %s" in q and "and category = %s" in q:
             if self.fail_next_sweep:
                 raise RuntimeError("simulated sweep failure")
-            uid, slug = p[0], p[1]
+            target, uid, slug = p[0], p[1], p[2]
             for r in self.signals:
                 if r["user_id"] == uid and r["category"] == slug and self._is_imap(r):
-                    r["category"] = "other"
+                    r["category"] = target
         elif "update signals set category = %s" in q:
             target, uid, ids = p
             for r in self.signals:
@@ -149,7 +162,7 @@ def store(monkeypatch):
 def test_defaults_when_no_rows(store):
     cats = et.load_taxonomy("u1")
     slugs = [c["slug"] for c in cats]
-    assert slugs == list(et._DEFAULT_SLUGS)  # six defaults, other last
+    assert slugs == list(et._DEFAULT_SLUGS)  # categories, then labels, other last
     assert cats[-1]["slug"] == "other"
     assert cats[-1]["is_protected"] is True
     assert all(c["enabled"] for c in cats)
@@ -172,8 +185,8 @@ def test_disable_default_excluded_and_swept(store):
         "u1", TaxonomyPatch(categories=[CategoryPatchItem(slug="school", enabled=False)])
     )
     assert "school" not in et.enabled_slugs("u1")
-    # Orphan sweep moved the signal to other.
-    assert store.signals[0]["category"] == "other"
+    # A label's mail falls back to its category.
+    assert store.signals[0]["category"] == "admin"
 
 
 def test_custom_add(store):
@@ -486,3 +499,131 @@ def test_cross_user_isolation(store):
     u2_slugs = [c["slug"] for c in et.load_taxonomy("u2")]
     assert "receipts" not in u2_slugs
     assert "receipts" in [c["slug"] for c in et.load_taxonomy("u1")]
+
+
+# --------------------------------------------------------------------------- #
+# Four categories, with labels inside them
+# --------------------------------------------------------------------------- #
+def _by_slug(user_id="u1"):
+    return {c["slug"]: c for c in et.load_taxonomy(user_id)}
+
+
+def _patch(*items, deletes=()):
+    return et.put_taxonomy(
+        "u1",
+        TaxonomyPatch(categories=[CategoryPatchItem(**i) for i in items], deletes=list(deletes)),
+    )
+
+
+def _row(label, enabled=True, sort=0, **kw):
+    return {"label": label, "enabled": enabled, "sort": sort, **kw}
+
+
+def test_the_four_categories_and_their_labels(store):
+    cats = _by_slug()
+
+    assert [c["label"] for c in cats.values() if not c["parent"]] == [
+        "People",
+        "Admin",
+        "Updates",
+        "Offers",
+    ]
+    assert {s: c["parent"] for s, c in cats.items() if c["parent"]} == {
+        "school": "admin",
+        "insurance_renewal": "admin",
+        "bills_finance": "admin",
+        "other": "family_personal",
+    }
+    assert cats["school"]["hint"].startswith("from a school")
+
+
+def test_an_older_install_keeps_its_names_and_gets_people_back(store):
+    store.tax[("u1", "receipts")] = _row("Receipts")
+    store.tax[("u1", "promotional_bulk")] = _row("Adverts")
+    store.tax[("u1", "family_personal")] = _row("Home", enabled=False)
+
+    cats = _by_slug()
+
+    assert cats["receipts"]["parent"] == "admin"
+    assert (cats["promotional_bulk"]["label"], cats["promotional_bulk"]["parent"]) == (
+        "Adverts",
+        "",
+    )
+    assert (cats["family_personal"]["label"], cats["family_personal"]["enabled"]) == ("Home", True)
+    assert "family_personal" in et.enabled_slugs("u1")
+
+
+def test_a_new_item_is_a_label_in_admin_unless_it_says_it_is_a_category(store):
+    _patch(
+        {"slug": "receipts", "label": "Receipts"},
+        {"slug": "clubs", "label": "Clubs", "parent": ""},
+    )
+
+    assert _by_slug()["receipts"]["parent"] == "admin"
+    assert _by_slug()["clubs"]["parent"] == ""
+    assert et.category_of("u1", "receipts") == "admin"
+    assert et.category_of("u1", "clubs") == "clubs"
+    assert et.category_of("u1", "gone") == "family_personal"
+    assert "other" not in et.members("u1", "family_personal")
+
+
+def test_a_label_moves_and_keeps_its_hint(store):
+    _patch({"slug": "school", "parent": "updates", "hint": "  letters from the school  "})
+    _patch({"slug": "school", "label": "Kids"})  # partial: parent and hint stay
+
+    school = _by_slug()["school"]
+    assert (school["parent"], school["hint"]) == ("updates", "letters from the school")
+    assert "school" in et.members("u1", "updates")
+    _patch({"slug": "school", "hint": ""})
+    assert _by_slug()["school"]["hint"].startswith("from a school")
+
+
+@pytest.mark.parametrize(
+    "item,code",
+    [
+        ({"slug": "school", "parent": "nowhere"}, "unknown_parent"),
+        ({"slug": "receipts", "label": "R", "parent": "school"}, "unknown_parent"),
+        ({"slug": "admin", "enabled": False}, "category_has_labels"),
+        ({"slug": "family_personal", "enabled": False}, "protected_category"),
+        ({"slug": "school", "parent": ""}, "kind_fixed"),
+        ({"slug": "updates", "parent": "admin"}, "kind_fixed"),
+        ({"slug": "other", "parent": "admin"}, "protected_category"),
+        ({"slug": "school", "hint": "x" * 401}, "hint_too_long"),
+    ],
+)
+def test_what_a_patch_may_not_do(store, item, code):
+    _put_raises(store, TaxonomyPatch(categories=[CategoryPatchItem(**item)]), code)
+
+
+def test_a_category_is_removed_only_without_labels_that_are_on(store):
+    _patch(
+        {"slug": "clubs", "label": "Clubs", "parent": ""},
+        {"slug": "chess", "label": "Chess", "parent": "clubs"},
+    )
+    _put_raises(store, TaxonomyPatch(deletes=["clubs"]), "category_has_labels")
+    _patch({"slug": "chess", "enabled": False})
+
+    _patch(deletes=["clubs"])
+
+    assert _by_slug()["chess"]["parent"] == "admin"
+    assert store.tax[("u1", "chess")]["parent"] == "admin"
+
+
+def test_mail_of_a_switched_off_label_goes_to_its_category(store):
+    store.add_signal("u1", "s1", "src1", "a", "school")
+    store.add_signal("u1", "s2", "src1", "b", "bills_finance", extra=["school"])
+
+    _patch({"slug": "school", "enabled": False})
+
+    assert [(s["category"], s["extra_labels"]) for s in store.signals] == [
+        ("admin", []),
+        ("bills_finance", []),
+    ]
+
+
+def test_mail_of_a_switched_off_category_becomes_not_sure(store):
+    store.add_signal("u1", "s1", "src1", "a", "updates")
+
+    _patch({"slug": "updates", "enabled": False})
+
+    assert store.signals[0]["category"] == "other"

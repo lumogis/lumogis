@@ -117,11 +117,11 @@ class ProbeOutcome:
 
 
 class OperatorManagedConnector(Exception):
-    """``system_smtp`` — refused, not answered.
+    """``system_smtp``, ``homeassistant`` and ``frigate`` — refused, not answered.
 
     Raised rather than returned so a caller cannot mistake the refusal for a
-    verdict. The route maps it to the same ``422 use_system_mail_admin`` body
-    its PUT and DELETE siblings already return.
+    verdict. The route maps it to the same ``422`` body (``use_system_mail_admin`` or
+    ``use_house_admin``) its PUT and DELETE siblings already return.
     """
 
 
@@ -169,8 +169,8 @@ def _probe_paperless(user_id: str) -> ProbeOutcome:
     services follow suit.
     """
     from adapters.paperless_source import PaperlessAuthProbe
-    from services.paperless_overlap import OutboundResolveDeadline
-    from services.paperless_overlap import _bounded_resolver
+    from services.outbound_http_url import OutboundResolveDeadline
+    from services.outbound_http_url import bounded_resolver as _bounded_resolver
 
     from services import paperless_credentials
 
@@ -244,7 +244,8 @@ _TESTED_ELSEWHERE = frozenset({IMAP, SMTP})
 def probe(connector: str, user_id: str) -> ProbeOutcome:
     """The single entry point. Never raises for an ordinary probe failure.
 
-    Raises :class:`OperatorManagedConnector` for ``system_smtp`` only.
+    Raises :class:`OperatorManagedConnector` for the dedicated-surface ids (``system_smtp``,
+    ``homeassistant``, ``frigate``).
     """
     # Derived from the registry's own set rather than re-listed here: a second
     # literal list of operator-managed ids is a duplication that drifts, and

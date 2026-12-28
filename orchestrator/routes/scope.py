@@ -301,12 +301,15 @@ def _unpublish_one(
             pk,
             actor.user_id,
         )
+        # The page shows this message, so only our own sentences go into it.
+        message = (
+            str(exc)
+            if isinstance(exc, proj.UnshareIncomplete)
+            else "Couldn't stop sharing this. Please try again."
+        )
         raise HTTPException(
             status_code=502,
-            detail={
-                "error": "unprojection_failed",
-                "message": str(exc),
-            },
+            detail={"error": "unprojection_failed", "message": message},
         )
 
     # 204 even when no row was deleted (idempotent unpublish).
@@ -347,7 +350,9 @@ def publish_note(
     body: dict = Body(default={}),
     user: UserContext = Depends(require_user),
 ):
-    return _publish_one(resource="notes", pk=note_id, body=body, actor=user)
+    row = _publish_one(resource="notes", pk=note_id, body=body, actor=user)
+    _forget_share_wish(note_id, user)
+    return row
 
 
 @router.delete("/notes/{note_id}/publish")
@@ -355,7 +360,28 @@ def unpublish_note(
     note_id: str,
     user: UserContext = Depends(require_user),
 ):
+    from services import capture_recall
+
+    # First: a sync that still saw the wish could share the note again after this.
+    try:
+        capture_recall.take_back_share_wish(
+            config.get_metadata_store(), user_id=user.user_id, note_id=note_id
+        )
+    except capture_recall.RecallDeleteUnavailable as exc:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "error": "unshare_unavailable",
+                "message": "The note could not be taken out of Family yet. Please try again.",
+            },
+        ) from exc
     return _unpublish_one(resource="notes", pk=note_id, actor=user)
+
+
+def _forget_share_wish(note_id: str, user: UserContext) -> None:
+    from services import captures
+
+    captures.forget_share_wish(config.get_metadata_store(), user_id=user.user_id, note_id=note_id)
 
 
 # ---------------------------------------------------------------------------
@@ -498,7 +524,15 @@ def publish_file(
             "queued": True,
             "job_id": queued.job_id,
         }
-    return _publish_one(resource="files", pk=file_id, body=body, actor=user)
+    from services.share_lock import share_document_lock
+
+    from services import family_folder
+
+    with (
+        family_folder.by_hand_share_gate(str(src.get("file_path") or "")),
+        share_document_lock(int(src["id"]), required=True),
+    ):
+        return _publish_one(resource="files", pk=file_id, body=body, actor=user)
 
 
 @router.delete("/files/{file_id}/publish")
@@ -506,7 +540,20 @@ def unpublish_file(
     file_id: str,
     user: UserContext = Depends(require_user),
 ):
-    return _unpublish_one(resource="files", pk=file_id, actor=user)
+    from services.share_lock import share_document_lock
+
+    from services import documents
+    from services import family_folder
+
+    src = _RESOURCE_REGISTRY["files"]["fetch"](file_id, user.user_id)
+    if src is None:  # answered below
+        return _unpublish_one(resource="files", pk=file_id, actor=user)
+    family_folder.refuse_unshare(str(src.get("file_path") or ""))
+    # A share that is running must finish first, or it writes chunks after ours are gone.
+    with share_document_lock(int(src["id"]), required=True):
+        # Under the lock: a busy lock then changes nothing, and no share passes its check.
+        documents.outdate_share_in_flight(user.user_id, int(src["id"]))
+        return _unpublish_one(resource="files", pk=file_id, actor=user)
 
 
 # ---------------------------------------------------------------------------

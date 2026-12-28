@@ -14,7 +14,7 @@ import { MemoryRouter, Navigate, Route, Routes, useLocation } from "react-router
 
 import type { LoginResponse } from "../../../src/api/auth";
 import type { ModelDownload } from "../../../src/api/setup";
-import { SIGN_IN_DOC_URL } from "../../../src/copy/docLinks";
+import { GPU_SETUP_DOCS_URL, SIGN_IN_DOC_URL } from "../../../src/copy/docLinks";
 import {
   EMAIL_422_COPY,
   HOST_NOT_ALLOWED_COPY,
@@ -28,6 +28,13 @@ import {
 const download = { value: null as ModelDownload | null };
 vi.mock("../../../src/features/setup/useModelDownload", () => ({
   useModelDownload: () => download.value,
+}));
+
+// LUM-1085: the setup status's small-model flag, settable like the download.
+const smallModel = { value: false };
+vi.mock("../../../src/api/setup", async (orig) => ({
+  ...(await orig<typeof import("../../../src/api/setup")>()),
+  getSmallModel: async () => smallModel.value,
 }));
 
 interface AuthState {
@@ -121,6 +128,7 @@ beforeEach(() => {
   globalThis.fetch = fetchMock as unknown as typeof fetch;
   auth.state = { needsSetup: true, status: "anonymous" };
   download.value = null;
+  smallModel.value = false;
   auth.listeners.clear();
   auth.adoptSession.mockReset();
   auth.leaveSetup.mockReset();
@@ -135,6 +143,8 @@ describe("SetupPage (LUM-981)", () => {
     expect(screen.getByRole("heading", { name: "Create the admin account" })).toBeTruthy();
     expect(screen.getByText(/first account on this Lumogis/)).toBeTruthy();
     expect(screen.getByText(/It can only be created once/)).toBeTruthy();
+    // LUM-31: an install that ran without sign-in opens this page after the update.
+    expect(screen.getByText(/without signing in before, .* move to this account/)).toBeTruthy();
     expect(screen.getByLabelText("Email")).toHaveAttribute("autocomplete", "username");
     expect(screen.getByLabelText("Password")).toHaveAttribute("autocomplete", "new-password");
     expect(screen.getByLabelText("Password")).toHaveAttribute("minlength", "12");
@@ -312,5 +322,32 @@ describe("SetupPage (LUM-981)", () => {
       await new Promise((r) => setTimeout(r, 20));
     });
     expect(screen.getByTestId("path").textContent).toBe("/chat");
+  });
+});
+
+describe("SetupPage small-model warning (LUM-1085)", () => {
+  it("warns above the account form, with the question and the guide", async () => {
+    smallModel.value = true;
+    renderPage();
+    const heading = await screen.findByRole("heading", { name: "This Lumogis runs on a small AI model", level: 2 });
+    const warning = screen.getByTestId("setup-small-model");
+    expect(warning.textContent).toContain(
+      "Its answers will often be wrong, so check anything that matters. Speakers and multi-step tasks stay off.",
+    );
+    expect(warning.textContent).toContain(
+      "Does this computer have 32 GB of memory and an NVIDIA graphics card with at least 8 GB? Switch the card on for Lumogis first, then start it again.",
+    );
+    expect(screen.getByRole("link", { name: "Graphics card guide" })).toHaveAttribute(
+      "href",
+      GPU_SETUP_DOCS_URL,
+    );
+    const form = screen.getByTestId("setup-form");
+    expect(heading.compareDocumentPosition(form) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("says nothing on a computer that gets the standard model", async () => {
+    renderPage();
+    await act(async () => {});
+    expect(screen.queryByTestId("setup-small-model")).toBeNull();
   });
 });

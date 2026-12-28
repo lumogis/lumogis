@@ -22,6 +22,7 @@ from models.sessions import SessionEndPayload
 from pydantic import ValidationError
 from services.batch_handlers import chat_summary as handler_mod
 from services.batch_handlers import session_end as session_end_mod
+from services.memory_purge import PurgeResult
 
 from services import conversations as conv
 
@@ -137,10 +138,23 @@ def test_chat_summary_rechecks_purge_before_entities(wired):
     assert wired["store"] == [] and wired["marked"] == []
 
 
-def test_chat_summary_purged_chat_does_nothing(wired):
+def test_chat_summary_purged_chat_is_cleaned_up_and_not_summarised(wired, monkeypatch):
+    purged: list[tuple[str, str]] = []
+
+    def purge(*, user_id, session_id):
+        purged.append((user_id, session_id))
+        return PurgeResult(
+            postgres_deleted=True,
+            qdrant_deleted=True,
+            graph_deleted=True,
+            qdrant_entities_deleted=True,
+        )
+
+    monkeypatch.setattr("services.memory_purge.purge_session_memory", purge)
     wired["state"]["purged"] = [True]
     _run()
     assert wired["summarise"] == [] and wired["marked"] == []
+    assert purged == [(USER, SID)]  # what an earlier, interrupted run may have saved
 
 
 def test_chat_summary_of_only_empty_or_error_answers_marks_and_stops(wired, monkeypatch):
@@ -187,6 +201,15 @@ def test_store_session_strict_on_stub_path(monkeypatch):
         def execute(self, *a, **kw):
             raise RuntimeError("postgres down")
 
+        def fetch_one(self, q, p=None):
+            # The upsert fails; every other read (the owner probe) finds nothing.
+            # ``services.memory_purge.is_conversation_purged`` is patched below, but
+            # ``conversations.py`` imported that name at module top, so the owner rule
+            # calls the real one, which also reads through here.
+            if "INSERT INTO sessions" in q:
+                raise RuntimeError("postgres down")
+            return None
+
     import config
 
     monkeypatch.setenv("LUMOGIS_RC_SESSION_END_STUB", "true")
@@ -205,11 +228,23 @@ def test_store_session_strict_on_real_path(monkeypatch):
         def execute(self, *a, **kw):
             raise RuntimeError("postgres down")
 
+        def fetch_one(self, q, p=None):
+            # The upsert fails; every other read (the owner probe) finds nothing.
+            # ``services.memory_purge.is_conversation_purged`` is patched below, but
+            # ``conversations.py`` imported that name at module top, so the owner rule
+            # calls the real one, which also reads through here.
+            if "INSERT INTO sessions" in q:
+                raise RuntimeError("postgres down")
+            return None
+
     class Embedder:
         def embed(self, text):
             return [0.0]
 
     class Vectors:
+        def delete_where(self, *a, **kw):
+            pass
+
         def upsert(self, **kw):
             pass
 

@@ -1,0 +1,375 @@
+[
+  {
+    "name": "prefix names: Anna Schmidt then a lone Anna",
+    "markdown": "Anna Schmidt came. Later Anna left.",
+    "candidates": [
+      {
+        "entity_id": "00000000-0000-4000-8000-000000000001",
+        "name": "Anna Schmidt",
+        "aliases": [],
+        "entity_type": "PERSON",
+        "scope": "personal",
+        "owner": "anna"
+      },
+      {
+        "entity_id": "00000000-0000-4000-8000-000000000002",
+        "name": "Anna",
+        "aliases": [],
+        "entity_type": "PERSON",
+        "scope": "personal",
+        "owner": "anna"
+      }
+    ],
+    "reader": "anna",
+    "refs": [
+      {
+        "entity_id": "00000000-0000-4000-8000-000000000001",
+        "text": "Anna Schmidt"
+      },
+      {
+        "entity_id": "00000000-0000-4000-8000-000000000002",
+        "text": "Anna"
+      }
+    ],
+    "linked": [
+      {
+        "entity_id": "00000000-0000-4000-8000-000000000001",
+        "text": "Anna Schmidt",
+        "block": 0,
+        "leaf": 0,
+        "start": 0
+      },
+      {
+        "entity_id": "00000000-0000-4000-8000-000000000002",
+        "text": "Anna",
+        "block": 0,
+        "leaf": 0,
+        "start": 25
+      }
+    ]
+  },
+  {
+    "name": "title then bare surname",
+    "markdown": "Dr. Meier said Meier's plan works.",
+    "candidates": [
+      {
+        "entity_id": "00000000-0000-4000-8000-000000000003",
+        "name": "Dr. Meier",
+        "aliases": [],
+        "entity_type": "PERSON",
+        "scope": "personal",
+        "owner": "anna"
+      },
+      {
+        "entity_id": "00000000-0000-4000-8000-000000000004",
+        "name": "Meier",
+        "aliases": [],
+        "entity_type": "PERSON",
+        "scope": "shared",
+        "owner": "ben"
+      }
+    ],
+    "reader": "anna",
+    "refs": [
+      {
+        "entity_id": "00000000-0000-4000-8000-000000000003",
+        "text": "Dr. Meier"
+      },
+      {
+        "entity_id": "00000000-0000-4000-8000-000000000004",
+        "text": "Meier"
+      }
+    ],
+    "linked": [
+      {
+        "entity_id": "00000000-0000-4000-8000-000000000003",
+        "text": "Dr. Meier",
+        "block": 0,
+        "leaf": 0,
+        "start": 0
+      },
+      {
+        "entity_id": "00000000-0000-4000-8000-000000000004",
+        "text": "Meier",
+        "block": 0,
+        "leaf": 0,
+        "start": 15
+      }
+    ]
+  },
+  {
+    "name": "accented first and last letters",
+    "markdown": "Özdemir met Zoë and Émile.",
+    "candidates": [
+      {
+        "entity_id": "00000000-0000-4000-8000-000000000005",
+        "name": "Özdemir",
+        "aliases": [],
+        "entity_type": "PERSON",
+        "scope": "personal",
+        "owner": "anna"
+      },
+      {
+        "entity_id": "00000000-0000-4000-8000-000000000006",
+        "name": "Zoë",
+        "aliases": [],
+        "entity_type": "PERSON",
+        "scope": "personal",
+        "owner": "anna"
+      },
+      {
+        "entity_id": "00000000-0000-4000-8000-000000000007",
+        "name": "Émile",
+        "aliases": [],
+        "entity_type": "PERSON",
+        "scope": "personal",
+        "owner": "anna"
+      }
+    ],
+    "reader": "anna",
+    "refs": [
+      {
+        "entity_id": "00000000-0000-4000-8000-000000000005",
+        "text": "Özdemir"
+      },
+      {
+        "entity_id": "00000000-0000-4000-8000-000000000006",
+        "text": "Zoë"
+      },
+      {
+        "entity_id": "00000000-0000-4000-8000-000000000007",
+        "text": "Émile"
+      }
+    ],
+    "linked": [
+      {
+        "entity_id": "00000000-0000-4000-8000-000000000005",
+        "text": "Özdemir",
+        "block": 0,
+        "leaf": 0,
+        "start": 0
+      },
+      {
+        "entity_id": "00000000-0000-4000-8000-000000000006",
+        "text": "Zoë",
+        "block": 0,
+        "leaf": 0,
+        "start": 12
+      },
+      {
+        "entity_id": "00000000-0000-4000-8000-000000000007",
+        "text": "Émile",
+        "block": 0,
+        "leaf": 0,
+        "start": 20
+      }
+    ]
+  },
+  {
+    "name": "NFD stored name matches NFC answer",
+    "markdown": "Müller sagt hallo.",
+    "candidates": [
+      {
+        "entity_id": "00000000-0000-4000-8000-000000000008",
+        "name": "Müller",
+        "aliases": [],
+        "entity_type": "PERSON",
+        "scope": "personal",
+        "owner": "anna"
+      }
+    ],
+    "reader": "anna",
+    "refs": [
+      {
+        "entity_id": "00000000-0000-4000-8000-000000000008",
+        "text": "Müller"
+      }
+    ],
+    "linked": [
+      {
+        "entity_id": "00000000-0000-4000-8000-000000000008",
+        "text": "Müller",
+        "block": 0,
+        "leaf": 0,
+        "start": 0
+      }
+    ]
+  },
+  {
+    "name": "a name in a heading is not sent; the paragraph mention links",
+    "markdown": "# Bergmann report\n\nBergmann called today.",
+    "candidates": [
+      {
+        "entity_id": "00000000-0000-4000-8000-000000000009",
+        "name": "Bergmann",
+        "aliases": [],
+        "entity_type": "PERSON",
+        "scope": "personal",
+        "owner": "anna"
+      }
+    ],
+    "reader": "anna",
+    "refs": [
+      {
+        "entity_id": "00000000-0000-4000-8000-000000000009",
+        "text": "Bergmann"
+      }
+    ],
+    "linked": [
+      {
+        "entity_id": "00000000-0000-4000-8000-000000000009",
+        "text": "Bergmann",
+        "block": 2,
+        "leaf": 0,
+        "start": 0
+      }
+    ]
+  },
+  {
+    "name": "ampersand and quote stay raw in text leaves",
+    "markdown": "AT&T said \"Dr. Meier\" agreed.",
+    "candidates": [
+      {
+        "entity_id": "00000000-0000-4000-8000-00000000000a",
+        "name": "AT&T",
+        "aliases": [],
+        "entity_type": "ORG",
+        "scope": "shared",
+        "owner": "ben"
+      },
+      {
+        "entity_id": "00000000-0000-4000-8000-00000000000b",
+        "name": "Dr. Meier",
+        "aliases": [],
+        "entity_type": "PERSON",
+        "scope": "personal",
+        "owner": "anna"
+      }
+    ],
+    "reader": "anna",
+    "refs": [
+      {
+        "entity_id": "00000000-0000-4000-8000-00000000000a",
+        "text": "AT&T"
+      },
+      {
+        "entity_id": "00000000-0000-4000-8000-00000000000b",
+        "text": "Dr. Meier"
+      }
+    ],
+    "linked": [
+      {
+        "entity_id": "00000000-0000-4000-8000-00000000000a",
+        "text": "AT&T",
+        "block": 0,
+        "leaf": 0,
+        "start": 0
+      },
+      {
+        "entity_id": "00000000-0000-4000-8000-00000000000b",
+        "text": "Dr. Meier",
+        "block": 0,
+        "leaf": 0,
+        "start": 11
+      }
+    ]
+  },
+  {
+    "name": "table header cell is skipped by the browser; the body cell links",
+    "markdown": "| Meier | Notes |\n| --- | --- |\n| Meier | ok |",
+    "candidates": [
+      {
+        "entity_id": "00000000-0000-4000-8000-00000000000c",
+        "name": "Meier",
+        "aliases": [],
+        "entity_type": "PERSON",
+        "scope": "personal",
+        "owner": "anna"
+      }
+    ],
+    "reader": "anna",
+    "refs": [
+      {
+        "entity_id": "00000000-0000-4000-8000-00000000000c",
+        "text": "Meier"
+      }
+    ],
+    "linked": [
+      {
+        "entity_id": "00000000-0000-4000-8000-00000000000c",
+        "text": "Meier",
+        "block": 0,
+        "leaf": 0,
+        "start": 0
+      }
+    ]
+  },
+  {
+    "name": "a longer name repeats: the shorter name is not sent for a span the browser would place inside it",
+    "markdown": "Acme Corp builds things. Acme Corp hired me for Acme.",
+    "candidates": [
+      {
+        "entity_id": "00000000-0000-4000-8000-0000000000a1",
+        "name": "Acme Corp",
+        "aliases": [],
+        "entity_type": "ORG",
+        "scope": "shared",
+        "owner": "ben"
+      },
+      {
+        "entity_id": "00000000-0000-4000-8000-0000000000a2",
+        "name": "Acme",
+        "aliases": [],
+        "entity_type": "PROJECT",
+        "scope": "personal",
+        "owner": "anna"
+      }
+    ],
+    "reader": "anna",
+    "refs": [
+      {
+        "entity_id": "00000000-0000-4000-8000-0000000000a1",
+        "text": "Acme Corp"
+      }
+    ],
+    "linked": [
+      {
+        "entity_id": "00000000-0000-4000-8000-0000000000a1",
+        "text": "Acme Corp",
+        "block": 0,
+        "leaf": 0,
+        "start": 0
+      }
+    ]
+  },
+  {
+    "name": "masked code between two words is not a gap; the plain mention later still links",
+    "markdown": "Acme`-`Corp then Acme Corp.",
+    "candidates": [
+      {
+        "entity_id": "00000000-0000-4000-8000-0000000000a3",
+        "name": "Acme Corp",
+        "aliases": [],
+        "entity_type": "ORG",
+        "scope": "shared",
+        "owner": "ben"
+      }
+    ],
+    "reader": "anna",
+    "refs": [
+      {
+        "entity_id": "00000000-0000-4000-8000-0000000000a3",
+        "text": "Acme Corp"
+      }
+    ],
+    "linked": [
+      {
+        "entity_id": "00000000-0000-4000-8000-0000000000a3",
+        "text": "Acme Corp",
+        "block": 0,
+        "leaf": 1,
+        "start": 10
+      }
+    ]
+  }
+]

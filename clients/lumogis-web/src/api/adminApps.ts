@@ -6,7 +6,16 @@
 
 import type { ApiClient } from "./client";
 
-export const APP_PART_IDS = ["email", "feeds", "paperless", "knowledge_graph", "voice"] as const;
+export const APP_PART_IDS = [
+  "email",
+  "feeds",
+  "paperless",
+  "knowledge_graph",
+  "voice",
+  "web_search",
+  "home_assistant",
+  "text_cleaner",
+] as const;
 export type AppPartId = (typeof APP_PART_IDS)[number];
 export type AppPartStatus = "on" | "set_up" | "not_set_up" | "not_installed" | "changing" | "needs_attention";
 

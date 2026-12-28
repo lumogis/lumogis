@@ -5,7 +5,7 @@
 // state and the network; the rules that decide what goes on the wire live here so
 // they can be tested without a page.
 
-import type { ChatCompletionRequest, ChatMessageDTO, MessageStep } from "../../api/chat";
+import type { ChatCompletionRequest, ChatMessageDTO, ChatRoute, EntryRef, MessageStep } from "../../api/chat";
 import type { MessageAttachment } from "../../api/chatAttachments";
 import type { ConversationDetail, ConversationMessage } from "../../api/conversations";
 import type { SourceItem } from "./sourceNames";
@@ -58,6 +58,12 @@ export interface InFlightTurn {
   steps?: MessageStep[];
   /** LUM-1013: the model this turn asked for; the footer names it. */
   model?: string;
+  /** LUM-878: where the answer is made, from the first chunk (`lumogis.route`). */
+  route?: ChatRoute;
+  /** LUM-1037: names Core found in the finished answer; linked once the answer is final. */
+  entryRefs?: EntryRef[];
+  /** LUM-56: this turn was sent with web search on, so it can say "Searching the web…" while it waits. */
+  webSearch?: boolean;
 }
 
 /** Statuses after which a saved answer will not change. */
@@ -140,6 +146,14 @@ export function buildChatTurnBody(args: {
   replacesMessageId?: string | null;
   /** LUM-1017: the ready attachments on the question; sent only when there are some. */
   attachmentIds?: readonly string[];
+  /** LUM-878: "Ask online" (with `model: "auto"`); sent only when set. */
+  routeHint?: "cloud" | null;
+  /** LUM-1040: the project a NEW chat starts in; sent only when set. */
+  projectId?: string | null;
+  /** LUM-56: look the question up on the web first; sent only when true. */
+  webSearch?: boolean;
+  /** LUM-1042: the member is talking (voice mode): Core asks for a short spoken-style answer. */
+  voice?: boolean;
 }): ChatCompletionRequest {
   return {
     model: args.model,
@@ -150,6 +164,10 @@ export function buildChatTurnBody(args: {
     after_message_id: args.afterMessageId,
     ...(args.replacesMessageId ? { replaces_message_id: args.replacesMessageId } : {}),
     ...(args.attachmentIds && args.attachmentIds.length > 0 ? { attachment_ids: [...args.attachmentIds] } : {}),
+    ...(args.routeHint ? { route_hint: args.routeHint } : {}),
+    ...(args.projectId ? { project_id: args.projectId } : {}),
+    ...(args.webSearch === true ? { web_search: true } : {}),
+    ...(args.voice === true ? { voice: true } : {}),
   };
 }
 
@@ -182,6 +200,20 @@ export function visibleSavedRows(
   }
   return cut === Infinity ? rows : rows.filter((m) => m.seq < cut);
 }
+
+/**
+ * LUM-56: the answer saved right after `target` carries a web step, so its question was a
+ * searched, member-sent turn. Retry, Regenerate and Ask online search again only then.
+ */
+export function answerSearchedWeb(detail: ConversationDetail, target: ConversationMessage): boolean {
+  const answer = messagesBySeq(detail).find((m) => m.seq > target.seq && m.role === "assistant");
+  // The "Used pages saved in your notes" step (LUM-1102) is a web-kind step too, but that turn
+  // was not searched: only a step that ran a search (it has the search words) counts.
+  return (answer?.steps ?? []).some((st) => st.kind === "web" && st.label !== PAGES_USED_LABEL);
+}
+
+/** The step the server adds when saved pages from notes were in the turn (not a web search). */
+export const PAGES_USED_LABEL = "Used pages saved in your notes";
 
 /**
  * The question Regenerate re-asks: the last saved user row, when the chat's last row is

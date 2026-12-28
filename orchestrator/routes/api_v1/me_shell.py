@@ -75,7 +75,8 @@ def _has_type(sources: list, types: frozenset[str]) -> bool:
 
 
 _EMAIL_TYPES = frozenset({"imap"})
-_FEED_TYPES = frozenset({"rss", "page"})
+# Calendars too: Settings, Feeds and web pages is where their health shows (LUM-1132).
+_FEED_TYPES = frozenset({"rss", "page", "caldav"})
 _PAPERLESS_TYPES = frozenset({"paperless"})
 
 
@@ -107,16 +108,25 @@ def _recoverable_sends_count(user_id: str) -> int:
     return len(action_proposals.list_recoverable_sends(user_id))
 
 
+def _home_voice_available() -> bool:
+    """A home voice is configured and its model is installed (LUM-1042). May raise."""
+    from services import stt_model_readiness
+
+    if config.get_tts_backend() == "none":
+        return False
+    return stt_model_readiness.TTS.state() in ("ready", "not_applicable")
+
+
 def _voice_available() -> bool:
     return config.get_stt_backend() != "none"
 
 
 def _online_ai_allowed(user_id: str) -> bool:
+    from models.privacy_mode import OutboundUse
+
     from services import privacy_mode
 
-    return privacy_mode.effective_privacy_mode(user_id).effective == (
-        privacy_mode.InstancePrivacyMode.ALLOW_CLOUD
-    )
+    return privacy_mode.allows(user_id, OutboundUse.ONLINE_AI)
 
 
 def _account_label(user_id: str) -> str | None:
@@ -125,8 +135,26 @@ def _account_label(user_id: str) -> str | None:
     return users.display_label_for(user_id)
 
 
+def _speaker_linked(user_id: str) -> bool:
+    from services.speaker import identity_settings
+
+    return identity_settings.get_member(user_id).linked
+
+
 def _knowledge_graph_on() -> bool:
     return config.get_graph_mode() != "disabled"
+
+
+def _connected_apps_on() -> bool:
+    import mcp_server
+
+    return mcp_server.is_serving()
+
+
+def _web_search_available(user_id: str) -> bool:
+    from services import web_search
+
+    return web_search.availability(user_id) == "on"
 
 
 @router.get("", response_model=MeShellState)
@@ -151,10 +179,14 @@ def get_my_shell_state(
         can_act=can_act,
         pending_approvals=pending,
         voice_available=_safe("stt_backend", _voice_available, False),
+        home_voice_available=_safe("tts_backend", _home_voice_available, False),
         online_ai_allowed=_safe("privacy_mode", lambda: _online_ai_allowed(uid), False),
         knowledge_graph_on=_safe("graph_mode", _knowledge_graph_on, False),
+        speaker_linked=_safe("speaker_identity", lambda: _speaker_linked(user.user_id), False),
+        web_search_available=_safe("web_search", lambda: _web_search_available(uid), False),
         feeds_on=_has_type(sources, _FEED_TYPES),
         paperless_on=_has_type(sources, _PAPERLESS_TYPES),
+        connected_apps_on=_safe("mcp_server", _connected_apps_on, False),
         mailbox_count=_count_type(sources, _EMAIL_TYPES),
         account_label=_safe("account_label", lambda: _account_label(uid), None),
     )

@@ -219,49 +219,59 @@ def _sweep_incident_edges(
 # ---------------------------------------------------------------------------
 
 
-def unproject_entity_from_graph(
+def delete_shared_entity_node(
     *,
-    src_entity_id: str,
+    proj_entity_id: str,
+    user_id: str,
     target_scope: str = "shared",
-) -> bool:
-    """Detach + delete the shared/system projection node and its edges.
+) -> int | None:
+    """Detach + delete one shared/system ``:Entity`` node and its edges (LUM-1083).
 
-    Called from the orchestrator unpublish path after the Postgres
-    projection row is deleted (plan §7 unpublish step 6). Returns
-    ``True`` when the FalkorDB write succeeds; ``False`` on backend
-    failure — the orchestrator surface logs the failure and continues
-    so an unpublish never blocks on a stale graph node.
+    Keyed on ``lumogis_id`` + ``user_id`` + ``scope``, so one member's teardown can
+    never remove another member's node. ``DETACH DELETE`` takes every incident
+    shared edge down with the node in one round trip.
 
-    Uses ``DETACH DELETE`` so all incident shared edges come down
-    with the node in a single round trip.
+    Returns the number of nodes deleted (``0`` = no such node), or ``None`` (and a
+    WARNING) when the graph store is missing or the query raises: the caller then
+    reports ``"failed"`` and the hourly shared-only orphan sweep retries.
+
+    Callers hold the per-entity projection lock and have just read the shared row
+    (``graph.writer._converge_shared_entity_node``); nothing else calls this.
     """
+    if target_scope not in ("shared", "system"):
+        raise ValueError(f"target_scope must be 'shared' or 'system'; got {target_scope!r}")
+
     gs = config.get_graph_store()
     if gs is None:
         _log.warning(
-            "unproject_entity_from_graph: graph store unavailable src=%s",
-            src_entity_id,
+            "delete_shared_entity_node: graph store unavailable proj=%s",
+            proj_entity_id,
         )
-        return False
+        return None
 
     try:
-        gs.query(
-            "MATCH (n:Entity {published_from: $src_id, scope: $scope}) DETACH DELETE n",
-            {"src_id": src_entity_id, "scope": target_scope},
+        rows = gs.query(
+            "MATCH (n:Entity) WHERE n.lumogis_id = $pid AND n.user_id = $uid "
+            "AND n.scope = $scope "
+            "WITH n, n.lumogis_id AS lid DETACH DELETE n RETURN count(lid) AS deleted",
+            {"pid": proj_entity_id, "uid": user_id, "scope": target_scope},
         )
     except Exception as exc:
         _log.warning(
-            "unproject_entity_from_graph: DETACH DELETE failed src=%s — %s",
-            src_entity_id,
+            "delete_shared_entity_node: DETACH DELETE failed proj=%s — %s",
+            proj_entity_id,
             exc,
         )
-        return False
+        return None
 
+    deleted = int(rows[0]["deleted"]) if rows and "deleted" in rows[0] else 0
     _log.info(
-        "unproject_entity_from_graph: src=%s scope=%s",
-        src_entity_id,
+        "delete_shared_entity_node: proj=%s scope=%s deleted=%d",
+        proj_entity_id,
         target_scope,
+        deleted,
     )
-    return True
+    return deleted
 
 
 # ---------------------------------------------------------------------------
@@ -322,6 +332,6 @@ def remap_published_from_in_graph(
 
 __all__ = [
     "project_entity_into_graph",
-    "unproject_entity_from_graph",
+    "delete_shared_entity_node",
     "remap_published_from_in_graph",
 ]

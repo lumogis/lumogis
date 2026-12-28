@@ -214,7 +214,9 @@ def test_default_install_first_run_inputs_with_auth_enabled_unset(monkeypatch):
 
         import services.documents as documents_svc
 
-        with patch("services.documents.list_documents", wraps=documents_svc.list_documents) as spy:
+        with patch(
+            "services.documents.list_document_page", wraps=documents_svc.list_document_page
+        ) as spy:
             docs = client.get("/api/v1/documents")
         assert docs.status_code == 200, docs.text
         assert docs.json()["documents"] == []

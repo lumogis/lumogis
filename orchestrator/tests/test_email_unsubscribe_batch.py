@@ -396,3 +396,79 @@ def test_recent_jobs_are_listed_newest_first_for_client_discovery(env):
     assert [j["job_id"] for j in jobs] == [2, 1]
     assert [j["total"] for j in jobs] == [3, 1]
     assert email_unsubscribe.list_batch_jobs("user-B") == []
+
+
+def _refuse(monkeypatch, env, address, code):
+    from adapters.email_smtp_sender import SmtpSender
+
+    accept = SmtpSender.send
+
+    def send(self, msg, **kw):
+        if msg["To"] == address:
+            raise PermanentActionError(code, "no")
+        return accept(self, msg, **kw)
+
+    monkeypatch.setattr(SmtpSender, "send", send)
+
+
+def test_a_refused_address_does_not_stop_the_rest(env, monkeypatch):
+    _refuse(monkeypatch, env, "u1@x.com", "recipients_refused")
+    parsed = smtp_send.EmailUnsubscribeInput.model_validate(_payload(3))
+
+    sent, skipped = smtp_send.run_unsubscribe_batch(parsed, user_id=_UID)
+
+    assert (sent, skipped) == (["news0@x.com", "news2@x.com"], [])
+    assert env["store"].stamped == {"news0@x.com", "news2@x.com"}
+
+
+def test_a_target_without_an_answer_does_not_stop_the_rest(env, monkeypatch):
+    _refuse(monkeypatch, env, "u0@x.com", "no_answer")
+    parsed = smtp_send.EmailUnsubscribeInput.model_validate(_payload(3))
+
+    sent, skipped = smtp_send.run_unsubscribe_batch(parsed, user_id=_UID)
+
+    assert (sent, skipped) == (["news1@x.com", "news2@x.com"], [])
+    assert [m["To"] for m in env["sends"]] == ["u1@x.com", "u2@x.com"]
+    assert env["store"].stamped == {"news1@x.com", "news2@x.com"}
+
+
+def test_any_other_error_still_stops_the_batch(env, monkeypatch):
+    _refuse(monkeypatch, env, "u1@x.com", "smtp_auth_failed")
+    parsed = smtp_send.EmailUnsubscribeInput.model_validate(_payload(3))
+
+    with pytest.raises(PermanentActionError):
+        smtp_send.run_unsubscribe_batch(parsed, user_id=_UID)
+
+    assert [m["To"] for m in env["sends"]] == ["u0@x.com"]
+
+
+def test_a_refused_address_is_counted_in_the_output(env, monkeypatch):
+    monkeypatch.setenv("BATCH_QUEUE_ENABLED", "false")
+    _refuse(monkeypatch, env, "u1@x.com", "recipients_refused")
+
+    result = smtp_send._email_unsubscribe(_payload(3), user_id=_UID)
+
+    assert result.output == "unsubscribed from 2 sender(s); 1 refused or without an answer"
+
+
+def test_a_refused_address_is_counted_in_the_workers_log(env, monkeypatch, caplog):
+    from services.batch_handlers import email_unsubscribe_batch as worker
+
+    monkeypatch.setenv("EMAIL_UNSUBSCRIBE_PACE_SECONDS", "0")
+    _refuse(monkeypatch, env, "u1@x.com", "recipients_refused")
+    parsed = smtp_send.EmailUnsubscribeInput.model_validate(_payload(3))
+
+    with caplog.at_level("INFO", logger=worker.__name__):
+        worker.handle_email_unsubscribe(user_id=_UID, payload=parsed, job_id=1)
+
+    assert "sent=2 already_done=0 passed_over=1" in caplog.text
+
+
+def test_an_address_that_cannot_be_sent_to_does_not_stop_the_rest(env):
+    payload = _payload(3)
+    payload["targets"][1]["mailto_addr"] = "a[1]@example.com"
+    parsed = smtp_send.EmailUnsubscribeInput.model_validate(payload)
+
+    sent, skipped = smtp_send.run_unsubscribe_batch(parsed, user_id=_UID)
+
+    assert (sent, skipped) == (["news0@x.com", "news2@x.com"], [])

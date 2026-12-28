@@ -113,6 +113,22 @@ def fetch_latest_release(repo: str, timeout: float) -> dict:
     return payload
 
 
+def latest_release_payload() -> dict | None:
+    """The cached latest-release payload, or None (check off, lookup failed, odd body).
+
+    Fail-soft wrapper over :func:`fetch_latest_release` for callers that need the
+    release ``body`` and ``assets`` (the in-app update, LUM-1088) and share its cache.
+    """
+    if not _enabled():
+        return None
+    try:
+        data = fetch_latest_release(_repo(), _timeout())
+    except Exception as exc:  # noqa: BLE001 - fail-soft like the status response
+        _log.info("update_check: release lookup failed (%s)", exc.__class__.__name__)
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def build_update_status_response() -> UpdateStatusResponse:
     """Build the admin update-status payload (fail-soft; never raises)."""
     current = CORE_VERSION

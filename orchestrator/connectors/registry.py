@@ -147,9 +147,11 @@ when ``AUTH_ENABLED=false`` for ``user_id="default"``.
 # ``/v1/chat/completions``); the legacy
 # ``ANTHROPIC_API_KEY`` / ``OPENAI_API_KEY`` / ``XAI_API_KEY`` /
 # ``PERPLEXITY_API_KEY`` / ``GEMINI_API_KEY`` / ``MISTRAL_API_KEY`` env vars
-# (and the corresponding ``app_settings`` rows written by the legacy
-# ``PUT /api/v1/admin/settings`` ``api_keys`` body) are only honored when
-# ``AUTH_ENABLED=false`` (single-user / legacy mode).
+# are only honored when ``AUTH_ENABLED=false`` (single-user / legacy mode).
+# LUM-928: keys sent in the legacy ``PUT /api/v1/admin/settings`` ``api_keys``
+# body are stored in the system tier, and older plaintext ``app_settings`` rows
+# are moved there at start-up (``services.llm_key_migration``); ``app_settings``
+# is not a key source.
 LLM_ANTHROPIC = "llm_anthropic"
 """Anthropic API key (Claude family). Payload: ``{"api_key": "<secret>"}``."""
 
@@ -310,6 +312,37 @@ walk would let a member's row shadow the admin-proven relay.
 """
 
 
+HOMEASSISTANT = "homeassistant"
+"""The household's Home Assistant (LUM-908) — HOUSEHOLD tier, admin-managed.
+
+Payload shape (sealed JSON, one row at the household tier)::
+
+    {"base_url": "http://homeassistant.local:8123", "token": "<long-lived access token>"}
+
+The token belongs to a dedicated **non-admin** Home Assistant user. Only
+``routes.admin_house`` writes this row (the generic credential routers refuse it, see
+:data:`DEDICATED_SURFACES`); ``services.house.connection`` reads it with
+``credential_tiers.household_get_payload`` — never ``resolve_runtime_credential``, whose
+user → household walk would let a member's row shadow the household's.
+"""
+
+FRIGATE = "frigate"
+"""The household's Frigate NVR (LUM-908) — HOUSEHOLD tier, admin-managed.
+
+Payload shape (sealed JSON; everything but ``base_url`` optional)::
+
+    {
+        "base_url": "https://frigate.local:8971",
+        "username": "lumogis", "password": "<secret>",   # no username = no sign-in (auth off)
+        "tls_cert_pem": "-----BEGIN CERTIFICATE-----...", # the certificate an admin confirmed
+        "tls_fingerprint_sha256": "ab12...",              # its SHA-256, hex
+        "excluded_cameras": ["bedroom", "nursery"]         # cameras Lumogis may not read
+    }
+
+Written only by ``routes.admin_house``; read at the household tier only.
+"""
+
+
 CONNECTORS: dict[str, ConnectorSpec] = {
     TESTCONNECTOR: ConnectorSpec(
         id=TESTCONNECTOR,
@@ -387,6 +420,29 @@ CONNECTORS: dict[str, ConnectorSpec] = {
         description="Mistral API key. Per-user; payload {api_key}.",
         fields=(ConnectorField(name="api_key", label="API key", is_secret=True),),
     ),
+    HOMEASSISTANT: ConnectorSpec(
+        id=HOMEASSISTANT,
+        description=(
+            "Home Assistant (admin-managed, household). Configure via "
+            "Settings → Apps → Home Assistant, not the credential surfaces."
+        ),
+        fields=(
+            ConnectorField(name="base_url", label="Address"),
+            ConnectorField(name="token", label="Access token", is_secret=True),
+        ),
+    ),
+    FRIGATE: ConnectorSpec(
+        id=FRIGATE,
+        description=(
+            "Frigate cameras (admin-managed, household). Configure via "
+            "Settings → Apps → Home Assistant, not the credential surfaces."
+        ),
+        fields=(
+            ConnectorField(name="base_url", label="Address"),
+            ConnectorField(name="username", label="Username"),
+            ConnectorField(name="password", label="Password", is_secret=True),
+        ),
+    ),
     SYSTEM_SMTP: ConnectorSpec(
         id=SYSTEM_SMTP,
         description=(
@@ -406,7 +462,29 @@ view for backward compat.
 """
 
 
-OPERATOR_MANAGED_CONNECTORS: frozenset[str] = frozenset({SYSTEM_SMTP})
+@dataclass(frozen=True)
+class DedicatedSurface:
+    """Where a connector that only an admin page may write is configured instead."""
+
+    code: str
+    page: str
+    api: str
+
+
+DEDICATED_SURFACES: dict[str, DedicatedSurface] = {
+    SYSTEM_SMTP: DedicatedSurface(
+        "use_system_mail_admin", "Admin → System mail", "/api/v1/admin/system-mail"
+    ),
+    HOMEASSISTANT: DedicatedSurface(
+        "use_house_admin", "Settings → Apps → Home Assistant", "/api/v1/admin/house"
+    ),
+    FRIGATE: DedicatedSurface(
+        "use_house_admin", "Settings → Apps → Home Assistant", "/api/v1/admin/house"
+    ),
+}
+
+
+OPERATOR_MANAGED_CONNECTORS: frozenset[str] = frozenset(DEDICATED_SURFACES)
 """Connectors the generic credential surfaces must refuse to write (LUM-65).
 
 These ids exist in :data:`CONNECTORS` only so the tier services'

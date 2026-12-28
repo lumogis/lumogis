@@ -58,6 +58,13 @@ def handle(*, user_id: str, payload: IngestFolderPayload, job_id: int) -> None:
     file is read; the queue then retries it (failing fast each time) until it is
     ``dead``. The batch queue has no permanent-failure type for jobs.
     """
+    from services import family_folder
+
+    if family_folder.load_layout() is not None:
+        # LUM-891: queued before an admin decided. This scan does not know "only me"
+        # folders, so it must not index for the library owner any more.
+        _log.info("ingest_folder job dropped job_id=%s: the mirror took over", job_id)
+        return
     resolved = Path(payload.path).expanduser().resolve(strict=False)
     roots = config.get_configured_ingest_paths()
     owner = config.get_ingest_paths_owner_user_id()

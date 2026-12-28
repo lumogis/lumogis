@@ -20,6 +20,9 @@ without raising. Domain failures (``connector_not_configured``,
 ``credential_unavailable``) are logged with a structured ``code`` so
 operators can grep the logs without inventing an HTTP surface for
 this background path.
+
+No log line holds the title or an error's text: a title names events and
+senders.
 """
 
 import logging
@@ -47,22 +50,20 @@ class NtfyNotifier:
             cfg = load_ntfy_runtime_config(user_id)
         except ccs.ConnectorNotConfigured:
             _log.info(
-                "ntfy: connector_not_configured user_id=%s title=%r — skipping",
+                "ntfy: connector_not_configured user_id=%s — skipping",
                 user_id,
-                title,
             )
             return False
         except ccs.CredentialUnavailable:
             _log.warning(
-                "ntfy: credential_unavailable user_id=%s title=%r — skipping",
+                "ntfy: credential_unavailable user_id=%s — skipping",
                 user_id,
-                title,
             )
             return False
 
         ntfy_priority = self._map_priority(priority)
         headers = {
-            "Title": title,
+            "Title": title.encode("utf-8", "replace"),  # a str header must be ASCII
             "Priority": str(ntfy_priority),
             "Tags": "lumogis,signal",
         }
@@ -74,8 +75,7 @@ class NtfyNotifier:
             resp = httpx.post(url, content=message.encode(), headers=headers, timeout=5)
             if resp.status_code in (200, 201):
                 _log.info(
-                    "ntfy notification sent: %r (priority=%s, user_id=%s)",
-                    title,
+                    "ntfy notification sent (priority=%s, user_id=%s)",
                     ntfy_priority,
                     user_id,
                 )
@@ -115,9 +115,8 @@ class NtfyNotifier:
                     )
                 return False
             _log.warning(
-                "ntfy returned %d for %r (user_id=%s)",
+                "ntfy returned %d (user_id=%s)",
                 resp.status_code,
-                title,
                 user_id,
             )
             return False
@@ -125,7 +124,7 @@ class NtfyNotifier:
             _log.warning(
                 "ntfy unreachable — notification skipped (user_id=%s): %s",
                 user_id,
-                exc,
+                type(exc).__name__,
             )
             return False
 

@@ -77,7 +77,16 @@ def _parts(client, monkeypatch) -> dict:
     r = client.get(URL, headers=_hdr(monkeypatch))
     assert r.status_code == 200, r.text
     parts = r.json()["parts"]
-    assert [p["id"] for p in parts] == ["email", "feeds", "paperless", "knowledge_graph", "voice"]
+    assert [p["id"] for p in parts] == [
+        "email",
+        "feeds",
+        "paperless",
+        "knowledge_graph",
+        "voice",
+        "web_search",
+        "home_assistant",
+        "text_cleaner",
+    ]
     return {p["id"]: p for p in parts}
 
 
@@ -174,3 +183,47 @@ def test_response_has_no_user_ids(client, monkeypatch, world) -> None:
         world.store.add(uid, "rss")
     r = client.get(URL, headers=_hdr(monkeypatch))
     assert "alice-7f3e" not in r.text and "bob-91aa" not in r.text
+
+
+@pytest.mark.parametrize(
+    ("state", "status"),
+    [
+        ("on", "on"),
+        ("starting", "changing"),
+        ("stopping", "changing"),
+        ("start_failed", "needs_attention"),
+        ("stop_failed", "needs_attention"),
+        ("unreachable", "needs_attention"),
+        ("off", "not_set_up"),
+    ],
+)
+def test_web_search_state_mapping(client, monkeypatch, world, state, status) -> None:
+    from services import web_search_toggle
+
+    monkeypatch.setattr(web_search_toggle, "status", lambda now=None: {"state": state})
+    assert _parts(client, monkeypatch)["web_search"]["status"] == status
+
+
+def test_home_assistant_part_status(client, monkeypatch, world) -> None:
+    """Not connected reads not_set_up; on reads on; a failing read reads needs_attention."""
+    from services.house import connection
+
+    from services import credential_tiers
+
+    monkeypatch.setattr(credential_tiers, "household_get_record", lambda c: None)
+    assert _parts(client, monkeypatch)["home_assistant"]["status"] == "not_set_up"
+
+    monkeypatch.setattr(credential_tiers, "household_get_record", lambda c: object())
+    monkeypatch.setattr(connection, "enabled", lambda kind: True)
+    connection.clear_cache()
+    assert _parts(client, monkeypatch)["home_assistant"]["status"] == "on"
+
+    monkeypatch.setattr(connection, "enabled", lambda kind: False)
+    connection.clear_cache()
+    assert _parts(client, monkeypatch)["home_assistant"]["status"] == "not_set_up"
+
+    def boom(connector):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(credential_tiers, "household_get_record", boom)
+    assert _parts(client, monkeypatch)["home_assistant"]["status"] == "needs_attention"

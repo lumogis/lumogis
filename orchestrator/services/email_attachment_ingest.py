@@ -1086,6 +1086,7 @@ SELECT ea.signal_id  AS signal_id,
    AND l.part_index = ea.part_index
  WHERE s.source_id = %s
    AND ea.user_id = %s
+   AND NOT s.sender_hidden              -- a hidden sender asks for no decisions
    -- IN the query, not in the caller. `set_attachment_ingest` deliberately
    -- PRESERVES attachment_ingest_since on disable (so re-enabling does not
    -- replay history), which means `since` alone does not express "off": a

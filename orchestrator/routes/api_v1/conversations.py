@@ -27,6 +27,7 @@ from models.api_v1 import ConversationListResponse
 from models.api_v1 import ConversationMessage
 from models.api_v1 import ConversationMessageAppendRequest
 from models.api_v1 import ConversationPatchRequest
+from models.api_v1 import ConversationSearchResponse
 from models.api_v1 import ConversationSummariseResponse
 from models.api_v1 import ConversationSummary
 from models.api_v1 import MessageRatingRequest
@@ -34,7 +35,9 @@ from models.api_v1 import MessageRatingResponse
 from services.conversations import ActionProposalNotFoundError
 from services.conversations import ConversationNotFoundError
 
+from services import chat_search
 from services import conversations as conv_svc
+from services import projects as projects_svc
 
 _log = logging.getLogger(__name__)
 
@@ -46,6 +49,28 @@ router = APIRouter(
 
 
 _TITLE_MAX_CHARS = 200
+
+
+def _visible_project_id(user: UserContext, project_id: str) -> str:
+    """The canonical id of a project the caller can see (LUM-1040), else 422 / 404 / 503."""
+    pid = projects_svc.canonical_id(project_id)
+    if pid is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"error": "invalid_project_id"},
+        )
+    try:
+        return projects_svc.get_visible(user, pid).project_id
+    except projects_svc.ProjectNotFound as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail={"error": "project_not_found"}
+        ) from exc
+    except Exception as exc:  # noqa: BLE001 - a store failure is one outcome
+        _log.warning("api_v1.conversations: project lookup failed (%s)", type(exc).__name__)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"error": "store_unavailable"},
+        ) from exc
 
 
 def _parse_conversation_id(conversation_id: str) -> str:
@@ -67,12 +92,28 @@ def list_conversations(
     # ``None`` = the old union of both — unused by Lumogis Web since LUM-1048; kept for
     # other clients.
     section: Literal["mine", "household"] | None = Query(default=None),
+    # LUM-1040: only the caller's own chats in this project (pinned ones included in the
+    # rows; the separate ``pinned`` list is empty). Never an implicit default.
+    project_id: str | None = Query(default=None, max_length=36),
 ) -> ConversationListResponse:
     """The caller's chats, newest first (LUM-994). ``next_cursor`` is opaque to clients."""
     scope_filter = {None: None, "mine": "personal", "household": "household"}[section]
+    project = None
+    if project_id is not None:
+        if section == "household":
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail={"error": "invalid_project_filter"},
+            )
+        project = _visible_project_id(user, project_id)
+        scope_filter = "personal"
     try:
         rows, next_cursor = conv_svc.list_conversations(
-            user, limit=limit, cursor=cursor, scope_filter=scope_filter
+            user,
+            limit=limit,
+            cursor=cursor,
+            scope_filter=scope_filter,
+            **({"project_id": project} if project is not None else {}),
         )
     except ValueError as exc:
         raise HTTPException(
@@ -82,10 +123,53 @@ def list_conversations(
     # LUM-1014: the pinned chats ride on the first page only; they are not in ``rows``.
     pinned = (
         conv_svc.list_pinned_conversations(user)
-        if cursor is None and section != "household"
+        if cursor is None and section != "household" and project is None
         else []
     )
     return ConversationListResponse(conversations=rows, next_cursor=next_cursor, pinned=pinned)
+
+
+# Declared before ``GET /{conversation_id}``, or "search" would be read as a chat id.
+@router.get("/search", response_model=ConversationSearchResponse)
+def search_conversations(
+    response: Response,
+    user: UserContext = Depends(require_user),
+    q: str = Query(..., max_length=200),
+    limit: int = Query(default=chat_search.DEFAULT_LIMIT, ge=1, le=chat_search.MAX_LIMIT),
+    cursor: str | None = None,
+    project_id: str | None = Query(default=None, max_length=36),
+) -> ConversationSearchResponse:
+    """The caller's chats containing every word (title, a question or an answer), and
+    household chats by their shared summary. Newest activity first; not ranked. Words are
+    matched as parts of words, any case, literally (LUM-1049)."""
+
+    def _fail(code: int, error: str, headers: dict[str, str] | None = None) -> HTTPException:
+        return HTTPException(status_code=code, detail={"error": error}, headers=headers)
+
+    project = _visible_project_id(user, project_id) if project_id is not None else None
+    try:
+        results, next_cursor = chat_search.search_chats(
+            user,
+            q,
+            limit=limit,
+            cursor=cursor,
+            **({"project_id": project} if project is not None else {}),
+        )
+    except chat_search.QueryTooShortError as exc:
+        raise _fail(status.HTTP_422_UNPROCESSABLE_ENTITY, "query_too_short") from exc
+    except chat_search.TooManyWordsError as exc:
+        raise _fail(status.HTTP_422_UNPROCESSABLE_ENTITY, "too_many_words") from exc
+    except chat_search.InvalidCursorError as exc:
+        raise _fail(status.HTTP_422_UNPROCESSABLE_ENTITY, "invalid_cursor") from exc
+    except chat_search.ChatSearchBusyError as exc:
+        raise _fail(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "search_busy", {"Retry-After": "1"}
+        ) from exc
+    except chat_search.ChatSearchUnavailableError as exc:
+        raise _fail(status.HTTP_503_SERVICE_UNAVAILABLE, "search_unavailable") from exc
+    # Snippets are chat text: never cached.
+    response.headers["Cache-Control"] = "no-store"
+    return ConversationSearchResponse(results=results, next_cursor=next_cursor)
 
 
 # NOTE (LUM-994): kept for compatibility; Lumogis Web no longer creates empty chats —
@@ -99,6 +183,7 @@ def create_conversation(
         user_id=user.user_id,
         title=body.title,
         model=body.model,
+        project_id=body.project_id,
     )
 
 
@@ -132,6 +217,12 @@ def patch_conversation(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail={"error": "invalid_title"},
             )
+    move: dict = {}
+    if "project_id" in body.model_fields_set:
+        if body.project_id is not None:
+            move["project_id"] = _visible_project_id(user, body.project_id)
+        else:
+            move["project_id"] = None
     try:
         return conv_svc.update_web_conversation(
             user_id=user.user_id,
@@ -139,7 +230,12 @@ def patch_conversation(
             title=title,
             model=body.model,
             pinned=body.pinned,
+            **move,
         )
+    except projects_svc.ProjectNotFound as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail={"error": "project_not_found"}
+        ) from exc
     except ConversationNotFoundError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -321,6 +417,11 @@ def delete_conversation(
             status_code=status.HTTP_404_NOT_FOUND,
             detail={"error": "conversation_not_found"},
         ) from exc
+    if not result.postgres_deleted:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"error": "conversation_delete_unavailable"},
+        )
     return ConversationDeleteResponse(
         deleted=True,
         conversation_id=cid,

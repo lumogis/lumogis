@@ -129,6 +129,18 @@ def test_register_query_graph_proxy_schema_matches_plugin():
     assert params["properties"]["limit"]["maximum"] == 20
 
 
+def test_query_graph_definition_is_the_same_in_both_modes(monkeypatch):
+    """The model must see the same words whether the graph runs in Core or as a service."""
+    import plugins.graph as plugin
+
+    fired = []
+    monkeypatch.setattr(plugin.hooks, "register", lambda *a: None)
+    monkeypatch.setattr(plugin.hooks, "fire", lambda event, spec: fired.append(spec))
+    plugin._register_query_handlers()
+    in_core = next(s for s in fired if getattr(s, "name", "") == "query_graph")
+    assert in_core.definition == graph_query_proxy._build_query_graph_spec(None).definition
+
+
 # ---------------------------------------------------------------------------
 # Handler behaviour
 # ---------------------------------------------------------------------------

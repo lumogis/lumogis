@@ -44,6 +44,12 @@ from typing import Callable
 from typing import Literal
 from typing import Optional
 
+# LUM-1102: the bounded resolver and its deadline error moved to
+# ``outbound_http_url`` (one home; ``fetch_page`` and ``connector_probes`` use it
+# too). Re-imported under the old names, which this module's tests use.
+from services.outbound_http_url import OutboundResolveDeadline  # noqa: F401
+from services.outbound_http_url import bounded_resolver as _bounded_resolver
+
 import config
 from services import connector_credentials as ccs
 from services import email_credentials
@@ -51,65 +57,6 @@ from services import external_consumer_guard as ecg
 from services import paperless_credentials
 
 _log = logging.getLogger(__name__)
-
-
-class OutboundResolveDeadline(Exception):
-    """The bounded DNS resolve for the overlap probe ran out of budget (LUM-741).
-
-    **Deliberately NOT an** :class:`OSError`. ``validate_outbound_connector_base_url``
-    treats ``OSError`` from the resolver as "this host has no A/AAAA records" and
-    **returns successfully**, falling back to scheme + host-shape checks only::
-
-        try:
-            ips = resolver(idna_host)
-        except OSError:
-            return          # <-- fail OPEN
-
-    :class:`TimeoutError` — the obvious choice — **is** a subclass of ``OSError``
-    (and ``socket.timeout`` is an alias of it since 3.10), so raising that would be
-    swallowed there and the probe would go on to issue HTTP against a host whose IP
-    policy was never evaluated. That turns a slow resolver into an SSRF-validation
-    bypass, which LUM-741 explicitly forbids.
-
-    Raising a non-``OSError`` instead propagates out of the validator, out of
-    ``load_connection``, and into :func:`overlap_for_source`'s fail-open handler:
-    the feature reports "no overlap" (its documented contract) without ever
-    reaching the network on an unvalidated host.
-    """
-
-
-def _bounded_resolver(deadline: float):
-    """A ``resolve_host`` callable bounded by ``deadline`` (a ``time.monotonic()`` stamp).
-
-    ``socket.getaddrinfo`` takes no timeout and ``socket.setdefaulttimeout`` does
-    not apply to it, so bounding it means running it off-thread and abandoning the
-    *result* when the budget expires. The worker thread is left to finish on its
-    own — there is no portable way to cancel a blocking ``getaddrinfo`` — but it
-    holds nothing the caller needs and the pool is never waited on.
-    """
-    from concurrent import futures
-
-    def _resolve(hostname: str) -> list[str]:
-        from services.outbound_http_url import _resolved_ips
-
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise OutboundResolveDeadline(f"no budget left to resolve {hostname!r}")
-        pool = futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="overlap-dns")
-        try:
-            fut = pool.submit(_resolved_ips, hostname)
-            try:
-                return fut.result(timeout=remaining)
-            except futures.TimeoutError as exc:
-                raise OutboundResolveDeadline(
-                    f"resolving {hostname!r} exceeded the overlap deadline"
-                ) from exc
-        finally:
-            # Never block on the abandoned worker — that would reinstate the exact
-            # unbounded wait this function exists to remove.
-            pool.shutdown(wait=False)
-
-    return _resolve
 
 
 #: The machine-readable key the web branches on. 422 rather than 409, matching

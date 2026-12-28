@@ -2,9 +2,10 @@
 
 **Status:** Finalised
 **Created:** 2026-12-08
-**Last updated:** 2026-12-08
+**Last updated:** 2026-12-10
 **Decided by:** planning and plan review (Thomas, 2026-12-08, decisions T1–T2 and Q1–Q10; the remaining calls are planner defaults flagged for his review), confirmed by implementation
 **Finalised by:** verification 2026-12-08 (claude-opus-5-5)
+**Amended by:** [ADR 333](333-lum-977-search-page-finds-notes.md) (the last sentence of decision 4: the Search page now also finds notes, in its own group)
 **Amends:** ADR 326 (decision 3: the fields a note sends now include `pinned`; decision 7: an additive note field needs no new store format, so an older Web still reads and syncs the row)
 
 **Linear:** LUM-977 (step 3 of the capture redesign); LUM-1073 (the Search help text and glossary entries)

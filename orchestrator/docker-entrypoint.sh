@@ -58,7 +58,7 @@ if [ -f "$HOST_ENV" ]; then
 fi
 
 # ── Generated secrets (LUM-885 refresh secret; LUM-981 AUTH_SECRET + credential key) ──
-# The orchestrator refuses to boot with AUTH_ENABLED=true when AUTH_SECRET, the
+# Sign-in is always on (LUM-31). The orchestrator refuses to boot when AUTH_SECRET, the
 # refresh secret or LUMOGIS_CREDENTIAL_KEY is missing or a placeholder (main.py),
 # and a refresh secret equal to AUTH_SECRET. This block makes a fresh install
 # satisfy that with no typing, without ever editing a value somebody wrote:
@@ -67,7 +67,7 @@ fi
 #   2. .env holds a real value                  -> export it for THIS run (covers the
 #      first boot after the loop above rewrote a placeholder, and a
 #      `docker compose restart` that keeps the creation-time env).
-#   3. .env key missing/empty/placeholder AND the secret applies -> generate one,
+#   3. .env key missing/empty/placeholder        -> generate one,
 #      write it to .env, verify the write, then export it. A secret that could
 #      not be persisted is never exported (the FATAL backstop below, or the python
 #      gate, then refuses boot with a message that names the fix).
@@ -75,14 +75,14 @@ fi
 # A value that is already real is NEVER replaced: the credential key in
 # particular protects every saved password, and a new one would orphan them.
 #
-#   JWT_REFRESH_SECRET       generated when sign-in is on; a set
+#   JWT_REFRESH_SECRET       generated; a set
 #                            LUMOGIS_JWT_REFRESH_SECRET still wins (python resolves
 #                            it first, even when it is a placeholder, and its gate
 #                            then judges it: the same "first non-empty wins" rule
 #                            as auth._refresh_secret()).
-#   AUTH_SECRET              generated when sign-in is on.
-#   LUMOGIS_CREDENTIAL_KEY   generated in both modes (saving an LLM key or a mail
-#                            login needs it), unless LUMOGIS_CREDENTIAL_KEYS is
+#   AUTH_SECRET              generated.
+#   LUMOGIS_CREDENTIAL_KEY   generated (saving an LLM key or a mail login needs
+#                            it), unless LUMOGIS_CREDENTIAL_KEYS is
 #                            set in the process env or .env.
 #
 # LibreChat keeps reading the same JWT_REFRESH_SECRET from .env at `compose up`;
@@ -115,13 +115,10 @@ _lum_env_value() {
     esac
     printf '%s' "$v"
 }
-# _lum_ensure_secret KEY GENERATOR WHEN   (WHEN: auth_on | always)
+# _lum_ensure_secret KEY GENERATOR
 _lum_ensure_secret() {
-    local key="$1" gen="$2" when="$3"
-    local auth_on proc_secret line has_key value new reread
-    auth_on="$(_lum_trim "${AUTH_ENABLED:-false}")"
-    auth_on="$(printf '%s' "$auth_on" | tr '[:upper:]' '[:lower:]')"
-
+    local key="$1" gen="$2"
+    local proc_secret line has_key value new reread
     proc_secret="$(_lum_trim "${!key:-}")"
     _lum_is_placeholder "$proc_secret" || return 0
 
@@ -144,9 +141,6 @@ _lum_ensure_secret() {
     esac
 
     if _lum_is_placeholder "$value"; then
-        if [ "$when" = "auth_on" ] && [ "$auth_on" != "true" ]; then
-            return 0
-        fi
         new="$("$gen")"
         if [ "$has_key" -eq 1 ]; then
             sed -i "s|^${key}=.*$|${key}=${new}|" "$HOST_ENV" 2>/dev/null
@@ -174,7 +168,7 @@ _lum_refresh_secret_section() {
     local lum_secret
     lum_secret="$(_lum_trim "${LUMOGIS_JWT_REFRESH_SECRET:-}")"
     [ -n "$lum_secret" ] && return 0
-    _lum_ensure_secret JWT_REFRESH_SECRET _lum_gen auth_on
+    _lum_ensure_secret JWT_REFRESH_SECRET _lum_gen
 }
 # LUMOGIS_CREDENTIAL_KEYS (CSV, newest first) overrides LUMOGIS_CREDENTIAL_KEY in
 # python's _load_keys(); when it is set anywhere, a generated single key would be
@@ -187,10 +181,10 @@ _lum_credential_key_section() {
         keys_value="$(_lum_env_value "${keys_line#*=}")"
         [ -n "$keys_value" ] && return 0
     fi
-    _lum_ensure_secret LUMOGIS_CREDENTIAL_KEY _lum_gen_fernet always
+    _lum_ensure_secret LUMOGIS_CREDENTIAL_KEY _lum_gen_fernet
 }
 _LUM_GENERATED_ANY=0
-_lum_ensure_secret AUTH_SECRET _lum_gen auth_on
+_lum_ensure_secret AUTH_SECRET _lum_gen
 _lum_refresh_secret_section
 _lum_credential_key_section
 # Other services read .env only when Compose creates them, so on a first
@@ -225,30 +219,25 @@ _lum_fatal_unsaved() {
         echo "[entrypoint]        Make that file writable by the user that owns the install folder, or add $1=<$2> to it yourself, then start again." >&2
     fi
 }
-_AUTH_ENABLED_NORM="$(echo "${AUTH_ENABLED:-false}" | tr '[:upper:]' '[:lower:]' | xargs)"
-if [ "$_AUTH_ENABLED_NORM" = "true" ]; then
-    _AUTH_SECRET_NORM="$(echo "${AUTH_SECRET:-}" | xargs)"
-    case "$_AUTH_SECRET_NORM" in
-        ""|"change-me-in-production"|"__GENERATE_ME__")
-            _lum_fatal_unsaved AUTH_SECRET "openssl rand -hex 32"
-            exit 1
-            ;;
-    esac
-fi
+_AUTH_SECRET_NORM="$(echo "${AUTH_SECRET:-}" | xargs)"
+case "$_AUTH_SECRET_NORM" in
+    ""|"change-me-in-production"|"__GENERATE_ME__")
+        _lum_fatal_unsaved AUTH_SECRET "openssl rand -hex 32"
+        exit 1
+        ;;
+esac
 
 # Honour LUMOGIS_CREDENTIAL_KEYS (CSV, newest first) over LUMOGIS_CREDENTIAL_KEY
 # when set — same precedence as services.connector_credentials._load_keys().
 # The key is generated only when absent and never replaced once set: a new one
 # would orphan every saved password. The boot warns when stored rows do not match.
-if [ "$_AUTH_ENABLED_NORM" = "true" ]; then
-    _CRED_KEYS_NORM="$(echo "${LUMOGIS_CREDENTIAL_KEYS:-${LUMOGIS_CREDENTIAL_KEY:-}}" | xargs)"
-    case "$_CRED_KEYS_NORM" in
-        ""|"change-me-in-production"|"__GENERATE_ME__")
-            _lum_fatal_unsaved LUMOGIS_CREDENTIAL_KEY "a Fernet key from: python3 -c \"from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())\""
-            exit 1
-            ;;
-    esac
-fi
+_CRED_KEYS_NORM="$(echo "${LUMOGIS_CREDENTIAL_KEYS:-${LUMOGIS_CREDENTIAL_KEY:-}}" | xargs)"
+case "$_CRED_KEYS_NORM" in
+    ""|"change-me-in-production"|"__GENERATE_ME__")
+        _lum_fatal_unsaved LUMOGIS_CREDENTIAL_KEY "a Fernet key from: python3 -c \"from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())\""
+        exit 1
+        ;;
+esac
 # <<< secrets-backstop
 
 # ── Apply Postgres migrations ────────────────────────────────────────────────
@@ -277,7 +266,7 @@ fi
 # The 013-memory-scopes.sql migration introduces a first-class `scope` column
 # whose `personal` arm gates visibility on `user_id`. Any leftover rows from
 # the pre-multi-user dev period that still carry `user_id='default'` would be
-# stranded under nobody's account once `AUTH_ENABLED=true` is flipped on.
+# stranded under nobody's account.
 # The remap script is idempotent (subsequent boots are no-ops) and is the only
 # mutating operation that touches existing data — kept separate from the
 # migration runner so the SQL file stays pure-SQL and operationally debuggable.
@@ -340,6 +329,8 @@ _LUM_DEFAULT_STAGING="${_LUM_DEFAULT_STAGING:-/var/lib/lumogis/email-staging}"
 _LUM_DEFAULT_DATA_DIR="${_LUM_DEFAULT_DATA_DIR:-/opt/lumogis/data}"
 # LUM-331: the household's secure-address Caddy site (the caddy-home volume).
 _LUM_DEFAULT_CADDY_HOME="${_LUM_DEFAULT_CADDY_HOME:-/caddy-home}"
+# LUM-56: web search's SearXNG settings file (the searxng-config volume): Core writes it.
+_LUM_DEFAULT_SEARXNG_CONFIG="${_LUM_DEFAULT_SEARXNG_CONFIG:-/searxng-config}"
 _LUM_DEFAULT_UID=10001
 
 _lum_privdrop_section() {
@@ -463,6 +454,7 @@ _lum_privdrop_section() {
     if [ "$dat" = "$_LUM_DEFAULT_DATA_DIR" ]; then _lum_own_tree owned "$dat"; else _lum_moved+=("$dat"); fi
     # A fresh named volume is root-owned; only Lumogis writes it (LUM-331).
     _lum_own_tree owned "$_LUM_DEFAULT_CADDY_HOME"
+    _lum_own_tree owned "$_LUM_DEFAULT_SEARXNG_CONFIG"
 
     # Shared trees: host-visible binds or operator-chosen paths. Only
     # root-owned entries become U:G (leftovers from the old root image or from

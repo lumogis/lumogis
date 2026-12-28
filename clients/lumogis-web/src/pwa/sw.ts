@@ -6,12 +6,16 @@
 //
 // Lumogis Web Phase 3B — Workbox injectManifest service worker.
 // Precaches hashed static build artefacts only. No runtime route caches; no API interception.
-// Phase 4D — `push` + `notificationclick` only (no fetches, no Cache Storage for API).
+// Phase 4D — `push` + `notificationclick` (no fetches, no Cache Storage for API).
+// LUM-978 — answers the Android share POST and the page it opens (`swShare.ts`); every other
+// request is left to the browser.
 //
 
 import {clientsClaim, setCacheNameDetails} from "workbox-core";
 import {cleanupOutdatedCaches, precacheAndRoute} from "workbox-precaching";
 
+import {openInWindow} from "./swOpen";
+import {answerShare} from "./swShare";
 import {normalizePushPayloadFromJson, sanitizeNotificationClickUrl} from "./swPush";
 
 declare const __LUMOGIS_WEB_PKG_VERSION__: string | undefined;
@@ -33,6 +37,11 @@ cleanupOutdatedCaches();
 
 void (self as unknown as {skipWaiting: () => Promise<void>}).skipWaiting();
 clientsClaim();
+
+self.addEventListener("fetch", (event) => {
+  const answer = answerShare(event.request);
+  if (answer) event.respondWith(answer);
+});
 
 //
 // Phase 4D — visible notifications + safe in-app navigation (same-origin paths only).
@@ -83,15 +92,7 @@ self.addEventListener("notificationclick", (event) => {
         type: "window",
         includeUncontrolled: true,
       });
-      for (const client of clientList) {
-        if (new URL(client.url).origin !== origin) continue;
-        await client.focus();
-        if ("navigate" in client && typeof client.navigate === "function") {
-          await client.navigate(safeUrl);
-        }
-        return;
-      }
-      await self.clients.openWindow(safeUrl);
+      await openInWindow(clientList, (url) => self.clients.openWindow(url), origin, safeUrl);
     })(),
   );
 });

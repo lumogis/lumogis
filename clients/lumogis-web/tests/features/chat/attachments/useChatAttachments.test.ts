@@ -17,6 +17,7 @@ const api = vi.hoisted(() => ({
   getChatAttachment: vi.fn(),
   deleteChatAttachment: vi.fn(),
   retryChatAttachment: vi.fn(),
+  attachLibraryDocument: vi.fn(),
 }));
 vi.mock("../../../../src/api/chatAttachments", async (orig) => ({
   ...(await orig<typeof import("../../../../src/api/chatAttachments")>()),
@@ -340,5 +341,101 @@ describe("useChatAttachments (LUM-1017 W4)", () => {
     expect(signal.aborted).toBe(true);
     await settle(10_000);
     expect(api.getChatAttachment.mock.calls.length).toBe(polls);
+  });
+});
+
+describe("useChatAttachments, a Library document (LUM-1030 W1)", () => {
+  const libraryInfo = (over: Partial<ChatAttachment> = {}): ChatAttachment =>
+    attachment({ attachment_id: "lib1", filename: "Lease.pdf", status: "ready", has_text: true, size_bytes: 0, source: "library", ...over });
+
+  it("posts the document once, ends up ready with the returned name, and is sent as a Library chip", async () => {
+    api.attachLibraryDocument.mockResolvedValue(libraryInfo());
+    const { result } = renderHook(() => useChatAttachments(client, LIMITS));
+
+    act(() => result.current.addLibrary(5));
+    expect(result.current.chips[0]).toMatchObject({ documentId: 5, phase: "uploading" });
+    await settle(0);
+
+    expect(api.attachLibraryDocument).toHaveBeenCalledTimes(1);
+    expect(api.attachLibraryDocument.mock.calls[0]![1]).toBe(5);
+    expect(result.current.chips[0]).toMatchObject({ phase: "ready", name: "Lease.pdf", attachmentId: "lib1" });
+    expect(result.current.chips[0]!.file).toBeUndefined();
+    expect(result.current.readyIds()).toEqual(["lib1"]);
+    expect(result.current.readyAttachments()[0]).toMatchObject({
+      attachment_id: "lib1",
+      source: "library",
+      document_id: 5,
+      library: "kept",
+    });
+    // No file to upload or poll: nothing was uploaded and nothing is polled.
+    await settle(5000);
+    expect(api.uploadChatAttachment).not.toHaveBeenCalled();
+    expect(api.getChatAttachment).not.toHaveBeenCalled();
+  });
+
+  it("a second add of the same document is a no-op", async () => {
+    api.attachLibraryDocument.mockResolvedValue(libraryInfo());
+    const { result } = renderHook(() => useChatAttachments(client, LIMITS));
+    act(() => result.current.addLibrary(5));
+    act(() => result.current.addLibrary(5));
+    await settle(0);
+    expect(result.current.chips).toHaveLength(1);
+    expect(api.attachLibraryDocument).toHaveBeenCalledTimes(1);
+  });
+
+  it("at the cap the chip is refused, with the up-to-N-files copy, and nothing is posted", async () => {
+    api.uploadChatAttachment.mockResolvedValue(attachment());
+    const { result } = renderHook(() => useChatAttachments(client, LIMITS)); // max 3
+    act(() => result.current.add([file("a.txt"), file("b.txt"), file("c.txt")]));
+    await settle(0);
+    act(() => result.current.addLibrary(9));
+    expect(result.current.chips[3]).toMatchObject({
+      phase: "failed",
+      refused: true,
+      error: "You can attach up to 3 files to a message.",
+    });
+    expect(api.attachLibraryDocument).not.toHaveBeenCalled();
+  });
+
+  it("a document that is gone fails the chip and a Retry could not help", async () => {
+    api.attachLibraryDocument.mockRejectedValue(new ApiError(404, JSON.stringify({ detail: { error: "document_not_found" } })));
+    const { result } = renderHook(() => useChatAttachments(client, LIMITS));
+    act(() => result.current.addLibrary(5));
+    await settle(0);
+    expect(result.current.chips[0]).toMatchObject({
+      phase: "failed",
+      error: "That document is no longer in your Library.",
+      retryable: false,
+    });
+  });
+
+  // VERIFY-PLAN: LUM-1030 W1 — the other refusals a Retry could never fix.
+  it.each([
+    ["duplicate_document", 422],
+    ["too_many_pending", 429],
+  ])("%s (%i) fails the chip with no Retry", async (code, status) => {
+    api.attachLibraryDocument.mockRejectedValue(new ApiError(status, JSON.stringify({ detail: { error: code } })));
+    const { result } = renderHook(() => useChatAttachments(client, LIMITS));
+    act(() => result.current.addLibrary(5));
+    await settle(0);
+    expect(result.current.chips[0]).toMatchObject({ phase: "failed", retryable: false });
+  });
+
+  it.each([
+    ["document_not_indexed", 409],
+    ["server_error", 503],
+  ])("%s fails the chip with a Retry that posts again once", async (code, status) => {
+    api.attachLibraryDocument
+      .mockRejectedValueOnce(new ApiError(status, JSON.stringify({ detail: { error: code } })))
+      .mockResolvedValueOnce(libraryInfo());
+    const { result } = renderHook(() => useChatAttachments(client, LIMITS));
+    act(() => result.current.addLibrary(5));
+    await settle(0);
+    expect(result.current.chips[0]).toMatchObject({ phase: "failed", retryable: true });
+
+    act(() => result.current.retry(result.current.chips[0]!.localId));
+    await settle(0);
+    expect(api.attachLibraryDocument).toHaveBeenCalledTimes(2);
+    expect(result.current.chips[0]).toMatchObject({ phase: "ready", attachmentId: "lib1" });
   });
 });

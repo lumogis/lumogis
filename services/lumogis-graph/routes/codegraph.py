@@ -8,6 +8,7 @@
       -> 403 admin token required
       -> 409 codegraph not enabled (LUMOGIS_CODEGRAPH_ENABLED=false)
       -> 400 requested root outside the configured allowlist
+      -> 422 more files, nodes or edges than the per-run limits (graph unchanged)
       -> 503 graph store / FalkorDB unavailable
 
 Admin-gated (same `X-Graph-Admin-Token` posture as `graph_admin_routes`). Runs
@@ -19,6 +20,7 @@ import hmac
 import logging
 import os
 
+from codegraph.models import CodegraphLimitExceeded
 from codegraph.models import ReindexRequest
 from fastapi import APIRouter
 from fastapi import HTTPException
@@ -83,6 +85,8 @@ async def reindex(request: Request, body: ReindexRequest) -> dict:
 
     try:
         report = await run_in_threadpool(ingest_roots, roots, body.bank)
+    except CodegraphLimitExceeded as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 

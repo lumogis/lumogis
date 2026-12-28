@@ -123,6 +123,22 @@ def test_recorder_complete_and_empty_answers():
         assert fin.calls == [{"content": _EMPTY_ANSWER_TEXT, "status": "error", "cut_off": False}]
 
 
+def test_recorder_saves_an_answer_of_zero_characters_as_no_content():
+    fin = _Finish()
+    rec = _TurnRecorder(_events(("text", "\x00"), ("text", "\x00")), fin)
+    list(rec)
+    rec.finalize()
+    assert fin.calls == [{"content": _EMPTY_ANSWER_TEXT, "status": "error", "cut_off": False}]
+
+
+def test_recorder_joins_an_emoji_streamed_in_two_halves():
+    fin = _Finish()
+    rec = _TurnRecorder(_events(("text", "hi \ud83d"), ("text", "\ude00")), fin)
+    list(rec)
+    rec.finalize()
+    assert fin.calls[-1]["content"] == "hi \U0001f600"
+
+
 def test_source_raises_saves_error_status():
     def source():
         yield StreamEvent(type="text", content="Hi")
@@ -355,7 +371,8 @@ def test_route_returns_saving_response(client, chat_env, monkeypatch):
     )
     client.post("/api/v1/chat/completions", json=_body())
     assert seen[0] is _SavingStreamingResponse
-    assert seen[1] is v1_chat.StreamingResponse  # no conversation_id: a plain stream
+    # no conversation_id: nothing saved, still closed
+    assert seen[1] is v1_chat._ClosingStreamingResponse
     assert len(chat_env["begin"]) == 1  # nothing saved without a conversation_id
 
 
@@ -382,8 +399,10 @@ def test_route_returns_saving_response(client, chat_env, monkeypatch):
                 "user_message_id": str(uuid.uuid4()),
                 "document_id": 3,
             },
-            "conversation_with_document_unsupported",
+            "document_chat_removed",
         ),
+        # LUM-1030: refused with or without a saved chat, before anything is saved.
+        ({"document_id": 3}, "document_chat_removed"),
         ({"user_message_id": str(uuid.uuid4())}, "invalid_conversation_id"),
     ],
 )
@@ -392,6 +411,18 @@ def test_route_rejects_bad_turn_ids(client, chat_env, extra, code):
     assert resp.status_code == 422
     assert resp.json()["detail"]["error"] == code
     assert chat_env["begin"] == [] and chat_env["ask_stream"] == 0
+
+
+def test_C5_a_null_document_id_is_a_plain_turn(client, chat_env):
+    # VERIFY-PLAN: LUM-1030 C5 — `document_id: null` reads as absent, so the turn is saved.
+    cid, mid = (str(uuid.uuid4()) for _ in range(2))
+    resp = client.post(
+        "/api/v1/chat/completions",
+        json=_body(conversation_id=cid, user_message_id=mid, document_id=None),
+    )
+    assert resp.status_code == 200
+    (begin,) = chat_env["begin"]
+    assert begin["question"] == "hi"
 
 
 @pytest.mark.parametrize(
@@ -466,6 +497,18 @@ def test_non_stream_saves_the_answer_and_names_the_ids(client, chat_env, monkeyp
 
 def test_non_stream_empty_answer_is_an_error(client, chat_env, monkeypatch):
     monkeypatch.setattr(v1_chat, "ask", lambda *a, **kw: "   ")
+    client.post(
+        "/api/v1/chat/completions",
+        json=_body(
+            stream=False, conversation_id=str(uuid.uuid4()), user_message_id=str(uuid.uuid4())
+        ),
+    )
+    (fin,) = chat_env["finish"]
+    assert fin["status"] == "error" and fin["content"] == _EMPTY_ANSWER_TEXT
+
+
+def test_non_stream_answer_of_zero_characters_is_an_error(client, chat_env, monkeypatch):
+    monkeypatch.setattr(v1_chat, "ask", lambda *a, **kw: "\x00\x00")
     client.post(
         "/api/v1/chat/completions",
         json=_body(
@@ -677,6 +720,23 @@ def test_stream_completion_length_finish_reason():
 
     assert last_finish([("text", "a"), ("cut_off", "")]) == "length"
     assert last_finish([("text", "a")]) == "stop"
+
+
+def test_stream_completion_marks_a_model_error():
+    """LUM-1188: the sentence stays in ``content`` for other OpenAI-compatible clients."""
+    from routes.chat import stream_completion
+
+    chunks = [
+        json.loads(c.removeprefix("data: "))
+        for c in stream_completion(_events(("text", "a"), ("error", "It failed.")), "m")
+        if "[DONE]" not in c
+    ]
+    text, error = [c for c in chunks if c["choices"][0]["delta"].get("content")]
+    assert "lumogis" not in text
+    assert error["choices"][0]["delta"] == {"content": "It failed."}
+    assert error["choices"][0]["finish_reason"] is None
+    assert error["lumogis"] == {"error": True}
+    assert chunks[-1]["choices"][0]["finish_reason"] == "stop"
 
 
 def test_cut_off_end_to_end_stub_provider(client, chat_env, monkeypatch):

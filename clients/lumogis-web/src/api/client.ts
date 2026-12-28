@@ -19,7 +19,8 @@
 //  * Multiple concurrent 401s during a single refresh window share the in-flight
 //    refresh promise so we never burst the `/refresh` endpoint.
 
-import type { LoginResponse } from "./auth";
+import { AUTH_ERROR_LITERALS, type LoginResponse } from "./auth";
+import { isSignOutPending, sendSignOut } from "./pendingSignOut";
 import { AccessTokenStore } from "./tokens";
 
 export interface ApiClientOptions {
@@ -32,12 +33,56 @@ export interface ApiClientOptions {
   fetchImpl?: typeof fetch;
 }
 
+const REFRESH_LOCK = "lumogis:auth-refresh";
+const REFRESH_LOCK_WAIT_MS = 10_000;
+
+/**
+ * Run one refresh at a time across this browser's tabs (LUM-955). The tabs share one
+ * refresh cookie and each refresh replaces it, so two sent together (a laptop waking up)
+ * present the same cookie twice: the server reads the second as a stolen cookie and signs
+ * the whole browser out. A queued tab sends the cookie the tab before it received.
+ *
+ * Browsers offer Web Locks on HTTPS and localhost only. Without them, or when another tab
+ * holds the lock too long, refresh anyway.
+ */
+async function withRefreshLock<T>(refresh: () => Promise<T>): Promise<T> {
+  const locks = globalThis.navigator?.locks;
+  if (!locks) return refresh();
+  let started = false;
+  try {
+    return await locks.request(
+      REFRESH_LOCK,
+      { signal: AbortSignal.timeout(REFRESH_LOCK_WAIT_MS) },
+      () => {
+        started = true;
+        return refresh();
+      },
+    );
+  } catch (err) {
+    if (started) throw err;
+    return refresh();
+  }
+}
+
+/**
+ * How a refresh ended. `unavailable` says nothing about the session: Core or its database
+ * did not answer, so the member stays signed in and the next request tries again.
+ */
+export type RefreshOutcome = "refreshed" | "signed_out" | "unavailable";
+
+/** With sign-in off, `/refresh` always answers 503; that is an answer, not an outage. */
+async function isOutage(res: Response): Promise<boolean> {
+  if (res.status < 500) return false;
+  const body = (await res.json().catch(() => null)) as { detail?: unknown } | null;
+  return body?.detail !== AUTH_ERROR_LITERALS.REFRESH_DISABLED_DEV_MODE;
+}
+
 export class ApiClient {
   private readonly baseUrl: string;
   private readonly tokens: AccessTokenStore;
   private onAuthExpired: () => void;
   private readonly fetchImpl: typeof fetch;
-  private refreshInFlight: Promise<boolean> | null = null;
+  private refreshInFlight: Promise<RefreshOutcome> | null = null;
   /** The session member the in-flight refresh was started for (LUM-886). */
   private refreshStartedAs: string | null = null;
   private sessionUserId: string | null = null;
@@ -101,8 +146,8 @@ export class ApiClient {
     const sentAs = this.sessionUserId;
     const first = await this.fetchImpl(url, this.withAuthHeaders(init));
     if (first.status !== 401) return first;
-    if ((await this.refreshDecision(sentAs)) === "return") return first;
-    return this.fetchImpl(url, this.withAuthHeaders(init));
+    const next = await this.refreshDecision(sentAs, first);
+    return next === "replay" ? this.fetchImpl(url, this.withAuthHeaders(init)) : next;
   }
 
   /**
@@ -114,20 +159,27 @@ export class ApiClient {
    *    previous member's request);
    *  * otherwise refresh once. A refresh that fails expires the session, but only while it
    *    is still `sentAs` (a failure across a session change must not sign the new member out);
+   *  * a refresh that got no answer keeps the session, and the caller gets a 503, not the
+   *    401: the request failed because Lumogis is unavailable, not because it is signed out;
    *  * replay only when the refresh worked and the session is still `sentAs`.
    *
    * Only auto-refresh when there was a previous session to recover; on a first-load 401 (no
    * token) `tryRefresh` still attempts the cookie path and fails cleanly to `onAuthExpired`
    * without a retry.
    */
-  private async refreshDecision(sentAs: string | null): Promise<"replay" | "return"> {
-    if (this.sessionUserId !== sentAs) return "return";
-    const refreshed = await this.tryRefresh();
-    if (!refreshed) {
-      if (this.sessionUserId === sentAs) this.onAuthExpired();
-      return "return";
+  private async refreshDecision(sentAs: string | null, first: Response): Promise<"replay" | Response> {
+    if (this.sessionUserId !== sentAs) return first;
+    const outcome = await this.refreshSession();
+    if (this.sessionUserId !== sentAs) return first;
+    if (outcome === "refreshed") return "replay";
+    if (outcome === "unavailable") {
+      return new Response(JSON.stringify({ error: "auth check unavailable" }), {
+        status: 503,
+        headers: { "Content-Type": "application/json" },
+      });
     }
-    return this.sessionUserId === sentAs ? "replay" : "return";
+    this.onAuthExpired();
+    return first;
   }
 
   /**
@@ -147,8 +199,8 @@ export class ApiClient {
     const sentAs = this.sessionUserId;
     const first = await this.sendForm(url, form, opts);
     if (first.status !== 401) return first;
-    if ((await this.refreshDecision(sentAs)) === "return") return first;
-    return this.sendForm(url, form, opts);
+    const next = await this.refreshDecision(sentAs, first);
+    return next === "replay" ? this.sendForm(url, form, opts) : next;
   }
 
   private sendForm(
@@ -207,18 +259,23 @@ export class ApiClient {
     return this.fetchImpl(this.resolveUrl(path), this.withAuthHeaders(init));
   }
 
+  /** {@link refreshSession}, for callers that only ask whether there is a new token. */
+  async tryRefresh(opts: { whileSigningOut?: boolean } = {}): Promise<boolean> {
+    return (await this.refreshSession(opts)) === "refreshed";
+  }
+
   /**
-   * Attempt to mint a new access token from the refresh cookie. Returns true
-   * iff a new access token landed in `tokens`. Single-flight: concurrent
-   * callers share the same in-flight promise.
+   * Attempt to mint a new access token from the refresh cookie. `refreshed` means
+   * a new access token landed in `tokens`. Single-flight: concurrent
+   * callers share the same in-flight promise. Other tabs take turns ({@link withRefreshLock}).
    *
    * LUM-886 (D11/D15): when a session member is set and the refresh body's `user.id`
    * is missing or differs, the refresh cookie now belongs to somebody else (another
-   * tab signed them in). The token is NOT stored, the store is cleared and `false` is
+   * tab signed them in). The token is NOT stored, the store is cleared and `signed_out` is
    * returned, so `fetch` signs this tab out instead of replaying the request as the
    * other member. With no session member set (boot) behaviour is unchanged.
    */
-  async tryRefresh(): Promise<boolean> {
+  async refreshSession(opts: { whileSigningOut?: boolean } = {}): Promise<RefreshOutcome> {
     // Share an in-flight refresh only within the same session: a refresh started for the
     // previous member must not decide the next member's 401s (LUM-886 verify).
     if (this.refreshInFlight && this.refreshStartedAs === this.sessionUserId) return this.refreshInFlight;
@@ -228,42 +285,52 @@ export class ApiClient {
     const clearIfSameSession = (): void => {
       if (this.sessionUserId === startedAs) this.tokens.clear();
     };
-    let run: Promise<boolean> | undefined = undefined;
-    run = (async () => {
+    let run: Promise<RefreshOutcome> | undefined = undefined;
+    run = withRefreshLock<RefreshOutcome>(async () => {
       // Yield once so `run` is assigned before `finally` can compare against it.
       await Promise.resolve();
       try {
+        // LUM-933: a member signed out and Core never heard. Tell it before the cookie is used.
+        // Not for the push teardown, which runs before `/logout` and still needs the session.
+        if (
+          !opts.whileSigningOut &&
+          isSignOutPending() &&
+          !(await sendSignOut(this.fetchImpl, this.resolveUrl("/api/v1/auth/logout")))
+        ) {
+          clearIfSameSession();
+          return "signed_out";
+        }
         const res = await this.fetchImpl(url, {
           method: "POST",
           credentials: "include",
         });
         if (!res.ok) {
+          if (await isOutage(res)) return "unavailable";
           clearIfSameSession();
-          return false;
+          return "signed_out";
         }
         const body = (await res.json()) as LoginResponse;
         if (typeof body?.access_token !== "string" || body.access_token.length === 0) {
           clearIfSameSession();
-          return false;
+          return "signed_out";
         }
         if (this.sessionUserId !== startedAs) {
           // The session changed (sign-out, another sign-in) while this refresh ran: its
           // token belongs to a session that no longer exists here. Drop it.
-          return false;
+          return "signed_out";
         }
         if (this.sessionUserId !== null && body.user?.id !== this.sessionUserId) {
           this.tokens.clear();
-          return false;
+          return "signed_out";
         }
         this.tokens.set(body.access_token);
-        return true;
+        return "refreshed";
       } catch {
-        clearIfSameSession();
-        return false;
+        return "unavailable";
       } finally {
         if (this.refreshInFlight === run) this.refreshInFlight = null;
       }
-    })();
+    });
     this.refreshInFlight = run;
     this.refreshStartedAs = startedAs;
     return this.refreshInFlight;

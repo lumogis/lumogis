@@ -14,7 +14,7 @@ function Table({
       data-slot="table-container"
       className={cn(
         "relative w-full overflow-x-auto",
-        scrollLabel && "outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+        scrollLabel && "outline-none focus-visible:ring-3 focus-visible:ring-ring",
       )}
       {...(scrollLabel ? { role: "region", "aria-label": scrollLabel, tabIndex: 0 } : {})}
     >

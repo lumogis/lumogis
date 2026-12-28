@@ -156,9 +156,7 @@ def _stub_retrieval(monkeypatch, *, hits: bool, budget: int = BUDGET):
 
 def _build(branch: str, history, *, member_tokens: int = 0):
     kwargs: dict = {}
-    if branch == "scoped":
-        kwargs["scoped_file_path"] = SCOPED_PATH
-    elif branch == "attachment":
+    if branch == "attachment":
         kwargs["attachments"] = (ATTACHMENT,)
         kwargs["image_tokens"] = 300  # one photo
     return build_injected_context(
@@ -183,9 +181,6 @@ _PATHS = [
     pytest.param("plain", False, "true", id="plain-no-fragments"),
     pytest.param("plain", True, "true", id="plain-sanitiser"),
     pytest.param("plain", True, "false", id="plain-plain-block"),
-    pytest.param("scoped", False, "true", id="scoped-no-fragments"),
-    pytest.param("scoped", True, "true", id="scoped-sanitiser"),
-    pytest.param("scoped", True, "false", id="scoped-plain-block"),
     pytest.param("attachment", True, "true", id="attachment-sanitiser"),
     pytest.param("attachment", True, "false", id="attachment-plain-block"),
 ]
@@ -206,7 +201,7 @@ def test_build_injected_context_sets_history_fit(monkeypatch, branch, hits, sani
     assert result.history_fit.share == _expected_share(history)
 
 
-@pytest.mark.parametrize("branch", ["plain", "scoped"])
+@pytest.mark.parametrize("branch", ["plain", "attachment"])
 def test_short_history_drops_nothing(monkeypatch, branch):
     monkeypatch.setenv("INJECTION_SANITISER_ENABLED", "true")
     _stub_retrieval(monkeypatch, hits=True)
@@ -228,17 +223,16 @@ def test_member_block_cost_comes_off_the_reference(monkeypatch):
 
 
 def test_history_share_uses_plain_reference(monkeypatch):
-    """B22b: one history through the plain, attachment (one photo) and scoped builders gives
+    """B22b: one history through the plain and attachment (one photo) builders gives
     one ``history_share``; ``dropped`` is each turn's own business."""
     monkeypatch.setenv("INJECTION_SANITISER_ENABLED", "true")
     ratios = _stub_retrieval(monkeypatch, hits=True)
     history = _long_history()
-    fits = {b: _build(b, history).history_fit for b in ("plain", "attachment", "scoped")}
+    fits = {b: _build(b, history).history_fit for b in ("plain", "attachment")}
     assert all(f is not None for f in fits.values())
     assert len({f.share for f in fits.values() if f is not None}) == 1
     # a photo turn's own slice is smaller than the plain turn's, so it may drop more
     assert fits["attachment"].dropped >= fits["plain"].dropped  # type: ignore[union-attr]
-    assert fits["scoped"].dropped >= fits["plain"].dropped  # type: ignore[union-attr]
     # the constant is the plain table's history value, not a second copy that can drift
     plain_table = next(r for r in ratios if "session_context" in r)
     assert plain_table["history"] == _HISTORY_SHARE_PLAIN

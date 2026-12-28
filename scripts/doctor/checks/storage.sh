@@ -178,8 +178,10 @@ def data_folder_rows(dot: dict[str, str]) -> None:
         try:
             marker = json.loads((host / marker_name).read_text(encoding="utf-8"))
             marker_id = str(marker.get("mark_id", "")).lower() or None
+            marker_folder = marker.get("folder")
         except (OSError, ValueError, AttributeError):
             marker_id = None
+            marker_folder = None
         mark_id = None if marks is None else marks.get(fid)
         if marks is None:
             if marker_id is None:
@@ -191,7 +193,7 @@ def data_folder_rows(dot: dict[str, str]) -> None:
             row("storage", name, "skipped", f"{label}: not marked yet; Core marks it at the next start", "")
         elif mark_id is not None and marker_id == mark_id:
             row("storage", name, "ok", f"{label}: marker matches the database ({host})", "")
-        elif fid == "backups" and marker_id is not None:
+        elif fid == "backups" and marker_id is not None and marker_folder == "backups":
             row("storage", name, "ok", f"{label}: another marker; Core adopts it at the next start", "")
         elif fid == "backups" and any((host / "snapshots").glob("*/manifest.json")):
             # Core re-marks a backups folder that holds snapshots (LUM-970 backups exception).

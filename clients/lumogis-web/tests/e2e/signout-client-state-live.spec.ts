@@ -21,30 +21,10 @@
 
 import { test, expect, type Page } from "@playwright/test";
 
-import { adminCreds, hasTwoUserCreds, loginAs, memberCreds, twoUserCredsSkipMessage } from "./two-user-auth";
+import { adminCreds, hasTwoUserCreds, loginAs, memberCreds, signOut, twoUserCredsSkipMessage } from "./two-user-auth";
 
 const THREADS_KEY = "lumogis-chat-threads";
 const MARKER_KEY = "lumogis:last-signed-in-user";
-
-async function signOut(page: Page): Promise<void> {
-  // Wide screen: the account menu in the sidebar. Phone (390 px): the "More" tab opens a sheet
-  // that holds "Sign out" (see shell_nav.spec.ts); a plain member has no More tab, because
-  // Settings is the fifth tab, and signs out at the end of /settings instead (SettingsHome).
-  // LUM-1011: the only divergence between the two runs.
-  const account = page.getByRole("button", { name: "Account menu" });
-  const more = page.getByRole("navigation", { name: "Primary navigation" }).getByRole("button", { name: /^More/ });
-  if (await account.isVisible().catch(() => false)) {
-    await account.click();
-    await page.getByRole("menuitem", { name: "Sign out" }).click();
-  } else if (await more.isVisible().catch(() => false)) {
-    await more.click();
-    await page.getByRole("dialog", { name: "More" }).getByRole("button", { name: "Sign out" }).click();
-  } else {
-    await page.getByRole("navigation", { name: "Primary navigation" }).getByRole("link", { name: "Settings" }).click();
-    await page.getByRole("button", { name: "Sign out" }).click();
-  }
-  await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible({ timeout: 15_000 });
-}
 
 /** Every key of idb-keyval's default store (`keyval-store`/`keyval`), as strings. */
 async function idbKeys(page: Page): Promise<string[]> {
@@ -127,6 +107,42 @@ async function idbDeleteByPrefix(page: Page, prefixes: string[]): Promise<void> 
   );
 }
 
+/**
+ * Wait until no device note is being sent. A page load that cuts off an upload leaves that row's
+ * lease behind (the request may still reach the server, so no other page may send it or call it
+ * "Not synced" until the lease runs out, up to a minute). Every navigation of the admin's page
+ * waits here first.
+ */
+async function waitForNoUpload(page: Page): Promise<void> {
+  await expect
+    .poll(
+      () =>
+        page.evaluate(
+          () =>
+            new Promise<number>((resolve, reject) => {
+              const open = indexedDB.open("keyval-store");
+              open.onerror = () => reject(open.error);
+              open.onsuccess = () => {
+                const db = open.result;
+                if (!db.objectStoreNames.contains("keyval")) {
+                  db.close();
+                  resolve(0);
+                  return;
+                }
+                const req = db.transaction("keyval", "readonly").objectStore("keyval").getAll();
+                req.onerror = () => reject(req.error);
+                req.onsuccess = () => {
+                  db.close();
+                  resolve(req.result.filter((v) => (v as { status?: unknown } | null)?.status === "syncing").length);
+                };
+              };
+            }),
+        ),
+      { timeout: 15_000 },
+    )
+    .toBe(0);
+}
+
 async function threadsKey(page: Page): Promise<string | null> {
   return page.evaluate((key) => sessionStorage.getItem(key), THREADS_KEY);
 }
@@ -155,9 +171,14 @@ for (const vp of VIEWPORTS) {
 
         // An unsynced offline note (the only copy: it must survive) and a capture draft key (capture
         // no longer writes drafts, but the key family is still wiped at sign-out). Uploads are
-        // refused at the network so the note stays on the device when the connection returns.
+        // refused with a 503 so the note stays on the device when the connection returns. A 503
+        // also gives the row a 30 s backoff, so later page loads start no new upload. (A network
+        // abort let every page load start one, and a navigation that cut one off hid the "not
+        // synced" mark for up to a minute: the CI flake of 2026-12-08 to 2026-12-19.)
         await page.route("**/api/v1/captures", (route) =>
-          route.request().method() === "POST" ? route.abort("failed") : route.continue(),
+          route.request().method() === "POST"
+            ? route.fulfill({ status: 503, contentType: "application/json", body: '{"detail":"e2e: uploads refused"}' })
+            : route.continue(),
         );
         await page.goto("/capture");
         await expect(page.getByTestId("capture-page")).toBeVisible({ timeout: 30_000 });
@@ -169,14 +190,20 @@ for (const vp of VIEWPORTS) {
         await page.getByRole("button", { name: "Back" }).click();
         await expect(page.getByRole("button", { name: /admin offline capture, not synced/i })).toBeVisible();
         storedOutboxRow = true;
+        const refused = page.waitForResponse(
+          (r) => r.request().method() === "POST" && new URL(r.url()).pathname === "/api/v1/captures",
+        );
         await context.setOffline(false);
         await page.waitForFunction(() => navigator.onLine === true);
+        expect((await refused).status()).toBe(503);
+        await waitForNoUpload(page);
         await idbPut(page, "lumogis:draft:capture:e2e-draft", "admin quick-capture draft");
 
         // Type in the chat composer and sign out inside the 400 ms debounce, so the only draft
         // write is ChatPage's unmount write racing the wipe (D8 in a real browser).
         await page.goto("/chat");
         await expect(page.getByTestId("chat-page")).toBeVisible();
+        await waitForNoUpload(page);
         await page.getByLabel("Message", { exact: true }).fill("admin half-typed secret");
         await signOut(page);
 
@@ -205,12 +232,12 @@ for (const vp of VIEWPORTS) {
         await signOut(page);
 
         // --- the admin signs back in and still has the note
-        // Flaked once at 390 px in a combined run (2026-12-08: the card had no "not synced" mark),
-        // then passed 4/4 isolated. Verification found the product's owner fences hold: an upload
-        // for the admin cannot start while the member is signed in. The fence above aborts only
-        // the create POST, so if this fails again, check first whether the note reached the server
-        // by another request before suspecting the sign-out path.
+        // The product's owner fences hold: an upload for the admin cannot start while the member is
+        // signed in. The fence above refuses only the create POST, so if this fails, check first
+        // whether the note reached the server by another request, then whether a row still holds
+        // a lease (an upload cut off by a navigation), before suspecting the sign-out path.
         await loginAs(page, adminCreds.email, adminCreds.password);
+        await waitForNoUpload(page);
         await page.goto("/capture");
         await expect(page.getByRole("button", { name: /admin offline capture, not synced/i })).toBeVisible({
           timeout: 30_000,

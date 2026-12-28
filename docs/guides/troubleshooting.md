@@ -6,7 +6,7 @@ Find what you see, try the most likely fix first. Commands run in the folder tha
 
 ## Lumogis did not start: a data folder does not look right
 
-**Symptoms:** Lumogis Web does not open, or says it cannot reach Lumogis. `docker compose logs orchestrator | tail -20` shows a message like:
+**Symptoms:** Lumogis Web does not open, says it cannot reach Lumogis, or says **Lumogis has not started yet**. `docker compose logs orchestrator | tail -20` shows a message like:
 
 ```
 STARTUP FAILED: Lumogis will not start because these data folders do not look like the ones it was using:
@@ -14,6 +14,8 @@ STARTUP FAILED: Lumogis will not start because these data folders do not look li
 ```
 
 **What it means:** Lumogis writes a small hidden file, `.lumogis-folder`, into each folder it keeps your data in (workspace, uploaded documents, capture photos and voice notes, backups, and the inbox when it is somewhere else) and remembers that it did so. If a folder it marked has lost that file, the folder is almost certainly not the one Lumogis was using: a disk or network share that is not mounted, a bind to the wrong path, or a restore that brought back only part of Lumogis. Starting anyway would show an empty library and report every file as missing. Nothing has been changed by the refused start.
+
+**Backups wait too.** While a data folder is not in place, the nightly backup does not run either (`docker compose logs backup` says why), so it cannot replace your good backups with copies of an empty folder. After the fix the next backup runs as usual; until then Settings → Health and backups says the last backup is old.
 
 **Fixes:**
 
@@ -35,7 +37,7 @@ STARTUP FAILED: Lumogis will not start because these data folders do not look li
 - **Docker is not running.** `docker version` shows a **Client** section but no **Server** section, or an error. Start Docker Desktop (or `sudo systemctl start docker` on Linux), then `docker compose up -d`.
 - **Lumogis is still starting.** `docker compose ps` shows services as `starting` or `unhealthy`. The first start takes several minutes while models download (see [The first download seems stuck](#the-first-download-seems-stuck)).
 - **Port 80 is in use** by something else on this computer. `docker compose ps` shows `caddy` not running, or `docker compose up` printed `address already in use`. See **Port already in use** in the [quickstart's Common errors](../deployment/quickstart.md#common-errors).
-- **Core refused to start.** `docker compose logs orchestrator | tail -20` mentions **data folders**: see [Lumogis did not start](#lumogis-did-not-start-a-data-folder-does-not-look-right) above.
+- **Core refused to start.** `docker compose logs orchestrator | tail -20` mentions **data folders**: see [Lumogis did not start](#lumogis-did-not-start-a-data-folder-does-not-look-right) above. The page that says **Lumogis has not started yet** appears after two and a half minutes of no answer, whatever the reason; the log names it.
 
 **Fix:** start Docker, wait for `docker compose ps` to show **healthy**, then open `http://localhost` on the computer that runs Lumogis.
 
@@ -49,9 +51,9 @@ STARTUP FAILED: Lumogis will not start because these data folders do not look li
 
 **Check:**
 
-- **The size.** The first download is about **8.5 GB** on Intel/AMD and about **7.5 GB** on ARM (measured 2026-11-24): the Lumogis images, Ollama, the speech engine and three models. It takes about 45 minutes at 25 Mbit/s, 12 minutes at 100 Mbit/s and 3 minutes at 500 Mbit/s, plus a few minutes to unpack.
+- **The size.** With Gemma 4 12B the first download is about **14 GB** (worked out from the model sizes, not measured). With the small model it is about **9 GB** on Intel/AMD and about **8 GB** on ARM (images measured 2026-11-24, model sizes added): the Lumogis images, Ollama, the speech engine and four models. The 9 GB take about 50 minutes at 25 Mbit/s, 12 minutes at 100 Mbit/s and 3 minutes at 500 Mbit/s, plus a few minutes to unpack.
 - **Progress.** Lumogis Web opens straight away and shows the model download on its first page (and, once you are signed in, in a notice at the top of every page). `docker compose up -d` no longer waits for the models. `docker compose logs -f ollama orchestrator` shows each model as it downloads (`event=ollama_model_install` in the orchestrator log).
-- **Disk space.** You need at least 30 GB free; "not enough free disk space" on the first page means the AI model does not fit. `df -h` shows it; in Docker Desktop, check the disk limit in its **Settings → Resources**.
+- **Disk space.** You need at least 35 GB free for Gemma 4 12B, or 30 GB for the small model; "not enough free disk space" on the first page means the AI model does not fit. `df -h` shows it; in Docker Desktop, check the disk limit in its **Settings → Resources**.
 - **Documents you added meanwhile** wait and are read once the models are there. If the download keeps failing, they wait for up to two hours, then Lumogis reads them without the chat model, which means no names are picked out of them. Once the model is present, read such a document again from **Library** (re-ingest).
 - **The network.** Your computer must reach `registry.ollama.ai`, `ghcr.io` and `huggingface.co` over HTTPS. A work network, VPN or proxy that blocks one of them stops that part of the download.
 
@@ -73,8 +75,8 @@ docker compose exec ollama ollama pull llama3.2:3b
 **Check:**
 
 - **A model is still downloading.** `docker compose logs orchestrator | grep ollama_model_install`, and **Settings → AI models** → **Models on this computer** shows which models are present.
-- **Not enough memory.** Lumogis needs 8 GB, and the chat model takes about 2.7 GB of it while loaded. In Docker Desktop, give it at least 8 GB in **Settings → Resources**. A bigger chat model needs more: see [A bigger chat model](../deployment/quickstart.md#a-bigger-chat-model-optional).
-- **A cloud model is switched off by your privacy choice.** **Settings → AI models** (the Online AI section) shows whether online models are allowed.
+- **Not enough memory.** Lumogis needs 8 GB, and the small chat model (`llama3.2:3b`) takes about 2.7 GB of it while loaded. The standard model, Gemma 4 12B, needs 32 GB and an NVIDIA graphics card (see [GPU setup](gpu-setup.md)). In Docker Desktop, give it at least 8 GB in **Settings → Resources**. A bigger chat model needs more: see [A bigger chat model](../deployment/quickstart.md#a-bigger-chat-model-optional).
+- **A cloud model is switched off by your privacy choice.** **Settings → Privacy** shows the privacy level, which decides whether online models are allowed.
 - **"Embedding model not ready".** Search and adding documents answer with an error until `nomic-embed-text` is on the computer.
 
 **Fix:** for the embedding model, pull it, then restart Lumogis's core service:
@@ -96,11 +98,11 @@ An admin can also add it on **Settings → AI models** (Models on this computer)
 
 **Check:**
 
-- **Memory and model size.** A computer with 8 GB and a bigger chat model swaps to disk and slows down. Use the default `llama3.2:3b` unless you have about 16 GB.
-- **No graphics card.** Lumogis runs on the CPU. A GPU is optional and only makes answers faster: see [GPU setup](gpu-setup.md).
+- **Memory and model size.** A model that is too big for the computer swaps to disk and slows down. With 8 GB, keep the small model, `llama3.2:3b`.
+- **No graphics card.** Lumogis runs on the CPU. An NVIDIA card makes answers much faster and decides which model a new install uses: see [GPU setup](gpu-setup.md).
 - **First indexing.** Many documents take time the first time. Search works on what is already indexed while the rest finishes.
 
-**Fix:** close other heavy programs, stay on the default model, and give indexing time. If a GPU is installed but not used, see [GPU not detected by Docker](#gpu-not-detected-by-docker).
+**Fix:** close other heavy programs, stay on the model Lumogis chose, and give indexing time. If a GPU is installed but not used, see [GPU not detected by Docker](#gpu-not-detected-by-docker).
 
 **Still stuck?** `docker compose logs orchestrator | tail -50`.
 
@@ -152,7 +154,8 @@ Windows 10 and 11 with Docker Desktop on WSL 2 **should work, but the release ch
 
 - **WSL 2 is installed and Docker Desktop uses it.** In a PowerShell window, `wsl --status` shows the default version; Docker Desktop's **Settings → General** has **Use the WSL 2 based engine**.
 - **Virtualisation is on** in the computer's firmware (BIOS/UEFI). Without it, WSL 2 and Docker Desktop cannot start.
-- **Memory.** Give Docker Desktop at least 8 GB in **Settings → Resources**.
+- **Memory.** Give Docker Desktop at least 8 GB. For Gemma 4 12B on a 32 GB computer it needs more: see [Docker Desktop memory](gpu-setup.md#docker-desktop-memory).
+- **`invalid volume specification` when you start Lumogis:** you ran the commands in PowerShell, from a Windows folder, which Lumogis can't start from. Use an Ubuntu window and keep the folder inside Ubuntu ([quickstart](../deployment/quickstart.md#quick-start-4-steps)).
 - **Where the install folder lives.** Keep the folder with `docker-compose.yml` inside the WSL file system (for example under your Linux home folder), not on `C:\`. It is much faster.
 
 **Fix:** install or update WSL (`wsl --install`), restart Windows, start Docker Desktop, then `docker compose up -d`.
@@ -177,13 +180,18 @@ Qdrant and Postgres are required: Lumogis will not start without them. On a clea
 
 **What you see:** Qdrant returns `{"status": "error", "result": null}` on search or save after you changed the embedding model.
 
-Each Qdrant collection is created with a fixed vector size. Switching embedding models (for example from a 768-dimension model to a 1536-dimension one) means dropping and recreating the collections. **All indexed documents are indexed again afterwards.**
+The search index is built for one vector size. When the same model behaves differently (a newer Ollama, another model of the same size), Lumogis renews the index by itself; **Settings → Health and backups** shows how far it is. It can't convert the index to a model with another size, and says so there, so choose such a model before you add content. **Don't delete the search index** (the `qdrant_data` volume): chats, notes, memories, uploads and mail would not come back into search.
 
-```bash
-docker compose down
-docker volume rm <project>_qdrant_data   # <project> is the folder name; `docker volume ls` shows it
-docker compose up -d
-```
+1. In `.env`, set `EMBEDDING_MODEL` back to what it was. If `.env` never named one, use `nomic-embed-text`. (The repair in `make doctor` could write `BAAI/bge-small-en-v1.5` there in earlier versions.)
+2. Run `docker compose up -d`. A plain restart does not read `.env` again.
+
+Everything indexed before the change is found again. What you added while the other model was set may be missing from search:
+
+- A library file whose reading failed is read again by an admin **Rescan**.
+- One of your own documents: open it in **Library** and choose **Read again**.
+- Chats, notes, memories and mail can't be read again yet.
+
+**If you deleted the search index already,** put the old model back (steps 1 and 2), then restore the last snapshot taken **before** you deleted it. A later snapshot holds an empty index. This also takes the database back to that moment: **everything saved since is gone from Lumogis**, so weigh that up first. Follow [Upgrading § Going back](../deployment/upgrading.md#going-back), steps 1, 3 and 4, then `docker compose up -d`. Step 1 backs up what you have now, and restoring that snapshot undoes the restore.
 
 ### GPU not detected by Docker
 

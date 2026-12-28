@@ -1,12 +1,13 @@
 # Lumogis MCP (stdio bridge)
 
-AGPL-3.0-only stdio MCP server for **Cursor** and other desktop clients. Speaks MCP over **stdio** locally and forwards **`tools/list`** and **`tools/call`** to Lumogis Core's existing Streamable HTTP surface at `POST http://127.0.0.1:8000/mcp/`.
+AGPL-3.0-only stdio MCP server for **Cursor** and other desktop clients. Speaks MCP over **stdio** locally and forwards **`tools/list`**, **`tools/call`**, **`resources/list`** and **`resources/read`** to Lumogis Core's existing Streamable HTTP surface at `POST http://127.0.0.1:8000/mcp/`. The client also gets the instructions Core sends to AI tools.
 
 Phase 2 (Streamable HTTP on Core) is already shipped; this package completes **Phase 1** — frictionless Cursor install without re-declaring tools in the client.
 
 ## Prerequisites
 
 - Running Lumogis Core (`docker compose up -d` from the repo root)
+- Connected AI apps turned on. They are off by default: add `LUMOGIS_MCP_ENABLED=true` to Core's `.env` and run `docker compose up -d`. While they are off, Core answers 404 and the bridge says so
 - When Core requires auth: a minted **`lmcp_…`** token (`LUMOGIS_MCP_TOKEN`)
 
 ## Quick install (Cursor)
@@ -24,12 +25,6 @@ pip install -e clients/lumogis-mcp
 export LUMOGIS_MCP_TOKEN="lmcp_…"   # optional when Core allows anonymous /mcp/
 export LUMOGIS_MCP_URL="http://127.0.0.1:8000/mcp/"   # default
 lumogis-mcp
-```
-
-Pre-release from git (before the next public export includes this tree):
-
-```bash
-uvx --from 'git+https://github.com/lumogis/lumogis@dev#subdirectory=clients/lumogis-mcp' lumogis-mcp
 ```
 
 ## Environment

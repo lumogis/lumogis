@@ -209,6 +209,13 @@ describe("AdminSecureAddressView", () => {
     expect(calls.find((c) => c.method === "PUT")?.body).toEqual({ lan_address: "192.168.1.30" });
   });
 
+  it("WEB-004: an address that is not http(s) is shown as text", async () => {
+    const { fetchImpl } = serve(() => ({ ...READY, url: "javascript:alert(1)" }));
+    renderView(fetchImpl);
+    expect(await screen.findByText("javascript:alert(1)")).toBeTruthy();
+    expect(screen.queryByTestId("secure-address-url")).toBeNull();
+  });
+
   it("ready: shows the address, Copy, certificate date and the source", async () => {
     const writeText = vi.fn(async () => undefined);
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });

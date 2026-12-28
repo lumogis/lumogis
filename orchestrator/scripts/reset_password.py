@@ -14,11 +14,19 @@ From the ``orchestrator`` directory (same as other ``scripts.*`` modules)::
 
     python -m scripts.reset_password --user-id <uuid-hex>
 
+Add ``--make-admin`` when no enabled admin is left: it also enables the account
+and makes it an admin. Restart Lumogis afterwards, so that data from a time
+without sign-in moves to it.
+
+Add ``--new-email you@example.com`` when somebody else made the account: sign-in
+and any emailed password reset then use your address.
+
 Omit ``--password`` to be prompted securely via :func:`getpass.getpass`.
 
 The script validates the same minimum length as login / bootstrap (12 characters),
-updates the stored argon2 hash, revokes persisted browser refresh sessions / bumps
-prints a short JSON line **without** echoing the password.
+updates the stored argon2 hash, ends every session, MCP token and open invite of the
+account (with ``--new-email`` its push subscriptions too), and prints a short JSON
+line **without** echoing the password.
 
 Exit codes: ``0`` success, ``1`` operational failure, ``2`` usage / argparse error.
 """
@@ -50,6 +58,16 @@ def _build_parser() -> argparse.ArgumentParser:
         "--password",
         help="New password (avoid on shared shells; prefer omitting for prompt)",
     )
+    p.add_argument(
+        "--make-admin",
+        action="store_true",
+        help="Also enable the account and make it an admin (when no enabled admin is left)",
+    )
+    p.add_argument(
+        "--new-email",
+        dest="new_email",
+        help="Also change the account's email address (when somebody else made the account)",
+    )
     return p
 
 
@@ -73,6 +91,8 @@ def main(argv: list[str] | None = None) -> int:
             email=args.email,
             user_id=args.user_id,
             new_password=new_pw,
+            make_admin=args.make_admin,
+            new_email=args.new_email,
         )
     except ValueError as exc:
         _log.error("reset_password: %s", exc)

@@ -89,3 +89,14 @@ def test_T3_the_reread_and_the_exact_lookup_both_apply_hide_and_visibility(env):
         assert "NOT EXISTS (SELECT 1 FROM entity_hidden h WHERE h.user_id = %s" in sql
         assert "scope = 'personal' AND user_id = %s" in sql
         assert params.count("alice") >= 2
+
+
+def test_lookup_entity_orders_by_exact_name_then_mentions_then_id(env):
+    """LUM-968: after a split two entries answer to one name; the pick is deterministic."""
+    from services import entities
+
+    store = Store(rows={})
+    _run(store)
+    sql, params = next((s, p) for s, p in store.log if "lower(name) = lower(%s)" in s)
+    assert sql.endswith(entities.ENTRY_FOR_FORM_ORDER_SQL)
+    assert params[-1] == "stale"

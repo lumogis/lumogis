@@ -30,6 +30,8 @@ const ACTION_SENTENCES: Record<string, string> = {
   "__user_export__.completed": "A data export finished",
   "__user_export__.failed": "A data export failed",
   "__user_export__.prune_failed": "Old data exports could not be cleaned up",
+  "__user_erasure__.completed": "A member's account and data were deleted",
+  "__user_erasure__.partial": "A member's account was deleted, and part of their data is still being removed",
   "__user_import__.refused": "A data import was refused",
   "__user_import__.dry_run_requested": "A data import was checked first",
   "__user_import__.dry_run_validation_passed": "A data import check passed",
@@ -41,6 +43,7 @@ const ACTION_SENTENCES: Record<string, string> = {
   "__password_reset__.redeemed": "A password was changed with a reset link",
   "__system_mail__.dead_lettered": "A system email could not be delivered",
   privacy_mode_block: "An online AI call was blocked by the privacy setting",
+  chat_route: "Chose where a chat answer was made",
   capture_index: "A note was added to your memory",
   "tool.execute.capability": "A tool was used",
   email_reply: "Replied to an email",
@@ -51,10 +54,15 @@ const ACTION_SENTENCES: Record<string, string> = {
   send_email: "Sent an email",
   undo_write: "Undid a change",
   admin_unshare: "An admin stopped sharing an item",
+  admin_transfer_kept_item: "An admin gave a former member's shared item to someone else",
+  admin_delete_kept_project: "An admin deleted a former member's shared project",
+  paperless_documents_removed: "Removed documents you deleted in Paperless",
+  paperless_removal_held: "Kept documents that Paperless may have deleted",
 };
 
 const EVENT_SENTENCES: Record<string, string> = {
   "privacy.external_call.denied": "An online AI call was blocked by the privacy setting",
+  "privacy.chat.routed": "Chose where a chat answer was made",
   "data.capture.indexed": "A note was added to your memory",
   "auth.permissions.changed": "What Lumogis may do was changed",
   "action.routine.executed": "A routine ran",

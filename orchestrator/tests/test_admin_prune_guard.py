@@ -95,3 +95,20 @@ def test_prune_runs_when_all_ok(stores, monkeypatch) -> None:
     assert len(vs.deleted) == 1
     assert any("DELETE FROM file_index" in q for q, _ in store.executed)
     assert puts == [{"pending_prune": "", "ingest_paths": ""}]
+
+
+def test_prune_keeps_paperless_mail_and_imported_documents(stores, monkeypatch) -> None:
+    """They never had a file here, so a missing file says nothing about them."""
+    store, vs, _puts = stores
+    store.rows = [
+        {"file_path": "paperless://s/documents/1", "chunk_count": 1},
+        {"file_path": "email-attachment://s/sig/0", "chunk_count": 1},
+        {"file_path": "imported://7/scan.pdf", "chunk_count": 1},
+        {"file_path": "/workspace/uploads/u/gone.txt", "chunk_count": 3},
+    ]
+    monkeypatch.setattr(data_folders, "live_status", lambda: ([_item("ok")], []))
+
+    assert admin.prune_index() == {"pruned_files": 1, "pruned_chunks": 3}
+
+    deleted = [f["must"][0]["match"]["value"] for _c, f in vs.deleted]
+    assert deleted == ["/workspace/uploads/u/gone.txt"]

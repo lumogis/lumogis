@@ -24,14 +24,13 @@ Skips when FalkorDB is absent; fails instead under
 from __future__ import annotations
 
 import importlib.util
-import os
 import threading
 import uuid
 
 import pytest
 from auth import UserContext
+from tests.integration._kg_live import live_falkordb_store
 from tests.integration._kg_live import live_pg  # noqa: F401 — fixture
-from tests.integration._pgguard import require_postgres
 
 if importlib.util.find_spec("plugins.graph") is None:
     pytest.skip(
@@ -74,25 +73,7 @@ class _FakeMS:
 
 @pytest.fixture
 def falkordb_graph():
-    from adapters.falkordb_store import FalkorDBStore
-
-    url = os.environ.get("FALKORDB_URL", "")
-    name = f"lum967_relabel_{uuid.uuid4().hex[:8]}"
-    try:
-        if not url:
-            raise RuntimeError("FALKORDB_URL not set")
-        gs = FalkorDBStore(url=url, graph_name=name)
-        if not gs.ping():
-            raise RuntimeError("FalkorDB ping failed")
-    except Exception as exc:  # pragma: no cover - env-dependent
-        require_postgres(exc, what="FalkorDB")
-    try:
-        yield gs
-    finally:
-        try:
-            gs._graph().delete()
-        except Exception:
-            pass
+    yield from live_falkordb_store("lum967_relabel_")
 
 
 @pytest.fixture

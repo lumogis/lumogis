@@ -8,21 +8,27 @@
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiClient } from "../../../src/api/client";
 import { AccessTokenStore } from "../../../src/api/tokens";
 import { AuthProvider } from "../../../src/auth/AuthProvider";
 import { AdminIntegrityView } from "../../../src/features/admin/AdminIntegrityView";
+import { downloadBlob } from "../../../src/lib/downloadBlob";
 import { jsonResponse as json } from "../../helpers/jsonResponse";
 import { seedSignedInDevice } from "../../helpers/signedInDevice";
+
+vi.mock("../../../src/lib/downloadBlob", () => ({ downloadBlob: vi.fn() }));
 
 // The device is marked as already reconciled, so the first-sign-in wipe does not
 // remove the view's own queries (LUM-886).
 beforeEach(() => {
   seedSignedInDevice("admin1");
 });
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  vi.mocked(downloadBlob).mockClear();
+});
 
 const adminUser = { id: "admin1", email: "a@home.lan", role: "admin" as const };
 
@@ -132,6 +138,46 @@ describe("AdminIntegrityView", () => {
     expect(await screen.findByText(/moved to integrity-removed/)).toBeTruthy();
   });
 
+  it("says what a leftover shared copy is and what Remove does to it", async () => {
+    install({
+      findings: () =>
+        json(200, {
+          findings: [
+            finding({
+              kind: "vectors_orphaned", area: "documents", path: "/docs/plan.pdf", actions: ["remove"],
+              detail: { source: "file_index", shared_copy: true, published_from: 7, points: 3 },
+            }),
+            finding({ id: 2, kind: "vectors_orphaned", area: "documents", actions: ["remove"], detail: {} }),
+          ],
+          next_cursor: null,
+        }),
+    });
+    renderView();
+    const shared = await screen.findByTestId("finding-1");
+    expect(shared.textContent).toContain("This document is no longer shared, but the household can still find its text.");
+    const other = screen.getByTestId("finding-2");
+    expect(other.textContent).toContain("This search entry points at something that no longer exists.");
+
+    await userEvent.click(within(shared).getByRole("button", { name: "Remove" }));
+    let dialog = await screen.findByRole("alertdialog");
+    expect(dialog.textContent).toContain("The shared text is removed from search. The document itself stays with its owner.");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+
+    await userEvent.click(within(other).getByRole("button", { name: "Remove" }));
+    dialog = await screen.findByRole("alertdialog");
+    expect(dialog.textContent).toContain("The orphaned search entry is removed. Nothing else is changed.");
+  });
+
+  it("says that nothing was removed when the removal failed", async () => {
+    install({ post: () => json(503, { error: "purge_failed" }) });
+    renderView();
+    await screen.findByTestId("finding-1");
+    await userEvent.click(within(screen.getByTestId("finding-1")).getByRole("button", { name: "Remove" }));
+    await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Remove" }));
+    expect(await screen.findByText("The document was not removed. Try again.")).toBeTruthy();
+  });
+
   it("sends nothing when the dialog is cancelled", async () => {
     const mock = install({});
     renderView();
@@ -238,5 +284,79 @@ describe("AdminIntegrityView", () => {
     const btn = (await screen.findByRole("button", { name: "Run full check" })) as HTMLButtonElement;
     expect(btn.disabled).toBe(true);
     expect(screen.getByTestId("integrity-last-run").textContent).toContain("A check is running now.");
+  });
+
+  describe("Download CSV", () => {
+    const csvResponse = (headers: Record<string, string> = {}) =>
+      new Response("id\r\n1\r\n", {
+        status: 200,
+        headers: { "Content-Type": "text/csv", "X-Lumogis-Export-Rows": "1", ...headers },
+      });
+    const isCsv = (url: string) => url.includes("findings.csv");
+    const localDay = () => {
+      const d = new Date();
+      const p = (n: number) => String(n).padStart(2, "0");
+      return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+    };
+
+    it("fetches the page's filter and saves the file under today's name", async () => {
+      const mock = install({
+        findings: (url) => (isCsv(url) ? csvResponse() : json(200, { findings: [finding()], next_cursor: null })),
+      });
+      renderView();
+      await screen.findByTestId("finding-1");
+      await userEvent.click(screen.getByRole("button", { name: "Indexed files missing from disk (1)" }));
+      await userEvent.click(screen.getByRole("button", { name: "Download CSV" }));
+      await waitFor(() => expect(downloadBlob).toHaveBeenCalledTimes(1));
+      const csv = mock.calls.find((c) => isCsv(c.url))!;
+      expect(csv.url).toContain("/api/v1/admin/integrity/findings.csv?status=open&kind=file_missing");
+      expect(vi.mocked(downloadBlob).mock.calls[0]![1]).toBe(`lumogis-data-check-${localDay()}.csv`);
+    });
+
+    it("is off when the chosen kind has nothing, and when nothing is out of step", async () => {
+      install({
+        summary: () =>
+          json(200, summary({ open_counts: { file_untracked: 0, file_missing: 2, document_no_vectors: 0, vectors_orphaned: 0, checksum_mismatch: 0 } })),
+      });
+      renderView();
+      await screen.findByTestId("finding-1");
+      const button = screen.getByRole("button", { name: "Download CSV" }) as HTMLButtonElement;
+      expect(button.disabled).toBe(false);
+      await userEvent.click(screen.getByRole("button", { name: "Files Lumogis does not know about (0)" }));
+      expect(button.disabled).toBe(true);
+      cleanup();
+      install({
+        summary: () =>
+          json(200, summary({ open_counts: { file_untracked: 0, file_missing: 0, document_no_vectors: 0, vectors_orphaned: 0, checksum_mismatch: 0 } })),
+        findings: () => json(200, { findings: [], next_cursor: null }),
+      });
+      renderView();
+      await screen.findByText("Nothing to fix");
+      expect((screen.getByRole("button", { name: "Download CSV" }) as HTMLButtonElement).disabled).toBe(true);
+    });
+
+    it("says when the list was cut, and names the file so", async () => {
+      install({
+        findings: (url) =>
+          isCsv(url) ? csvResponse({ "X-Lumogis-Export-Truncated": "10000" }) : json(200, { findings: [finding()], next_cursor: null }),
+      });
+      renderView();
+      await screen.findByTestId("finding-1");
+      await userEvent.click(screen.getByRole("button", { name: "Download CSV" }));
+      expect(await screen.findByText("The file holds the newest 10,000 items.")).toBeTruthy();
+      expect(vi.mocked(downloadBlob).mock.calls[0]![1]).toBe(`lumogis-data-check-${localDay()}-newest-10000.csv`);
+    });
+
+    it("says why when Lumogis could not record the export, and saves nothing", async () => {
+      install({
+        findings: (url) =>
+          isCsv(url) ? json(503, { error: "audit_unavailable" }) : json(200, { findings: [finding()], next_cursor: null }),
+      });
+      renderView();
+      await screen.findByTestId("finding-1");
+      await userEvent.click(screen.getByRole("button", { name: "Download CSV" }));
+      expect(await screen.findByText("Lumogis could not record this action, so it did not do it.")).toBeTruthy();
+      expect(downloadBlob).not.toHaveBeenCalled();
+    });
   });
 });

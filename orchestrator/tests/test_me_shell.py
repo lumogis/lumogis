@@ -61,6 +61,7 @@ class World:
 def world(monkeypatch: pytest.MonkeyPatch) -> World:
     w = World()
     monkeypatch.setenv("STT_BACKEND", "none")
+    monkeypatch.delenv("LUMOGIS_MCP_ENABLED", raising=False)
 
     from auth import get_user
     from routes import signals
@@ -126,11 +127,15 @@ def test_all_off(client, monkeypatch, world) -> None:
         "can_act": False,
         "pending_approvals": 0,
         "voice_available": False,
+        "home_voice_available": False,
         "online_ai_allowed": False,
         "knowledge_graph_on": False,
+        "speaker_linked": False,
+        "web_search_available": False,
         "feeds_on": False,
         "paperless_on": False,
         "mailbox_count": 0,
+        "connected_apps_on": False,
         "account_label": None,
     }
 
@@ -140,6 +145,24 @@ def test_email_connected_follows_imap_source(client, monkeypatch, world) -> None
     assert _get(client, monkeypatch)["email_connected"] is True
     world.imap["alice"] = False
     assert _get(client, monkeypatch)["email_connected"] is False
+
+
+def test_online_ai_allowed_is_false_at_the_lookups_level(client, monkeypatch) -> None:
+    """LUM-1092: `allows` over a stubbed level (the real chain is in the surfaces test)."""
+    from models.privacy_mode import PrivacyUserRestriction
+
+    from services import privacy_mode
+
+    pol = privacy_mode.EffectivePrivacy(
+        instance_mode=InstancePrivacyMode.ALLOW_LOOKUPS,
+        instance_effective=InstancePrivacyMode.ALLOW_LOOKUPS,
+        user_restriction=PrivacyUserRestriction.INHERIT,
+        effective=InstancePrivacyMode.ALLOW_LOOKUPS,
+    )
+    monkeypatch.setattr(privacy_mode, "effective_privacy_mode", lambda uid: pol)
+    from routes.api_v1 import me_shell
+
+    assert me_shell._online_ai_allowed("alice") is False
 
 
 def test_online_ai_allowed(client, monkeypatch, world) -> None:
@@ -287,8 +310,8 @@ def test_failing_pending_source_counts_zero(client, monkeypatch, world, caplog) 
 # ── LUM-1061: feeds_on / paperless_on ────────────────────────────────
 
 
-@pytest.mark.parametrize("kind", ["rss", "page"])
-def test_feeds_on_from_rss_or_page(client, monkeypatch, world, kind) -> None:
+@pytest.mark.parametrize("kind", ["rss", "page", "caldav"])
+def test_feeds_on_from_rss_page_or_calendar(client, monkeypatch, world, kind) -> None:
     world.other_sources["alice"] = [kind]
     body = _get(client, monkeypatch)
     assert body["feeds_on"] is True
@@ -388,3 +411,64 @@ def test_me_shell_account_label_failure_is_null_not_500(client, monkeypatch, wor
     assert body["account_label"] is None
     assert body["mailbox_count"] == 1
     assert any("account_label" in rec.getMessage() for rec in caplog.records)
+
+
+@pytest.mark.parametrize(
+    "availability,expected", [("on", True), ("off", False), ("privacy_level", False)]
+)
+def test_web_search_available_follows_availability(
+    client, monkeypatch, world, availability, expected
+) -> None:
+    from services import web_search
+
+    monkeypatch.setattr(web_search, "availability", lambda user_id: availability)
+    assert _get(client, monkeypatch)["web_search_available"] is expected
+
+
+def test_web_search_available_false_when_the_check_raises(client, monkeypatch, world) -> None:
+    from services import web_search
+
+    def boom(user_id):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(web_search, "availability", boom)
+    assert _get(client, monkeypatch)["web_search_available"] is False
+
+
+# ── home voice (LUM-1042) ─────────────────────────────────────────────────
+
+
+def _tts_world(monkeypatch, backend: str) -> None:
+    from services import stt_model_readiness as rd
+
+    rd._reset_for_tests()
+    monkeypatch.setenv("TTS_BACKEND", backend)
+    monkeypatch.setenv("TTS_SIDECAR_URL", "http://127.0.0.1:9")
+
+
+def test_home_voice_available_false_by_default(client, monkeypatch, world) -> None:
+    assert _get(client, monkeypatch)["home_voice_available"] is False
+
+
+def test_home_voice_available_true_with_fake_tts(client, monkeypatch, world) -> None:
+    _tts_world(monkeypatch, "fake_tts")
+    assert _get(client, monkeypatch)["home_voice_available"] is True
+
+
+@pytest.mark.parametrize(("state", "expected"), [("installing", False), ("ready", True)])
+def test_home_voice_follows_model_state(client, monkeypatch, world, state, expected) -> None:
+    from services import stt_model_readiness as rd
+
+    _tts_world(monkeypatch, "speaches")
+    monkeypatch.setattr(rd.TTS, "state", lambda: state)
+    assert _get(client, monkeypatch)["home_voice_available"] is expected
+
+
+def test_home_voice_available_safe_on_error(client, monkeypatch, world) -> None:
+    import config
+
+    def _boom():
+        raise RuntimeError("TTS_BACKEND: invalid")
+
+    monkeypatch.setattr(config, "get_tts_backend", _boom)
+    assert _get(client, monkeypatch)["home_voice_available"] is False

@@ -18,13 +18,18 @@ beforeEach(() => {
   seedSignedInDevice("u1");
 });
 
-function policy(over: { instance?: "local_only" | "allow_cloud"; locked?: boolean } = {}) {
+function policy(over: { instance?: "local_only" | "allow_lookups" | "allow_cloud" } = {}) {
   const instance = over.instance ?? "local_only";
   return {
-    instance: { privacy_mode: instance, privacy_mode_locked: over.locked ?? false, privacy_effective: instance },
+    instance: { privacy_mode: instance, privacy_effective: instance },
     user_restriction: "inherit",
     privacy_effective: instance,
-    can_allow_cloud: instance === "allow_cloud",
+    choices:
+      instance === "allow_cloud"
+        ? ["local_only", "allow_lookups", "allow_cloud"]
+        : instance === "allow_lookups"
+          ? ["local_only", "allow_lookups"]
+          : ["local_only"],
   };
 }
 
@@ -66,10 +71,10 @@ describe("PrivacyBlockedHint", () => {
     mount({ role: "admin" });
     const hint = await screen.findByTestId("privacy-blocked-hint");
     expect(hint).toHaveAttribute("role", "status");
-    expect(hint).toHaveTextContent("Cloud models are off because household privacy mode is local-only.");
-    expect(screen.getByRole("link", { name: "Allow cloud models in Privacy mode" })).toHaveAttribute(
+    expect(hint).toHaveTextContent("Online models are off because the household privacy level is Local only.");
+    expect(screen.getByRole("link", { name: "Change the privacy level" })).toHaveAttribute(
       "href",
-      "/settings/models",
+      "/settings/privacy?online-ai=on",
     );
   });
 
@@ -91,7 +96,7 @@ describe("PrivacyBlockedHint", () => {
   it("(d) policy fetch 500 on the picker surface renders the fallback", async () => {
     mount({ role: "admin", privacy: jsonResponse(500, { detail: "boom" }) });
     const hint = await screen.findByTestId("privacy-blocked-hint");
-    expect(hint).toHaveTextContent("Cloud models are off because privacy mode is local-only.");
+    expect(hint).toHaveTextContent("Online models are off because of the privacy level.");
   });
 
   it("(e) policy fetch 500 on the key-save surface renders nothing", async () => {
@@ -100,8 +105,12 @@ describe("PrivacyBlockedHint", () => {
     expect(screen.queryByTestId("privacy-blocked-hint")).not.toBeInTheDocument();
   });
 
-  it("(f) a locked household offers 'Unlock it in Privacy mode'", async () => {
-    mount({ role: "admin", privacy: jsonResponse(200, policy({ locked: true })) });
-    expect(await screen.findByRole("link", { name: "Unlock it in Privacy mode" })).toBeInTheDocument();
+  it("(f) the middle level names itself in words and offers the privacy page", async () => {
+    mount({ role: "admin", privacy: jsonResponse(200, policy({ instance: "allow_lookups" })) });
+    const hint = await screen.findByTestId("privacy-blocked-hint");
+    expect(hint).toHaveTextContent(
+      "Online models are off because the household privacy level is Local AI + online lookups.",
+    );
+    expect(screen.getByRole("link", { name: "Change the privacy level" })).toBeInTheDocument();
   });
 });

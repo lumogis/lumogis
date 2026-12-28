@@ -1,25 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Proptagon Pty Ltd
-"""LUM-124 Slice 2 — graph context hint suffix + ranking whitelist (lumogis-graph)."""
+"""The ``[Graph]`` lines and the entity rows behind them (lumogis-graph)."""
 
 from __future__ import annotations
 
 from datetime import datetime
 from datetime import timezone
 
+import pytest
+
 import config
-
-
-def _patch_query_datetime_now(monkeypatch, gq_mod, fixed: datetime) -> None:
-    class FixedDateTime(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            del cls
-            if tz is not None:
-                return fixed.astimezone(tz)
-            return fixed
-
-    monkeypatch.setattr(gq_mod, "datetime", FixedDateTime)
 
 
 class _Meta:
@@ -27,7 +17,10 @@ class _Meta:
         self._rows = rows
 
     def fetch_all(self, query, params=None):
-        del query, params
+        del params
+        # _hidden_entity_ids (not the Hide clause inside the seed queries): nobody hid anything.
+        if "AS id FROM entity_hidden" in query:
+            return []
         return list(self._rows)
 
     def fetch_one(self, query, params=None):
@@ -60,86 +53,20 @@ class _Graph:
         return []
 
 
-def test_rank_truncate_forwards_memory_columns(monkeypatch):
-    from graph import query as gq
-
-    monkeypatch.setattr(config, "get_graph_min_mention_count", lambda: 1)
-    monkeypatch.setattr(config, "get_context_entity_budget", lambda: 10)
-    merged = {
-        "e1": {
-            "row": {
-                "entity_id": "e1",
-                "name": "A",
-                "entity_type": "PERSON",
-                "aliases": [],
-                "mention_count": 5,
-                "updated_at": None,
-                "memory_type": "correction",
-                "last_verified_at": None,
-            },
-            "explicit": True,
-            "sem_score": 0.0,
-        }
-    }
-    out = gq._rank_and_truncate_entity_map(merged, "default")
-    assert out[0]["memory_type"] == "correction"
-    assert "last_verified_at" in out[0]
-
-
-def test_context_graph_line_includes_frozen_hint_suffix(monkeypatch):
-    from graph import query as gq
-
-    row = {
+def _row(**extra) -> dict:
+    return {
         "entity_id": "e1",
         "name": "Ada",
         "entity_type": "PERSON",
         "aliases": [],
         "mention_count": 10,
-        "updated_at": datetime(2024, 6, 1, tzinfo=timezone.utc),
-        "memory_type": None,
-        "last_verified_at": None,
+        **extra,
     }
-    meta = _Meta([row])
-    monkeypatch.setattr(config, "get_metadata_store", lambda: meta)
-    monkeypatch.setattr(config, "get_graph_store", lambda: _Graph())
-    monkeypatch.setattr(config, "get_graph_min_mention_count", lambda: 1)
-    monkeypatch.setattr(config, "get_context_entity_budget", lambda: 5)
-    monkeypatch.setattr(config, "get_context_max_edges", lambda: 5)
-    monkeypatch.setattr(config, "get_context_entity_semantic_enabled", lambda: False)
-
-    def _ego(_gs, _eid, _uid, depth=1, limit=5):
-        del depth, limit
-        return {
-            "edges": [
-                {"neighbor_name": "Bob", "neighbor_type": "PERSON", "strength": 2},
-            ]
-        }
-
-    monkeypatch.setattr(gq, "ego_network", _ego)
-
-    frags: list[str] = []
-    fixed = datetime(2024, 7, 1, tzinfo=timezone.utc)
-    _patch_query_datetime_now(monkeypatch, gq, fixed)
-
-    gq.on_context_building(query="Tell me about Ada", context_fragments=frags, user_id="default")
-    assert len(frags) == 1
-    assert " (hint: type=relationship; confidence=" in frags[0]
-    assert "; last_seen=" in frags[0]
 
 
-def test_edgeless_correction_emits_line(monkeypatch):
+def _context_lines(monkeypatch, row: dict, edges: list[dict]) -> list[str]:
     from graph import query as gq
 
-    row = {
-        "entity_id": "e1",
-        "name": "Fixme",
-        "entity_type": "CONCEPT",
-        "aliases": [],
-        "mention_count": 4,
-        "updated_at": datetime(2024, 1, 1, tzinfo=timezone.utc),
-        "memory_type": "correction",
-        "last_verified_at": None,
-    }
     meta = _Meta([row])
     monkeypatch.setattr(config, "get_metadata_store", lambda: meta)
     monkeypatch.setattr(config, "get_graph_store", lambda: _Graph())
@@ -147,27 +74,43 @@ def test_edgeless_correction_emits_line(monkeypatch):
     monkeypatch.setattr(config, "get_context_entity_budget", lambda: 5)
     monkeypatch.setattr(config, "get_context_max_edges", lambda: 5)
     monkeypatch.setattr(config, "get_context_entity_semantic_enabled", lambda: False)
-
-    monkeypatch.setattr(gq, "ego_network", lambda *a, **k: {"edges": []})
-
-    _patch_query_datetime_now(monkeypatch, gq, datetime(2024, 7, 1, tzinfo=timezone.utc))
+    monkeypatch.setattr(gq, "ego_network", lambda *a, **k: {"edges": edges})
 
     frags: list[str] = []
-    gq.on_context_building(query="Fixme entity", context_fragments=frags, user_id="default")
-    assert len(frags) == 1
-    assert "[no related entities]" in frags[0]
-    assert " (hint: type=correction; confidence=" in frags[0]
+    gq.on_context_building(
+        query=f"Tell me about {row['name']}", context_fragments=frags, user_id="default"
+    )
+    return frags
 
 
-def test_half_life_case_insensitive_and_file_bucket(monkeypatch):
-    monkeypatch.setenv("LUMOGIS_ENTITY_HALFLIFE_PERSON_DAYS", "90")
-    monkeypatch.setenv("LUMOGIS_ENTITY_HALFLIFE_FILE_DAYS", "30")
-    assert config.get_entity_half_life_days("person") == 90
-    assert config.get_entity_half_life_days("FILE") == 30
+def test_context_line_says_named_in_the_same_sources(monkeypatch):
+    edges = [
+        {"neighbor_name": "Bob", "strength": 2},
+        {"neighbor_name": "Cl\neo", "strength": 1},
+        {"neighbor_name": "Dan", "strength": None},
+    ]
+    assert _context_lines(monkeypatch, _row(), edges) == [
+        "[Graph] Ada (PERSON) is named in the same sources as: "
+        "Bob (2 sources), Cleo (1 source), Dan."
+    ]
+
+
+def test_context_line_has_no_score_or_relationship_word(monkeypatch):
+    then = datetime(2024, 6, 1, tzinfo=timezone.utc)
+    row = _row(memory_type="relationship", last_verified_at=then, updated_at=then)
+    (line,) = _context_lines(monkeypatch, row, [{"neighbor_name": "Bob", "strength": 2}])
+    for word in ("relat", "hint", "confidence", "last_seen"):
+        assert word not in line
+
+
+@pytest.mark.parametrize("memory_type", [None, "correction"])
+@pytest.mark.parametrize("edges", [[], [{"neighbor_name": None, "strength": 3}]])
+def test_entry_without_neighbours_gets_no_line(monkeypatch, memory_type, edges):
+    assert _context_lines(monkeypatch, _row(memory_type=memory_type), edges) == []
 
 
 def test_fetch_entity_row_for_context_sql_includes_visibility_and_entity_id(monkeypatch):
-    """Regression: LUM-124 column add must not drop the WHERE clause (invalid SQL)."""
+    """Regression: a change to the column list must not drop the WHERE clause."""
     from graph import query as gq
 
     captured: dict[str, object] = {}
@@ -187,15 +130,3 @@ def test_fetch_entity_row_for_context_sql_includes_visibility_and_entity_id(monk
     assert "is_staged IS NOT TRUE" in query
     assert captured.get("params") is not None
     assert captured["params"][-1] == "ent-42"
-
-
-def test_unknown_entity_type_debug_once(monkeypatch, caplog):
-    import logging
-
-    config._unknown_entity_halflife_types.discard("weirdthing")
-    monkeypatch.delenv("LUMOGIS_ENTITY_HALFLIFE_CONCEPT_DAYS", raising=False)
-    caplog.set_level(logging.DEBUG)
-    config.get_entity_half_life_days("WeirdThing")
-    config.get_entity_half_life_days("WeirdThing")
-    weird_logs = [r for r in caplog.records if "WeirdThing" in r.getMessage()]
-    assert len(weird_logs) == 1

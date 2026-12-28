@@ -33,6 +33,8 @@ from collections.abc import Iterable
 from email.message import Message
 from html.parser import HTMLParser
 
+from services.invisible_text import strip_invisible
+
 _log = logging.getLogger(__name__)
 
 # Block-level elements: text either side of one of these is not one sentence.
@@ -208,7 +210,7 @@ class _TextExtractor(HTMLParser):
         return "".join(self._out)
 
 
-def _html_to_text(html: str) -> str:
+def html_to_text(html: str) -> str:
     """Block-aware down-conversion. Returns `""` rather than raising."""
     # Belt and braces: `_decode` already cleaned this, but this function is
     # module-level and callable directly, and the fence invariant is what the
@@ -227,6 +229,10 @@ def _html_to_text(html: str) -> str:
     except Exception as exc:  # noqa: BLE001 - malformed markup must not raise
         _log.warning("email_body_html_parse_failed type=%s", type(exc).__name__)
     return _collapse_whitespace(parser.text())
+
+
+# Kept so no email caller changes (web search calls the public name).
+_html_to_text = html_to_text
 
 
 def _tidy(text: str) -> str:
@@ -346,6 +352,10 @@ def text_from_parts(parts: Iterable[Message]) -> str:
     A whitespace-only plain part counts as **absent**: some senders ship one as
     a placeholder beside the real HTML body, and preferring it would show the
     reader an empty message.
+
+    LUM-976: tag-block and variation-selector runs are invisible carriers, not message
+    content, so they are removed here (bidi and zero-width characters stay for
+    :func:`annotate_control_chars`).
     """
     plain: list[str] = []
     html: list[str] = []
@@ -361,9 +371,11 @@ def text_from_parts(parts: Iterable[Message]) -> str:
         return ""
 
     joined_plain = _collapse_whitespace("\n".join(plain))
-    if joined_plain:
-        return joined_plain
-    return _html_to_text("\n".join(html)) if html else ""
+    result = joined_plain if joined_plain else (html_to_text("\n".join(html)) if html else "")
+    stripped = strip_invisible(result)
+    if stripped.tags_removed:
+        _log.info("email body: removed invisible tag characters (count=%d)", stripped.tags_removed)
+    return stripped.text
 
 
 def annotate_control_chars(text: str) -> str:

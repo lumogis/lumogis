@@ -56,6 +56,7 @@ _SPECIAL_USE_ROLES: dict[bytes, str] = {
     b"\\Archive": "archive",
     b"\\Flagged": "flagged",
 }
+_ROLES_BY_MARK = {mark.lower(): role for mark, role in _SPECIAL_USE_ROLES.items()}
 _HIDDEN_ROLES = frozenset({"sent", "drafts", "trash", "junk", "all", "flagged"})
 # Gmail's "[Gmail]/All Mail" has no SPECIAL-USE flag on some servers — hide by name.
 _HIDDEN_NAMES = frozenset({"all mail", "[gmail]/all mail", "[gmail]"})
@@ -74,10 +75,9 @@ class ProbeResult:
 
 # Bounded read for the proxy's CONNECT response head.
 _CONNECT_RESP_MAX = 4096
-# Default bound for the proxy CONNECT handshake when the caller passes no timeout
-# (the metadata-poll path). A proxy that accepts the TCP connection but never
-# answers the CONNECT must not wedge the poll thread forever (LUM-625 review).
-_PROXY_CONNECT_TIMEOUT_SECONDS = 30.0
+# Time limit for a caller that names none (the mail check). It bounds each step, the
+# connect and every read, so a large mail that keeps arriving isn't cut off.
+_DEFAULT_TIMEOUT_SECONDS = 120
 
 
 class ImapEgressProxyError(EgressBlockedError):
@@ -106,6 +106,8 @@ def _proxy_eligible(conn) -> bool:
 
 def connect(conn, *, timeout: float | None = None):
     """Return a logged-in IMAP client for ``conn`` (proxy-routed if configured)."""
+    if timeout is None:
+        timeout = _DEFAULT_TIMEOUT_SECONDS
     try:
         proxy = egress_guard.imap_egress_proxy()
     except egress_guard.ImapEgressProxyConfigError as exc:
@@ -126,9 +128,7 @@ def connect(conn, *, timeout: float | None = None):
         email_credentials.revalidate_imap_host(
             conn.host, require_loopback=not getattr(conn, "use_ssl", True)
         )
-        from imapclient import IMAPClient
-
-        client = IMAPClient(conn.host, port=conn.port, ssl=conn.use_ssl, timeout=timeout)
+        client = _connect_direct(conn, timeout)
     else:
         client = _connect_via_proxy(conn, proxy, timeout)
     if getattr(conn, "auth_type", "app_password") == "xoauth2":
@@ -137,6 +137,31 @@ def connect(conn, *, timeout: float | None = None):
     else:
         client.login(conn.username, conn.password)
     return client
+
+
+def _connect_direct(conn, timeout: float):
+    """An IMAPClient on its own socket, with ``timeout`` on the TLS connection too.
+
+    imapclient 3.1.0 doesn't pass the limit on to it, so connecting, the handshake and
+    the greeting would wait for ever.
+    """
+    from imapclient import IMAPClient
+    from imapclient.tls import IMAP4_TLS
+
+    class _TimedIMAP4_TLS(IMAP4_TLS):
+        def _create_socket(self, sock_timeout):
+            return super()._create_socket(
+                sock_timeout if sock_timeout is not None else self._timeout
+            )
+
+    class _TimedIMAPClient(IMAPClient):
+        def _create_IMAP4(self):
+            if not self.ssl:  # plaintext (loopback only) is limited by the library
+                return super()._create_IMAP4()
+            connect_timeout = getattr(self._timeout, "connect", None)
+            return _TimedIMAP4_TLS(self.host, self.port, self.ssl_context, connect_timeout)
+
+    return _TimedIMAPClient(conn.host, port=conn.port, ssl=conn.use_ssl, timeout=timeout)
 
 
 def _read_connect_response(sock: socket.socket) -> str:
@@ -161,7 +186,7 @@ def _connect_ok(status_line: str) -> bool:
     return len(parts) >= 2 and parts[0].startswith("HTTP/") and parts[1] == "200"
 
 
-def _connect_via_proxy(conn, proxy: tuple[str, int], timeout: float | None):
+def _connect_via_proxy(conn, proxy: tuple[str, int], timeout: float):
     """Build an IMAPClient whose socket is an HTTP CONNECT tunnel through ``proxy``.
 
     Core dials the proxy; the proxy dials the mail host. TLS is negotiated
@@ -176,11 +201,7 @@ def _connect_via_proxy(conn, proxy: tuple[str, int], timeout: float | None):
 
     class _ProxyTunnelIMAP4_TLS(IMAP4_TLS):
         def _create_socket(self, sock_timeout):
-            eff = (
-                sock_timeout
-                if sock_timeout is not None
-                else (timeout if timeout is not None else _PROXY_CONNECT_TIMEOUT_SECONDS)
-            )
+            eff = sock_timeout if sock_timeout is not None else timeout
             # Defensive: the host reached the CONNECT request line — reject any
             # control chars (belt to the load-time bare-host validation).
             if any(c in "\r\n" for c in self.host):
@@ -251,7 +272,7 @@ def _role_for(flags) -> tuple[str | None, bool]:
     """Map a folder's IMAP flags to ``(role, hidden)`` via RFC 6154 SPECIAL-USE."""
     for f in flags or ():
         fb = f if isinstance(f, bytes) else str(f).encode("latin1", "replace")
-        role = _SPECIAL_USE_ROLES.get(fb)
+        role = _ROLES_BY_MARK.get(fb.lower())  # marks have no case
         if role is not None:
             return role, role in _HIDDEN_ROLES
     return None, False
@@ -285,6 +306,20 @@ def _probe_client(client) -> ProbeResult:
         pass
 
     return ProbeResult(ok=True, message_count=message_count, folders=folders, capabilities=caps)
+
+
+def classify_probe_failure(exc: BaseException) -> str:
+    """ADR 195 health kind for an exception from :func:`probe` (LUM-914).
+
+    Only a refused login is ``credential``. A closed port, a TLS error, a timeout
+    and a server that is not a mail server are all ``network``: telling them apart
+    would let a member map the ports of a host.
+    """
+    if isinstance(exc, (EgressBlockedError, email_credentials.ImapHostBlockedError)):
+        return "egress_blocked"
+    from imapclient.exceptions import LoginError
+
+    return "credential" if isinstance(exc, LoginError) else "network"
 
 
 def probe(conn, *, user_id: str | None = None, timeout: float | None = None) -> ProbeResult:

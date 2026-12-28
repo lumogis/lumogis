@@ -11,6 +11,8 @@ spies; the real SQL of the store and producers runs in
 
 from __future__ import annotations
 
+import csv
+import io
 from contextlib import contextmanager
 from datetime import datetime
 from datetime import timezone
@@ -21,8 +23,10 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from services.integrity import actions
 from services.integrity import checks
+from services.integrity import export
 from services.integrity import runner
 from services.integrity import store
+from services.memory_purge import PurgeResult
 from tests.integrity_fakes import FakeVectorStore
 
 import config
@@ -187,13 +191,18 @@ def env(monkeypatch, tmp_path):
         return len(calls.audits) if calls.audit_ok else None
 
     monkeypatch.setattr(actions, "write_audit", audit)
-    monkeypatch.setattr(
-        document_purge,
-        "purge_document",
-        lambda *, user_id, document_id: calls.purged.append(
-            {"user_id": user_id, "id": document_id}
-        ),
-    )
+    monkeypatch.setattr(export, "write_audit", audit)
+
+    def purge(*, user_id, document_id, keep_file=False):
+        calls.purged.append({"user_id": user_id, "id": document_id, "keep_file": keep_file})
+        return PurgeResult(
+            postgres_deleted=True,
+            qdrant_deleted=True,
+            graph_deleted=True,
+            qdrant_entities_deleted=True,
+        )
+
+    monkeypatch.setattr(document_purge, "purge_document", purge)
 
     class Queued:
         job_id = 42
@@ -500,7 +509,7 @@ def test_remove_missing_document_calls_purge_as_the_row_owner(env) -> None:
     )
     r = _post_action(env, f["id"], "remove")
     assert r.status_code == 200
-    assert env.calls.purged == [{"user_id": "owner-from-row", "id": 5}]
+    assert env.calls.purged == [{"user_id": "owner-from-row", "id": 5, "keep_file": True}]
 
 
 def test_remove_missing_capture_maps_the_services_error(env) -> None:
@@ -574,7 +583,7 @@ def test_remove_no_vectors_result_says_the_file_stays(env) -> None:
     f = env.rep.add(kind="document_no_vectors", file_index_id=9)
     r = _post_action(env, f["id"], "remove")
     assert r.status_code == 200 and "stays on disk" in r.json()["result"]
-    assert env.calls.purged == [{"user_id": "owner", "id": 9}]
+    assert env.calls.purged == [{"user_id": "owner", "id": 9, "keep_file": True}]
 
 
 def test_remove_orphan_point_rechecks_then_deletes(env) -> None:
@@ -617,15 +626,23 @@ def test_remove_missing_is_refused_while_a_data_folder_is_not_in_place(env) -> N
 def test_partial_purge_keeps_the_finding_open_and_says_so(env) -> None:
     env.ms.file_rows[9] = {"id": 9, "user_id": "owner", "scope": "personal"}
 
-    class Partial:
-        partial = True
-        errors = ["qdrant: timeout"]
-
-    env.monkeypatch.setattr(document_purge, "purge_document", lambda **k: Partial())
+    partial = PurgeResult(postgres_deleted=True, errors=["qdrant: timeout"])
+    env.monkeypatch.setattr(document_purge, "purge_document", lambda **k: partial)
     f = env.rep.add(kind="document_no_vectors", file_index_id=9)
     r = _post_action(env, f["id"], "remove")
     assert r.status_code == 502 and r.json()["error"] == "purge_partial"
     assert "qdrant: timeout" in r.json()["result"]
+    assert env.rep.findings[f["id"]]["resolved_at"] is None
+
+
+def test_purge_that_removed_nothing_says_so_and_keeps_the_finding_open(env) -> None:
+    env.ms.file_rows[9] = {"id": 9, "user_id": "owner", "scope": "personal"}
+    failed = PurgeResult(errors=["postgres: could not connect to db-host"])
+    env.monkeypatch.setattr(document_purge, "purge_document", lambda **k: failed)
+    f = env.rep.add(kind="document_no_vectors", file_index_id=9)
+    r = _post_action(env, f["id"], "remove")
+    assert r.status_code == 503 and r.json()["error"] == "purge_failed"
+    assert r.json()["result"] == "The document was not removed. Try again."
     assert env.rep.findings[f["id"]]["resolved_at"] is None
 
 
@@ -729,3 +746,151 @@ def test_checksum_download_works_and_is_the_only_action(env) -> None:
     f = env.rep.add(kind="checksum_mismatch", path=str(p), file_index_id=1)
     r = env.client.get(f"/api/v1/admin/integrity/findings/{f['id']}/download")
     assert r.status_code == 200 and r.content == b"new bytes"
+
+
+# -- CSV export (LUM-1058) -------------------------------------------------
+
+CSV_URL = "/api/v1/admin/integrity/findings.csv"
+
+
+def _csv_rows(resp) -> list[list[str]]:
+    return list(csv.reader(io.StringIO(resp.content.decode("utf-8-sig"))))
+
+
+def test_csv_export_when_findings_then_utf8_csv_newest_first(env) -> None:
+    env.rep.add(kind="file_untracked", area="uploads", path="/ws/uploads/Café.pdf")
+    env.rep.add(kind="file_missing", area="inbox", path="/ws/inbox/a,b\nc.pdf")
+    env.rep.add(kind="checksum_mismatch", area="uploads", path="report=final.pdf")
+    r = env.client.get(CSV_URL)
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("text/csv")
+    assert r.content.startswith(b"\xef\xbb\xbf")
+    rows = _csv_rows(r)
+    assert tuple(rows[0]) == export.CSV_COLUMNS
+    assert [row[0] for row in rows[1:]] == ["3", "2", "1"]
+    by_id = {row[0]: dict(zip(rows[0], row)) for row in rows[1:]}
+    assert by_id["2"]["informational"] == "true" and by_id["1"]["informational"] == "false"
+    assert by_id["1"]["path"] == "/ws/uploads/Café.pdf"
+    assert by_id["2"]["path"] == "/ws/inbox/a,b\nc.pdf"
+    assert by_id["3"]["path"] == "report=final.pdf"  # no leading formula character
+    assert by_id["1"]["resolved_at"] == "" and by_id["1"]["first_seen_at"].startswith("2026-11-24")
+
+
+def test_csv_export_when_filters_then_only_matching_rows(env) -> None:
+    env.rep.add(kind="file_missing", area="uploads")
+    env.rep.add(kind="file_untracked", area="inbox")
+    resolved = env.rep.add(kind="file_missing", area="uploads")
+    resolved["resolved_at"] = NOW
+    assert [
+        r[0] for r in _csv_rows(env.client.get(CSV_URL, params={"kind": "file_missing"}))[1:]
+    ] == ["1"]
+    assert [
+        r[0] for r in _csv_rows(env.client.get(CSV_URL, params={"status": "resolved"}))[1:]
+    ] == ["3"]
+    assert [r[0] for r in _csv_rows(env.client.get(CSV_URL, params={"area": "inbox"}))[1:]] == ["2"]
+
+
+@pytest.mark.parametrize("lead", ["=", "+", "-", "@", "\t", "\r"])
+def test_csv_export_when_path_starts_like_a_formula_then_prefixed(env, lead) -> None:
+    env.rep.add(path=f'{lead}HYPERLINK("http://x")')
+    cell = _csv_rows(env.client.get(CSV_URL))[1][3]
+    assert cell == f'\'{lead}HYPERLINK("http://x")'
+
+
+def test_csv_export_when_detail_then_sorted_compact_json(env) -> None:
+    env.rep.add(detail={"b": 1, "a": "x"})
+    assert _csv_rows(env.client.get(CSV_URL))[1][-1] == '{"a": "x", "b": 1}'
+
+
+def test_csv_export_headers_name_the_file_and_forbid_caching(env) -> None:
+    for _ in range(3):
+        env.rep.add()
+    r = env.client.get(CSV_URL)
+    today = datetime.now(timezone.utc).date()
+    assert r.headers["content-disposition"] == (
+        f'attachment; filename="lumogis-data-check-{today:%Y-%m-%d}.csv"'
+    )
+    assert r.headers["cache-control"] == "no-store"
+    assert r.headers["x-lumogis-export-rows"] == "3"
+    assert "x-lumogis-export-truncated" not in r.headers
+
+
+def test_csv_export_when_area_is_not_a_plain_name_then_422_and_no_audit(env) -> None:
+    assert env.client.get(CSV_URL, params={"area": "up\nloads"}).status_code == 422
+    assert env.client.get(CSV_URL, params={"area": "a" * 33}).status_code == 422
+    assert env.client.get(CSV_URL, params={"kind": "nope"}).status_code == 422
+    assert env.calls.audits == []
+    assert env.client.get(CSV_URL, params={"area": "workspace_other"}).status_code == 200
+
+
+def test_csv_export_writes_one_audit_row_before_the_file(env) -> None:
+    for _ in range(3):
+        env.rep.add()
+    env.client.get(CSV_URL)
+    (entry,) = env.calls.audits
+    assert entry.action_name == "integrity.export"
+    assert entry.user_id
+    assert "rows=3" in entry.input_summary and "status=open" in entry.input_summary
+
+
+def test_csv_export_when_audit_fails_then_503_and_no_csv(env) -> None:
+    env.rep.add(path="/ws/secret-name.pdf")
+    env.calls.audit_ok = False
+    r = env.client.get(CSV_URL)
+    assert r.status_code == 503 and r.json() == {"error": "audit_unavailable"}
+    assert b"secret-name" not in r.content and "text/csv" not in r.headers["content-type"]
+
+
+def test_csv_export_when_the_database_fails_then_503_and_no_audit(env) -> None:
+    env.monkeypatch.setattr(
+        store, "list_findings", lambda **kw: (_ for _ in ()).throw(RuntimeError("db"))
+    )
+    r = env.client.get(CSV_URL)
+    assert r.status_code == 503 and r.json() == {"error": "integrity_unavailable"}
+    assert env.calls.audits == []
+
+
+def test_csv_export_when_more_than_the_cap_then_cut_newest_first_and_said_so(env) -> None:
+    env.monkeypatch.setattr(export, "MAX_EXPORT_ROWS", 5)
+    env.monkeypatch.setattr(export, "_PAGE", 2)
+    seen: list = []
+    real = env.rep.list_findings
+
+    def spy(**kw):
+        seen.append(kw["cursor"])
+        return real(**kw)
+
+    env.monkeypatch.setattr(store, "list_findings", spy)
+    for _ in range(7):
+        env.rep.add()
+    r = env.client.get(CSV_URL)
+    assert [row[0] for row in _csv_rows(r)[1:]] == ["7", "6", "5", "4", "3"]
+    assert r.headers["x-lumogis-export-truncated"] == "5"
+    assert r.headers["x-lumogis-export-rows"] == "5"
+    assert r.headers["content-disposition"].endswith('-newest-5.csv"')
+    assert seen == [None, 6, 4]
+
+
+def test_csv_export_when_no_findings_then_header_only_and_rows_zero_in_audit(env) -> None:
+    r = env.client.get(CSV_URL)
+    assert r.status_code == 200 and len(_csv_rows(r)) == 1
+    assert "rows=0" in env.calls.audits[0].input_summary
+
+
+@pytest.mark.parametrize(
+    ("raw", "want"),
+    [
+        ("=1+1", "'=1+1"),
+        ("+1", "'+1"),
+        ("-1", "'-1"),
+        ("@sum", "'@sum"),
+        ("\tx", "'\tx"),
+        ("\rx", "'\rx"),
+        ("", ""),
+        ("a=b", "a=b"),
+        ("'already", "'already"),
+        ("\uff11", "\uff11"),
+    ],
+)
+def test_escape_cell_exact_outputs(raw, want) -> None:
+    assert export.escape_cell(raw) == want

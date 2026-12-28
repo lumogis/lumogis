@@ -67,8 +67,10 @@ def reply_all_recipients(
     *,
     own_addr: str,
     sender_addr: str,
+    reply_addrs: list[str],
 ) -> ReplyAllRecipients:
-    """Cc = the original's ``To`` + ``Cc``, minus the user and minus the sender.
+    """Cc = the original's ``To`` + ``Cc``, minus the user, the sender and ``reply_addrs``
+    (where the answer goes, which is To).
 
     Returns **bare, normalised** addresses (see the note above the function) — not
     ``Name <addr>`` — because that is the only form the composer's Cc field and the
@@ -81,8 +83,8 @@ def reply_all_recipients(
     2. **The user's own address** — Cc-ing yourself on every reply is the single
        most visible way to get this feature wrong. Matched normalised, so
        ``Tom <TOM@Example.COM>`` is recognised as ``tom@example.com``.
-    3. **The sender** — already in ``to``; leaving them in ``cc`` produces a
-       duplicate the user has to delete by hand every time.
+    3. **The sender and the reply addresses** — the latter are already in ``to``, and
+       a sender who asked for replies elsewhere is not copied.
     4. **Duplicates** — first occurrence wins. Order follows the original thread
        rather than a re-sorted set.
     5. **Over** :data:`MAX_CC` — truncated, and the count is reported so the
@@ -90,7 +92,7 @@ def reply_all_recipients(
     """
     raw = getaddresses([headers.get("To", "") or "", headers.get("Cc", "") or ""])
     own = _normalize_addr(own_addr)
-    sender = _normalize_addr(sender_addr)
+    left_out = {_normalize_addr(a) for a in (sender_addr, *reply_addrs)}
 
     cc: list[str] = []
     seen: set[str] = set()
@@ -113,7 +115,7 @@ def reply_all_recipients(
         if own and key == own:
             dropped_self = True
             continue
-        if sender and key == sender:
+        if key in left_out:
             continue
         if key in seen:
             continue
@@ -127,7 +129,7 @@ def reply_all_recipients(
         cc = cc[:MAX_CC]
 
     return ReplyAllRecipients(
-        to=[sender_addr] if sender_addr else [],
+        to=list(reply_addrs),
         cc=cc,
         dropped_self=dropped_self,
         truncated=truncated,

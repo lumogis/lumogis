@@ -32,6 +32,7 @@ import { Label } from "../../components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui/select";
 import { Tabs, TabsList, TabsTrigger } from "../../components/ui/tabs";
 import { formatDateTime } from "../../util/formatTimestamp";
+import { KIND_LABELS, KIND_ORDER } from "./kindLabels";
 
 const PAGE_SIZE = 50;
 
@@ -40,11 +41,7 @@ type SharedFilter = "all" | EntityListShared;
 
 const TABS: ReadonlyArray<{ key: KindTab; label: string }> = [
   { key: "all", label: "All" },
-  { key: "person", label: "People" },
-  { key: "org", label: "Organisations" },
-  { key: "project", label: "Projects" },
-  { key: "concept", label: "Concepts" },
-  { key: "other", label: "Other" },
+  ...KIND_ORDER.map((k) => ({ key: k, label: KIND_LABELS[k] })),
 ];
 
 const SHARED_LABELS: Record<SharedFilter, string> = {

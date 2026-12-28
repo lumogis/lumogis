@@ -46,3 +46,4 @@ ADR-074 shipped bounded sync retry for conversation purge Qdrant/graph arms. LUM
 
 - 2026-06-18: Finalised by retrospective (renumbered from mistaken `102-lum-416` on branch).
 - 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-25: Documents have their own sweep, which does not give up ([ADR 414](414-lum-1170-removed-sources-are-forgotten.md)).

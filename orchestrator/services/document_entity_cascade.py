@@ -33,13 +33,12 @@ projection itself is ``service``-mode-only in v1 (in-process parity deferred).
 
 Graph teardown
 --------------
-Retraction deletes the **authoritative** Postgres shared row + Qdrant point.
-The shared FalkorDB node is removed by the KG service's reconcile orphan-GC
-(``garbage_collect_orphan_nodes`` DETACH-DELETEs ``:Entity`` projection nodes
-whose ``(user_id, lumogis_id)`` no longer exists in Postgres) — the same
-best-effort, reconcile-backed teardown LUM-581 relies on (``unproject_entity``
-has no direct graph call). Prompt service-mode graph teardown (a
-``DOCUMENT_UNSHARED`` webhook) is a deferred follow-up.
+Retraction deletes the **authoritative** Postgres shared row + Qdrant point, then
+fires :attr:`events.Event.ENTITY_UNSHARED` (:func:`fire_entity_unshared`, LUM-1083)
+after the delete has committed. The graph handler is remove-only: it re-reads the
+shared row under the per-entity lock and deletes the node only when the row is gone.
+Backstops: the graph service's hourly shared-only orphan sweep (a lost event) and
+the daily orphan GC.
 """
 
 from __future__ import annotations
@@ -69,6 +68,39 @@ def _graph_feature_enabled() -> bool:
         return config.get_graph_mode() != "disabled"
     except Exception:  # pragma: no cover — defensive: unknown/unwired mode
         return False
+
+
+def fire_entity_unshared(*, user_id: str, target_scope: str, refs: list[dict]) -> None:
+    """Fire ``ENTITY_UNSHARED`` for shared rows already deleted and committed (LUM-1083).
+
+    No-op when ``refs`` is empty or the graph feature is off. Fires in batches of
+    ``_SHARE_BATCH``. Never raises: a failed fire must not fail an unshare whose
+    Postgres work has committed (the hourly sweep removes the node).
+
+    Input refs may carry extra keys (``unproject_entity_ref`` adds ``user_id``); each
+    **fired** ref has exactly ``src_entity_id`` and ``proj_entity_id``, ids only.
+    """
+    if not refs or not _graph_feature_enabled():
+        return
+    try:
+        for start in range(0, len(refs), _SHARE_BATCH):
+            batch = refs[start : start + _SHARE_BATCH]
+            hooks.fire_background(
+                Event.ENTITY_UNSHARED,
+                user_id=user_id,
+                target_scope=target_scope,
+                refs=[
+                    {
+                        "src_entity_id": r["src_entity_id"],
+                        "proj_entity_id": r["proj_entity_id"],
+                    }
+                    for r in batch
+                ],
+            )
+    except Exception:
+        _log.warning(
+            "entity_unshared fire failed user=%s refs=%d", user_id, len(refs), exc_info=True
+        )
 
 
 def _extracted_personal_entities(ms, file_path: str, owner_user_id: str) -> list[dict]:
@@ -123,6 +155,49 @@ def _dispatch_document_shared(
         )
 
 
+# LUM-891: an entry gathers other names and tags from everything its owner has. Once a
+# family folder shares documents by itself, only what shared documents say may go along.
+_BARE_ENTRY = {"aliases": [], "context_tags": [], "mention_count": 1}
+
+
+def _entries_with_private_evidence(ms, entity_ids: list[str]) -> set[str]:
+    """Entries to share by name and type only, once an admin has decided (LUM-891).
+
+    An entry the owner shared by hand stays as they shared it.
+    """
+    from services import family_folder
+    from services import projection
+
+    if family_folder.get_settings() is None:
+        return set()
+    rows = ms.fetch_all(
+        "SELECT pe.entity_id::text AS entity_id FROM entities pe "
+        # SCOPE-EXEMPT: the owner's own entries.
+        "WHERE pe.entity_id = ANY(%s::uuid[]) AND pe.scope = 'personal' AND NOT EXISTS ("
+        "  SELECT 1 FROM entities sh WHERE sh.published_from = pe.entity_id "
+        "  AND sh.scope = 'shared' AND sh.share_origin IN ('user', 'multiple')) "
+        f"AND {projection.has_private_evidence_sql('pe')}",
+        (entity_ids,),
+    )
+    return {str(r["entity_id"]) for r in rows or []}
+
+
+def _bare_mixed_entries(ms, owner_user_id: str) -> None:
+    """The same rule for entries shared earlier: a mark or an edit may have changed it."""
+    from services import projection
+
+    ms.execute(
+        "UPDATE entities sh SET aliases = '{}', context_tags = '{}', mention_count = 1, "
+        "updated_at = NOW(), graph_projected_at = NULL FROM entities pe "
+        # SCOPE-EXEMPT: the owner's own household entries.
+        "WHERE sh.published_from = pe.entity_id AND sh.scope = 'shared' "
+        "AND sh.share_origin = 'document' AND pe.user_id = %s "
+        "AND (sh.aliases <> '{}' OR sh.context_tags <> '{}' OR sh.mention_count <> 1) "
+        f"AND {projection.has_private_evidence_sql('pe')}",
+        (owner_user_id,),
+    )
+
+
 def cascade_share_document_entities(
     *, src_file: dict, actor: UserContext, target_scope: str = "shared"
 ) -> tuple[int, int]:
@@ -158,7 +233,10 @@ def cascade_share_document_entities(
     projected = 0
     failed = 0
     refs: list[SharedEntityRef] = []
+    mixed = _entries_with_private_evidence(ms, [str(e["entity_id"]) for e in rows])
     for e in rows:
+        if str(e["entity_id"]) in mixed:
+            e = {**e, **_BARE_ENTRY}
         try:
             proj = projection.project_entity(
                 e, target_scope=target_scope, actor=actor, share_origin="document"
@@ -268,7 +346,8 @@ def plan_document_entity_retraction(
         FROM entity_relations er
         JOIN entities pe
           ON pe.entity_id = er.source_id AND pe.user_id = er.user_id
-         AND pe.scope = 'personal'
+         -- a kept entry of a deleted member is its own source (LUM-188)
+         AND (pe.scope = 'personal' OR pe.published_from = pe.entity_id)
         JOIN entities sh
           ON sh.published_from = pe.entity_id AND sh.scope = 'shared'
         WHERE er.evidence_type = 'DOCUMENT'
@@ -330,40 +409,60 @@ def _apply_entity_retraction_plan(
 
     ms = config.get_metadata_store()
     retracted = 0
-    for src_entity_id in retract_ids:
-        try:
-            retracted += projection.unproject_entity(src_entity_id, "shared")
-        except Exception:
-            _log.warning(
-                "%s: unproject failed file=%s entity=%s",
-                log_prefix,
-                file_path[:80],
-                src_entity_id,
-                exc_info=True,
-            )
-    if downgrade_ids:
-        try:
-            ms.execute(
-                "UPDATE entities SET share_origin = 'user', updated_at = NOW() "
-                "WHERE scope = 'shared' AND published_from = ANY(%s::uuid[])",
-                (downgrade_ids,),
-            )
-        except Exception:
-            _log.warning(
-                "%s: downgrade failed file=%s count=%d",
-                log_prefix,
-                file_path[:80],
-                len(downgrade_ids),
-                exc_info=True,
-            )
-    _log.info(
-        "%s: file=%s owner=%s retracted=%d downgraded=%d",
-        log_prefix,
-        file_path[:80],
-        owner_user_id,
-        retracted,
-        len(downgrade_ids),
-    )
+    pending: dict[str, list[dict]] = {}
+
+    def _flush(owner: str) -> None:
+        refs = pending.pop(owner, [])
+        fire_entity_unshared(user_id=owner, target_scope="shared", refs=refs)
+
+    try:
+        for src_entity_id in retract_ids:
+            try:
+                ref = projection.unproject_entity_ref(src_entity_id, "shared")
+            except Exception:
+                _log.warning(
+                    "%s: unproject failed file=%s entity=%s",
+                    log_prefix,
+                    file_path[:80],
+                    src_entity_id,
+                    exc_info=True,
+                )
+                continue
+            if not ref:
+                continue
+            retracted += 1
+            owner = ref["user_id"]
+            pending.setdefault(owner, []).append(ref)
+            # Each delete autocommitted, so a mid-loop fire still follows its commit.
+            if len(pending[owner]) >= _SHARE_BATCH:
+                _flush(owner)
+        if downgrade_ids:
+            try:
+                ms.execute(
+                    "UPDATE entities SET share_origin = 'user', updated_at = NOW() "
+                    "WHERE scope = 'shared' AND published_from = ANY(%s::uuid[])",
+                    (downgrade_ids,),
+                )
+            except Exception:
+                _log.warning(
+                    "%s: downgrade failed file=%s count=%d",
+                    log_prefix,
+                    file_path[:80],
+                    len(downgrade_ids),
+                    exc_info=True,
+                )
+        _log.info(
+            "%s: file=%s owner=%s retracted=%d downgraded=%d",
+            log_prefix,
+            file_path[:80],
+            owner_user_id,
+            retracted,
+            len(downgrade_ids),
+        )
+    finally:
+        # An abnormal exit still fires the refs whose rows are already gone.
+        for owner in list(pending):
+            _flush(owner)
     return retracted
 
 
@@ -375,10 +474,11 @@ def retract_document_entities(*, file_path: str, owner_user_id: str) -> int:
     Postgres deletes into its own transaction (see
     ``document_purge._postgres_arm``).
 
-    Deletes each ``retract`` projection via ``projection.unproject_entity``
-    (Postgres shared row + Qdrant point; the shared graph node is GC'd by the
-    KG reconcile). Downgrades ``multiple`` → ``user`` in place. Returns the
-    number of shared projections retracted (deleted).
+    Deletes each ``retract`` projection via ``projection.unproject_entity_ref``
+    (Postgres shared row + Qdrant point), then fires ``ENTITY_UNSHARED`` once per
+    owner and batch so the graph removes the shared nodes at once (LUM-1083).
+    Downgrades ``multiple`` → ``user`` in place. Returns the number of shared
+    projections retracted (deleted).
     """
     if not _graph_feature_enabled() or not file_path or not owner_user_id:
         return 0
@@ -416,3 +516,158 @@ def retract_removed_entities_on_reingest(
         downgrade_ids=downgrade_ids,
         log_prefix="retract_removed_entities_on_reingest",
     )
+
+
+def plan_unjustified_entities(
+    ms, owner_user_id: str, entity_ids: list[str] | None = None
+) -> tuple[list[str], list[str]]:
+    """``(retract_ids, downgrade_ids)`` for copies that no shared document justifies.
+
+    ``entity_ids`` narrows the look to those private entries.
+    """
+    rows = ms.fetch_all(
+        """
+        SELECT pe.entity_id AS src_entity_id, sh.share_origin AS share_origin,
+               FALSE AS other_justification
+        FROM entities sh
+        JOIN entities pe ON pe.entity_id = sh.published_from AND pe.scope = 'personal'
+        WHERE sh.scope = 'shared' AND pe.user_id = %s
+          AND (%s::uuid[] IS NULL OR pe.entity_id = ANY(%s::uuid[]))
+          AND sh.share_origin IN ('document', 'multiple')
+          AND NOT EXISTS (
+            SELECT 1 FROM file_index sf
+            JOIN entity_relations er
+              ON er.evidence_id = sf.file_path AND er.user_id = sf.user_id
+            WHERE sf.scope = 'shared' AND sf.user_id = pe.user_id
+              AND er.evidence_type = 'DOCUMENT' AND er.source_id = pe.entity_id
+          )
+        """,
+        (owner_user_id, entity_ids, entity_ids),
+    )
+    return _split_retract_and_downgrade(rows)
+
+
+def retract_unjustified_entities(owner_user_id: str) -> int:
+    """Retract the owner's document-shared entries that no shared document mentions (LUM-891).
+
+    Works from stored state, not from a list a run remembered, so it also repairs an
+    unshare or a re-read that stopped halfway. Same rules as the planners above: only
+    ``share_origin`` ``document`` (retracted) and ``multiple`` (back to ``user``).
+    """
+    if not _graph_feature_enabled() or not owner_user_id:
+        return 0
+    ms = config.get_metadata_store()
+    _bare_mixed_entries(ms, owner_user_id)
+    retract_ids, downgrade_ids = plan_unjustified_entities(ms, owner_user_id)
+    if not retract_ids and not downgrade_ids:
+        return 0
+    return _apply_entity_retraction_plan(
+        file_path="(all)",
+        owner_user_id=owner_user_id,
+        retract_ids=retract_ids,
+        downgrade_ids=downgrade_ids,
+        log_prefix="retract_unjustified_entities",
+    )
+
+
+# ── split an entry (LUM-968) ─────────────────────────────────────────────────
+
+
+def share_entry_via_documents(
+    row: dict, *, actor: UserContext, file_paths: list[str]
+) -> tuple[bool, list[str]]:
+    """Give a split-off entry its household copy through the shared documents it took.
+
+    Returns ``(shared_copy, shared_paths)``: ``shared_paths`` are those of
+    ``file_paths`` (the owner's moved documents) that are shared now. ``(False,
+    [])`` when the graph feature is off, ``file_paths`` is empty or none is shared;
+    ``(False, shared_paths)`` when the projection fails. Otherwise the entry is
+    projected with ``share_origin='document'`` and one ``DOCUMENT_SHARED`` batch is
+    fired for the first shared path. Never raises (logs WARNING).
+    """
+    from services import projection
+
+    if not file_paths or not _graph_feature_enabled():
+        return False, []
+    try:
+        shared = config.get_metadata_store().fetch_all(
+            "SELECT file_path FROM file_index "
+            # SCOPE-EXEMPT: the owner's own shared rows (user_id and scope are both named).
+            "WHERE user_id = %s AND scope = 'shared' AND file_path = ANY(%s)",
+            (actor.user_id, list(file_paths)),
+        )
+        shared_paths = sorted({str(r["file_path"]) for r in shared})
+        if not shared_paths:
+            return False, []
+        entity_id = str(row["entity_id"])
+        if entity_id in _entries_with_private_evidence(config.get_metadata_store(), [entity_id]):
+            row = {**row, **_BARE_ENTRY}
+        try:
+            proj = projection.project_entity(
+                row, target_scope="shared", actor=actor, share_origin="document"
+            )
+            _dispatch_document_shared(
+                file_path=shared_paths[0],
+                user_id=str(actor.user_id),
+                target_scope="shared",
+                refs=[
+                    SharedEntityRef(
+                        src_entity_id=str(row["entity_id"]),
+                        proj_entity_id=str(proj.get("entity_id")),
+                        name=str(row.get("name") or ""),
+                        entity_type=str(row.get("entity_type") or ""),
+                    )
+                ],
+            )
+        except Exception:
+            _log.warning(
+                "split: household copy failed entity=%s", row.get("entity_id"), exc_info=True
+            )
+            return False, shared_paths
+        return True, shared_paths
+    except Exception:
+        _log.warning(
+            "split: shared document lookup failed entity=%s", row.get("entity_id"), exc_info=True
+        )
+        return False, []
+
+
+def retract_split_original(*, original_id: str, owner_user_id: str, shared_paths: list[str]) -> int:
+    """Retract the split original's doc-origin household copy when no shared document justifies it.
+
+    No-op (0) when ``shared_paths`` is empty or the graph feature is off. Also
+    skips when the original still has a ``DOCUMENT`` relation on any of
+    ``shared_paths``: a re-read committing between the split and this post-commit
+    step can put a link from a moved shared document back on the original, and the
+    re-ingest planner excludes exactly its ``file_path`` from ``other_justification``,
+    so it would otherwise retract a copy that is still justified. Otherwise runs the
+    re-ingest retraction for the original (its relations already moved, so
+    ``other_justification`` is "another shared document still mentions it").
+    Never raises.
+
+    Residual: if Core stops after the split commits and before this runs, the
+    original keeps its household copy and nothing repairs it automatically (a later
+    re-read of that document retracts only entries whose links it pruned itself, and
+    the original's link already moved). The member can unshare the original.
+    Direction: the household keeps seeing an entry it already saw. Considered, not filed.
+    """
+    if not shared_paths or not _graph_feature_enabled():
+        return 0
+    try:
+        ms = config.get_metadata_store()
+        still = ms.fetch_one(
+            "SELECT 1 AS present FROM entity_relations "
+            "WHERE source_id = %s AND user_id = %s AND evidence_type = 'DOCUMENT' "
+            "  AND evidence_id = ANY(%s) LIMIT 1",
+            (original_id, owner_user_id, list(shared_paths)),
+        )
+        if still:
+            return 0
+        return retract_removed_entities_on_reingest(
+            file_path=shared_paths[0],
+            owner_user_id=owner_user_id,
+            removed_entity_ids=[original_id],
+        )
+    except Exception:
+        _log.warning("split: retraction failed entity=%s", original_id, exc_info=True)
+        return 0

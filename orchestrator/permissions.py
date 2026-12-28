@@ -136,7 +136,7 @@ def check_permission(
     reverse of the caller's own audit row). Under ASK, such an approval
     satisfies the gate for a reversible write — the correct reading of the
     Ask/Do model ("Ask" = per-message approval, not "blocked until DO"). It
-    never relaxes a hard-limited action_type.
+    never relaxes a hard-limited action_type, which is refused in every mode.
 
     ``force_ask`` (LUM-650): a per-call escalation that makes a DO-mode write
     behave like ASK for THIS call — a per-message approval is required even
@@ -154,16 +154,14 @@ def check_permission(
 
     mode = get_connector_mode(user_id=user_id, connector=connector)
     allowed = True
-    # Hard limits are applied only under ASK, so a DO-mode connector runs a
-    # hard-limited write without approval. Approvals refuses to flip any connector
-    # with ANY hard-limited gated action type (services/permission_connectors.do_refused),
-    # but PUT /api/v1/me/permissions does not, so a connector already in DO is not
-    # protected; tracked as LUM-914 AI-005 (LUM-962).
-    if is_write and (mode == "ASK" or force_ask):
-        # A per-message approval satisfies ASK (and a force_ask escalation) for a
-        # non-hard-limited write. force_ask thus turns a DO-mode connector into an
-        # Ask for this one call — the first-contact Do→Ask escalation.
-        allowed = bool(approved) and not is_hard_limited(action_type)
+    if is_write and is_hard_limited(action_type):
+        # Before the mode, so a connector already in DO is covered too (LUM-914).
+        allowed = False
+    elif is_write and (mode == "ASK" or force_ask):
+        # A per-message approval satisfies ASK (and a force_ask escalation).
+        # force_ask thus turns a DO-mode connector into an Ask for this one
+        # call — the first-contact Do→Ask escalation.
+        allowed = bool(approved)
     log_action(
         connector=connector,
         action_type=action_type,

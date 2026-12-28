@@ -53,15 +53,14 @@ import {
   type FormEvent,
 } from "react";
 import { createPortal } from "react-dom";
-import { useLocation, useNavigate, useParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 
 import { patchMeWowDismissed } from "../../api/meWow";
 import { useAuth, useUser } from "../../auth/AuthProvider";
 import { ChatComposer } from "../../components/ChatComposer";
 import { transcribeVoice } from "../../api/voice";
-import { Button } from "../../components/ui/button";
+import { Button, buttonVariants } from "../../components/ui/button";
 import { Alert, AlertDescription } from "../../components/ui/alert";
-import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from "../../components/ui/sheet";
 import { useChatsInSidebar, useSidebarSlot } from "../../components/shell/SidebarSlot";
 import { AddMenu } from "../../components/AddMenu";
 import { InfoTip } from "../../components/page/InfoTip";
@@ -70,11 +69,11 @@ import { useConfirm } from "../../components/page/ConfirmDialog";
 import { describeError } from "../../copy/errors";
 import { help } from "../../copy/help";
 import { useShellState } from "../../api/meShell";
-import { ArrowDown, PanelLeft, TriangleAlert } from "lucide-react";
+import { ArrowDown, FolderOpen, Globe, TriangleAlert, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { AnswerText } from "./AnswerText";
 import { stripMarkdown } from "./markdownTokens";
-import { pickStartModel } from "./startModel";
+import { pickAfterMissingModel, pickStartModel } from "./startModel";
 import { MessageActions } from "./MessageActions";
 import { EDIT_KEEPS_BOTH_COPY, EDIT_WARNING_COPY, EditQuestion } from "./EditQuestion";
 import { BranchSwitcher } from "./BranchSwitcher";
@@ -83,6 +82,11 @@ import { savedToExportMessages } from "./exportChat";
 import { formatMessageTime } from "./messageTime";
 import { answerHtmlFrom, plainHtmlFrom } from "./richCopy";
 import { stopReadAloud, useLocalVoiceAvailable, useReadAloud } from "./useReadAloud";
+import { useVoiceSend } from "./useVoiceSend";
+import { VoiceModeSheet } from "../voice/VoiceModeSheet";
+import { useVoiceMode } from "../voice/useVoiceMode";
+import type { VoiceTurnSink } from "../voice/voiceLoop";
+import { VOICE_BUSY, VOICE_CANNOT_SEND, VOICE_OFFLINE, VOICE_SEND_FAILED_COPY } from "../../copy/voice";
 import type { Rating } from "./RatingButtons";
 import { useLongPress } from "../../hooks/useLongPress";
 import { getChatSavedNoteSeen, markChatSavedNoteSeen } from "../../design/chatSavedNote";
@@ -108,14 +112,21 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "../../components/ui/alert-dialog";
-import { SourcePills } from "./SourcePills";
+import { AnswerLine } from "./AnswerLine";
 import { ThinkingBlock } from "./ThinkingBlock";
 import { AnswerFooter } from "./AnswerFooter";
 import { LongChatNotice } from "./LongChatNotice";
-import { answerRanWrite, longChatState, modelLabel, worseState, type LongChatState } from "./answerMeta";
+import { WeeklyOnlineLine } from "./WeeklyOnlineLine";
+import { answerRanWrite, longChatState, modelLabel, routeText, worseState, type LongChatState } from "./answerMeta";
 import { getThinkingShown } from "../../design/thinkingShown";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useStickToBottom } from "./useStickToBottom";
+import { useOpenAtMessage } from "./useOpenAtMessage";
+import { chatHref } from "./useChatSearch";
+import { ChatsDrawer } from "./ChatsDrawer";
+import { LibraryPicker } from "./LibraryPicker";
+import { ProjectChatLabel } from "../projects/ProjectChatLabel";
+import { LIBRARY_PICKER_TITLE } from "../projects/copy";
 import { useChatKeyboard } from "./useChatKeyboard";
 import { ChatIdleTimeout, createStreamWatchdog } from "./streamWatchdog";
 import {
@@ -146,7 +157,10 @@ import { useChatDropZone } from "./attachments/useChatDropZone";
 import { useIngestLimits } from "./attachments/useIngestLimits";
 import { ChatHome } from "./ChatHome";
 import { ModelChip } from "./ModelChip";
-import { EmptyState } from "../../components/page/EmptyState";
+import { withCleanedModels } from "./cleaned/cleanedModels";
+import { sendRefusedCopy } from "./cleaned/cleanedWords";
+import { OnlinePreviewDialog } from "./cleaned/OnlinePreviewDialog";
+import { SentTextDialog } from "./cleaned/SentTextDialog";
 import { PersonalInstructionsHint } from "../_shared/PersonalInstructionsHint";
 import { PrivacyBlockedHint } from "../_shared/PrivacyBlockedHint";
 import { catalogHasPrivacyBlock } from "../_shared/privacyBlockCopy";
@@ -159,20 +173,22 @@ import { WowGate } from "../wow/WowGate";
 import { ModelDownloadStatus } from "../setup/ModelDownloadStatus";
 import { useModelDownload } from "../setup/useModelDownload";
 import { pageDocs } from "../../copy/helpDocs";
-import type { ChatMessageDTO, ChatRole, MessageStep } from "../../api/chat";
+import type { ChatMessageDTO, ChatRole, ChatRoute, EntryRef, MessageStep } from "../../api/chat";
 import type { MessageAttachment } from "../../api/chatAttachments";
+import { sendCleaned, type ApprovedText, type CleanedAsk } from "../../api/cleanedChat";
 import { ApiError, type ApiClient } from "../../api/client";
 import {
   continueConversation,
   clearMessageRating,
   forkConversation,
+  moveToProject,
   requestChatSummary,
   setMessageRating,
   switchBranch,
   type ConversationDetail,
   type ConversationMessage,
 } from "../../api/conversations";
-import type { ModelDescriptor, ModelsResponse } from "../../api/models";
+import { AUTO_MODEL_ID, isAutoModel, type ModelDescriptor, type ModelsResponse } from "../../api/models";
 import {
   deleteDraft,
   getDraft,
@@ -181,10 +197,11 @@ import {
 } from "../../pwa/drafts";
 import { useOnlineStatus } from "../../pwa/useOnlineStatus";
 import { consumeChatStream } from "./ChatStream";
-import { sourceItems, type SourceItem } from "./sourceNames";
+import { sourceItems, webSourceItems, type SourceItem } from "./sourceNames";
 import { ChatListPanel } from "./ConversationSidebar";
 import {
   afterMessageIdFor,
+  answerSearchedWeb,
   buildChatTurnBody,
   buildWireMessages,
   classifySendFailure,
@@ -194,6 +211,7 @@ import {
   type InFlightTurn,
   type ReplaceTarget,
 } from "./chatTurn";
+import { wireHistory } from "./temporaryThread";
 import { uploadLegacyThreads } from "./legacyThreadUpload";
 import {
   getLastOpenConversationId,
@@ -217,19 +235,27 @@ const STOPPED_COPY = "Stopped";
 interface ChatLocationState extends Partial<ChatPrefillState> {
   /** "New chat": stay on a new chat instead of reopening the last open one. */
   newChat?: boolean;
+  /** "Ask about this document" (LUM-1030): attach this Library document to the new chat. */
+  attachDocumentId?: number;
+  /** LUM-1040: "New chat in this project" / "Continue in a new chat" from a project chat. */
+  projectId?: string;
 }
 
-function ChatLibraryEmptyState(): JSX.Element {
+// LUM-1047 fix pass (E2): one line instead of a card, at every width.
+function ChatLibraryNote(): JSX.Element {
   return (
-    <EmptyState
-      className="rounded-xl border border-border py-6"
-      title="No documents in your library yet"
-      helperText="Chat answers from the documents in your library. Upload a file, or add a feed or web page, and Lumogis can answer from it."
-      actions={[
-        { label: "Upload a file", href: "/documents", primary: true },
-        { label: "Add a feed or web page", href: "/settings/feeds" },
-      ]}
-    />
+    <p
+      data-testid="chat-library-note"
+      className="m-0 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-center text-xs text-muted-foreground"
+    >
+      <span>No documents yet.</span>
+      <Link to="/documents" className={cn(buttonVariants({ variant: "outline", size: "xs" }), "rounded-full")}>
+        Upload a file
+      </Link>
+      <Link to="/settings/feeds" className={cn(buttonVariants({ variant: "outline", size: "xs" }), "rounded-full")}>
+        Add a feed
+      </Link>
+    </p>
   );
 }
 
@@ -269,6 +295,10 @@ interface DisplayMessage {
   siblingsDiffer?: boolean;
   /** LUM-1047: the caller's own thumbs on a saved answer. */
   rating: Rating;
+  /** LUM-878: where an answer was made (null for a question, or an answer saved before). */
+  route: ChatRoute | null;
+  /** LUM-1037: names Core found in an answer; linked once the answer is final. */
+  entryRefs: EntryRef[];
 }
 
 const NOT_SAVED = { kind: "inflight", messageId: null, seq: null, cutOff: false, unsent: false, rating: null } as const;
@@ -295,6 +325,8 @@ function savedToDisplay(m: ConversationMessage, notes: Record<string, string[]>)
     siblings: m.siblings ?? null,
     siblingsDiffer: m.siblings_differ === true,
     rating: m.rating ?? null,
+    route: m.role === "assistant" ? (m.route ?? null) : null,
+    entryRefs: m.role === "assistant" ? (m.entity_refs ?? []) : [],
   };
 }
 
@@ -313,6 +345,8 @@ function turnToDisplay(t: InFlightTurn, notes: Record<string, string[]>): Displa
     attachments: t.attachments,
     steps: [],
     model: null,
+    route: null,
+    entryRefs: [],
   };
   if (unsent) return [user];
   const status: DisplayMessage["status"] =
@@ -334,11 +368,20 @@ function turnToDisplay(t: InFlightTurn, notes: Record<string, string[]>): Displa
       thinking: t.thinking,
       steps: t.steps ?? [],
       model: t.model ?? null,
+      route: t.route ?? null,
+      entryRefs: t.entryRefs ?? [],
     },
   ];
 }
 
 const NO_TURNS: InFlightTurn[] = [];
+
+/** LUM-56: the pending text of a turn sent with web search, until the first chunk arrives. */
+const SEARCHING_THE_WEB = "Searching the web…";
+/** The short form of `help.chat.webSearch`, under the "Search the web" row of the + menu. */
+const WEB_SEARCH_ROW_DESCRIPTION = "Sends a few words from your message to public search engines.";
+/** The labels Core gives a web step that did not run because web search is off for this member. */
+const WEB_OFF_LABELS = ["Web search is off", "Web search is off at your privacy level"];
 
 interface SendOptions {
   question: string;
@@ -352,10 +395,37 @@ interface SendOptions {
   isEdit?: boolean;
   /** Already waited once on 409 `answer_in_progress`. */
   inProgressRetried?: boolean;
+  /** LUM-878: "Ask online": this replace goes through Auto's online model. */
+  routeHint?: "cloud";
+  /** LUM-1127: send this approved text instead of the question. Nothing else sends online here. */
+  cleaned?: ApprovedText;
   /** Skip the "already streaming" guard (the automatic second try). */
   force?: boolean;
+  /** LUM-56: send `web_search: true`. Callers decide (a tapped suggestion never does). */
+  webSearch?: boolean;
   /** LUM-1017: the files and photos on this question (ready, or the original message's on a resend). */
   attachments?: MessageAttachment[];
+  /**
+   * LUM-1042: this send is a spoken question. `sendTurn` reports its end to the sink exactly
+   * once (default: an error), streams its deltas, and links the sink's signal to its own
+   * request. A voice send never passes `replace` or `userMessageId`, so the 409 wait-and-retry
+   * and the unsent-turn retry (which call `sendTurn` again) can never re-enter with this sink.
+   */
+  voice?: VoiceTurnSink;
+}
+
+/** LUM-1127: the open panel "Check before it goes online". It belongs to one chat. */
+interface OnlinePanel {
+  key: string;
+  chatKey: string;
+  /** What Core is asked to prepare; `null` for the first question of a continued chat. */
+  ask: CleanedAsk | null;
+  question: string;
+  attachments?: MessageAttachment[];
+  /** The saved question that is asked again; `null` for a typed one. */
+  replaces: string | null;
+  /** That question has an answer from home already, so "Answer at home" is not offered. */
+  answeredAtHome?: boolean;
 }
 
 interface SeedState {
@@ -386,7 +456,10 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
   const online = useOnlineStatus();
   const serviceHealth = useServiceHealth(client);
   const refreshHealth = serviceHealth.refresh;
-  const { models, defaultModelId, modelError, refreshModels } = useModelCatalog(client);
+  const { models, defaultModelId, autoCanGoOnline, cleanedModelIds, modelError, refreshModels } = useModelCatalog(client);
+  // LUM-1127: the picker also offers the online models that may be asked with names hidden.
+  const pickable = useMemo(() => withCleanedModels(models, cleanedModelIds), [models, cleanedModelIds]);
+  const canAskCleaned = pickable.some((m) => m.cleaned === true);
   // LUM-310 / LUM-1061: start on the household default when this person can use it,
   // else on a model that can answer. The server lists enabled models first, but do
   // not rely on the order.
@@ -422,6 +495,9 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
   const [pendingId, setPendingId] = useState(() => randomUuid());
   // The model chosen per chat (a new chat is keyed by its pending id).
   const [modelByChat, setModelByChat] = useState<Record<string, string>>({});
+  // LUM-56: "Search the web" is on for a chat until it is turned off. Page memory only: another
+  // chat, a new chat or a reload starts with it off.
+  const [webSearchByChat, setWebSearchByChat] = useState<Record<string, boolean>>({});
   const [prevConversationId, setPrevConversationId] = useState(conversationId);
   // The pending id `startNewChat` minted, with the model that chat carries over (LUM-1013).
   const [carried, setCarried] = useState<{ id: string; model: string } | null>(null);
@@ -472,6 +548,16 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
   const sendTurnRef = useRef<((opts: SendOptions) => Promise<void>) | null>(null);
   // Phone: the chat list opens in a sheet (LUM-993).
   const [chatsOpen, setChatsOpen] = useState(false);
+  // LUM-1040: the project a NEW chat starts in. Read once per navigation (`location.key`) from
+  // the router state, because the prefill and attach effects below replace that state; they
+  // carry `projectId` over. Sent with the first turn while the chat has no id, never after.
+  const [newChatProjectId, setNewChatProjectId] = useState<string | null>(null);
+  const projectKeyRead = useRef<string | null>(null);
+  // "From your Library" in the Add sheet (LUM-1040).
+  const [libraryPickerOpen, setLibraryPickerOpen] = useState(false);
+  // LUM-1049: the chat list's search words (`null` = closed); page state, so widening or
+  // narrowing the window keeps them.
+  const [chatSearch, setChatSearch] = useState<string | null>(null);
   // LUM-1048: one desktop sidebar. With the shell's sidebar expanded and laid out, the chat
   // list is portalled into it; otherwise it lives in the Chats drawer.
   const sidebarSlot = useSidebarSlot();
@@ -488,6 +574,17 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
     setShowSavedNote(false);
   }, []);
   const shell = useShellState();
+  // The row shows only when Core says this member can search; a temporary chat never searches.
+  const webAvailable = shell?.web_search_available === true && !temporary;
+  const webOn = webAvailable && webSearchByChat[chatKey] === true;
+  const setWebSearch = useCallback((chatId: string, on: boolean) => {
+    setWebSearchByChat((prev) => (prev[chatId] === on || (!on && prev[chatId] === undefined) ? prev : { ...prev, [chatId]: on }));
+  }, []);
+  // A level change or a turned-off service reaches an open page through the shell refetch.
+  const webUnavailable = shell !== undefined && !shell.web_search_available;
+  useEffect(() => {
+    if (webUnavailable) setWebSearchByChat((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+  }, [webUnavailable]);
 
   // --- files and photos (LUM-1017) ------------------------------------------------
   const limits = useIngestLimits(client);
@@ -501,7 +598,12 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
     markReading: recheckChips,
   } = chatAttachments;
   // Send pressed while a file is still being read: the message waits, and goes by itself.
-  const [waiting, setWaiting] = useState(false);
+  // The wait belongs to the chat it was pressed in. `waiting` is derived in render, so no effect can
+  // send into another chat in the commit that switches chats (browser Back and Forward included).
+  const [waitingIn, setWaitingIn] = useState<string | null>(null);
+  const waiting = waitingIn === chatKey;
+  // Leaving the chat ends the wait, so coming back does not send by itself either.
+  if (waitingIn !== null && !waiting) setWaitingIn(null);
   const [waitingSlow, setWaitingSlow] = useState(false);
   // Send pressed with a failed chip: say which, for as long as it is still there.
   const [blockAttempted, setBlockAttempted] = useState(false);
@@ -592,6 +694,11 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
 
   // --- the model ------------------------------------------------------------
   const model = modelByChat[chatKey] ?? detail?.model ?? initialModel;
+  // LUM-1127: a question to such a model goes through the panel. Whatever does not (a spoken or
+  // edited question, a suggestion, Continue) is asked at home with Auto, never sent as it is.
+  const cleanedPicked = pickable.find((m) => m.id === model)?.cleaned === true;
+  const directModel = cleanedPicked ? AUTO_MODEL_ID : model;
+  const pickedHere = modelByChat[chatKey] === model;
   const setModel = useCallback((chatId: string, id: string) => {
     setModelByChat((prev) => (prev[chatId] === id ? prev : { ...prev, [chatId]: id }));
   }, []);
@@ -601,20 +708,24 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
   // the orchestrator answers, the page falls back to DEFAULT_MODEL, and "claude —
   // no API key" stuck although the local model was ready (LUM-310). The picker
   // disables off models, so this never overrides a choice the user could have made.
+  // A saved chat whose model is missing from the list stays at home.
+  const savedModel = detail?.model;
   useEffect(() => {
     if (models.length === 0) return;
     const current = models.find((m) => m.id === model);
-    if (current?.enabled) return;
+    if (current?.enabled || (cleanedPicked && pickedHere)) return;
+    let next: string | undefined;
+    if (!current && model === savedModel) next = pickAfterMissingModel(models, defaultModelId);
     // Nothing usable and the current model is listed: stay (the picker says why).
-    const next = current && !models.some((m) => m.enabled) ? undefined : pickStartModel(models, defaultModelId);
+    else if (!current || models.some((m) => m.enabled)) next = pickStartModel(models, defaultModelId);
     if (next && next !== model) setModel(chatKey, next);
-  }, [chatKey, defaultModelId, model, models, setModel]);
+  }, [chatKey, cleanedPicked, defaultModelId, model, models, pickedHere, savedModel, setModel]);
 
   // --- temporary chat (LUM-1014) ---------------------------------------------------
   // Always called (hooks cannot be conditional); it does nothing until `send`.
   const tmp = useTemporaryChat({
     client,
-    model,
+    model: directModel,
     onError: setSubmitError,
     onRestoreComposer: (text) => {
       setInput(text);
@@ -707,8 +818,42 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
     wowDismissOnSendRef.current = state.wowDismissOnSend === true;
     applyComposerPrefill(state.prefill);
     // Consume the prefill, but stay a new chat: an empty state would send `/chat` back to the last open chat.
-    void navigate(location.pathname, { replace: true, state: { newChat: true } });
+    void navigate(location.pathname, {
+      replace: true,
+      state: { newChat: true, ...(state.projectId ? { projectId: state.projectId } : {}) },
+    });
   }, [applyComposerPrefill, location.pathname, location.state, navigate]);
+
+  // "Ask about this document" (LUM-1030): a new chat with the document attached and ready in
+  // the composer. It never sends. The key ref keeps StrictMode's second effect run from posting
+  // the document twice.
+  const consumedAttachKeyRef = useRef<string | null>(null);
+  const { addLibrary: attachLibraryDocumentChip } = chatAttachments;
+  useEffect(() => {
+    const state = location.state as ChatLocationState | null;
+    if (state === null || state === undefined || typeof state.attachDocumentId !== "number") return;
+    if (consumedAttachKeyRef.current === location.key) return;
+    consumedAttachKeyRef.current = location.key;
+    attachLibraryDocumentChip(state.attachDocumentId);
+    void navigate(location.pathname, {
+      replace: true,
+      state: { newChat: true, ...(state.projectId ? { projectId: state.projectId } : {}) },
+    });
+  }, [attachLibraryDocumentChip, location.key, location.pathname, location.state, navigate]);
+
+  // LUM-1040: a chat that has an id belongs to its stored project; only a new chat carries one.
+  useEffect(() => {
+    if (conversationId !== undefined || temporary) {
+      setNewChatProjectId(null);
+      // Back to the same history entry later must read its router state again.
+      projectKeyRead.current = null;
+      return;
+    }
+    if (projectKeyRead.current === location.key) return;
+    projectKeyRead.current = location.key;
+    const state = location.state as ChatLocationState | null;
+    setNewChatProjectId(typeof state?.projectId === "string" ? state.projectId : null);
+  }, [conversationId, location.key, location.state, temporary]);
 
   useEffect(() => {
     lastChatKeyRef.current = chatKey;
@@ -718,8 +863,28 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
     abortRef.current?.abort();
     abortRef.current = null;
     // Stop, and leaving the chat, also end a send that is waiting for a file (LUM-1017).
-    setWaiting(false);
+    setWaitingIn(null);
   }, []);
+
+  // LUM-1042 — "Talk": voice mode. The loop's sends go through the page's one `sendTurn` (via
+  // `sendTurnRef`, once the page is idle); Stop is the page's own `cancelStream`.
+  const voiceCloseRef = useRef<() => void>(() => undefined);
+  const { voiceSend } = useVoiceSend({
+    streaming,
+    sendTurnRef: sendTurnRef as Parameters<typeof useVoiceSend>[0]["sendTurnRef"],
+    conversationId,
+    webOn,
+    chatKey,
+    refetchDetail: () => detailQ.refetch(),
+    closeVoice: () => voiceCloseRef.current(),
+  });
+  const voice = useVoiceMode({
+    client,
+    send: voiceSend,
+    stopAnswer: cancelStream,
+    homeVoice: shell?.home_voice_available === true,
+  });
+  voiceCloseRef.current = voice.close;
 
   // Old per-tab threads are uploaded once (LUM-994), then the list is read again.
   useEffect(() => {
@@ -733,19 +898,44 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
 
   // `/chat` with no id: an old `?session=<id>` link (LUM-414) opens that chat; otherwise
   // the chat that was open last, unless the navigation asked for a new chat.
+  // LUM-1049: `/chat?search=<words>` ("Show all in chats") opens the chat list's search on those
+  // words and then leaves the URL. One `navigate` per location: every branch that navigates
+  // drops `search` from its target, and a location that goes nowhere is replaced without it.
   useEffect(() => {
     if (temporary) return; // /chat/temporary has no id, and must not jump to the last saved chat
     if (conversationId !== undefined) return;
-    const session = new URLSearchParams(location.search).get("session");
+    const params = new URLSearchParams(location.search);
+    const search = params.get("search");
+    if (search !== null) {
+      setChatSearch(search);
+      if (!chatsInSidebar) setChatsOpen(true);
+      params.delete("search");
+    }
+    const session = params.get("session");
     if (session !== null && session.length > 0) {
       void navigate(`/chat/${encodeURIComponent(session)}`, { replace: true });
       return;
     }
+    const stay = (): void => {
+      if (search === null) return;
+      const rest = params.toString();
+      void navigate(
+        { pathname: location.pathname, search: rest ? `?${rest}` : "" },
+        { replace: true, state: location.state },
+      );
+    };
     const state = location.state as ChatLocationState | null;
-    if (state?.newChat === true || typeof state?.prefill === "string") return;
+    if (state?.newChat === true || typeof state?.prefill === "string") {
+      stay();
+      return;
+    }
     const last = getLastOpenConversationId();
-    if (last !== null) void navigate(`/chat/${encodeURIComponent(last)}`, { replace: true });
-  }, [conversationId, location.search, location.state, navigate, temporary]);
+    if (last !== null) {
+      void navigate(`/chat/${encodeURIComponent(last)}`, { replace: true });
+      return;
+    }
+    stay();
+  }, [chatsInSidebar, conversationId, location.pathname, location.search, location.state, navigate, temporary]);
 
   /** The chat is gone (deleted here or elsewhere): close it and say so. */
   const closeDeletedChat = useCallback(
@@ -804,7 +994,7 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
    * chat starts on the model this one used.
    */
   const startNewChat = useCallback(
-    (opts?: { seed?: ChatMessageDTO[]; skipSummarise?: boolean }) => {
+    (opts?: { seed?: ChatMessageDTO[]; skipSummarise?: boolean; projectId?: string | null }) => {
       cancelStream();
       if (opts?.skipSummarise !== true) summariseLeft();
       setSubmitError(null);
@@ -813,7 +1003,9 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
       setModelByChat((prev) => ({ ...prev, [nextId]: model }));
       setCarried({ id: nextId, model });
       setPendingId(nextId);
-      void navigate("/chat", { state: { newChat: true } });
+      void navigate("/chat", {
+        state: { newChat: true, ...(opts?.projectId ? { projectId: opts.projectId } : {}) },
+      });
     },
     [cancelStream, model, navigate, summariseLeft],
   );
@@ -840,14 +1032,18 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
   }, [cancelStream, confirmLeaveTemporary, navigate, summariseLeft, temporary, tmp, tmpTurns.length]);
 
   const handleOpenChat = useCallback(
-    async (id: string): Promise<void> => {
-      if (id === conversationId) return;
+    async (id: string, href?: string): Promise<void> => {
+      if (id === conversationId) {
+        // The chat is open already (a search result in it): only move to the message (LUM-1049).
+        if (href !== undefined && href.includes("?m=")) void navigate(href);
+        return;
+      }
       if (temporary && tmpTurns.length > 0 && !(await confirmLeaveTemporary())) return;
       cancelStream();
       summariseLeft();
       setSeed(null);
       setSubmitError(null);
-      void navigate(`/chat/${encodeURIComponent(id)}`);
+      void navigate(href ?? `/chat/${encodeURIComponent(id)}`);
     },
     [cancelStream, confirmLeaveTemporary, conversationId, navigate, summariseLeft, temporary, tmpTurns.length],
   );
@@ -870,11 +1066,17 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
     setContinueError(null);
     try {
       const res = await continueConversation(client, conversationId);
-      startNewChat({ seed: res.seed_messages, skipSummarise: true });
+      // LUM-1040: a chat in a project continues in the same project, so its text never moves
+      // into an ordinary chat.
+      startNewChat({
+        seed: res.seed_messages,
+        skipSummarise: true,
+        projectId: detailQ.data?.project_id ?? null,
+      });
     } catch {
       setContinueError("Could not start a new chat from this one. Try again.");
     }
-  }, [client, conversationId, startNewChat]);
+  }, [client, conversationId, detailQ.data?.project_id, startNewChat]);
 
   // Phase 3C: hydrate composer from IndexedDB per chat; flush outgoing chat draft before loading the next.
   useEffect(() => {
@@ -983,6 +1185,8 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
           sources: [],
           steps: [],
           model: null,
+          route: null,
+          entryRefs: [],
           ...NOT_SAVED,
         }),
       );
@@ -1081,7 +1285,15 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
    */
   const sendTurn = useCallback(
     async (opts: SendOptions): Promise<void> => {
-      if (!online || (streaming && opts.force !== true) || !canSend) return;
+      if (opts.voice?.signal.aborted) {
+        opts.voice.onEnd("stopped"); // interrupted before it was sent
+        return;
+      }
+      if (!online || (streaming && opts.force !== true) || !canSend) {
+        // The loop must hear why nothing happened, or voice mode waits in "Thinking…".
+        opts.voice?.onEnd("error", !online ? VOICE_OFFLINE : streaming ? VOICE_BUSY : VOICE_CANNOT_SEND);
+        return;
+      }
       const { question, replace, fromComposer = false, isEdit = false } = opts;
       const attached = opts.attachments ?? [];
       const replacing = replace !== undefined;
@@ -1121,7 +1333,8 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
       const created = Date.now();
       const baseDetail = replace?.detail ?? opts.freshDetail ?? detail;
       const body = buildChatTurnBody({
-        model,
+        // LUM-878: "Ask online" is an Auto request; the picker stays as it is.
+        model: opts.cleaned ? opts.cleaned.model : opts.routeHint ? AUTO_MODEL_ID : directModel,
         messages: buildWireMessages({
           detail: baseDetail,
           turns: sentTurns,
@@ -1134,6 +1347,12 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
         afterMessageId: afterMessageIdFor(baseDetail, replace || opts.freshDetail ? null : newestTurn),
         replacesMessageId: replace?.target.messageId ?? null,
         attachmentIds: attached.map((a) => a.attachment_id),
+        routeHint: opts.routeHint ?? null,
+        // LUM-1040: while the chat has no id (a first turn that failed and is retried still
+        // carries it), never after.
+        projectId: wasNewChat ? newChatProjectId : null,
+        webSearch: opts.webSearch === true,
+        voice: opts.voice !== undefined,
       });
       // A turn that never got Core's ids (stopped before the first chunk) is not sent again:
       // Core either saved it, and the refetch shows it, or it did not. A replace starts from
@@ -1153,6 +1372,7 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
         replaces: replace?.target,
         attachments: attached.length > 0 ? attached : undefined,
         model: body.model,
+        ...(opts.webSearch === true ? { webSearch: true } : {}),
       });
       if (fromComposer) {
         setInput("");
@@ -1162,11 +1382,23 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
       setSubmitError(null);
       setAnnouncement("");
       setStreaming(true);
-      setStreamStatus(null);
+      setStreamStatus(opts.webSearch === true ? SEARCHING_THE_WEB : null);
       stick.attach();
 
       const controller = new AbortController();
       abortRef.current = controller;
+      // LUM-1042: the sink's signal is NOT linked to this controller. An interrupt calls Stop
+      // (`cancelStream`, which aborts `abortRef`); closing voice mode must not stop an answer
+      // that is already being written (End stops audio, not the answer). The signal is read at
+      // the entry of this function and by `voiceSend`, for a send that has not gone out yet.
+      // How this send ends for the voice loop. It DEFAULTS TO ERROR, so every exit that does not
+      // set it (any non-OK HTTP branch, `failBeforeSave`) still ends the voice turn instead of
+      // leaving voice mode in "Thinking…". A new outcome branch that should be heard as
+      // something else must set it.
+      let voiceOutcome: { kind: "complete" | "stopped" | "error"; copy?: string; code?: string } = {
+        kind: "error",
+        copy: VOICE_SEND_FAILED_COPY,
+      };
       const watchdog = createStreamWatchdog({
         onQuiet: () => setStreamStatus((cur) => cur ?? STILL_WORKING_COPY),
         onIdle: () => controller.abort(new ChatIdleTimeout()),
@@ -1183,6 +1415,13 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
         // The question stays in the composer (and its draft) only when it came from there.
         copy = chatFailureCopy(copy, chatDownloadingRef.current, fromComposer);
         setSubmitError(copy);
+        if (opts.voice !== undefined) {
+          // A spoken question Core never saved: the sheet already shows the error and the member
+          // asks again by speaking, so no Retry bubble is left that could later send it as typed.
+          voiceOutcome = { kind: "error", copy, code: voiceCode ?? undefined };
+          dropTurn(chatId, userMessageId);
+          return;
+        }
         if (outcome === "drop-and-refetch" && replace) {
           // `committed`: Core deleted the target and saved the new question; `unknown`: no reading.
           let state: "rolled-back" | "committed" | "unknown" = "rolled-back";
@@ -1210,7 +1449,8 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
           }
           return;
         }
-        if (heldChips !== null) {
+        if (heldChips !== null || (opts.cleaned !== undefined && fromComposer)) {
+          // LUM-1127: the same for an approved question, whose Retry would ask at home.
           // LUM-1017: a question with files goes back to the composer, text and chips together,
           // instead of waiting in the transcript: one more Send is the retry.
           dropTurn(chatId, userMessageId);
@@ -1228,13 +1468,22 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
 
       let acc = "";
       let savedAnswerId: string | null = null;
+      let voiceCode: string | null = null;
       try {
-        const res = await client.fetch("/api/v1/chat/completions", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
-          body: JSON.stringify(body),
-          signal: controller.signal,
-        });
+        const res =
+          opts.cleaned !== undefined
+            ? await sendCleaned(
+                client,
+                opts.cleaned,
+                { user_message_id: userMessageId, after_message_id: body.after_message_id },
+                controller.signal,
+              )
+            : await client.fetch("/api/v1/chat/completions", {
+                method: "POST",
+                headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+                body: JSON.stringify(body),
+                signal: controller.signal,
+              });
         watchdog.headers();
 
         if (!res.ok) {
@@ -1286,7 +1535,8 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
               setBlockAttempted(true);
             } else if (notReadyBounces.current < 3) {
               notReadyBounces.current += 1;
-              setWaiting(true);
+              // Stopped, or the chat was left, while Core answered: no wait, even after coming back.
+              if (!controller.signal.aborted) setWaitingIn(chatId);
             } else {
               setSubmitError(humaniseChatError(res.status, detailLiteral));
             }
@@ -1294,14 +1544,23 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
           }
           if (res.status === 404 && detailLiteral === "conversation_not_found" && !replacing) {
             dropTurn(chatId, userMessageId);
-            restoreComposer();
-            restoreChips();
+            // NOTE: this refills the composer with the last TYPED message for every non-replace
+            // send, so a tapped suggestion in a chat deleted on another device refills it too
+            // (rare, harmless). A spoken question skips it.
+            if (opts.voice === undefined) {
+              restoreComposer();
+              restoreChips();
+            }
             // The composer text must survive the move to a new chat (the next chat's draft would replace it).
             suppressDraftHydrateRef.current = true;
             closeDeletedChat(conversationId);
             return;
           }
-          await failBeforeSave(humaniseChatError(res.status, detailLiteral), res.status, detailLiteral);
+          voiceCode = detailLiteral;
+          const refused = opts.cleaned !== undefined ? sendRefusedCopy(res.status, detailLiteral) : null;
+          await failBeforeSave(refused ?? humaniseChatError(res.status, detailLiteral), res.status, detailLiteral);
+          // The level or the feature changed since the list was read.
+          if (opts.cleaned !== undefined && (res.status === 403 || res.status === 404)) void refreshModels();
           // A non-OK status (e.g. 503 when Ollama is down) is the strongest live signal a
           // service is unavailable — reconcile the banner now.
           if (res.status !== 409 && res.status !== 404) refreshHealth();
@@ -1310,10 +1569,19 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
 
         let sawDelta = false;
         let streamError: string | null = null;
+        let modelError: string | null = null;
+        let docSources: SourceItem[] = [];
+        let webSources: SourceItem[] = [];
         await consumeChatStream(res.body, {
           onActivity: () => watchdog.activity(),
           onContextCitations: (citations) => {
-            patchTurn(chatId, userMessageId, { sources: sourceItems(citations) });
+            docSources = sourceItems(citations);
+            patchTurn(chatId, userMessageId, { sources: [...docSources, ...webSources] });
+          },
+          // LUM-56: only the pages whose text reached the model.
+          onWebSources: (list) => {
+            webSources = webSourceItems(list);
+            patchTurn(chatId, userMessageId, { sources: [...docSources, ...webSources] });
           },
           onConversation: (meta) => {
             gotIds = true;
@@ -1326,6 +1594,14 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
               // The chat exists now: it gets its address and shows in the list.
               void navigate(`/chat/${encodeURIComponent(meta.conversation_id)}`, { replace: true });
               void invalidateConversation(queryClient, null);
+              if (opts.cleaned !== undefined && newChatProjectId !== null) {
+                // LUM-1127: this way of sending names no project, so the new chat is filed now.
+                moveToProject(client, meta.conversation_id, newChatProjectId)
+                  .then(() => invalidateConversation(queryClient, meta.conversation_id))
+                  .catch((err: unknown) =>
+                    notifyError(describeError(err, { action: "put this chat in the project" })),
+                  );
+              }
             }
           },
           onAttachments: (list) => {
@@ -1347,6 +1623,8 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
           onModel: (model: string) => {
             // The label follows the model Core ran (a privacy fallback), not the one asked for.
             patchTurn(chatId, userMessageId, { model });
+            // The first chunk is here: the search is done, whatever it found.
+            setStreamStatus((cur) => (cur === SEARCHING_THE_WEB ? null : cur));
           },
           onThinking: (delta: string) => {
             watchdog.token();
@@ -1357,6 +1635,16 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
           },
           onStep: (step) => {
             appendStepToTurn(chatId, userMessageId, step);
+            // Core says web search is off for this member: the toggle was out of date.
+            if (step.kind === "web" && step.ran === false && WEB_OFF_LABELS.includes(step.label)) {
+              setWebSearch(chatId, false);
+            }
+          },
+          onRoute: (route) => {
+            patchTurn(chatId, userMessageId, { route });
+          },
+          onEntries: (refs) => {
+            patchTurn(chatId, userMessageId, { entryRefs: refs });
           },
           onContext: (fit) => {
             setLongChatByChat((prev) => ({
@@ -1365,11 +1653,21 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
             }));
           },
           onDelta: (delta: string) => {
-            sawDelta = true;
+            // A blank piece is not an answer: Core sends one after every tool round (LUM-1188).
+            if (delta.trim() !== "") sawDelta = true;
             acc += delta;
             watchdog.token();
             setStreamStatus(null);
             appendToTurn(chatId, userMessageId, delta);
+            opts.voice?.onDelta(delta);
+          },
+          // LUM-1188: the sentence about a failed model is shown where Core saves it, in the
+          // answer row, but it is not an answer: voice mode does not read it out as one.
+          onModelError: (text: string) => {
+            modelError = text;
+            watchdog.token();
+            setStreamStatus(null);
+            appendToTurn(chatId, userMessageId, text);
           },
           onFinish: (reason) => {
             if (reason === "length") patchTurn(chatId, userMessageId, { cutOff: true });
@@ -1389,6 +1687,7 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
           }
           setAnnouncement(IDLE_TIMEOUT_COPY);
           refreshHealth();
+          voiceOutcome = { kind: "error", copy: IDLE_TIMEOUT_COPY };
           return;
         }
 
@@ -1397,6 +1696,7 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
           if (replacing && !gotIds) dropTurn(chatId, userMessageId);
           else patchTurn(chatId, userMessageId, { state: "aborted" });
           setAnnouncement("Answer stopped");
+          voiceOutcome = { kind: "stopped" };
           return;
         }
 
@@ -1408,6 +1708,16 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
           setAnnouncement(detailText);
           // The request is the source of truth — reconcile the health banner now.
           refreshHealth();
+          voiceOutcome = { kind: "error", copy: detailText };
+          return;
+        }
+
+        if (modelError !== null) {
+          // No errorDetail and no error line: the answer's own text already says it, once.
+          patchTurn(chatId, userMessageId, { state: "error" });
+          setAnnouncement(modelError);
+          refreshHealth();
+          voiceOutcome = { kind: "error", copy: modelError };
           return;
         }
 
@@ -1418,10 +1728,12 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
             await failBeforeSave(EMPTY_ANSWER_COPY, null, null);
           }
           setAnnouncement(EMPTY_ANSWER_COPY);
+          voiceOutcome = { kind: "error", copy: EMPTY_ANSWER_COPY };
           return;
         }
 
         patchTurn(chatId, userMessageId, { state: "complete" });
+        voiceOutcome = { kind: "complete" };
         setAnnouncement(`Lumogis answered: ${stripMarkdown(acc).slice(0, 200)}`);
         if (wowDismissOnSendRef.current) {
           wowDismissOnSendRef.current = false;
@@ -1435,12 +1747,15 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
             chatFailureCopy(IDLE_TIMEOUT_COPY, chatDownloadingRef.current, !gotIds && fromComposer),
           );
           setAnnouncement(IDLE_TIMEOUT_COPY);
+          voiceOutcome = { kind: "error", copy: IDLE_TIMEOUT_COPY };
         } else if (controller.signal.aborted) {
           if (replacing && !gotIds) dropTurn(chatId, userMessageId);
           else patchTurn(chatId, userMessageId, { state: "aborted" });
           setAnnouncement("Answer stopped");
+          voiceOutcome = { kind: "stopped" };
         } else {
           const detailText = describeError(err, { action: "get an answer" }).message;
+          voiceOutcome = { kind: "error", copy: detailText };
           if (gotIds) {
             setSubmitError(chatFailureCopy(detailText, chatDownloadingRef.current, false));
             patchTurn(chatId, userMessageId, { state: "error", errorDetail: detailText });
@@ -1448,6 +1763,9 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
           refreshHealth();
         }
       } finally {
+        // First thing: the loop hears that the turn is over. Only its NEXT send waits for the
+        // page to be idle (`useVoiceSend`).
+        opts.voice?.onEnd(voiceOutcome.kind, voiceOutcome.copy, voiceOutcome.code);
         watchdog.stop();
         releaseHeldChips();
         if (abortRef.current === controller) abortRef.current = null;
@@ -1468,16 +1786,18 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
       appendToTurn,
       canSend,
       chatKey,
+      setWebSearch,
       clearChipsForSend,
       client,
       closeDeletedChat,
       conversationId,
       detail,
       detailQ,
+      directModel,
       dropTurn,
       input,
-      model,
       navigate,
+      newChatProjectId,
       newestTurn,
       noteFirstSend,
       online,
@@ -1485,6 +1805,7 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
       queryClient,
       recheckChips,
       refreshHealth,
+      refreshModels,
       releaseChips,
       restoreChipsToComposer,
       sentTurns,
@@ -1494,6 +1815,31 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
   );
   sendTurnRef.current = sendTurn;
 
+  // --- online with names and numbers hidden (LUM-1127) -----------------------------
+  const [onlinePanel, setOnlinePanel] = useState<OnlinePanel | null>(null);
+  const [sentTextOf, setSentTextOf] = useState<string | null>(null);
+  // Another chat: what was open belongs to the old one.
+  useEffect(
+    () => () => {
+      setOnlinePanel(null);
+      setSentTextOf(null);
+    },
+    [chatKey],
+  );
+  // Starts sentences; a model without a label in models.yaml carries its id ("claude").
+  const modelName = useCallback(
+    (id: string): string => {
+      const label = models.find((m) => m.id === id)?.label ?? "The online model";
+      return label.charAt(0).toUpperCase() + label.slice(1);
+    },
+    [models],
+  );
+  // The catalog's own entry, not the picker's: there the model is only listed to be asked this way.
+  const usesSubscription = useCallback(
+    (id: string): boolean => models.find((m) => m.id === id)?.subscription === true,
+    [models],
+  );
+
   const onSubmit = useCallback(
     async (e?: FormEvent<HTMLFormElement>): Promise<void> => {
       e?.preventDefault();
@@ -1501,6 +1847,21 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
       if (temporary) {
         // LUM-1014: nothing is saved, no files, no draft; the hook owns the turn.
         if (text.length === 0 || !online || tmp.streaming) return;
+        if (cleanedPicked) {
+          setOnlinePanel({
+            key: randomUuid(),
+            chatKey,
+            ask: {
+              model,
+              question: text,
+              history: wireHistory(tmp.turns),
+              temporary_chat_id: tmp.chatId,
+            },
+            question: text,
+            replaces: null,
+          });
+          return;
+        }
         setInput("");
         noteFirstSend();
         stick.attach();
@@ -1514,23 +1875,67 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
         return;
       }
       if (chatAttachments.pending().length > 0) {
-        setWaiting(true);
+        setWaitingIn(chatKey);
         return;
       }
       setBlockAttempted(false);
       const attached = chatAttachments.readyAttachments();
       // A message that is only files asks the obvious question; that text is saved as the question.
       const question = text.length > 0 ? text : emptyQuestion(attached.length);
-      await sendTurn({ question, fromComposer: true, attachments: attached.length > 0 ? attached : undefined });
+      if (cleanedPicked) {
+        if (!online || streaming || !canSend) return;
+        // The box keeps the text and the files until the member sends.
+        const continued = activeSeed !== null && (detail?.messages.length ?? 0) === 0;
+        setOnlinePanel({
+          key: randomUuid(),
+          chatKey,
+          ask: continued
+            ? null
+            : {
+                model,
+                question,
+                conversation_id: chatKey,
+                ...(attached.length > 0 ? { attachment_ids: attached.map((a) => a.attachment_id) } : {}),
+              },
+          question,
+          attachments: attached.length > 0 ? attached : undefined,
+          replaces: null,
+        });
+        return;
+      }
+      await sendTurn({
+        question,
+        fromComposer: true,
+        attachments: attached.length > 0 ? attached : undefined,
+        ...(webOn ? { webSearch: true } : {}),
+      });
     },
-    [chatAttachments, input, noteFirstSend, online, sendTurn, stick, temporary, tmp],
+    [
+      activeSeed,
+      canSend,
+      chatAttachments,
+      chatKey,
+      cleanedPicked,
+      detail,
+      input,
+      model,
+      noteFirstSend,
+      online,
+      sendTurn,
+      stick,
+      streaming,
+      temporary,
+      tmp,
+      webOn,
+    ],
   );
   const submitRef = useRef(onSubmit);
   submitRef.current = onSubmit;
 
   // LUM-1041: a tapped suggestion is sent at once as the next question; the composer and its
-  // draft stay as they are. Focus moves to the composer only after keyboard activation (the
-  // pressed button is gone), so a tap does not open the phone keyboard.
+  // draft stay as they are (ADR 303: a tap still sends). Focus moves to the composer only after
+  // keyboard activation (the pressed button is gone), so a tap does not open the phone keyboard.
+  // `stick.attach()` brings the new question into view above the box (LUM-1047 fix pass 2).
   const onFollowUp = useCallback(
     (text: string, viaKeyboard: boolean) => {
       // Not while a send waits for a file: that queued message would be dropped.
@@ -1539,10 +1944,47 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
       noteFirstSend();
       stick.attach();
       if (temporary) void tmp.send(text);
-      else void sendTurn({ question: text });
+      // A suggestion is written by a model from an answer: it never searches the web (LUM-56).
+      else void sendTurn({ question: text, webSearch: false });
       if (viaKeyboard) composerRef.current?.focus();
     },
     [canSend, clearFollowUps, isStreaming, noteFirstSend, online, sendTurn, stick, temporary, tmp, waiting],
+  );
+
+  /** Every change to the composer text: the composer itself and hold-to-edit (LUM-1047 fix pass 2). */
+  const setComposerText = useCallback(
+    (next: string) => {
+      // LUM-1041: the first keystroke aborts an in-flight follow-up request (shown ones stay).
+      if (next !== input) cancelFollowUps();
+      setInput(next);
+      schedulePersistDraft(next);
+    },
+    [input, cancelFollowUps, schedulePersistDraft],
+  );
+
+  // LUM-1047 fix pass 2: press and hold a suggestion to put it in the box to edit instead of
+  // sending it. A draft is never replaced: the suggestion goes on a new line after it. No
+  // online or streaming guard on purpose: typing while an answer streams is allowed (LUM-1015),
+  // and the suggestions are cleared whenever a stream starts. Not `applyComposerPrefill`: its
+  // `suppressDraftHydrateRef` would skip the next chat's draft hydrate. Focus only after a
+  // mouse hold: on a phone a focused box would hide the tab bar, and iOS opens no keyboard
+  // without a tap of its own.
+  const onFollowUpEdit = useCallback(
+    (text: string, pointer: "mouse" | "touch" | "pen") => {
+      const draft = inputMirrorRef.current;
+      const next = draft.trim() === "" ? text : `${draft.replace(/\s+$/, "")}\n${text}`;
+      setComposerText(next);
+      clearFollowUps();
+      if (pointer === "mouse") {
+        // After the new value commits, so the caret lands at its end.
+        requestAnimationFrame(() => {
+          const el = composerRef.current;
+          el?.focus();
+          el?.setSelectionRange(next.length, next.length);
+        });
+      }
+    },
+    [setComposerText, clearFollowUps],
   );
 
   // The message that was waiting for a file goes by itself once every file is read. A file that
@@ -1550,12 +1992,12 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
   useEffect(() => {
     if (!waiting) return;
     if (failedNames.length > 0) {
-      setWaiting(false);
+      setWaitingIn(null);
       setBlockAttempted(true);
       return;
     }
     if (pendingNames.length > 0) return;
-    setWaiting(false);
+    setWaitingIn(null);
     if (attachmentChips.length > 0) void submitRef.current();
   }, [waiting, failedNames.length, pendingNames.length, attachmentChips.length]);
 
@@ -1579,7 +2021,7 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
   }, [conversationId, detailQ]);
 
   /** Regenerate the last answer, or Retry a failed or stopped one: the same replace. */
-  const regenerate = useCallback(async (): Promise<void> => {
+  const regenerate = useCallback(async (askOnline = false): Promise<void> => {
     if (streaming || regenerating.current) return;
     regenerating.current = true;
     try {
@@ -1593,11 +2035,91 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
         question: target.content,
         replace: { target: { messageId: target.message_id, seq: target.seq }, detail: fresh },
         attachments: target.attachments ?? undefined,
+        ...(askOnline ? { routeHint: "cloud" as const } : {}),
+        // Search again only when the toggle is on and this answer was a searched one.
+        ...(webOn && answerSearchedWeb(fresh, target) ? { webSearch: true } : {}),
       });
     } finally {
       regenerating.current = false;
     }
-  }, [freshChat, sendTurn, streaming]);
+  }, [freshChat, sendTurn, streaming, webOn]);
+
+  /** Ask the last question again online: the panel first (LUM-1127). */
+  const previewLastQuestion = async (withModel: string): Promise<void> => {
+    if (streaming || regenerating.current) return;
+    regenerating.current = true;
+    try {
+      const fresh = await freshChat();
+      const target = fresh ? regenerateTarget(fresh.messages) : null;
+      if (!fresh || !target) {
+        setSubmitError(MESSAGE_NOT_FOUND_COPY);
+        return;
+      }
+      // Another chat was opened while this one was read.
+      if (lastChatKeyRef.current !== chatKey) return;
+      setSubmitError(null);
+      setOnlinePanel({
+        key: randomUuid(),
+        chatKey,
+        ask: { model: withModel, question_message_id: target.message_id, conversation_id: chatKey },
+        question: target.content,
+        replaces: target.message_id,
+        answeredAtHome: lastAnswerRow?.route?.path === "local",
+      });
+    } finally {
+      regenerating.current = false;
+    }
+  };
+
+  /** The member pressed Send in the panel: this, and only this, sends the approved text. */
+  const sendApproved = async (panel: OnlinePanel, approved: ApprovedText): Promise<void> => {
+    setOnlinePanel(null);
+    if (temporary) {
+      setInput("");
+      noteFirstSend();
+      stick.attach();
+      await tmp.send(panel.question, approved);
+      return;
+    }
+    if (panel.replaces === null) {
+      await sendTurnRef.current?.({
+        question: panel.question,
+        fromComposer: true,
+        attachments: panel.attachments,
+        cleaned: approved,
+      });
+      return;
+    }
+    const fresh = await freshChat();
+    if (lastChatKeyRef.current !== panel.chatKey) return;
+    const target = fresh?.messages.find((m) => m.message_id === panel.replaces && m.role === "user");
+    if (!fresh || !target) {
+      setSubmitError(MESSAGE_NOT_FOUND_COPY);
+      return;
+    }
+    await sendTurnRef.current?.({
+      question: target.content,
+      replace: { target: { messageId: target.message_id, seq: target.seq }, detail: fresh },
+      attachments: target.attachments ?? undefined,
+      cleaned: approved,
+    });
+  };
+
+  /** The question can't go online: ask the same one at home. */
+  const answerAtHome = (panel: OnlinePanel): void => {
+    setOnlinePanel(null);
+    if (panel.replaces !== null) {
+      void regenerate();
+    } else if (temporary) {
+      setInput("");
+      noteFirstSend();
+      stick.attach();
+      void tmp.send(panel.question);
+    } else {
+      // No web search, also when it is on: the panel just said that this question stays home.
+      void sendTurnRef.current?.({ question: panel.question, fromComposer: true, attachments: panel.attachments });
+    }
+  };
 
   const sendEdit = useCallback(
     async (messageId: string, text: string): Promise<void> => {
@@ -1617,9 +2139,11 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
         isEdit: true,
         replace: { target: { messageId: target.message_id, seq: target.seq }, detail: fresh },
         attachments: target.attachments ?? undefined,
+        // An edit counts as typed: it searches while the toggle is on.
+        ...(webOn ? { webSearch: true } : {}),
       });
     },
-    [freshChat, sendTurn, streaming],
+    [freshChat, sendTurn, streaming, webOn],
   );
 
   /** Retry a question Core never saved: the same `user_message_id`, so it cannot be saved twice. */
@@ -1637,9 +2161,11 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
         userMessageId: turn.userMessageId,
         freshDetail: fresh ?? undefined,
         attachments: turn.attachments,
+        // The same question as first sent, while the toggle is still on.
+        ...(webOn && turn.webSearch === true ? { webSearch: true } : {}),
       });
     },
-    [chatKey, dropTurn, freshChat, sendTurn, streaming],
+    [chatKey, dropTurn, freshChat, sendTurn, streaming, webOn],
   );
 
   const continueAnswer = useCallback((): void => {
@@ -1670,8 +2196,24 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
     const next = i >= 0 ? rows[i + 1] : undefined;
     return next?.role === "assistant" ? next : undefined;
   };
-  const requestRegenerate = (confirmLabel: "Regenerate" | "Retry"): void =>
+  const requestRegenerate = (confirmLabel: "Regenerate" | "Retry"): void => {
+    const route = lastAnswerRow?.route;
+    if (!temporary && canAskCleaned && route?.path === "cleaned" && (cleanedPicked || model === AUTO_MODEL_ID)) {
+      // Asked online the first time, so online again, with a new look at the text (LUM-1127).
+      // A model at home picked since then answers at home, like any other Regenerate.
+      const same = pickable.some((m) => m.id === route.model && m.cleaned === true);
+      void previewLastQuestion(cleanedPicked ? model : same ? route.model : AUTO_MODEL_ID);
+      return;
+    }
     askRerun(lastAnswerRow, confirmLabel, () => void (temporary ? tmp.regenerate() : regenerate()));
+  };
+  // LUM-878: "Ask online" makes a new version of the last local Auto answer, online.
+  // LUM-1127: where only cleaned questions may go, the panel comes first. No tool runs there, so
+  // nothing is done twice and there is nothing to confirm.
+  const requestAskOnline = (): void => {
+    if (autoCanGoOnline) askRerun(lastAnswerRow, "Ask online", () => void regenerate(true));
+    else void previewLastQuestion(AUTO_MODEL_ID);
+  };
   const requestEdit = (questionRowId: string, key: string, text: string): void =>
     askRerun(answerAfter(questionRowId), "Send edit", () => {
       if (temporary) {
@@ -1707,6 +2249,24 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
     },
     [branchBusy, client, conversationId, detailQ, queryClient],
   );
+
+  // LUM-1049: a search result opens its chat at the matching message (`?m=`).
+  const renderedMessageIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const r of rows) if (r.kind === "saved" && r.messageId !== null) ids.add(r.messageId);
+    return ids;
+  }, [rows]);
+  const openAtMessage = useOpenAtMessage({
+    conversationId,
+    readOnly,
+    detail,
+    refetchDetail: detailQ.refetch,
+    renderedMessageIds,
+    stick,
+    goToVersion,
+    location,
+    navigate,
+  });
 
   // LUM-1047: thumbs. The detail cache is patched optimistically (the same cancel-then-set
   // pattern as `goToVersion`); the server's answer is written back on success so a refetch that
@@ -1795,13 +2355,45 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
   const historyNoteId = "lumogis-chat-history-note";
 
   const dropZone = useChatDropZone({ enabled: !readOnly && !temporary, onFiles: addFiles });
-  const selectedModel = models.find((m) => m.id === model);
+  const selectedModel = pickable.find((m) => m.id === model);
   // Only a model that says it cannot see photos gets the hint; an older server says nothing.
   const showBlindHint =
+    selectedModel?.cleaned !== true &&
     selectedModel?.accepts_images === false && attachmentChips.some((c) => c.isImage || c.info?.kind === "image");
   const showBlock = blockAttempted && failedNames.length > 0;
+  // LUM-878: an online model picked by name sees a photo as it is (Auto would keep it here).
+  const onlinePhotoWarning =
+    selectedModel !== undefined &&
+    !isAutoModel(selectedModel) &&
+    !selectedModel.is_local &&
+    attachmentChips.some((c) => c.isImage || c.info?.kind === "image")
+      ? selectedModel.cleaned === true
+        ? "This photo stays home. Only text goes online."
+        : `${selectedModel.label} will see this photo.`
+      : null;
 
-  const attachmentsSlot =
+  // LUM-56: while "Search the web" is on for this chat, a pill says so and takes it off.
+  const webPill = webOn ? (
+    <div className="flex p-1">
+      <span
+        data-testid="composer-web-search-pill"
+        className="inline-flex items-center gap-1 rounded-full border border-border bg-muted/40 py-0.5 pr-0.5 pl-2.5 text-xs text-foreground"
+      >
+        <Globe className="size-3.5" aria-hidden="true" />
+        Web search on
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          aria-label="Turn off web search for this chat"
+          onClick={() => setWebSearch(chatKey, false)}
+        >
+          <X aria-hidden="true" />
+        </Button>
+      </span>
+    </div>
+  ) : null;
+  const chipsSlot =
     attachmentChips.length > 0 ? (
       <div className="flex flex-col gap-0.5">
         <AttachmentChips
@@ -1813,7 +2405,7 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
           <div role="status" className="flex flex-wrap items-center gap-x-2 px-2 text-xs text-muted-foreground">
             <span>{waitingLabel(pendingNames)}</span>
             {waitingSlow ? <span>{WAITING_SLOW}</span> : null}
-            <Button type="button" variant="ghost" size="xs" onClick={() => setWaiting(false)}>
+            <Button type="button" variant="ghost" size="xs" onClick={() => setWaitingIn(null)}>
               {CANCEL_LABEL}
             </Button>
           </div>
@@ -1824,28 +2416,67 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
           </p>
         ) : null}
         {showBlindHint ? <p className="m-0 px-2 text-xs text-muted-foreground">{BLIND_MODEL_HINT}</p> : null}
+        {onlinePhotoWarning !== null ? (
+          <p className="m-0 px-2 text-xs text-muted-foreground" data-testid="online-photo-warning">
+            {onlinePhotoWarning}
+          </p>
+        ) : null}
       </div>
+    ) : undefined;
+  const attachmentsSlot =
+    webPill !== null || chipsSlot !== undefined ? (
+      <>
+        {webPill}
+        {chipsSlot}
+      </>
     ) : undefined;
 
   // LUM-1048 (item 10): "+" opens the Add sheet (Camera, Photos, Files) on a touch screen
   // and a small menu (Photos, Files) with a mouse. Every path still calls `addFiles`.
-  const attachButton = <AddMenu limits={limits} onFiles={addFiles} />;
+  const attachButton = (
+    <AddMenu
+      limits={limits}
+      onFiles={addFiles}
+      extraRows={[
+        {
+          key: "library",
+          label: LIBRARY_PICKER_TITLE,
+          icon: FolderOpen,
+          onSelect: () => setLibraryPickerOpen(true),
+        },
+        ...(webAvailable
+          ? [
+              {
+                key: "web-search",
+                label: "Search the web",
+                icon: Globe,
+                checked: webOn,
+                description: WEB_SEARCH_ROW_DESCRIPTION,
+                onSelect: () => setWebSearch(chatKey, !webOn),
+              },
+            ]
+          : []),
+      ]}
+    />
+  );
 
   const composer = (
     <ChatComposer
       value={input}
-      onChange={(next) => {
-        // LUM-1041: the first keystroke aborts an in-flight follow-up request (shown ones stay).
-        if (next !== input) cancelFollowUps();
-        setInput(next);
-        schedulePersistDraft(next);
-      }}
+      onChange={setComposerText}
       onSubmit={() => void onSubmit()}
       streaming={isStreaming}
       onStop={() => (temporary ? tmp.stop() : cancelStream())}
       sendDisabled={!online || !canSend}
       describedBy={showSavedNote ? historyNoteId : undefined}
       textareaRef={composerRef}
+      // LUM-1042: Talk is hidden wherever the composer cannot send (offline, a read-only shared
+      // chat, a chat still loading), in a temporary chat, and where there is no speech-to-text.
+      onTalk={
+        !temporary && shell?.voice_available === true && voice.supported && online && canSend
+          ? voice.open
+          : undefined
+      }
       // LUM-993 Decision 16: the microphone appears only while a speech engine runs.
       voiceTranscribe={
         shell?.voice_available === true ? (blob) => transcribeVoice(client, blob).then((r) => r.text) : undefined
@@ -1856,7 +2487,7 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
       onPasteFiles={temporary ? undefined : addFiles}
       modelSlot={
         <ModelChip
-          models={models}
+          models={pickable}
           value={model}
           onChange={(id) => setModel(chatKey, id)}
           disabled={isStreaming}
@@ -1864,13 +2495,15 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
           onRetry={() => void refreshModels()}
         />
       }
+      // LUM-1047 fix pass: a model error keeps the phone composer open, so its sentence and Retry show at rest.
+      showModelAtRest={modelError !== null}
       maxRows={8}
     />
   );
 
   const footer = (
     <>
-      {catalogHasPrivacyBlock(models) ? <PrivacyBlockedHint surface="picker" /> : null}
+      {catalogHasPrivacyBlock(pickable) ? <PrivacyBlockedHint surface="picker" /> : null}
       <PersonalInstructionsHint />
       {temporary ? <p className="m-0 text-center text-xs text-muted-foreground">{TEMPORARY_ATTACH_OFF}</p> : null}
       {showSavedNote ? (
@@ -1894,6 +2527,10 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
     <ChatListPanel
       variant={variant}
       client={client}
+      onOpenProject={(id) => {
+        setChatsOpen(false);
+        void navigate(`/chat/projects/${encodeURIComponent(id)}`);
+      }}
       activeId={conversationId ?? null}
       temporaryActive={temporary}
       onOpen={(id) => {
@@ -1909,10 +2546,11 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
         void handleTemporaryChat();
         setChatsOpen(false);
       }}
-      onSearch={() => {
+      search={chatSearch}
+      onSearchChange={setChatSearch}
+      onOpenResult={(hit) => {
         setChatsOpen(false);
-        // LUM-1049 points this at chat search; until then it opens the Search page.
-        void navigate("/search");
+        void handleOpenChat(hit.conversation_id, chatHref(hit));
       }}
       accountLabel={shell?.account_label ?? signedIn?.email ?? undefined}
       onAccount={() => {
@@ -1924,38 +2562,20 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
 
   // LUM-993 Decision 8 as amended by LUM-1009 D15: below an empty chat's composer, the
   // suggestion chips always (documents-based when there are documents and entities,
-  // general starters otherwise), plus the library card when the library is empty — chips
+  // general starters otherwise), plus the library note when the library is empty — chips
   // first. While the chat model is still downloading, one line says so above the chips.
   const emptyRegion = (
     <>
       {chatDownloading ? <ModelDownloadStatus variant="line" /> : null}
       <WowGate libraryEmpty={libraryEmpty} onPrefillComposer={applyComposerPrefill} />
-      {libraryEmpty ? <ChatLibraryEmptyState /> : null}
+      {libraryEmpty ? <ChatLibraryNote /> : null}
+      <WeeklyOnlineLine />
     </>
   );
 
   const longChat = longChatByChat[chatKey] ?? "none";
   const showLongChatNotice =
     conversationId !== undefined && !readOnly && longChat !== "none" && !dismissedLongChat.has(chatKey) && !streaming;
-
-  const bottom = (
-    <div className="mx-auto flex w-full max-w-(--lumogis-page-w) flex-col gap-2 pt-2">
-      {submitError !== null ? <ChatError message={submitError} /> : null}
-      {showLongChatNotice ? (
-        <LongChatNotice
-          client={client}
-          conversationId={conversationId}
-          state={longChat}
-          onSeed={(seedMessages) => startNewChat({ seed: seedMessages, skipSummarise: true })}
-          onPlainNewChat={() => startNewChat({ skipSummarise: true })}
-          onNewChat={() => startNewChat()}
-          onDismiss={() => setDismissedLongChat((prev) => new Set(prev).add(chatKey))}
-        />
-      ) : null}
-      {readOnly ? null : composer}
-      {footer}
-    </div>
-  );
 
   return (
     // data-slot opts the page into the scoped reset (ui.css): no browser button and
@@ -1969,6 +2589,15 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
       onDragLeave={dropZone.handlers.onDragLeave}
       onDrop={dropZone.handlers.onDrop}
     >
+      {libraryPickerOpen ? (
+        <LibraryPicker
+          client={client}
+          open
+          onOpenChange={setLibraryPickerOpen}
+          description="Attach a document to this chat."
+          onPick={(id) => attachLibraryDocumentChip(id)}
+        />
+      ) : null}
       {dropZone.dragging ? (
         <div
           aria-hidden="true"
@@ -2001,30 +2630,19 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
           onDeleted={handleDeleted}
           hideChatsButton={chatsInSidebar}
           chatsSheet={
-            <Sheet open={chatsOpen} onOpenChange={setChatsOpen}>
-              <SheetTrigger
-                render={
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    className="rounded-full border border-border bg-card shadow-sm"
-                    aria-label="Chats"
-                  />
-                }
-              >
-                <PanelLeft aria-hidden="true" />
-              </SheetTrigger>
-              <SheetContent side="left" className="w-[85%] max-w-xs gap-0 p-0">
-                <SheetHeader>
-                  <SheetTitle>Chats</SheetTitle>
-                </SheetHeader>
-                {renderChatList("drawer")}
-              </SheetContent>
-            </Sheet>
+            <ChatsDrawer open={chatsOpen} onOpenChange={setChatsOpen}>
+              {renderChatList("drawer")}
+            </ChatsDrawer>
           }
         />
 
         {temporary ? <TemporaryChatBanner /> : null}
+
+        {/* LUM-1040: the project this chat is in, from the saved chat once it exists and from the
+            router state before. No label when the projects list does not hold it. */}
+        {temporary ? null : (
+          <ProjectChatLabel client={client} projectId={conversationId !== undefined ? (detail?.project_id ?? null) : newChatProjectId} />
+        )}
 
         <ServiceDegradationBanner health={serviceHealth} />
 
@@ -2083,6 +2701,19 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
                   </div>
                 </section>
               ) : null}
+              {openAtMessage.otherVersionId !== null ? (
+                <div
+                  role="status"
+                  ref={scrollLineIntoView}
+                  className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-sm"
+                  data-testid="other-version-line"
+                >
+                  <span>The match is in another version of this message.</span>
+                  <Button type="button" size="sm" variant="outline" disabled={branchBusy} onClick={openAtMessage.showThatVersion}>
+                    Show that version
+                  </Button>
+                </div>
+              ) : null}
               {rows.map((m, idx) => {
                 const key = temporary ? m.id : m.messageId;
                 const prev = idx > 0 ? rows[idx - 1] : undefined;
@@ -2115,6 +2746,7 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
                   <MessageBubble
                     key={m.id}
                     message={m}
+                    found={m.kind === "saved" && m.messageId !== null && m.messageId === openAtMessage.foundId}
                     models={models}
                     statusNote={m.status === "streaming" ? (temporary ? tmp.streamStatus : streamStatus) : null}
                     controls={{
@@ -2130,6 +2762,7 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
                           ? followUpsFor(m.id)
                           : null,
                       onFollowUp,
+                      onFollowUpEdit,
                       editable: temporary ? m.role === "user" && !m.unsent : m.kind === "saved",
                       editing: editing !== null && key !== null && editing.messageId === key ? editing : null,
                       showEditWarning: m.role === "user" && (temporary ? m.id : m.messageId) !== (temporary ? lastUserRowId : lastUserId),
@@ -2157,10 +2790,26 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
                       onRate: (next) => m.messageId !== null && void rateMessage(m.messageId, next),
                       onRegenerate: () =>
                         requestRegenerate(m.status === "error" || m.status === "stopped" || m.cutOff ? "Retry" : "Regenerate"),
+                      // LUM-878: under the last answer Auto made on this computer, when online is allowed.
+                      canAskOnline:
+                        !temporary &&
+                        (autoCanGoOnline || canAskCleaned) &&
+                        m.kind === "saved" &&
+                        m.id === lastAssistantId &&
+                        m.route?.auto === true &&
+                        m.route.path === "local" &&
+                        isFinalStatus(m.status) &&
+                        canChange,
+                      onAskOnline: requestAskOnline,
+                      onSeeSent:
+                        !temporary && conversationId !== undefined && m.route?.path === "cleaned" && m.messageId !== null
+                          ? () => setSentTextOf(m.messageId)
+                          : null,
                       onContinue: continueAnswer,
                       onEdit: () => key !== null && setEditing({ messageId: key, text: m.content }),
                       onEditSend: (text) => key !== null && requestEdit(m.id, key, text),
                       onEditCancel: () => setEditing(null),
+                      homeVoice: shell?.home_voice_available === true,
                       onRetryUnsent: () => {
                         if (temporary) {
                           void tmp.retry();
@@ -2178,34 +2827,87 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
           </div>
         </div>
         {threadEmpty || stick.atBottom ? null : (
+          // LUM-1047 fix pass (E3): a round arrow button; the name stays "Jump to latest".
           <Button
             type="button"
             variant="outline"
-            size="sm"
+            size="icon"
             className="absolute bottom-2 left-1/2 -translate-x-1/2 rounded-full shadow-sm"
             aria-label="Jump to latest"
+            title="Jump to latest"
             onClick={stick.jumpToLatest}
           >
             <ArrowDown aria-hidden="true" />
-            Jump to latest
           </Button>
         )}
         </div>
-        {threadEmpty ? (
-          <ChatHome
-            composer={
-              <div className="flex flex-col gap-2">
-                {composer}
+        {/* LUM-1047 fix pass (E1): one ChatHome in both states, so the composer keeps one mount
+            (and its focus) across the first send. Things beside the composer go in its slots. */}
+        <ChatHome
+          empty={threadEmpty}
+          above={
+            threadEmpty ? null : (
+              <>
                 {submitError !== null ? <ChatError message={submitError} /> : null}
-                {footer}
-              </div>
-            }
-            below={temporary ? undefined : emptyRegion}
-          />
-        ) : (
-          bottom
-        )}
+                {showLongChatNotice ? (
+                  <LongChatNotice
+                    client={client}
+                    conversationId={conversationId}
+                    state={longChat}
+                    // LUM-1040: the summary of a project chat starts its new chat in the same
+                    // project, so the carried-over text stays inside the project's boundary.
+                    onSeed={(seedMessages) =>
+                      startNewChat({ seed: seedMessages, skipSummarise: true, projectId: detail?.project_id ?? null })
+                    }
+                    onPlainNewChat={() => startNewChat({ skipSummarise: true })}
+                    onNewChat={() => startNewChat()}
+                    onDismiss={() => setDismissedLongChat((prev) => new Set(prev).add(chatKey))}
+                  />
+                ) : null}
+                {/* LUM-1038 (D10): the once-a-week "what went online" line, also on a reopened chat. */}
+                {temporary ? null : <WeeklyOnlineLine />}
+              </>
+            )
+          }
+          composer={readOnly ? null : composer}
+          after={threadEmpty && submitError !== null ? <ChatError message={submitError} /> : null}
+          footer={footer}
+          below={threadEmpty && !temporary ? emptyRegion : undefined}
+        />
       </section>
+      {temporary ? null : (
+        <VoiceModeSheet
+          voice={voice}
+          webOn={webOn}
+          webAvailable={webAvailable}
+          onWebSearchChange={(on) => setWebSearch(chatKey, on)}
+        />
+      )}
+      {onlinePanel !== null && onlinePanel.chatKey === chatKey ? (
+        <OnlinePreviewDialog
+          key={onlinePanel.key}
+          client={client}
+          ask={onlinePanel.ask}
+          modelName={modelName}
+          usesSubscription={usesSubscription}
+          webSearchOn={webOn}
+          online={online}
+          onSend={(approved) => void sendApproved(onlinePanel, approved)}
+          onAnswerAtHome={onlinePanel.answeredAtHome === true ? null : () => answerAtHome(onlinePanel)}
+          onSwitchedOff={() => void refreshModels()}
+          onClose={() => setOnlinePanel(null)}
+        />
+      ) : null}
+      {sentTextOf !== null && conversationId !== undefined ? (
+        <SentTextDialog
+          client={client}
+          conversationId={conversationId}
+          messageId={sentTextOf}
+          modelName={modelName}
+          usesSubscription={usesSubscription}
+          onClose={() => setSentTextOf(null)}
+        />
+      ) : null}
       <AlertDialog open={rerun !== null} onOpenChange={(open) => !open && setRerun(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -2250,6 +2952,8 @@ interface BubbleControls {
   /** LUM-1041: suggested follow-ups under the latest complete answer, or null. */
   followUps: string[] | null;
   onFollowUp(text: string, viaKeyboard: boolean): void;
+  /** LUM-1047 fix pass 2: a held suggestion goes into the composer instead of being sent. */
+  onFollowUpEdit(text: string, pointer: "mouse" | "touch" | "pen"): void;
   /** The question can be edited (a saved question, or a finished question of a temporary chat). */
   editable: boolean;
   /** What the edit box says about the earlier version (LUM-1014). */
@@ -2277,20 +2981,35 @@ interface BubbleControls {
   /** The question is not the last one, so editing it replaces later replies. */
   showEditWarning: boolean;
   onRegenerate(): void;
+  /** LUM-878: "Ask online" under a local Auto answer. */
+  canAskOnline: boolean;
+  onAskOnline(): void;
+  /** LUM-1127: "See what was sent" under an answer made from an approved text, or null. */
+  onSeeSent: (() => void) | null;
   onContinue(): void;
   onEdit(): void;
   onEditSend(text: string): void;
   onEditCancel(): void;
   onRetryUnsent(): void;
+  /** LUM-1042: Read aloud may use the household's voice when the device has none. */
+  homeVoice: boolean;
+}
+
+/** Bring the other-version line into view when it appears (LUM-1049). */
+function scrollLineIntoView(el: HTMLElement | null): void {
+  el?.scrollIntoView?.({ block: "nearest" });
 }
 
 function MessageBubble({
   message,
+  found = false,
   models,
   statusNote = null,
   controls,
 }: {
   message: DisplayMessage;
+  /** LUM-1049: a search result just scrolled to this message; it is ringed for a moment. */
+  found?: boolean;
   /** The model catalog, for the label under an answer (LUM-1013). */
   models: ModelDescriptor[];
   /** Transient status shown while the assistant bubble is still empty (LUM-876). */
@@ -2304,8 +3023,9 @@ function MessageBubble({
   const { copied, failed: copyFailed, copy, copyRich } = useCopyToClipboard();
   const answerRef = useRef<HTMLDivElement>(null);
   const when = useMemo(() => formatMessageTime(message.createdAt, Date.now()), [message.createdAt]);
-  const localVoice = useLocalVoiceAvailable();
-  const reader = useReadAloud(message.id);
+  const { client } = useAuth();
+  const localVoice = useLocalVoiceAvailable() || controls.homeVoice;
+  const reader = useReadAloud(message.id, { client, homeVoice: controls.homeVoice });
   // LUM-1047 (P5): on touch, a long press or a tap on your own message shows its Copy / Edit
   // row. iOS may cancel a long press on selectable text, so the tap is the guaranteed path.
   const [revealed, setRevealed] = useState(false);
@@ -2339,10 +3059,17 @@ function MessageBubble({
       data-reveal-scope=""
       aria-label={`${message.role} message`}
       data-status={isAssistant ? status : undefined}
-      className={cn("group flex flex-col gap-1", isUser ? "items-end" : "items-start")}
+      // LUM-1049: the anchor a search result scrolls to (saved messages only).
+      data-message-id={message.kind === "saved" && message.messageId !== null ? message.messageId : undefined}
+      data-found={found ? "true" : undefined}
+      className={cn(
+        "group flex flex-col gap-1",
+        isUser ? "items-end" : "items-start",
+        found && "rounded-xl ring-2 ring-accent",
+      )}
     >
       {/* Quiet header: no names (the side and the bubble say who wrote it), only the time. */}
-      <header className={cn("flex items-baseline gap-2 text-[11px] text-muted-foreground", isUser && "justify-end")}>
+      <header className={cn("flex items-baseline gap-2 text-xs text-muted-foreground", isUser && "justify-end")}>
         {message.createdAt > 0 ? (
           <time dateTime={new Date(message.createdAt).toISOString()} title={when.full}>
             {when.label}
@@ -2424,7 +3151,11 @@ function MessageBubble({
                 status === "error" && !hasText && message.errorDetail === undefined ? (
                   FAILED_ANSWER_COPY
                 ) : (
-                  <AnswerText text={message.content} rootRef={answerRef} />
+                  <AnswerText
+                    text={message.content}
+                    rootRef={answerRef}
+                    entryRefs={status === "streaming" ? undefined : message.entryRefs}
+                  />
                 )
               ) : (
                 message.content
@@ -2439,8 +3170,26 @@ function MessageBubble({
       {isUser && message.attachments !== undefined && message.attachments.length > 0 ? (
         <MessageAttachments items={message.attachments} />
       ) : null}
-      {isAssistant && status !== "streaming" && status !== "error" && message.sources.length > 0 && (
-        <SourcePills items={message.sources} />
+      {isAssistant && status !== "streaming" && (
+        <div className="flex flex-wrap items-start gap-x-2">
+          <AnswerLine
+            route={message.route}
+            model={message.model}
+            catalog={models}
+            sources={status === "error" ? [] : message.sources}
+          />
+          {controls.onSeeSent !== null ? (
+            <Button
+              type="button"
+              variant="link"
+              size="xs"
+              className="mt-1 px-1 text-muted-foreground underline pointer-coarse:h-[44px]"
+              onClick={controls.onSeeSent}
+            >
+              See what was sent
+            </Button>
+          ) : null}
+        </div>
       )}
       {isAssistant && status !== "streaming" && message.notes !== undefined
         ? message.notes.map((note) => (
@@ -2493,6 +3242,8 @@ function MessageBubble({
           unsent={message.unsent}
           revealed={revealed}
           modelText={isAssistant ? modelLabel(message.model, models) : null}
+          routeText={isAssistant && message.route !== null ? routeText(message.route, models) : null}
+          onAskOnline={isAssistant && controls.canAskOnline ? controls.onAskOnline : null}
           readAloud={
             isAssistant && hasText && isFinalStatus(status)
               ? {
@@ -2535,7 +3286,7 @@ function MessageBubble({
         />
       ) : null}
       {controls.followUps !== null && controls.followUps.length > 0 ? (
-        <FollowUps items={controls.followUps} onPick={controls.onFollowUp} />
+        <FollowUps items={controls.followUps} onPick={controls.onFollowUp} onEdit={controls.onFollowUpEdit} />
       ) : null}
     </article>
   );
@@ -2545,6 +3296,10 @@ interface ModelCatalogResult {
   models: ModelDescriptor[];
   /** LUM-1061: the household default (`default_model_id`); apply with `pickStartModel`. */
   defaultModelId: string | null;
+  /** LUM-878: "Ask online" may be offered (`auto_can_go_online`). */
+  autoCanGoOnline: boolean;
+  /** LUM-1127: online models to ask with names and numbers hidden (`cleaned_models`). */
+  cleanedModelIds: string[];
   modelError: string | null;
   refreshModels(): Promise<void>;
 }
@@ -2552,6 +3307,8 @@ interface ModelCatalogResult {
 export function useModelCatalog(client: ApiClient): ModelCatalogResult {
   const [models, setModels] = useState<ModelDescriptor[]>([]);
   const [defaultModelId, setDefaultModelId] = useState<string | null>(null);
+  const [autoCanGoOnline, setAutoCanGoOnline] = useState(false);
+  const [cleanedModelIds, setCleanedModelIds] = useState<string[]>([]);
   const [modelError, setModelError] = useState<string | null>(null);
   const refreshModels = useCallback(async (): Promise<void> => {
     setModelError(null);
@@ -2559,10 +3316,14 @@ export function useModelCatalog(client: ApiClient): ModelCatalogResult {
       const res = await client.getJson<ModelsResponse>("/api/v1/models");
       setModels(res.models);
       setDefaultModelId(res.default_model_id ?? null);
+      setAutoCanGoOnline(res.auto_can_go_online === true);
+      setCleanedModelIds(res.cleaned_models ?? []);
     } catch (err) {
       setModelError(describeError(err, { action: "load the models" }).message);
       setModels([]);
       setDefaultModelId(null);
+      setAutoCanGoOnline(false);
+      setCleanedModelIds([]);
     }
   }, [client]);
 
@@ -2571,8 +3332,8 @@ export function useModelCatalog(client: ApiClient): ModelCatalogResult {
   }, [refreshModels]);
 
   return useMemo(
-    () => ({ models, defaultModelId, modelError, refreshModels }),
-    [models, defaultModelId, modelError, refreshModels],
+    () => ({ models, defaultModelId, autoCanGoOnline, cleanedModelIds, modelError, refreshModels }),
+    [models, defaultModelId, autoCanGoOnline, cleanedModelIds, modelError, refreshModels],
   );
 }
 

@@ -16,14 +16,14 @@ run with FalkorDB up and 0 skipped at verify: ``scripts/test-env.sh run --tier 2
 from __future__ import annotations
 
 import importlib.util
-import os
 import uuid
 
 import pytest
 from tests.integration._kg_live import _ent
+from tests.integration._kg_live import _rel
+from tests.integration._kg_live import live_falkordb_store
 from tests.integration._kg_live import live_pg  # noqa: F401 — fixture
 from tests.integration._kg_live import world  # noqa: F401 — fixture
-from tests.integration._pgguard import require_postgres
 
 if importlib.util.find_spec("plugins.graph") is None:
     pytest.skip(
@@ -44,25 +44,7 @@ from services import entity_merge
 
 @pytest.fixture
 def gs():
-    from adapters.falkordb_store import FalkorDBStore
-
-    url = os.environ.get("FALKORDB_URL", "")
-    name = f"lum965_{uuid.uuid4().hex[:8]}"
-    try:
-        if not url:
-            raise RuntimeError("FALKORDB_URL not set")
-        store = FalkorDBStore(url=url, graph_name=name)
-        if not store.ping():
-            raise RuntimeError("FalkorDB ping failed")
-    except Exception as exc:  # pragma: no cover - env-dependent
-        require_postgres(exc, what="FalkorDB")
-    try:
-        yield store
-    finally:
-        try:
-            store._graph().delete()
-        except Exception:
-            pass
+    yield from live_falkordb_store("lum965_")
 
 
 @pytest.fixture
@@ -85,14 +67,6 @@ def env(world, gs, monkeypatch):
             "known_distinct_entity_pairs",
         ):
             ms.execute(f"DELETE FROM {table} WHERE user_id IN (%s, %s, %s)", members)  # noqa: S608
-
-
-def _rel(ms, uid, entity, evidence, etype="DOCUMENT", rtype="MENTIONED_IN_DOCUMENT"):
-    ms.execute(
-        "INSERT INTO entity_relations (source_id, relation_type, evidence_type, evidence_id, "
-        "user_id) VALUES (%s,%s,%s,%s,%s)",
-        (entity, rtype, etype, evidence, uid),
-    )
 
 
 def _mentions(gs, eid):
@@ -235,7 +209,7 @@ def test_F3_undo_discussed_in_follows_session(env):
         "INSERT INTO sessions (session_id, user_id, entity_ids, summary) VALUES (%s,%s,%s,'s')",
         (sid, uid, [lo]),
     )
-    _rel(ms, uid, lo, sid, "SESSION", "MENTIONED_IN_SESSION")
+    _rel(ms, uid, lo, sid, etype="SESSION", rtype="MENTIONED_IN_SESSION")
     _rel(ms, uid, w, "/d/w.md")
     _reconcile()
     graph_reconcile.reconcile_sessions()
@@ -296,3 +270,109 @@ def test_negative_control_without_prune_the_survivor_keeps_loser_mentions(env, m
     monkeypatch.setattr(graph_reconcile, "_prune_merged_entity", lambda *a, **k: None)
     _reconcile()
     assert "/d/l.md" in _mentions(gs, w)
+
+
+# --- a link that cannot be moved must not be lost ---------------------------
+
+
+class _FailingStore:
+    """The live store, but writing the given edge type fails while ``broken`` is set."""
+
+    def __init__(self, gs, rel):
+        self._gs, self._rel, self.broken = gs, rel, True
+
+    def __getattr__(self, name):
+        return getattr(self._gs, name)
+
+    def query(self, cypher, params=None):
+        if self.broken and f"MERGE (a)-[r:{self._rel}]" in cypher:
+            raise RuntimeError("graph write failed")
+        return self._gs.query(cypher, params)
+
+
+def _chats(gs, eid):
+    rows = gs.query(
+        "MATCH (e)-[:DISCUSSED_IN]->(s) WHERE e.lumogis_id = $eid RETURN s.lumogis_id AS sid",
+        {"eid": eid},
+    )
+    return [r["sid"] for r in rows]
+
+
+def _exists(gs, eid):
+    return bool(gs.query("MATCH (e) WHERE e.lumogis_id = $eid RETURN 1 AS x", {"eid": eid}))
+
+
+def _merged_with_a_chat(env):
+    """A committed merge whose graph half has not run: the chat is on the loser."""
+    ms, gs, uid = env["ms"], env["gs"], env["alice"]
+    w, lo = _ent(ms, "Winner", uid), _ent(ms, "Loser", uid)
+    _rel(ms, uid, w, "/d/w.md")
+    _rel(ms, uid, lo, "/d/lo.md")
+    _reconcile()
+    chat = str(uuid.uuid4())
+    gw.project_session(
+        gs, session_id=chat, summary="", topics=[], entities=[], entity_ids=[lo], user_id=uid
+    )
+    assert _chats(gs, lo) == [chat]
+    entity_merge.merge_entities(w, lo, uid, origin="member")
+    return w, lo, chat
+
+
+def test_a_link_that_fails_to_move_keeps_the_loser_until_the_gc_moves_it(env, monkeypatch):
+    gs, uid = env["gs"], env["alice"]
+    w, lo, chat = _merged_with_a_chat(env)
+    failing = _FailingStore(gs, "DISCUSSED_IN")
+    monkeypatch.setattr(config, "get_graph_store", lambda *a, **k: failing)
+
+    gw.on_entity_merged(winner_id=w, loser_id=lo, user_id=uid)
+    assert _exists(gs, lo) and _chats(gs, lo) == [chat]
+
+    # Still failing at the daily pass: kept, not deleted as an orphan.
+    result = graph_reconcile.garbage_collect_orphan_nodes(force=True)
+    assert _exists(gs, lo)
+    assert (result["merges_finished"], result["deleted_failed"]) == (0, 1)
+
+    failing.broken = False
+    result = graph_reconcile.garbage_collect_orphan_nodes(force=True)
+    assert (result["merges_finished"], result["deleted_failed"]) == (1, 0)
+    assert not _exists(gs, lo)
+    assert _chats(gs, w) == [chat]
+    assert _mentions(gs, w) == ["/d/lo.md", "/d/w.md"]
+
+
+def test_a_lost_merge_event_does_not_lose_the_chat_link(env):
+    gs = env["gs"]
+    w, lo, chat = _merged_with_a_chat(env)
+    graph_reconcile.garbage_collect_orphan_nodes(force=True)
+    assert not _exists(gs, lo) and _chats(gs, w) == [chat]
+
+
+def test_finishing_a_merge_late_does_not_bring_back_a_mention_moved_away(env):
+    """The next pass prunes it, because finishing the merge unstamps the survivor."""
+    ms, gs = env["ms"], env["gs"]
+    w, lo, _chat = _merged_with_a_chat(env)
+    ms.execute(
+        "DELETE FROM entity_relations WHERE source_id = %s AND evidence_id = '/d/lo.md'", (w,)
+    )
+    _reconcile()
+    graph_reconcile.garbage_collect_orphan_nodes(force=True)
+    _reconcile()
+    assert _mentions(gs, w) == ["/d/w.md"]
+
+
+def test_a_failed_merge_record_read_keeps_the_orphan(env, monkeypatch):
+    gs = env["gs"]
+    _w, lo, _chat = _merged_with_a_chat(env)
+
+    class _NoRecords:
+        def __getattr__(self, name):
+            return getattr(env["ms"], name)
+
+        def fetch_all(self, sql, params=None):
+            if "FROM entity_merges" in sql:
+                raise RuntimeError("read failed")
+            return env["ms"].fetch_all(sql, params)
+
+    monkeypatch.setattr(config, "get_metadata_store", lambda: _NoRecords())
+    result = graph_reconcile.garbage_collect_orphan_nodes(force=True)
+    assert _exists(gs, lo) and result["deleted_failed"] == 1

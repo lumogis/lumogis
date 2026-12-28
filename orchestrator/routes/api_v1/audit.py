@@ -38,6 +38,11 @@ from fastapi.responses import StreamingResponse
 from models.api_v1 import AuditEntryDTO
 from models.api_v1 import AuditListResponse
 from models.api_v1 import AuditReverseResponse
+from services.audit_taxonomy import CHAT_ROUTE
+from services.audit_taxonomy import NOTE_LINK_READ
+from services.audit_taxonomy import PAPERLESS_DOCUMENTS_REMOVED
+from services.audit_taxonomy import PAPERLESS_DOCUMENTS_RESTORED
+from services.audit_taxonomy import PAPERLESS_REMOVAL_HELD
 from services.audit_taxonomy import enrich_audit_row
 
 import config
@@ -45,6 +50,25 @@ import config
 _log = logging.getLogger(__name__)
 
 _AUDIT_STREAM_POLL_SEC = 2.0
+
+# Actions an admin does not see when reading ANOTHER member's list (LUM-1038): where a
+# member's chat answers were made. The admin gets online counts from "What went online".
+# A blacklist on purpose: sign-in, token, approval and policy events stay visible.
+# LUM-1102: a link read is triggered by the content of a personal note, so its time would
+# tell the admin when that member saved a link (ADR 343 decision 6); the member sees their own.
+# LUM-733: the Paperless rows name a member's documents.
+HIDDEN_FROM_OTHER_READERS: tuple[str, ...] = (
+    CHAT_ROUTE,
+    NOTE_LINK_READ,
+    PAPERLESS_DOCUMENTS_REMOVED,
+    PAPERLESS_REMOVAL_HELD,
+    PAPERLESS_DOCUMENTS_RESTORED,
+)
+
+
+def _hidden_actions(caller_id: str, target_user_id: str) -> tuple[str, ...]:
+    return HIDDEN_FROM_OTHER_READERS if target_user_id != caller_id else ()
+
 
 router = APIRouter(
     prefix="/api/v1",
@@ -103,6 +127,7 @@ def list_audit(
         )
 
     target_user_id = as_user or caller.user_id
+    exclude = _hidden_actions(caller.user_id, target_user_id)
 
     total = audit_module.count_audit(
         connector=connector,
@@ -111,6 +136,7 @@ def list_audit(
         after=after,
         before=before,
         user_id=target_user_id,
+        exclude_actions=exclude,
     )
     rows = audit_module.get_audit(
         connector=connector,
@@ -121,19 +147,21 @@ def list_audit(
         user_id=target_user_id,
         limit=limit,
         offset=offset,
+        exclude_actions=exclude,
     )
     enriched = [AuditEntryDTO.model_validate(enrich_audit_row(r)) for r in rows]
     return AuditListResponse(audit=enriched, total=total, limit=limit, offset=offset)
 
 
-def _audit_stream_target_user(request: Request, as_user: str | None) -> str:
+def _audit_stream_target_user(request: Request, as_user: str | None) -> tuple[str, str]:
+    """``(target_user_id, caller_id)``."""
     caller = get_user(request)
     if as_user is not None and caller.role != "admin":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail={"error": "admin_required"},
         )
-    return as_user or caller.user_id
+    return as_user or caller.user_id, caller.user_id
 
 
 @router.get("/audit/stream")
@@ -154,7 +182,8 @@ async def stream_audit(
             detail={"error": "invalid_date_range"},
         )
 
-    target_user_id = _audit_stream_target_user(request, as_user)
+    target_user_id, caller_id = _audit_stream_target_user(request, as_user)
+    exclude = _hidden_actions(caller_id, target_user_id)
 
     last_event_header = request.headers.get("last-event-id") or request.headers.get("Last-Event-ID")
     cursor = since_id
@@ -178,6 +207,7 @@ async def stream_audit(
                     before=before,
                     user_id=target_user_id,
                     after_id=cursor,
+                    exclude_actions=exclude,
                 )
                 if rows:
                     for row in rows:
@@ -236,6 +266,12 @@ def reverse(reverse_token: str, request: Request) -> AuditReverseResponse:
 
     result = attempt_reverse(reverse_token, user_id=caller.user_id)
     if not result.success:
+        if result.code == "already_reversed":
+            # Lost the claim to a concurrent request after the probe above.
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail={"error": "already_reversed"},
+            )
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail={"error": "reverse_failed", "detail": result.error or "unknown"},

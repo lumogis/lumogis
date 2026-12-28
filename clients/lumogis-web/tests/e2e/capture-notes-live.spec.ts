@@ -6,6 +6,10 @@
 // None of them needs an embedder: on a stack where none has run, delete and switch-off still work (a
 // missing recall collection counts as nothing to delete). What chat recalls is not asserted here (it
 // is computed by the server and proven by orchestrator/tests/integration/test_capture_edit_recall_live.py).
+// L10 (LUM-1102) proves only what is on screen at the default level, Local only: the quiet mark and the
+// privacy sentence. The read itself (page text, the page check, recall, search) is computed by the
+// server and proven by test_note_links_db.py and the unit tests; the e2e stack has no internet and
+// member links refuse private addresses by design, so a readable page cannot be shown here.
 //
 // Chromium runs with a fake microphone (localhost is a secure context), so Voice records for real.
 // Needs the smoke user. Run with E2E_REQUIRE_CREDS=1 so a missing credential fails instead of skipping.
@@ -265,5 +269,18 @@ test.describe("notes page and quick editor (live)", () => {
     await page.getByRole("button", { name: new RegExp(listWord) }).click();
     await page.getByRole("button", { name: "1 ticked item" }).click();
     await expect(page.getByRole("checkbox", { name: "Untick second item" })).toBeChecked();
+  });
+
+  test("L10 a note with a link at Local only shows the quiet mark, and Why? names the privacy level", async ({ page }) => {
+    const word = tag();
+    await page.goto("/capture");
+    await page.getByRole("button", { name: "New note" }).click();
+    await noteBody(page).fill(`${word} https://example.org/article`);
+    await expect(status(page)).toHaveText("Saved", { timeout: 20_000 });
+    // The save itself writes the row (no job tick, no 20 s wait): the mark is there within seconds.
+    await expect(page.getByTestId("note-link-mark")).toHaveText("Couldn't read this page", { timeout: 15_000 });
+    await page.getByRole("button", { name: "Why?" }).click();
+    await expect(page.getByTestId("note-link-why")).toContainText("Your privacy level keeps Lumogis from reading web pages");
+    await expect(page.getByRole("link", { name: "Privacy settings" })).toHaveAttribute("href", "/settings/privacy");
   });
 });

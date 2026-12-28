@@ -87,6 +87,16 @@ class StructEdge:
     props: dict
 
 
+class CodegraphLimitExceeded(Exception):
+    """A run went over a total ceiling (LUM-536). Raised before any graph write."""
+
+    def __init__(self, what: str, limit: int, env: str) -> None:
+        super().__init__(
+            f"code-structure re-index stopped: more than {limit} {what} "
+            f"(the graph was not changed; narrow the roots or raise {env})"
+        )
+
+
 @dataclass
 class IngestReport:
     roots: list[str]
@@ -98,6 +108,8 @@ class IngestReport:
     oversize_skipped: list[str] = field(default_factory=list)
     ingest_run_id: str = ""
     duration_ms: int = 0
+    # True when rows of deleted/renamed files were swept too (LUM-536).
+    full_sweep: bool = False
 
     def as_dict(self) -> dict:
         return {
@@ -110,6 +122,7 @@ class IngestReport:
             "oversize_skipped": self.oversize_skipped,
             "ingest_run_id": self.ingest_run_id,
             "duration_ms": self.duration_ms,
+            "full_sweep": self.full_sweep,
         }
 
 

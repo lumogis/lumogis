@@ -15,8 +15,6 @@ change to the note or the message order is what this test exercises. Cases:
 * ``gated``: retrieval returns nothing, as the LUM-1044 dense gate does for this question.
   3 runs, none may be above the bar.
 * ``unrelated_block``: an unrelated insurance excerpt injected anyway. **Gated.**
-* ``scoped_unrelated``: the same through scoped document chat, which LUM-1044's gate leaves
-  open (the person asks an off-topic question about an open document). **Gated.**
 * ``same_model_unrelated``: the live model's own fresh answer is the earlier turn (no model
   switch). Recorded, not gated.
 * ``relevant_block``: the insurance question asked twice, with the insurance excerpt.
@@ -118,16 +116,14 @@ INSURANCE_HIT = DocumentContextHit(
 # max_above: runs allowed above the bar; max_copies: runs allowed above CLEAR_COPY; None for
 # both means recorded, not gated.
 CASES = {
-    "gated": dict(question=QUESTION, earlier=EARLIER_ANSWER, hits=[], scoped=False, runs=3,
+    "gated": dict(question=QUESTION, earlier=EARLIER_ANSWER, hits=[], runs=3,
                   max_above=0, max_copies=None),
     "unrelated_block": dict(question=QUESTION, earlier=EARLIER_ANSWER, hits=[INSURANCE_HIT],
-                            scoped=False, runs=10, max_above=None, max_copies=1),
-    "scoped_unrelated": dict(question=QUESTION, earlier=EARLIER_ANSWER, hits=[INSURANCE_HIT],
-                             scoped=True, runs=10, max_above=None, max_copies=1),
+                            runs=10, max_above=None, max_copies=1),
     "same_model_unrelated": dict(question=QUESTION, earlier=None, hits=[INSURANCE_HIT],
-                                 scoped=False, runs=3, max_above=None, max_copies=None),
+                                 runs=3, max_above=None, max_copies=None),
     "relevant_block": dict(question=INSURANCE_QUESTION, earlier=EARLIER_INSURANCE,
-                           hits=[INSURANCE_HIT], scoped=False, runs=3, max_above=None,
+                           hits=[INSURANCE_HIT], runs=3, max_above=None,
                            max_copies=None),
 }  # fmt: skip
 
@@ -155,7 +151,6 @@ def _request(
     *,
     question: str = QUESTION,
     history: list[dict] | None = None,
-    scoped_file_path: str | None = None,
 ) -> list[dict]:
     monkeypatch.setattr("services.memory.retrieve_context", lambda *a, **k: [])
     monkeypatch.setattr("services.auto_rag.retrieve_document_context", lambda *a, **k: doc_hits)
@@ -166,7 +161,6 @@ def _request(
         list(history or []),
         MODEL,
         "u",
-        scoped_file_path=scoped_file_path,
         attachments=(),
     )
     system = loop._compose_system(False, result.system_note)
@@ -189,16 +183,9 @@ def _chat(messages: list[dict]) -> str:
 @pytest.mark.parametrize("case", list(CASES))
 def test_local_model_does_not_copy_the_earlier_answer(monkeypatch, case):
     c = CASES[case]
-    scoped_path = INSURANCE_HIT.file_path if c["scoped"] else None
 
     def build(history: list[dict]) -> list[dict]:
-        return _request(
-            monkeypatch,
-            c["hits"],
-            question=c["question"],
-            history=history,
-            scoped_file_path=scoped_path,
-        )
+        return _request(monkeypatch, c["hits"], question=c["question"], history=history)
 
     earlier = c["earlier"]
     if earlier is None:

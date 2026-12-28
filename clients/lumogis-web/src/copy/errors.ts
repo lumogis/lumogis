@@ -2,9 +2,9 @@
 // Copyright (C) 2026 Proptagon Pty Ltd
 //
 // One plain sentence from any API error (LUM-1016). Never server text, unless a
-// caller opts in with `trustServerMessage` (the two shared-items views, whose
-// routes return governance sentences written for people). The raw text goes into
-// `details`, which `ErrorDetails` shows to admins only.
+// caller opts in with `trustServerMessage` (the two shared-items views and
+// un-sharing a chat, whose routes return sentences written for people). The raw
+// text goes into `details`, which `ErrorDetails` shows to admins only.
 //
 // Call it in event handlers, `onError` callbacks and `catch` blocks and keep the
 // result in state. Do not call it bare in a render body: `details` pretty-prints.

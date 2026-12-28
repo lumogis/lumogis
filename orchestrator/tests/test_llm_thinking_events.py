@@ -238,9 +238,9 @@ def test_anthropic_thinking_kwargs(caplog):  # B6
     )
     list(llm.chat_stream(MSGS, max_tokens=4096, thinking=True))
     assert seen[0]["thinking"] == {"type": "enabled", "budget_tokens": 2048}
-    assert seen[0]["max_tokens"] == 6144
+    assert seen[0]["max_tokens"] == 14336
     list(llm.chat_stream(MSGS, max_tokens=4096))
-    assert "thinking" not in seen[1] and seen[1]["max_tokens"] == 4096
+    assert "thinking" not in seen[1] and seen[1]["max_tokens"] == 12288
 
     llm, seen = _llm(_empty(), thinking="adaptive")
     list(llm.chat_stream(MSGS, max_tokens=4096, thinking=True))
@@ -249,7 +249,7 @@ def test_anthropic_thinking_kwargs(caplog):  # B6
 
     llm, seen = _llm(_empty(), thinking="off")
     list(llm.chat_stream(MSGS, max_tokens=4096, thinking=True))
-    assert "thinking" not in seen[0] and seen[0]["max_tokens"] == 4096
+    assert "thinking" not in seen[0] and seen[0]["max_tokens"] == 12288
 
     # chat() never thinks.
     llm, seen = _llm(
@@ -267,7 +267,7 @@ def test_anthropic_thinking_kwargs(caplog):  # B6
 
     llm, seen = _llm(_empty(), thinking="budget", thinking_budget=500)
     list(llm.chat_stream(MSGS, max_tokens=100, thinking=True))
-    assert seen[0]["thinking"]["budget_tokens"] == 1024 and seen[0]["max_tokens"] == 1124
+    assert seen[0]["thinking"]["budget_tokens"] == 1024 and seen[0]["max_tokens"] == 9316
 
 
 def _tool_turn_stream():
@@ -339,6 +339,9 @@ def _bad_request(text: str) -> anthropic.BadRequestError:
     )
 
 
+_TOOLS = [{"name": "n", "parameters": {"type": "object"}}]
+
+
 def test_anthropic_thinking_rejected_retries_without(caplog):  # B29
     history = [
         {"role": "user", "content": "q"},
@@ -357,10 +360,10 @@ def test_anthropic_thinking_rejected_retries_without(caplog):  # B29
         thinking="budget",
     )
     with caplog.at_level(logging.WARNING):
-        events = list(llm.chat_stream(history, max_tokens=4096, thinking=True))
+        events = list(llm.chat_stream(history, tools=_TOOLS, max_tokens=4096, thinking=True))
     assert [e.type for e in events] == ["end"]
     assert len(seen) == 2
-    assert "thinking" not in seen[1] and seen[1]["max_tokens"] == 4096
+    assert "thinking" not in seen[1] and seen[1]["max_tokens"] == 12288
     assert all(b["type"] != "thinking" for b in seen[1]["messages"][1]["content"])
     assert caplog.text.count("model_thinking_rejected") == 1 and "SECRET-BODY" not in caplog.text
     list(llm.chat_stream(MSGS, thinking=True))
