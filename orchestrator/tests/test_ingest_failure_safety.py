@@ -702,6 +702,39 @@ def test_document_reingest_failure_keeps_links(monkeypatch, caplog):
     assert "secret words" not in caplog.text
 
 
+def test_document_cut_off_extraction_stores_but_never_prunes(monkeypatch, caplog):
+    from services import document_entity_cascade
+    from services import entities as entity_service
+    from services import ingest
+
+    kept = [object()]
+    stored: list = []
+    pruned: list = []
+
+    def _cut_off(text, *, user_id=None, strict=False):
+        raise entity_service.EntityExtractionCutOff(kept)
+
+    monkeypatch.setattr(entity_service, "extract_entities", _cut_off)
+    monkeypatch.setattr(
+        entity_service, "store_entities", lambda found, **k: stored.append((found, k)) or ["e1"]
+    )
+    monkeypatch.setattr(
+        document_entity_cascade,
+        "prune_stale_document_entity_relations",
+        lambda *a, **k: pruned.append(a),
+    )
+    monkeypatch.setattr(ingest.hooks, "fire_background", lambda *a, **k: None)
+
+    removed = ingest._emit_document_ingested_and_entities(
+        logical_path="/data/a.pdf", chunk_count_written=1, user_id="alice", text="secret words"
+    )
+
+    assert removed == [] and pruned == []
+    assert [found for found, _ in stored] == [kept]
+    assert stored[0][1]["evidence_id"] == "/data/a.pdf" and stored[0][1]["user_id"] == "alice"
+    assert "secret words" not in caplog.text
+
+
 def test_reread_of_a_document_from_before_sign_in_leaves_one_point_per_chunk(monkeypatch, tmp_path):
     """The points moved to the account but kept the ids of the ``default`` user (LUM-31)."""
     h = Harness(monkeypatch, existing=dict(EXISTING_V1), extractors={".txt": lambda p: "hello"})

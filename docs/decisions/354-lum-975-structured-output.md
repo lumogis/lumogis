@@ -2,7 +2,7 @@
 
 **Status:** Finalised
 **Created:** 2026-12-16
-**Last updated:** 2026-12-16
+**Last updated:** 2026-12-28
 **Decided by:** exploration (claude-opus-5-5); revised in plan review (rounds 1 and 2)
 **Finalised by:** verification 2026-12-16 (claude-opus-5-5)
 **Linear:** LUM-975
@@ -94,3 +94,4 @@ The counts never feed the circuit breaker. Every task moves to the helper uncons
 - 2026-12-16: Revised during plan review, round 1 — call sites keep model resolution (the helper takes a resolved model); no per-model opt-in file setting in this decision (deferred with cloud structured outputs); constraint and new temperatures off until measured, each judged alone; a rejected schema is retried once unconstrained; parsing tries every top-level JSON value instead of only the last.
 - 2026-12-16: Revised during plan review, round 2 — top-level JSON values are tried in text order (last-to-first let a trailing note beat the answer); each task keeps its current retry, and the reask becomes a third lever switched on from numbers; reply models no longer cut fields, and the deliberate default-path changes are named.
 - 2026-12-16: Finalised by verification — implementation confirmed the decision, with two deviations recorded: (1) a top-level bare list found inside other text is tried after the salvage function, because a well-formed list nested in a broken array's items (an `aliases` list) would otherwise shadow the salvage of the items around the slip; (2) the email path without categories (importance scoring) uses the email reply model with the category field removed from the grammar, so both email calls count under `email_classify`. The live check had not run at finalisation; every lever ships off.
+- 2026-12-28: Entity extraction is a second exception to refusing a cut-off answer: its caller keeps the complete items whose name stands in the text (see ADR 283, Status history). The helper itself is unchanged.

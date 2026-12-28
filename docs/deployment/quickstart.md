@@ -67,7 +67,7 @@ Both should print version information, and `docker version` should show a **Serv
 
 **Updating:** `docker compose pull && docker compose up -d`, from the same folder. Take a backup first and read the release notes: [Upgrading](upgrading.md). When they say `docker-compose.yml` changed, [download it again](upgrading.md#when-the-compose-file-changed) first.
 
-**Staying on one version:** set `LUMOGIS_VERSION=0.18.0` (no leading `v`) in `.env`. The default, `release`, follows the latest release.
+**Staying on one version:** set `LUMOGIS_VERSION=0.18.1` (no leading `v`) in `.env`. The default, `release`, follows the latest release.
 
 ### For contributors: run from a git checkout
 

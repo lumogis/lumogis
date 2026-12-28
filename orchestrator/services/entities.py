@@ -23,6 +23,7 @@ Entity names are preserved in the original language of the source text.
 
 import logging
 import os
+import re
 import uuid
 from typing import Literal
 from typing import Optional
@@ -125,6 +126,18 @@ class EntityExtractionFailed(RuntimeError):
     """
 
 
+class EntityExtractionCutOff(EntityExtractionFailed):
+    """Strict extraction: the reply was cut off. ``entities`` holds its complete items.
+
+    They may be stored, but the reply does not name everything, so a caller must not
+    remove links because of it.
+    """
+
+    def __init__(self, entities: list[ExtractedEntity]) -> None:
+        super().__init__("entity extraction: reply was not usable")
+        self.entities = entities
+
+
 class EntityExtractionUnavailable(RuntimeError):
     """Strict extraction: no model resolves for this member (a setup problem)."""
 
@@ -162,12 +175,14 @@ def extract_entities(
 
     Returns a list of ExtractedEntity objects. Returns an empty list on
     any LLM or parse failure (never raises — caller continues without entities).
+    A reply cut off at ``max_tokens`` gives its complete items.
 
     ``strict=True`` is for a caller that **removes** links the result does not
     name: "found nothing" and "failed" must not look alike there. It raises
     :class:`EntityExtractionUnavailable` when no model resolves and
-    :class:`EntityExtractionFailed` on a model, parse or truncation failure, and
-    returns ``[]`` only for a real empty answer.
+    :class:`EntityExtractionFailed` on a model, parse or truncation failure (a cut-off
+    reply as :class:`EntityExtractionCutOff`, with its complete items), and returns
+    ``[]`` only for a real empty answer.
 
     Plan llm_provider_keys_per_user_migration Pass 2.10: ``user_id`` is
     threaded into ``get_llm_provider`` so a future switch to a cloud model
@@ -241,6 +256,17 @@ def extract_entities(
         # A cut-off answer is never retried: the same max_tokens would cut it again.
         retry=_EXTRACT_RETRY,
     )
+    if result.reason == "truncated":
+        # The model wrote past max_tokens. The items before the cut are whole: keep them. A
+        # small model often lists too much, and dropping the reply left the document with no
+        # entry at all (0.18.0 release smoke, GRAPH-ENTITIES).
+        items = salvage_json_array_items(result.text)
+        kept = _entities_named_in(items, session_text)
+        if kept:
+            _log.info("Entity extraction: reply was cut off; kept %d complete item(s)", len(kept))
+        if strict:
+            raise EntityExtractionCutOff(kept)
+        return kept
     if not result.ok:
         if strict:
             if result.reason in ("timeout", "unavailable", "error"):
@@ -287,6 +313,37 @@ def _clean_strings(value) -> list[str]:
             continue
         out.append(v)
     return out
+
+
+def _entities_named_in(items: list[dict], text: str) -> list[ExtractedEntity]:
+    """The usable items whose name stands in ``text``, one per name (first wins).
+
+    For a cut-off reply: a model that runs on repeats names and makes some up ("Ship log").
+    Case, whitespace and the kind of apostrophe don't matter. A name starts at a word start;
+    one of four letters or more may go on ("Müllers"). Scripts without spaces between words
+    (Thai, Chinese, Japanese) have no word starts to ask for.
+    """
+
+    def _plain(value: str) -> str:
+        return entity_name_rules.name_key(value).replace("\u2019", "'")
+
+    haystack = _plain(text)
+
+    def _stands_in_text(name: str) -> bool:
+        name = _plain(name)
+        if name[:1] >= "\u0e00":
+            return name in haystack
+        end = r"(?!\w)" if len(name) < 4 else ""
+        return bool(re.search(r"(?<!\w)" + re.escape(name) + end, haystack))
+
+    found: dict[str, ExtractedEntity] = {}
+    for item in items:
+        entity = _clean_extracted_item(item)
+        if entity is None or not _stands_in_text(entity.name):
+            continue
+        entity.aliases = [alias for alias in entity.aliases if _stands_in_text(alias)]
+        found.setdefault(entity_name_rules.name_key(entity.name), entity)
+    return list(found.values())
 
 
 def _clean_extracted_item(item) -> ExtractedEntity | None:

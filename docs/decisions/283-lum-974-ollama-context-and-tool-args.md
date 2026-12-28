@@ -1,7 +1,7 @@
 # ADR-283: How the context size reaches Ollama, and what happens to broken tool calls and cut-off answers
 **Status:** Finalised
 **Created:** 2026-11-23
-**Last updated:** 2026-11-23
+**Last updated:** 2026-12-28
 **Decided by:** claude-opus-5-5 (exploration (LUM-974)); revised at plan review (round 1); finalised by verification
 **Linear:** LUM-974
 
@@ -17,7 +17,7 @@ One predicate, `config.is_ollama_config(cfg)`, answers "does this model run on O
 
 Tool calls whose arguments are not a JSON object, or lack a key the tool's schema marks `required`, or come from a response cut off at `max_tokens`, are **not executed**: the adapter marks unparseable arguments (`LLMToolCall.argument_error`), the tool loop (`loop._tool_result`) returns a retryable error tool result that names only tools Core sent, and a warning is logged without the raw arguments. A `"length"` response never dispatches its calls in either loop path and leaves no call without a result in the history.
 
-`finish_reason == "length"` (OpenAI-compatible) and `stop_reason == "max_tokens"` (Anthropic) become the canonical `stop_reason` `"length"`. It and a `/v1` prompt-shortfall check (`prompt_tokens < 0.5 ×` Core's estimate, estimate ≥ 512) are **logged** from `services/llm_truncation.py` (`llm_output_truncated`, `llm_prompt_truncated`, `llm_tool_arguments_invalid`); no in-process counters until LUM-1013 gives them a reader. On Ollama the stream adapter requests `stream_options.include_usage` and reads past the finish chunk to get the usage; a transport error after the finish chunk keeps the answer. Background tasks that parse JSON treat `"length"` as a failed attempt (`require_complete`); the session summary keeps a complete leading `summary` string; the weekly review keeps its prose; the bounded composer completions return blank.
+`finish_reason == "length"` (OpenAI-compatible) and `stop_reason == "max_tokens"` (Anthropic) become the canonical `stop_reason` `"length"`. It and a `/v1` prompt-shortfall check (`prompt_tokens < 0.5 ×` Core's estimate, estimate ≥ 512) are **logged** from `services/llm_truncation.py` (`llm_output_truncated`, `llm_prompt_truncated`, `llm_tool_arguments_invalid`); no in-process counters until LUM-1013 gives them a reader. On Ollama the stream adapter requests `stream_options.include_usage` and reads past the finish chunk to get the usage; a transport error after the finish chunk keeps the answer. Background tasks that parse JSON treat `"length"` as a failed attempt (`require_complete`), except entity extraction (see Status history, 2026-12-28); the session summary keeps a complete leading `summary` string; the weekly review keeps its prose; the bounded composer completions return blank.
 
 Ollama calls get a 300 s client timeout (connect 10 s) and no SDK retries; cloud calls keep 120 s.
 
@@ -48,3 +48,4 @@ Ollama calls get a 300 s client timeout (connect 10 s) and no SDK retries; cloud
 - 2026-11-23: Revised during plan review (round 1) — in-process counters dropped (no reader before LUM-1013; log lines only); the not-executed rule widened to missing required keys and cut-off responses; background `length` policy split by caller kind; planning factor and Ollama timeout added. The Option A decision (context size on the server, same variable as Core's ceiling) is unchanged.
 - 2026-11-23: Finalised by verification — implementation confirmed decision. Pass 0 picked factor 0.75 and kept the shortfall check (Ollama 0.20.3 counts cached prompt tokens and sends the stream usage chunk). One addition from the implementation review: Ollama clients run with `max_retries=0`, so a timed-out request is not resent twice.
 - 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-28: One exception added: entity extraction keeps the complete items of a cut-off reply whose name stands in the text, one per name. Documents, chat summaries, queued extraction and the MCP write path store them; a document then prunes no links. Learn still treats the reply as failed and tries again. The small model often lists too much, and the 0.18.0 release smoke got no entry at all from its document.

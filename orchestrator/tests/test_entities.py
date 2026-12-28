@@ -1657,6 +1657,53 @@ def test_extract_entities_strict_returns_a_real_answer(reply, names):
         assert [e.name for e in extract_entities("text", strict=True)] == names
 
 
+_CUT_OFF_REPLY = (
+    '[{"name": "Maren Voss", "entity_type": "PERSON", "aliases": ["Maren", "Mia"]},\n'
+    ' {"name": "Port Elowen", "entity_type": "CONCEPT"},\n'
+    ' {"name": "maren voss", "entity_type": "CONCEPT"},\n'
+    ' {"name": "Ship log", "entity_type": "CONCEPT"},\n'
+    ' {"name": "Müller", "entity_type": "PERSON"},\n {"name": "Gull Ro'
+)
+
+
+def test_extract_entities_keeps_the_complete_items_of_a_cut_off_reply():
+    from services.entities import EntityExtractionCutOff
+    from services.entities import EntityExtractionFailed
+
+    text = "Maren  Voss sailed the ship\ninto Port\nElowen. The log is at Müllers."
+    names = ["Maren Voss", "Port Elowen", "Müller"]  # no repeat, no made-up "Ship log"
+    reply = LLMResponse(text=_CUT_OFF_REPLY, stop_reason="length")
+    with patch("services.entities.config.get_llm_provider") as get_llm:
+        get_llm.return_value.chat.return_value = reply
+        assert [e.name for e in extract_entities(text)] == names
+        assert get_llm.return_value.chat.call_count == 1  # never asked again
+        with pytest.raises(EntityExtractionCutOff) as exc:
+            extract_entities(text, strict=True)
+    assert [e.name for e in exc.value.entities] == names
+    assert exc.value.entities[0].aliases == ["Maren"]
+    assert isinstance(exc.value, EntityExtractionFailed)  # Learn still sees a failure
+    assert "Maren" not in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    "text, name, kept",
+    [
+        ("Die Schrift gehört Müllers.", "Müller", True),
+        ("Ask O\u2019Brien today.", "O'Brien", True),
+        ("私は東京に住んでいます", "東京", True),
+        ("They also came.", "Al", False),
+        ("Ask Al today.", "Al", True),
+        ("The logbook of the ship", "Ship log", False),
+        ("a friendship", "Ship", False),
+    ],
+)
+def test_a_name_from_a_cut_off_reply_must_stand_in_the_text(text, name, kept):
+    from services.entities import _entities_named_in
+
+    found = _entities_named_in([{"name": name, "entity_type": "CONCEPT"}], text)
+    assert [e.name for e in found] == ([name] if kept else [])
+
+
 def test_extract_entities_strict_unavailable_without_a_model():
     from services.entities import EntityExtractionUnavailable
 

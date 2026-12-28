@@ -415,6 +415,7 @@ def _emit_document_ingested_and_entities(
         ingestion_source_kind=ingestion_source_kind,
     )
     try:
+        from services.entities import EntityExtractionCutOff
         from services.entities import EntityExtractionFailed
         from services.entities import EntityExtractionUnavailable
         from services.entities import extract_entities
@@ -426,8 +427,13 @@ def _emit_document_ingested_and_entities(
         # model call must not look like "found nothing". The links stay; the next
         # change re-reads. NOTE (LUM-977): an entry that fails to *store* is still
         # skipped and pruned here (``raise_on_error`` is Learn's only).
+        complete = True
         try:
             entities = extract_entities(text, user_id=user_id, strict=True)
+        except EntityExtractionCutOff as exc:
+            # Store what the reply holds, but prune nothing: the rest is unknown.
+            _log.warning("Entities of document %s are incomplete: reply was cut off", logical_path)
+            entities, complete = exc.entities, False
         except (EntityExtractionFailed, EntityExtractionUnavailable) as exc:
             _log.warning("Entities not read from document %s: %s", logical_path, exc)
             return []
@@ -440,6 +446,8 @@ def _emit_document_ingested_and_entities(
                 user_id=user_id,
             )
             _log.info("Stored %d entities from document %s", len(entity_ids), logical_path)
+        if not complete:
+            return []
         return document_entity_cascade.prune_stale_document_entity_relations(
             config.get_metadata_store(), logical_path, user_id, entity_ids
         )

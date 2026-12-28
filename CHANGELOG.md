@@ -9,7 +9,9 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-## [0.18.0] — 2026-12-28
+## [0.18.1] — 2026-12-29
+
+0.18.0 was tagged but not published: its release check found the cut-off answers below (first entry under Fixed).
 
 ### Added
 
@@ -115,6 +117,7 @@ Versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **A document no longer ends up without entries because the AI model wrote too much.** When the model at home listed more people, places and things than fit into its answer, Lumogis threw the whole answer away and **What Lumogis knows** learned nothing from the document. It now keeps the complete entries whose name stands in the document. This mostly concerned the small model.
 - **The names of the privacy levels start at the left.** Under **Settings → Privacy**, they stood in the middle above their descriptions, on a phone and on a computer.
 - **No empty answer after a search.** When the local model wanted to look up one more thing than it may, the answer could come back empty. Lumogis now asks it once more to answer from what it has found.
 - **Speakers read the living room too.** A Home Assistant speaker refused sensors and windows with "room" in their name, such as "Living room temperature", as something personal. The name of a room no longer counts as personal.
