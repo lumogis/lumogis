@@ -76,7 +76,7 @@ class World:
         self.started = datetime.now(UTC) - timedelta(seconds=5)
         # Side reads are not under test here: keep them off the config files and the network.
         monkeypatch.setattr(
-            "services.task_models.resolve_task_model", lambda task, user_id=None: "llama"
+            "services.task_models.resolve_task_model", lambda task, user_id=None: "gemma-standard"
         )
         monkeypatch.setattr("services.routing.path_of", lambda m, cache: "local")
         monkeypatch.setattr(config, "get_model_config", lambda name: {"tools": False})
@@ -180,10 +180,10 @@ def _now():
 
 @pytest.mark.parametrize(
     ("scopes", "counts"),
-    [(["capture:write"], False), (["mcp:read"], True), (None, True)],
-    ids=["phone-key", "read-key", "old-key-without-scopes"],
+    [(["capture:write"], False), (["browser:read"], False), (["mcp:read"], True), (None, True)],
+    ids=["phone-key", "browser-key", "read-key", "old-key-without-scopes"],
 )
-def test_a_phone_key_is_not_a_connected_app(world, scopes, counts):
+def test_a_device_key_is_not_a_connected_app(world, scopes, counts):
     token_id = uuid.uuid4().hex
     world.ms.execute(
         "INSERT INTO mcp_tokens (id, user_id, token_prefix, token_hash, label, scopes, "

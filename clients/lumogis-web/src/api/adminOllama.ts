@@ -8,7 +8,7 @@ import type { components } from "./generated/openapi";
 
 /** LUM-1085: the home's standard local model and what this computer can run. */
 export type StandardModelStatus = components["schemas"]["StandardModelStatus"];
-export type StandardModelId = components["schemas"]["StandardModelRequest"]["model_id"];
+export type StandardModelId = NonNullable<components["schemas"]["StandardModelRequest"]["model_id"]>;
 
 /** Whether a model fits this computer's memory (LUM-1061, `model_fit` on the server). */
 export type ModelFit = "fits" | "tight" | "too_big";
@@ -112,8 +112,9 @@ export function deleteOllamaModel(client: ApiClient, name: string): Promise<Olla
   );
 }
 
-export function setStandardModel(client: ApiClient, modelId: StandardModelId): Promise<StandardModelStatus> {
-  return client.putJson<{ model_id: StandardModelId }, StandardModelStatus>(
+/** `null`: stop using the standard model. */
+export function setStandardModel(client: ApiClient, modelId: StandardModelId | null): Promise<StandardModelStatus> {
+  return client.putJson<{ model_id: StandardModelId | null }, StandardModelStatus>(
     "/api/v1/admin/ollama/standard",
     { model_id: modelId },
   );

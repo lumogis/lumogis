@@ -20,27 +20,29 @@ from services.signal_source_detection import detect_signal_source
 
 
 class _FakeRSS:
-    """Stands in for `RSSSource.detect` — returns (feed_url, items, reachable)."""
+    """Stands in for `RSSSource.detect` — returns (feed_url, items, reachable, at_home)."""
 
-    result: tuple[str | None, list[dict], bool] = (None, [], True)
+    result: tuple = (None, [], True)
+    at_home: bool | None = False
     calls: int = 0
 
     @classmethod
     def detect(cls, url):
         cls.calls += 1
-        return cls.result
+        return (*cls.result, cls.at_home)
 
 
 class _FakePage:
-    """Stands in for `PageScraper.detect` — returns (items, reachable)."""
+    """Stands in for `PageScraper.detect` — returns (items, reachable, at_home)."""
 
-    result: tuple[list[dict], bool] = ([], True)
+    result: tuple = ([], True)
+    at_home: bool | None = False
     calls: int = 0
 
     @classmethod
-    def detect(cls, url):
+    def detect(cls, url, *, at_home=None):
         cls.calls += 1
-        return cls.result
+        return (*cls.result, cls.at_home)
 
 
 @pytest.fixture
@@ -52,6 +54,7 @@ def adapters(monkeypatch):
     _FakeRSS.result = (None, [], True)
     _FakePage.result = ([], True)
     _FakeRSS.calls = 0
+    _FakeRSS.at_home = _FakePage.at_home = False
     _FakePage.calls = 0
     monkeypatch.setattr(rss_source, "RSSSource", _FakeRSS)
     monkeypatch.setattr(page_scraper, "PageScraper", _FakePage)
@@ -148,3 +151,25 @@ def test_reachability_comes_from_the_first_contact_not_the_last(adapters):
     out = detect_signal_source("https://example.com")
     assert out["reachable"] is True
     assert page.calls == 1, "a reachable host still gets the page attempt"
+
+
+# --- where the stored address is (LUM-1204) ---------------------------------
+
+
+@pytest.mark.parametrize(
+    ("rss_home", "page_home", "expected"),
+    [(True, True, True), (True, False, False), (False, True, False), (False, False, False)],
+)
+def test_for_a_page_a_read_from_outside_wins(adapters, rss_home, page_home, expected):
+    rss, page = adapters
+    rss.at_home, page.at_home = rss_home, page_home
+    assert detect_signal_source("http://nas.lan/")["at_home"] is expected
+
+
+def test_a_feed_and_a_host_that_did_not_answer_carry_the_feed_reads_note(adapters):
+    rss, _page = adapters
+    rss.at_home = True
+    rss.result = ("http://nas.lan/feed", [{"title": "x"}], True)
+    assert detect_signal_source("http://nas.lan/")["at_home"] is True
+    rss.result = (None, [], False)
+    assert detect_signal_source("http://nas.lan/")["at_home"] is True

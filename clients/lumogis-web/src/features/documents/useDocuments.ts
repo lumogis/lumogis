@@ -3,11 +3,12 @@
 //
 // React Query hooks for document library (LUM-160).
 
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
-import type { ApiClient } from "../../api/client";
+import { ApiError, type ApiClient } from "../../api/client";
 import {
   deleteDocument,
+  downloadOriginal,
   getDocument,
   listDocuments,
   publishDocument,
@@ -17,6 +18,7 @@ import {
   type DocumentSummary,
   type ShareStatus,
 } from "../../api/documents";
+import { listUnreadFiles } from "../../api/unreadFiles";
 
 export const documentsQueryKey = ["documents"] as const;
 
@@ -74,6 +76,23 @@ export function useDocument(client: ApiClient, documentId: number | null) {
       return d?.status === "indexing" || isShareTransient(d?.share_status)
         ? 2000
         : false;
+    },
+  });
+}
+
+export function useDownloadOriginal(client: ApiClient) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ documentId, fallbackName }: { documentId: number; fallbackName: string }) =>
+      downloadOriginal(client, documentId, fallbackName),
+    // Without this an offline click waits for the connection and says nothing.
+    networkMode: "always",
+    // A 404 means the file or the document is gone: read the page again so it says so.
+    // Not on other errors: after a lost connection that read fails too.
+    onError: (error, { documentId }) => {
+      if (error instanceof ApiError && error.status === 404) {
+        void qc.invalidateQueries({ queryKey: [...documentsQueryKey, documentId] });
+      }
     },
   });
 }
@@ -155,3 +174,12 @@ export function statusLabel(status: DocumentSummary["status"]): string {
 }
 
 export type { DocumentDetail, DocumentSummary };
+
+/** Under the documents key, so whatever refreshes the Library refreshes this too. */
+export function useUnreadFiles(client: ApiClient, limit: number) {
+  return useQuery({
+    queryKey: [...documentsQueryKey, "unread", limit],
+    queryFn: ({ signal }) => listUnreadFiles(client, limit, signal),
+    placeholderData: keepPreviousData, // the list stays while a longer one loads
+  });
+}

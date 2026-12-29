@@ -82,6 +82,11 @@ STEP = {
 }
 
 
+def test_turn_recorder_saves_the_same_with_and_without_an_action_started_event():
+    rest = (_ev("step", "", STEP), _ev("text", "Done."))
+    assert _record(_ev("action_started"), *rest) == _record(*rest)
+
+
 def test_turn_recorder_saves_thinking_steps_model():
     call = _record(
         _ev("model", "other-model"),

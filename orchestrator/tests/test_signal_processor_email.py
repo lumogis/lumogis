@@ -102,12 +102,12 @@ def test_email_signal_with_cloud_model_skips_llm(captured, monkeypatch):
 def test_email_signal_with_local_model_uses_override(captured, monkeypatch):
     import services.email_classifier as ec
 
-    monkeypatch.setattr(ec, "require_local_model", lambda uid, *, task: "llama")
+    monkeypatch.setattr(ec, "require_local_model", lambda uid, *, task: "gemma-standard")
 
     out = sp.process_signal(_email_signal(), user_id="u1")
 
     assert captured["llm_calls"] == 1
-    assert captured["llm_model"] == "llama", (
+    assert captured["llm_model"] == "gemma-standard", (
         "email must pin the on-box-local model, not the signal_enrichment task"
     )
     assert out.category in ("insurance_renewal", "other")
@@ -127,7 +127,7 @@ def test_non_email_signal_unaffected(captured, monkeypatch):
     assert captured["llm_calls"] == 1
     # The non-email path pins the resolved signal_enrichment model, so the budget
     # and the call use the same name (LUM-877).
-    assert captured["llm_model"] == "llama"
+    assert captured["llm_model"] == "gemma-standard"
     assert out.category == ""  # category only set for email
 
 
@@ -241,7 +241,7 @@ def test_llm_nulls_do_not_crash_the_poll_tick(captured, monkeypatch):
     # Must return a model, NOT None: None takes the cloud-blocked branch, which
     # sets `llm_data = {}` and never calls _call_llm — the stub below would be
     # dead and every assertion here would pass against the unfixed code.
-    monkeypatch.setattr(ec, "require_local_model", lambda uid, *, task: "llama")
+    monkeypatch.setattr(ec, "require_local_model", lambda uid, *, task: "gemma-standard")
     monkeypatch.setattr(
         sp,
         "_call_llm",

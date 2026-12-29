@@ -5,9 +5,22 @@
 
 This is Lumogis's own Home Assistant component. It makes Lumogis a conversation
 agent for Assist: a sentence Home Assistant does not match itself goes to your
-Lumogis as text, and Lumogis answers with text. Home Assistant does all the audio.
+Lumogis as text, and Lumogis answers with text. Home Assistant listens and plays
+the sound.
 
-The component runs no tools and never calls a Home Assistant service. The only
+It also offers a text-to-speech voice called **Lumogis**: the voice your Lumogis
+speaks with. When Lumogis can't speak, or for a language it doesn't have, another
+voice at home takes over: one that an assistant of yours uses and Home Assistant
+reaches through its Wyoming integration, such as Piper. Never an online one.
+
+It offers one service, `lumogis.save_automation`, used when a member presses
+**Save automation** in Lumogis's chat. The call carries a one-time number only:
+the component fetches the automation from your Lumogis, checks it (never a lock,
+an alarm, or a garage, gate or door opener as something to switch), adds it to
+the end of `automations.yaml` and loads it.
+
+The component runs no tools. The one Home Assistant service it calls is
+`automation.reload`, for the automation it has just added. The only
 setting it changes is Assist's Expose list, and only when you submit its repair.
 It warns you under Settings, Repairs when Assist can say who is home, because
 anyone at a speaker could ask. When Voxprint and Bermuda are installed, it also
@@ -26,6 +39,8 @@ commands are still handled by Home Assistant and never reach Lumogis.
    Lumogis and the token.
 5. In your Assist pipeline, choose Lumogis as the conversation agent and leave
    "Prefer handling commands locally" on.
+6. To have the speakers answer in Lumogis's voice, choose **Lumogis** as the
+   text-to-speech there, and keep one assistant on Piper.
 
 The full guide is in `docs/guides/home-assistant.md`.
 

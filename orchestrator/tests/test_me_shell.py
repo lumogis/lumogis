@@ -133,10 +133,14 @@ def test_all_off(client, monkeypatch, world) -> None:
         "speaker_linked": False,
         "web_search_available": False,
         "feeds_on": False,
+        "calendar_on": False,
         "paperless_on": False,
         "mailbox_count": 0,
         "connected_apps_on": False,
+        "family_with": [],
         "account_label": None,
+        "lists_available": False,
+        "research_available": False,
     }
 
 
@@ -310,8 +314,14 @@ def test_failing_pending_source_counts_zero(client, monkeypatch, world, caplog) 
 # ── LUM-1061: feeds_on / paperless_on ────────────────────────────────
 
 
-@pytest.mark.parametrize("kind", ["rss", "page", "caldav"])
-def test_feeds_on_from_rss_page_or_calendar(client, monkeypatch, world, kind) -> None:
+def test_a_calendar_turns_calendar_on_and_not_feeds(client, monkeypatch, world) -> None:
+    world.other_sources["alice"] = ["caldav"]
+    body = _get(client, monkeypatch)
+    assert (body["calendar_on"], body["feeds_on"], body["paperless_on"]) == (True, False, False)
+
+
+@pytest.mark.parametrize("kind", ["rss", "page"])
+def test_feeds_on_from_rss_or_page(client, monkeypatch, world, kind) -> None:
     world.other_sources["alice"] = [kind]
     body = _get(client, monkeypatch)
     assert body["feeds_on"] is True
@@ -435,6 +445,14 @@ def test_web_search_available_false_when_the_check_raises(client, monkeypatch, w
     assert _get(client, monkeypatch)["web_search_available"] is False
 
 
+@pytest.mark.parametrize("connected", [True, False])
+def test_lists_available_follows_home_assistant(client, monkeypatch, world, connected) -> None:
+    from services.house import connection
+
+    monkeypatch.setattr(connection, "house_available", lambda: connected)
+    assert _get(client, monkeypatch)["lists_available"] is connected
+
+
 # ── home voice (LUM-1042) ─────────────────────────────────────────────────
 
 
@@ -472,3 +490,58 @@ def test_home_voice_available_safe_on_error(client, monkeypatch, world) -> None:
 
     monkeypatch.setattr(config, "get_tts_backend", _boom)
     assert _get(client, monkeypatch)["home_voice_available"] is False
+
+
+# ── family_with (LUM-893) ────────────────────────────────────────────
+
+
+def _account(uid, *, name=None, email="", role="user", allows=True, disabled=False):
+    return SimpleNamespace(
+        id=uid,
+        display_name=name,
+        email=email,
+        role=role,
+        allows_shared=allows,
+        disabled=disabled,
+    )
+
+
+def _household(monkeypatch, *, caller_allows: bool = True) -> None:
+    from services import users
+
+    rows = [
+        _account("alice", name="Alice", role="admin" if caller_allows else "user"),
+        _account("zoe", name="zoe"),
+        _account("ben", email="ben@example.org"),
+        _account("root", name="Cleo", role="admin", allows=False),
+        _account("off", name="Gone", disabled=True),
+        _account("closed", name="Outside", allows=False),
+        _account("nameless"),
+    ]
+    monkeypatch.setattr(users, "list_users", lambda: rows)
+    monkeypatch.setattr(users, "get_allows_shared", lambda uid: caller_allows)
+
+
+def test_family_with_names_the_others_who_see_family_sorted(client, monkeypatch, world) -> None:
+    _household(monkeypatch)
+    assert _get(client, monkeypatch)["family_with"] == ["ben", "Cleo", "zoe"]
+
+
+def test_family_with_empty_for_a_member_without_family_access(client, monkeypatch, world) -> None:
+    _household(monkeypatch, caller_allows=False)
+    assert _get(client, monkeypatch)["family_with"] == []
+
+
+def test_family_with_null_and_200_when_the_users_table_fails(
+    client, monkeypatch, world, caplog
+) -> None:
+    from services import users
+
+    def boom():
+        raise RuntimeError("users table down")
+
+    _household(monkeypatch)
+    monkeypatch.setattr(users, "list_users", boom)
+    with caplog.at_level(logging.WARNING, logger="routes.api_v1.me_shell"):
+        assert _get(client, monkeypatch)["family_with"] is None
+    assert any("family_with" in r.getMessage() for r in caplog.records)

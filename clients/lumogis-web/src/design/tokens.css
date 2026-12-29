@@ -111,6 +111,16 @@
   --lumogis-focus-ring: 2px solid #9a5b00;
   /* LUM-1081: the backdrop behind a dialog, sheet or alert; darker in Dark. */
   --lumogis-scrim: rgb(0 0 0 / 0.1);
+
+  /* The map (the /map page): land on the sea (the page background) and one colour per
+     kind of entry, each at least 3:1 against land and sea (tokenContrast.test.ts). */
+  --lumogis-map-land: #f1e9da;
+  --lumogis-map-coast: #d9cdb8;
+  --lumogis-map-person: #b57200;
+  --lumogis-map-org: #1f7a3a;
+  --lumogis-map-project: #a0417a;
+  --lumogis-map-concept: #2b6cb0;
+  --lumogis-map-other: #7a6a58;
 }
 
 html[data-sidebar-collapsed] {
@@ -144,6 +154,13 @@ html[data-sidebar-collapsed] {
     --lumogis-accent-text: #ffbe54;
     --lumogis-field-border: #6b6b78;
     --lumogis-scrim: rgb(0 0 0 / 0.6);
+    --lumogis-map-land: #18181d;
+    --lumogis-map-coast: #33333d;
+    --lumogis-map-person: #f5a623;
+    --lumogis-map-org: #4caf6a;
+    --lumogis-map-project: #d673ad;
+    --lumogis-map-concept: #5b9be0;
+    --lumogis-map-other: #a59c8c;
   }
 }
 
@@ -171,6 +188,13 @@ html[data-sidebar-collapsed] {
   --lumogis-accent-text: #8f5400;
   --lumogis-field-border: #948776;
   --lumogis-scrim: rgb(0 0 0 / 0.1);
+  --lumogis-map-land: #f1e9da;
+  --lumogis-map-coast: #d9cdb8;
+  --lumogis-map-person: #b57200;
+  --lumogis-map-org: #1f7a3a;
+  --lumogis-map-project: #a0417a;
+  --lumogis-map-concept: #2b6cb0;
+  --lumogis-map-other: #7a6a58;
 }
 
 :root[data-theme="dark"] {
@@ -193,6 +217,13 @@ html[data-sidebar-collapsed] {
   --lumogis-accent-text: #ffbe54;
   --lumogis-field-border: #6b6b78;
   --lumogis-scrim: rgb(0 0 0 / 0.6);
+  --lumogis-map-land: #18181d;
+  --lumogis-map-coast: #33333d;
+  --lumogis-map-person: #f5a623;
+  --lumogis-map-org: #4caf6a;
+  --lumogis-map-project: #d673ad;
+  --lumogis-map-concept: #5b9be0;
+  --lumogis-map-other: #a59c8c;
 }
 
 /*
@@ -418,7 +449,8 @@ summary,
  * While you type on a phone the keyboard is open: the tab bar would sit between
  * the composer and the keyboard and eat a fifth of the screen, so it steps aside
  * until the text field loses focus (LUM-993 follow-up). Touch screens only — a
- * narrow desktop window keeps its bar.
+ * narrow desktop window keeps its bar. A line marked `.lumogis-steps-aside` goes
+ * with it; an error never takes that class.
  *
  * It hides at once but comes back 350 ms after the field loses focus (LUM-1048).
  * A tap on a button blurs the field on touch-down and clicks on touch-up; had the
@@ -429,27 +461,40 @@ summary,
  * the element at once, delay or not, while these properties honour the delay.
  */
 @media (pointer: coarse) {
-  .lumogis-shell__bottom {
+  .lumogis-shell__bottom,
+  .lumogis-steps-aside {
     max-height: 20rem;
     transition:
       visibility 0s 350ms,
       min-height 0s 350ms,
       max-height 0s 350ms,
       padding 0s 350ms,
+      margin 0s 350ms,
       border-width 0s 350ms;
   }
 
   .lumogis-shell:has(
       :is(textarea, input:not([type="checkbox"], [type="radio"], [type="range"], [type="button"], [type="submit"], [type="reset"], [type="file"], [type="color"])):focus
-    )
-    .lumogis-shell__bottom {
-    visibility: hidden;
-    min-height: 0;
-    max-height: 0;
-    padding: 0;
-    border-width: 0;
-    overflow: hidden;
-    transition-delay: 0s;
+    ) {
+    & :is(.lumogis-shell__bottom, .lumogis-steps-aside) {
+      visibility: hidden;
+      min-height: 0;
+      max-height: 0;
+      padding: 0;
+      border-width: 0;
+      overflow: hidden;
+      transition-delay: 0s;
+    }
+
+    /* A line of no height still has the column's gap: take it back, above it, or below it where
+       nothing is above. */
+    & .lumogis-steps-aside {
+      margin-block-start: calc(-1 * var(--lumogis-space-2));
+    }
+
+    & .lumogis-steps-aside:first-child {
+      margin-block: 0 calc(-1 * var(--lumogis-space-2));
+    }
   }
 }
 

@@ -357,6 +357,31 @@ def _paperless(owner: str, source: str, content: str, watermark: str = WATERMARK
     )
 
 
+@pytest.mark.parametrize("kind", ["paperless", "attachment"])
+def test_an_emptied_document_of_a_source_keeps_no_links(env, reads, kind):
+    alice = env.user("alice")
+    src = env.source(alice, "paperless" if kind == "paperless" else "imap")
+
+    def read(content: str, watermark: str) -> None:
+        if kind == "paperless":
+            _paperless(alice, src, content, watermark)
+            return
+        ingest.ingest_email_attachment(
+            user_id=alice,
+            source_id=src,
+            signal_id="11111111-2222-3333-4444-555555555555",
+            part_index=1,
+            filename="ada.txt",
+            content=content,
+            prior_chunk_count=1,
+        )
+
+    read("Ada Lovelace wrote.", WATERMARK)
+    assert len(env.linked_paths(alice)) == 1
+    read("", LATER)
+    assert env.linked_paths(alice) == set() and _points(env, alice) == []
+
+
 def test_a_delete_between_two_entries_leaves_nothing(env, reads):
     alice = env.user("alice")
     path = reads.file()

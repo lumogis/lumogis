@@ -26,6 +26,8 @@ from .admin_web_search import router as admin_web_search_router
 from .approvals import router as approvals_router
 from .audit import router as audit_router
 from .biography_conflicts import router as biography_conflicts_router
+from .browser import router as browser_router
+from .calendars import router as calendars_router
 from .captures import router as captures_router
 from .chat import router as chat_router
 from .chat_attachments import router as chat_attachments_router
@@ -47,11 +49,14 @@ from .email_signature import router as email_signature_router
 from .email_taxonomy import router as email_taxonomy_router
 from .email_unsubscribe import router as email_unsubscribe_router
 from .events import router as events_router
+from .facts import router as facts_router
 from .feature_flags import router as feature_flags_router
 from .health import router as health_router
 from .hidden_names import router as hidden_names_router
+from .house_pictures import router as house_pictures_router
 from .ingest import router as ingest_router
 from .kg import router as kg_router
+from .lists import router as lists_router
 from .me_shell import router as me_shell_router
 from .member_instructions import router as member_instructions_router
 from .memory import router as memory_router
@@ -60,6 +65,9 @@ from .notification_preferences import me_router as notification_prefs_me_router
 from .notifications import router as notifications_router
 from .privacy_mode import router as privacy_mode_router
 from .projects import router as projects_router
+from .reminders import router as reminders_router
+from .research import router as research_router
+from .today import router as today_router
 from .voice import router as voice_router
 
 router = APIRouter(tags=["v1"])
@@ -77,6 +85,8 @@ router.include_router(approvals_router)
 router.include_router(biography_conflicts_router)
 router.include_router(audit_router)
 router.include_router(captures_router)
+router.include_router(browser_router)
+router.include_router(research_router)
 router.include_router(email_providers_router)
 router.include_router(email_send_router)
 router.include_router(email_attachments_router)
@@ -94,9 +104,13 @@ router.include_router(notifications_router)
 router.include_router(notification_prefs_me_router)
 router.include_router(notification_prefs_admin_router)
 router.include_router(privacy_mode_router)
+router.include_router(reminders_router)
+router.include_router(today_router)
 router.include_router(member_instructions_router)
+router.include_router(facts_router)  # LUM-1222
 router.include_router(hidden_names_router)
 router.include_router(me_shell_router)
+router.include_router(calendars_router)
 router.include_router(voice_router)
 router.include_router(events_router)
 router.include_router(feature_flags_router)
@@ -105,6 +119,8 @@ router.include_router(admin_web_search_router)
 router.include_router(admin_text_cleaner_router)
 router.include_router(admin_update_router)
 router.include_router(health_router)
+router.include_router(house_pictures_router)
 router.include_router(ingest_router)
+router.include_router(lists_router)
 
 __all__ = ["router"]

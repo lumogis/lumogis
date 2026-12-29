@@ -870,8 +870,9 @@ export async function addDeviceAttachment(
 /**
  * A share kept by the service worker becomes a new note under the same id (LUM-978): the row, its
  * photos and the removal of the share are one transaction, so a share is never lost or doubled.
- * An empty share is only removed. `taken` is false when another tab was first. `noRoom` counts
- * photos left out because this device's photo storage is full.
+ * An empty share is only removed. `noRoom` counts photos left out because this device's photo
+ * storage is full; when nothing else is left to save, the share stays where it is. `taken` is false
+ * then, and when another tab was first.
  */
 export async function importSharedNote(
   id: string,
@@ -890,6 +891,7 @@ export async function importSharedNote(
     return true;
   });
   const noRoom = photos.length - kept.length;
+  if (!words && kept.length === 0 && noRoom > 0) return { taken: false, noRoom };
 
   const taken = await writeTx("import-share", [shareKey(id), rowKey(id), V2_INDEX], (vals, w) => {
     if (vals.get(shareKey(id)) === undefined) return false;

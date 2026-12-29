@@ -1,0 +1,38 @@
+{
+  "ending": "done",
+  "offers": [
+    {
+      "title": "Blue road bike number 0 with a very long description with a very long description with a very long description with a very long description with a very long description with a very long description with a very long description with a very long description with a very long description with a very lon",
+      "price_text": "$1500 or nearest offer, pick up only or nearest offer, pick up only or nearest offer, pick up only o",
+      "price": 1500,
+      "links": [
+        "https://www.facebook.com/marketplace/item/1",
+        "https://www.facebook.com/marketplace/item/3",
+        "https://www.facebook.com/marketplace/item/5",
+        "https://www.facebook.com/marketplace/item/7",
+        "https://www.facebook.com/marketplace/item/9"
+      ],
+      "warnings": [
+        "works_not_said"
+      ]
+    },
+    {
+      "title": "Blue road bike number 1 with a very long description with a very long description with a very long description with a very long description with a very long description with a very long description with a very long description with a very long description with a very long description with a very lon",
+      "price_text": "$1501 or nearest offer, pick up only or nearest offer, pick up only or nearest offer, pick up only o",
+      "price": 1501,
+      "links": [
+        "https://www.facebook.com/marketplace/item/2",
+        "https://www.facebook.com/marketplace/item/4",
+        "https://www.facebook.com/marketplace/item/6",
+        "https://www.facebook.com/marketplace/item/8",
+        "https://www.facebook.com/marketplace/item/10"
+      ],
+      "warnings": [
+        "works_not_said"
+      ]
+    }
+  ],
+  "left_out": {
+    "refused": 200
+  }
+}

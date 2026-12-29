@@ -31,12 +31,14 @@ import {
 import { buildTemporaryTurnBody, type InFlightTurn } from "./chatTurn";
 import { ChatIdleTimeout, createStreamWatchdog } from "./streamWatchdog";
 import { sourceItems } from "./sourceNames";
-import { splitForReplace, wireHistory } from "./temporaryThread";
+import { historyFromHome, splitForReplace, wireHistory } from "./temporaryThread";
 import { randomUuid } from "../../util/uuid";
 
 export interface UseTemporaryChatArgs {
   client: ApiClient;
   model: string;
+  /** Every turn is sent with `stay_home: true` (see `ChatPage`, a model to be asked cleaned). */
+  keepHome?: boolean;
   /** An error line to show (or null to clear it). */
   onError(copy: string | null): void;
   /** Text to put back in the composer (a new question stopped or failed before anything came). */
@@ -52,8 +54,11 @@ export interface TemporaryChat {
   streamStatus: string | null;
   /** One id for the whole chat, so that a person keeps the same label (LUM-1127). */
   chatId: string;
-  /** `cleaned`: send the text the member approved instead (LUM-1127). */
-  send(question: string, cleaned?: ApprovedText): Promise<void>;
+  /**
+   * `cleaned`: send the text the member approved instead (LUM-1127). `stayHome`: "Answer at
+   * home", never answered online.
+   */
+  send(question: string, cleaned?: ApprovedText, stayHome?: boolean): Promise<void>;
   regenerate(): Promise<void>;
   edit(userMessageId: string, question: string): Promise<void>;
   retry(): Promise<void>;
@@ -100,14 +105,24 @@ export function useTemporaryChat(args: UseTemporaryChatArgs): TemporaryChat {
    * a regenerate, a retry): they come back untouched if nothing arrives.
    */
   const run = useCallback(
-    async (question: string, base: InFlightTurn[], replaced: InFlightTurn[], editOf?: string, cleaned?: ApprovedText): Promise<void> => {
+    async (
+      question: string,
+      base: InFlightTurn[],
+      replaced: InFlightTurn[],
+      editOf?: string,
+      cleaned?: ApprovedText,
+      stayHome?: boolean,
+    ): Promise<void> => {
       if (streamingRef.current) return;
       const a = argsRef.current;
       const replacing = replaced.length > 0;
       const userMessageId = randomUuid();
+      const home = cleaned === undefined && (stayHome === true || a.keepHome === true);
       const body = buildTemporaryTurnBody({
         model: cleaned?.model ?? a.model,
         messages: [...wireHistory(base), { role: "user", content: question }],
+        stayHome: home,
+        historyFromHome: historyFromHome(base),
       });
       const turn: InFlightTurn = {
         userMessageId,
@@ -118,6 +133,7 @@ export function useTemporaryChat(args: UseTemporaryChatArgs): TemporaryChat {
         sources: [],
         createdAt: Date.now(),
         model: body.model,
+        ...(home ? { stayHome: true } : {}),
       };
       setTurns([...base, turn]);
       a.onError(null);
@@ -143,7 +159,10 @@ export function useTemporaryChat(args: UseTemporaryChatArgs): TemporaryChat {
       /** Keep the new turn as failed, with Retry: text came, or there is something to show. */
       const failKeepingTurn = (copy: string): void => {
         if (discarded()) return;
-        argsRef.current.onError(copy);
+        // LUM-1191: a model's sentence shows in the turn's row, so it is not on the error line
+        // too. It is announced, as in a saved chat: a row inserted filled is often not read out.
+        if (copy !== modelError) argsRef.current.onError(copy);
+        else argsRef.current.onAnnounce?.(copy);
         patch(userMessageId, { state: "error", errorDetail: copy });
       };
       /** No answer text came: a replace puts the earlier turns back, a new question stays as "not sent". */
@@ -166,6 +185,9 @@ export function useTemporaryChat(args: UseTemporaryChatArgs): TemporaryChat {
         }
       };
 
+      // Outside the `try`: the row of a kept turn already says this sentence (see below).
+      let modelError: string | null = null;
+
       try {
         const res =
           cleaned !== undefined
@@ -184,7 +206,6 @@ export function useTemporaryChat(args: UseTemporaryChatArgs): TemporaryChat {
           return;
         }
         let streamError: string | null = null;
-        let modelError: string | null = null;
         await consumeChatStream(res.body, {
           onActivity: () => watchdog.activity(),
           onContextCitations: (citations) => patch(userMessageId, { sources: sourceItems(citations) }),
@@ -192,6 +213,11 @@ export function useTemporaryChat(args: UseTemporaryChatArgs): TemporaryChat {
           onModel: (m: string) => patch(userMessageId, { model: m }),
           // LUM-878: where the answer is made (the house or cloud under it).
           onRoute: (route) => patch(userMessageId, { route }),
+          // LUM-1143: the reminder card under Core's own answer.
+          onReminder: (reminder) => patch(userMessageId, { reminder }),
+          // LUM-1212: the prepared card; a temporary chat keeps it here only.
+          onProposal: (proposal) => patch(userMessageId, { proposal }),
+          onFacts: (facts) => patch(userMessageId, { factRefs: facts }),
           onThinking: (delta: string) => {
             watchdog.token();
             const cur = turnsRef.current.find((t) => t.userMessageId === userMessageId);
@@ -201,6 +227,8 @@ export function useTemporaryChat(args: UseTemporaryChatArgs): TemporaryChat {
             const cur = turnsRef.current.find((t) => t.userMessageId === userMessageId);
             patch(userMessageId, { steps: [...(cur?.steps ?? []), step] });
           },
+          // LUM-1191: from now until the round is over, the action may have run.
+          onActionStarted: () => patch(userMessageId, { actionStarted: true }),
           onDelta: (delta: string) => {
             // A blank piece is not an answer: Core sends one after every tool round (LUM-1188).
             // Nor are zero characters, which `trim` keeps.
@@ -211,7 +239,8 @@ export function useTemporaryChat(args: UseTemporaryChatArgs): TemporaryChat {
             }
             watchdog.token();
             const cur = turnsRef.current.find((t) => t.userMessageId === userMessageId);
-            patch(userMessageId, { text: (cur?.text ?? "") + delta });
+            // Core ends a tool round with a blank piece, after the round's steps.
+            patch(userMessageId, { text: (cur?.text ?? "") + delta, actionStarted: false });
           },
           onModelError: (text: string) => {
             watchdog.token();
@@ -293,13 +322,14 @@ export function useTemporaryChat(args: UseTemporaryChatArgs): TemporaryChat {
 
   // A question that was never sent is dropped by the next send, as in a saved chat.
   const send = useCallback(
-    (question: string, cleaned?: ApprovedText) =>
+    (question: string, cleaned?: ApprovedText, stayHome?: boolean) =>
       run(
         question,
         turnsRef.current.filter((t) => t.state !== "unsent"),
         [],
         undefined,
         cleaned,
+        stayHome,
       ),
     [run],
   );
@@ -307,7 +337,8 @@ export function useTemporaryChat(args: UseTemporaryChatArgs): TemporaryChat {
     const all = turnsRef.current;
     const last = all[all.length - 1];
     if (last === undefined) return;
-    await run(last.question, all.slice(0, -1), [last]);
+    // Retry of a question that had to stay home keeps it there.
+    await run(last.question, all.slice(0, -1), [last], undefined, undefined, last.stayHome);
   }, [run]);
   const retry = regenerate;
   const edit = useCallback(

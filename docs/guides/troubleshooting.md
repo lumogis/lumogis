@@ -51,9 +51,9 @@ STARTUP FAILED: Lumogis will not start because these data folders do not look li
 
 **Check:**
 
-- **The size.** With Gemma 4 12B the first download is about **14 GB** (worked out from the model sizes, not measured). With the small model it is about **9 GB** on Intel/AMD and about **8 GB** on ARM (images measured 2026-11-24, model sizes added): the Lumogis images, Ollama, the speech engine and four models. The 9 GB take about 50 minutes at 25 Mbit/s, 12 minutes at 100 Mbit/s and 3 minutes at 500 Mbit/s, plus a few minutes to unpack.
+- **The size.** With Gemma 4 12B the first download is about **14 GB** (worked out from the model sizes, not measured). Without it, about **7 GB** on Intel/AMD and about **6 GB** on ARM (worked out from images measured 2026-11-24 and the model sizes): the Lumogis images, Ollama, the speech engine and three models. The 7 GB take about 40 minutes at 25 Mbit/s, 10 minutes at 100 Mbit/s and 2 minutes at 500 Mbit/s, plus a few minutes to unpack.
 - **Progress.** Lumogis Web opens straight away and shows the model download on its first page (and, once you are signed in, in a notice at the top of every page). `docker compose up -d` no longer waits for the models. `docker compose logs -f ollama orchestrator` shows each model as it downloads (`event=ollama_model_install` in the orchestrator log).
-- **Disk space.** You need at least 35 GB free for Gemma 4 12B, or 30 GB for the small model; "not enough free disk space" on the first page means the AI model does not fit. `df -h` shows it; in Docker Desktop, check the disk limit in its **Settings → Resources**.
+- **Disk space.** You need at least 35 GB free with Gemma 4 12B, or 30 GB without it; "not enough free disk space" on the first page means the AI model does not fit. `df -h` shows it; in Docker Desktop, check the disk limit in its **Settings → Resources**.
 - **Documents you added meanwhile** wait and are read once the models are there. If the download keeps failing, they wait for up to two hours, then Lumogis reads them without the chat model, which means no names are picked out of them. Once the model is present, read such a document again from **Library** (re-ingest).
 - **The network.** Your computer must reach `registry.ollama.ai`, `ghcr.io` and `huggingface.co` over HTTPS. A work network, VPN or proxy that blocks one of them stops that part of the download.
 
@@ -61,8 +61,9 @@ STARTUP FAILED: Lumogis will not start because these data folders do not look li
 
 ```bash
 docker compose exec ollama ollama pull nomic-embed-text
-docker compose exec ollama ollama pull llama3.2:3b
 ```
+
+On a computer that runs Gemma 4 12B, also `docker compose exec ollama ollama pull gemma4:12b-it-qat`.
 
 **Still stuck?** `docker compose logs ollama | tail -50`.
 
@@ -74,8 +75,9 @@ docker compose exec ollama ollama pull llama3.2:3b
 
 **Check:**
 
+- **No AI model.** "No AI model can answer yet" means this home has no local AI model and no online AI it may use. See [Without a local model](../deployment/quickstart.md#without-a-local-model).
 - **A model is still downloading.** `docker compose logs orchestrator | grep ollama_model_install`, and **Settings → AI models** → **Models on this computer** shows which models are present.
-- **Not enough memory.** Lumogis needs 8 GB, and the small chat model (`llama3.2:3b`) takes about 2.7 GB of it while loaded. The standard model, Gemma 4 12B, needs 32 GB and an NVIDIA graphics card (see [GPU setup](gpu-setup.md)). In Docker Desktop, give it at least 8 GB in **Settings → Resources**. A bigger chat model needs more: see [A bigger chat model](../deployment/quickstart.md#a-bigger-chat-model-optional).
+- **Not enough memory.** Lumogis needs 8 GB. The local AI model, Gemma 4 12B, needs 32 GB and an NVIDIA graphics card (see [GPU setup](gpu-setup.md)). With Docker Desktop, Docker needs at least 8 GB: on a Mac set it in **Settings → Resources**; on Windows with WSL 2 the file `.wslconfig` decides ([Docker Desktop memory](gpu-setup.md#docker-desktop-memory)). A model you add yourself may need more: see [Change to Gemma 4 12B later](../deployment/quickstart.md#change-to-gemma-4-12b-later-optional).
 - **A cloud model is switched off by your privacy choice.** **Settings → Privacy** shows the privacy level, which decides whether online models are allowed.
 - **"Embedding model not ready".** Search and adding documents answer with an error until `nomic-embed-text` is on the computer.
 
@@ -98,11 +100,11 @@ An admin can also add it on **Settings → AI models** (Models on this computer)
 
 **Check:**
 
-- **Memory and model size.** A model that is too big for the computer swaps to disk and slows down. With 8 GB, keep the small model, `llama3.2:3b`.
+- **Memory and model size.** A model that is too big for the computer swaps to disk and slows down. **Models on this computer** shows whether a model fits.
 - **No graphics card.** Lumogis runs on the CPU. An NVIDIA card makes answers much faster and decides which model a new install uses: see [GPU setup](gpu-setup.md).
 - **First indexing.** Many documents take time the first time. Search works on what is already indexed while the rest finishes.
 
-**Fix:** close other heavy programs, stay on the model Lumogis chose, and give indexing time. If a GPU is installed but not used, see [GPU not detected by Docker](#gpu-not-detected-by-docker).
+**Fix:** close other heavy programs, delete or stop using a model that is too big, and give indexing time. If a GPU is installed but not used, see [GPU not detected by Docker](#gpu-not-detected-by-docker).
 
 **Still stuck?** `docker compose logs orchestrator | tail -50`.
 
@@ -154,8 +156,8 @@ Windows 10 and 11 with Docker Desktop on WSL 2 **should work, but the release ch
 
 - **WSL 2 is installed and Docker Desktop uses it.** In a PowerShell window, `wsl --status` shows the default version; Docker Desktop's **Settings → General** has **Use the WSL 2 based engine**.
 - **Virtualisation is on** in the computer's firmware (BIOS/UEFI). Without it, WSL 2 and Docker Desktop cannot start.
-- **Memory.** Give Docker Desktop at least 8 GB. For Gemma 4 12B on a 32 GB computer it needs more: see [Docker Desktop memory](gpu-setup.md#docker-desktop-memory).
-- **`invalid volume specification` when you start Lumogis:** you ran the commands in PowerShell, from a Windows folder, which Lumogis can't start from. Use an Ubuntu window and keep the folder inside Ubuntu ([quickstart](../deployment/quickstart.md#quick-start-4-steps)).
+- **Memory.** Lumogis needs about 8 GB for Docker. With WSL 2, Docker Desktop has no memory slider: the file `.wslconfig` in your user folder decides ([Docker Desktop memory](gpu-setup.md#docker-desktop-memory)).
+- **`invalid volume specification` when you start Lumogis:** you ran the commands in PowerShell, from a Windows folder, which Lumogis can't start from. Use an Ubuntu window and keep the folder inside Ubuntu ([quickstart](../deployment/quickstart.md#windows-the-ubuntu-way)).
 - **Where the install folder lives.** Keep the folder with `docker-compose.yml` inside the WSL file system (for example under your Linux home folder), not on `C:\`. It is much faster.
 
 **Fix:** install or update WSL (`wsl --install`), restart Windows, start Docker Desktop, then `docker compose up -d`.

@@ -15,7 +15,6 @@ endpoints:
     models:
       default:
       - claude
-      - llama
       - gemma4
       fetch: true
     titleConvo: false
@@ -35,16 +34,6 @@ modelSpecs:
       model: claude
       modelLabel: Claude (Cloud)
     iconURL: anthropic
-  - name: llama
-    label: Llama 3B (Local)
-    description: Meta's Llama 3.2 is a fast, compact multilingual model well-suited
-      to everyday chat, summaries, and translation. It runs comfortably on a single
-      consumer GPU and is the best starting point for most new users.
-    preset:
-      endpoint: Lumogis
-      model: llama
-      modelLabel: Llama 3B (Local)
-    iconURL: ollama
   - name: gemma4
     label: Gemma 4 8.0B (Local)
     description: "Google DeepMind's Gemma 4: multimodal (text and image), strong reasoning,\

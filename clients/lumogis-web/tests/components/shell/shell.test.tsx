@@ -38,20 +38,19 @@ import { HELP_START_URL } from "../../../src/copy/docLinks";
 const labels = (items: ReadonlyArray<{ label: string }>) => items.map((i) => i.label);
 
 describe("buildShellNav (what the menu shows)", () => {
-  it("always shows the four core places; Email and Approvals only when they apply", () => {
+  it("always shows the four core places and Reminders; Email and Approvals only when they apply", () => {
     const bare = buildShellNav({ emailActive: false, canAct: false, isAdmin: false });
-    expect(labels(bare.primary)).toEqual(["Chat", "Search", "Library", "Notes"]);
+    expect(labels(bare.primary)).toEqual(["Chat", "Search", "Library", "Notes", "Reminders", "Today", "Map"]);
     expect(labels(bare.secondary)).toEqual(["Settings"]);
-    // Only Settings would be in More, so Settings is the fifth tab and there is no More.
-    expect(labels(bare.tabs)).toEqual(["Chat", "Search", "Library", "Notes", "Settings"]);
-    expect(bare.more).toEqual([]);
+    expect(labels(bare.tabs)).toEqual(["Chat", "Search", "Library", "Notes"]);
+    expect(labels(bare.more)).toEqual(["Reminders", "Today", "Map", "Settings"]);
 
     const full = buildShellNav({ emailActive: true, canAct: true, isAdmin: true, pendingApprovals: 3 });
-    expect(labels(full.primary)).toEqual(["Chat", "Search", "Library", "Notes", "Email", "Approvals"]);
+    expect(labels(full.primary)).toEqual(["Chat", "Search", "Library", "Notes", "Reminders", "Today", "Map", "Email", "Approvals"]);
     // LUM-993 Pass 3: household pages live inside Settings; there is no Admin item.
     expect(labels(full.secondary)).toEqual(["Settings"]);
     expect(labels(full.tabs)).toEqual(["Chat", "Search", "Library", "Notes"]);
-    expect(labels(full.more)).toEqual(["Email", "Approvals", "Settings"]);
+    expect(labels(full.more)).toEqual(["Reminders", "Today", "Map", "Email", "Approvals", "Settings"]);
     expect(full.pendingApprovals).toBe(3);
   });
 
@@ -64,6 +63,9 @@ describe("buildShellNav (what the menu shows)", () => {
 
   it("maps paths to the right place, including the Settings pages", () => {
     expect(pathToNavKey("/chat")).toBe("chat");
+    expect(pathToNavKey("/reminders")).toBe("reminders");
+    expect(pathToNavKey("/today")).toBe("today");
+    expect(pathToNavKey("/map")).toBe("map");
     expect(pathToNavKey("/entities/e1")).toBe("search");
     expect(pathToNavKey("/documents/d1/chat")).toBe("documents");
     expect(pathToNavKey("/email/attachments")).toBe("email");
@@ -315,6 +317,9 @@ describe("MobileNav", () => {
     await userEvent.click(screen.getByRole("button", { name: /^More/ }));
     const sheet = await screen.findByRole("dialog", { name: "More" });
     expect(within(sheet).getAllByRole("link").map((a) => a.getAttribute("href"))).toEqual([
+      "/reminders",
+      "/today",
+      "/map",
       "/email",
       "/approvals",
       "/settings",
@@ -327,15 +332,6 @@ describe("MobileNav", () => {
     await userEvent.click(within(sheet).getByRole("link", { name: /Approvals/ }));
     expect(onNavigate).toHaveBeenCalledWith("/approvals");
     await vi.waitFor(() => expect(screen.queryByRole("dialog", { name: "More" })).toBeNull());
-  });
-
-  it("shows Settings as the fifth tab, with no More, when nothing else would be in More", () => {
-    const nav = buildShellNav({ emailActive: false, canAct: false, isAdmin: false });
-    render(<MobileNav tabs={nav.tabs} more={nav.more} activeKey="settings" onNavigate={vi.fn()} />);
-    const bar = screen.getByRole("navigation", { name: "Primary navigation" });
-    expect(within(bar).getAllByRole("link").map((a) => a.textContent)).toEqual(["Chat", "Search", "Library", "Notes", "Settings"]);
-    expect(within(bar).getByRole("link", { name: "Settings" })).toHaveAttribute("aria-current", "page");
-    expect(within(bar).queryByRole("button", { name: /^More/ })).toBeNull();
   });
 
   it("LUM-1080: a red dot and 'update available' on More when a newer release is out", () => {
@@ -363,16 +359,6 @@ describe("MobileNav", () => {
     const dot = more.querySelector("span.rounded-full");
     expect(dot).toHaveClass("bg-primary");
     expect(dot).not.toHaveClass("bg-destructive");
-  });
-
-  it("LUM-1080: with no More tab, the update dot sits on Settings", () => {
-    const nav = buildShellNav({ emailActive: false, canAct: false, isAdmin: true });
-    render(<MobileNav tabs={nav.tabs} more={nav.more} activeKey="chat" onNavigate={vi.fn()} updateAvailable />);
-    const settings = screen.getByRole("link", { name: "Settings, update available" });
-    expect(settings).toHaveAttribute("href", "/settings");
-    expect(settings.querySelector("span.rounded-full")).toHaveClass("bg-destructive");
-    // No other tab carries the dot.
-    expect(screen.getByRole("link", { name: "Chat" }).querySelector("span.rounded-full")).toBeNull();
   });
 
   it("LUM-1080: the More sheet shows no version (phones get the dot only)", async () => {

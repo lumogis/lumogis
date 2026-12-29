@@ -28,7 +28,7 @@ from routes.api_v1 import chat_cleaned
 from services.auto_rag import DocumentContextHit
 from services.chat_attachments import TurnAttachment
 from services.routing import DataClass
-from tests._task_models_support import LLAMA
+from tests._task_models_support import GEMMA
 from tests._task_models_support import install
 from tests.test_online_call_lock import _CLAUDE
 from tests.test_privacy_mode import PrivacyFakeStore
@@ -105,6 +105,8 @@ class World:
         self.heads: dict[str, str] = {}
         self.chunks: dict[str, dict[int, str]] = {}  # further passages of a document
         self.classes: dict[str, DataClass] = {}
+        # External documents with a Library row, and the name in it (``None``: a row without).
+        self.names: dict[str, str | None] = {}
         self.audits: list = []
         self._monkeypatch = monkeypatch
 
@@ -158,7 +160,7 @@ class World:
 def w(monkeypatch):
     world = World(monkeypatch)
     monkeypatch.setitem(config._instances, "metadata_store", world.store)
-    install(monkeypatch, models={"claude": dict(_CLAUDE), "llama": dict(LLAMA)})
+    install(monkeypatch, models={"claude": dict(_CLAUDE), "gemma-standard": dict(GEMMA)})
     monkeypatch.setenv("AUTH_ENABLED", "false")
     monkeypatch.setattr("services.llm_connector_map.key_tier", lambda *a, **k: "user")
     monkeypatch.setattr("services.llm_connector_map.effective_api_key", lambda *a, **k: "sk-test")
@@ -174,6 +176,14 @@ def w(monkeypatch):
         cq.routing,
         "classify_paths",
         lambda paths, *, user_id: {p: world.classes.get(p, DataClass.unlabelled) for p in paths},
+    )
+    monkeypatch.setattr(
+        "services.document_scope.visible_documents_by_path",
+        lambda user, paths: {
+            p: SimpleNamespace(file_path=p, display_name=world.names[p])
+            for p in paths
+            if p in world.names
+        },
     )
     monkeypatch.setattr("actions.audit.write_audit", lambda e, *a, **k: world.audits.append(e))
     monkeypatch.setattr("routes.api_v1.chat._link_citations", lambda user, cites: cites)
@@ -522,6 +532,20 @@ def test_a_short_word_can_be_hidden(w):
         cq.change(ME, preview.id, hide=["one"])  # only inside another word
 
 
+def test_a_word_that_also_stands_with_other_signs_cannot_be_hidden(w):
+    """The last look finds "10.30" still there, and the preview stays as it was."""
+    preview = _ask("Meet at 10:30, not 10.30")
+    with pytest.raises(cq.StaysHome) as caught:
+        cq.change(ME, preview.id, hide=["10:30"])
+    assert caught.value.reason == "check_failed"
+    assert cq.change(ME, preview.id).digest == preview.digest
+
+
+def test_a_word_the_member_hides_is_hidden_with_an_s_too(w):
+    preview = cq.change(ME, _ask("Is Oslo like other Oslos?").id, hide=["Oslo"])
+    assert preview.text == "Is [HIDDEN_1] like other [HIDDEN_1]s?"
+
+
 def test_the_name_put_back_has_no_possessive(w):
     w.cleaner.known = [("PERSON", "Anna's")]
     preview = _ask("Is Anna's dog old?")
@@ -602,7 +626,7 @@ def test_with_the_cleaner_off_nothing_is_offered(w):
 
 def test_a_model_at_home_is_not_an_online_model(w):
     with pytest.raises(cq.StaysHome, match="no_online_model"):
-        cq.prepare(USER, cq.Ask(model="llama", question="x"))
+        cq.prepare(USER, cq.Ask(model="gemma-standard", question="x"))
     with pytest.raises(cq.StaysHome, match="no_online_model"):
         cq.prepare(USER, cq.Ask(model="nonsense", question="x"))
     w.level("local_only")
@@ -673,6 +697,44 @@ def test_an_unsaved_chat_keeps_its_labels_per_member(w):
     alone = cq.prepare(bob, cq.Ask(model="claude", question="Tom?", temporary_id=chat))
     assert alone.text == "[PERSON_1]?"  # in Alice's list Tom is the second
     assert [x.reason for x in other.left_out] == ["unsure"]
+
+
+def test_an_unsaved_chat_after_its_time_has_no_labels_and_no_answers(w):
+    w.cleaner.known = [("PERSON", "Maria"), ("PERSON", "Tom")]
+    chat = str(uuid.uuid4())
+    _Online.reply = "[PERSON_1] is nice."
+    answer = _said(_send(_ask("Is Maria nice?", temporary_id=chat)))
+    cq._temporary[(ME, chat)].expires = 0  # nothing sweeps before the next preview
+    history = (("assistant", answer),)
+    later = _ask("And Tom?", temporary_id=chat, history=history)
+    assert later.text == "And [PERSON_1]?"
+    assert [x.reason for x in later.left_out] == ["unsure"]
+
+
+def test_a_word_hidden_in_an_earlier_turn_can_be_shown_again(w):
+    chat = str(uuid.uuid4())
+    first = cq.change(ME, _ask("Is Oslo nice?", temporary_id=chat).id, hide=["Oslo"])
+    _send(first)
+    later = _ask("And Oslo?", temporary_id=chat)
+    [item] = later.items
+    assert item.type == "CHOSEN" and "Oslo" not in later.text
+    assert cq.change(ME, later.id, show=[item.label]).text == "And Oslo?"
+
+
+@pytest.mark.parametrize("still_shown", [("500kWh",), ("500kWh", "$500")])
+def test_a_number_hidden_on_its_own_is_gone_from_every_shown_value(w, still_shown):
+    """One value in two spellings: "500kWh" also stands for "500 kWh". Hiding "500" after both
+    were shown leaves it nowhere, whether the page shows "$500" again or not."""
+    chat = str(uuid.uuid4())
+    _send(cq.change(ME, _ask("Is 500kWh a lot?", temporary_id=chat).id, hide=["500kWh"]))
+    w.cleaner.known = [("MONEY", "$500")]
+    later = _ask("Does $500 buy 500 kWh?", temporary_id=chat)
+    labels_of = {i.value: i.label for i in later.items}
+    assert set(labels_of) == {"500kWh", "$500"}
+    both = cq.change(ME, later.id, show=list(labels_of.values()))
+    assert both.text == "Does $500 buy 500 kWh?"
+    hidden = cq.change(ME, later.id, show=[labels_of[v] for v in still_shown], hide=["500"])
+    assert "500" not in labels.without_labels(hidden.text), hidden.text
 
 
 def test_follow_up_questions_know_a_cleaned_answer(w):
@@ -818,6 +880,84 @@ def test_an_attached_file_goes_as_a_passage_and_a_picture_does_not(w):
     ]
 
 
+# ── mail attachments and Paperless documents, judged by their names ─────────
+
+ATTACHMENT = "email-attachment://mail/123/0"
+_HARMLESS = "The fence is two metres high."
+
+
+def _external(w, name, path=ATTACHMENT, text=_HARMLESS, **kw):
+    w.paper(path, text, kind=DataClass.email, **kw)
+    w.names[path] = name
+
+
+@pytest.mark.parametrize(
+    ("path", "name", "reason"),
+    [
+        (ATTACHMENT, "IMG_1.jpg", "photo"),
+        (ATTACHMENT, "Payslip March.pdf", "money_paper"),
+        (ATTACHMENT, "Kontoauszug.pdf", "money_paper"),
+        (ATTACHMENT, "passport scan.pdf", "id_document"),
+        ("email-attachment://mail/124/0", "Your payslip for March", "money_paper"),  # a mail
+        ("paperless://p/documents/42", "Payslip March", "money_paper"),
+    ],
+)
+def test_an_external_document_is_judged_by_its_name(w, path, name, reason):
+    _external(w, name, path)
+    preview = _ask("How high is the fence?")
+    assert [p for p in preview.parts if p.kind == "extract"] == []
+    assert preview.left_out == (cq.LeftOut("extract", reason, name),)
+
+
+def test_a_harmless_attachment_goes_under_its_name_which_is_not_sent(w):
+    _external(w, "Letter.pdf")
+    preview = _ask("How high is the fence?")
+    assert [p.source for p in preview.parts if p.kind == "extract"] == ["Letter.pdf"]
+    _send(preview)
+    assert "Letter.pdf" not in _outgoing()
+
+
+@pytest.mark.parametrize("row", ["none", "lookup fails"])
+def test_an_external_document_without_a_readable_row_stays(w, monkeypatch, row):
+    _external(w, "Letter.pdf")
+    if row == "none":
+        del w.names[ATTACHMENT]
+    else:
+
+        def broken(user, paths):
+            raise RuntimeError("database gone")
+
+        monkeypatch.setattr("services.document_scope.visible_documents_by_path", broken)
+    preview = _ask("How high is the fence?")
+    # No name to show: the path's own "0" says nothing.
+    assert preview.left_out == (cq.LeftOut("extract", "unsure", None),)
+    assert [p for p in preview.parts if p.kind == "extract"] == []
+
+
+@pytest.mark.parametrize(
+    ("head", "goes"), [("Dear all.", True), ("PAYSLIP Gross pay 1.00 Net pay 2.00", False)]
+)
+def test_an_external_document_without_a_name_is_judged_by_its_beginning(w, head, goes):
+    _external(w, None, head=head)
+    preview = _ask("How high is the fence?")
+    assert [p.source for p in preview.parts if p.kind == "extract"] == ([None] if goes else [])
+    assert [x.source for x in preview.left_out] == ([] if goes else [None])
+
+
+def test_health_in_the_name_of_an_attachment_is_remembered(w):
+    _external(w, "diabetes plan.pdf")
+    _turned_off_after_the_preview(w, lambda: _ask("How high is the fence?"))
+
+
+def test_a_file_on_disk_needs_no_lookup_of_its_name(w, monkeypatch):
+    def never(user, paths):
+        raise AssertionError("looked up")
+
+    monkeypatch.setattr("services.document_scope.visible_documents_by_path", never)
+    w.paper(LETTER, _HARMLESS)
+    assert [p.source for p in _ask().parts] == ["letter.pdf", None]
+
+
 # ── which earlier answers may go, in a saved chat ───────────────────────────
 
 HANDBOOK = "/data/library/alice/handbook.pdf"
@@ -857,6 +997,11 @@ def chat(w, monkeypatch):
     )
 
     def preview(*turns, question="What now?"):
+        for turn in turns:  # as real answers do: each source with the beginning of its passage
+            for ref in turn["source_refs"]:
+                head = w.heads.get(ref["file_path"], "")
+                chunks = {0: head, **w.chunks.get(ref["file_path"], {})}
+                ref.setdefault("snippet", chunks.get(ref["chunk_index"], "")[:200])
         context = CleaningContext(True, "auto", False, None, None, list(turns), [])
         monkeypatch.setattr("services.conversations.cleaning_context", lambda *a: context)
         return _ask(question, conversation_id=str(uuid.uuid4()))
@@ -915,14 +1060,25 @@ def test_an_answer_from_a_file_looked_up_by_its_name_stays(w, chat):
 
 
 def test_after_something_stayed_home_no_document_is_looked_up(w, chat, monkeypatch):
+    looked = []
+
     def never(user, ids):
+        looked.append(ids)
         raise AssertionError("looked up")
 
     turns = _payslip_turns(w)
     monkeypatch.setattr("services.document_scope.visible_documents", never)
     letter = _turn("assistant", "Two metres.", passages=[(LETTER, 0)])
     preview = chat(_turn("user", "Net pay 1.00, gross pay 2.00, ytd 3.00"), letter, turns[2])
-    assert _earlier(preview) == ["And per year?"]
+    assert _earlier(preview) == ["And per year?"] and looked == []
+
+
+def test_an_earlier_answer_from_a_payslip_attachment_stays(w, chat):
+    _document(w, ATTACHMENT, _HARMLESS)
+    w.names[ATTACHMENT] = "Payslip March.pdf"
+    preview = chat(_turn("assistant", "Two metres.", passages=[(ATTACHMENT, 0)]))
+    assert _earlier(preview) == []
+    assert [x.reason for x in preview.left_out] == ["money_paper"]
 
 
 @pytest.mark.parametrize("status", ["error", "streaming"])
@@ -1117,7 +1273,9 @@ def test_a_surname_in_s_is_not_the_first_name_without_it(w, people, found, quest
 @pytest.mark.parametrize(
     ("snippet", "goes"),
     [
-        (None, True),
+        (None, False),
+        ("", False),
+        ("  \n…", False),  # fits any passage
         ("The kitchen closes at six.", True),
         ("The  kitchen\ncloses…", True),  # as the ordinary chat cuts it
         ("The kitchen closes at five.", False),  # the document was changed since

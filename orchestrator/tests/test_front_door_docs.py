@@ -654,7 +654,14 @@ def test_windows_readers_are_sent_to_wsl(page):
 # ---------------------------------------------------------------- font licences
 
 FONT_LICENCES = {"syne": "OFL-Syne.txt", "martian-mono": "OFL-Martian-Mono.txt"}
-NOT_SOURCE = {"node_modules", "dist", "test-results", "target"}
+NOT_SOURCE = {
+    "node_modules",
+    "dist",
+    "dist-extension",
+    "dist-extension-e2e",
+    "test-results",
+    "target",
+}
 
 
 def font_licence_problems(folder: Path) -> list[str]:

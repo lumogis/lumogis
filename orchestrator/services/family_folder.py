@@ -476,8 +476,11 @@ def _bad_text(value: str) -> bool:
 
 
 def check_folder(raw: str) -> str:
-    """The resolved family folder, or :class:`InvalidFolder` with a reason to show."""
-    value = (raw or "").strip()
+    """The resolved family folder, or :class:`InvalidFolder` with a reason to show.
+
+    Spaces are not stripped: ``Taxes `` and ``Taxes`` are two folders.
+    """
+    value = raw or ""
     if not value or _bad_text(value) or not value.startswith("/"):
         raise InvalidFolder("Choose a folder by its full path.")
     if ".." in Path(value).parts:
@@ -502,7 +505,8 @@ def check_folder(raw: str) -> str:
 def _check_only_me(entries: list[str], path: str, stored: dict[str, Mark]) -> list[str]:
     out: list[str] = []
     for raw in entries:
-        value = (raw or "").strip().rstrip("/")
+        # Spaces are part of a folder's name: "Taxes " is not "Taxes".
+        value = (raw or "").rstrip("/")
         if value in stored:  # an entry outside the family folder is listed by its full path
             out.append(value)
             continue
@@ -580,6 +584,12 @@ def store_decision(
             keep = others | gone
         if drop_orphaned:
             keep -= gone
+        if path is not None and any(is_within(folder, p) for p in keep | set(wanted)):
+            # Nothing in it would be shared, and taking the mark away later would share it all.
+            raise InvalidFolder(
+                "This folder is kept to one person. Its Only me mark has to go first, "
+                "or choose another folder."
+            )
         owner = planned_owner(folder, actor_user_id)
 
         ms = config.get_metadata_store()
@@ -621,6 +631,10 @@ def store_decision(
             )
             if audited is None:
                 raise RuntimeError("family folder: the change could not be recorded")
+            # In the same transaction: a stored decision always has a run that carries it out.
+            from services import family_sync
+
+            family_sync.request_sync()
         layout = load_layout()
         assert layout is not None
         return layout

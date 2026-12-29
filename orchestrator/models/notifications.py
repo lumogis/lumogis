@@ -49,6 +49,8 @@ class NotificationType(str, Enum):
     # LUM-1149: a speaker token ended because its maker stopped being an admin (admins). One
     # fixed Core sentence that names nobody and gives no reason, so ntfy may carry it.
     SPEAKER_TOKEN_ENDED = "speaker_token_ended"
+    # LUM-1143: a reminder the member set. Rings in quiet hours too; ntfy gets a fixed text.
+    REMINDER_DUE = "reminder_due"
 
 
 class NotificationTier(str, Enum):

@@ -234,6 +234,7 @@ def test_every_in_scope_connector_declares_a_field_schema():
     #: Out of scope, with the reason per id — not a count.
     excluded = {
         reg.IMAP,  # no card: configured per-mailbox from Email signals
+        reg.CALENDAR,  # no card: added on Settings, Calendar
         reg.SMTP,  # same
         reg.SYSTEM_SMTP,  # operator-managed; hidden from GET /registry
         reg.TESTCONNECTOR,  # synthetic plumbing connector, no real payload

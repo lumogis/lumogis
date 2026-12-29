@@ -167,11 +167,11 @@ def test_u10_a_group_over_twenty_members_is_unreadable():
 
 
 def test_u11_u21_target_count_and_shape():
-    eleven = [f"light.l{i}" for i in range(11)]
-    assert reason(run("light", "turn_off", eleven)) == "too_many"
-    ten_dupes = [f"light.l{i}" for i in range(10)] + ["light.l0"]
-    r = run("light", "turn_off", ten_dupes)
-    assert isinstance(r, CheckedCall) and len(r.entity_ids) == 10
+    too_many = [f"light.l{i}" for i in range(21)]
+    assert reason(run("light", "turn_off", too_many)) == "too_many"
+    twenty_dupes = [f"light.l{i}" for i in range(20)] + ["light.l0"]
+    r = run("light", "turn_off", twenty_dupes)
+    assert isinstance(r, CheckedCall) and len(r.entity_ids) == 20
     for bad in (
         "Light.Kitchen",
         " light.kitchen",
@@ -347,3 +347,30 @@ def test_a_number_too_big_for_a_float_is_out_of_range_not_a_crash():
     assert reason(run("light", "turn_on", ["light.kitchen"], {"brightness_pct": 10**400})) == (
         "data_not_allowed"
     )
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        "brighter",
+        "dimmer",
+        "warmer",
+        "cooler",
+        "louder",
+        "quieter",
+        "fan_faster",
+        "fan_slower",
+    ],
+)
+def test_relative_actions_have_one_domain_and_no_call_of_their_own(action):
+    (domain,) = ol.ACTION_DOMAINS[action]
+    assert reason(ol.call_for(action, [f"{domain}.x"], 1)) == "service_not_allowed"
+
+
+def test_one_of_keeps_only_a_device_that_was_checked():
+    checked = run("light", "turn_on", ["light.a", "light.b"], {"brightness_pct": 40})
+    one = ol.one_of(checked, "light.b")
+    assert isinstance(one, CheckedCall)
+    assert (one.entity_ids, one.data) == (("light.b",), {"brightness_pct": 40})
+    with pytest.raises(ValueError):
+        ol.one_of(checked, "light.c")

@@ -24,10 +24,11 @@ from __future__ import annotations
 import logging
 from datetime import datetime
 from datetime import timezone
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
+from signals.sweep_lock import sweep_lock
 from signals.triage_reminders import _load_brief_timezones
-from signals.triage_reminders import _sweep_lock
 
 import config
 from services import online_activity
@@ -35,7 +36,7 @@ from services import users
 
 _log = logging.getLogger(__name__)
 
-# Key pair salt + issue id; ``8420607/40`` and ``/41`` belong to triage_reminders.
+# ``key2``; the other numbers are listed in ``signals/sweep_lock.py``.
 ADVISORY_LOCK_KEY2_PRIVACY_WEEKLY = 42
 
 _JOB_ID = "privacy_weekly"
@@ -74,7 +75,7 @@ def stop() -> None:
 
 def _send_weekly() -> None:
     try:
-        with _sweep_lock(ADVISORY_LOCK_KEY2_PRIVACY_WEEKLY) as acquired:
+        with sweep_lock(ADVISORY_LOCK_KEY2_PRIVACY_WEEKLY) as acquired:
             if not acquired:
                 _log.debug("privacy_weekly: skipped, advisory lock not acquired")
                 return
@@ -86,7 +87,8 @@ def _send_weekly() -> None:
 def _enumerate_users(now: datetime) -> list[tuple[str, ZoneInfo, bool]]:
     """Enabled members whose local time is Monday ``_HOUR``: ``(user_id, zone, saved)``.
 
-    ``saved`` is whether the member has a usable saved zone (else UTC, D4). One batched
+    ``saved`` is whether the member has a usable saved zone (else the server's, else UTC, as in
+    ``member_timezone`` and so in quiet hours). One batched
     zone read per tick; the quiet ``zone_or_none`` keeps the job from logging a fallback
     warning per member per hour.
     """
@@ -96,14 +98,14 @@ def _enumerate_users(now: datetime) -> list[tuple[str, ZoneInfo, bool]]:
         _log.warning("privacy_weekly: list_users failed (%s)", type(exc).__name__)
         return []
     # NOTE: ``_load_brief_timezones`` returns ``{}`` when its read fails, so every member is then
-    # gated as UTC for that tick; a member with a saved zone could get a second notification
-    # over UTC weeks at 09:05Z. It needs a failing read at exactly that tick while the counts
-    # read succeeds, so it is accepted; make the helper raise if it ever matters.
+    # gated by the server's zone for that tick; a member with a saved zone could get a second
+    # notification over that zone's weeks. It needs a failing read at exactly that tick while
+    # the counts read succeeds, so it is accepted; make the helper raise if it ever matters.
     saved_names = _load_brief_timezones()
     out: list[tuple[str, ZoneInfo, bool]] = []
     for user_id in members:
         saved = online_activity.zone_or_none(saved_names.get(user_id))
-        tz = saved or _UTC
+        tz = saved or online_activity.server_zone() or _UTC
         local = now.astimezone(tz)
         if local.weekday() == _WEEKDAY and local.hour == _HOUR:
             out.append((user_id, tz, saved is not None))
@@ -130,8 +132,8 @@ def _run_weekly(now: datetime | None = None) -> None:
             if text is None:
                 continue
             title, body = text
-            # D12: a member with no saved zone got UTC weeks; the page opens on the same.
-            target = "/settings/online?week=1" + ("" if saved else "&tz=UTC")
+            # D12: a member with no saved zone got other weeks; the page opens on the same.
+            target = "/settings/online?week=1" + ("" if saved else f"&tz={quote(tz.key)}")
             emit(
                 TypedNotification(
                     user_id=user_id,

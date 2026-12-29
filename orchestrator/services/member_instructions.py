@@ -3,10 +3,11 @@
 """A member's personal instructions and the system-text block built from them (LUM-1018).
 
 One row per member in ``member_instructions``: "About you" and "How Lumogis should
-answer", plus an on/off switch. Only the member reads or writes the row (no admin
-variant). While the instructions are on and not empty, a Lumogis Web chat turn adds the
-block built here to the one per-request system string, between the base prompt and the
-ADR 282 looked-up note. The text is never logged.
+answer", and the switches: "About you" shares one with the facts (``use_facts``, see
+``services.facts``, LUM-1222), the style has its own, and ``notice_facts`` is for noticing.
+Only the member reads or writes the row (no admin variant). While a text is on and not
+empty, a Lumogis Web chat turn adds the block built here to the one per-request system
+string, between the base prompt and the ADR 282 looked-up note. The text is never logged.
 """
 
 from __future__ import annotations
@@ -41,6 +42,9 @@ class MemberInstructions:
     answer_style: str
     enabled: bool
     updated_at: datetime | None
+    #: LUM-1222: About you (and the facts) has its own switch; ``enabled`` is the style's.
+    use_facts: bool = True
+    notice_facts: bool = True
 
 
 @dataclass(frozen=True)
@@ -58,6 +62,8 @@ def _row_to_instructions(row) -> MemberInstructions:
         answer_style=row.get("answer_style") or "",
         enabled=bool(row.get("enabled", True)),
         updated_at=row.get("updated_at"),
+        use_facts=bool(row.get("use_facts", True)),
+        notice_facts=bool(row.get("notice_facts", True)),
     )
 
 
@@ -66,7 +72,7 @@ def get(user_id: str) -> MemberInstructions:
     ms = config.get_metadata_store()
     # SCOPE-EXEMPT: the member's own instructions row (no scope column).
     row = ms.fetch_one(
-        "SELECT about_you, answer_style, enabled, updated_at "
+        "SELECT about_you, answer_style, enabled, updated_at, use_facts, notice_facts "
         "FROM member_instructions WHERE user_id = %s",
         (user_id,),
     )
@@ -75,25 +81,47 @@ def get(user_id: str) -> MemberInstructions:
     return _row_to_instructions(row)
 
 
-def put(user_id: str, *, about_you: str, answer_style: str, enabled: bool) -> MemberInstructions:
-    """Upsert the member's row and return what is stored (re-read)."""
+def put(
+    user_id: str,
+    *,
+    about_you: str | None = None,
+    answer_style: str | None = None,
+    enabled: bool | None = None,
+    use_facts: bool | None = None,
+    notice_facts: bool | None = None,
+) -> MemberInstructions:
+    """Upsert the member's row and return what is stored (re-read). ``None`` keeps a field."""
     ms = config.get_metadata_store()
+    given = (about_you, answer_style, enabled, use_facts, notice_facts)
     # SCOPE-EXEMPT: the member's own instructions row (no scope column).
     ms.execute(
-        "INSERT INTO member_instructions (user_id, about_you, answer_style, enabled, updated_at) "
-        "VALUES (%s, %s, %s, %s, NOW()) "
-        "ON CONFLICT (user_id) DO UPDATE SET about_you = EXCLUDED.about_you, "
-        "answer_style = EXCLUDED.answer_style, enabled = EXCLUDED.enabled, "
+        "INSERT INTO member_instructions "
+        "(user_id, about_you, answer_style, enabled, use_facts, notice_facts, updated_at) "
+        "VALUES (%s, COALESCE(%s, ''), COALESCE(%s, ''), COALESCE(%s, TRUE), "
+        "COALESCE(%s, TRUE), COALESCE(%s, TRUE), NOW()) "
+        "ON CONFLICT (user_id) DO UPDATE SET "
+        "about_you = COALESCE(%s, member_instructions.about_you), "
+        "answer_style = COALESCE(%s, member_instructions.answer_style), "
+        "enabled = COALESCE(%s, member_instructions.enabled), "
+        "use_facts = COALESCE(%s, member_instructions.use_facts), "
+        "notice_facts = COALESCE(%s, member_instructions.notice_facts), "
         "updated_at = NOW()",
-        (user_id, about_you, answer_style, enabled),
+        (user_id, *given, *given),
     )
     return get(user_id)
 
 
+def _sends_about(mi: MemberInstructions) -> bool:
+    return bool(mi.use_facts and mi.about_you.strip())
+
+
+def _sends_style(mi: MemberInstructions) -> bool:
+    return bool(mi.enabled and mi.answer_style.strip())
+
+
 def is_active(mi: MemberInstructions) -> bool:
-    """On, and at least one field has text. ``bool(...)``: the bare ``and``/``or`` chain
-    would return the field's text, which Pydantic v2 refuses for ``active: bool``."""
-    return bool(mi.enabled and (mi.about_you.strip() or mi.answer_style.strip()))
+    """Something of the two boxes is sent: About you under its switch, the style under its."""
+    return _sends_about(mi) or _sends_style(mi)
 
 
 def _neutralise(text: str) -> str:
@@ -117,8 +145,8 @@ def build_block(mi: MemberInstructions) -> MemberBlock | None:
     """The system-text block for these instructions; ``None`` when not active."""
     if not is_active(mi):
         return None
-    about = _neutralise(mi.about_you) if mi.about_you.strip() else None
-    style = _neutralise(mi.answer_style) if mi.answer_style.strip() else None
+    about = _neutralise(mi.about_you) if _sends_about(mi) else None
+    style = _neutralise(mi.answer_style) if _sends_style(mi) else None
     text = _compose(about, style)
     # estimate_tokens samples text[:200] to choose its divisor; on the joined block that
     # is always the English framing, so each part is estimated on its own.

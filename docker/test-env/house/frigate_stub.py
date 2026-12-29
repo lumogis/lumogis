@@ -27,6 +27,7 @@ import sys
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler
 from http.server import ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs
 from urllib.parse import unquote
@@ -40,7 +41,10 @@ VERSION = "0.16.0-stub"
 TZ_ENV = "LUMOGIS_TEST_HA_TZ"
 DEFAULT_LIMIT = 100
 
-# A 1x1 grey JPEG (generated once with Pillow), served for every snapshot.
+# Drawn cartoons of the night's person and car, named by the event's ``id_suffix``.
+PICTURES = Path(__file__).resolve().parent / "pictures"
+
+# A 1x1 grey JPEG (generated once with Pillow), served for an event without a drawing.
 _PLACEHOLDER_JPEG = base64.b64decode(
     "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAABAAEDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwAooooA/9k="
 )
@@ -143,6 +147,12 @@ def filter_events(
     return out if limit < 0 else out[: int(limit)]  # -1 means no limit, as in Frigate
 
 
+def picture_of(event_id: str) -> bytes:
+    """The drawing for an id this stub made up itself (``<start>-<suffix>``), else the grey one."""
+    drawing = PICTURES / f"{event_id.rsplit('-', 1)[-1]}.jpg"
+    return drawing.read_bytes() if drawing.is_file() else _PLACEHOLDER_JPEG
+
+
 def make_handler(night: house_night.Night, events: list[dict[str, Any]]):
     by_id = {ev["id"]: ev for ev in events}
     night_info = {
@@ -182,7 +192,7 @@ def make_handler(night: house_night.Night, events: list[dict[str, Any]]):
                 elif len(parts) == 3:
                     self._json(200, ev)
                 elif parts[3] in ("thumbnail.jpg", "snapshot.jpg"):
-                    self._send(200, _PLACEHOLDER_JPEG, "image/jpeg")
+                    self._send(200, picture_of(ev["id"]), "image/jpeg")
                 else:
                     self._json(404, {"success": False, "message": "Not found"})
             else:

@@ -2,8 +2,8 @@
 # Copyright (C) 2026 Proptagon Pty Ltd
 """Knowledge-graph endpoints for the v1 façade.
 
-Seventeen routes backed by Postgres (entity cards, relations, search, and the
-"What Lumogis knows" browser):
+Nineteen routes backed by Postgres (entity cards, relations, search, the
+"What Lumogis knows" browser and its map):
 
 * ``GET /api/v1/kg/entities`` — the entries the caller may see, by kind (LUM-161).
 * ``GET /api/v1/kg/entities/{entity_id}`` —
@@ -35,6 +35,9 @@ Seventeen routes backed by Postgres (entity cards, relations, search, and the
   name is the undo of a delete (LUM-966).
 * ``GET /api/v1/kg/search`` — substring search wrapping
   :func:`services.entities.search_by_name`.
+* ``GET /api/v1/kg/map`` — every entry and item the caller may see, and where the
+  caller's entries stand on the map (:mod:`services.entity_map`).
+* ``PUT /api/v1/kg/map/places`` — remember those places (per viewer).
 
 All routes read Postgres only and serve the same handler and query in
 every effective ``GRAPH_MODE`` (``disabled``, ``inprocess``, ``service``):
@@ -81,6 +84,8 @@ from models.api_v1 import EntitySplitRequest
 from models.api_v1 import EntitySplitResponse
 from models.api_v1 import EntitySplitSuggestionsResponse
 from models.api_v1 import EntityUndoMergeResponse
+from models.api_v1 import KnowledgeMapResponse
+from models.api_v1 import MapPlacesRequest
 from models.api_v1 import NameRulesResponse
 from models.api_v1 import RemoveNameRuleRequest
 from models.api_v1 import RemoveNameRuleResponse
@@ -95,6 +100,7 @@ from visibility import visible_filter
 import config
 from services import entity_browser
 from services import entity_edit
+from services import entity_map
 from services import entity_split
 
 _log = logging.getLogger(__name__)
@@ -603,6 +609,37 @@ def remove_name_rule(body: RemoveNameRuleRequest, request: Request) -> RemoveNam
     except _MERGE_ERRORS as exc:
         raise _merge_error(exc) from exc
     return RemoveNameRuleResponse(**result)
+
+
+@router.get("/map", response_model=KnowledgeMapResponse)
+def knowledge_map(request: Request) -> KnowledgeMapResponse:
+    """Entries the caller may see and the items **they can open** that mention them.
+
+    Postgres only and the same in every ``GRAPH_MODE``.
+    """
+    user = _viewer_or_503(request)
+    try:
+        return entity_map.get_map(user)
+    except EntityStoreUnavailable as exc:
+        raise _error(status.HTTP_503_SERVICE_UNAVAILABLE, "store_unavailable") from exc
+
+
+@router.put(
+    "/map/places",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(require_same_origin)],
+)
+def save_map_places(body: MapPlacesRequest, request: Request) -> None:
+    """Remember where entries stand on the caller's map.
+
+    Ids the caller cannot see are skipped silently, so the answer never tells
+    whether an id exists. The first saved place wins unless ``replace`` is set.
+    """
+    user = _viewer_or_503(request)
+    try:
+        entity_map.save_places(user, body.places, replace=body.replace)
+    except EntityStoreUnavailable as exc:
+        raise _error(status.HTTP_503_SERVICE_UNAVAILABLE, "store_unavailable") from exc
 
 
 @router.get("/entities/{entity_id}", response_model=EntityCard)

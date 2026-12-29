@@ -358,3 +358,53 @@ def test_step_ran_true_when_tool_refuses_itself(monkeypatch):  # B13d
     state = initial_session_state(messages=[], chain_budget=None)
     msgs, steps = loop_mod._dispatch_calls([_tc()], params, state)
     assert "Permission denied" in msgs[0]["content"] and steps[0]["ran"] is True
+
+
+# -- LUM-1191: "an action is starting", sent before a round that may write runs -------------
+
+
+@pytest.mark.parametrize(
+    ("name", "announced"),
+    [("house_act", True), ("made_up_tool", True), ("search_files", False)],
+)
+def test_loop_says_an_action_is_starting_before_it_runs(monkeypatch, name, announced):
+    seen: list[StreamEvent] = []
+    seen_when_run: list[list[str]] = []
+
+    def _run_tool(tool, args, **kw):
+        seen_when_run.append([e.type for e in seen])
+        return "{}"
+
+    definition = {"name": name, "description": "d", "parameters": {"type": "object"}}
+    p = _Provider(
+        [LLMEvent("tool_call", tool_call=_tc(name)), LLMEvent("end", stop_reason="tool_calls")],
+        [LLMEvent("text", "ok"), LLMEvent("end", stop_reason="stop")],
+    )
+    monkeypatch.setattr(loop_mod, "run_tool", _run_tool)
+    monkeypatch.setattr(loop_mod.config, "get_llm_provider", lambda *a, **k: p)
+    monkeypatch.setattr(loop_mod.config, "get_tool_chain_cap", lambda: 0)
+    monkeypatch.setattr(loop_mod, "prepare_llm_tools_for_request", lambda uid: ([definition], None))
+    monkeypatch.setattr("services.privacy_mode.resolve_model_for_request", lambda m, u: (m, {}))
+    for event in loop_mod.ask_stream("q", model="claude", user_id="u1"):
+        seen.append(event)
+
+    types = [e.type for e in seen]
+    assert types.count("action_started") == (1 if announced else 0)
+    assert seen_when_run, "the tool ran"
+    if announced:
+        assert "action_started" in seen_when_run[0]
+        assert types.index("action_started") < types.index("step")
+        assert seen[types.index("action_started")] == StreamEvent("action_started", "")
+
+
+def test_stream_completion_action_started_chunk():
+    from routes.chat import stream_completion
+
+    chunks = [
+        json.loads(c[6:])
+        for c in stream_completion(iter([StreamEvent("action_started", "")]), "m")
+        if c.startswith("data: {")
+    ]
+    assert len(chunks) == 3  # first, the event, finish
+    assert chunks[1]["lumogis"] == {"action_started": True}
+    assert chunks[1]["choices"][0]["delta"] == {}

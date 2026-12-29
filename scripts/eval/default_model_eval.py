@@ -21,14 +21,14 @@ the same arm (``--rows main --only H1,H2,H3,H4 --max-tokens 4096``).
 Run from ``orchestrator/`` with its venv::
 
     .venv/bin/python ../scripts/eval/default_model_eval.py \\
-        --base-url http://127.0.0.1:11500/v1 --model llama3.2:3b --label 3b \\
+        --base-url http://127.0.0.1:11500/v1 --model gemma4:12b-it-qat --label gemma \\
         --container <ollama container name> --max-seconds 1800
 
 LUM-1063 (extraction temperature): ``--modes extract --temperature none|prod|<0-2>``, one label
 per arm; ``none`` is the pre-LUM-1063 request, ``prod`` what ``extract_entities`` sends today::
 
     .venv/bin/python ../scripts/eval/default_model_eval.py --modes extract --extract-runs 16 \\
-        --model llama3.2:3b --label t-0.2 --temperature prod --out ~/.cache/lum-1063-eval/
+        --model gemma4:12b-it-qat --label t-0.2 --temperature prod --out ~/.cache/lum-1063-eval/
 
 LUM-975 (structured output): ``--modes tasks`` runs the seven background JSON tasks (entity,
 relation, signal, email, session, temporal_extract, judge) through their production functions
@@ -37,8 +37,8 @@ task's grammar on, ``--task-temperature 0.2`` its new temperature; ``--modes rea
 saved failed replies as a resample and as a reask; ``--modes grammar`` times one constrained and
 one unconstrained call per schema. The arms and the ship rule are in ``structured_tasks_eval.py``::
 
-    .venv/bin/python ../scripts/eval/default_model_eval.py --modes tasks --model llama3.2:3b \\
-        --label baseline --out ~/.cache/lum-975-eval/ --max-seconds 3000
+    .venv/bin/python ../scripts/eval/default_model_eval.py --modes tasks \\
+        --model gemma4:12b-it-qat --label baseline --out ~/.cache/lum-975-eval/ --max-seconds 3000
 
 Re-running the same command resumes: finished ``(label, mode, run)`` cells are skipped;
 ``--max-seconds`` stops cleanly (exit 3) so a long run can go in slices. Exit codes: 0 done,
@@ -394,7 +394,7 @@ def run_extract(args, doc_text: str, warned: list[bool], run: int = 0) -> dict:
     )
     config._get_setting = lambda key, default=None: default
     config.get_llm_provider = lambda *a, **k: capture
-    task_models_mod.resolve_task_model = lambda *a, **k: "llama"
+    task_models_mod.resolve_task_model = lambda *a, **k: "gemma-standard"
     privacy_mod.resolve_job_model = lambda model, user_id: model
 
     t0 = time.time()

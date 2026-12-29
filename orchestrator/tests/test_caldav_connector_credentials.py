@@ -671,7 +671,9 @@ def test_calendar_monitor_poll_uses_legacy_user_id(store, monkeypatch):
     synced: list[tuple] = []
     monkeypatch.setattr(calendar_monitor, "CalendarAdapter", lambda source: source)
     monkeypatch.setattr(
-        calendar_monitor.calendar_events, "sync", lambda src, uid: synced.append((src, uid))
+        calendar_monitor.calendar_events,
+        "sync",
+        lambda src, uid, _source_id, has_row: synced.append((src, uid)),
     )
 
     calendar_monitor._poll_calendar()

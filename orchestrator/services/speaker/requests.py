@@ -15,10 +15,13 @@ All comparisons of time use the database clock.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import re
 import time
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from typing import Literal
@@ -27,8 +30,10 @@ import permissions
 from models.notifications import ChannelId
 from models.notifications import NotificationType
 from models.notifications import TypedNotification
+from models.speaker import SpeakerRequestDevice
 from models.speaker import SpeakerRequestView
 from services.house import ha_write
+from services.house import steps
 from services.house.errors import HouseBusy
 from services.house.errors import HouseNotConnected
 from services.house.errors import HouseReadError
@@ -39,6 +44,7 @@ from services.notifications import dispatcher
 from services.speaker import ACTION_REQUEST_TTL_SEC
 from services.speaker import ACTION_REQUESTS_PER_HOUR
 from services.speaker import SAY_NOT_DONE
+from services.speaker import activity
 from services.speaker import settings as speaker_settings
 
 import config
@@ -50,6 +56,8 @@ if TYPE_CHECKING:
 _log = logging.getLogger(__name__)
 
 PURGE_BATCH = 500
+MAX_ACTION_WORDS = 200  # the column's limit
+_ENTITY_ID = re.compile(r"[a-z_]+\.[a-z0-9_]+")  # a domain has no digits: "21.5" is a number
 TITLE = "Lumogis"
 BODY_ACTION = "A speaker asked to do something. Open Lumogis to approve it."
 TEXT_KEEP_HOURS = 24  # utterance text is cleared this long after a request ends
@@ -101,7 +109,11 @@ def _recent(kind: str, token_id: str) -> int:
 
 
 def _notify(request_id: str, cands: list[str], body: str) -> int:
-    """Emit one push per candidate; the count whose Web Push entry says delivered (queued)."""
+    """Emit one push per candidate; the count whose Web Push entry says delivered.
+
+    Delivered means queued: Apple also takes pushes for a Home Screen app that was deleted, so
+    this never proves that a phone got one.
+    """
     reached = 0
     for uid in cands:
         try:
@@ -135,8 +147,38 @@ def _finish_create(request_id: str, cands: list[str], body: str) -> RequestOutco
     return RequestOutcome(request_id, "open", reached, None)
 
 
+def _args_hash(calls: Sequence[CallSpec]) -> str:
+    blob = json.dumps(
+        [_as_stored(c) for c in calls], sort_keys=True, separators=(",", ":"), default=str
+    )
+    return hashlib.sha256(blob.encode()).hexdigest()
+
+
+def _as_stored(spec: CallSpec) -> dict:
+    return {
+        "domain": spec.domain,
+        "service": spec.service,
+        "entity_ids": list(spec.entity_ids),
+        "data": dict(spec.data),
+    }
+
+
+def _fit(words: str, total: int) -> str:
+    """``action_words`` holds 200 characters: cut at a device, never inside an id."""
+    if len(words) <= MAX_ACTION_WORDS:
+        return words
+    head = words[: MAX_ACTION_WORDS - 20].rsplit(", ", 1)[0]
+    return f"{head} and {total - len(_ENTITY_ID.findall(head))} more"
+
+
 def create_action(
-    spec: CallSpec, words: str, ctx: SpeakerTurnContext, *, utterance: str | None, reason: str
+    work: ha_write.Work,
+    words: str,
+    ctx: SpeakerTurnContext,
+    *,
+    utterance: str | None,
+    reason: str,
+    action: str,
 ) -> RequestOutcome:
     """Record an action for approval on an admin's phone. ``utterance`` is ``None`` for an
     identified member's turn: every admin can read the card, so it names the command only."""
@@ -145,20 +187,21 @@ def create_action(
     cands = candidates()
     if not cands:
         return RequestOutcome(None, "not_created", 0, "nobody")
-    action = {
-        "domain": spec.domain,
-        "service": spec.service,
-        "entity_ids": list(spec.entity_ids),
-        "data": dict(spec.data),
+    calls = [c.spec for c in work.checked]
+    stored = {
+        "calls": [_as_stored(c) for c in calls],
+        "names": dict(work.names),
+        "left_out": [x.entity_id for x in work.left_out if x.entity_id],
+        "action": action,
     }
     row = config.get_metadata_store().fetch_one(
         "INSERT INTO speaker_requests (kind, action, args_hash, action_words, utterance, reason, "
         "token_id, satellite_id, area_id, candidates, expires_at) VALUES ('action', %s::jsonb, "
         "%s, %s, %s, %s, %s::uuid, %s, %s, %s, now() + make_interval(secs => %s)) RETURNING id",
         (
-            json.dumps(action),
-            spec.args_hash,
-            words[:200],
+            json.dumps(stored),
+            _args_hash(calls),
+            _fit(words, sum(len(c.entity_ids) for c in calls)),
             utterance[:300] if utterance else None,
             reason,
             ctx.token_id,
@@ -206,11 +249,47 @@ def open_for(user_id: str) -> list[dict]:
     )
 
 
-def _speaker_label(row: dict) -> str:
-    sp = speaker_settings.get_speaker(row["satellite_id"]) if row["satellite_id"] else None
-    return (sp.label if sp and sp.label else None) or (
-        (row["area_id"] or "").replace("_", " ").title() or "Home"
-    )
+@dataclass(frozen=True)
+class _Stored:
+    """A request's ``action`` column."""
+
+    calls: tuple[CallSpec, ...]
+    names: dict[str, str]
+    left_out: tuple[str, ...]
+    action: str
+
+
+def _stored(row: dict) -> _Stored | None:
+    """``None`` for a row that is not in this shape: nothing of it is run."""
+    try:
+        action = row["action"]
+        if isinstance(action, str):
+            action = json.loads(action)
+        calls = tuple(
+            CallSpec(c["domain"], c["service"], tuple(c["entity_ids"]), dict(c.get("data") or {}))
+            for c in action["calls"]
+        )
+        names = {str(k): str(v) for k, v in action["names"].items()}
+        left_out = tuple(str(i) for i in action["left_out"])
+        return _Stored(calls, names, left_out, str(action["action"])) if calls else None
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None
+
+
+def _devices(stored: _Stored | None) -> list[SpeakerRequestDevice]:
+    """Every device with what happens to it. The id stays beside the friendly name, which alone
+    can mislead."""
+    out = []
+    for call in stored.calls if stored else ():
+        for entity_id in call.entity_ids:
+            name = activity.clean_text(stored.names.get(entity_id, ""))
+            out.append(
+                SpeakerRequestDevice(
+                    name=f"{name} ({entity_id})" if name else entity_id,
+                    change=ha_write.change_for(call),
+                )
+            )
+    return out
 
 
 def get_for_member(request_id: str, user_id: str) -> SpeakerRequestView | None:
@@ -226,9 +305,10 @@ def get_for_member(request_id: str, user_id: str) -> SpeakerRequestView | None:
         kind="action",
         state=state,
         action_words=row["action_words"] if is_open else None,
+        devices=_devices(_stored(row)) if is_open else [],
         utterance=row["utterance"] if is_open else None,
         reason=row["reason"],
-        speaker_label=_speaker_label(row),
+        speaker_label=speaker_settings.speaker_label(row["satellite_id"], row["area_id"]),
         created_at=row["created_at"],
         expires_at=row["expires_at"],
     )
@@ -276,23 +356,8 @@ def _fail_open_row(request_id: str) -> None:
     )
 
 
-def _spec_of(row: dict) -> CallSpec | None:
-    action = row["action"]
-    if isinstance(action, str):
-        action = json.loads(action)
-    try:
-        return CallSpec(
-            action["domain"],
-            action["service"],
-            tuple(action["entity_ids"]),
-            dict(action.get("data") or {}),
-        )
-    except (KeyError, TypeError, ValueError):
-        return None
-
-
 def approve(request_id: str, user_id: str) -> Acted:
-    """Approve an action request: re-check, claim, post once (in that order)."""
+    """Approve an action request: re-check every call, claim, post once (in that order)."""
     from services.house.connection import house_available
 
     row = _row_for(request_id, user_id)
@@ -306,14 +371,16 @@ def approve(request_id: str, user_id: str) -> Acted:
         )
     if row["past"]:
         return Acted(409, {"error": "expired"})
-    spec = _spec_of(row)
-    if spec is None or spec.args_hash != row["args_hash"]:
+    stored = _stored(row)
+    if stored is None or _args_hash(stored.calls) != row["args_hash"]:
         _fail_open_row(request_id)
         return Acted(409, {"error": "tampered"})
     if not house_available():
         return Acted(409, {"error": "house_off"})
     try:
-        checked = ha_write.recheck(spec, deadline=time.monotonic() + 10)
+        checked = ha_write.recheck_all(
+            stored.calls, step=stored.action in steps.RELATIVE, deadline=time.monotonic() + 10
+        )
     except (HouseBusy, HouseNotConnected, HouseReadError, HouseWriteError):
         return Acted(502, {"error": "house_write_failed"})
     if isinstance(checked, Refusal):
@@ -321,7 +388,7 @@ def approve(request_id: str, user_id: str) -> Acted:
         return Acted(409, {"error": checked.reason, "words": ha_write.refusal_words(checked)})
     # Known gap: recheck, claim and post do not share one write slot (`act` holds one), so a
     # concurrent speaker command can land in the few ms between them. The claim is the only
-    # thing that stops a double run; the post itself is a single service call.
+    # thing that stops a double run.
     ms = config.get_metadata_store()
     won = ms.fetch_one(
         "UPDATE speaker_requests SET state = 'claimed', claimed_by = %s, claimed_at = now(), "
@@ -339,11 +406,27 @@ def approve(request_id: str, user_id: str) -> Acted:
         if not allowed:
             final = "failed"
             return Acted(409, {"error": "off_limits"})
-        ha_write.post_service(checked, deadline=time.monotonic() + 10)
-        final = "done"
-        return Acted(200, {"done": True, "words": f"Done: {ha_write.words_for(spec, past=True)}."})
-    except HouseWriteError as exc:
-        code = getattr(exc, "code", None)
+        ran = ha_write.run_calls(checked.checked, deadline=time.monotonic() + 10)
+        skipped = checked.left_out  # off or offline since it was asked
+        activity.record_ran(
+            action=stored.action,
+            satellite_id=row["satellite_id"],
+            area_id=row["area_id"],
+            calls=stored.calls,
+            done=ran.done,
+            failed=ran.failed,
+            unsure=ran.unsure,
+            left_out=(*stored.left_out, *(x.entity_id for x in skipped)),
+            names=stored.names,
+            approved=True,
+        )
+        if ran.done:
+            final = "done"
+            body = {"done": True, "words": ha_write.report(stored.calls, ran, skipped)}
+            if ran.failed or ran.unsure or skipped:
+                body["partial"] = True
+            return Acted(200, body)
+        code = ran.error.code if ran.error else None
         if code == "rejected":
             final = "failed"
             return Acted(502, {"error": "house_rejected"})
@@ -353,7 +436,8 @@ def approve(request_id: str, user_id: str) -> Acted:
             return Acted(502, {"error": "house_write_unknown"})
         # NOTE: "unreachable" also covers a 5xx or a dropped connection after the request was
         # sent, so a retry may repeat a call Home Assistant ran. Accepted: every service in
-        # off_limits.ALLOWED sets a state (no toggle), so running it twice changes nothing.
+        # off_limits.ALLOWED sets a state (no toggle), and a step is stored as the value it
+        # came to, so running it twice changes nothing.
         return Acted(502, {"error": "house_write_failed"})
     except Exception as exc:  # noqa: BLE001 - HouseBusy, a DB error: retryable until it expires
         _log.warning("speaker approve failed: %s", type(exc).__name__)

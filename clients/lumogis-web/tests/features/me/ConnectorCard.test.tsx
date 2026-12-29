@@ -484,6 +484,23 @@ describe("ConnectorCard — the four surfaces", () => {
     expect(await screen.findAllByRole("listitem")).not.toHaveLength(0);
   });
 
+  it("offers the old calendar login only to someone who saved one", async () => {
+    const registry = [
+      { id: "paperless", description: "", fields: PAPERLESS_FIELDS },
+      { id: "caldav", description: "", fields: PAPERLESS_FIELDS },
+      { id: "calendar", description: "", fields: [] },
+    ];
+    mount({ registry, rows: [configuredRow()] });
+    await screen.findByRole("heading", { name: /^Paperless documents/ });
+    expect(screen.queryByRole("heading", { name: /^Calendar/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: /^calendar/ })).not.toBeInTheDocument();
+    cleanup();
+
+    mount({ registry, rows: [{ ...configuredRow(), connector: "caldav" }] });
+    await screen.findByRole("heading", { name: /^Calendar/ });
+    expect(screen.getByText(/now added under Settings, Calendar/)).toBeInTheDocument();
+  });
+
   it("the card issues exactly two list requests, not one per connector", async () => {
     // Registry + credentials. A per-card query for anything would be one
     // request per connector — the LUM-744 pattern this codebase has already
@@ -496,7 +513,7 @@ describe("ConnectorCard — the four surfaces", () => {
       ],
       rows: [configuredRow()],
     });
-    await screen.findByRole("heading", { name: /^Calendar/ });
+    await screen.findByRole("heading", { name: /^Paperless documents/ });
 
     const gets = calls.filter((c) => c.method === "GET" && !c.url.includes("/api/v1/auth/me"));
     expect(gets.map((g) => g.url).sort()).toHaveLength(2);

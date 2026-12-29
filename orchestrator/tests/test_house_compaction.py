@@ -8,6 +8,7 @@ from datetime import timedelta
 from datetime import timezone
 from zoneinfo import ZoneInfo
 
+import pytest
 from services.context_budget import estimate_tokens
 from services.house import compaction as tl
 from services.house import names
@@ -359,3 +360,53 @@ def test_multi_day_window_prefixes_the_day():
         tl.compact(build(FIXTURE_LOGBOOK[:1], window=wide), window=wide, cameras="connected")
     )
     assert lines == ["Tue 22:38 Garage door opener: turned on"]
+
+
+# --- the event a burst stands for (camera pictures in chat) -------------------------------
+
+
+def _burst(*specs):
+    """One burst of ``len(specs)`` person events a minute apart, ids ``e0``, ``e1``, …"""
+    return [
+        ev("front_door", "person", at(1, 2, i), id=f"e{i}", **extra)
+        for i, extra in enumerate(specs)
+    ]
+
+
+def _burst_id(*specs):
+    items = build(events=_burst(*specs))
+    assert len(items) == 1 and items[0].count == len(specs)
+    return items[0].frigate_id
+
+
+def test_a_burst_carries_the_id_of_its_best_scored_event():
+    top = lambda s: {"data": {"top_score": s}}  # noqa: E731
+    assert _burst_id(top(0.6), top(0.9), top(0.7)) == "e1"
+    assert _burst_id(top(0.9), top(0.9), top(0.5)) == "e1"  # a tie goes to the latest
+    assert _burst_id({**top(0.9), "has_snapshot": False}, top(0.2)) == "e1"
+
+
+def test_a_burst_with_odd_scores_never_fails_the_timeline():
+    odd = [{}, {"data": None}, {"data": {"top_score": None}}, {"data": {"top_score": "0.99"}}]
+    assert _burst_id(*odd) == "e3"  # all count as 0, so the latest
+    assert _burst_id(*odd, {"data": {"top_score": 0.1}}) == "e4"
+
+
+def test_render_carries_no_event_id():
+    events = [*_burst({}, {}), ev("driveway", "car", at(0, 22, 0), id="solo-car-id")]
+    result = tl.compact(build(events=events), window=WINDOW, cameras="connected")
+    assert [i.frigate_id for i in result.items] == ["solo-car-id", "e1"]
+    text = tl.render(result)
+    assert "solo-car-id" not in text and "e1" not in text
+
+
+@pytest.mark.parametrize("score", [10**400, True, float("nan")], ids=["huge", "true", "nan"])
+def test_a_score_that_is_no_number_counts_as_zero(score):
+    def burst(first_score):
+        return [
+            {"id": "first", "start_time": 1.0, "data": {"top_score": first_score}},
+            {"id": "odd", "start_time": 2.0, "data": {"top_score": score}},
+        ]
+
+    assert tl._picture_id(burst(0.5)) == "first"
+    assert tl._picture_id(burst(0.0)) == "odd"  # level with 0, and later

@@ -21,8 +21,11 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "../../components/ui/alert-dialog";
+import { useConfirm } from "../../components/page/ConfirmDialog";
 import { Button } from "../../components/ui/button";
 import { discardOutboxItem, listDeviceNotes, syncDeviceNotes } from "../../pwa/captureOutbox";
+import { LEAVE_UNSAVED, hasMemoryOnly, isStoring, mayLoseMedia, settleStoring } from "../capture/memoryOnlyNotes";
+import { holdOpenNotes } from "../capture/noteAutosave";
 import { NOTES_LIST_KEY } from "../capture/useNotesList";
 import { SignOutRequestContext } from "./signOutRequest";
 
@@ -61,20 +64,48 @@ export function SignOutGuard({ children }: { children: ReactNode }): JSX.Element
   // Cancel during a sync: the upload may finish, but it no longer signs the member out.
   const run = useRef(0);
   const ownerId = user?.id ?? null;
+  const { confirm, dialog } = useConfirm();
+
+  // A second press while a photo is still being stored does nothing.
+  const waiting = useRef(false);
 
   const request = useCallback((): void => {
     void (async () => {
-      const waiting = ownerId === null ? [] : await waitingIds(ownerId);
-      if (waiting.length === 0) {
+      // LUM-1191: a photo or recording an open note could not keep is lost with the session.
+      if (mayLoseMedia()) {
+        if (waiting.current) return;
+        waiting.current = true;
+        try {
+          await settleStoring();
+        } finally {
+          waiting.current = false;
+        }
+        // Still storing after the wait counts as at risk.
+        if (
+          (hasMemoryOnly() || isStoring()) &&
+          !(await confirm({
+            ...LEAVE_UNSAVED,
+            title: "Sign out without saving?",
+            description:
+              "A photo or recording couldn't be kept on this device. If you sign out now, it is lost. You can download it first.",
+            confirmLabel: "Sign out",
+            cancelLabel: "Cancel",
+          }))
+        ) {
+          return;
+        }
+      }
+      const unsent = ownerId === null ? [] : await waitingIds(ownerId);
+      if (unsent.length === 0) {
         await logout();
         return;
       }
-      setIds(waiting);
+      setIds(unsent);
       setProblem(null);
       setBusy(null);
       setOpen(true);
     })();
-  }, [ownerId, logout]);
+  }, [confirm, ownerId, logout]);
 
   const close = (): void => {
     run.current += 1;
@@ -123,12 +154,26 @@ export function SignOutGuard({ children }: { children: ReactNode }): JSX.Element
     const mine = ++run.current;
     setBusy("discard");
     setProblem(null);
-    const ok = await discardAll(ids, ownerId);
-    if (mine !== run.current) return;
-    if (!ok) {
-      setBusy(null);
-      setProblem("Lumogis couldn't discard everything on this device. Try again.");
-      return;
+    // A note open in this tab would otherwise write its words back, and upload them.
+    const notes = await holdOpenNotes(ids);
+    let deleting = false;
+    let discarded = false;
+    try {
+      // Cancelled while the notes came to rest: nothing is discarded.
+      if (mine !== run.current) return;
+      deleting = true;
+      const ok = await discardAll(ids, ownerId);
+      if (mine !== run.current) return;
+      if (!ok) {
+        setBusy(null);
+        setProblem("Lumogis couldn't discard everything on this device. Try again.");
+        return;
+      }
+      discarded = true;
+    } finally {
+      // Nobody is signed out and the note is still on the screen: it goes on saving.
+      if (discarded) notes.drop();
+      else notes.release({ rewrite: deleting });
     }
     close();
     await logout();
@@ -140,6 +185,7 @@ export function SignOutGuard({ children }: { children: ReactNode }): JSX.Element
   return (
     <SignOutRequestContext.Provider value={request}>
       {children}
+      {dialog}
       <AlertDialog open={open} onOpenChange={(next) => (next ? undefined : close())}>
         <AlertDialogContent>
           <AlertDialogHeader>

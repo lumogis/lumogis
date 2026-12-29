@@ -45,15 +45,19 @@ class DefaultModelError(ValueError):
         self.reason = reason
 
 
+def read_stored_default() -> str | None:
+    """The stored value as it is; ``None`` when unset. Raises when the store fails."""
+    value = (get_setting(SETTING_KEY, config.get_metadata_store()) or "").strip()
+    return value or None  # an empty stored value is "unset"
+
+
 def _stored_default() -> str | None:
     try:
-        value = get_setting(SETTING_KEY, config.get_metadata_store())
+        return read_stored_default()
     except Exception as exc:  # noqa: BLE001 - callers fall back; say why once per read
         # Type name only: store errors can carry SQL or parameters in the message.
         _log.warning("default_model: household default unreadable — %s", type(exc).__name__)
         return None
-    value = (value or "").strip()
-    return value or None  # an empty stored value is "unset"
 
 
 def _current_name(stored: str | None, all_models: dict) -> str | None:
@@ -170,7 +174,9 @@ def stored_default_names_ollama_model(tag: str, all_models: dict | None = None) 
             all_models = config.get_all_models_config()
         except Exception:
             return None
-    cfg = all_models.get(_current_name(stored, all_models)) or {}
+    name = _current_name(stored, all_models)
+    # The standard is not listed once the home stopped using it, but its tag is still its.
+    cfg = all_models.get(name) or config._load_models_yaml().get(name) or {}
     model = cfg.get("model")
     return stored if isinstance(model, str) and same_tag(model, tag) else None
 

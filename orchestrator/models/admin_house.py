@@ -77,6 +77,28 @@ class FrigatePublic(BaseModel):
     updated_at: datetime | None = None
 
 
+class HomeAssistantSpeech(BaseModel):
+    """Talk's use of Home Assistant's speech recognition (LUM-1216)."""
+
+    enabled: bool = False
+    # ``None`` when Home Assistant is not connected or off.
+    state: (
+        Literal[
+            "ready",
+            "none",
+            "online_only",
+            "remote",
+            "unreadable",
+            "paused",
+            "stt_off",
+            "other_language",
+        ]
+        | None
+    ) = None
+    assistant: str | None = None
+    language: str | None = None
+
+
 class HousePublic(BaseModel):
     home_assistant: HomeAssistantPublic
     frigate: FrigatePublic
@@ -85,6 +107,7 @@ class HousePublic(BaseModel):
     speakers_model_reason: Literal["no_local_model", "no_tool_support"] | None = None
     speakers_need_sign_in: bool = False
     rooms_level: Literal["full", "entities_only", "none"] | None = None
+    speech: HomeAssistantSpeech = Field(default_factory=HomeAssistantSpeech)
 
 
 class HouseTestResult(BaseModel):

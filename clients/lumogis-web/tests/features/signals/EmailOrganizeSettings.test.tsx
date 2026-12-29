@@ -70,6 +70,21 @@ describe("EmailOrganizeSettings", () => {
     vi.restoreAllMocks();
   });
 
+  const NEEDS = /needs an AI model on this computer/;
+
+  it("says so when Core has no model to sort with (LUM-1224)", async () => {
+    renderView(baseFetch(undefined, () => ({ ...OFF, no_model: true })), true);
+    expect(await screen.findByText(NEEDS)).toBeInTheDocument();
+  });
+
+  it("says nothing when Core has one", async () => {
+    const fetchImpl = baseFetch(undefined, () => ({ ...OFF, no_model: false }));
+    renderView(fetchImpl, true);
+    await waitFor(() => expect(vi.mocked(fetchImpl).mock.calls.some((c) => String(c[0]).endsWith("/organize"))).toBe(true));
+    await act(async () => {});
+    expect(screen.queryByText(NEEDS)).toBeNull();
+  });
+
   it("shows the label caveat on a non-Gmail provider once label is on", async () => {
     renderView(baseFetch(), false);
     await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeEnabled());

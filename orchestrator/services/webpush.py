@@ -87,10 +87,10 @@ def build_web_push_payload(template: WebPushTemplate, url: str | None = None) ->
 
 
 def build_safe_push_json_from_dict(obj: dict[str, Any]) -> str:
-    """Serialize only title/body/url keys (defensive). Used by tests."""
-    allowed = {"title", "body", "url"}
+    """Serialize only title/body/url and an optional tag (defensive). Used by tests."""
+    allowed = {"title", "body", "url", "tag"}
     if set(obj.keys()) - allowed:
-        raise ValueError("webpush payload may only contain title, body, url")
+        raise ValueError("webpush payload may only contain title, body, url, tag")
     for k in ("title", "body", "url"):
         if k not in obj:
             raise ValueError(f"webpush payload missing {k}")
@@ -98,10 +98,13 @@ def build_safe_push_json_from_dict(obj: dict[str, Any]) -> str:
         raise TypeError("title and body must be str")
     if not isinstance(obj["url"], str):
         raise TypeError("url must be str")
-    return json.dumps(
-        {"title": obj["title"], "body": obj["body"], "url": obj["url"]},
-        ensure_ascii=False,
-    )
+    payload = {"title": obj["title"], "body": obj["body"], "url": obj["url"]}
+    if "tag" in obj:
+        tag = obj["tag"]
+        if not isinstance(tag, str) or len(tag) > 64:  # the service worker's limit
+            raise ValueError("tag must be a str of at most 64 characters")
+        payload["tag"] = tag
+    return json.dumps(payload, ensure_ascii=False)
 
 
 def vapid_send_configured() -> bool:
@@ -256,6 +259,11 @@ def _list_subscriptions_for_user(user_id: str) -> list[dict[str, Any]]:
     return list(rows) if rows else []
 
 
+def has_subscription(user_id: str) -> bool:
+    """Whether any browser or phone of ``user_id`` is subscribed."""
+    return bool(_list_subscriptions_for_user(user_id))
+
+
 def send_templates_to_user(
     user_id: str,
     template: WebPushTemplate,
@@ -312,6 +320,7 @@ def send_dynamic_to_user(
     *,
     require_notify_on_signals: bool = True,
     async_send: bool = False,
+    tag: str | None = None,
 ) -> WebPushSendResult:
     """Fan out a **dynamic-body** push (title/body/url) to ``user_id``'s subscriptions.
 
@@ -320,8 +329,9 @@ def send_dynamic_to_user(
     (needs-you / morning brief) and by ``privacy_weekly`` (LUM-1038: two counts, never
     gated on the email opt-in; see ``web_push_channel._UNGATED_DYNAMIC_TYPES``).
     Serialization goes through the same :func:`build_safe_push_json_from_dict` choke
-    point (``{title, body, url}`` allowlist only), so nothing beyond those three keys can
-    reach the wire.
+    point (``{title, body, url, tag}`` allowlist only), so nothing beyond those keys can
+    reach the wire. ``tag`` (LUM-1143) is left out when not given; a browser replaces an
+    earlier notification with the same tag, without a sound.
 
     When ``require_notify_on_signals`` (the default), only subscriptions with
     ``notify_on_signals = TRUE`` are targeted — the explicit opt-in gate for
@@ -344,7 +354,10 @@ def send_dynamic_to_user(
     if not vapid_send_configured():
         return WebPushSendResult(disabled_reason="webpush_vapid_incomplete")
 
-    payload_json = build_safe_push_json_from_dict({"title": title, "body": body, "url": url})
+    push = {"title": title, "body": body, "url": url}
+    if tag is not None:
+        push["tag"] = tag
+    payload_json = build_safe_push_json_from_dict(push)
     rows = _list_subscriptions_for_user(user_id)
     if require_notify_on_signals:
         rows = [r for r in rows if bool(r.get("notify_on_signals"))]

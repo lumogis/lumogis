@@ -47,6 +47,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -69,7 +70,7 @@ import { useConfirm } from "../../components/page/ConfirmDialog";
 import { describeError } from "../../copy/errors";
 import { help } from "../../copy/help";
 import { useShellState } from "../../api/meShell";
-import { ArrowDown, FolderOpen, Globe, TriangleAlert, X } from "lucide-react";
+import { ArrowDown, BookOpenText, FolderOpen, Globe, TriangleAlert, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { AnswerText } from "./AnswerText";
 import { stripMarkdown } from "./markdownTokens";
@@ -113,8 +114,12 @@ import {
   AlertDialogTitle,
 } from "../../components/ui/alert-dialog";
 import { AnswerLine } from "./AnswerLine";
+import { CameraPictures } from "./CameraPictures";
+import { picturesOf } from "./picturesOf";
 import { ThinkingBlock } from "./ThinkingBlock";
 import { AnswerFooter } from "./AnswerFooter";
+import { FactsUsed } from "./FactsUsed";
+import type { UsedFact } from "../../api/facts";
 import { LongChatNotice } from "./LongChatNotice";
 import { WeeklyOnlineLine } from "./WeeklyOnlineLine";
 import { answerRanWrite, longChatState, modelLabel, routeText, worseState, type LongChatState } from "./answerMeta";
@@ -126,6 +131,7 @@ import { chatHref } from "./useChatSearch";
 import { ChatsDrawer } from "./ChatsDrawer";
 import { LibraryPicker } from "./LibraryPicker";
 import { ProjectChatLabel } from "../projects/ProjectChatLabel";
+import { ArchivedChatLine } from "./ArchivedChatLine";
 import { LIBRARY_PICKER_TITLE } from "../projects/copy";
 import { useChatKeyboard } from "./useChatKeyboard";
 import { ChatIdleTimeout, createStreamWatchdog } from "./streamWatchdog";
@@ -134,6 +140,7 @@ import {
   EMPTY_ANSWER_COPY,
   IDLE_TIMEOUT_COPY,
   MESSAGE_NOT_FOUND_COPY,
+  STALE_HISTORY_COPY,
   STILL_WORKING_COPY,
   chatFailureCopy,
   humaniseChatError,
@@ -142,6 +149,7 @@ import {
 } from "./chatErrors";
 import { AttachmentChips } from "./attachments/AttachmentChips";
 import {
+  alreadySentRemoved,
   BLIND_MODEL_HINT,
   CANCEL_LABEL,
   DROP_TO_ATTACH,
@@ -156,11 +164,12 @@ import { useChatAttachments, type AttachmentChip } from "./attachments/useChatAt
 import { useChatDropZone } from "./attachments/useChatDropZone";
 import { useIngestLimits } from "./attachments/useIngestLimits";
 import { ChatHome } from "./ChatHome";
-import { ModelChip } from "./ModelChip";
+import { AUTO_ONLINE_ONLY_HINT, ModelChip } from "./ModelChip";
 import { withCleanedModels } from "./cleaned/cleanedModels";
 import { sendRefusedCopy } from "./cleaned/cleanedWords";
 import { OnlinePreviewDialog } from "./cleaned/OnlinePreviewDialog";
 import { SentTextDialog } from "./cleaned/SentTextDialog";
+import { ChatFactOffers, FactOffersLine } from "../_shared/FactOffers";
 import { PersonalInstructionsHint } from "../_shared/PersonalInstructionsHint";
 import { PrivacyBlockedHint } from "../_shared/PrivacyBlockedHint";
 import { catalogHasPrivacyBlock } from "../_shared/privacyBlockCopy";
@@ -174,6 +183,7 @@ import { ModelDownloadStatus } from "../setup/ModelDownloadStatus";
 import { useModelDownload } from "../setup/useModelDownload";
 import { pageDocs } from "../../copy/helpDocs";
 import type { ChatMessageDTO, ChatRole, ChatRoute, EntryRef, MessageStep } from "../../api/chat";
+import { ANSWERED_BY_CORE, type ChatProposal, type ChatReminderCard } from "../../api/chat";
 import type { MessageAttachment } from "../../api/chatAttachments";
 import { sendCleaned, type ApprovedText, type CleanedAsk } from "../../api/cleanedChat";
 import { ApiError, type ApiClient } from "../../api/client";
@@ -185,34 +195,47 @@ import {
   requestChatSummary,
   setMessageRating,
   switchBranch,
+  type ActiveResearch,
+  type ActiveSearch,
   type ConversationDetail,
   type ConversationMessage,
 } from "../../api/conversations";
 import { AUTO_MODEL_ID, isAutoModel, type ModelDescriptor, type ModelsResponse } from "../../api/models";
 import {
+  DRAFT_MAX_CHARS,
   deleteDraft,
   getDraft,
   makeChatDraftKey,
+  prependDraft,
   setDraft,
 } from "../../pwa/drafts";
 import { useOnlineStatus } from "../../pwa/useOnlineStatus";
 import { consumeChatStream } from "./ChatStream";
+import { ReminderCard } from "../reminders/ReminderCard";
+import { ProposalCard } from "./ProposalCard";
+import { MarketSearchLine } from "./MarketSearchLine";
+import { ResearchLine } from "./ResearchLine";
 import { sourceItems, webSourceItems, type SourceItem } from "./sourceNames";
 import { ChatListPanel } from "./ConversationSidebar";
 import {
   afterMessageIdFor,
+  answerResearched,
   answerSearchedWeb,
   buildChatTurnBody,
   buildWireMessages,
   classifySendFailure,
   isFinalStatus,
+  neverSaved,
   regenerateTarget,
+  savedAfterAll,
   visibleSavedRows,
+  withSavedIds,
   type InFlightTurn,
   type ReplaceTarget,
 } from "./chatTurn";
 import { wireHistory } from "./temporaryThread";
 import { uploadLegacyThreads } from "./legacyThreadUpload";
+import { lookForTurn, type TurnLook } from "./lookForTurn";
 import {
   getLastOpenConversationId,
   invalidateConversation,
@@ -223,13 +246,16 @@ import {
 } from "./useConversations";
 import { randomUuid } from "../../util/uuid";
 
-const DEFAULT_MODEL = "claude";
+// Before the model list has loaded: never an online model by name.
+const DEFAULT_MODEL = AUTO_MODEL_ID;
 
 // The error copy moved to chatErrors.ts (LUM-1015); these stay importable from here.
 export { CHAT_DELETED_COPY, STALE_HISTORY_COPY, humaniseChatError } from "./chatErrors";
 const CONTINUE_QUESTION = "Continue";
 const FAILED_ANSWER_COPY = "This answer could not be completed.";
 const STOPPED_COPY = "Stopped";
+/** LUM-1191: under a stopped or failed answer whose action was started and never reported back. */
+const ACTION_STARTED_COPY = "An action may already have run. Check before you ask again.";
 
 /** Router state a navigation to `/chat` may carry. */
 interface ChatLocationState extends Partial<ChatPrefillState> {
@@ -288,6 +314,10 @@ interface DisplayMessage {
   thinking?: string;
   /** LUM-1013: what the answer did (documents searched, tools used). */
   steps: MessageStep[];
+  /** LUM-1191: an action was started and never reported back (temporary chat). */
+  actionStarted?: boolean;
+  /** LUM-1191: still looking whether Core saved the question; no Retry meanwhile. */
+  looking?: boolean;
   /** LUM-1013: the model that wrote an answer; null when unknown. */
   model: string | null;
   /** LUM-1014: ids of this message and its versions (saved rows only), and whether they differ. */
@@ -299,11 +329,25 @@ interface DisplayMessage {
   route: ChatRoute | null;
   /** LUM-1037: names Core found in an answer; linked once the answer is final. */
   entryRefs: EntryRef[];
+  /** LUM-1222: the facts an answer used. */
+  factRefs?: UsedFact[];
+  /** LUM-1143: the reminder card under the answer, while the page remembers it. */
+  reminder?: ChatReminderCard;
+  /** LUM-1212: something prepared that waits for a press. */
+  proposal?: ChatProposal | null;
+  /** LUM-1211: the marketplace search this answer still waits for. */
+  search?: ActiveSearch | null;
+  /** LUM-48: the research run this answer still waits for. */
+  research?: ActiveResearch | null;
 }
 
 const NOT_SAVED = { kind: "inflight", messageId: null, seq: null, cutOff: false, unsent: false, rating: null } as const;
 
-function savedToDisplay(m: ConversationMessage, notes: Record<string, string[]>): DisplayMessage {
+function savedToDisplay(
+  m: ConversationMessage,
+  notes: Record<string, string[]>,
+  reminders: Record<string, ChatReminderCard>,
+): DisplayMessage {
   return {
     id: m.message_id,
     role: m.role,
@@ -319,6 +363,10 @@ function savedToDisplay(m: ConversationMessage, notes: Record<string, string[]>)
     unsent: false,
     attachments: m.role === "user" ? (m.attachments ?? undefined) : undefined,
     notes: notes[m.message_id],
+    reminder: reminders[m.message_id],
+    proposal: m.proposal,
+    search: m.role === "assistant" ? m.search : null,
+    research: m.role === "assistant" ? m.research : null,
     thinking: m.thinking ?? undefined,
     steps: m.steps ?? [],
     model: m.model,
@@ -327,6 +375,7 @@ function savedToDisplay(m: ConversationMessage, notes: Record<string, string[]>)
     rating: m.rating ?? null,
     route: m.role === "assistant" ? (m.route ?? null) : null,
     entryRefs: m.role === "assistant" ? (m.entity_refs ?? []) : [],
+    factRefs: m.role === "assistant" ? (m.fact_refs ?? []) : [],
   };
 }
 
@@ -365,11 +414,16 @@ function turnToDisplay(t: InFlightTurn, notes: Record<string, string[]>): Displa
       messageId: t.assistantMessageId,
       cutOff: t.cutOff === true && t.state === "complete",
       notes: t.assistantMessageId !== null ? notes[t.assistantMessageId] : undefined,
+      reminder: t.reminder,
+      proposal: t.proposal,
       thinking: t.thinking,
       steps: t.steps ?? [],
+      actionStarted: t.actionStarted,
+      looking: t.looking,
       model: t.model ?? null,
       route: t.route ?? null,
       entryRefs: t.entryRefs ?? [],
+      factRefs: t.factRefs,
     },
   ];
 }
@@ -378,8 +432,13 @@ const NO_TURNS: InFlightTurn[] = [];
 
 /** LUM-56: the pending text of a turn sent with web search, until the first chunk arrives. */
 const SEARCHING_THE_WEB = "Searching the web…";
+// Lines that leave the screen while you type on a phone (tokens.css).
+const STEPS_ASIDE = "lumogis-steps-aside flex flex-col gap-2 empty:hidden";
 /** The short form of `help.chat.webSearch`, under the "Search the web" row of the + menu. */
 const WEB_SEARCH_ROW_DESCRIPTION = "Sends a few words from your message to public search engines.";
+/** LUM-48: under the "Deep research" row of the + menu. */
+const RESEARCH_ROW_DESCRIPTION = "Reads several web pages and writes a report. Takes a few minutes.";
+const RESEARCH_NO_FILES = "Deep research works without files. Remove the file, or switch deep research off.";
 /** The labels Core gives a web step that did not run because web search is off for this member. */
 const WEB_OFF_LABELS = ["Web search is off", "Web search is off at your privacy level"];
 
@@ -403,6 +462,10 @@ interface SendOptions {
   force?: boolean;
   /** LUM-56: send `web_search: true`. Callers decide (a tapped suggestion never does). */
   webSearch?: boolean;
+  /** LUM-1211: send `stay_home: true` ("Answer at home"). */
+  stayHome?: boolean;
+  /** LUM-48: send `research: true`; web search is left out then. */
+  research?: boolean;
   /** LUM-1017: the files and photos on this question (ready, or the original message's on a resend). */
   attachments?: MessageAttachment[];
   /**
@@ -456,7 +519,8 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
   const online = useOnlineStatus();
   const serviceHealth = useServiceHealth(client);
   const refreshHealth = serviceHealth.refresh;
-  const { models, defaultModelId, autoCanGoOnline, cleanedModelIds, modelError, refreshModels } = useModelCatalog(client);
+  const { models, defaultModelId, autoCanGoOnline, autoOnlineOnly, cleanedModelIds, modelError, refreshModels } =
+    useModelCatalog(client);
   // LUM-1127: the picker also offers the online models that may be asked with names hidden.
   const pickable = useMemo(() => withCleanedModels(models, cleanedModelIds), [models, cleanedModelIds]);
   const canAskCleaned = pickable.some((m) => m.cleaned === true);
@@ -498,6 +562,8 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
   // LUM-56: "Search the web" is on for a chat until it is turned off. Page memory only: another
   // chat, a new chat or a reload starts with it off.
   const [webSearchByChat, setWebSearchByChat] = useState<Record<string, boolean>>({});
+  // LUM-48: "Deep research" marks the next question of a chat. Page memory only.
+  const [researchByChat, setResearchByChat] = useState<Record<string, boolean>>({});
   const [prevConversationId, setPrevConversationId] = useState(conversationId);
   // The pending id `startNewChat` minted, with the model that chat carries over (LUM-1013).
   const [carried, setCarried] = useState<{ id: string; model: string } | null>(null);
@@ -586,9 +652,19 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
     if (webUnavailable) setWebSearchByChat((prev) => (Object.keys(prev).length === 0 ? prev : {}));
   }, [webUnavailable]);
 
+  const researchAvailable = shell?.research_available === true && !temporary;
+  const researchOn = researchAvailable && researchByChat[chatKey] === true;
+  const setResearch = useCallback((chatId: string, on: boolean) => {
+    setResearchByChat((prev) => (prev[chatId] === on || (!on && prev[chatId] === undefined) ? prev : { ...prev, [chatId]: on }));
+  }, []);
+  const researchUnavailable = shell !== undefined && !shell.research_available;
+  useEffect(() => {
+    if (researchUnavailable) setResearchByChat((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+  }, [researchUnavailable]);
+
   // --- files and photos (LUM-1017) ------------------------------------------------
   const limits = useIngestLimits(client);
-  const chatAttachments = useChatAttachments(client, limits);
+  const chatAttachments = useChatAttachments(client, limits, conversationId ?? null);
   const attachmentChips = chatAttachments.chips;
   const {
     add: addFiles,
@@ -596,7 +672,20 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
     restore: restoreChipsToComposer,
     release: releaseChips,
     markReading: recheckChips,
+    adopt: adoptChips,
+    orphan: orphanChips,
+    discard: discardChips,
   } = chatAttachments;
+  // LUM-1191: a new chat that is saved gets its address without changing `chatKey`; the files
+  // that waited in the new chat go with it.
+  const addressRef = useRef({ chatKey, conversationId });
+  useLayoutEffect(() => {
+    const before = addressRef.current;
+    addressRef.current = { chatKey, conversationId };
+    if (before.conversationId === undefined && conversationId !== undefined && before.chatKey === chatKey) {
+      adoptChips(conversationId);
+    }
+  }, [adoptChips, chatKey, conversationId]);
   // Send pressed while a file is still being read: the message waits, and goes by itself.
   // The wait belongs to the chat it was pressed in. `waiting` is derived in render, so no effect can
   // send into another chat in the commit that switches chats (browser Back and Forward included).
@@ -611,6 +700,8 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
   // What to tell the reader under an answer about its files, by the answer's id. Core does not
   // save it, so it is kept here for the life of the page, across the move to the saved copy.
   const [answerNotesById, setAnswerNotesById] = useState<Record<string, string[]>>({});
+  // LUM-1143: the same for the reminder card of an answer; after a reload only its text is left.
+  const [reminderById, setReminderById] = useState<Record<string, ChatReminderCard>>({});
   const pendingNames = attachmentChips.filter((c) => c.phase === "uploading" || c.phase === "reading").map((c) => c.name);
   const failedNames = attachmentChips.filter((c) => c.phase === "failed").map((c) => c.name);
 
@@ -619,7 +710,9 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
     chatId: chatKey,
     items: NO_TURNS,
   });
-  const turns = turnState.chatId === chatKey ? turnState.items : NO_TURNS;
+  const pageTurns = turnState.chatId === chatKey ? turnState.items : NO_TURNS;
+  // LUM-1191: a turn stopped before Core named it takes its ids from the saved chat.
+  const turns = useMemo(() => withSavedIds(pageTurns, detail), [pageTurns, detail]);
 
   const addTurn = useCallback((chatId: string, turn: InFlightTurn) => {
     setTurnState((prev) => ({ chatId, items: prev.chatId === chatId ? [...prev.items, turn] : [turn] }));
@@ -676,16 +769,38 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
   // then on the saved copy is what the page shows.
   useEffect(() => {
     if (detail === undefined || turns.length === 0) return;
-    const settled = new Set(
-      turns
-        .filter(
-          (t) =>
-            t.state !== "streaming" &&
-            t.assistantMessageId !== null &&
-            detail.messages.some((m) => m.message_id === t.assistantMessageId && isFinalStatus(m.status)),
-        )
-        .map((t) => t.userMessageId),
-    );
+    const settled = new Set(neverSaved(turns, detail));
+    // LUM-1191: in order, so the turns never change places: one whose answer Core still writes
+    // holds back the later ones.
+    let held = false;
+    for (const t of turns) {
+      if (t.assistantMessageId === null) continue;
+      const done =
+        t.state !== "streaming" &&
+        detail.messages.some((m) => m.message_id === t.assistantMessageId && isFinalStatus(m.status));
+      if (done && !held) settled.add(t.userMessageId);
+      else held = true;
+    }
+    // LUM-1191: a "not sent" question Core saved after all shows as its saved rows, and must not
+    // wait in the draft or the box to be asked twice.
+    const arrived = savedAfterAll(turns, detail);
+    for (const id of arrived) {
+      settled.add(id);
+      // It arrived: the same words typed again are a new question.
+      if (maybeSavedRef.current.get(chatKey)?.userMessageId === id) maybeSavedRef.current.delete(chatKey);
+      const question = turns.find((t) => t.userMessageId === id)!.question;
+      const key = makeChatDraftKey(chatKey);
+      if (inputMirrorRef.current === question) {
+        if (draftTimerRef.current !== null) clearTimeout(draftTimerRef.current);
+        draftTimerRef.current = null;
+        inputMirrorRef.current = "";
+        setInput("");
+        void deleteDraft(key);
+      } else {
+        const stored = question.slice(0, DRAFT_MAX_CHARS);
+        void getDraft(key).then((d) => (d === stored ? deleteDraft(key) : undefined));
+      }
+    }
     if (settled.size === 0) return;
     setTurnState((prev) =>
       prev.chatId !== chatKey ? prev : { chatId: chatKey, items: prev.items.filter((t) => !settled.has(t.userMessageId)) },
@@ -704,28 +819,35 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
   }, []);
 
   // Move the chat off a model that is listed but off (no API key, not turned on,
-  // privacy mode) once one is on: on a fresh install Lumogis Web often opens before
-  // the orchestrator answers, the page falls back to DEFAULT_MODEL, and "claude —
-  // no API key" stuck although the local model was ready (LUM-310). The picker
-  // disables off models, so this never overrides a choice the user could have made.
-  // A saved chat whose model is missing from the list stays at home.
-  const savedModel = detail?.model;
+  // privacy mode) or gone. The picker disables off models, so this never overrides a
+  // choice the user could have made. A chat on Auto stays there, and nothing here picks
+  // an online model: a saved chat (also after another pick), and a new chat that carried another chat's model over,
+  // only move to a model on this computer or to Auto.
+  const carriedHere = carried?.id === chatKey;
   useEffect(() => {
     if (models.length === 0) return;
     const current = models.find((m) => m.id === model);
-    if (current?.enabled || (cleanedPicked && pickedHere)) return;
+    if (current?.enabled || (cleanedPicked && pickedHere) || (current && isAutoModel(current))) return;
+    const saved = conversationId !== undefined;
     let next: string | undefined;
-    if (!current && model === savedModel) next = pickAfterMissingModel(models, defaultModelId);
+    if (saved) next = pickAfterMissingModel(models, defaultModelId, autoOnlineOnly);
+    // A new chat on Auto is safe also when Auto answers online: Core holds private pieces back.
+    else if (carriedHere) next = pickAfterMissingModel(models, defaultModelId) ?? pickStartModel(models, null);
     // Nothing usable and the current model is listed: stay (the picker says why).
     else if (!current || models.some((m) => m.enabled)) next = pickStartModel(models, defaultModelId);
     if (next && next !== model) setModel(chatKey, next);
-  }, [chatKey, cleanedPicked, defaultModelId, model, models, pickedHere, savedModel, setModel]);
+  }, [autoOnlineOnly, carriedHere, chatKey, cleanedPicked, conversationId, defaultModelId, model, models, pickedHere, setModel]);
+  // LUM-1127 without a model on this computer: what skips the panel (spoken, edited, a
+  // suggestion, Continue) would go online through Auto as it is, so it is told to stay home.
+  const hasLocalModel = models.some((m) => m.is_local && m.enabled && !isAutoModel(m) && !m.retired);
+  const keepHome = cleanedPicked && !hasLocalModel;
 
   // --- temporary chat (LUM-1014) ---------------------------------------------------
   // Always called (hooks cannot be conditional); it does nothing until `send`.
   const tmp = useTemporaryChat({
     client,
     model: directModel,
+    keepHome,
     onError: setSubmitError,
     onRestoreComposer: (text) => {
       setInput(text);
@@ -786,6 +908,10 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
   }, [client, conversationId, legacySummaryChat, seed?.chatId]);
 
   // --- composer drafts --------------------------------------------------------
+  // LUM-1191: the draft for words whose chat was never saved, or is gone. One per member. A ref,
+  // so the draft effect below does not run again when the member arrives.
+  const nextNewChatDraftRef = useRef("");
+  nextNewChatDraftRef.current = makeChatDraftKey(`next-new-chat:${signedIn?.id}`);
   /** Mirrors composer text for IndexedDB flush on chat switches / unload. */
   const inputMirrorRef = useRef("");
   const draftTimerRef = useRef<number | null>(null);
@@ -794,6 +920,15 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
   const lastChatKeyRef = useRef<string | null>(null);
   const wowDismissOnSendRef = useRef(false);
   const suppressDraftHydrateRef = useRef(false);
+  // LUM-1191: words of typed sends Core has not named yet, for a page that closes meanwhile.
+  const unnamedSendsRef = useRef(new Set<(openChat: string | null) => void>());
+  // LUM-1191: by chat, a typed send whose words went back although Core may still save it. The
+  // same words and files sent again use its id, so it cannot be saved twice.
+  // NOTE: words of a new chat that move to the next new chat get a new chat id, so a new id too.
+  const maybeSavedRef = useRef(new Map<string, { userMessageId: string; question: string; files: string }>());
+  // LUM-1191: the open chat is a new one, not saved yet.
+  const openUnsavedRef = useRef(false);
+  openUnsavedRef.current = conversationId === undefined;
 
   useEffect(() => {
     inputMirrorRef.current = input;
@@ -865,6 +1000,14 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
     // Stop, and leaving the chat, also end a send that is waiting for a file (LUM-1017).
     setWaitingIn(null);
   }, []);
+
+  // LUM-1191: streams ended by leaving the chat, not by Stop. A browser hears the abort before
+  // React has shown the other chat, so the open chat does not tell them apart.
+  const leftStreamsRef = useRef(new WeakSet<AbortController>());
+  const leaveStream = useCallback((): void => {
+    if (abortRef.current !== null) leftStreamsRef.current.add(abortRef.current);
+    cancelStream();
+  }, [cancelStream]);
 
   // LUM-1042 — "Talk": voice mode. The loop's sends go through the page's one `sendTurn` (via
   // `sendTurnRef`, once the page is idle); Stop is the page's own `cancelStream`.
@@ -941,14 +1084,16 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
   const closeDeletedChat = useCallback(
     (id: string | undefined) => {
       if (id !== undefined && getLastOpenConversationId() === id) setLastOpenConversationId(null);
-      cancelStream();
+      // Its waiting files go to the new chat (LUM-1191).
+      if (id !== undefined) orphanChips(id);
+      leaveStream();
       // A new chat gets a new id: the old one is gone for good (Core answers 404 to it).
       setPendingId(randomUuid());
       void navigate("/chat", { replace: true, state: { newChat: true } });
       setSubmitError(CHAT_DELETED_COPY);
       void invalidateConversation(queryClient, null);
     },
-    [cancelStream, navigate, queryClient],
+    [leaveStream, navigate, orphanChips, queryClient],
   );
 
   const detailError = detailQ.error;
@@ -995,7 +1140,7 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
    */
   const startNewChat = useCallback(
     (opts?: { seed?: ChatMessageDTO[]; skipSummarise?: boolean; projectId?: string | null }) => {
-      cancelStream();
+      leaveStream();
       if (opts?.skipSummarise !== true) summariseLeft();
       setSubmitError(null);
       setSeed(opts?.seed ? { chatId: null, messages: opts.seed, at: Date.now() } : null);
@@ -1007,7 +1152,7 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
         state: { newChat: true, ...(opts?.projectId ? { projectId: opts.projectId } : {}) },
       });
     },
-    [cancelStream, model, navigate, summariseLeft],
+    [leaveStream, model, navigate, summariseLeft],
   );
   // The three handlers below await a confirmation only when a temporary chat has turns, so every
   // other path stays synchronous. After the await they read nothing stale from the closure:
@@ -1026,10 +1171,10 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
       tmp.reset();
       return;
     }
-    cancelStream();
+    leaveStream();
     summariseLeft();
     void navigate("/chat/temporary");
-  }, [cancelStream, confirmLeaveTemporary, navigate, summariseLeft, temporary, tmp, tmpTurns.length]);
+  }, [leaveStream, confirmLeaveTemporary, navigate, summariseLeft, temporary, tmp, tmpTurns.length]);
 
   const handleOpenChat = useCallback(
     async (id: string, href?: string): Promise<void> => {
@@ -1039,24 +1184,29 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
         return;
       }
       if (temporary && tmpTurns.length > 0 && !(await confirmLeaveTemporary())) return;
-      cancelStream();
+      leaveStream();
       summariseLeft();
       setSeed(null);
       setSubmitError(null);
       void navigate(href ?? `/chat/${encodeURIComponent(id)}`);
     },
-    [cancelStream, confirmLeaveTemporary, conversationId, navigate, summariseLeft, temporary, tmpTurns.length],
+    [leaveStream, confirmLeaveTemporary, conversationId, navigate, summariseLeft, temporary, tmpTurns.length],
   );
 
   const handleDeleted = useCallback(
     (id: string) => {
       if (getLastOpenConversationId() === id) setLastOpenConversationId(null);
-      if (id !== conversationId) return;
-      cancelStream();
+      // LUM-1191: files of a chat that is not open are removed; in the open one they could be sent.
+      if (id !== conversationId) {
+        discardChips(id);
+        return;
+      }
+      orphanChips(id);
+      leaveStream();
       setSeed(null);
       void navigate("/chat", { state: { newChat: true } });
     },
-    [cancelStream, conversationId, navigate],
+    [leaveStream, conversationId, discardChips, navigate, orphanChips],
   );
 
   // A household-shared chat is read-only: "Continue in a new chat" carries its seed into a new one.
@@ -1097,7 +1247,13 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
     let cancelled = false;
     void (async () => {
       const mirrorBeforeHydrate = inputMirrorRef.current;
-      const d = await getDraft(makeChatDraftKey(currentId));
+      let d = await getDraft(makeChatDraftKey(currentId));
+      // LUM-1191: words refused after their chat was left wait for the next new chat.
+      let waited = false;
+      if (!d && openUnsavedRef.current) {
+        d = await getDraft(nextNewChatDraftRef.current);
+        waited = Boolean(d);
+      }
       if (cancelled) return;
       // Still on this chat (user did not switch away).
       if (lastChatKeyRef.current !== currentId) return;
@@ -1109,6 +1265,11 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
       if (inputMirrorRef.current !== mirrorBeforeHydrate) return;
       setInput(d ?? "");
       inputMirrorRef.current = d ?? "";
+      if (d && waited) {
+        // Only now that they are in the box.
+        void setDraft(makeChatDraftKey(currentId), d);
+        void deleteDraft(nextNewChatDraftRef.current);
+      }
     })();
 
     return () => {
@@ -1128,6 +1289,20 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
       void setDraft(makeChatDraftKey(id), inputMirrorRef.current);
     };
   }, [temporary]);
+
+  // LUM-1191: a closed page has no open chat, so a late answer puts nothing on it and does not
+  // navigate. Declared after the effect above, so the draft is stored first. StrictMode's second
+  // mount sets the key again.
+  useEffect(() => {
+    const unnamed = unnamedSendsRef.current;
+    return () => {
+      const openChat = lastChatKeyRef.current;
+      lastChatKeyRef.current = null;
+      // Written now, not after the look: a sign-out wipes drafts right after this.
+      for (const keep of unnamed) keep(openChat);
+      unnamed.clear();
+    };
+  }, []);
 
   const schedulePersistDraft = useCallback(
     (raw: string) => {
@@ -1191,10 +1366,10 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
         }),
       );
     }
-    for (const m of savedRows) out.push(savedToDisplay(m, answerNotesById));
+    for (const m of savedRows) out.push(savedToDisplay(m, answerNotesById, reminderById));
     for (const t of turns) out.push(...turnToDisplay(t, answerNotesById));
     return out;
-  }, [activeSeed, answerNotesById, detail, savedRows, temporary, tmpTurns, turns]);
+  }, [activeSeed, answerNotesById, detail, reminderById, savedRows, temporary, tmpTurns, turns]);
 
   // Turns Core has ids for: its rows are the chat's newest, whether or not a refetch has caught up.
   const sentTurns = useMemo(() => turns.filter((t) => t.assistantMessageId !== null), [turns]);
@@ -1247,6 +1422,8 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
       last.cutOff ||
       last.content.trim().length === 0 ||
       last.model === null ||
+      // Core's own answer (reminders, shared lists): there is no such model to ask.
+      last.model === ANSWERED_BY_CORE ||
       prevUser.unsent ||
       // A Continue turn's question is the word "Continue" and its answer only the tail.
       prevUser.content === CONTINUE_QUESTION ||
@@ -1298,14 +1475,25 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
       const attached = opts.attachments ?? [];
       const replacing = replace !== undefined;
       const chatId = chatKey;
+      const sentAs = client.getSessionUserId();
       const wasNewChat = conversationId === undefined;
       const draftKey = makeChatDraftKey(chatId);
+      // LUM-1191: once another chat is open, nothing of this send goes onto the page.
+      const here = (): boolean => lastChatKeyRef.current === chatId;
+      const showError = (copy: string): void => {
+        if (here()) setSubmitError(copy);
+      };
+      // What goes back into the box if the send fails. Kept here: a send from another chat
+      // overwrites the backup while this one is still waiting.
+      const words = fromComposer ? input : submissionBackupRef.current;
       if (fromComposer) {
         submissionBackupRef.current = input;
         if (draftTimerRef.current !== null) {
           clearTimeout(draftTimerRef.current);
           draftTimerRef.current = null;
         }
+        // LUM-1191: the whole words, so no older draft stays and the clean-up below finds them.
+        void setDraft(draftKey, input);
       }
       const composerHadFocus = fromComposer && document.activeElement === composerRef.current;
 
@@ -1313,15 +1501,72 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
       let restored = false;
       // LUM-1017: the chips of a message sent from the composer, held until Core saves the turn.
       let heldChips: AttachmentChip[] | null = null;
-      const restoreComposer = (): void => {
-        restored = true;
-        const backup = submissionBackupRef.current;
-        setInput(backup);
-        void setDraft(draftKey, backup);
+      // LUM-1191: a late refusal never overwrites newer words, in the box or in a draft. A question
+      // that shows nowhere else goes above them.
+      const boxFree = (): boolean => inputMirrorRef.current.trim() === "";
+      const fillBox = (text: string): void => {
+        // A draft write still waiting would put the older text back.
+        if (draftTimerRef.current !== null) clearTimeout(draftTimerRef.current);
+        draftTimerRef.current = null;
+        setInput(text);
+        inputMirrorRef.current = text;
+        // Words put back are not sent by themselves with a message that waits for a file.
+        if (text !== "") setWaitingIn(null);
+      };
+      const above = (text: string, newer: string): string =>
+        newer.trim() === "" || newer === text ? text : `${text}\n\n${newer}`;
+      const putInDraft = async (key: string, text: string): Promise<void> => {
+        await setDraft(key, above(text, (await getDraft(key)) ?? ""));
+      };
+      /** The words stay in this chat's draft. On the open chat the box says what is newer. */
+      const keepInDraft = (text: string): void => {
+        keepDraft = true;
+        // Signed out meanwhile: write nothing.
+        if (client.getSessionUserId() !== sentAs) return;
+        // A closed page stored the typed words then: don't write them twice.
+        if (fromComposer && lastChatKeyRef.current === null) return;
+        if (!here()) void putInDraft(draftKey, text);
+        else if (boxFree()) void setDraft(draftKey, text);
+      };
+      /** The chat was left: the words wait in its draft, or for the next new chat. */
+      const keepWords = (text: string, gone: boolean): void => {
+        if (lastChatKeyRef.current === null) {
+          keepDraft = true; // as in keepInDraft
+          return;
+        }
+        if (!gone && savedChatId() !== null) {
+          keepInDraft(text);
+        } else if (lastChatKeyRef.current !== null && openUnsavedRef.current && boxFree()) {
+          // A new chat with an empty box is open: the files show there too.
+          fillBox(text);
+        } else {
+          void putInDraft(nextNewChatDraftRef.current, text);
+        }
+      };
+      /** False when newer words were in the box too, or the chat was left. */
+      const restoreComposer = (gone = false): boolean => {
+        if (here()) {
+          const alone = boxFree();
+          // A send that did not come from the box has no words of its own to add.
+          if (!alone && !fromComposer) return false;
+          const text = above(words, inputMirrorRef.current);
+          restored = true;
+          fillBox(text);
+          void setDraft(draftKey, text);
+          return alone;
+        }
+        if (fromComposer) keepWords(words, gone);
+        return false;
       };
       /** The turn was not saved: its files go back to the composer next to the text. */
-      const restoreChips = (): void => {
-        if (heldChips !== null) restoreChipsToComposer(heldChips);
+      const restoreChips = (gone = false): void => {
+        // A chat that was never saved, or is gone, has no place for them but the new chat.
+        if (heldChips !== null) {
+          const to = gone ? null : (conversationId ?? null);
+          restoreChipsToComposer(heldChips, to);
+          // Nor are files put back into the open chat.
+          if (to === (openUnsavedRef.current ? null : lastChatKeyRef.current)) setWaitingIn(null);
+        }
         heldChips = null;
       };
       const releaseHeldChips = (): void => {
@@ -1329,9 +1574,17 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
         heldChips = null;
       };
 
-      const userMessageId = opts.userMessageId ?? randomUuid();
+      const files = attached.map((a) => a.attachment_id).join();
+      const maybe = maybeSavedRef.current.get(chatId);
+      const again = fromComposer && maybe?.question === question && maybe.files === files;
+      const userMessageId = opts.userMessageId ?? (again ? maybe.userMessageId : randomUuid());
       const created = Date.now();
       const baseDetail = replace?.detail ?? opts.freshDetail ?? detail;
+      // An approved text and "Ask online" are the member's own choice to go online. Research
+      // never starts on a turn that stays home, so it is left alone.
+      const stayHome =
+        opts.stayHome === true ||
+        (keepHome && opts.cleaned === undefined && opts.routeHint === undefined && opts.research !== true);
       const body = buildChatTurnBody({
         // LUM-878: "Ask online" is an Auto request; the picker stays as it is.
         model: opts.cleaned ? opts.cleaned.model : opts.routeHint ? AUTO_MODEL_ID : directModel,
@@ -1352,14 +1605,20 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
         // carries it), never after.
         projectId: wasNewChat ? newChatProjectId : null,
         webSearch: opts.webSearch === true,
+        research: opts.research === true,
         voice: opts.voice !== undefined,
+        stayHome,
       });
-      // A turn that never got Core's ids (stopped before the first chunk) is not sent again:
-      // Core either saved it, and the refetch shows it, or it did not. A replace starts from
-      // the saved rows just fetched, so no earlier turn stays.
+      // A "not sent" turn goes. A stopped turn without Core's ids stays on the page (LUM-1191):
+      // the saved chat gives it its ids, or shows that Core never had it. It is not sent again.
+      // A replace starts from the saved rows just fetched, so no earlier turn stays.
       setTurnState((prev) => ({
         chatId,
-        items: replacing ? [] : (prev.chatId === chatId ? prev.items : []).filter((t) => t.assistantMessageId !== null),
+        items: replacing
+          ? []
+          : (prev.chatId === chatId ? prev.items : []).filter(
+              (t) => t.userMessageId !== userMessageId && (t.assistantMessageId !== null || t.state === "aborted"),
+            ),
       }));
       addTurn(chatId, {
         userMessageId,
@@ -1373,9 +1632,11 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
         attachments: attached.length > 0 ? attached : undefined,
         model: body.model,
         ...(opts.webSearch === true ? { webSearch: true } : {}),
+        ...(stayHome ? { stayHome: true } : {}),
+        ...(opts.research === true ? { research: true } : {}),
       });
       if (fromComposer) {
-        setInput("");
+        fillBox("");
         noteFirstSend();
       }
       if (fromComposer && attached.length > 0) heldChips = clearChipsForSend();
@@ -1404,17 +1665,104 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
         onIdle: () => controller.abort(new ChatIdleTimeout()),
       });
       const idled = (): boolean => controller.signal.reason instanceof ChatIdleTimeout;
+      const left = (): boolean => leftStreamsRef.current.has(controller) || !here();
       let gotIds = false;
       let retryReplace: SendOptions | null = null;
       /** The chat has an id Core knows once the first chunk arrived. */
       const savedChatId = (): string | null => (wasNewChat ? (gotIds ? chatId : null) : chatId);
+
+      // LUM-1191: the draft a closing page stored for this send, if it did.
+      let storedOnClose: { key: string; text: string } | null = null;
+      const keepOnClose = (openChat: string | null): void => {
+        const saved = savedChatId();
+        // A new chat cannot be reached again, so its words wait for the next new chat.
+        storedOnClose =
+          saved !== null
+            ? { key: draftKey, text: words }
+            : {
+                key: nextNewChatDraftRef.current,
+                text: above(words, openChat === chatId ? inputMirrorRef.current : ""),
+              };
+        void prependDraft(storedOnClose.key, storedOnClose.text);
+      };
+      if (fromComposer) unnamedSendsRef.current.add(keepOnClose);
+      let looking = false;
+
+      const remember = (): void => {
+        if (fromComposer) maybeSavedRef.current.set(chatId, { userMessageId, question, files });
+      };
+
+      /** Core has the question: the words are not kept anywhere. */
+      const forgetWords = async (): Promise<void> => {
+        if (maybeSavedRef.current.get(chatId)?.userMessageId === userMessageId) maybeSavedRef.current.delete(chatId);
+        const stored = storedOnClose ?? { key: draftKey, text: words };
+        const text = stored.text.slice(0, DRAFT_MAX_CHARS); // as the draft holds it
+        const draft = await getDraft(stored.key);
+        if (draft === text) await deleteDraft(stored.key);
+        // A closing page put the words above an older draft.
+        else if (storedOnClose !== null && draft?.startsWith(`${text}\n\n`)) {
+          await setDraft(stored.key, draft.slice(text.length + 2));
+        }
+      };
+      /**
+       * LUM-1191: no first chunk came, so look whether Core saved the question. Not waited for.
+       * `notSaved` puts words and files back; `gone` when the saved chat is no longer there.
+       */
+      const lookThen = (
+        notSaved: (seen: TurnLook, gone: boolean) => void,
+        saved?: () => void,
+        onItsWay = true,
+      ): void => {
+        const chips = heldChips;
+        heldChips = null;
+        keepDraft = true;
+        looking = true;
+        void lookForTurn(client, chatId, userMessageId, onItsWay).then(async (seen) => {
+          unnamedSendsRef.current.delete(keepOnClose);
+          // Signed out: nothing more is written.
+          if (seen === "signed-out") return;
+          if (seen === "saved") {
+            if (chips !== null) releaseChips(chips);
+            await forgetWords();
+            saved?.();
+            return;
+          }
+          // The page closed: the words were stored then, and nothing more is written.
+          if (lastChatKeyRef.current === null) return;
+          heldChips = chips;
+          remember(); // Core may still save it after the looks
+          notSaved(seen, seen === "gone" && !wasNewChat);
+        });
+      };
+      /** The chat was left before Core named a typed question. */
+      const lookAfterLeaving = (): void => {
+        // Back in the chat meanwhile: no Retry, or the question could be sent and put back.
+        patchTurn(chatId, userMessageId, { looking: true });
+        lookThen(
+          (_, gone) => {
+            dropTurn(chatId, userMessageId);
+            restoreComposer(gone);
+            restoreChips(gone);
+          },
+          () => patchTurn(chatId, userMessageId, { looking: false }),
+        );
+      };
+      /** Core saved the turn after all: show the saved chat. */
+      const showSaved = (): void => {
+        dropTurn(chatId, userMessageId);
+        if (here()) {
+          setSubmitError(null);
+          if (wasNewChat) void navigate(`/chat/${encodeURIComponent(chatId)}`, { replace: true });
+        }
+        void invalidateConversation(queryClient, chatId);
+      };
 
       /** The send failed before Core named the turn's ids. `status` is null when no answer came. */
       const failBeforeSave = async (copy: string, status: number | null, code: string | null): Promise<void> => {
         const outcome = classifySendFailure({ replacing, gotIds: false, status, error: code });
         // The question stays in the composer (and its draft) only when it came from there.
         copy = chatFailureCopy(copy, chatDownloadingRef.current, fromComposer);
-        setSubmitError(copy);
+        showError(copy);
         if (opts.voice !== undefined) {
           // A spoken question Core never saved: the sheet already shows the error and the member
           // asks again by speaking, so no Retry bubble is left that could later send it as typed.
@@ -1424,12 +1772,13 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
         }
         if (outcome === "drop-and-refetch" && replace) {
           // `committed`: Core deleted the target and saved the new question; `unknown`: no reading.
-          let state: "rolled-back" | "committed" | "unknown" = "rolled-back";
-          if (status === null || status >= 500) {
+          // Once the chat was left, `detailQ` is the open chat's: there is nothing to look at.
+          let state: "rolled-back" | "committed" | "unknown" = here() ? "rolled-back" : "unknown";
+          if (here() && (status === null || status >= 500)) {
             // No answer, or a server error that may come after `begin_turn` committed the
             // delete (VERIFY-PLAN LUM-1015): Core may or may not have committed. Look.
             const res = await detailQ.refetch();
-            if (res.isError || !res.data) state = "unknown";
+            if (!here() || res.isError || !res.data) state = "unknown";
             else if (res.data.messages.some((m) => m.message_id === replace.target.messageId)) state = "rolled-back";
             else state = "committed";
           }
@@ -1439,14 +1788,23 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
             else {
               // Keep the words, but never in a way that sends the question twice: the composer is
               // refilled only when the saved chat does not already hold the new question.
-              void setDraft(draftKey, question);
-              keepDraft = true;
+              keepInDraft(question);
               const saved =
                 state === "committed" &&
                 (await detailQ.refetch()).data?.messages.some((m) => m.message_id === userMessageId);
-              if (state === "unknown" || saved !== true) setInput(question);
+              if (here() && (state === "unknown" || saved !== true)) fillBox(above(question, inputMirrorRef.current));
             }
           }
+          return;
+        }
+        if (heldChips !== null && (status === null || status >= 500)) {
+          // LUM-1191: Core may have saved it. Refilled then, the next Send would be refused.
+          lookThen((_, gone) => {
+            dropTurn(chatId, userMessageId);
+            restoreComposer(gone);
+            restoreChips(gone);
+          // Core's own 500 or 503 ends the request; no answer, or a proxy's, may not have.
+          }, showSaved, status === null || status === 502 || status === 504);
           return;
         }
         if (heldChips !== null || (opts.cleaned !== undefined && fromComposer)) {
@@ -1454,6 +1812,7 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
           // LUM-1017: a question with files goes back to the composer, text and chips together,
           // instead of waiting in the transcript: one more Send is the retry.
           dropTurn(chatId, userMessageId);
+          if (status === null || status >= 500) remember();
           restoreComposer();
           restoreChips();
           return;
@@ -1461,8 +1820,11 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
         // A new question Core never saved: keep it on screen with Retry; the text stays in the draft.
         patchTurn(chatId, userMessageId, { state: "unsent", errorDetail: copy });
         if (fromComposer) {
-          void setDraft(draftKey, question);
-          keepDraft = true;
+          // These words come back from the draft, and Core may still save the question.
+          if (status === null || status >= 500) remember();
+          // A new chat that was left cannot be reached again, nor can its draft.
+          if (!here() && savedChatId() === null) keepWords(question, false);
+          else keepInDraft(question);
         }
       };
 
@@ -1490,7 +1852,25 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
           const detailLiteral = await readErrorDetail(res);
           if (res.status === 409 && detailLiteral === "duplicate_message_id") {
             // This question is already saved (a double send): show what Core holds, no error.
+            if (maybeSavedRef.current.get(chatId)?.userMessageId === userMessageId) maybeSavedRef.current.delete(chatId);
             dropTurn(chatId, userMessageId);
+            // LUM-1191: a new chat sent again: Core has it, so open its address.
+            if (wasNewChat && here()) void navigate(`/chat/${encodeURIComponent(chatId)}`, { replace: true });
+            return;
+          }
+          if (res.status === 409 && detailLiteral === "attachment_already_sent" && heldChips !== null) {
+            // LUM-1191: Core refuses an id it holds before it looks at the files, so they are on
+            // another message: the words stay and those files leave the composer.
+            const ids = await attachmentIdsFrom(res);
+            const sent: AttachmentChip[] = heldChips.filter(
+              (c) => ids.length === 0 || ids.includes(c.attachmentId ?? ""),
+            );
+            heldChips = heldChips.filter((c) => !sent.includes(c));
+            releaseChips(sent);
+            dropTurn(chatId, userMessageId);
+            restoreComposer();
+            restoreChips();
+            showError(alreadySentRemoved(sent.length));
             return;
           }
           if (res.status === 409 && detailLiteral === "answer_in_progress" && replace && opts.inProgressRetried !== true) {
@@ -1516,10 +1896,11 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
             };
             return;
           }
-          if (res.status === 409 && detailLiteral === "stale_history" && opts.userMessageId !== undefined) {
-            // Retry of an unsent turn: the first request may have committed after we gave up.
+          if (res.status === 409 && detailLiteral === "stale_history" && (opts.userMessageId !== undefined || again) && here()) {
+            // Sent again with the same id: the first request may have committed after we gave up.
             const fresh = (await detailQ.refetch()).data;
             if (fresh?.messages.some((m) => m.message_id === userMessageId)) {
+              if (maybeSavedRef.current.get(chatId)?.userMessageId === userMessageId) maybeSavedRef.current.delete(chatId);
               dropTurn(chatId, userMessageId);
               return;
             }
@@ -1528,15 +1909,17 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
             // Core read a file differently from the page (another tab, a retry): look again. A file
             // still being read puts the message back to waiting; one that failed shows on its chip.
             dropTurn(chatId, userMessageId);
-            restoreComposer();
+            const back = restoreComposer();
             restoreChips();
             recheckChips(await attachmentIdsFrom(res));
+            if (!here()) return;
             if (detailLiteral === "attachment_failed") {
               setBlockAttempted(true);
             } else if (notReadyBounces.current < 3) {
               notReadyBounces.current += 1;
               // Stopped, or the chat was left, while Core answered: no wait, even after coming back.
-              if (!controller.signal.aborted) setWaitingIn(chatId);
+              // Newer words in the box are not sent by themselves.
+              if (!controller.signal.aborted && back) setWaitingIn(chatId);
             } else {
               setSubmitError(humaniseChatError(res.status, detailLiteral));
             }
@@ -1548,12 +1931,19 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
             // send, so a tapped suggestion in a chat deleted on another device refills it too
             // (rare, harmless). A spoken question skips it.
             if (opts.voice === undefined) {
-              restoreComposer();
-              restoreChips();
+              restoreComposer(true);
+              restoreChips(true);
             }
-            // The composer text must survive the move to a new chat (the next chat's draft would replace it).
-            suppressDraftHydrateRef.current = true;
-            closeDeletedChat(conversationId);
+            if (here()) {
+              // The composer text must survive the move to a new chat (the next chat's draft would replace it).
+              suppressDraftHydrateRef.current = true;
+              closeDeletedChat(conversationId);
+            } else {
+              // LUM-1191: another chat is open: stay there.
+              if (getLastOpenConversationId() === chatId) setLastOpenConversationId(null);
+              orphanChips(chatId);
+              void invalidateConversation(queryClient, null);
+            }
             return;
           }
           voiceCode = detailLiteral;
@@ -1585,11 +1975,26 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
           },
           onConversation: (meta) => {
             gotIds = true;
+            unnamedSendsRef.current.delete(keepOnClose);
+            maybeSavedRef.current.delete(chatId);
             savedAnswerId = meta.assistant_message_id;
+            // LUM-48: the marked question went out, so the mark is off again. A repeat of an
+            // older question leaves it.
+            if (opts.research === true && (fromComposer || opts.userMessageId !== undefined)) {
+              setResearch(chatId, false);
+            }
             notReadyBounces.current = 0;
             // Core saved the turn, so the files are on the question for good.
             releaseHeldChips();
             patchTurn(chatId, userMessageId, { assistantMessageId: meta.assistant_message_id });
+            // Saving the question brought an archived chat back; the line must not reappear
+            // between the end of the answer and the next read.
+            const savedKey = conversationDetailQueryKey(meta.conversation_id);
+            if (queryClient.getQueryData<ConversationDetail>(savedKey)?.archived === true) {
+              queryClient.setQueryData<ConversationDetail>(savedKey, (old) => old && { ...old, archived: false });
+              // The lists change now too; not the detail, whose answer is still streaming.
+              void invalidateConversation(queryClient, null);
+            }
             if (wasNewChat) {
               // The chat exists now: it gets its address and shows in the list.
               void navigate(`/chat/${encodeURIComponent(meta.conversation_id)}`, { replace: true });
@@ -1646,6 +2051,20 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
           onEntries: (refs) => {
             patchTurn(chatId, userMessageId, { entryRefs: refs });
           },
+          onFacts: (facts) => {
+            patchTurn(chatId, userMessageId, { factRefs: facts });
+          },
+          onReminder: (reminder) => {
+            patchTurn(chatId, userMessageId, { reminder });
+            if (savedAnswerId !== null) {
+              const key = savedAnswerId;
+              setReminderById((prev) => ({ ...prev, [key]: reminder }));
+            }
+          },
+          // LUM-1212: Core saves the card with the answer, so the saved copy brings it back.
+          onProposal: (proposal) => {
+            patchTurn(chatId, userMessageId, { proposal });
+          },
           onContext: (fit) => {
             setLongChatByChat((prev) => ({
               ...prev,
@@ -1681,7 +2100,7 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
         if (idled()) {
           if (gotIds) {
             patchTurn(chatId, userMessageId, { state: "error", errorDetail: IDLE_TIMEOUT_COPY });
-            setSubmitError(chatFailureCopy(IDLE_TIMEOUT_COPY, chatDownloadingRef.current, false));
+            showError(chatFailureCopy(IDLE_TIMEOUT_COPY, chatDownloadingRef.current, false));
           } else {
             await failBeforeSave(IDLE_TIMEOUT_COPY, null, null);
           }
@@ -1697,12 +2116,13 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
           else patchTurn(chatId, userMessageId, { state: "aborted" });
           setAnnouncement("Answer stopped");
           voiceOutcome = { kind: "stopped" };
+          if (!gotIds && fromComposer && left()) lookAfterLeaving();
           return;
         }
 
         if (streamError !== null) {
           const detailText = humaniseStreamError(streamError);
-          setSubmitError(chatFailureCopy(detailText, chatDownloadingRef.current, !gotIds && fromComposer));
+          showError(chatFailureCopy(detailText, chatDownloadingRef.current, !gotIds && fromComposer));
           if (gotIds) patchTurn(chatId, userMessageId, { state: "error", errorDetail: detailText });
           else await failBeforeSave(detailText, null, null);
           setAnnouncement(detailText);
@@ -1743,7 +2163,7 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
         if (idled()) {
           if (gotIds) patchTurn(chatId, userMessageId, { state: "error", errorDetail: IDLE_TIMEOUT_COPY });
           else await failBeforeSave(IDLE_TIMEOUT_COPY, null, null);
-          setSubmitError(
+          showError(
             chatFailureCopy(IDLE_TIMEOUT_COPY, chatDownloadingRef.current, !gotIds && fromComposer),
           );
           setAnnouncement(IDLE_TIMEOUT_COPY);
@@ -1753,11 +2173,12 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
           else patchTurn(chatId, userMessageId, { state: "aborted" });
           setAnnouncement("Answer stopped");
           voiceOutcome = { kind: "stopped" };
+          if (!gotIds && fromComposer && left()) lookAfterLeaving();
         } else {
           const detailText = describeError(err, { action: "get an answer" }).message;
           voiceOutcome = { kind: "error", copy: detailText };
           if (gotIds) {
-            setSubmitError(chatFailureCopy(detailText, chatDownloadingRef.current, false));
+            showError(chatFailureCopy(detailText, chatDownloadingRef.current, false));
             patchTurn(chatId, userMessageId, { state: "error", errorDetail: detailText });
           } else await failBeforeSave(detailText, null, null);
           refreshHealth();
@@ -1768,12 +2189,18 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
         opts.voice?.onEnd(voiceOutcome.kind, voiceOutcome.copy, voiceOutcome.code);
         watchdog.stop();
         releaseHeldChips();
+        if (!looking) unnamedSendsRef.current.delete(keepOnClose);
         if (abortRef.current === controller) abortRef.current = null;
         setStreaming(false);
         setStreamStatus(null);
         // Any outcome: read the saved chat and the list again, and forget the draft.
         void invalidateConversation(queryClient, savedChatId());
-        if (!restored && !keepDraft && fromComposer) void deleteDraft(draftKey);
+        // LUM-1191: only the draft of the words that were sent; leaving the chat may have stored
+        // newer ones.
+        if (!restored && !keepDraft && fromComposer) {
+          const sent = words.slice(0, DRAFT_MAX_CHARS);
+          void getDraft(draftKey).then((d) => (d === sent ? deleteDraft(draftKey) : undefined));
+        }
         if (composerHadFocus) composerRef.current?.focus();
         if (retryReplace !== null) void sendTurnRef.current?.(retryReplace);
       }
@@ -1796,11 +2223,13 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
       directModel,
       dropTurn,
       input,
+      keepHome,
       navigate,
       newChatProjectId,
       newestTurn,
       noteFirstSend,
       online,
+      orphanChips,
       patchTurn,
       queryClient,
       recheckChips,
@@ -1809,6 +2238,7 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
       releaseChips,
       restoreChipsToComposer,
       sentTurns,
+      setResearch,
       stick,
       streaming,
     ],
@@ -1869,6 +2299,8 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
         return;
       }
       if (text.length === 0 && chatAttachments.chips.length === 0) return;
+      // LUM-48: research takes the question alone; the line by the chips says so.
+      if (researchOn && chatAttachments.chips.length > 0) return;
       // LUM-1017: a file that failed must be removed or retried first; one still being read is waited for.
       if (chatAttachments.failed().length > 0) {
         setBlockAttempted(true);
@@ -1882,7 +2314,8 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
       const attached = chatAttachments.readyAttachments();
       // A message that is only files asks the obvious question; that text is saved as the question.
       const question = text.length > 0 ? text : emptyQuestion(attached.length);
-      if (cleanedPicked) {
+      // LUM-48: a research question takes no online model, so there is no panel to check.
+      if (cleanedPicked && !researchOn) {
         if (!online || streaming || !canSend) return;
         // The box keeps the text and the files until the member sends.
         const continued = activeSeed !== null && (detail?.messages.length ?? 0) === 0;
@@ -1907,7 +2340,7 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
         question,
         fromComposer: true,
         attachments: attached.length > 0 ? attached : undefined,
-        ...(webOn ? { webSearch: true } : {}),
+        ...(researchOn ? { research: true } : webOn ? { webSearch: true } : {}),
       });
     },
     [
@@ -1921,6 +2354,7 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
       model,
       noteFirstSend,
       online,
+      researchOn,
       sendTurn,
       stick,
       streaming,
@@ -2021,28 +2455,39 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
   }, [conversationId, detailQ]);
 
   /** Regenerate the last answer, or Retry a failed or stopped one: the same replace. */
-  const regenerate = useCallback(async (askOnline = false): Promise<void> => {
+  // `askedId` is the question the button belongs to: another tab or device may have asked since.
+  const regenerate = useCallback(async (askedId: string | null | undefined, askOnline = false, stayHome = false): Promise<void> => {
     if (streaming || regenerating.current) return;
     regenerating.current = true;
     try {
       const fresh = await freshChat();
+      // Another chat was opened while this one was read.
+      if (lastChatKeyRef.current !== chatKey) return;
       const target = fresh ? regenerateTarget(fresh.messages) : null;
       if (!fresh || !target) {
         setSubmitError(MESSAGE_NOT_FOUND_COPY);
         return;
       }
+      if (target.message_id !== askedId) {
+        setSubmitError(STALE_HISTORY_COPY);
+        return;
+      }
+      // LUM-48: a research question is researched again ("Ask online" and "Answer at home" never).
+      const research = !askOnline && !stayHome && answerResearched(fresh, target);
       await sendTurn({
         question: target.content,
         replace: { target: { messageId: target.message_id, seq: target.seq }, detail: fresh },
         attachments: target.attachments ?? undefined,
         ...(askOnline ? { routeHint: "cloud" as const } : {}),
+        ...(research ? { research: true } : {}),
         // Search again only when the toggle is on and this answer was a searched one.
-        ...(webOn && answerSearchedWeb(fresh, target) ? { webSearch: true } : {}),
+        ...(!stayHome && webOn && answerSearchedWeb(fresh, target) ? { webSearch: true } : {}),
+        ...(stayHome ? { stayHome: true } : {}),
       });
     } finally {
       regenerating.current = false;
     }
-  }, [freshChat, sendTurn, streaming, webOn]);
+  }, [chatKey, freshChat, sendTurn, streaming, webOn]);
 
   /** Ask the last question again online: the panel first (LUM-1127). */
   const previewLastQuestion = async (withModel: string): Promise<void> => {
@@ -2050,13 +2495,17 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
     regenerating.current = true;
     try {
       const fresh = await freshChat();
+      // Another chat was opened while this one was read.
+      if (lastChatKeyRef.current !== chatKey) return;
       const target = fresh ? regenerateTarget(fresh.messages) : null;
       if (!fresh || !target) {
         setSubmitError(MESSAGE_NOT_FOUND_COPY);
         return;
       }
-      // Another chat was opened while this one was read.
-      if (lastChatKeyRef.current !== chatKey) return;
+      if (target.message_id !== lastAskedId) {
+        setSubmitError(STALE_HISTORY_COPY);
+        return;
+      }
       setSubmitError(null);
       setOnlinePanel({
         key: randomUuid(),
@@ -2105,19 +2554,27 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
     });
   };
 
-  /** The question can't go online: ask the same one at home. */
-  const answerAtHome = (panel: OnlinePanel): void => {
+  /**
+   * The question can't go online: ask the same one at home. `stayHome` is false only for a
+   * command of Core, which Core must still read as one.
+   */
+  const answerAtHome = (panel: OnlinePanel, stayHome: boolean): void => {
     setOnlinePanel(null);
     if (panel.replaces !== null) {
-      void regenerate();
+      void regenerate(panel.replaces, false, stayHome);
     } else if (temporary) {
       setInput("");
       noteFirstSend();
       stick.attach();
-      void tmp.send(panel.question);
+      void tmp.send(panel.question, undefined, stayHome);
     } else {
       // No web search, also when it is on: the panel just said that this question stays home.
-      void sendTurnRef.current?.({ question: panel.question, fromComposer: true, attachments: panel.attachments });
+      void sendTurnRef.current?.({
+        question: panel.question,
+        fromComposer: true,
+        attachments: panel.attachments,
+        ...(stayHome ? { stayHome: true } : {}),
+      });
     }
   };
 
@@ -2127,6 +2584,8 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
       if (question.length === 0 || streaming) return;
       setEditing(null);
       const fresh = await freshChat();
+      // Another chat was opened while this one was read.
+      if (lastChatKeyRef.current !== chatKey) return;
       const target = fresh?.messages.find((m) => m.message_id === messageId && m.role === "user");
       if (!fresh || !target) {
         setSubmitError(MESSAGE_NOT_FOUND_COPY);
@@ -2139,11 +2598,12 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
         isEdit: true,
         replace: { target: { messageId: target.message_id, seq: target.seq }, detail: fresh },
         attachments: target.attachments ?? undefined,
-        // An edit counts as typed: it searches while the toggle is on.
-        ...(webOn ? { webSearch: true } : {}),
+        // An edit counts as typed: it searches while the toggle is on. An edited research
+        // question is researched again (LUM-48).
+        ...(answerResearched(fresh, target) ? { research: true } : webOn ? { webSearch: true } : {}),
       });
     },
-    [freshChat, sendTurn, streaming, webOn],
+    [chatKey, freshChat, sendTurn, streaming, webOn],
   );
 
   /** Retry a question Core never saved: the same `user_message_id`, so it cannot be saved twice. */
@@ -2151,6 +2611,8 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
     async (turn: InFlightTurn): Promise<void> => {
       if (streaming) return;
       const fresh = await freshChat();
+      // Another chat was opened while this one was read.
+      if (lastChatKeyRef.current !== chatKey) return;
       if (fresh?.messages.some((m) => m.message_id === turn.userMessageId)) {
         // The first request committed after all: the saved copy shows, with its own controls.
         dropTurn(chatKey, turn.userMessageId);
@@ -2163,9 +2625,65 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
         attachments: turn.attachments,
         // The same question as first sent, while the toggle is still on.
         ...(webOn && turn.webSearch === true ? { webSearch: true } : {}),
+        ...(turn.stayHome === true ? { stayHome: true } : {}),
+        ...(turn.research === true ? { research: true } : {}),
       });
     },
     [chatKey, dropTurn, freshChat, sendTurn, streaming, webOn],
+  );
+
+  /**
+   * LUM-1191: Retry on a stopped question without Core's id. Never saved, it is sent again with
+   * the same id and nothing is replaced. `asSaved` runs when Core holds it, with the saved answer:
+   * the page's own row never heard what it did.
+   */
+  const retryStopped = useCallback(
+    async (
+      turn: InFlightTurn,
+      asSaved: (answer?: { steps: MessageStep[]; actionStarted?: boolean }) => void,
+    ): Promise<void> => {
+      if (streaming || regenerating.current) return;
+      regenerating.current = true;
+      let seen: TurnLook;
+      let answer: { steps: MessageStep[]; actionStarted?: boolean } | undefined;
+      try {
+        seen = await lookForTurn(client, chatKey, turn.userMessageId);
+        // Another message sent meanwhile: leave the stopped question as it is.
+        if (abortRef.current !== null) return;
+        const fresh = await freshChat();
+        // Another chat was opened while this one was read.
+        if (lastChatKeyRef.current !== chatKey || seen === "signed-out" || abortRef.current !== null) return;
+        if (seen !== "saved") {
+          void sendTurnRef.current?.({
+            question: turn.question,
+            userMessageId: turn.userMessageId,
+            freshDetail: fresh ?? undefined,
+            attachments: turn.attachments,
+            ...(webOn && turn.webSearch === true ? { webSearch: true } : {}),
+            ...(turn.stayHome === true ? { stayHome: true } : {}),
+            ...(turn.research === true ? { research: true } : {}),
+          });
+          return;
+        }
+        if (conversationId !== undefined) {
+          const asked = fresh?.messages.findIndex((m) => m.message_id === turn.userMessageId) ?? -1;
+          // Unread, nobody knows whether asking again repeats an action.
+          if (!fresh || asked < 0) {
+            setSubmitError(MESSAGE_NOT_FOUND_COPY);
+            return;
+          }
+          const saved = fresh.messages[asked + 1];
+          // Core may still be writing it: what it will change is not known, so ask.
+          answer = saved && { steps: saved.steps ?? [], actionStarted: !isFinalStatus(saved.status) };
+        }
+      } finally {
+        regenerating.current = false;
+      }
+      // A new chat that was saved gets its address; a saved one asks again as usual.
+      if (conversationId === undefined) void navigate(`/chat/${encodeURIComponent(chatKey)}`, { replace: true });
+      else asSaved(answer);
+    },
+    [chatKey, client, conversationId, freshChat, navigate, streaming, webOn],
   );
 
   const continueAnswer = useCallback((): void => {
@@ -2175,7 +2693,7 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
 
   // --- asking again: confirm when the answer ran a write action (LUM-1014) ------------
   const askRerun = useCallback(
-    (answer: { steps: MessageStep[] } | undefined, confirmLabel: string, run: () => void): void => {
+    (answer: { steps: MessageStep[]; actionStarted?: boolean } | undefined, confirmLabel: string, run: () => void): void => {
       if (answer === undefined || !answerRanWrite(answer)) {
         run();
         return;
@@ -2191,12 +2709,30 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
     [],
   );
   const lastAnswerRow = [...rows].reverse().find((r) => r.role === "assistant");
+  // A question's row id is its saved id, also while the page still sends it.
+  const lastAskedId = lastAnswerRow && rows[rows.indexOf(lastAnswerRow) - 1]?.id;
   const answerAfter = (questionRowId: string): DisplayMessage | undefined => {
     const i = rows.findIndex((r) => r.id === questionRowId);
     const next = i >= 0 ? rows[i + 1] : undefined;
     return next?.role === "assistant" ? next : undefined;
   };
   const requestRegenerate = (confirmLabel: "Regenerate" | "Retry"): void => {
+    // A stopped turn the page got no id for, also once the saved chat gave it one: the page
+    // never heard what it did.
+    const stopped =
+      !temporary && lastAnswerRow?.status === "stopped"
+        ? turns.find(
+            (t, i) =>
+              pageTurns[i]?.assistantMessageId === null &&
+              lastAnswerRow.id === (t.assistantMessageId ?? `a_${t.userMessageId}`),
+          )
+        : undefined;
+    if (stopped !== undefined) {
+      void retryStopped(stopped, (answer) =>
+        askRerun(answer, confirmLabel, () => void regenerate(stopped.userMessageId)),
+      );
+      return;
+    }
     const route = lastAnswerRow?.route;
     if (!temporary && canAskCleaned && route?.path === "cleaned" && (cleanedPicked || model === AUTO_MODEL_ID)) {
       // Asked online the first time, so online again, with a new look at the text (LUM-1127).
@@ -2205,13 +2741,13 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
       void previewLastQuestion(cleanedPicked ? model : same ? route.model : AUTO_MODEL_ID);
       return;
     }
-    askRerun(lastAnswerRow, confirmLabel, () => void (temporary ? tmp.regenerate() : regenerate()));
+    askRerun(lastAnswerRow, confirmLabel, () => void (temporary ? tmp.regenerate() : regenerate(lastAskedId)));
   };
   // LUM-878: "Ask online" makes a new version of the last local Auto answer, online.
   // LUM-1127: where only cleaned questions may go, the panel comes first. No tool runs there, so
   // nothing is done twice and there is nothing to confirm.
   const requestAskOnline = (): void => {
-    if (autoCanGoOnline) askRerun(lastAnswerRow, "Ask online", () => void regenerate(true));
+    if (autoCanGoOnline) askRerun(lastAnswerRow, "Ask online", () => void regenerate(lastAskedId, true));
     else void previewLastQuestion(AUTO_MODEL_ID);
   };
   const requestEdit = (questionRowId: string, key: string, text: string): void =>
@@ -2373,7 +2909,34 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
       : null;
 
   // LUM-56: while "Search the web" is on for this chat, a pill says so and takes it off.
-  const webPill = webOn ? (
+  // LUM-48: while a question is marked for deep research, web search is not sent with it, so
+  // its pill is not shown.
+  const webPill = researchOn ? (
+    <div className="flex flex-col gap-0.5 p-1">
+      <span
+        data-testid="composer-research-pill"
+        className="inline-flex items-center gap-1 self-start rounded-full border border-border bg-muted/40 py-0.5 pr-0.5 pl-2.5 text-xs text-foreground"
+      >
+        <BookOpenText className="size-3.5" aria-hidden="true" />
+        Deep research
+        <InfoTip about="deep research">{help.chat.research}</InfoTip>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          aria-label="Turn off deep research"
+          onClick={() => setResearch(chatKey, false)}
+        >
+          <X aria-hidden="true" />
+        </Button>
+      </span>
+      {attachmentChips.length > 0 ? (
+        <p role="alert" className="m-0 px-1 text-xs text-destructive">
+          {RESEARCH_NO_FILES}
+        </p>
+      ) : null}
+    </div>
+  ) : webOn ? (
     <div className="flex p-1">
       <span
         data-testid="composer-web-search-pill"
@@ -2456,6 +3019,18 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
               },
             ]
           : []),
+        ...(researchAvailable
+          ? [
+              {
+                key: "research",
+                label: "Deep research",
+                icon: BookOpenText,
+                checked: researchOn,
+                description: RESEARCH_ROW_DESCRIPTION,
+                onSelect: () => setResearch(chatKey, !researchOn),
+              },
+            ]
+          : []),
       ]}
     />
   );
@@ -2467,7 +3042,7 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
       onSubmit={() => void onSubmit()}
       streaming={isStreaming}
       onStop={() => (temporary ? tmp.stop() : cancelStream())}
-      sendDisabled={!online || !canSend}
+      sendDisabled={!online || !canSend || (researchOn && attachmentChips.length > 0)}
       describedBy={showSavedNote ? historyNoteId : undefined}
       textareaRef={composerRef}
       // LUM-1042: Talk is hidden wherever the composer cannot send (offline, a read-only shared
@@ -2487,6 +3062,7 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
       onPasteFiles={temporary ? undefined : addFiles}
       modelSlot={
         <ModelChip
+          autoOnlineOnly={autoOnlineOnly}
           models={pickable}
           value={model}
           onChange={(id) => setModel(chatKey, id)}
@@ -2503,8 +3079,15 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
 
   const footer = (
     <>
-      {catalogHasPrivacyBlock(pickable) ? <PrivacyBlockedHint surface="picker" /> : null}
-      <PersonalInstructionsHint />
+      <div className={STEPS_ASIDE}>
+        {autoOnlineOnly && model === AUTO_MODEL_ID ? (
+          <p data-testid="auto-online-only" className="m-0 text-center text-xs text-muted-foreground">
+            {AUTO_ONLINE_ONLY_HINT}
+          </p>
+        ) : null}
+        {catalogHasPrivacyBlock(pickable) ? <PrivacyBlockedHint surface="picker" /> : null}
+        <PersonalInstructionsHint />
+      </div>
       {temporary ? <p className="m-0 text-center text-xs text-muted-foreground">{TEMPORARY_ATTACH_OFF}</p> : null}
       {showSavedNote ? (
         <p id={historyNoteId} className="m-0 flex items-center justify-center gap-0.5 text-center text-xs text-muted-foreground">
@@ -2569,6 +3152,7 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
       {chatDownloading ? <ModelDownloadStatus variant="line" /> : null}
       <WowGate libraryEmpty={libraryEmpty} onPrefillComposer={applyComposerPrefill} />
       {libraryEmpty ? <ChatLibraryNote /> : null}
+      <FactOffersLine />
       <WeeklyOnlineLine />
     </>
   );
@@ -2618,6 +3202,7 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
           readOnly={readOnly}
           canShare={detail?.can_share === true && detail.is_owner !== false}
           pinned={detail?.pinned === true}
+          archived={detail?.archived === true}
           exportInput={
             rows.length > 0 && !readOnly
               ? {
@@ -2643,6 +3228,10 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
         {temporary ? null : (
           <ProjectChatLabel client={client} projectId={conversationId !== undefined ? (detail?.project_id ?? null) : newChatProjectId} />
         )}
+
+        {!temporary && !readOnly && !isStreaming && conversationId !== undefined && detail?.archived === true ? (
+          <ArchivedChatLine client={client} conversationId={conversationId} />
+        ) : null}
 
         <ServiceDegradationBanner health={serviceHealth} />
 
@@ -2750,7 +3339,15 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
                     models={models}
                     statusNote={m.status === "streaming" ? (temporary ? tmp.streamStatus : streamStatus) : null}
                     controls={{
-                      canChange: canChange && m.status !== "streaming",
+                      // LUM-1191: a new chat's stopped question can be asked again too.
+                      canChange:
+                        (canChange && m.status !== "streaming") ||
+                        (!temporary &&
+                          conversationId === undefined &&
+                          online &&
+                          !streaming &&
+                          m.status === "stopped" &&
+                          m.messageId === null),
                       isLastAssistant: m.id === lastAssistantId,
                       followUps:
                         m.id === lastAssistantId &&
@@ -2777,6 +3374,9 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
                         m.kind === "saved" &&
                         m.role === "assistant" &&
                         isFinalStatus(m.status) &&
+                        // A copy made now would keep "I'm on it" for good.
+                        !m.research &&
+                        !m.search &&
                         canChange,
                       onFork: () => m.messageId !== null && void forkFrom(m.messageId),
                       canRate:
@@ -2798,6 +3398,7 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
                         m.id === lastAssistantId &&
                         m.route?.auto === true &&
                         m.route.path === "local" &&
+                        m.model !== ANSWERED_BY_CORE &&
                         isFinalStatus(m.status) &&
                         canChange,
                       onAskOnline: requestAskOnline,
@@ -2810,6 +3411,8 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
                       onEditSend: (text) => key !== null && requestEdit(m.id, key, text),
                       onEditCancel: () => setEditing(null),
                       homeVoice: shell?.home_voice_available === true,
+                      conversationId: temporary ? null : (conversationId ?? null),
+                      onSearchStopped: () => void detailQ.refetch(),
                       onRetryUnsent: () => {
                         if (temporary) {
                           void tmp.retry();
@@ -2822,6 +3425,9 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
                   />
                 );
               })}
+              {!temporary && !readOnly && !isStreaming && conversationId !== undefined && detail !== undefined ? (
+                <ChatFactOffers conversationId={conversationId} />
+              ) : null}
               </>
             )}
           </div>
@@ -2865,7 +3471,11 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
                   />
                 ) : null}
                 {/* LUM-1038 (D10): the once-a-week "what went online" line, also on a reopened chat. */}
-                {temporary ? null : <WeeklyOnlineLine />}
+                {temporary ? null : (
+                  <div className={STEPS_ASIDE}>
+                    <WeeklyOnlineLine />
+                  </div>
+                )}
               </>
             )
           }
@@ -2893,7 +3503,9 @@ export function ChatPage({ temporary = false }: ChatPageProps = {}): JSX.Element
           webSearchOn={webOn}
           online={online}
           onSend={(approved) => void sendApproved(onlinePanel, approved)}
-          onAnswerAtHome={onlinePanel.answeredAtHome === true ? null : () => answerAtHome(onlinePanel)}
+          onAnswerAtHome={onlinePanel.answeredAtHome === true ? null : () => answerAtHome(onlinePanel, true)}
+          // A command of Core goes the ordinary way; `answerAtHome` sends it so, without web search.
+          onCommand={() => answerAtHome(onlinePanel, false)}
           onSwitchedOff={() => void refreshModels()}
           onClose={() => setOnlinePanel(null)}
         />
@@ -2946,6 +3558,8 @@ function ChatError({ message }: { message: string }): JSX.Element {
 }
 
 interface BubbleControls {
+  /** The saved chat, for what is remembered about a card; null in a temporary chat. */
+  conversationId: string | null;
   /** This member can change the chat now: writable, not streaming, online. */
   canChange: boolean;
   isLastAssistant: boolean;
@@ -2993,6 +3607,8 @@ interface BubbleControls {
   onRetryUnsent(): void;
   /** LUM-1042: Read aloud may use the household's voice when the device has none. */
   homeVoice: boolean;
+  /** LUM-1211: Stop was taken for a search; read the chat again. */
+  onSearchStopped: () => void;
 }
 
 /** Bring the other-version line into view when it appears (LUM-1049). */
@@ -3170,6 +3786,9 @@ function MessageBubble({
       {isUser && message.attachments !== undefined && message.attachments.length > 0 ? (
         <MessageAttachments items={message.attachments} />
       ) : null}
+      {isAssistant && status !== "streaming" && status !== "error" ? (
+        <CameraPictures pictures={picturesOf(message.steps)} route={message.route} />
+      ) : null}
       {isAssistant && status !== "streaming" && (
         <div className="flex flex-wrap items-start gap-x-2">
           <AnswerLine
@@ -3191,6 +3810,9 @@ function MessageBubble({
           ) : null}
         </div>
       )}
+      {isAssistant && status !== "streaming" && message.factRefs !== undefined ? (
+        <FactsUsed facts={message.factRefs} />
+      ) : null}
       {isAssistant && status !== "streaming" && message.notes !== undefined
         ? message.notes.map((note) => (
             <p key={note} className="m-0 text-xs text-muted-foreground" role="status" data-testid="chat-attachment-note">
@@ -3198,6 +3820,18 @@ function MessageBubble({
             </p>
           ))
         : null}
+      {isAssistant && status !== "streaming" && message.reminder !== undefined ? (
+        <ReminderCard card={message.reminder} />
+      ) : null}
+      {isAssistant && status !== "streaming" && message.proposal ? (
+        <ProposalCard proposal={message.proposal} conversationId={controls.conversationId} messageId={message.messageId} />
+      ) : null}
+      {isAssistant && message.search ? (
+        <MarketSearchLine client={client} search={message.search} onStopped={controls.onSearchStopped} />
+      ) : null}
+      {isAssistant && message.research ? (
+        <ResearchLine client={client} research={message.research} onStopped={controls.onSearchStopped} />
+      ) : null}
       {isAssistant && status !== "streaming" ? (
         <AnswerFooter steps={message.steps} />
       ) : null}
@@ -3209,6 +3843,11 @@ function MessageBubble({
       {isAssistant && status === "stopped" && (
         <p className="m-0 text-xs text-muted-foreground" role="status">
           {STOPPED_COPY}
+        </p>
+      )}
+      {isAssistant && (status === "stopped" || status === "error") && message.actionStarted === true && (
+        <p className="m-0 text-xs text-muted-foreground" role="status">
+          {ACTION_STARTED_COPY}
         </p>
       )}
       {isUser && controls.branch !== null && controls.editing === null ? (
@@ -3261,7 +3900,9 @@ function MessageBubble({
               ? { value: message.rating, busy: controls.ratingBusy, onChange: controls.onRate }
               : undefined
           }
-          canRegenerate={message.unsent || (isAssistant && controls.canChange && controls.isLastAssistant)}
+          canRegenerate={
+            message.unsent || (isAssistant && controls.canChange && controls.isLastAssistant && message.looking !== true)
+          }
           regenerateLabel={message.unsent || retryLabel ? "Retry" : "Regenerate"}
           onRegenerate={message.unsent ? controls.onRetryUnsent : controls.onRegenerate}
           canEdit={isUser && controls.editable && controls.canChange}
@@ -3298,6 +3939,8 @@ interface ModelCatalogResult {
   defaultModelId: string | null;
   /** LUM-878: "Ask online" may be offered (`auto_can_go_online`). */
   autoCanGoOnline: boolean;
+  /** Auto works, but only online (`auto_online_only`). */
+  autoOnlineOnly: boolean;
   /** LUM-1127: online models to ask with names and numbers hidden (`cleaned_models`). */
   cleanedModelIds: string[];
   modelError: string | null;
@@ -3308,6 +3951,7 @@ export function useModelCatalog(client: ApiClient): ModelCatalogResult {
   const [models, setModels] = useState<ModelDescriptor[]>([]);
   const [defaultModelId, setDefaultModelId] = useState<string | null>(null);
   const [autoCanGoOnline, setAutoCanGoOnline] = useState(false);
+  const [autoOnlineOnly, setAutoOnlineOnly] = useState(false);
   const [cleanedModelIds, setCleanedModelIds] = useState<string[]>([]);
   const [modelError, setModelError] = useState<string | null>(null);
   const refreshModels = useCallback(async (): Promise<void> => {
@@ -3317,12 +3961,14 @@ export function useModelCatalog(client: ApiClient): ModelCatalogResult {
       setModels(res.models);
       setDefaultModelId(res.default_model_id ?? null);
       setAutoCanGoOnline(res.auto_can_go_online === true);
+      setAutoOnlineOnly(res.auto_online_only === true);
       setCleanedModelIds(res.cleaned_models ?? []);
     } catch (err) {
       setModelError(describeError(err, { action: "load the models" }).message);
       setModels([]);
       setDefaultModelId(null);
       setAutoCanGoOnline(false);
+      setAutoOnlineOnly(false);
       setCleanedModelIds([]);
     }
   }, [client]);
@@ -3332,8 +3978,8 @@ export function useModelCatalog(client: ApiClient): ModelCatalogResult {
   }, [refreshModels]);
 
   return useMemo(
-    () => ({ models, defaultModelId, autoCanGoOnline, cleanedModelIds, modelError, refreshModels }),
-    [models, defaultModelId, autoCanGoOnline, cleanedModelIds, modelError, refreshModels],
+    () => ({ models, defaultModelId, autoCanGoOnline, autoOnlineOnly, cleanedModelIds, modelError, refreshModels }),
+    [models, defaultModelId, autoCanGoOnline, autoOnlineOnly, cleanedModelIds, modelError, refreshModels],
   );
 }
 

@@ -23,6 +23,8 @@
 // Phase 0 DoD) will catch it before any client work breaks.
 
 import type { ChatAttachmentTurnInfo } from "./chatAttachments";
+import type { UsedFact } from "./facts";
+import type { ReminderDraft } from "./reminders";
 
 export type ChatRole = "system" | "user" | "assistant";
 
@@ -70,6 +72,18 @@ export interface ChatCompletionRequest {
    * web search is off or the member's privacy level does not allow online lookups.
    */
   web_search?: boolean;
+  /** LUM-48: research this message on the web and write a report; Core answers itself. */
+  research?: boolean;
+  /**
+   * LUM-1211: "Answer at home": Core starts no price check in the browser. No online model
+   * answers this turn, and Auto keeps the chat at home afterwards. Sent only when true.
+   */
+  stay_home?: boolean;
+  /**
+   * LUM-1224: a temporary chat says whether an earlier answer was written at home. Core
+   * takes a missing value, with an answer in the history, as yes.
+   */
+  history_from_home?: boolean;
 }
 
 /**
@@ -129,6 +143,16 @@ export interface LumogisConversationMeta {
   assistant_message_id: string;
 }
 
+/** LUM-1112: a camera event an answer mentions; the picture itself is read when shown. */
+export interface StepPicture {
+  event_id: string;
+  /** The line the model read. */
+  caption: string;
+  person: boolean;
+  /** When the event started, in seconds since 1970. */
+  at: number;
+}
+
 /**
  * LUM-1013: one thing an answer did, shown under it ("Searched your documents: 3 found").
  * One shape on the stream (`lumogis.step`) and in a saved message (`steps`). Never a tool's
@@ -149,6 +173,8 @@ export interface MessageStep {
   ran?: boolean;
   /** LUM-976: a sensitive tool call Lumogis did not run because it needs the member's approval (with `ran: false`). */
   needs_approval?: boolean;
+  /** LUM-1112: on the house timeline step only, at most four. */
+  pictures?: StepPicture[] | null;
 }
 
 /**
@@ -168,6 +194,82 @@ export interface WebSource {
   host: string;
 }
 
+/**
+ * LUM-1143: the card under Core's own answer to a message about reminders (first chunk
+ * `lumogis.reminder`): a reminder read from the sentence and not set yet, or the list of them.
+ * The answer's model is `ANSWERED_BY_CORE`.
+ */
+export type ChatReminderCard =
+  | { kind: "list" }
+  | ({
+      kind: "draft";
+      /** Made by Core, so that a second press makes no second reminder. */
+      id: string;
+      /** The zone the sentence was read in: the reminder is saved with it. */
+      timezone: string;
+      /** The time and rule in words. */
+      when: string;
+      /** Words about time were left over or disagreed: the form opens at once. */
+      unsure: boolean;
+    } & ReminderDraft);
+
+/**
+ * LUM-1212: something Lumogis prepared and has not done: the card under an answer (stream
+ * `lumogis.proposal`, and `proposal` on a saved message). Only a press writes anything.
+ * Mirrors `orchestrator/models/chat_actions.py`.
+ */
+export interface ProposalSource {
+  kind: "document" | "note" | "chat" | "message";
+  /** Empty for `chat` and `message`. */
+  title: string;
+  document_id?: number | null;
+  capture_id?: string | null;
+  /** Reminders only: the sentence the date comes from. */
+  quote?: string;
+}
+
+/** ADR 454: an automation as Core read it. Mirrors `orchestrator/models/house_automations.py`;
+ *  the page never changes it, it only sends it back with the press. */
+export interface HouseAutomation {
+  start:
+    | { kind: "time"; at: string }
+    | { kind: "sunset" | "sunrise"; offset_minutes: number }
+    | { kind: "device"; entity_id: string; to: string; for_minutes: number };
+  weekdays: string[];
+  actions: Array<{ domain: string; service: string; entity_ids: string[]; data: Record<string, number> }>;
+}
+
+/** The card's words, made by Core from the fields and the devices' names. */
+export interface AutomationLines {
+  when: string;
+  does: string[];
+}
+
+interface ProposalBase {
+  source: ProposalSource;
+  state: "open" | "done";
+}
+
+export type ChatProposal = ProposalBase &
+  (
+    | { kind: "reminder"; draft: Extract<ChatReminderCard, { kind: "draft" }> }
+    | {
+        kind: "list";
+        /** Null: the member picks one of `lists`. */
+        list_id: string | null;
+        lists: Array<{ id: string; name: string }>;
+        items: string[];
+        /** May be on the list or at home already: shown unticked. */
+        maybe?: string[];
+        left_out: string[];
+      }
+    | { kind: "note"; id: string; title: string; text: string; lines_dropped: number }
+    | { kind: "automation"; id: string; automation: HouseAutomation; lines: AutomationLines }
+  );
+
+/** LUM-1143: the model named under an answer that no model made. */
+export const ANSWERED_BY_CORE = "Lumogis";
+
 export interface LumogisChatExtensions {
   context_citations?: DocumentCitationDTO[];
   status?: LumogisStreamStatus;
@@ -178,14 +280,22 @@ export interface LumogisChatExtensions {
   thinking?: string;
   /** LUM-1013: one step the answer took (empty-delta chunk). */
   step?: MessageStep;
+  /** LUM-1191: a call that may write is about to run (empty-delta chunk). Not proof that it ran. */
+  action_started?: boolean;
   /** LUM-1013: history fit, first chunk only. */
   context?: LumogisContextFit;
   /** LUM-878: where this answer is made, first chunk only. */
   route?: ChatRoute;
   /** LUM-1037: names of entries in the finished answer; a saved answer's last model-side chunk. */
   entities?: EntryRef[];
+  /** LUM-1222: the facts the finished answer used. */
+  facts?: UsedFact[];
   /** LUM-56: the web pages whose text reached the model; first chunk only. */
   web_sources?: WebSource[];
+  /** LUM-1143: the reminder card under Core's fixed answer; first chunk only. */
+  reminder?: ChatReminderCard;
+  /** LUM-1212: the card of something prepared; on its own chunk, before the text. */
+  proposal?: ChatProposal;
   /** LUM-1188: this chunk's `delta.content` is an error sentence from a failed model, not answer text. */
   error?: boolean;
 }

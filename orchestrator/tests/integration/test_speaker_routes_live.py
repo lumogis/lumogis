@@ -243,7 +243,9 @@ REQUESTS = "/api/v1/speaker-requests"
 def _request_for(app, *candidates):
     """An open action request that these users were asked to approve."""
     from services.house.off_limits import CallSpec
+    from services.speaker.requests import _args_hash
 
+    call = {"domain": "light", "service": "turn_on", "entity_ids": ["light.kitchen"], "data": {}}
     spec = CallSpec("light", "turn_on", ("light.kitchen",), {})
     row = app.ms.fetch_one(
         "INSERT INTO speaker_requests (kind, action, args_hash, action_words, utterance, reason, "
@@ -251,15 +253,8 @@ def _request_for(app, *candidates):
         "light', 'turn on the kitchen light', 'read_outside', %s::uuid, %s, "
         "now() + interval '1 day') RETURNING id",
         (
-            json.dumps(
-                {
-                    "domain": "light",
-                    "service": "turn_on",
-                    "entity_ids": ["light.kitchen"],
-                    "data": {},
-                }
-            ),
-            spec.args_hash,
+            json.dumps({"calls": [call], "names": {}, "left_out": [], "action": "turn_on"}),
+            _args_hash([spec]),
             str(uuid.uuid4()),
             list(candidates),
         ),
@@ -274,11 +269,18 @@ def house_ok(monkeypatch):
     from services.speaker import requests as req_mod
 
     posts: list[object] = []
+
+    def run(checked, deadline=None):
+        posts.extend(checked)
+        return req_mod.ha_write.Ran(done=tuple(i for c in checked for i in c.entity_ids))
+
     monkeypatch.setattr(connection, "house_available", lambda: True)
-    monkeypatch.setattr(req_mod.ha_write, "recheck", lambda spec, deadline=None: spec)
     monkeypatch.setattr(
-        req_mod.ha_write, "post_service", lambda checked, deadline=None: posts.append(checked)
+        req_mod.ha_write,
+        "recheck_all",
+        lambda specs, **kw: req_mod.ha_write.Work(checked=specs),
     )
+    monkeypatch.setattr(req_mod.ha_write, "run_calls", run)
     return posts
 
 

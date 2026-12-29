@@ -83,6 +83,8 @@ class SourceConfig:
     # paperless ``added`` watermark (ISO); for imap: ``{uidvalidity}:{last_uid}``. NULL in DB only.
     poll_cursor: Optional[str] = None
     user_id: str = "default"
+    # Whether the saved address was on the home network; None: not known yet, or not used.
+    at_home: Optional[bool] = None
 
 
 @dataclass

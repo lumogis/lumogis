@@ -1,0 +1,6 @@
+save_automation:
+  fields:
+    ticket:
+      required: true
+      selector:
+        text:

@@ -12,14 +12,17 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # May see hidden mail: search, backfills, duplicate checks, system signals, a message the caller
 # picked by id, a yes/no about one mail that shows nothing, a text that only renews the vector
-# of a point that already exists, or (the lanes and the needs-you count) a filter that is added
-# by another function.
+# of a point that already exists, or (the lanes, the needs-you count and its list) a filter that
+# is added by another function, or calendar events, which are never mail.
 # Add a name only for such a reason.
 _EXEMPT = """
 actions/handlers/imap_writeback.py:_signal_url actions/handlers/smtp_send.py:_signal_row
 actions/handlers/smtp_send.py:_recipients_for_annotation
 routes/signals.py:_signal_visible_to
 services/calendar_events.py:_remove services/email_attachment_ingest.py:_signal_url_for
+services/calendar_events.py:_put services/calendar_events.py:_store
+services/calendar_events.py:forget_source services/calendar_events.py:hand_over
+services/calendar_events.py:_owner
 services/email_attachment_ingest.py:_source_for_signal
 services/email_attachment_ingest.py:filed_rows services/email_body_backfill.py:_candidates
 services/email_cleanup.py:_is_duplicate services/email_message_locate.py:_lookup_ids
@@ -38,9 +41,9 @@ services/projection.py:_SIGNAL_PROJECTION_PRESENT_SQL
 services/relevance_learning.py:_load_signal_row services/search_refresh.py:_texts
 services/signal_triage.py:build_signals_query
 services/signal_triage.py:clear_triage_bulk services/signal_triage.py:set_triage_bulk
-services/triage_surfacing.py:count_needs_you_email signals/feed_monitor.py:_is_duplicate
+services/triage_surfacing.py:count_needs_you_email
+services/triage_surfacing.py:list_needs_you_email signals/feed_monitor.py:_is_duplicate
 signals/system_monitor.py:_raised_recently signals/triage_reminders.py:FLIP_DUE_SNOOZES_SQL
-signals/triage_reminders.py:_enumerate_brief_users
 """
 
 

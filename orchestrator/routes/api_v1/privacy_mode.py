@@ -32,7 +32,10 @@ def patch_my_privacy_mode(
     user: UserContext = Depends(require_user),
 ):
     try:
-        # The health choice can be refused, so it goes first: then nothing is saved.
+        # Both can be refused: the level is checked first and the health choice is written
+        # first, so a refusal of either saves nothing.
+        if body.user_restriction is not None:
+            privacy_svc.check_me_privacy_restriction(user.user_id, body.user_restriction)
         if body.health_online is not None:
             privacy_svc.set_health_may_go_online(user.user_id, body.health_online)
         if body.user_restriction is not None:

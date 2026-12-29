@@ -89,7 +89,7 @@ function PartRow({ part }: { part: AdminAppPart }): JSX.Element {
           <CollapsibleContent className="pt-2 text-sm text-muted-foreground">
             {/* The guide link sits inside a sentence, so it keeps its text size (WCAG 2.5.8 inline exception). */}
             <p className="m-0">
-              Voice runs a small speech engine on this computer; your audio never leaves it. Whoever runs the
+              Voice runs a small speech engine on this computer; your audio never leaves it, unless you let Talk use Home Assistant's speech recognition. Whoever runs the
               server switches it on in the install's settings file and restarts Lumogis. The steps are in the{" "}
               <a href={VOICE_DOCS} target="_blank" rel="noopener noreferrer" className="text-accent-text underline">
                 speech-to-text guide

@@ -28,14 +28,10 @@ the selection SQL + copy only.
 
 from __future__ import annotations
 
-import logging
-
 from auth import UserContext
 from visibility import visible_filter
 
 import config
-
-_log = logging.getLogger(__name__)
 
 NEEDS_YOU_IMPORTANCE = 0.6
 
@@ -83,7 +79,7 @@ def _needs_you_email_where(user_id: str) -> tuple[str, list]:
 
 
 def count_needs_you_email(user_id: str) -> int:
-    """Return how many distinct emails currently *need* ``user_id`` (0 on error).
+    """Return how many distinct emails currently *need* ``user_id``. Raises when unreadable.
 
     Deduplicates owner/projection pairs via
     ``COUNT(DISTINCT COALESCE(published_from, signal_id))`` so a self-shared email
@@ -91,21 +87,36 @@ def count_needs_you_email(user_id: str) -> int:
     """
     from services.signal_triage import _TRIAGE_LATERAL
 
-    try:
-        # _needs_you_email_where resolves allows_shared via a DB read (LUM-577), so
-        # it must be inside the guard too — the whole count is best-effort (0 on any
-        # error) so a transient DB hiccup never crashes the brief sweep.
-        where, params = _needs_you_email_where(user_id)
-        sql = (
-            "SELECT COUNT(DISTINCT COALESCE(published_from, signal_id)) AS n "
-            f"FROM signals {_TRIAGE_LATERAL} WHERE {where}"
-        )
-        ms = config.get_metadata_store()
-        row = ms.fetch_one(sql, tuple(params))
-        return int(row["n"]) if row and row.get("n") is not None else 0
-    except Exception as exc:
-        _log.warning("count_needs_you_email failed user_id=%s: %s", user_id, exc)
-        return 0
+    where, params = _needs_you_email_where(user_id)
+    sql = (
+        "SELECT COUNT(DISTINCT COALESCE(published_from, signal_id)) AS n "
+        f"FROM signals {_TRIAGE_LATERAL} WHERE {where}"
+    )
+    row = config.get_metadata_store().fetch_one(sql, tuple(params))
+    return int(row["n"]) if row and row.get("n") is not None else 0
+
+
+def list_needs_you_email(user_id: str, *, limit: int) -> list[dict]:
+    """The emails that currently need ``user_id``, newest first, at most ``limit`` (LUM-1201).
+
+    The count's selection, one row per email: an original and its shared copy are one, the
+    member's own row first. Like the count it raises, so a caller can tell "nothing waits"
+    from "could not look".
+    """
+    from services.signal_triage import _TRIAGE_LATERAL
+
+    where, params = _needs_you_email_where(user_id)
+    sql = (
+        "SELECT signal_id, title, from_addr, from_display, published_at, created_at FROM ("
+        "SELECT DISTINCT ON (COALESCE(published_from, signal_id)) "
+        "signal_id, title, from_addr, from_display, published_at, created_at "
+        f"FROM signals {_TRIAGE_LATERAL} WHERE {where} "
+        "ORDER BY COALESCE(published_from, signal_id), (signals.user_id = %s) DESC, "
+        "(published_from IS NULL) DESC"
+        ") one_each ORDER BY created_at DESC, signal_id LIMIT %s"
+    )
+    rows = config.get_metadata_store().fetch_all(sql, (*params, user_id, limit))
+    return [dict(r) for r in rows or []]
 
 
 def _clean(text: str | None) -> str:

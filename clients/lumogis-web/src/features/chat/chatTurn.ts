@@ -5,7 +5,16 @@
 // state and the network; the rules that decide what goes on the wire live here so
 // they can be tested without a page.
 
-import type { ChatCompletionRequest, ChatMessageDTO, ChatRoute, EntryRef, MessageStep } from "../../api/chat";
+import type { UsedFact } from "../../api/facts";
+import type {
+  ChatCompletionRequest,
+  ChatMessageDTO,
+  ChatProposal,
+  ChatReminderCard,
+  ChatRoute,
+  EntryRef,
+  MessageStep,
+} from "../../api/chat";
 import type { MessageAttachment } from "../../api/chatAttachments";
 import type { ConversationDetail, ConversationMessage } from "../../api/conversations";
 import type { SourceItem } from "./sourceNames";
@@ -56,14 +65,28 @@ export interface InFlightTurn {
   thinking?: string;
   /** LUM-1013: what the answer did, in order. */
   steps?: MessageStep[];
+  /** LUM-1191: an action that may write has started and its round is not over (temporary chat). */
+  actionStarted?: boolean;
+  /** LUM-1191: left before Core named it, and still looking whether it was saved. */
+  looking?: boolean;
   /** LUM-1013: the model this turn asked for; the footer names it. */
   model?: string;
   /** LUM-878: where the answer is made, from the first chunk (`lumogis.route`). */
   route?: ChatRoute;
   /** LUM-1037: names Core found in the finished answer; linked once the answer is final. */
   entryRefs?: EntryRef[];
+  /** LUM-1222: the facts the answer used. */
+  factRefs?: UsedFact[];
+  /** LUM-1143: the reminder card of Core's own answer. Page state only; Core saves no card. */
+  reminder?: ChatReminderCard;
+  /** LUM-1212: the prepared card, until the saved copy (which holds it too) is read. */
+  proposal?: ChatProposal;
   /** LUM-56: this turn was sent with web search on, so it can say "Searching the web…" while it waits. */
   webSearch?: boolean;
+  /** LUM-1211: this turn was sent with `stay_home`, so a retry keeps it. */
+  stayHome?: boolean;
+  /** LUM-48: this turn was sent as deep research, so a retry keeps it. */
+  research?: boolean;
 }
 
 /** Statuses after which a saved answer will not change. */
@@ -74,6 +97,48 @@ export function isFinalStatus(status: ConversationMessage["status"]): boolean {
 /** The chat's messages in the order Core numbered them. */
 export function messagesBySeq(detail: ConversationDetail | null | undefined): ConversationMessage[] {
   return [...(detail?.messages ?? [])].sort((a, b) => a.seq - b.seq);
+}
+
+/**
+ * LUM-1191: a turn stopped before the first chunk has no ids. When the saved chat holds its
+ * question, the answer row right after it is this turn's answer. Returns `turns` itself when
+ * nothing changes.
+ */
+export function withSavedIds(turns: InFlightTurn[], detail: ConversationDetail | null | undefined): InFlightTurn[] {
+  const rows = messagesBySeq(detail);
+  let changed = false;
+  const out = turns.map((t) => {
+    if (t.assistantMessageId !== null || t.state === "unsent" || t.state === "streaming") return t;
+    const at = rows.findIndex((m) => m.message_id === t.userMessageId);
+    const answer = at >= 0 ? rows[at + 1] : undefined;
+    if (answer?.role !== "assistant") return t;
+    changed = true;
+    return { ...t, assistantMessageId: answer.message_id };
+  });
+  return changed ? out : turns;
+}
+
+/** LUM-1191: "not sent" turns Core did save (the connection broke afterwards), by question id. */
+export function savedAfterAll(turns: readonly InFlightTurn[], detail: ConversationDetail): string[] {
+  const saved = new Set(detail.messages.map((m) => m.message_id));
+  return turns.filter((t) => t.state === "unsent" && saved.has(t.userMessageId)).map((t) => t.userMessageId);
+}
+
+/**
+ * LUM-1191: stopped turns Core never had, by question id: a later turn of this page is saved and
+ * this one is not. Call it on turns that went through `withSavedIds`.
+ */
+export function neverSaved(turns: readonly InFlightTurn[], detail: ConversationDetail): string[] {
+  const saved = new Set(detail.messages.map((m) => m.message_id));
+  return turns
+    .filter(
+      (t, i) =>
+        t.state === "aborted" &&
+        t.assistantMessageId === null &&
+        !saved.has(t.userMessageId) &&
+        turns.slice(i + 1).some((later) => saved.has(later.userMessageId)),
+    )
+    .map((t) => t.userMessageId);
 }
 
 /**
@@ -154,6 +219,10 @@ export function buildChatTurnBody(args: {
   webSearch?: boolean;
   /** LUM-1042: the member is talking (voice mode): Core asks for a short spoken-style answer. */
   voice?: boolean;
+  /** LUM-1211: "Answer at home": no price check starts from this turn; sent only when true. */
+  stayHome?: boolean;
+  /** LUM-48: deep research on this question; sent only when true. */
+  research?: boolean;
 }): ChatCompletionRequest {
   return {
     model: args.model,
@@ -168,19 +237,33 @@ export function buildChatTurnBody(args: {
     ...(args.projectId ? { project_id: args.projectId } : {}),
     ...(args.webSearch === true ? { web_search: true } : {}),
     ...(args.voice === true ? { voice: true } : {}),
+    ...(args.stayHome === true ? { stay_home: true } : {}),
+    ...(args.research === true ? { research: true } : {}),
   };
 }
 
 /**
- * The JSON body of a temporary chat's turn (LUM-1014): exactly `model`, `messages` and
- * `stream`. No `conversation_id`, so Core saves nothing; `buildChatTurnBody` always writes the
+ * The JSON body of a temporary chat's turn (LUM-1014): `model`, `messages`, `stream` and the
+ * two flags that keep a question home: `stay_home` only when true, `history_from_home`
+ * whenever the history holds an answer. No `conversation_id`, so Core saves nothing; `buildChatTurnBody` always writes the
  * saved-chat ids and is left alone so a saved turn can never lose its id by accident.
  */
 export function buildTemporaryTurnBody(args: {
   model: string;
   messages: ChatMessageDTO[];
+  stayHome?: boolean;
+  historyFromHome?: boolean;
 }): ChatCompletionRequest {
-  return { model: args.model, messages: args.messages, stream: true };
+  return {
+    model: args.model,
+    messages: args.messages,
+    stream: true,
+    ...(args.stayHome === true ? { stay_home: true } : {}),
+    // Said either way once there is an answer: Core takes a missing value as "from home".
+    ...(args.messages.some((m) => m.role === "assistant")
+      ? { history_from_home: args.historyFromHome === true }
+      : {}),
+  };
 }
 
 /**
@@ -201,19 +284,32 @@ export function visibleSavedRows(
   return cut === Infinity ? rows : rows.filter((m) => m.seq < cut);
 }
 
+/** The steps of the answer saved right after `target`. */
+function answerSteps(detail: ConversationDetail, target: ConversationMessage): MessageStep[] {
+  return messagesBySeq(detail).find((m) => m.seq > target.seq && m.role === "assistant")?.steps ?? [];
+}
+
 /**
  * LUM-56: the answer saved right after `target` carries a web step, so its question was a
  * searched, member-sent turn. Retry, Regenerate and Ask online search again only then.
  */
 export function answerSearchedWeb(detail: ConversationDetail, target: ConversationMessage): boolean {
-  const answer = messagesBySeq(detail).find((m) => m.seq > target.seq && m.role === "assistant");
-  // The "Used pages saved in your notes" step (LUM-1102) is a web-kind step too, but that turn
-  // was not searched: only a step that ran a search (it has the search words) counts.
-  return (answer?.steps ?? []).some((st) => st.kind === "web" && st.label !== PAGES_USED_LABEL);
+  // The "Used pages saved in your notes" step (LUM-1102) and deep research's (LUM-48) are
+  // web-kind steps too, but that turn was not searched.
+  return answerSteps(detail, target).some(
+    (st) => st.kind === "web" && st.label !== PAGES_USED_LABEL && st.label !== RESEARCH_LABEL,
+  );
+}
+
+/** LUM-48: the question was sent as deep research (also when Core refused it). */
+export function answerResearched(detail: ConversationDetail, target: ConversationMessage): boolean {
+  return answerSteps(detail, target).some((st) => st.kind === "web" && st.label === RESEARCH_LABEL);
 }
 
 /** The step the server adds when saved pages from notes were in the turn (not a web search). */
 export const PAGES_USED_LABEL = "Used pages saved in your notes";
+/** The step on every answer to a question sent as deep research. */
+export const RESEARCH_LABEL = "Deep research";
 
 /**
  * The question Regenerate re-asks: the last saved user row, when the chat's last row is

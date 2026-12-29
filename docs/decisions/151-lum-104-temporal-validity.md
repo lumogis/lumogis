@@ -7,6 +7,7 @@
 **Status history:**
 - 2026-07-03: Finalised by verification — implementation confirmed decision.
 - 2026-11-11: Amended (LUM-927) — the reference judge is the `llama` entry (`llama3.2:3b`), chosen by the maintainer as a deployment pin, not a measured pass; `apply_or_propose` now enforces the pin (Decision §4).
+- 2026-12-28: Amended by ADR 459 (LUM-1224). The `llama` entry is gone and the reference judge is `gemma-standard` (`gemma4:12b-it-qat`). This is again a deployment pin: the judge is still not measured, and auto-apply stays off by default.
 
 ## Context
 

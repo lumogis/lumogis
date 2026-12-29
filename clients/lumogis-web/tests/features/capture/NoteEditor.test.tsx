@@ -11,6 +11,7 @@ import userEvent from "@testing-library/user-event";
 import { get, set } from "idb-keyval";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { hasMemoryOnly } from "../../../src/features/capture/memoryOnlyNotes";
 import { GONE_COPY } from "../../../src/features/capture/noteAutosave";
 import {
   __setNoteEngineOptionsForTests,
@@ -1086,5 +1087,165 @@ describe("checklists and pinning (step 3)", () => {
     await openEditor();
     await user.click(screen.getByRole("button", { name: "Pin" }));
     await waitFor(() => expect(h.server.notes.get("srv-1")!.pinned).toBe(true));
+  });
+});
+
+describe("a photo or recording this device couldn't keep (LUM-1191)", () => {
+  const ASK = "Leave without saving?";
+
+  async function refused(path = "/capture/new") {
+    stubObjectUrls();
+    __setCaptureNotesFaultForTests((label) => {
+      if (label === "add-attachment") throw new Error("quota");
+    });
+    const user = userEvent.setup();
+    const view = renderCapture(h, [path]);
+    await signedIn();
+    await screen.findByLabelText("Note");
+    await user.upload(screen.getByTestId("note-photos-input"), png());
+    await screen.findByTestId("note-memory-item");
+    return { user, view };
+  }
+  const back = (user: ReturnType<typeof userEvent.setup>) => user.click(screen.getByRole("button", { name: "Back" }));
+
+  it("Back asks; Stay keeps the editor and the item, Leave goes", async () => {
+    const { user } = await refused();
+    expect(hasMemoryOnly()).toBe(true);
+
+    await back(user);
+    expect(await screen.findByRole("alertdialog", { name: ASK })).toHaveTextContent("You can download it first.");
+    await confirmWith(user, "Stay");
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(screen.getByTestId("note-memory-item")).toBeInTheDocument();
+    expect(where()).not.toBe("/capture");
+
+    await back(user);
+    await confirmWith(user, "Leave");
+    await waitFor(() => expect(where()).toBe("/capture"));
+    await waitFor(() => expect(hasMemoryOnly()).toBe(false));
+  });
+
+  it("after Discard there is no question", async () => {
+    const { user } = await refused();
+    await user.click(within(screen.getByTestId("note-memory-item")).getByRole("button", { name: "Discard" }));
+    expect(hasMemoryOnly()).toBe(false);
+
+    await back(user);
+
+    await waitFor(() => expect(where()).toBe("/capture"));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  it("a recording stopped by Back that cannot be stored is asked about too", async () => {
+    installMockMediaRecorder();
+    __setCaptureNotesFaultForTests((label) => {
+      if (label === "add-attachment") throw new Error("quota");
+    });
+    const user = userEvent.setup();
+    renderCapture(h, ["/capture/new"]);
+    await signedIn();
+    await screen.findByLabelText("Note");
+    await user.click(screen.getByRole("button", { name: "Voice" }));
+    await screen.findByTestId("recording-status");
+
+    await back(user);
+    await confirmWith(user, "Keep");
+
+    expect(await screen.findByRole("alertdialog", { name: ASK })).toBeInTheDocument();
+    expect(where()).not.toBe("/capture");
+  });
+
+  it("Save as a new note asks too", async () => {
+    seedNote();
+    const { user } = await refused("/capture/srv-1");
+    h.server.notes.delete("srv-1");
+    await user.type(noteBody(), " more");
+    await waitFor(() => expect(screen.getByTestId("note-status").textContent).toBe(GONE_COPY));
+
+    await user.click(screen.getByRole("button", { name: "Save as a new note" }));
+    await screen.findByRole("alertdialog", { name: ASK });
+    await confirmWith(user, "Stay");
+
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(screen.getByTestId("note-memory-item")).toBeInTheDocument();
+    expect(where()).toBe("/capture/srv-1");
+  });
+
+  /** A photo whose bytes the device is still reading; `fail` ends the read, so it is not stored. */
+  function slowPhoto() {
+    const photo = png();
+    let fail: () => void = () => undefined;
+    Object.defineProperty(photo, "arrayBuffer", {
+      value: () => new Promise<ArrayBuffer>((_, reject) => (fail = () => reject(new Error("quota")))),
+    });
+    return { photo, fail: () => act(async () => fail()) };
+  }
+  const pause = () => act(() => new Promise<void>((r) => setTimeout(r, 100)));
+
+  it("Back waits for a photo still being stored, and asks when it could not be", async () => {
+    stubObjectUrls();
+    const user = userEvent.setup();
+    renderCapture(h, ["/capture/new"]);
+    await signedIn();
+    await screen.findByLabelText("Note");
+    const { photo, fail } = slowPhoto();
+    await user.upload(screen.getByTestId("note-photos-input"), photo);
+
+    await back(user);
+    await back(user);
+    await pause();
+    expect(where()).not.toBe("/capture");
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    await fail();
+
+    expect(await screen.findByRole("alertdialog", { name: ASK })).toBeInTheDocument();
+    await confirmWith(user, "Leave");
+    await waitFor(() => expect(where()).toBe("/capture"));
+  });
+
+  it("Save as a new note waits for a photo still being stored, too", async () => {
+    stubObjectUrls();
+    seedNote();
+    const user = userEvent.setup();
+    renderCapture(h, ["/capture/srv-1"]);
+    await signedIn();
+    await screen.findByLabelText("Note");
+    h.server.notes.delete("srv-1");
+    await user.type(noteBody(), " more");
+    await waitFor(() => expect(screen.getByTestId("note-status").textContent).toBe(GONE_COPY));
+    const { photo, fail } = slowPhoto();
+    await user.upload(screen.getByTestId("note-photos-input"), photo);
+
+    await user.click(screen.getByRole("button", { name: "Save as a new note" }));
+    await pause();
+    expect(where()).toBe("/capture/srv-1");
+    await fail();
+
+    expect(await screen.findByRole("alertdialog", { name: ASK })).toBeInTheDocument();
+    expect(where()).toBe("/capture/srv-1");
+  });
+
+  it("a second Back during that wait does not go back twice", async () => {
+    stubObjectUrls();
+    const user = userEvent.setup();
+    renderCapture(h, ["/capture/device/earlier", "/capture", "/capture/new"]);
+    await signedIn();
+    await screen.findByLabelText("Note");
+    const photo = png();
+    let finish: () => void = () => undefined;
+    Object.defineProperty(photo, "arrayBuffer", {
+      value: () => new Promise<ArrayBuffer>((resolve) => (finish = () => resolve(new ArrayBuffer(3)))),
+    });
+    await user.upload(screen.getByTestId("note-photos-input"), photo);
+    window.history.replaceState({ idx: 2 }, "");
+
+    await back(user);
+    await back(user);
+    await act(async () => finish());
+    await waitFor(() => expect(where()).not.toContain("/capture/new"));
+    await act(() => new Promise<void>((r) => setTimeout(r, 1500)));
+
+    expect(where()).toBe("/capture");
+    window.history.replaceState(null, "");
   });
 });

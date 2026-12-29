@@ -54,4 +54,5 @@ reach the internet, its logs stay free of text, and it fits in its memory limit.
 
 Edit `requirements.in`, then run `./lock.sh` (needs [uv](https://docs.astral.sh/uv/)). Models are
 fetched in the `Dockerfile` at a fixed revision with a checksum each. After either change, measure
-again before publishing.
+again before publishing. `lock.sh` also raises other packages that have no fixed version in
+`requirements.in`, so look at the difference, and measure again when `regex` or a model package moved.

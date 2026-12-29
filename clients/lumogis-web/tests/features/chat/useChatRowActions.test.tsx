@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
+import { toast } from "sonner";
 import { describe, expect, it, vi } from "vitest";
 
 import { ApiClient } from "../../../src/api/client";
@@ -13,7 +14,11 @@ import {
   useChatRowActions,
   type ChatRowActions,
 } from "../../../src/features/chat/useChatRowActions";
-import { conversationDetailQueryKey, conversationListQueryKey } from "../../../src/features/chat/useConversations";
+import {
+  archivedConversationListQueryKey,
+  conversationDetailQueryKey,
+  conversationListQueryKey,
+} from "../../../src/features/chat/useConversations";
 
 function jsonResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -108,5 +113,42 @@ describe("useChatRowActions", () => {
     const list = qc.getQueryData(conversationListQueryKey) as { pages: Array<{ conversations: Array<{ title: string }> }> };
     expect(list.pages[0]!.conversations[0]!.title).toBe("Old");
     fail = false;
+  });
+
+  it("a deleted chat leaves the list and the archived list; a rename reaches both", async () => {
+    const user = userEvent.setup();
+    const { qc, actions } = setup((_url, init) =>
+      init?.method === "DELETE" ? jsonResponse(200, { deleted: true, conversation_id: "c1", partial: false }) : jsonResponse(200, {}),
+    );
+    const list = () => ({ pages: [{ conversations: [{ conversation_id: "c1", title: "Old" }], pinned: [] }], pageParams: [undefined] });
+    const titles = (key: readonly unknown[]) =>
+      (qc.getQueryData(key) as ReturnType<typeof list>).pages[0]!.conversations.map((c) => c.title);
+    const keys = [conversationListQueryKey, archivedConversationListQueryKey];
+    for (const key of keys) qc.setQueryData(key, list());
+
+    act(() => actions().rename("c1", "New"));
+    await waitFor(() => expect(keys.map(titles)).toEqual([["New"], ["New"]]));
+
+    let done: Promise<boolean> | undefined;
+    act(() => {
+      done = actions().remove("c1");
+    });
+    await user.click(await screen.findByRole("button", { name: "Delete chat" }));
+    await done;
+    expect(keys.map(titles)).toEqual([[], []]);
+  });
+
+  it("archive and bring back say what happened; a failed bring back says so", async () => {
+    const said = vi.spyOn(toast, "success");
+    let status = 200;
+    const { actions } = setup(() => jsonResponse(status, {}));
+    act(() => actions().toggleArchive("c1", true));
+    await waitFor(() => expect(said).toHaveBeenCalledWith("Chat archived. You find it under Archived."));
+    act(() => actions().toggleArchive("c1", false));
+    await waitFor(() => expect(said).toHaveBeenCalledWith("Chat is back in your list."));
+    status = 503;
+    act(() => actions().toggleArchive("c1", false));
+    await waitFor(() => expect(actions().actionError?.message).toBe("Could not bring this chat back. Try again."));
+    expect(said).toHaveBeenCalledTimes(2);
   });
 });

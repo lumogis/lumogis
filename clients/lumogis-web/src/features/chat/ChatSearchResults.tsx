@@ -56,6 +56,7 @@ function ResultRow({
         <span className="w-full break-words text-sm">
           {match.field === "title" ? <HighlightedText text={hit.title} spans={match.highlights} /> : hit.title}
           {owner && hit.share_status === "shared" ? <span className="text-xs text-muted-foreground"> · Shared</span> : null}
+          {owner && hit.archived ? <span className="text-xs text-muted-foreground"> · Archived</span> : null}
         </span>
         <span className="w-full break-words text-xs text-muted-foreground">
           {by ? `${by} · ` : ""}

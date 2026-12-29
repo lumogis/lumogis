@@ -44,5 +44,6 @@ Behind that were more faults. All dates of a repeating event shared one id, and 
 
 ## Amendments
 
+* **Changed by 436:** removing a calendar removes its events.
 * **2026-12-23:** the only thing that saved a member's zone was the quiet-hours setting, so most members had none and their whole days were stored as UTC days. Now Lumogis Web saves the browser's zone when a signed-in member has none. It never replaces a saved zone, and saves nothing for a browser that reports UTC or for a member who has quiet hours set without a zone (those run in UTC, and a zone would move them). Without a saved zone the server falls back to `TZ` (see Decision). Events already stored as UTC days are corrected at the first poll after the zone is known; a corrected event counts as changed, so the model reads it again and it may notify again. The saved zone also sets the hour of the morning brief and of the Monday "what went online" notification, which therefore move from UTC to the member's local time.
 * **2026-12-25 (LUM-1167):** events are summarised by their own background task, `calendar_enrichment`, on the local model only. Before, they went through `signal_enrichment`, which an admin may point at an online model for feeds and pages. If the default model `llama` itself is not on the household's machines, the event is stored without a summary and its importance counts as 0.

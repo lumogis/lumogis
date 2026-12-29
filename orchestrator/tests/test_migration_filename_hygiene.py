@@ -187,7 +187,15 @@ def test_next_free_integer_is_unambiguous() -> None:
     # 126-duplicate-questions-once (LUM-1181) lands the 127 step.
     # 127-purged-documents-file-state (LUM-1189) lands the 128 step.
     # 128-mail-names-in-library lands the 129 step.
-    assert next_free == 129, (
+    # 130-reminders (LUM-1143) lands the 131 step; 129 belongs to a branch in flight.
+    # 131-unread-files (LUM-1158) lands the 132 step.
+    # 137-source-at-home (LUM-1204) lands the 138 step; 132 to 136 belong to branches in flight.
+    # 138-chat-archive (LUM-1207) lands the 139 step.
+    # 139-browser-searches (LUM-1211) lands the 140 step.
+    # 140-chat-proposals (LUM-1212) and 142-entity-map-places (LUM-1184) land the 143 step;
+    # 141 belongs to a branch in flight.
+    # 148-facts (LUM-1222) lands the 149 step; 143 to 147 belong to branches in flight.
+    assert next_free == 149, (
         f"next free migration integer is {next_free:03d}; update this assertion "
         "when adding migrations so the expected next number stays documented"
     )

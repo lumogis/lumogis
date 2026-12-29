@@ -64,20 +64,52 @@ def _py_files():
 
 def test_c3_the_component_runs_no_tools_and_calls_no_service():
     # The CONTROL flag is only allowed if the spike took that branch (D-A1); it did not.
+    # ``automations.py`` alone may reach the services, and only as the next test says.
     for path in _py_files():
         src = path.read_text()
         tree = ast.parse(src)
+        services = ("CONTROL",) if path.name == "automations.py" else ("services", "CONTROL")
         for node in ast.walk(tree):
             if isinstance(node, ast.Name) and node.id == "llm":
                 pytest.fail(f"{path.name}: names the llm API")
             if isinstance(node, ast.ImportFrom) and any(a.name == "llm" for a in node.names):
                 pytest.fail(f"{path.name}: imports the llm API")
-            if isinstance(node, ast.Attribute) and node.attr in ("services", "CONTROL"):
+            if isinstance(node, ast.Attribute) and node.attr in services:
                 pytest.fail(f"{path.name}: reaches {node.attr}")
-            if isinstance(node, ast.Attribute) and node.attr == "async_call":
-                pytest.fail(f"{path.name}: calls async_call")
-        assert "hass.services" not in src, path.name
+            if path.name != "automations.py":
+                if isinstance(node, ast.Attribute) and node.attr == "async_call":
+                    pytest.fail(f"{path.name}: calls async_call")
+        if path.name != "automations.py":
+            assert "hass.services" not in src, path.name
         assert "ConversationEntityFeature" not in src, path.name
+
+
+def test_c3_the_one_file_with_services_registers_one_and_calls_only_automation_reload():
+    tree = ast.parse((COMP / "automations.py").read_text())
+    used: dict[str, list[ast.Call]] = {}
+    reaches = 0
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr == "services":
+            reaches += 1
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            of = node.func.value
+            if isinstance(of, ast.Attribute) and of.attr == "services":
+                used.setdefault(node.func.attr, []).append(node)
+    assert sorted(used) == ["async_call", "async_register", "async_remove"]
+    assert [len(calls) for calls in used.values()] == [1, 1, 1]
+    assert reaches == 3  # no other hold on the services, e.g. under another name
+    [call] = used["async_call"]
+    assert [a.value for a in call.args[:2] if isinstance(a, ast.Constant)] == [
+        "automation",
+        "reload",
+    ]
+    # Nothing else in the file is called ``call`` or ``async_call``.
+    others = [
+        n
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Attribute) and n.attr in ("async_call", "call") and n is not call.func
+    ]
+    assert others == []
 
 
 def test_c3_the_entity_declares_no_features():
@@ -173,6 +205,23 @@ def test_c4_the_payload_builder_sends_only_request_model_fields_and_drops_none()
     assert re.search(r"if v is not None", src)
 
 
+def test_c16_the_speak_path_is_cores_route_and_open_to_a_speaker_token():
+    from auth import SPEAKER_PATHS
+    from routes.api_v1 import house_conversation
+
+    const = _load("const")
+    assert const.SPEAK_PATH in {route.path for route in house_conversation.router.routes}
+    assert const.SPEAK_PATH in SPEAKER_PATHS
+
+
+def test_c17_the_voice_names_no_online_integration():
+    # The only engines the fallback takes are those of the at-home integration.
+    src = (COMP / "tts.py").read_text()
+    assert '_AT_HOME = "wyoming"' in src
+    for online in ("cloud", "google", "microsoft", "elevenlabs", "openai", "amazon"):
+        assert online not in src.lower(), online
+
+
 # ── LUM-1120: the Repairs check of what Assist can read ──────────────────────────────────────
 
 
@@ -217,7 +266,7 @@ def test_c10_the_listing_is_sorted_cut_at_twenty_and_says_how_many_more():
 def test_c11_the_component_still_declares_no_features_and_calls_no_service():
     # test_c3 scans every .py of the folder (exposure, repairs and people included).
     m = json.loads((COMP / "manifest.json").read_text())
-    assert m["after_dependencies"] == ["repairs"]
+    assert m["after_dependencies"] == ["assist_pipeline", "repairs", "wyoming"]
     assert "repairs" not in m["dependencies"]
     strings = json.loads((COMP / "strings.json").read_text())
     assert strings == json.loads((COMP / "translations" / "en.json").read_text())

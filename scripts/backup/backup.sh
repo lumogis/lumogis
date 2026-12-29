@@ -30,22 +30,38 @@ require_data_folders_in_place() {
   exit 1
 }
 
+# BACKUP_ENABLED in the words the app reads as off (backups_enabled in
+# orchestrator/services/backup_status.py); entrypoint.sh has the same list.
+backups_switched_off() {
+  local value="${BACKUP_ENABLED:-true}"
+  value="${value#"${value%%[![:space:]]*}"}"
+  value="${value%"${value##*[![:space:]]}"}"
+  case "${value,,}" in
+    0 | false | no | off) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 # A backup that refuses or fails writes no record: the admin backup card sees only
 # the last good snapshot and warns backup_stale once it is older than
 # BACKUP_STALE_HOURS. A "last backup failed because..." record would be a new status
 # mechanism, not built (LUM-1058); whoever changes how a run reports its result is
 # the one to add it here.
 run_backup() {
-  if [[ "$(env_default BACKUP_ENABLED true)" == "false" ]]; then
+  if backups_switched_off; then
     log_info "BACKUP_ENABLED=false — skipping run"
     exit 0
   fi
 
   require_data_folders_in_place
 
-  if ! acquire_backup_lock; then
-    exit 0
-  fi
+  local lock_rc=0
+  acquire_backup_lock || lock_rc=$?
+  case "$lock_rc" in
+    0) ;;
+    1) exit 0 ;; # another backup is running
+    *) exit 1 ;;
+  esac
   # Before the disk check, so the leftover's space counts as free.
   clear_snapshot_tmp
 
@@ -257,24 +273,42 @@ run_backup() {
   release_backup_lock
 
   # A database-only snapshot still counts as a successful one for retention
-  # (prune_snapshots keeps by count). If the file copy keeps failing for longer
-  # than the keep window (BACKUP_KEEP_DAILY + BACKUP_KEEP_WEEKLY), the last
-  # snapshot that holds files is pruned. The admin backup card warns on every
-  # such run (backup_files_not_in_snapshot), which is the guard (LUM-892).
+  # (prune_snapshots keeps by count), but the newest snapshot that holds files is
+  # kept however long the file copy keeps failing (LUM-1226). The admin backup
+  # card warns on every such run (backup_files_not_in_snapshot, LUM-892).
   if [[ "$files_partial" == "true" ]]; then
     log_error "backup saved databases only; the file copy failed (see above)"
     exit 1
   fi
 }
 
+# What the scheduler runs: a backup, then the clean-up, and a result that says
+# whether the backup worked. The clean-up also runs after a failed backup: a failed
+# file copy leaves a databases-only snapshot, and those would otherwise pile up.
+# Both run as children, because run_backup calls exit.
+run_scheduled() {
+  local run_rc=0 prune_rc=0
+  "${BASH_SOURCE[0]}" run || run_rc=$?
+  "${BASH_SOURCE[0]}" prune || prune_rc=$?
+  if (( run_rc != 0 )); then
+    log_error "nightly backup FAILED (exit ${run_rc}), see the lines above"
+    exit "$run_rc"
+  fi
+  if (( prune_rc != 0 )); then
+    log_error "clean-up after the nightly backup failed (exit ${prune_rc})"
+  fi
+  exit "$prune_rc"
+}
+
 case "$cmd" in
   run) run_backup ;;
+  scheduled) run_scheduled ;;
   prune)
     require_data_folders_in_place
     prune_snapshots
     ;;
   *)
-    echo "Usage: backup.sh run|prune" >&2
+    echo "Usage: backup.sh run|prune|scheduled" >&2
     exit 2
     ;;
 esac

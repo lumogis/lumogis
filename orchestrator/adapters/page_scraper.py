@@ -30,6 +30,8 @@ class PageScraper:
         # all. Declared here rather than set only in the failure path, so
         # `detect` never has to guess at a missing attribute.
         self.last_fetch_ok: bool = True
+        # The note on the address from this instance's read; None before one.
+        self.at_home: bool | None = None
 
     # ------------------------------------------------------------------
     # Public interface (SignalSource protocol)
@@ -90,7 +92,11 @@ class PageScraper:
         because "we will not fetch that" is a different answer from "it did not
         respond" and only one of them is something the user can fix by waiting.
         """
-        text = outbound_signal_fetch.fetch_text(url, timeout=_FETCH_TIMEOUT_S)
+        got = outbound_signal_fetch.fetch_from(
+            url, timeout=_FETCH_TIMEOUT_S, allow_home=self._config.at_home is not False
+        )
+        self.at_home = got.first_home
+        text = got.text
         # LUM-841: record whether the fetch itself succeeded. Returning None
         # alone cannot distinguish "the host did not answer" from "the page had
         # nothing extractable", and detection collapsed both into a `page`
@@ -115,10 +121,13 @@ class PageScraper:
     # ------------------------------------------------------------------
 
     @classmethod
-    def detect(cls, url: str) -> tuple[list[dict], bool]:
-        """Return ``(preview_items, reachable)`` without creating a SourceConfig.
+    def detect(
+        cls, url: str, *, at_home: bool | None = None
+    ) -> tuple[list[dict], bool, bool | None]:
+        """Return ``(preview_items, reachable, at_home)`` without creating a SourceConfig.
 
-        Used by ``POST /sources`` detection when no feed is found.
+        Used by ``POST /sources`` detection when no feed is found. ``at_home=False``
+        reads at public addresses only.
 
         ``reachable`` is **False only when the fetch itself failed** — DNS,
         connection refused, timeout, or a non-2xx status. A page that answered
@@ -139,6 +148,7 @@ class PageScraper:
             css_selector_override=None,
             last_polled_at=None,
             last_signal_at=None,
+            at_home=at_home,
         )
         instance = cls(dummy)
         signals = instance.poll()
@@ -157,4 +167,4 @@ class PageScraper:
         # the WRONG direction: if a later refactor renamed the flag, a silent
         # `True` is "reachable", which is exactly the false reassurance this
         # whole change exists to remove. An AttributeError is the honest failure.
-        return items, instance.last_fetch_ok
+        return items, instance.last_fetch_ok, instance.at_home

@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Proptagon Pty Ltd
+#
+# The tests of the Windows setup (scripts/install/install.ps1) on Windows itself, in
+# Windows PowerShell 5.1 and PowerShell 7. They cover the script's functions and single
+# steps, with Docker and WSL replaced. The whole runs are skipped here, because their
+# stand-in for docker needs a Unix shell. So this does not show that a real install works.
+# It runs only in the public repository, on its free Windows runners.
+#
+# Pinned third-party Actions (bump: update tag, re-resolve full commit SHA):
+#   actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4
+name: Windows setup tests
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - "scripts/install/**"
+      - ".github/workflows/windows-install.yml"
+  push:
+    branches: [main]
+    paths:
+      - "scripts/install/**"
+      - ".github/workflows/windows-install.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  pester:
+    if: github.repository == 'lumogis/lumogis'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+
+      - name: Tests in Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+          Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Scope CurrentUser -Force | Out-Null
+          Install-Module Pester -RequiredVersion 5.9.1 -Scope CurrentUser -Force -SkipPublisherCheck
+          Import-Module Pester -RequiredVersion 5.9.1
+          $result = Invoke-Pester -Path scripts/install/tests -Output Detailed -PassThru
+          if ($result.Result -ne 'Passed') { throw "Pester: $($result.Result)" }
+
+      - name: Tests in PowerShell 7
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Install-Module Pester -RequiredVersion 5.9.1 -Scope CurrentUser -Force -SkipPublisherCheck
+          Import-Module Pester -RequiredVersion 5.9.1
+          $result = Invoke-Pester -Path scripts/install/tests -Output Detailed -PassThru
+          if ($result.Result -ne 'Passed') { throw "Pester: $($result.Result)" }
+
+  whole-runs:
+    # The tests that run the whole script need the stand-in for docker, a shell script.
+    if: github.repository == 'lumogis/lumogis'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+
+      - name: All tests in PowerShell 7 on Linux
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Install-Module Pester -RequiredVersion 5.9.1 -Scope CurrentUser -Force -SkipPublisherCheck
+          Import-Module Pester -RequiredVersion 5.9.1
+          $result = Invoke-Pester -Path scripts/install/tests -Output Detailed -PassThru
+          if ($result.Result -ne 'Passed') { throw "Pester: $($result.Result)" }

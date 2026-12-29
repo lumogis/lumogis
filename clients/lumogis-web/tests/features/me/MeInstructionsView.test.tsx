@@ -31,6 +31,8 @@ function stored(over: Partial<MemberInstructions> = {}): MemberInstructions {
     about_you: "",
     answer_style: "",
     enabled: true,
+    use_facts: true,
+    notice_facts: true,
     active: false,
     limits: { about_you: 1000, answer_style: 1000 },
     updated_at: null,
@@ -84,41 +86,26 @@ describe("MeInstructionsView", () => {
     vi.restoreAllMocks();
   });
 
-  it("W1 loads the stored values into the two boxes and the switch", async () => {
+  it("W1 loads the stored answer style and switch; About you moved to the facts page", async () => {
     mount({ get: () => jsonResponse(200, stored({ about_you: "I am a nurse", answer_style: "Be brief", enabled: false, active: false })) });
-    expect(await screen.findByLabelText("About you")).toHaveValue("I am a nurse");
-    expect(screen.getByLabelText("How Lumogis should answer")).toHaveValue("Be brief");
+    expect(await screen.findByLabelText("How Lumogis should answer")).toHaveValue("Be brief");
+    expect(screen.queryByLabelText("About you")).toBeNull();
+    expect(screen.getByRole("link", { name: "What Lumogis knows about you" })).toHaveAttribute("href", "/settings/facts");
     expect(screen.getByRole("switch", { name: "Use these in my chats" })).not.toBeChecked();
   });
 
-  it("W2 the counters follow what is typed", async () => {
-    mount();
-    const about = await screen.findByLabelText("About you");
-    expect(screen.getByText("0 / 1,000", { selector: "#about-you-count" })).toBeTruthy();
-    await userEvent.type(about, "hello");
-    expect(document.getElementById("about-you-count")).toHaveTextContent("5 / 1,000");
-    expect(document.getElementById("answer-style-count")).toHaveTextContent("0 / 1,000");
-  });
-
-  it("W3 over 1,000 characters: red counter, message, Save disabled, nothing sent", async () => {
+  it("W2 the counter follows what is typed; over 1,000 code points disables Save", async () => {
     const { puts } = mount();
-    const about = (await screen.findByLabelText("About you")) as HTMLTextAreaElement;
-    await userEvent.click(about);
-    await userEvent.paste("x".repeat(1001));
-    expect(document.getElementById("about-you-count")).toHaveTextContent("1,001 / 1,000 (too long)");
-    expect(document.getElementById("about-you-count")).toHaveClass("text-destructive");
-    expect(screen.getByRole("alert")).toHaveTextContent("Too long: keep each box to 1,000 characters.");
+    const box = await screen.findByLabelText("How Lumogis should answer");
+    await userEvent.click(box);
+    await userEvent.paste("😀".repeat(1000));
+    expect(document.getElementById("answer-style-count")).toHaveTextContent("1,000 / 1,000");
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+    await userEvent.paste("x");
+    expect(document.getElementById("answer-style-count")).toHaveTextContent("1,001 / 1,000 (too long)");
+    expect(screen.getByRole("alert")).toHaveTextContent("Too long: keep it to 1,000 characters.");
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
     expect(puts).toEqual([]);
-  });
-
-  it("W4 counts code points: 1,000 emoji are allowed", async () => {
-    mount();
-    const about = await screen.findByLabelText("About you");
-    await userEvent.click(about);
-    await userEvent.paste("😀".repeat(1000));
-    expect(document.getElementById("about-you-count")).toHaveTextContent("1,000 / 1,000");
-    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
   });
 
   it("W5 the switch only changes the form: nothing is sent until Save, then enabled:false goes with the text", async () => {
@@ -130,18 +117,17 @@ describe("MeInstructionsView", () => {
     expect(puts).toEqual([]);
     expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(puts).toEqual([{ about_you: "a", answer_style: "b", enabled: false }]));
+    await waitFor(() => expect(puts).toEqual([{ answer_style: "b", enabled: false }]));
   });
 
-  it("W6 Save sends all three fields and confirms with a Saved toast; Save is off again until the next edit", async () => {
+  it("W6 Save sends only this page's two fields and confirms with a Saved toast; Save is off again until the next edit", async () => {
     const { puts } = mount();
-    await userEvent.type(await screen.findByLabelText("About you"), "I am a nurse");
-    await userEvent.type(screen.getByLabelText("How Lumogis should answer"), "Be brief");
+    await userEvent.type(await screen.findByLabelText("How Lumogis should answer"), "Be brief");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(puts).toEqual([{ about_you: "I am a nurse", answer_style: "Be brief", enabled: true }]));
+    await waitFor(() => expect(puts).toEqual([{ answer_style: "Be brief", enabled: true }]));
     await waitFor(() => expect(feedback.saved).toHaveBeenCalledTimes(1));
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
-    await userEvent.type(screen.getByLabelText("About you"), "!");
+    await userEvent.type(screen.getByLabelText("How Lumogis should answer"), "!");
   });
 
   it("text typed while a save is in flight is kept, not reported as saved", async () => {
@@ -163,27 +149,27 @@ describe("MeInstructionsView", () => {
         </AuthProvider>
       </MemoryRouter>,
     );
-    const about = await screen.findByLabelText("About you");
-    await userEvent.type(about, "one");
+    const box = await screen.findByLabelText("How Lumogis should answer");
+    await userEvent.type(box, "one");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    await userEvent.type(about, " two"); // typed while the PUT is pending
+    await userEvent.type(box, " two"); // typed while the PUT is pending
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled(); // still one save at a time
-    release(jsonResponse(200, stored({ about_you: "one", active: true })));
+    release(jsonResponse(200, stored({ answer_style: "one", active: true })));
     await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeEnabled());
-    expect(about).toHaveValue("one two");
+    expect(box).toHaveValue("one two");
     expect(feedback.saved).not.toHaveBeenCalled();
   });
 
   it("W7 a server 422 says too long; any other failure says nothing was changed", async () => {
     mount({ put: () => jsonResponse(422, { detail: [{ type: "string_too_long", loc: ["body", "about_you"], msg: "x" }] }) });
-    await userEvent.type(await screen.findByLabelText("About you"), "x");
+    await userEvent.type(await screen.findByLabelText("How Lumogis should answer"), "x");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    expect(await screen.findByText("Too long: keep each box to 1,000 characters.")).toBeTruthy();
+    expect(await screen.findByText("Too long: keep it to 1,000 characters.")).toBeTruthy();
   });
 
   it("W7 a 500 shows the save-failed message", async () => {
     mount({ put: () => jsonResponse(500, { detail: "member_instructions_update_failed" }) });
-    await userEvent.type(await screen.findByLabelText("About you"), "x");
+    await userEvent.type(await screen.findByLabelText("How Lumogis should answer"), "x");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(await screen.findByText("Lumogis couldn't save your instructions. Nothing was changed.")).toBeTruthy();
   });
@@ -193,18 +179,18 @@ describe("MeInstructionsView", () => {
     mount({
       get: () => {
         n += 1;
-        return n === 1 ? new Response("boom", { status: 500 }) : jsonResponse(200, stored({ about_you: "back" }));
+        return n === 1 ? new Response("boom", { status: 500 }) : jsonResponse(200, stored({ answer_style: "back" }));
       },
     });
     expect(screen.getByText("Loading your instructions…")).toBeTruthy();
     expect(await screen.findByText("Lumogis couldn't load your instructions.")).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
-    expect(await screen.findByLabelText("About you")).toHaveValue("back");
+    expect(await screen.findByLabelText("How Lumogis should answer")).toHaveValue("back");
   });
 
   it("W9 the privacy paragraph names the admin download and the online service, and links to AI models", async () => {
     mount();
-    await screen.findByLabelText("About you");
+    await screen.findByLabelText("How Lumogis should answer");
     const text = document.body.textContent ?? "";
     expect(text).toContain("Other members can't see these.");
     expect(text).not.toContain("Only you");
@@ -215,7 +201,7 @@ describe("MeInstructionsView", () => {
 
   it("W13 the boxes carry no maxLength (a browser counts UTF-16 units) and show an example line", async () => {
     mount();
-    for (const label of ["About you", "How Lumogis should answer"]) {
+    for (const label of ["How Lumogis should answer"]) {
       const box = await screen.findByLabelText(label);
       expect(box.hasAttribute("maxlength")).toBe(false);
       const example = document.getElementById(box.getAttribute("aria-describedby")!);
@@ -226,7 +212,7 @@ describe("MeInstructionsView", () => {
 
   it("renders no heading level 1 (the Settings layout owns it)", async () => {
     mount();
-    await screen.findByLabelText("About you");
+    await screen.findByLabelText("How Lumogis should answer");
     expect(screen.queryAllByRole("heading", { level: 1 })).toEqual([]);
   });
 });

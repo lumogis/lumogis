@@ -18,7 +18,8 @@
 // (`PrivacyBlockedHint`) stays. With no usable model the chip is a link to Settings → AI models.
 //
 // LUM-878: "Auto" (Core picks the path and the model per question, on this computer first) is
-// the first option, outside the sections. The chip shows it with a house: it starts here.
+// the first option, outside the sections. The chip shows it with a house: it starts here. Without
+// a local model it shows a cloud, and no icon while Auto is off.
 
 /* eslint-disable react-refresh/only-export-components -- the section rule lives beside the one picker that uses it (plan: move to features/models/ when a second surface needs it). */
 import { ChevronDown, CircleAlert, Cloud, House, LoaderCircle } from "lucide-react";
@@ -34,6 +35,8 @@ export interface ModelChipProps {
   models: PickerModel[];
   value: string;
   onChange: (id: string) => void;
+  /** Auto answers online only: this home has no local model. */
+  autoOnlineOnly?: boolean;
   disabled?: boolean;
   /** A plain sentence (from `describeError`), shown beside Retry; null when the models loaded. */
   error: string | null;
@@ -74,10 +77,22 @@ export function modelSections(
   })).filter((s) => s.models.length > 0);
 }
 
+export const AUTO_ONLINE_ONLY_HINT =
+  "Uses your online AI. Passages from your documents and your saved facts can go with a question; emails, photos and memories stay here.";
+
 const CHIP_CLASS =
   "relative inline-flex h-8 min-w-0 max-w-full items-center rounded-full border border-border text-sm font-medium text-foreground hover:bg-muted pointer-coarse:h-[44px]";
 
-export function ModelChip({ models, value, onChange, disabled = false, error, onRetry, className }: ModelChipProps): JSX.Element {
+export function ModelChip({
+  models,
+  value,
+  onChange,
+  autoOnlineOnly = false,
+  disabled = false,
+  error,
+  onRetry,
+  className,
+}: ModelChipProps): JSX.Element {
   const hintId = useId();
   if (error !== null) {
     return (
@@ -121,7 +136,8 @@ export function ModelChip({ models, value, onChange, disabled = false, error, on
   // Not among the usable models: the chat's model was switched off (the move-off effect in
   // ChatPage has not run yet) or is unknown. A hidden, disabled first option keeps the native
   // select from showing another model as chosen.
-  const auto = models.find((m) => isAutoModel(m) && m.enabled) ?? null;
+  // Auto that is off and already chosen stays shown, so the chip never looks empty.
+  const auto = models.find((m) => isAutoModel(m) && (m.enabled || m.id === value)) ?? null;
   const selected =
     (auto !== null && auto.id === value ? auto : null) ??
     sections.flatMap((s) => s.models).find((m) => m.id === value) ??
@@ -133,7 +149,10 @@ export function ModelChip({ models, value, onChange, disabled = false, error, on
       </option>
     ));
   const isAuto = selected !== null && isAutoModel(selected);
-  const Icon = selected === null ? null : isAuto || selected.is_local ? House : Cloud;
+  // Auto that is off starts nowhere: no icon and no promise.
+  const autoOff = isAuto && !selected.enabled;
+  const Icon =
+    selected === null || autoOff ? null : isAuto && autoOnlineOnly ? Cloud : isAuto || selected.is_local ? House : Cloud;
   return (
     <span
       className={cn(
@@ -149,8 +168,12 @@ export function ModelChip({ models, value, onChange, disabled = false, error, on
       </span>
       {selected !== null && (
         <span id={hintId} className="sr-only">
-          {isAuto
-            ? "Starts on this computer, goes online only when needed"
+          {autoOff
+            ? "Auto can't answer right now"
+            : isAuto
+            ? autoOnlineOnly
+              ? AUTO_ONLINE_ONLY_HINT
+              : "Starts on this computer, goes online only when needed"
             : selected.is_local
               ? "Runs on this computer"
               : selected.cleaned === true
@@ -171,7 +194,11 @@ export function ModelChip({ models, value, onChange, disabled = false, error, on
             Choose a model
           </option>
         )}
-        {auto !== null ? <option value={auto.id}>{auto.label}</option> : null}
+        {auto !== null ? (
+          <option value={auto.id} disabled={!auto.enabled}>
+            {auto.label}
+          </option>
+        ) : null}
         {sections.length >= 2
           ? sections.map((s) => (
               <optgroup key={s.key} label={s.label}>

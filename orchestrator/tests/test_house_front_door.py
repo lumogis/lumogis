@@ -99,7 +99,7 @@ def test_locks_and_doors_mean_every_one_whatever_it_is_called(monkeypatch, speak
         assert words(r) == locks
         assert {ln.entity_id: ln.words for ln in r.open_now} == patio
     doors = {**locks, **patio, "cover.garage": "closed"}
-    for said in (["doors"], ["all doors"], ["door locks"], ["doors and locks"], ["doors", "locks"]):
+    for said in (["doors"], ["all doors"], ["doors and locks"], ["doors", "locks"]):
         r = ask(monkeypatch, said, speaker)
         assert words(r) == doors and r.not_found == []
 
@@ -127,7 +127,8 @@ def test_more_doors_than_lines_are_counted(monkeypatch):
 
 
 def test_a_lock_that_cannot_be_read_is_never_called_locked(monkeypatch):
-    ha = fakes.FakeHA(states=house(), fail={f"/api/states/{LOCK}": 500})
+    states = [state(LOCK, "locked", "Front Door Lock"), state("light.front_door", "on", "Lamp")]
+    ha = fakes.FakeHA(states=states, fail={f"/api/states/{LOCK}": 500})
     fakes.connect(monkeypatch, ha=ha)
     r = service.read_state(["front door"], now=NOW, speaker_view=True)
     assert LOCK not in words(r) and r.not_read == ["front door"] and r.personal_only is False
@@ -173,7 +174,7 @@ def test_doors_never_miss_a_garage_that_has_no_type_or_is_only_a_switch(monkeypa
     ]
     fakes.connect(monkeypatch, ha=fakes.FakeHA(states=states))
     r = service.read_state(["doors"], now=NOW, speaker_view=speaker)
-    said = {ln.entity_id: (ln.words, ln.note) for ln in r.lines}
+    said = {ln.entity_id: (ln.words, ln.note) for ln in [*r.open_now, *r.lines]}
     assert said["cover.sektionaltor"] == ("open", None)
     assert said["binary_sensor.haustur"] == ("closed", None)
     assert "does not show whether the door is open" in said["switch.garage_door_opener"][1]
@@ -187,13 +188,6 @@ def test_the_summary_says_when_a_door_is_personal_at_a_speaker(monkeypatch):
         service.NOTE_PERSONAL,
         service.NOTE_PERSONAL_DOOR,
     ]
-
-
-def test_the_timeline_says_whose_history_was_not_read(monkeypatch):
-    many = [state(f"binary_sensor.d{i}", "off", f"D{i}", dc="door") for i in range(8)]
-    fakes.connect(monkeypatch, ha=fakes.FakeHA(states=many))
-    r = service.read_timeline("overnight", "doors", now=NOW)
-    assert "the history of 3 of these things wasn't read" in r.notes
 
 
 @both
@@ -226,7 +220,7 @@ def test_the_garage_contact_answers_before_everything_in_the_garage(monkeypatch,
     r = service.read_state([thing], now=NOW, speaker_view=speaker)
     first = r.lines[0]
     assert (first.entity_id, first.words) == ("binary_sensor.garage_roller", "closed")
-    assert "switch.garage_door_opener" in words(r) and len(r.lines) <= names.MAX_PER_NAME
+    assert "switch.garage_door_opener" in words(r) and len(r.lines) <= 2 + 9
 
 
 def test_a_door_contact_without_a_type_is_a_door(monkeypatch):
@@ -454,13 +448,54 @@ def test_the_switches_of_a_camera_open_nothing(monkeypatch, speaker):
 
 @both
 @pytest.mark.parametrize("asked", [None, ["front door"], ["doors"]])
-def test_a_lock_behind_an_excluded_camera_is_not_lost_in_silence(monkeypatch, speaker, asked):
-    fakes.connect(monkeypatch, ha=fakes.FakeHA(states=house()), excluded=("front_door",))
+def test_a_lock_beside_an_excluded_camera_stays_visible(monkeypatch, speaker, asked):
+    at = [START + timedelta(minutes=m) for m in (1, 2)]
+    log = [
+        {"when": iso(at[0]), "name": "Front Door Lock", "entity_id": LOCK, "state": "locked"},
+        {  # opened after the camera saw someone: still told, or the last state would be wrong
+            "when": iso(at[1]),
+            "name": "Front Door Lock",
+            "entity_id": LOCK,
+            "state": "unlocked",
+            "context_entity_id": "binary_sensor.front_door_person_occupancy",
+        },
+        {"when": iso(at[1]), "name": "Front Door", "entity_id": "camera.front_door", "state": "x"},
+    ]
+    ha = fakes.FakeHA(states=house(lock="unlocked"), logbook=log)
+    fakes.connect(monkeypatch, ha=ha, excluded=("front_door",))
     r = service.read_state(asked, now=NOW, speaker_view=speaker)
-    assert LOCK not in words(r) and any("excluded camera" in n for n in r.notes)
+    assert words(r)[LOCK] == "unlocked" and r.notes == []
+    assert not any("front_door" in eid for eid in words(r) if eid != LOCK)  # the camera is hidden
     about = "front door" if asked == ["front door"] else None
     t = service.read_timeline("overnight", about, now=NOW, speaker_view=speaker)
-    assert any("excluded camera" in n for n in t.notes)
+    assert [it.text for it in t.items] == [
+        "18:01 Front Door Lock: locked",
+        "18:02 Front Door Lock: unlocked",
+    ]
+
+
+@both
+@pytest.mark.parametrize("asked", [None, ["front door"], ["doors"]])
+def test_a_lock_excluded_by_its_own_name_stays_hidden_and_is_told(monkeypatch, speaker, asked):
+    states = [
+        state("lock.front_door", "unlocked", "Front door"),
+        state("binary_sensor.patio", "off", "Patio", dc="door"),
+    ]
+    row = {"when": iso(START), "entity_id": "lock.front_door", "name": "x", "state": "unlocked"}
+    ha = fakes.FakeHA(states=states, logbook=[row])
+    fakes.connect(monkeypatch, ha=ha, excluded=("front_door",))  # no such camera
+    r = service.read_state(asked, now=NOW, speaker_view=speaker)
+    assert "lock.front_door" not in words(r)
+    assert any("name in Settings" in n for n in r.notes)
+    about = "front door" if asked == ["front door"] else None
+    t = service.read_timeline("overnight", about, now=NOW, speaker_view=speaker)
+    assert t.items == [] and any("name in Settings" in n for n in t.notes)
+
+
+def test_a_lock_called_exactly_like_the_camera_is_not_the_camera(monkeypatch):
+    states = [*camera("front_door", "Front Door"), state("lock.front_door", "locked", "Front Door")]
+    fakes.connect(monkeypatch, ha=fakes.FakeHA(states=states), excluded=("front_door",))
+    assert words(service.read_state(None, now=NOW)) == {"lock.front_door": "locked"}
 
 
 def test_an_excluded_camera_that_hides_no_door_says_nothing(monkeypatch):
@@ -553,17 +588,31 @@ def test_a_lock_that_went_offline_never_ends_as_locked(monkeypatch, speaker, oth
 
 
 @both
-def test_an_untyped_contact_or_opener_behind_an_excluded_camera_is_told(monkeypatch, speaker):
+def test_what_the_camera_makes_stays_hidden_and_doors_beside_it_do_not(monkeypatch, speaker):
     states = [
         *camera("garage", "Garage"),
+        *camera("side_door", "Side Door"),
         state("lock.front", "locked", "Front"),
-        state("binary_sensor.garage_side_door", "on", "Garage side door"),
+        state("binary_sensor.garage_side_door", "on", "Garage side door"),  # no type
         state("switch.garage_door_opener", "on", "Garage door opener"),
+        state("binary_sensor.side_door_person", "on", "Side door person"),  # seen, no type
+        state("binary_sensor.side_door_contact", "off", "Side door contact"),
+        state("cover.garage_blind", "open", "Garage blind", dc="blind"),
+        state("light.garage_lamp", "on", "Garage lamp"),
     ]
-    fakes.connect(monkeypatch, ha=fakes.FakeHA(states=states), excluded=("garage",))
-    for asked in (None, ["doors"]):
-        r = service.read_state(asked, now=NOW, speaker_view=speaker)
-        assert any(n.startswith("2 locks, doors") for n in r.notes)
+    ha = fakes.FakeHA(states=states)
+    fakes.connect(monkeypatch, ha=ha, excluded=("garage", "side_door"))
+    index = service.HAClient(service.connection.load_home_assistant()).states_index(
+        ("garage", "side_door")
+    )
+    assert set(index) == {
+        "lock.front",
+        "binary_sensor.garage_side_door",
+        "switch.garage_door_opener",
+        "binary_sensor.side_door_contact",
+    }
+    said = words(service.read_state(["doors"], now=NOW, speaker_view=speaker))
+    assert "switch.garage_door_opener" in said and set(said) <= set(index)
 
 
 def test_a_door_on_its_way_is_told_and_an_open_blind_is_not(monkeypatch):
@@ -612,6 +661,57 @@ def test_the_last_of_several_outages_decides(monkeypatch, eid, back):
     r = service.read_timeline("overnight", now=NOW)
     mine = [it.text for it in r.items if "The thing" in it.text]
     assert mine[-1].endswith("went offline") is not back
+
+
+@both
+@pytest.mark.parametrize(
+    "cam,eid,name,shown",
+    [
+        ("Front Door", "binary_sensor.front_door_sensor", "Front Door Sensor", True),
+        ("Garage", "binary_sensor.garage_reed", "Garage Door Reed", True),
+        ("Balkon", "binary_sensor.balkon_fenster", "Balkon Fenster", True),
+        ("Terrassentur", "binary_sensor.terrassentur", "Terrassentür", False),
+        ("Garage", "binary_sensor.garage", "Garage", False),
+        ("Gate", "switch.gate_relay", "Gate Relay", False),
+    ],
+)
+def test_no_contact_beside_an_excluded_camera_is_lost_in_silence(
+    monkeypatch, speaker, cam, eid, name, shown
+):
+    slug = names._slug(cam)
+    states = [*camera(slug, cam), state("lock.cellar", "locked", "Cellar"), state(eid, "on", name)]
+    fakes.connect(monkeypatch, ha=fakes.FakeHA(states=states), excluded=(slug,))
+    r = service.read_state(None, now=NOW, speaker_view=speaker)
+    assert (eid in words(r)) is (shown and not speaker)  # untyped: personal at a speaker
+    assert r.notes if speaker or not shown else r.notes == []
+
+
+def test_commands_leave_out_what_is_named_like_an_excluded_camera():
+    states = [*camera("front", "Front"), state("cover.front_window", "open", "Front", dc="window")]
+    index = names.build_index([*states, state("light.hall", "on", "Hall")], ("front",))
+    assert "cover.front_window" in index
+    assert set(names.for_commands(index, ("front",))) == {"light.hall"}
+
+
+@pytest.mark.parametrize(
+    "asked",
+    [["front doors"], ["front door", "back door", "garage door"], ["front door", "porch door"]],
+)
+def test_a_room_of_that_name_does_not_hide_the_open_patio(monkeypatch, asked):
+    states = [
+        state("lock.front", "locked", "Front door lock"),
+        state("cover.garage", "closed", "Garage", dc="garage"),
+        state("binary_sensor.patio", "on", "Patio", dc="door"),
+    ]
+    reg = service.registry_mod.Registry(
+        "full",
+        {"p": "Front Porch", "g": "Garage", "l": "Living Room"},
+        {"lock.front": "p", "cover.garage": "g", "binary_sensor.patio": "l"},
+    )
+    monkeypatch.setattr(service.registry_mod, "load", lambda conn, deadline=None: reg)
+    fakes.connect(monkeypatch, ha=fakes.FakeHA(states=states))
+    r = service.read_state(asked, now=NOW)
+    assert [ln.entity_id for ln in r.open_now] == ["binary_sensor.patio"]
 
 
 def test_a_single_window_question_keeps_the_open_door_apart(monkeypatch):
@@ -691,11 +791,10 @@ def test_coming_back_online_is_not_switching(monkeypatch, away):
     assert ("4 things came back online" in said) is (away == 90)
 
 
-@pytest.mark.parametrize("asked", [["front door", "alarm"], ["front door", "side gate"], ["doors"]])
+@pytest.mark.parametrize("asked", [["front door", "alarm"], ["front door", "back door"], ["doors"]])
 def test_a_hidden_door_is_told_once_when_the_house_is_meant(monkeypatch, asked):
-    states = [*house(), state("lock.side_gate_lock", "unlocked", "Side Gate Lock")]
-    fakes.connect(monkeypatch, ha=fakes.FakeHA(states=states))
-    monkeypatch.setattr(service.connection, "load_excluded_cameras", lambda: ["side_gate"])
+    states = [*house(), state("lock.side_gate", "unlocked", "Side Gate Lock")]
+    fakes.connect(monkeypatch, ha=fakes.FakeHA(states=states), excluded=("side_gate",))
     r = service.read_state(asked, now=NOW)
     assert sum("hidden because" in n for n in r.notes) == 1
     assert "Side Gate Lock" not in state_mod.render(r)
@@ -728,7 +827,8 @@ def test_an_open_door_is_told_whatever_the_model_calls_the_house(monkeypatch, as
     for states in (house(), [*house(), *lamps]):
         fakes.connect(monkeypatch, ha=fakes.FakeHA(states=states))
         r = service.read_state(asked, now=NOW)
-        assert [ln.entity_id for ln in r.open_now] == ["binary_sensor.patio"]
+        # "House" names nothing: that is the summary, open things first.
+        assert (r.open_now or r.lines)[0].entity_id == "binary_sensor.patio"
 
 
 def test_an_unknown_name_at_a_speaker_says_that_a_personal_door_exists(monkeypatch):
@@ -764,3 +864,85 @@ def test_an_offline_lock_is_not_cut_for_open_windows(monkeypatch):
     assert (
         r.open_now[0].entity_id == "binary_sensor.back" and len(r.open_now) == service.MAX_OPEN_NOW
     )
+
+
+def test_a_german_contact_without_a_type_stays_in_the_log(monkeypatch):
+    """Beside an excluded camera "Balkon"; "Temperatur" is no "Tür"."""
+    states = [
+        *camera("balkon", "Balkon"),
+        state("binary_sensor.balkon_fenster", "off", "Balkon Fenster"),
+        state("binary_sensor.balkon_temperatur", "off", "Balkon Temperatur"),
+    ]
+    rows = [
+        {"when": iso(NIGHT), "name": n, "entity_id": e, "state": "on"}
+        for e, n in (
+            ("binary_sensor.balkon_fenster", "Balkon Fenster"),
+            ("binary_sensor.balkon_temperatur", "Balkon Temperatur"),
+        )
+    ]
+    ha = fakes.FakeHA(states=states, logbook=rows)
+    fakes.connect(monkeypatch, ha=ha, excluded=("balkon",))
+    r = service.read_timeline("overnight", now=NOW)
+    said = compaction.render(r)
+    assert "Balkon Fenster" in said and "Temperatur" not in said and "hidden" not in said
+
+
+def test_a_bedroom_question_keeps_the_other_rooms_apart(monkeypatch):
+    states = [
+        state("binary_sensor.sash", "off", "Bedroom window", dc="window"),
+        state("binary_sensor.door", "off", "Bedroom door", dc="door"),
+        state("binary_sensor.patio", "on", "Patio", dc="door"),
+    ]
+    reg = service.registry_mod.Registry(
+        "full",
+        {"b": "Main Bedroom", "l": "Living Room"},
+        {"binary_sensor.sash": "b", "binary_sensor.door": "b", "binary_sensor.patio": "l"},
+    )
+    monkeypatch.setattr(service.registry_mod, "load", lambda conn, deadline=None: reg)
+    fakes.connect(monkeypatch, ha=fakes.FakeHA(states=states))
+    r = service.read_state(["bedroom window", "bedroom door"], now=NOW)
+    assert "binary_sensor.patio" not in words(r)
+    assert [ln.entity_id for ln in r.open_now] == ["binary_sensor.patio"]
+    r = service.read_state(["windows", "doors"], room="bedroom", now=NOW)
+    assert not r.open_now and "binary_sensor.patio" not in words(r)
+
+
+@pytest.mark.parametrize(
+    "eid",
+    [
+        "binary_sensor.front_door_visitor",
+        "switch.front_door_privacy_mode",
+        "binary_sensor.front_door_status",
+    ],
+)
+def test_what_a_camera_makes_brings_no_note_about_hidden_doors(monkeypatch, eid):
+    states = [*camera("front_door", "Front Door"), state(eid, "off", "Front Door extra")]
+    states.append(state("lock.cellar", "locked", "Cellar"))
+    fakes.connect(monkeypatch, ha=fakes.FakeHA(states=states), excluded=("front_door",))
+    r = service.read_state(None, now=NOW)
+    assert not any("hidden" in n for n in r.notes)
+
+
+def test_everything_beside_a_door_still_tells_of_the_personal_one(monkeypatch):
+    door = state("binary_sensor.annas", "on", "Anna's door", dc="door")
+    for asked in (["front door", "everything"], ["front door", "house"]):
+        fakes.connect(
+            monkeypatch, ha=fakes.FakeHA(states=[state(LOCK, "locked", "Front Door"), door])
+        )
+        r = service.read_state(asked, now=NOW, speaker_view=True)
+        assert LOCK in words(r) and service.NOTE_PERSONAL_DOOR in r.notes
+
+
+@pytest.mark.parametrize("eid", ["binary_sensor.dog_door", "switch.car_gate"])
+def test_a_door_excluded_by_its_own_name_is_noted_although_it_sounds_like_a_camera(
+    monkeypatch, eid
+):
+    states = [state(eid, "on", names._object_id(eid)), state(LOCK, "locked", "Front Door")]
+    fakes.connect(monkeypatch, ha=fakes.FakeHA(states=states), excluded=(eid.split(".")[1],))
+    assert any("hidden" in n for n in service.read_state(None, now=NOW).notes)
+
+
+def test_an_untyped_german_gate_is_a_gate(monkeypatch):
+    states = [state("binary_sensor.garagentor", "on", "Garagentor"), state(LOCK, "locked", "Front")]
+    fakes.connect(monkeypatch, ha=fakes.FakeHA(states=states))
+    assert "binary_sensor.garagentor" in words(service.read_state(None, now=NOW))

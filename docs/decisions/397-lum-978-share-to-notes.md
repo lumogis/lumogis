@@ -2,7 +2,7 @@
 
 **Status:** Finalised
 **Created:** 2026-12-23
-**Last updated:** 2026-12-23
+**Last updated:** 2026-12-26
 **Decided by:** as-shipped implementation (retrospective); the question before saving was confirmed by the product owner on 2026-12-23
 **Finalised by:** retrospective 2026-12-23 (claude-opus-5-6)
 **Relates:** [ADR 017](017-mcp-token-user-map.md) and [ADR 130](130-lum-527-mcp-token-scope-selection.md) (adds a scope that is not an MCP scope, and the first use of `expires_at`), [ADR 326](326-lum-977-notes-page-device-first-editor.md) (filled-in links to Notes now ask first), [ADR 295](295-lum-988-pwa-install.md) (the Phone app page carries the instructions)
@@ -69,6 +69,7 @@ Notes could only be shared to as text or a link, and only from an installed app 
 ## Status history
 
 - 2026-12-23: Finalised by retrospective.
+- 2026-12-26: Amended after a further code review. The bookmark puts its words behind a `#` (`/capture#url=&title=&text=`) instead of a `?`: they reach no server log, and a long selection no longer exceeds a server's limit on addresses. A share of photos that finds no room on the device stays waiting. The guide tells iPhone users to use the secure address, because an `http://` address sends the key and the note unencrypted and may belong to another device in another network. Also corrected: sign-in is always on since [ADR 383](383-lum-31-always-require-sign-in.md), so "checked with sign-in off as well" no longer applies, and the bookmark was tried in Chromium only, not in Safari or Firefox.
 
 ## Amendments
 

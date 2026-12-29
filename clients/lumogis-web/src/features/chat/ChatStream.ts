@@ -14,10 +14,14 @@
 //  * `onAttachments(list)`     — what the model got of each attached file (LUM-1017)
 //  * `onThinking(text)`        — a piece of the model's thinking (LUM-1013); never answer text
 //  * `onStep(step)`            — one step the answer took (LUM-1013)
+//  * `onActionStarted()`       — an action that may write is starting (LUM-1191)
 //  * `onContext(fit)`          — how full the chat's history is, first chunk (LUM-1013)
 //  * `onRoute(route)`          — where the answer is made, first chunk (LUM-878)
 //  * `onWebSources(sources)`   — the web pages whose text reached the model, first chunk (LUM-56)
 //  * `onEntries(refs)`         — names of entries in the finished answer, last chunk (LUM-1037)
+//  * `onFacts(facts)`          — the facts the finished answer used (LUM-1222)
+//  * `onReminder(card)`        — the card under Core's own answer about reminders (LUM-1143)
+//  * `onProposal(card)`        — something prepared that waits for a press (LUM-1212)
 //  * `onFinish(reason)`        — when `choices[0].finish_reason` is non-null
 //  * `onError(message)`        — JSON parse failures, abort, transport errors
 //  * `onDone()`                — terminal `[DONE]` sentinel
@@ -38,8 +42,11 @@
 
 import { consumeEvents } from "../../api/sse";
 import type { ChatAttachmentTurnInfo } from "../../api/chatAttachments";
+import type { UsedFact } from "../../api/facts";
 import type {
   ChatCompletionChunk,
+  ChatProposal,
+  ChatReminderCard,
   ChatRoute,
   DocumentCitationDTO,
   EntryRef,
@@ -77,6 +84,8 @@ export interface ChatStreamHandlers {
   onThinking?(text: string): void;
   /** LUM-1013: one step the answer took (documents searched, a tool used). */
   onStep?(step: MessageStep): void;
+  /** LUM-1191: an action that may write is starting; its step comes when it is over. */
+  onActionStarted?(): void;
   /** LUM-1013: how full the chat's history is for this model. First chunk of a turn only. */
   onContext?(fit: LumogisContextFit): void;
   /** LUM-878: where this answer is made (on this computer or online). First chunk only. */
@@ -88,6 +97,12 @@ export interface ChatStreamHandlers {
    * chunk of a saved answer. Only places links: a name Core did not send is never linked.
    */
   onEntries?(refs: EntryRef[]): void;
+  /** LUM-1222: the facts the answer used, before the last chunk. */
+  onFacts?(facts: UsedFact[]): void;
+  /** LUM-1143: the reminder card under Core's own answer. First chunk only. */
+  onReminder?(card: ChatReminderCard): void;
+  /** LUM-1212: the card of something prepared and not done. */
+  onProposal?(proposal: ChatProposal): void;
   /**
    * Bytes arrived (LUM-1015): called for every non-empty read, heartbeat comment
    * chunks (`: ping`) included, before parsing. Feeds the idle watchdog.
@@ -108,7 +123,21 @@ function isConversationMeta(v: unknown): v is LumogisConversationMeta {
 function isStep(v: unknown): v is MessageStep {
   if (v === null || typeof v !== "object") return false;
   const s = v as Record<string, unknown>;
-  return (s.kind === "documents" || s.kind === "tool" || s.kind === "web") && typeof s.label === "string";
+  if (!((s.kind === "documents" || s.kind === "tool" || s.kind === "web") && typeof s.label === "string")) return false;
+  // LUM-1112: a malformed picture list is dropped; the step itself stays.
+  if (s.pictures != null && !(Array.isArray(s.pictures) && s.pictures.every(isStepPicture))) delete s.pictures;
+  return true;
+}
+
+function isStepPicture(v: unknown): boolean {
+  if (v === null || typeof v !== "object") return false;
+  const p = v as Record<string, unknown>;
+  return (
+    typeof p.event_id === "string" &&
+    typeof p.caption === "string" &&
+    typeof p.person === "boolean" &&
+    typeof p.at === "number"
+  );
 }
 
 /** LUM-878: a route the page can show; anything else is ignored (an older or newer Core). */
@@ -135,6 +164,76 @@ function isEntryRef(v: unknown): v is EntryRef {
   if (v === null || typeof v !== "object") return false;
   const r = v as Record<string, unknown>;
   return typeof r.entity_id === "string" && typeof r.text === "string" && r.text !== "";
+}
+
+function isUsedFact(v: unknown): v is UsedFact {
+  if (v === null || typeof v !== "object") return false;
+  const f = v as Record<string, unknown>;
+  return (
+    typeof f.id === "string" &&
+    typeof f.text === "string" &&
+    typeof f.mine === "boolean" &&
+    (f.shared_by == null || typeof f.shared_by === "string")
+  );
+}
+
+/** LUM-1143: a card the page can show; anything else is ignored (an older or newer Core). */
+function isReminderCard(v: unknown): v is ChatReminderCard {
+  if (v === null || typeof v !== "object") return false;
+  const c = v as Record<string, unknown>;
+  if (c.kind === "list") return true;
+  return (
+    c.kind === "draft" &&
+    ["id", "text", "date", "time", "repeat", "timezone", "when"].every((k) => typeof c[k] === "string") &&
+    typeof c.every === "number" &&
+    Array.isArray(c.weekdays) &&
+    typeof c.unsure === "boolean"
+  );
+}
+
+const isStrings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
+
+/** LUM-1212: a prepared card the page can show; anything else is ignored. */
+function isProposal(v: unknown): v is ChatProposal {
+  if (v === null || typeof v !== "object") return false;
+  const c = v as Record<string, unknown>;
+  const source = c.source as Record<string, unknown> | null | undefined;
+  if (typeof source?.kind !== "string" || typeof source.title !== "string") return false;
+  if (c.state !== "open" && c.state !== "done") return false;
+  if (c.kind === "reminder") return isReminderCard(c.draft) && c.draft.kind === "draft";
+  if (c.kind === "list") {
+    // Everything found may be there already: then only `maybe` has items.
+    const maybe = c.maybe ?? [];
+    return (
+      isStrings(c.items) &&
+      isStrings(maybe) &&
+      c.items.length + maybe.length > 0 &&
+      isStrings(c.left_out) &&
+      Array.isArray(c.lists) &&
+      c.lists.every((l) => typeof l?.id === "string" && typeof l?.name === "string")
+    );
+  }
+  if (c.kind === "automation") {
+    const automation = c.automation as Record<string, unknown> | null | undefined;
+    const lines = c.lines as Record<string, unknown> | null | undefined;
+    return (
+      typeof c.id === "string" &&
+      typeof automation?.start === "object" &&
+      automation.start !== null &&
+      isStrings(automation.weekdays) &&
+      Array.isArray(automation.actions) &&
+      typeof lines?.when === "string" &&
+      isStrings(lines.does) &&
+      lines.does.length > 0
+    );
+  }
+  return (
+    c.kind === "note" &&
+    typeof c.id === "string" &&
+    typeof c.title === "string" &&
+    typeof c.text === "string" &&
+    typeof c.lines_dropped === "number"
+  );
 }
 
 function isContextFit(v: unknown): v is LumogisContextFit {
@@ -204,6 +303,12 @@ export async function consumeChatStream(
     if (isConversationMeta(chunk.lumogis?.conversation)) {
       handlers.onConversation?.(chunk.lumogis.conversation);
     }
+    if (isReminderCard(chunk.lumogis?.reminder)) {
+      handlers.onReminder?.(chunk.lumogis.reminder);
+    }
+    if (isProposal(chunk.lumogis?.proposal)) {
+      handlers.onProposal?.(chunk.lumogis.proposal);
+    }
     if (Array.isArray(chunk.lumogis?.attachments)) {
       handlers.onAttachments?.(chunk.lumogis.attachments);
     }
@@ -213,6 +318,9 @@ export async function consumeChatStream(
     const thinking = chunk.lumogis?.thinking;
     if (typeof thinking === "string" && thinking.length > 0) {
       handlers.onThinking?.(thinking);
+    }
+    if (chunk.lumogis?.action_started === true) {
+      handlers.onActionStarted?.();
     }
     if (isStep(chunk.lumogis?.step)) {
       handlers.onStep?.(chunk.lumogis.step);
@@ -228,6 +336,9 @@ export async function consumeChatStream(
     }
     if (Array.isArray(chunk.lumogis?.entities)) {
       handlers.onEntries?.(chunk.lumogis.entities.filter(isEntryRef));
+    }
+    if (Array.isArray(chunk.lumogis?.facts)) {
+      handlers.onFacts?.(chunk.lumogis.facts.filter(isUsedFact));
     }
     const text = choice.delta?.content;
     if (typeof text === "string" && text.length > 0) {

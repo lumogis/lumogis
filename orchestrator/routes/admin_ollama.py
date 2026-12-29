@@ -42,9 +42,13 @@ router = APIRouter(
     response_model=OllamaDiscoveryResponse,
     response_model_exclude_none=True,
 )
-def ollama_discovery_v1() -> OllamaDiscoveryResponse:
+def ollama_discovery_v1(
+    user: UserContext = Depends(require_admin),
+) -> OllamaDiscoveryResponse:
     """Return local Ollama models and the public catalog (typed v1)."""
-    return OllamaDiscoveryResponse.model_validate(admin_ollama_svc.build_ollama_discovery())
+    return OllamaDiscoveryResponse.model_validate(
+        admin_ollama_svc.build_ollama_discovery(user.user_id)
+    )
 
 
 @router.put(
@@ -58,14 +62,14 @@ def ollama_discovery_v1() -> OllamaDiscoveryResponse:
 def ollama_standard_v1(
     body: StandardModelRequest, user: UserContext = Depends(require_admin)
 ) -> StandardModelStatus:
-    """Make an installed model the home's standard local model."""
+    """Make the installed model the home's standard local model, or (null) stop using it."""
     try:
         standard_model.set_by_admin(body.model_id, actor_user_id=user.user_id)
     except standard_model.NotInstalled:
         raise HTTPException(status_code=409, detail="not_installed") from None
     except standard_model.OllamaUnreachable:
         raise HTTPException(status_code=503, detail="ollama_unreachable") from None
-    return admin_ollama_svc.build_standard_status()
+    return admin_ollama_svc.build_standard_status(user_id=user.user_id)
 
 
 @router.post(

@@ -1,6 +1,8 @@
 node_modules
 dist
 dist-ssr
+dist-extension/
+dist-extension-e2e/
 .cache
 .vite
 .parcel-cache

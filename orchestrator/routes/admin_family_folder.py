@@ -61,15 +61,28 @@ def _state(layout: family_folder.Layout, watching: str) -> str:
     s = layout.settings
     if not family_folder.account_exists(s.owner_user_id):
         return "owner_missing"
-    if family_sync.family_folder_away(layout):
+    away = family_sync.family_folder_away(layout)
+    # There, but no file was ever read from it: new and empty, not a missing disk.
+    never_read = away and not s.folder_id and _can_list(s.path)
+    if away and not never_read:
         return "folder_missing"
     if layout.missing_marks():
         return "only_me_missing"
     if s.held_removals:
         return "removals_held"
+    if never_read:
+        return "folder_empty"
     if family_sync.run_waiting_or_active():
         return "scanning"
     return "off" if watching == "off" else "ok"
+
+
+def _can_list(path: str) -> bool:
+    try:
+        os.listdir(path)
+    except OSError:
+        return False
+    return True
 
 
 def _settings(user_id: str) -> FamilyFolderSettings:
@@ -174,18 +187,22 @@ def preview_family_folder(
         1 for d in docs if d.user_id != (user.user_id if _under(d.file_path, mine) else owner)
     )
 
+    def hidden_from_members(p: str) -> bool:
+        return not (p in owned and owned[p].shared)
+
     per_folder: Counter[str] = Counter()
     for p in files:
         first, *rest = Path(p).relative_to(folder).parts
         if rest:
             per_folder[first] += 1
+    for name in family_sync.subfolders(folder, private=tuple(others)):
+        if not _under(os.path.join(folder, name), others):
+            per_folder[name] += 0
     return FamilyFolderPreview(
         path=folder,
         files=len(files),
         indexed=sum(1 for p in files if p in owned),
-        becomes_visible=sum(
-            1 for p in files if not _under(p, mine) and not (p in owned and owned[p].shared)
-        ),
+        becomes_visible=sum(1 for p in files if not _under(p, mine) and hidden_from_members(p)),
         duplicates=duplicates,
         subfolders=[PreviewSubfolder(name=n, files=c) for n, c in sorted(per_folder.items())],
         current_owner=_owner(owner),

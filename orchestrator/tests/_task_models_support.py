@@ -16,9 +16,9 @@ import config
 from services import privacy_mode
 from services import task_models
 
-LLAMA = {
+GEMMA = {
     "adapter": "openai",
-    "model": "llama3.2:3b",
+    "model": "gemma4:12b-it-qat",
     "base_url": "http://ollama:11434/v1",
     "context_budget": 8192,
     "tools": False,
@@ -39,7 +39,7 @@ CLOUD = {
 
 def install(monkeypatch, models=None, tasks=None, dynamic=None, *, real_dynamic=False):
     """Patch the registry, the tasks table and the Ollama alias listing."""
-    all_models = {"llama": dict(LLAMA)}
+    all_models = {"gemma-standard": dict(GEMMA)}
     all_models.update(models or {})
     monkeypatch.setattr(config, "_models_config", all_models)
     # LUM-974: these tests pin task routing, not the Ollama planning ceiling (that has its
@@ -48,7 +48,9 @@ def install(monkeypatch, models=None, tasks=None, dynamic=None, *, real_dynamic=
     monkeypatch.setattr(config, "_OLLAMA_PLANNING_FACTOR", 1.0)
     monkeypatch.setattr(config, "_tasks_config", tasks if tasks is not None else {})
     if not real_dynamic:
-        monkeypatch.setattr(config, "_dynamic_ollama_models", lambda: dict(dynamic or {}))
+        monkeypatch.setattr(
+            config, "_dynamic_ollama_models", lambda listing=None: dict(dynamic or {})
+        )
     task_models._fallthrough_warned.clear()
     return all_models
 

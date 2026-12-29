@@ -1,10 +1,10 @@
 {
   "domain": "lumogis",
   "name": "Lumogis",
-  "version": "0.18.1",
+  "version": "0.19.0",
   "config_flow": true,
   "dependencies": ["conversation"],
-  "after_dependencies": ["repairs"],
+  "after_dependencies": ["assist_pipeline", "repairs", "wyoming"],
   "documentation": "https://github.com/lumogis/lumogis/blob/main/docs/guides/home-assistant.md",
   "issue_tracker": "https://github.com/lumogis/lumogis/issues",
   "codeowners": [],

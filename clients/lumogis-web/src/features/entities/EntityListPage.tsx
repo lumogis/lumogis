@@ -145,6 +145,12 @@ export function EntityListPage(): JSX.Element {
         description="The people, organisations, projects and ideas Lumogis has found in your documents and chats."
       />
 
+      <p className="mt-0 mb-4">
+        <Link to="/map" className="text-accent-text underline underline-offset-2">
+          Open the map
+        </Link>
+      </p>
+
       {deleted && <DeletedNotice deleted={deleted} />}
 
       {loadFailed && (

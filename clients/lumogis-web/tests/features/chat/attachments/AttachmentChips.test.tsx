@@ -14,6 +14,7 @@ import type { AttachmentChip } from "../../../../src/features/chat/attachments/u
 function chip(over: Partial<AttachmentChip> = {}): AttachmentChip {
   return {
     localId: "l1",
+    chatId: null,
     file: new File(["x"], "letter.jpg", { type: "image/jpeg" }),
     name: "letter.jpg",
     size: 2048,

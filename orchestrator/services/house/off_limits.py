@@ -15,8 +15,12 @@ NOTE: the word rules are English plus a few German words. A switch named in anot
 outside a Garage area, or a "Change device type" / template wrapper around an off-limits
 switch, cannot be seen from a non-admin token. The admin's list is the remedy for both.
 
-Only :func:`check` builds a :class:`CheckedCall`, and the one writer
-(``services.house.ha_write``) accepts nothing else.
+To-do lists (LUM-1198) have a check of their own, :func:`check_list_call`: :func:`check`
+refuses the ``todo`` domain, so no device path reaches a list and no list path a device.
+
+Only :func:`check` and :func:`check_list_call` build a :class:`CheckedCall` (:func:`one_of`
+narrows one to a single device of it), and the one writer (``services.house.ha_write``) accepts
+nothing else.
 """
 
 from __future__ import annotations
@@ -25,6 +29,7 @@ import hashlib
 import json
 import math
 import re
+import unicodedata
 from collections.abc import Mapping
 from collections.abc import Sequence
 from contextvars import ContextVar
@@ -35,7 +40,7 @@ from typing import Literal
 
 from services.house import names
 
-MAX_TARGETS = 10
+MAX_TARGETS = 20  # as many as a group may have
 MAX_GROUP_MEMBERS = 20
 MAX_GROUP_DEPTH = 2
 
@@ -59,7 +64,15 @@ ALLOWED: Mapping[str, Mapping[str, Mapping[str, tuple[float, float]]]] = {
     "vacuum": {"start": {}, "return_to_base": {}},
 }
 
-_TEMPERATURE_RANGE = {"°C": (5.0, 30.0), "°F": (41.0, 86.0)}
+#: The two things a to-do list can be told (LUM-1198), with exactly the data each one carries.
+LIST_SERVICES: Mapping[str, frozenset[str]] = {
+    "add_item": frozenset({"item"}),
+    "update_item": frozenset({"item", "status"}),
+}
+_ITEM_STATUSES = ("needs_action", "completed")
+MAX_LIST_ITEM_CHARS = 255
+
+TEMPERATURE_RANGE = {"°C": (5.0, 30.0), "°F": (41.0, 86.0)}
 
 #: ``house_act`` actions → the domains a name may resolve to (D-E7).
 ACTION_DOMAINS: Mapping[str, tuple[str, ...]] = {
@@ -76,6 +89,15 @@ ACTION_DOMAINS: Mapping[str, tuple[str, ...]] = {
     "set_volume": ("media_player",),
     "start_cleaning": ("vacuum",),
     "return_to_base": ("vacuum",),
+    # Relative (LUM-1214): ``steps`` turns them into an absolute action; ``call_for`` refuses them.
+    "brighter": ("light",),
+    "dimmer": ("light",),
+    "warmer": ("climate",),
+    "cooler": ("climate",),
+    "louder": ("media_player",),
+    "quieter": ("media_player",),
+    "fan_faster": ("fan",),
+    "fan_slower": ("fan",),
 }
 
 _ALWAYS_OFF_LIMITS_DOMAINS = frozenset(("lock", "alarm_control_panel"))
@@ -112,6 +134,11 @@ Reason = Literal[
     "too_many",
     "unknown_entity",
     "group_unreadable",
+    "say_which",
+    "offline",
+    "is_off",
+    "at_limit",
+    "no_level",
 ]
 
 
@@ -131,6 +158,8 @@ class EntityFacts:
     device_name: str | None = None
     area_name: str | None = None
     platform: str | None = None  # the integration that made it, when the registry was readable
+    state: str = ""
+    levels: Mapping[str, float] = field(default_factory=dict)  # see ``EntityDetail.levels``
 
 
 @dataclass(frozen=True)
@@ -140,7 +169,7 @@ class CallSpec:
     domain: str
     service: str
     entity_ids: tuple[str, ...]
-    data: Mapping[str, float | int] = field(default_factory=dict)
+    data: Mapping[str, float | int | str] = field(default_factory=dict)
 
     @property
     def args_hash(self) -> str:
@@ -165,18 +194,19 @@ _building: ContextVar[bool] = ContextVar("off_limits_building", default=False)
 
 @dataclass(frozen=True)
 class CheckedCall:
-    """A call :func:`check` accepted. Building one anywhere else raises ``TypeError``."""
+    """A call :func:`check` or :func:`check_list_call` accepted, or one device of it
+    (:func:`one_of`). Building one anywhere else raises ``TypeError``."""
 
     domain: str
     service: str
     entity_ids: tuple[str, ...]
-    data: Mapping[str, float | int]
+    data: Mapping[str, float | int | str]
 
     def __post_init__(self) -> None:
-        # Only ``check`` sets the flag, so ``CheckedCall(...)`` and ``dataclasses.replace``
+        # Only this module sets the flag, so ``CheckedCall(...)`` and ``dataclasses.replace``
         # on one both raise anywhere else.
         if not _building.get():
-            raise TypeError("CheckedCall is built only by off_limits.check")
+            raise TypeError("CheckedCall is built only by off_limits")
 
     @property
     def spec(self) -> CallSpec:
@@ -250,7 +280,7 @@ def _number_ok(value: object, lo: float, hi: float) -> bool:
 
 
 def _temperature_range(unit: str | None) -> tuple[float, float] | None:
-    return _TEMPERATURE_RANGE.get(unit or "")
+    return TEMPERATURE_RANGE.get(unit or "")
 
 
 def _data_ok(
@@ -343,11 +373,63 @@ def check(
                 return Refusal("off_limits", f.entity_id)
             if f.domain != call.domain:
                 return Refusal("service_not_allowed", f.entity_id)
+    return _checked(call.domain, call.service, tuple(ids), data)
+
+
+def _checked(
+    domain: str, service: str, entity_ids: tuple[str, ...], data: Mapping[str, object]
+) -> CheckedCall:
     flag = _building.set(True)
     try:
-        return CheckedCall(call.domain, call.service, tuple(ids), MappingProxyType(dict(data)))
+        return CheckedCall(domain, service, entity_ids, MappingProxyType(dict(data)))  # type: ignore[arg-type]
     finally:
         _building.reset(flag)
+
+
+def one_of(checked: CheckedCall, entity_id: str) -> CheckedCall:
+    """The checked call for only one of its devices, to find which one a failed call was about."""
+    if entity_id not in checked.entity_ids:
+        raise ValueError("not a device of this call")
+    return _checked(checked.domain, checked.service, (entity_id,), checked.data)
+
+
+# -- to-do lists (LUM-1198) -----------------------------------------------------------------
+
+
+def _item_ok(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and 1 <= len(value) <= MAX_LIST_ITEM_CHARS
+        and not any(unicodedata.category(c) in ("Cc", "Cs") for c in value)
+    )
+
+
+def check_list_call(
+    call: CallSpec, known_ids: frozenset[str], admin_ids: frozenset[str]
+) -> CheckedCall | Refusal:
+    """Accept a write to one to-do list, or say why not. Never raises on bad input.
+
+    ``known_ids`` are the lists just read from Home Assistant. The device word rules are not
+    applied (a list called "Garage" is only a list); the admin's own list is.
+    """
+    if call.domain != "todo" or call.service not in LIST_SERVICES:
+        return Refusal("service_not_allowed")
+    ids = tuple(call.entity_ids)
+    if len(ids) != 1 or not isinstance(ids[0], str) or _ENTITY_ID.fullmatch(ids[0]) is None:
+        return Refusal("target_not_allowed")
+    (eid,) = ids
+    if eid.split(".", 1)[0] != "todo":
+        return Refusal("service_not_allowed", eid)
+    if eid not in known_ids:
+        return Refusal("unknown_entity", eid)
+    if eid in admin_ids:
+        return Refusal("off_limits", eid)
+    data = dict(call.data or {})
+    if set(data) != LIST_SERVICES[call.service]:
+        return Refusal("data_not_allowed")
+    if not _item_ok(data["item"]) or ("status" in data and data["status"] not in _ITEM_STATUSES):
+        return Refusal("data_not_allowed")
+    return _checked(call.domain, call.service, ids, data)
 
 
 # -- the ``house_act`` action map (D-E7) ----------------------------------------------------

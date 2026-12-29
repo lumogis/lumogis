@@ -50,6 +50,8 @@ const HOUSEHOLD_DOCS = [
   "docs/guides/gpu-setup.md",
   "docs/guides/home-assistant.md",
   "docs/guides/share-to-lumogis.md",
+  "docs/guides/reminders.md",
+  "docs/guides/morning-message.md",
 ];
 /** Also checked for menu paths, the developer-tools note and "Admin →" (D5); it may name LibreChat, the dashboard and old routes. Its relative links are not checked (the link check is household docs only). */
 const MENU_ONLY_DOCS = ["docs/LUMOGIS_REFERENCE_MANUAL.md"];
@@ -160,7 +162,7 @@ describe("checker", () => {
     const text = stripComments(readFileSync(path.join(SRC_DIR, "copy/docLinks.ts"), "utf8"));
     const r = inApp([{ path: "src/copy/docLinks.ts", text }]);
     expect(r.findings).toEqual([]);
-    expect(r.links).toHaveLength(12);
+    expect(r.links).toHaveLength(13);
   });
   it("inAppLinks: base itself is not a link", () => {
     const r = inApp([], { DOCS_BASE, X: `${DOCS_BASE}docs/a.md` });

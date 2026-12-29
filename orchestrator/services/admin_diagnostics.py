@@ -333,8 +333,10 @@ def _tasks_block(
             exp = task_models.explain_task(name, user_id=admin_user_id, _models=models)
             spec = exp.spec
             resolved: str | None = exp.resolved_model
-            if spec.email_boundary and not task_models.is_on_box_local(
-                resolved, cfg=models.get(resolved)
+            if (
+                resolved is not None
+                and spec.email_boundary
+                and not task_models.is_on_box_local(resolved, cfg=models.get(resolved))
             ):
                 resolved = None
             rows.append(
@@ -349,7 +351,7 @@ def _tasks_block(
                         AdminDiagnosticsTaskEntry(model=e.model, skip_reason=e.skip_reason)
                         for e in exp.entries
                     ],
-                    default_model=task_models.code_default(spec),
+                    default_model=exp.default_model,
                     resolved_model=resolved,
                     resolved_from=exp.resolved_from,
                     default_skip_reason=exp.default_skip_reason,

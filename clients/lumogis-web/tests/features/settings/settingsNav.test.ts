@@ -54,6 +54,7 @@ function flags(over: Partial<MeShellState> = {}): MeShellState {
     online_ai_allowed: false,
     knowledge_graph_on: false,
     web_search_available: false,
+    calendar_on: false,
     feeds_on: false,
     paperless_on: false,
     mailbox_count: 0,
@@ -62,7 +63,7 @@ function flags(over: Partial<MeShellState> = {}): MeShellState {
   };
 }
 const ready = (over: Partial<MeShellState> = {}): ShellQuery => ({ state: "ready", flags: flags(over) });
-const ALL_ON = { email_connected: true, feeds_on: true, paperless_on: true, knowledge_graph_on: true, speaker_linked: true, connected_apps_on: true };
+const ALL_ON = { email_connected: true, calendar_on: true, feeds_on: true, paperless_on: true, knowledge_graph_on: true, speaker_linked: true, connected_apps_on: true };
 
 function rows(viewer: Viewer): string[] {
   return listedGroups(viewer).flatMap((g) => g.entries.map((e) => rowTitle(e, viewer)));
@@ -78,20 +79,21 @@ describe("settingsNav", () => {
   });
 
   it.each([
-    ["admin, all flags false", { isAdmin: true, devTools: false, shell: ready() }, 24],
-    ["admin, all flags true", { isAdmin: true, devTools: false, shell: ready(ALL_ON) }, 28],
-    ["member, all flags false", { isAdmin: false, devTools: false, shell: ready() }, 16],
-    ["member, email + KG on", { isAdmin: false, devTools: false, shell: ready({ email_connected: true, knowledge_graph_on: true }) }, 17],
+    ["admin, all flags false", { isAdmin: true, devTools: false, shell: ready() }, 28],
+    ["admin, all flags true", { isAdmin: true, devTools: false, shell: ready(ALL_ON) }, 32],
+    ["member, all flags false", { isAdmin: false, devTools: false, shell: ready() }, 19],
+    ["member, email + KG on", { isAdmin: false, devTools: false, shell: ready({ email_connected: true, knowledge_graph_on: true }) }, 20],
   ] as const)("lists the right rows for %s (%i)", (_name, viewer, count) => {
     expect(rows(viewer)).toHaveLength(count);
   });
 
-  it("admin with every flag off: Add rows for Email and Feeds, no Paperless, no Knowledge graph", () => {
+  it("admin with every flag off: Add rows for Email, Calendar and Feeds, no Paperless, no Knowledge graph", () => {
     const apps = listedGroups({ isAdmin: true, devTools: false, shell: ready() }).find((g) => g.group.id === "apps")!;
     const v: Viewer = { isAdmin: true, devTools: false, shell: ready() };
     expect(apps.entries.map((e) => rowTitle(e, v))).toEqual([
       "Apps",
       "Email · Add your mailbox",
+      "Calendar · Add",
       "Feeds and web pages · Add",
       "Connected services",
       "Web search",
@@ -106,6 +108,7 @@ describe("settingsNav", () => {
     expect(apps.entries.map((e) => rowTitle(e, v))).toEqual([
       "Apps",
       "Email",
+      "Calendar",
       "Feeds and web pages",
       "Paperless",
       "Connected services",
@@ -122,6 +125,7 @@ describe("settingsNav", () => {
     const apps = listedGroups(v).find((g) => g.group.id === "apps")!;
     expect(apps.entries.map((e) => rowTitle(e, v))).toEqual([
       "Email",
+      "Calendar · Add",
       "Feeds and web pages · Add",
       "Connected services",
       "Knowledge graph",
@@ -142,6 +146,7 @@ describe("settingsNav", () => {
     const titles = rows(v);
     expect(titles).toContain("Email");
     expect(titles).toContain("Feeds and web pages");
+    expect(titles).toContain("Calendar");
     expect(titles).not.toContain("Paperless");
     expect(titles).not.toContain("Knowledge graph");
     expect(titles.some((t) => t.includes("· Add"))).toBe(false);

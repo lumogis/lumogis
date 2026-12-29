@@ -529,6 +529,21 @@ def test_patch_allow_lookups_refused_under_local_only(privacy_store, auth_on):
     assert "alice" not in privacy_store.privacy_user
 
 
+def test_a_refused_level_saves_nothing_of_the_same_request(privacy_store, auth_on, monkeypatch):
+    from fastapi import HTTPException
+    from models.privacy_mode import MePrivacyModePatch
+    from routes.api_v1.privacy_mode import patch_my_privacy_mode
+
+    saved = []
+    monkeypatch.setattr(privacy_mode, "set_health_may_go_online", lambda *a: saved.append(a))
+    privacy_store.app_settings["privacy_mode"] = "allow_lookups"
+    body = MePrivacyModePatch(health_online=False, user_restriction="allow_cleaned")
+    with pytest.raises(HTTPException) as exc:
+        patch_my_privacy_mode(body, SimpleNamespace(user_id="alice"))
+    assert exc.value.status_code == 403
+    assert saved == [] and "alice" not in privacy_store.privacy_user
+
+
 def test_patch_allow_lookups_under_allow_cloud(privacy_store, auth_on):
     privacy_store.app_settings["privacy_mode"] = "allow_cloud"
     out = privacy_mode.patch_me_privacy_mode("alice", PrivacyUserRestriction.ALLOW_LOOKUPS)

@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "Lumogis",
+  "description": "Search a marketplace and let your Lumogis at home read the offers.",
+  "version": "0.0.0",
+  "minimum_chrome_version": "116",
+  "permissions": ["sidePanel", "scripting", "storage", "alarms"],
+  "optional_host_permissions": ["https://*/*", "http://*/*"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "side_panel": { "default_path": "panel.html" },
+  "action": { "default_title": "Open Lumogis" },
+  "icons": { "192": "icons/icon-192.png", "512": "icons/icon-512.png" }
+}

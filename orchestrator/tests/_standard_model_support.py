@@ -94,7 +94,13 @@ def ollama(monkeypatch, *tags, down=False):
             raise httpx.ConnectError("refused")
         return name in installed
 
+    def raising_listing(timeout=5.0):
+        if down:
+            raise httpx.ConnectError("refused")
+        return listing()
+
     monkeypatch.setattr("ollama_client.list_local_models", listing)
+    monkeypatch.setattr("ollama_client.installed_models", raising_listing)
     monkeypatch.setattr("ollama_client.model_present", present)
     monkeypatch.setattr("ollama_client.loaded_vram_bytes", lambda name, timeout=2.0: None)
     monkeypatch.setattr("ollama_client.show_capabilities", lambda name, timeout=2.0: frozenset())

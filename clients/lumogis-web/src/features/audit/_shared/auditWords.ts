@@ -44,6 +44,7 @@ const ACTION_SENTENCES: Record<string, string> = {
   "__system_mail__.dead_lettered": "A system email could not be delivered",
   privacy_mode_block: "An online AI call was blocked by the privacy setting",
   chat_route: "Chose where a chat answer was made",
+  speaker_device_switched: "A speaker switched something",
   capture_index: "A note was added to your memory",
   "tool.execute.capability": "A tool was used",
   email_reply: "Replied to an email",
@@ -63,6 +64,7 @@ const ACTION_SENTENCES: Record<string, string> = {
 const EVENT_SENTENCES: Record<string, string> = {
   "privacy.external_call.denied": "An online AI call was blocked by the privacy setting",
   "privacy.chat.routed": "Chose where a chat answer was made",
+  "house.speaker.switched": "A speaker switched something",
   "data.capture.indexed": "A note was added to your memory",
   "auth.permissions.changed": "What Lumogis may do was changed",
   "action.routine.executed": "A routine ran",

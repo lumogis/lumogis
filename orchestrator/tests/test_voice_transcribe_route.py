@@ -389,3 +389,98 @@ def test_whisper_diag_installer_states(
         assert st["model"] == "Systran/faster-whisper-base.en"
         assert st["model_state"] == state
         assert st["transcribe_available"] is available, state
+
+
+# ── LUM-1216: Home Assistant's speech recognition ────────────────────────────
+
+
+def _speaking_house(monkeypatch: pytest.MonkeyPatch, fail=None):
+    """A switched-on house with one local engine, and our own engine counting its calls."""
+    import io
+    import wave
+
+    import httpx
+    from models.api_v1 import TranscriptionResult
+    from services.house import connection
+    from services.house import registry
+    from services.house import speech
+
+    import config as cfg
+    from tests import _house_fakes as fakes
+
+    ha = fakes.FakeHA(fail=fail)
+    ha.stt["stt.faster_whisper"] = {"text": "from the house", "result": "success"}
+    fakes.connect(monkeypatch, ha=ha)
+    pipelines = [{"id": "p", "name": "n", "stt_engine": "stt.faster_whisper", "stt_language": "en"}]
+    monkeypatch.setattr(registry, "load_assistants", lambda conn, *, deadline: (pipelines, "p"))
+    monkeypatch.setattr(
+        registry,
+        "load",
+        lambda conn, deadline=None: registry.Registry(
+            "full", entity_platform={"stt.faster_whisper": "wyoming"}
+        ),
+    )
+    monkeypatch.setattr(speech, "default_transport", httpx.MockTransport(ha))
+    monkeypatch.setattr(connection, "speech_enabled", lambda: True)
+    monkeypatch.delenv("STT_LANGUAGE", raising=False)
+    connection.clear_cache()
+
+    own: list[str] = []
+
+    class Own:
+        def ping(self) -> bool:
+            return True
+
+        def transcribe(self, *_a, **_k) -> TranscriptionResult:
+            own.append("called")
+            return TranscriptionResult(text="from here", provider="fake_stt")
+
+    monkeypatch.setenv("STT_BACKEND", "fake_stt")
+    _pop_stt_adapter()
+    cfg._instances["speech_to_text:fake_stt"] = Own()
+
+    out = io.BytesIO()
+    with wave.open(out, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(16000)
+        w.writeframes(b"\x00\x00" * 8000)
+    return ha, own, out.getvalue()
+
+
+@pytest.mark.parametrize(
+    "fail, provider", [(None, "home_assistant"), ({"/api/stt/": 500}, "fake_stt")]
+)
+def test_transcribe_asks_the_house_and_falls_back_in_the_same_request(
+    orch_client: TestClient, monkeypatch: pytest.MonkeyPatch, fail, provider
+) -> None:
+    ha, own, audio = _speaking_house(monkeypatch, fail)
+    r = orch_client.post(
+        "/api/v1/voice/transcribe",
+        files={"file": ("x.wav", audio, "audio/wav")},
+        headers=_auth(monkeypatch),
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["provider"] == provider
+    assert len(ha.posts) == 1
+    assert own == ([] if fail is None else ["called"])
+
+
+def test_a_voice_note_never_asks_the_house(monkeypatch: pytest.MonkeyPatch) -> None:
+    import ast
+    import inspect
+
+    from services.speech_to_text import transcribe_blob
+
+    from services import captures
+
+    calls = [
+        n
+        for n in ast.walk(ast.parse(inspect.getsource(captures)))
+        if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "transcribe_blob"
+    ]
+    assert calls and all("house" not in {k.arg for k in n.keywords} for n in calls)
+    ha, own, audio = _speaking_house(monkeypatch)
+    result = transcribe_blob(audio, mime_type="audio/wav", language=None, user_id="u")
+    assert result.provider == "fake_stt" and own == ["called"]
+    assert ha.requests == []

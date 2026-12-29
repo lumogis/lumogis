@@ -110,6 +110,10 @@ _USER_EXPORT_TABLES: tuple[str, ...] = (
     "projects",
     "web_conversations",
     "web_messages",
+    # LUM-1222: the facts the member confirmed or was offered, after the chats they name,
+    # and the marks that keep deleted ones from coming back (hashed words only).
+    "facts",
+    "fact_marks",
     # LUM-1047: no scope column (user_id-only filter); listed here so it imports after
     # web_messages (FK).
     "web_message_ratings",
@@ -151,6 +155,8 @@ _USER_EXPORT_TABLES: tuple[str, ...] = (
     "privacy_user_settings",
     # Personal instructions (LUM-1018); user_id PK, no scope column.
     "member_instructions",
+    # Reminders (LUM-1143); no scope column, and no row points at them.
+    "reminders",
     # Email taxonomy + rules (LUM-629) — user-editable classification config,
     # composite PK (user_id, slug/rule_id), no scope column → user_id-only.
     "email_category_taxonomy",
@@ -241,6 +247,11 @@ _OMITTED_USER_TABLES: dict[str, str] = {
     # household key to decrypt).
     "user_connector_credentials": "excluded (sensitive, non-portable in standard export)",
     "user_batch_jobs": "excluded (operational queue state, non-portable)",
+    # LUM-1211: a wish the member's browser takes within minutes; the found offers are in the
+    # chat answer, which is exported.
+    "browser_searches": (
+        "excluded (search requests that end within minutes; the answer is in the chat)"
+    ),
     # LUM-965 merge undo records name this instance's serial ``entity_relations.id``
     # values, which import drops and re-issues, so every id array in a record would
     # name the wrong rows at the destination. ``make backup`` (pg_dump) keeps ids
@@ -254,6 +265,9 @@ _OMITTED_USER_TABLES: dict[str, str] = {
     # list and the document paths for the re-read offer, which are the member's own data.
     "entity_hidden": "excluded (hides point at other members' entries; not portable)",
     "entity_deletions": "excluded (delete retry tombstones, ids only; operational)",
+    "entity_map_places": (
+        "excluded (derived: where entries stand on the map; it arranges itself again)"
+    ),
     # LUM-1111: the ten-minute copy of a voice conversation; its conversation row belongs to the
     # household and is not exported.
     "speaker_messages": "excluded (ten-minute copy of a household voice conversation)",
@@ -303,6 +317,8 @@ _OMITTED_USER_TABLES: dict[str, str] = {
     "purged_documents": (
         "excluded (document purge tombstone bookkeeping; source-instance coordination)"
     ),
+    # Migration 131: why a file became no document. Reading the files again makes it anew.
+    "unread_files": "excluded (notes on files without a document; made again by reading)",
     # Forgot-password tokens (LUM-65) — same contract as ``mcp_tokens``: rows
     # hold the SHA-256 of a live bearer credential. Exporting the hashes would
     # move redeemable-adjacent material into a portable archive, and exporting
@@ -365,6 +381,7 @@ _TABLES_WITH_SCOPE: frozenset[str] = frozenset(
         "sessions",
         "projects",
         "web_conversations",
+        "facts",
         "notes",
         "audio_memos",
         "signals",
@@ -426,7 +443,7 @@ _REDACTED_FIELD_SUFFIXES: tuple[str, ...] = (
 
 # Safe column-name regex; used as defence-in-depth before splicing
 # column names back into INSERT statements on the import path.
-_COL_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
+_COL_RE = re.compile(r"[a-z_][a-z0-9_]*")
 
 # Graph labels and property names are spliced into Cypher too; labels have capitals.
 _GRAPH_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -1937,7 +1954,9 @@ def _recount_imported_chats(meta, user_id: str) -> None:
 # LUM-1013: jsonb columns whose exported value is a Python list/dict. psycopg2 cannot adapt
 # those to jsonb on its own, so such a row was skipped on import (``source_refs``, before).
 _JSONB_IMPORT_COLUMNS: dict[str, frozenset[str]] = {
-    "web_messages": frozenset({"source_refs", "steps", "entity_refs", "cleaned"}),
+    "web_messages": frozenset(
+        {"source_refs", "steps", "entity_refs", "cleaned", "proposal", "fact_refs"}
+    ),
     "email_organize_log": frozenset({"reverse_token"}),
     "email_classification_rule": frozenset({"match"}),
     "signals": frozenset({"entities", "topics"}),
@@ -2069,7 +2088,7 @@ def _insert_rows_for_table(meta, table: str, rows: list[dict]) -> tuple[int, int
         if not row:
             continue
         cols = list(row.keys())
-        if not all(_COL_RE.match(c) for c in cols):
+        if not all(_COL_RE.fullmatch(c) for c in cols):
             skipped += 1
             kinds.add("invalid column name")
             continue
@@ -2114,7 +2133,8 @@ def _give_imported_paths(
     Under its old path a folder check or a prune would take it for a file that is gone, or
     for one that belongs to whoever has a file there now. Paperless and mail documents keep
     their path. The new member's id is part of the path, so that two imports of the same
-    number and name never share one.
+    number and name never share one. A shared copy always takes its original's path,
+    whatever the archive says for the copy, so that it can't name a file on this server.
     """
     from services.documents import UPLOAD_ID_PREFIX
 
@@ -2138,10 +2158,11 @@ def _give_imported_paths(
         source = r.get("published_from")
         if source is None:
             old = r.get("file_path")
-        else:
-            old = originals.get(source) if type(source) is int else None
-        if isinstance(old, str) and old in paths:
-            r["file_path"] = paths[old]
+            if isinstance(old, str) and old in paths:
+                r["file_path"] = paths[old]
+        elif type(source) is int and source in originals:
+            old = originals[source]
+            r["file_path"] = paths.get(old, old) if isinstance(old, str) else None
     return paths
 
 
@@ -2211,6 +2232,11 @@ def _translate_source_refs(
 ) -> None:
     """Point each chat source at the document's new number and path, or at no document."""
     for row in rows:
+        card = row.get("proposal")
+        source = card.get("source") if isinstance(card, dict) else None
+        if isinstance(source, dict) and source.get("document_id") is not None:
+            number = source["document_id"]
+            source["document_id"] = library_ids.get(number) if type(number) is int else None
         for ref in row.get("source_refs") or []:
             if not isinstance(ref, dict):
                 continue
@@ -2452,11 +2478,31 @@ def _import_user_impl(
                                     if isinstance(old, str):
                                         row["evidence_id"] = document_paths.get(old, old)
                         if table == "web_messages":
+                            for row in rows:  # LUM-1222: as the migration does
+                                row.setdefault("seeded", True)
                             _sort_web_messages_for_import(rows)
                             _assign_import_parents(rows)
                             _translate_source_refs(rows, library_ids, document_paths)
                         if table == "web_conversations":
                             _null_unimported_projects(meta, new_user_id, rows)
+                        if table == "facts":
+                            # LUM-1222: shared with that household, not with this one.
+                            for row in rows:
+                                row["scope"] = "personal"
+                                row["text"] = " ".join(str(row.get("text") or "").split())
+                        if table == "fact_marks":
+                            rows = [
+                                r
+                                for r in rows
+                                if all(
+                                    isinstance(w, str)
+                                    for w in [*(r.get("words") or []), *(r.get("must") or [])]
+                                )
+                            ]
+                        if table == "member_instructions":
+                            # An archive from before migration 148 had one switch.
+                            for row in rows:
+                                row.setdefault("use_facts", row.get("enabled", True))
                         if rows and table in ("email_mailbox_folder", "email_organize_log"):
                             rows, dropped = _filter_mailbox_rows_for_import(
                                 meta, new_user_id, table, rows

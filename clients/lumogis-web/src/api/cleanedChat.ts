@@ -76,7 +76,8 @@ export interface CleanedPreview {
 }
 
 export interface CleanedAnswer {
-  state: "ready" | "stays_home";
+  /** `core_command` (LUM-1211): Core answers this itself, so it is sent the ordinary way. */
+  state: "ready" | "stays_home" | "core_command";
   reason: StaysHomeReason | null;
   left_out: CleanedLeftOut[];
   preview: CleanedPreview | null;

@@ -2,7 +2,7 @@
 
 **Status:** Finalised
 **Created:** 2026-12-23
-**Last updated:** 2026-12-23
+**Last updated:** 2026-12-26
 **Decided by:** Thomas (2026-12-23, plan for online models with names and numbers hidden); detailed in planning (claude-opus-5-6)
 **Finalised by:** verification 2026-12-23 (claude-opus-5-6)
 **Linear:** LUM-1126
@@ -20,7 +20,7 @@ Decided by Thomas: a member approves **every** online question. Bank statements,
 
 **What stays home** is decided before cleaning, by word and pattern rules in English and German (`services/stay_home.py`). They lean to "home". A paper is judged by its name and beginning too, not only by the passage that was found. An earlier **answer** goes only when Core can show what it was made from; any other answer may quote a payslip or a photo.
 
-**Labels.** Every hidden value becomes a label such as `[PERSON_1]`, the same one for a whole chat (`services/labels.py`). Core looks for further mentions the cleaner missed, and looks at the finished message once more. A surname that two people share gets a label of its own. ID, bank and card numbers can't be shown again.
+**Labels.** Every hidden value becomes a label such as `[PERSON_1]`, the same one for a whole chat (`services/labels.py`). Core looks for further mentions the cleaner missed, and looks at the finished message once more. A surname that two people share gets a label of its own. (2026-12-26: a "Mr" or "Herr" and a "Mrs" or "Frau" of one surname are two people; a label an earlier turn gave a name stays. A full name without a title and a "Frau" or "Mr" of the same surname still count as one person when only one fits.) ID, bank and card numbers can't be shown again.
 
 **Approval.** The preview lives in Core's memory for 30 minutes. Sending needs the digest of the text that was shown; the lock of ADR 386 checks the same digest at the call. The flag, the level, the model and the health choice are read again. An approval is used once; if the online model fails, the same text may be sent again.
 
@@ -58,3 +58,4 @@ Decided by Thomas: a member approves **every** online question. Bank statements,
 - 2026-12-23: Finalised in verification.
 - 2026-12-23: The feature flag is removed; the routes always exist and **Approval** reads the level, the model and the health choice. The household's list of names to hide is [ADR 403](403-lum-1128-names-to-hide.md).
 - 2026-12-25: Amended (LUM-1167). The health choice covers everything the preview looked at, not only the text that is sent: health in a file name or in a part that was cut off stops the send when the choice is turned off before approving. Answers that were not streamed save their steps too, and an answer whose steps could not be saved is marked as kept at home, so neither passes for an answer Core knows everything about.
+- 2026-12-26: Repairs after a second code review (LUM-1126). A mail attachment or Paperless document is judged, and named to the member, by its name in the Library; without a Library row, or when the lookup fails, it stays home. An earlier answer whose source has no saved snippet stays home. A temporary chat past its time gives no labels and no answers to the next preview. A word the member hid in an earlier turn can be shown again. Known limit: a photo in Paperless whose title has no file ending is not seen as a photo; the text read from it is judged by its words.

@@ -85,7 +85,7 @@ def generate_librechat_yaml() -> bool:
 
         import config as app_config
 
-        all_models = app_config.offered_models()
+        all_models = app_config.get_all_models_config()
         local_models = ollama_client.list_local_models()
 
         param_sizes: dict[str, str] = {}
@@ -153,6 +153,10 @@ def generate_librechat_yaml() -> bool:
                 spec["iconURL"] = "anthropic"
 
             specs_list.append(spec)
+
+        if not specs_list:
+            _log.info("librechat.yaml left as it is: no model to list")
+            return False
 
         librechat_cfg = {
             "version": "1.3.5",

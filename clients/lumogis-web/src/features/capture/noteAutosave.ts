@@ -124,8 +124,11 @@ export interface NoteEngine {
   saveAsNew(): Promise<string>;
   flush(opts?: { timeoutMs?: number }): Promise<"server" | "device" | "memory">;
   close(how: "back" | "unmount"): Promise<void>;
+  /** `suspend` that waits for the writes to the device only, not for a running upload. */
+  hold(): Promise<void>;
   suspend(): Promise<void>;
-  resume(): void;
+  /** `rewrite`: the row may have been deleted meanwhile, so every field is written again. */
+  resume(opts?: { rewrite?: boolean }): void;
   deleteNote(): Promise<"deleted" | { error: string }>;
   getState(): NoteEngineState;
   subscribe(fn: () => void): () => void;
@@ -226,6 +229,8 @@ export function createNoteEngine(
 
   function writeDirtyNow(forceAll = false): Promise<"ok" | "fail" | "not_owner"> {
     const run = async (): Promise<"ok" | "fail" | "not_owner"> => {
+      // A write still queued would bring a discarded row back.
+      if (disposed) return "ok";
       if (forceAll) for (const k of NOTE_FIELD_KEYS) dirty.add(k);
       if (dirty.size === 0) return "ok";
       carryPin();
@@ -388,7 +393,8 @@ export function createNoteEngine(
           setStatus("on_device");
           retryLater();
         } else if (o.reason === "missing") {
-          if (!missingRetried) {
+          // While held for sign-out the row may be gone on purpose.
+          if (!missingRetried && !suspended) {
             // The row was purged or discarded elsewhere: rewrite it from memory (rule 1), send once more.
             missingRetried = true;
             setStatus("on_device");
@@ -639,24 +645,42 @@ export function createNoteEngine(
     return closePromise;
   }
 
-  async function suspend(): Promise<void> {
+  /** No new writes or sends from here on. */
+  function stop(): void {
     clearAllTimers();
     suspended = true;
     setStatus("suspended");
+  }
+
+  async function hold(): Promise<void> {
+    stop();
+    await writeChain;
+  }
+
+  async function suspend(): Promise<void> {
+    stop();
     await deps.awaitIdle(localId);
     await writeChain;
   }
 
-  function resume(): void {
+  function resume(opts: { rewrite?: boolean } = {}): void {
     if (disposed || !suspended) return;
     suspended = false;
+    // A note that was never written and is empty gets no row, here or by a send that finds none.
+    const nothing = !rowWritten && fieldsEmpty(fields);
+    // Not for a note deleted on the server.
+    if (opts.rewrite && !gone && !nothing) {
+      // An upload from before the discard would take the new row for its own and mark it as sent.
+      writeChain = writeChain.then(() => deps.awaitIdle(localId));
+      for (const k of NOTE_FIELD_KEYS) dirty.add(k);
+    }
     if (dirty.size > 0) {
       setStatus("unsaved");
       scheduleLocalWrite();
     } else {
       setStatus(rowWritten ? "on_device" : "idle");
     }
-    scheduleSync();
+    if (!nothing) scheduleSync();
   }
 
   async function deleteNote(): Promise<"deleted" | { error: string }> {
@@ -707,6 +731,7 @@ export function createNoteEngine(
     saveAsNew,
     flush,
     close,
+    hold,
     suspend,
     resume,
     deleteNote,
@@ -718,6 +743,30 @@ export function createNoteEngine(
       };
     },
     dispose,
+  };
+}
+
+/** The open engines by local id, so that sign-out can stop them before it discards their rows. */
+const openEngines = new Map<string, NoteEngine>();
+/** A note that does not come to rest must not block signing out. */
+const HOLD_TIMEOUT_MS = 2000;
+
+/** Hold the open engines of these rows. `drop` ends them for good, `release` lets them go on. */
+export async function holdOpenNotes(
+  ids: readonly string[],
+): Promise<{ drop(): void; release(opts?: { rewrite?: boolean }): void }> {
+  const held = ids.flatMap((id) => openEngines.get(id) ?? []);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    Promise.allSettled(held.map((e) => e.hold())),
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, HOLD_TIMEOUT_MS);
+    }),
+  ]);
+  clearTimeout(timer);
+  return {
+    drop: () => held.forEach((e) => e.dispose()),
+    release: (opts) => held.forEach((e) => e.resume(opts)),
   };
 }
 
@@ -734,8 +783,10 @@ export function useNoteAutosave(
   useEffect(() => {
     const { init, deps, opts } = make();
     const e = createNoteEngine(init, deps, opts);
+    openEngines.set(init.localId, e);
     setEngine(e);
     return () => {
+      if (openEngines.get(init.localId) === e) openEngines.delete(init.localId);
       void e.close("unmount").then(() => e.dispose());
     };
     // `key` is the engine's identity (the editor session's local id).

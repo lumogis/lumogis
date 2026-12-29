@@ -9,6 +9,7 @@ import { useEffect, useState } from "react";
 import { useAuth } from "../../auth/AuthProvider";
 import { ApiError } from "../../api/client";
 import { getTaxonomy } from "../../api/meEmailLabels";
+import { NO_LOCAL_MODEL_LINE } from "../../copy/standardModel";
 import {
   getEmailOrganize,
   getEmailOrganizeLog,
@@ -244,6 +245,8 @@ export function EmailOrganizeSettings({
           Let Lumogis apply what it has learned to your real mailbox. This is off by
           default and always reversible.
         </p>
+        {/* Core says so: sorting runs on a model on this computer only. */}
+        {saved?.no_model ? <p className="m-0 mt-1 text-sm text-destructive">{NO_LOCAL_MODEL_LINE}</p> : null}
       </div>
 
       {/* A question holds mail back, so it comes before the settings. */}

@@ -5,9 +5,11 @@
 
 import { pageDocs } from "../../copy/helpDocs";
 import { help } from "../../copy/help";
-import { useRef } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useRef, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 
+import type { UploadDestination } from "../../api/ingest";
+import { useShellQuery } from "../../api/meShell";
 import { useAuth } from "../../auth/AuthProvider";
 import { EmptyState } from "../../components/page/EmptyState";
 import { ErrorState } from "../../components/page/ErrorState";
@@ -22,10 +24,13 @@ import { useUrlWords } from "../../hooks/useUrlWords";
 import { ORIGIN_ICONS, originLabel, originOf } from "./documentOrigin";
 import { rowFacts } from "./documentRow";
 import { humanizeStoredName } from "../../util/humanizeStoredName";
-import { useDocumentPages } from "./useDocuments";
+import { useDocumentPages, useUnreadFiles } from "./useDocuments";
 import { useDocumentsSseInvalidation } from "./useDocumentsSseInvalidation";
 import { useOnboardingArrivalFocus } from "../onboarding/useOnboardingArrivalFocus";
 import { DocumentUploadPanel } from "./DocumentUploadPanel";
+import { FamilyFolderHint } from "./FamilyFolderHint";
+import { UnreadFilesList } from "./UnreadFilesList";
+import { namesList } from "../../util/namesList";
 
 const HEADER_PROPS = {
   title: "Library",
@@ -34,18 +39,36 @@ const HEADER_PROPS = {
   docs: pageDocs("library"),
 };
 
+const UNREAD_STEP = 200;
+/** The most the server sends. */
+const UNREAD_MAX = 10_000;
+
 export function DocumentsPage(): JSX.Element {
-  const { client, tokens } = useAuth();
+  const { client, tokens, user } = useAuth();
   const [params, setParams] = useSearchParams();
   const { raw, setRaw, query } = useUrlWords();
   const q = query.trim();
-  const shared = params.get("show") === "shared";
+  const shell = useShellQuery();
+  const familyWith = (shell.state === "ready" ? shell.flags.family_with : undefined) ?? [];
+  // While the shell loads the address counts, so nothing jumps.
+  const shared =
+    params.get("show") === "shared" && (shell.state === "loading" || familyWith.length > 0);
+  // A picked destination holds until the tab changes; the tab sets the default.
+  const [picked, setPicked] = useState<{ shared: boolean; value: UploadDestination } | null>(null);
+  if (picked !== null && picked.shared !== shared) setPicked(null);
+  const destination: UploadDestination =
+    familyWith.length === 0 ? "personal" : (picked?.value ?? (shared ? "family" : "personal"));
   const list = useDocumentPages(client, { q, shared });
-  const setShared = (on: boolean): void =>
+  const unreadOpen = params.get("show") === "unread";
+  const [unreadLimit, setUnreadLimit] = useState(UNREAD_STEP);
+  const unread = useUnreadFiles(client, unreadLimit);
+  const unreadFailed = unread.isError && !unread.data;
+  const unreadCount = unreadFailed ? 0 : (unread.data?.files.length ?? 0);
+  const setShow = (show: string): void =>
     setParams(
       (prev) => {
         const next = new URLSearchParams(prev);
-        if (on) next.set("show", "shared");
+        if (show !== "all") next.set("show", show);
         else next.delete("show");
         return next;
       },
@@ -65,10 +88,41 @@ export function DocumentsPage(): JSX.Element {
     return true;
   });
   const filtered = raw.trim() !== "" || q !== "" || shared;
-  const nothingYet = !filtered && list.isSuccess && documents.length === 0;
+  const nothingYet = !filtered && !unreadOpen && list.isSuccess && documents.length === 0;
+  // Files that were not read keep the switch there, also on an empty Library.
+  const showSwitch = familyWith.length > 0 || unreadCount > 0 || unreadOpen;
 
   let body: JSX.Element;
-  if (list.isPending) {
+  if (unreadOpen) {
+    if (unread.data) {
+      body = (
+        <UnreadFilesList
+          client={client}
+          files={unread.data.files}
+          loadingMore={unread.isPlaceholderData}
+          onMore={
+            unread.data.has_more && unreadLimit < UNREAD_MAX
+              ? () => setUnreadLimit((n) => Math.min(n * 2, UNREAD_MAX))
+              : undefined
+          }
+        />
+      );
+    } else if (unreadFailed) {
+      body = (
+        <ErrorState
+          title="Couldn't load this list"
+          message="Lumogis couldn't load the files it didn't read. This is usually temporary."
+          onRetry={() => void unread.refetch()}
+        />
+      );
+    } else {
+      body = (
+        <LoadingPlaceholder label="Loading files…">
+          <SkeletonText lines={4} />
+        </LoadingPlaceholder>
+      );
+    }
+  } else if (list.isPending) {
     body = (
       <LoadingPlaceholder label="Loading documents…">
         <div data-testid="documents-skeleton">
@@ -91,6 +145,20 @@ export function DocumentsPage(): JSX.Element {
         helperText="Upload a file to build your library, or write a note on the Notes page."
         actions={[{ label: "Open Notes", href: "/capture", primary: true }]}
       />
+    );
+  } else if (documents.length === 0 && shared && raw.trim() === "" && q === "") {
+    body = (
+      <p data-testid="documents-family-empty" className="m-0 text-sm text-muted-foreground">
+        Nothing in Family yet. Save a file to Family above.
+        {user?.role === "admin" ? (
+          <>
+            {" "}
+            <Link to="/settings/family-folder" className="text-accent-text underline underline-offset-2">
+              Family folder settings
+            </Link>
+          </>
+        ) : null}
+      </p>
     );
   } else if (documents.length === 0) {
     body = (
@@ -170,28 +238,55 @@ export function DocumentsPage(): JSX.Element {
   return (
     <section data-testid="documents-page">
       <PageHeader {...HEADER_PROPS} headingRef={headingRef} headingTabIndex={-1} />
-      <DocumentUploadPanel client={client} />
-      {nothingYet ? null : (
+      <FamilyFolderHint familyWith={familyWith} />
+      <DocumentUploadPanel
+        client={client}
+        familyWith={familyWith}
+        destination={destination}
+        onDestinationChange={(value) => setPicked({ shared, value })}
+      />
+      {nothingYet && unreadCount === 0 ? null : (
         <div className="mb-3 flex min-w-0 flex-col items-start gap-2">
-          <Input
-            type="search"
-            aria-label="Search documents by name"
-            placeholder="Search by name…"
-            value={raw}
-            onChange={(e) => setRaw(e.target.value)}
-            autoComplete="off"
-            className="pointer-coarse:min-h-[44px]"
-          />
-          <SegmentedControl
-            ariaLabel="Which documents to show"
-            testId="documents-shared-filter"
-            value={shared ? "shared" : "all"}
-            onChange={(v) => setShared(v === "shared")}
-            options={[
-              { value: "all", label: "All" },
-              { value: "shared", label: "Shared with the household" },
-            ]}
-          />
+          {unreadOpen || nothingYet ? null : (
+            <Input
+              type="search"
+              aria-label="Search documents by name"
+              placeholder="Search by name…"
+              value={raw}
+              onChange={(e) => setRaw(e.target.value)}
+              autoComplete="off"
+              className="pointer-coarse:min-h-[44px]"
+            />
+          )}
+          {showSwitch ? (
+            <>
+              <SegmentedControl
+                ariaLabel="Which documents to show"
+                testId="documents-shared-filter"
+                value={unreadOpen ? "unread" : shared ? "shared" : "all"}
+                onChange={setShow}
+                options={[
+                  { value: "all", label: "All" },
+                  ...(familyWith.length > 0 ? [{ value: "shared", label: "Family" }] : []),
+                  ...(!unreadFailed && (unreadCount > 0 || unreadOpen)
+                    ? [
+                        {
+                          value: "unread",
+                          label: unread.data
+                            ? `Not read (${unreadCount}${unread.data.has_more ? "+" : ""})`
+                            : "Not read",
+                        },
+                      ]
+                    : []),
+                ]}
+              />
+              {shared ? (
+                <p className="m-0 text-sm text-muted-foreground">
+                  {namesList(["You", ...familyWith])} can see these documents.
+                </p>
+              ) : null}
+            </>
+          ) : null}
         </div>
       )}
       {body}

@@ -2,7 +2,7 @@
 
 **Status:** Finalised
 **Created:** 2026-12-14
-**Last updated:** 2026-12-14
+**Last updated:** 2026-12-29
 **Decided by:** planning (claude-opus-5-5), rules agreed with the maintainer on 2026-12-14; revised in plan review (round 1)
 **Finalised by:** verification 2026-12-14 (claude-opus-5-5)
 
@@ -50,3 +50,4 @@ One router in Core (`services/routing.py`) decides, for every Lumogis Web chat r
 
 - 2026-12-14: Rules agreed with the maintainer in planning; revised in plan review (round 1).
 - 2026-12-14: Finalised by verification — implementation confirmed the decision.
+- 2026-12-29: "Answer at home" (`stay_home`) is never answered online: not for a long chat, not with "Ask online" in the same request and not with an online model named. Its answer is marked `route_kept_local_seen`, so Auto keeps the chat at home afterwards, also when that question is asked again (unless Auto then answers it online for want of a local model). "Ask online" and a model picked by name in a later turn stay the member's choice. An answer Core writes itself is not marked where there is certainly no local model.

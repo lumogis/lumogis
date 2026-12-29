@@ -51,6 +51,16 @@ describe("ChatSearchResults (LUM-1049)", () => {
     expect(rows[2]!.textContent).toContain("· Shared");
   });
 
+  it("an archived chat of your own says so", async () => {
+    const ctx = searchSetup(() => ({
+      results: [hit({ conversation_id: "a", title: "Old roof", archived: true }), hit({ conversation_id: "b" })],
+    }));
+    show(ctx);
+    const rows = await screen.findAllByRole("button");
+    expect(rows[0]!.textContent).toContain("Old roof · Archived");
+    expect(rows[1]!.textContent).not.toContain("Archived");
+  });
+
   it("W6 loading, empty, failure with Try again, Show more", async () => {
     let call = 0;
     const ctx = searchSetup((url) => {

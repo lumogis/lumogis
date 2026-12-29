@@ -94,7 +94,10 @@ class Store:
             return []  # restore is covered against real Postgres
         assert "FROM external_documents" in sql and "purged_at IS NULL" in sql
         if sql.startswith("SELECT id, external_id, logical_path, held_at"):
-            return [{**d, "held": i in self.held} for i, d in self.docs.items()]
+            return [
+                {**d, "held": i in self.held, "marked": i in self.missing}
+                for i, d in self.docs.items()
+            ]
         due = [
             {**d, "waited": self.missing.get(i, False), "held": i in self.held}
             for i, d in self.docs.items()
@@ -108,8 +111,6 @@ class Store:
         self.missing = dict.fromkeys(self.missing, True)
 
     def fetch_one(self, sql, params=None):
-        if "missing_since IS NOT NULL" in sql:
-            return {"n": len(set(self.missing) - self.held)}
         if sql.startswith("SELECT purged_at, removed_upstream_at"):
             return {"purged_at": None, "removed_upstream_at": None}
         if "FROM file_index" in sql:
@@ -242,20 +243,124 @@ def test_a_small_library_is_never_emptied_without_proof(world, count):
     assert "none of the documents" in store.audit[0][5]
 
 
+@pytest.mark.parametrize("count", [2, 5, 6])
+def test_one_document_coming_back_after_all_were_gone_removes_none(world, count):
+    """Review finding: the rest had waited a day, though paperless showed nothing meanwhile."""
+    paperless, store, purged = world(range(1, count + 1), live=[])
+    _sweep()
+    paperless.live = {1}
+    for _ in range(3):
+        store.next_day()
+        _sweep()
+    assert purged == []
+    assert store.held == set(range(2, count + 1))
+
+    paperless.trash = {2}
+    store.next_day()
+    assert _sweep().removed == ["Doc 2"], "the trash is still evidence"
+
+
+def _fail_list(paperless, number):
+    """The ``number``-th list request from now on is not answered."""
+    lists = []
+
+    def _answer(request):
+        if request.url.path == "/api/documents/":
+            lists.append(request)
+            if len(lists) == number:
+                return httpx.ConnectError("gone")
+        return None
+
+    paperless.override = _answer
+
+
+def test_a_confirmation_that_breaks_off_starts_no_waiting_time(world):
+    """Paperless showed nothing, then went away; a day later one document is back."""
+    paperless, store, purged = world(range(1, 7), live=[])
+    _fail_list(paperless, 2)
+    assert _sweep().aborted == "unreachable"
+    assert store.missing == {}
+
+    paperless.override = None
+    paperless.live = {1}
+    store.next_day()
+    _sweep()
+    assert purged == []
+
+
+@pytest.mark.parametrize("why", ["hidden", "not_due"])
+def test_an_empty_paperless_is_noticed_though_one_document_is_not_missing(world, why):
+    """Document 1 answers 403, or was checked just before; it is not marked as missing."""
+    paperless, store, purged = world(range(1, 7), live=[])
+    if why == "hidden":
+        paperless.hidden = {1}
+    else:
+        store.stamped = {1}
+    assert _sweep().held == 6
+    paperless.live, paperless.hidden = {1}, set()
+    for _ in range(2):
+        store.next_day()
+        _sweep()
+    assert purged == []
+
+
+def test_kept_documents_cost_no_question_about_the_whole_source(world):
+    paperless, store, _purged = world([1, 2], live=[])
+    _sweep()
+    assert store.held == {1, 2}
+    store.next_day()
+    paperless.requests.clear()
+    _sweep()
+    assert [r.url.path for r in paperless.requests].count("/api/documents/") == 1
+
+
+def test_a_document_seen_before_the_question_broke_off_starts_over(world):
+    paperless, store, purged = world(range(1, 151), live=range(3, 151))
+    _sweep()
+    store.next_day()
+    paperless.live.add(1)
+    store.stamped = set(store.docs) - {2}
+    _fail_list(paperless, 3)  # the sweep's own, then the second half of the whole source
+    assert _sweep().aborted == "unreachable"
+    assert store.missing == {2: True} and purged == []
+
+
+def test_a_document_listed_while_asking_about_every_one_gets_no_mark(world):
+    """Documents 1 and 2 are missing from the first list; 2 is back in the second."""
+    paperless, store, _purged = world([1, 2], live=[])
+    lists = []
+
+    def _back_in_the_second(request):
+        if request.url.path == "/api/documents/":
+            lists.append(request)
+            if len(lists) == 2:
+                paperless.live = {2}
+
+    paperless.override = _back_in_the_second
+    _sweep()
+    assert store.missing == {1: False}
+
+
+def test_a_document_seen_while_asking_about_every_one_starts_over(world, monkeypatch):
+    """Review finding: document 1 was back, but not due, so its old mark stayed."""
+    paperless, store, purged = world([1, 2, 3], live=[3])
+    _sweep()
+    store.next_day()
+    paperless.live.add(1)
+    store.stamped = {1, 3}
+    assert _sweep().removed == ["Doc 2"]
+
+    paperless.live.discard(1)
+    store.stamped.clear()
+    _sweep()
+    assert purged == [2] and store.missing == {1: False}
+
+
 def test_a_confirmation_that_loses_paperless_removes_nothing(world):
     paperless, store, purged = world([1, 2, 3], live=[1, 3])
     _sweep()
     store.next_day()
-    lists = []
-
-    def _second_list_fails(request):
-        if request.url.path == "/api/documents/":
-            lists.append(request)
-            if len(lists) == 2:
-                return httpx.ConnectError("gone")
-        return None
-
-    paperless.override = _second_list_fails
+    _fail_list(paperless, 2)
     assert _sweep().aborted == "unreachable"
     assert purged == []
 
@@ -368,8 +473,8 @@ def test_the_guard_counts_the_whole_library_not_one_sweep(world):
 
 def test_the_guard_counts_documents_no_sweep_has_reached_yet(world, monkeypatch):
     """Only 3 are marked and waited, but 20 are gone."""
-    monkeypatch.setenv("PAPERLESS_RECONCILE_MAX_DOCS", "3")
-    _paperless, store, purged = world(range(1, 31), live=range(21, 31))
+    monkeypatch.setenv("PAPERLESS_RECONCILE_MAX_DOCS", "4")
+    _paperless, store, purged = world(range(1, 31), live=[1, *range(22, 31)])
     _sweep()
     assert len(store.missing) == 3
     store.next_day()
@@ -439,6 +544,8 @@ def test_single_lookups_are_capped(world, monkeypatch):
 def test_nothing_due_or_switched_off_sends_no_request(world, monkeypatch):
     paperless, _store, _purged = world([], live=[])
     _sweep()
+    assert paperless.requests == []
+    paperless, _store, _purged = world([1, 2], live=[1])
     monkeypatch.setenv("PAPERLESS_RECONCILE_MAX_DOCS", "0")
     _sweep()
     assert paperless.requests == []

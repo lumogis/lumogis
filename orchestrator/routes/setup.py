@@ -87,7 +87,7 @@ def setup_status(response: Response) -> SetupStatus:
     return SetupStatus(
         needs_setup=needs_setup,
         models=models,
-        small_model=needs_setup and standard_model.small_by_start(),
+        no_local_model=standard_model.setup_reason() if needs_setup else None,
     )
 
 

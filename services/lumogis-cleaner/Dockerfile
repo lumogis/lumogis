@@ -36,7 +36,7 @@ FROM ${PYTHON_IMAGE} AS builder
 ARG TORCH_FROM="--no-deps --index-url https://download.pytorch.org/whl/cpu"
 COPY requirements.txt /build/requirements.txt
 RUN python -m venv /opt/venv \
-    && /opt/venv/bin/pip install --no-cache-dir --no-compile ${TORCH_FROM} torch==2.9.1 \
+    && /opt/venv/bin/pip install --no-cache-dir --no-compile ${TORCH_FROM} torch==2.15.0 \
     && /opt/venv/bin/pip install --no-cache-dir --no-compile --no-deps --require-hashes \
         -r /build/requirements.txt \
     && /opt/venv/bin/pip check \

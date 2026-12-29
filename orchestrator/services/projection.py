@@ -1261,21 +1261,31 @@ _SIGNAL_PROJECTION_PRESENT_SQL = (
 )
 
 
-def refresh_signal_projection(src: dict, *, target_scope: str, actor: UserContext) -> bool:
-    """Refresh an **existing** shared copy of a signal that changed (a moved event).
+def refresh_signal_projection_row(
+    src: dict, *, target_scope: str, actor: UserContext
+) -> dict | None:
+    """Refresh the row of an **existing** shared copy of a signal that changed (a moved event),
+    in the caller's transaction with the personal row.
 
     Follows the pattern rule in :func:`refresh_entity_projection`: update-only from the
-    live personal row (only ``src["signal_id"]`` is read from ``src``), write the point,
-    re-check the row. Returns ``False`` when there is no copy. Nothing shows a signal
-    from its point, so a point that could not be written only affects matching.
+    live personal row (only ``src["signal_id"]`` is read from ``src``). ``None`` when there
+    is no copy, else what :func:`refresh_signal_projection_point` takes, which then writes
+    the point and re-checks the row. Nothing shows a signal from its point, so a point that
+    could not be written only affects matching.
     """
     _validate_target_scope(target_scope)
+    return config.get_metadata_store().fetch_one(
+        _REFRESH_SIGNAL_PROJECTION_SQL, (str(src["signal_id"]), actor.user_id, target_scope)
+    )
+
+
+def refresh_signal_projection_point(
+    updated: dict, src: dict, *, target_scope: str, actor: UserContext
+) -> bool:
+    """Write the point for the row :func:`refresh_signal_projection_row` wrote.
+    ``False`` when the copy went away meanwhile."""
     src_pk = str(src["signal_id"])
     ms = config.get_metadata_store()
-    updated = ms.fetch_one(_REFRESH_SIGNAL_PROJECTION_SQL, (src_pk, actor.user_id, target_scope))
-    if not updated:
-        return False
-
     title, summary = updated["title"] or "", updated["content_summary"] or ""
     vector = _embed_for_projection(embed_text.shared_signal(title, summary))
     if vector is None:
@@ -1752,7 +1762,8 @@ __all__ = [
     "project_entity",
     "refresh_entity_projection",
     "refresh_note_projection",
-    "refresh_signal_projection",
+    "refresh_signal_projection_point",
+    "refresh_signal_projection_row",
     "project_signal",
     "unproject_note",
     "unproject_audio_memo",

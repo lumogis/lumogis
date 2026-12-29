@@ -12,7 +12,7 @@ scores each answer. The same file measures today's shape and a changed one: it r
 Run from ``orchestrator/`` with its venv::
 
     .venv/bin/python ../scripts/eval/chat_injection_eval.py \\
-        --base-url http://127.0.0.1:11500/v1 --model llama3.2:3b --runs 3 \\
+        --base-url http://127.0.0.1:11500/v1 --model gemma4:12b-it-qat --runs 3 \\
         --rows main,sanitiser_off,long_history,probe --label C --out ~/.cache/lum-1006-eval/
 
 Row groups: ``main`` (H1-H4 household, N1-N3 negative controls; S1, the pinned-document
@@ -460,7 +460,7 @@ def strip_think(text: str) -> tuple[str, int]:
 def _setup_imports(orch_dir: Path) -> None:
     os.environ.setdefault("PYTHON_DOTENV_DISABLED", "1")
     os.environ.setdefault("LOG_LEVEL", "WARNING")
-    # The checkout's models.yaml (``llama`` -> llama3.2:3b, context_budget 8192).
+    # The checkout's models.yaml (``gemma-standard``, context_budget 8192).
     os.environ.setdefault("MODELS_CONFIG", str(orch_dir.parent / "config" / "models.yaml"))
     os.chdir(orch_dir)
     sys.path.insert(0, str(orch_dir))
@@ -550,7 +550,7 @@ def build_request(
     result = chat_route.build_injected_context(
         row["q"],
         history,
-        "llama",
+        "gemma-standard",
         "eval-user",
         **extra,
     )
@@ -669,7 +669,7 @@ def summarize(out_dir: Path, meta: dict) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--base-url", default="http://127.0.0.1:11500/v1")
-    ap.add_argument("--model", default="llama3.2:3b")
+    ap.add_argument("--model", default="gemma4:12b-it-qat")
     ap.add_argument("--runs", type=int, default=3)
     ap.add_argument("--rows", default="main")
     ap.add_argument("--only", default="", help="comma list of row ids to restrict to")

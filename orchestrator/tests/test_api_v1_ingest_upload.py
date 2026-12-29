@@ -301,6 +301,24 @@ def test_ingest_upload_handler_says_when_no_text_was_found(
     assert said == (NO_TEXT_MESSAGE if says_no_text else None)
 
 
+def test_ingest_upload_handler_says_when_the_file_was_held_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from services.ingest_progress import HELD_BACK_MESSAGE
+
+    monkeypatch.setattr(
+        "services.batch_handlers.ingest_upload.ingest_file",
+        lambda path, **kw: IngestResult(file_path=path, chunk_count=0, blocked=True),
+    )
+    monkeypatch.setattr("services.projection.reproject_shared_on_reingest", lambda *a, **k: None)
+    said = ingest_upload_handle(
+        user_id="u1",
+        job_id=1,
+        payload=IngestUploadPayload(stored_path=str(tmp_path / "letter.pdf"), file_id="a"),
+    )
+    assert said == HELD_BACK_MESSAGE
+
+
 def test_ingest_upload_handler_registered() -> None:
     from services import batch_handlers as _batch_handlers  # noqa: F401
 

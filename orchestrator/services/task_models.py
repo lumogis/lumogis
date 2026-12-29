@@ -36,6 +36,8 @@ from typing import Literal
 from typing import Mapping
 from urllib.parse import urlparse
 
+import ollama_client
+
 import config
 from services import outbound_http_url as _ohu
 from services import standard_model
@@ -73,8 +75,37 @@ class TaskSpec:
 STANDARD = "standard"
 
 
-def code_default(spec: TaskSpec) -> str:
-    return standard_model.current() if spec.default == STANDARD else spec.default
+def code_default(spec: TaskSpec, lookup: _ModelLookup | None = None) -> str | None:
+    """The standard model; without one, the household's own local model, else ``None``.
+
+    A destructive task never takes the household's model: only the standard is measured.
+    """
+    if spec.default != STANDARD:
+        return spec.default
+    current = standard_model.current()
+    if current is not None or spec.destructive:
+        return current
+    return _household_local_model(lookup or _ModelLookup())
+
+
+def _household_local_model(lookup: _ModelLookup) -> str | None:
+    """The stored household default when it is a model on this computer. Never picks one."""
+    from services import default_model
+
+    try:
+        name = default_model._stored_default()
+        if not name or name == default_model.AUTO_MODEL_ID:
+            return None
+        cfg = lookup.get(name)
+        if cfg is None:
+            name = config.canonical_model_name(name)
+            cfg = lookup.get(name)
+        if cfg is None or standard_model.is_unchosen(name):
+            return None
+        return name if is_on_box_local(name, cfg=cfg) else None
+    except Exception as exc:  # noqa: BLE001 - no model, so the job is skipped
+        _log.warning("task_models: household model unavailable (%s)", type(exc).__name__)
+        return None
 
 
 def _spec(name: str, default: str, description: str, **flags: bool) -> TaskSpec:
@@ -130,7 +161,7 @@ _SPECS: tuple[TaskSpec, ...] = (
     # local_only is task-wide, not keyed on input provenance: four callers share one
     # call site, email attachment text reaches it (ingest.py), session text can
     # quote email too (session_summary reads the same text, so it is local_only
-    # too, LUM-899), and the task is hardcoded to llama today, so no capability is
+    # too, LUM-899), and the task runs on the standard model, so no capability is
     # lost (supplement ADR section 9; a provenance gate is the revisit path).
     _spec(
         "entity_extraction",
@@ -172,14 +203,11 @@ _SPECS: tuple[TaskSpec, ...] = (
         "Extracts when a fact became true for the temporal knowledge graph (on-box only).",
         local_only=True,
     ),
-    # LUM-927: the static `llama` entry (llama3.2:3b, pulled by a standard
-    # install) is the judge default AND the ADR 151 reference
+    # LUM-927: the standard model is the judge default AND the ADR 151 reference
     # (temporal_pipeline.TEMPORAL_JUDGE_REFERENCE_MODEL); change both together.
-    # The old default, the Ollama tag "llama3.1:8b", was never a model alias and
-    # never resolved, so every judgment ended judge_failed.
     _spec(
         "temporal_judge",
-        "llama",
+        STANDARD,
         "Judges whether a new fact contradicts an older one (can invalidate facts, on-box only).",
         local_only=True,
         destructive=True,
@@ -190,6 +218,30 @@ _SPECS: tuple[TaskSpec, ...] = (
         "web_query",
         STANDARD,
         "Writes the short search words for a web search from your message (on-box only).",
+        local_only=True,
+    ),
+    _spec(
+        "browser_offer",
+        STANDARD,
+        "Reads one marketplace offer you search for in your browser (on-box only).",
+        local_only=True,
+    ),
+    _spec(
+        "chat_actions",
+        STANDARD,
+        "Prepares a reminder, list items or a note you ask for in chat (on-box only).",
+        local_only=True,
+    ),
+    _spec(
+        "facts_notice",
+        STANDARD,
+        "Offers lasting facts noticed in your chats (on-box only).",
+        local_only=True,
+    ),
+    _spec(
+        "research",
+        STANDARD,
+        "Leads deep research: plans, reads pages and writes the report (on-box only).",
         local_only=True,
     ),
     # LUM-878: chat "Auto". Not background jobs: the chat router reads these two lists
@@ -238,9 +290,10 @@ class TaskEntry:
 class TaskExplanation:
     spec: TaskSpec
     entries: tuple[TaskEntry, ...]  # every configured entry, in order, ALL evaluated
-    resolved_model: str
+    resolved_model: str | None
     resolved_from: Literal["list", "default"]
     default_skip_reason: SkipReason | None  # for code_default(spec); informational
+    default_model: str | None  # code_default(spec) as used here
 
 
 class _BootRefused(RuntimeError):
@@ -270,10 +323,10 @@ def _email_llm_allowlist() -> frozenset[str]:
 def is_on_box_local(name: str, *, cfg: dict | None = None) -> bool:
     """Stricter than ``config.is_local_model``.
 
-    ``config.is_local_model`` is only a ``"ollama" in base_url`` substring test,
-    so a *remote* Ollama endpoint would pass. For email content we additionally
-    require the model's ``base_url`` host to be loopback/LAN (or explicitly in
-    ``EMAIL_LLM_ALLOWLIST``). With ``cfg`` given, no config lookup is made.
+    ``config.is_local_model`` trusts the ``OLLAMA_URL`` address and models found by asking
+    that Ollama, wherever it is. For email content we additionally require the model's
+    ``base_url`` host to be loopback/LAN (or explicitly in ``EMAIL_LLM_ALLOWLIST``).
+    With ``cfg`` given, no config lookup is made.
     """
     if cfg is None:
         if not config.is_local_model(name):
@@ -282,40 +335,55 @@ def is_on_box_local(name: str, *, cfg: dict | None = None) -> bool:
             cfg = config.get_model_config(name)
         except Exception:
             return False
-    elif "ollama" not in (cfg.get("base_url") or "").lower():
+    elif not cfg.get("dynamic_ollama") and "ollama" not in (cfg.get("base_url") or "").lower():
+        # A model found by asking OLLAMA_URL runs there, whatever that host is called.
         # Never drop this pre-check: an entry with an empty base_url (for example
         # an anthropic adapter) is NOT on-box.
         return False
     if config.is_ollama_online(cfg):
         # Reached through the Ollama here, answered by its online service (LUM-1125).
         return False
-    base = (cfg.get("base_url") or "").strip()
+    return is_house_address(cfg.get("base_url"))
+
+
+def is_house_address(base_url: str | None) -> bool:
+    """True when ``base_url`` leads to this computer, the home network or a host in
+    ``EMAIL_LLM_ALLOWLIST``. It says nothing about what answers there; an empty address
+    counts as here."""
+    base = (base_url or "").strip()
     if not base:
-        # Unreachable: an empty base_url fails the "ollama" pre-check above.
         return True
     host = (urlparse(base).hostname or "").strip().lower()
     if not host:
         return True
     if host in _email_llm_allowlist() or host in _DEFAULT_LOCAL_HOSTS:
         return True
+    return bool(house_ips(base))
+
+
+def house_ips(base_url: str) -> list[str]:
+    """The addresses ``base_url`` leads to now, when every one of them is this computer or
+    the home network; else none. No host is taken on trust, not even one in
+    ``EMAIL_LLM_ALLOWLIST``. A caller that sends to one of these needs no second lookup."""
+    host = (urlparse(base_url).hostname or "").strip().lower()
+    if not host:
+        return []
     try:
         ips = _ohu._resolved_ips(host)
     except OSError:
-        return False
-    if not ips:
-        return False
+        return []
     for ip_s in ips:
         try:
             ip = ipaddress.ip_address(ip_s)
         except ValueError:
-            return False
+            return []
         if isinstance(ip, ipaddress.IPv4Address) and ip in _ohu._LINK_LOCAL_V4:
-            return False
+            return []
         if getattr(ip, "is_link_local", False):
-            return False
+            return []
         if not (ip.is_loopback or ip.is_private or getattr(ip, "is_unique_local", False)):
-            return False
-    return True
+            return []
+    return ips
 
 
 # ---------------------------------------------------------------------------
@@ -430,6 +498,8 @@ def _skip_reason(
         cfg = models.get(name)
         if cfg is None:
             return "unknown"
+        if standard_model.is_unchosen(name):
+            return "optional_disabled"
         if spec.local_only and not is_on_box_local(name, cfg=cfg):
             return "not_on_box"
         if spec.needs_tools and not cfg.get("tools"):
@@ -437,10 +507,7 @@ def _skip_reason(
         # A local model cannot be blocked by privacy mode, so pass the hint False
         # (the answer _model_blocked_by_privacy gives, without its settings read).
         # A remote model keeps None so the real per-user policy is read.
-        at_home = "ollama" in (cfg.get("base_url") or "").lower() and not config.is_ollama_online(
-            cfg
-        )
-        local_hint = False if at_home else None
+        local_hint = False if config.is_local_config(cfg) else None
         reason = config.model_disabled_reason(
             name, user_id=user_id, _cfg=cfg, _privacy_blocks_remote=local_hint
         )
@@ -452,7 +519,7 @@ def _skip_reason(
 
 def _destructive_choice(
     spec: TaskSpec, first: str, lookup: _ModelLookup
-) -> tuple[str, Literal["list", "default"], SkipReason | None]:
+) -> tuple[str | None, Literal["list", "default"], SkipReason | None]:
     """The one model a destructive task uses: ``first`` or the code default.
 
     Never a later entry. For a ``local_only`` spec, ``first`` is used only when it
@@ -471,6 +538,8 @@ def _destructive_choice(
         cfg = lookup.get(first)
         if cfg is None:
             return code_default(spec), "default", "unknown"
+        if standard_model.is_unchosen(first):
+            return code_default(spec), "default", "optional_disabled"
         if is_on_box_local(first, cfg=cfg):
             return first, "list", None
         return code_default(spec), "default", "not_on_box"
@@ -479,14 +548,15 @@ def _destructive_choice(
         return code_default(spec), "default", "error"
 
 
-def resolve_task_model(task: str, *, user_id: str | None) -> str:
-    """Return the model name ``task`` uses now (never raises past an unknown task).
+def resolve_task_model(task: str, *, user_id: str | None) -> str | None:
+    """Return the model ``task`` uses now, or ``None``: skip it (raises only for an
+    unknown task).
 
     First usable listed entry; else the code default, unconditionally. A
     destructive task uses its first entry or its code default, never a later
     entry. If the task is ``local_only``, the first entry must be on-box; there is
-    no key or privacy check. With an empty list this makes zero settings, DB, file
-    or Ollama calls.
+    no key or privacy check. With an empty list and a standard model this makes zero
+    settings, DB, file or Ollama calls.
     """
     spec = TASKS.get(task)
     if spec is None:
@@ -507,6 +577,7 @@ def resolve_task_model(task: str, *, user_id: str | None) -> str:
                 else ""
             )
             key = f"{task}:destructive:{why}"
+            default = model
             if key not in _fallthrough_warned:
                 _fallthrough_warned.add(key)
                 _log.warning(
@@ -517,13 +588,13 @@ def resolve_task_model(task: str, *, user_id: str | None) -> str:
                     task,
                     why,
                     note,
-                    code_default(spec),
+                    default,
                 )
             else:
                 _log.debug(
                     "task_models: destructive task=%s substituted code default %s (reason=%s)",
                     task,
-                    code_default(spec),
+                    default,
                     why,
                 )
         return model
@@ -534,15 +605,16 @@ def resolve_task_model(task: str, *, user_id: str | None) -> str:
         if reason is None:
             return m
         reasons.append(f"{m}={reason}")
+    default = code_default(spec, lookup)
     if task not in _fallthrough_warned:
         _fallthrough_warned.add(task)
         _log.warning(
             "task_models: no listed model usable for task=%s (reasons: %s); using code default %s",
             task,
             ", ".join(reasons),
-            code_default(spec),
+            default,
         )
-    return code_default(spec)
+    return default
 
 
 def resolve_on_box_model(task: str, *, user_id: str | None) -> str | None:
@@ -562,7 +634,25 @@ def resolve_on_box_model(task: str, *, user_id: str | None) -> str | None:
         )
         return None
     name = resolve_task_model(task, user_id=user_id)
-    return name if is_on_box_local(name) else None
+    return name if name is not None and is_on_box_local(name) else None
+
+
+def household_model_unseen() -> bool:
+    """True when a household default is stored and, with no standard, Ollama does not
+    answer to show it: a job that found no model should try again later."""
+    from services import default_model
+
+    name = default_model._stored_default()
+    if standard_model.current() is not None or not name or name == default_model.AUTO_MODEL_ID:
+        return False
+    cfg = config._load_models_yaml().get(name)
+    if cfg is not None and not config.is_ollama_config(cfg):
+        return False
+    try:
+        ollama_client.installed_models()
+    except Exception:  # noqa: BLE001 - away: it may be there next time
+        return True
+    return False
 
 
 def explain_task(
@@ -581,6 +671,7 @@ def explain_task(
         TaskEntry(model=m, skip_reason=_skip_reason(spec, m, user_id=user_id, models=lookup))
         for m in names
     )
+    default = code_default(spec, lookup)
     if spec.destructive and entries:
         # The same helper as resolve_task_model; it does not log the warn-once line.
         resolved, resolved_from, _ = _destructive_choice(spec, entries[0].model, lookup)
@@ -589,18 +680,17 @@ def explain_task(
         if usable is not None:
             resolved, resolved_from = usable, "list"
         else:
-            resolved, resolved_from = code_default(spec), "default"
+            resolved, resolved_from = default, "default"
     return TaskExplanation(
         spec=spec,
         entries=entries,
         resolved_model=resolved,
         resolved_from=resolved_from,  # type: ignore[arg-type]
+        default_model=default,
         # An empty code default (chat_cloud) means "the first usable online model": not a
         # model name to check.
         default_skip_reason=(
-            _skip_reason(spec, code_default(spec), user_id=user_id, models=lookup)
-            if code_default(spec)
-            else None
+            _skip_reason(spec, default, user_id=user_id, models=lookup) if default else None
         ),
     )
 
@@ -750,7 +840,8 @@ def _check_tasks_at_boot() -> None:
                     spec.name,
                     name,
                 )
-        candidates = entries + (code_default(spec),)
+        default = code_default(spec, lookup)
+        candidates = entries if default is None else entries + (default,)
         keyless = False
         keyed = False
         for name in candidates:
@@ -762,12 +853,19 @@ def _check_tasks_at_boot() -> None:
             else:
                 keyless = True
                 break
-        if keyed and not keyless:
+        if keyed and not keyless and default is None:
+            # A home without a local model must still start after an update.
+            _log.warning(
+                "task_model_unsatisfiable: task=%s reason=no_credentials — its entries need a "
+                "per-user key and this home has no local model; jobs without a user skip it",
+                spec.name,
+            )
+        elif keyed and not keyless:
             raise _BootRefused(
                 f"task {spec.name!r} has no model that works without a user under "
                 "AUTH_ENABLED=true: every candidate (its tasks: entries and its code default "
-                f"{code_default(spec)!r}) needs a per-user API key, so the job would silently do "
-                "nothing for any run that has no user_id. List a local model (for example "
-                f"llama) for it under tasks: in config/models.yaml. This boot check guards "
-                "jobs that run without a user only."
+                f"{default!r}) needs a per-user API key, so the job would silently do "
+                "nothing for any run that has no user_id. List a local model for it under "
+                "tasks: in config/models.yaml. This boot check guards jobs that run "
+                "without a user only."
             )

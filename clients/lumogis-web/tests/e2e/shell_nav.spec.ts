@@ -3,8 +3,8 @@
 //
 // The navigation shell (LUM-993 Pass 2a), against a running stack with smoke
 // credentials: no header bar; the sidebar on a wide screen (places, collapse,
-// account menu) and the tab bar with More on a phone (Settings as the fifth tab
-// when More would hold nothing else; the bar steps aside while you type); Approvals shown only when
+// account menu) and the tab bar with More on a phone (Reminders and Settings are always
+// in it; the bar steps aside while you type); Approvals shown only when
 // /api/v1/me/shell says something can act (mocked both ways here, so the test
 // does not depend on what the smoke account has connected).
 //
@@ -24,6 +24,7 @@ async function mockShell(page: Page, state: { can_act: boolean; pending_approval
       contentType: "application/json",
       body: JSON.stringify({
         email_connected: false,
+        calendar_on: false,
         feeds_on: false,
         paperless_on: false,
         voice_available: false,
@@ -46,7 +47,7 @@ test.describe("shell navigation, wide screen", () => {
     const nav = page.getByRole("navigation", { name: "Primary navigation" });
     await expect(nav).toBeVisible();
     await expect(page.locator(".lumogis-shell__header")).toHaveCount(0);
-    for (const name of ["Chat", "Search", "Library", "Notes", "Settings"]) {
+    for (const name of ["Chat", "Search", "Library", "Notes", "Reminders", "Settings"]) {
       await expect(nav.getByRole("link", { name, exact: true })).toBeVisible();
     }
     await expect(nav.getByRole("link", { name: /^Approvals/ })).toHaveCount(0);
@@ -114,15 +115,16 @@ test.describe("shell navigation, phone", () => {
     await expectNoPageHorizontalOverflow(page);
   });
 
-  test("Settings is the fifth tab when More would hold only Settings, and has Sign out", async ({ page }) => {
+  test("More is there with nothing else connected, holding Reminders and Settings", async ({ page }) => {
     await mockShell(page, { can_act: false, pending_approvals: 0 });
     await loginWithSmokeCredentials(page);
     const bar = page.getByRole("navigation", { name: "Primary navigation" });
-    await expect(bar.getByRole("link")).toHaveText(["Chat", "Search", "Library", "Notes", "Settings"]);
-    await expect(bar.getByRole("button", { name: /^More/ })).toHaveCount(0);
-    await bar.getByRole("link", { name: "Settings" }).click();
+    await expect(bar.getByRole("link")).toHaveText(["Chat", "Search", "Library", "Notes"]);
+    await bar.getByRole("button", { name: /^More/ }).click();
+    const sheet = page.getByRole("dialog", { name: "More" });
+    await expect(sheet.getByRole("link", { name: "Reminders" })).toBeVisible();
+    await sheet.getByRole("link", { name: "Settings" }).click();
     await expect(page).toHaveURL(/\/settings$/);
-    await expect(bar.getByRole("link", { name: "Settings" })).toHaveAttribute("aria-current", "page");
     await expect(page.getByTestId("settings-home").getByRole("button", { name: "Sign out" })).toBeVisible();
   });
 

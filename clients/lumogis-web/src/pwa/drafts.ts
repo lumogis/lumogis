@@ -5,7 +5,7 @@
 // user email, JWT, or structured messages. Fail-soft when IDB unavailable.
 //
 
-import { del, delMany, get, keys, set } from "idb-keyval";
+import { del, delMany, get, keys, set, update } from "idb-keyval";
 
 /** Conservative cap (~32 KiB Unicode code units); avoids bloating IndexedDB when pasting dumps. */
 export const DRAFT_MAX_CHARS = 32_768;
@@ -52,6 +52,21 @@ export async function setDraft(key: string, raw: string): Promise<void> {
     await set(key, truncate(raw));
   } catch {
     /* IDB unavailable or quota — keep in-memory textarea only */
+  }
+}
+
+/**
+ * Puts `text` above what the draft holds. One transaction, opened at once, so a sign-out wipe
+ * that follows comes after it.
+ */
+export async function prependDraft(key: string, text: string): Promise<void> {
+  if (text.trim().length === 0) return;
+  try {
+    await update(key, (old) =>
+      truncate(typeof old === "string" && old.trim() !== "" && old !== text ? `${text}\n\n${old}` : text),
+    );
+  } catch {
+    /* soft fail */
   }
 }
 

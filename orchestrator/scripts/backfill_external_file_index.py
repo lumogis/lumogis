@@ -57,11 +57,23 @@ SELECT user_id, logical_path, content_sha256 AS file_hash, filename, chunk_count
    AND logical_path IS NOT NULL
 """
 
-_EXTERNAL_SQL = """
-SELECT user_id, logical_path, content_hash AS file_hash, chunk_count, external_id
-  FROM external_documents
- WHERE purged_at IS NULL
-   AND logical_path IS NOT NULL
+# A mail's subject comes from its signal, joined as migration 128 joins it.
+_EXTERNAL_SQL = r"""
+SELECT d.user_id, d.logical_path, d.content_hash AS file_hash, d.chunk_count, d.external_id,
+       d.external_kind,
+       (SELECT btrim(regexp_replace(s.title, '\s+', ' ', 'g'))
+          FROM signals s
+         WHERE s.user_id = d.user_id
+           AND s.url = 'imap://' || d.source_id::text || '/' || replace(d.external_id, ':', '/')
+           AND s.published_from IS NULL
+           AND NOT s.sender_hidden
+           AND btrim(regexp_replace(s.title, '\s+', ' ', 'g')) <> ''
+           AND s.title !~ '=\?[^?]*\?[BbQq]\?.*\?='
+         LIMIT 1) AS subject
+  FROM external_documents d
+ WHERE d.purged_at IS NULL
+   AND d.logical_path IS NOT NULL
+   AND NOT starts_with(d.content_hash, 'waiting:')  -- not filed yet (services/mail_filing.py)
 """
 
 
@@ -108,16 +120,22 @@ def run(*, dry_run: bool) -> int:
                 per_user[user_id] = per_user.get(user_id, 0) + 1
                 continue
 
-            name = (
-                str(r.get("filename") or "")
-                if kind == "email"
-                else f"Paperless document {r.get('external_id')}"
-            )
+            is_mail = r.get("external_kind") == "email"  # a mail body, not an attachment
+            placeholder = f"Paperless document {r.get('external_id')}"
+            if kind == "email":
+                name = str(r.get("filename") or "")
+            elif is_mail:
+                # Without a subject, keep the placeholder: mail_text_repair names only rows
+                # that hold exactly it, and cleaned_question judges it the same as no name.
+                name = str(r.get("subject") or "") or placeholder
+            else:
+                name = placeholder
             if ext_index.record(
                 user_id=user_id,
                 logical_path=logical_path,
                 file_hash=str(r.get("file_hash") or ""),
-                file_type=ext_index.file_type_for(name),
+                # A subject has no extension, whatever dots it holds.
+                file_type="" if is_mail else ext_index.file_type_for(name),
                 chunk_count=int(r.get("chunk_count") or 0),
                 display_name=name,
                 ocr_used=(kind == "paperless"),

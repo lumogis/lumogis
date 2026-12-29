@@ -113,6 +113,18 @@ canonical multi-user poll cadence is per-source ``sources.poll_interval``.
 """
 
 
+CALENDAR = "calendar"
+"""A calendar added in the app (LUM-37) — per-user, one row per ``sources`` calendar.
+
+``instance`` is the ``sources.id``. Payload shape (sealed JSON), one of::
+
+    {"kind": "link", "link": "https://.../basic.ics"}
+    {"kind": "login", "base_url": "https://caldav.example", "username": "...", "password": "..."}
+
+Member tier only: written by ``services.calendars``, never resolved from the household or
+system tier. :data:`CALDAV` stays the single login of calendars added by SQL.
+"""
+
 PAPERLESS = "paperless"
 """paperless-ngx document archive connector (LUM-281 v0.1).
 
@@ -368,6 +380,11 @@ CONNECTORS: dict[str, ConnectorSpec] = {
             ConnectorField(name="username", label="Username"),
             ConnectorField(name="password", label="Password", is_secret=True),
         ),
+    ),
+    CALENDAR: ConnectorSpec(
+        id=CALENDAR,
+        description="Calendar added in the app — per-user, one login or private link each.",
+        multi_instance=True,
     ),
     PAPERLESS: ConnectorSpec(
         id=PAPERLESS,

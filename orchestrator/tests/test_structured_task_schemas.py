@@ -7,6 +7,7 @@ from __future__ import annotations
 import copy
 import json
 
+import models.research  # noqa: F401  (registers the research schemas)
 import plugins.graph.temporal_pipeline as tp  # noqa: F401  (registers the temporal schemas)
 import pytest
 from models.structured_tasks import TASK_SCHEMAS
@@ -36,6 +37,20 @@ def test_the_registry_holds_every_json_task():
         "chat_followups",
         "temporal_extract",
         "temporal_judge",
+        "agent_brief",
+        "browser_offer",
+        "chat_action_ask",
+        "chat_automation",
+        "chat_action_reminder",
+        "chat_action_list",
+        "chat_action_note",
+        "chat_action_planted",
+        "facts_notice",
+        "research_plan",
+        "research_pick",
+        "research_read",
+        "research_gap",
+        "research_write",
     }
 
 

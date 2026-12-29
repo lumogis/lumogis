@@ -201,6 +201,7 @@ export function LocationProbe(): JSX.Element {
     <span data-testid="location" data-state={JSON.stringify(loc.state ?? null)}>
       {loc.pathname}
       {loc.search}
+      {loc.hash}
     </span>
   );
 }

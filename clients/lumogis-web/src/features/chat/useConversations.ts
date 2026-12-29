@@ -25,6 +25,7 @@ import {
   type ConversationListResponse,
   type ConversationSection,
   type ConversationSummary,
+  type ListConversationsParams,
 } from "../../api/conversations";
 
 /** Page size of the chat list; "Show more" loads the next page. */
@@ -38,6 +39,9 @@ export const conversationsQueryKey = ["conversations"] as const;
 export const conversationListQueryKey = [...conversationsQueryKey, "list"] as const;
 /** LUM-1048: other members' shared chats; prefix invalidation refreshes both lists. */
 export const householdConversationListQueryKey = [...conversationListQueryKey, "household"] as const;
+
+/** The caller's archived chats; under the list prefix, so every list refresh reaches it. */
+export const archivedConversationListQueryKey = [...conversationListQueryKey, "archived"] as const;
 
 /**
  * LUM-1049: chat search results. Shares the list prefix on purpose, so every
@@ -68,7 +72,12 @@ export function setLastOpenConversationId(conversationId: string | null): void {
 
 // --- list -----------------------------------------------------------------------
 
-export function useConversationList(client: ApiClient, section: ConversationSection) {
+function useConversationPages(
+  client: ApiClient,
+  queryKey: readonly unknown[],
+  params: ListConversationsParams,
+  enabled = true,
+) {
   return useInfiniteQuery<
     ConversationListResponse,
     Error,
@@ -76,18 +85,24 @@ export function useConversationList(client: ApiClient, section: ConversationSect
     readonly unknown[],
     string | undefined
   >({
-    queryKey: conversationSectionQueryKey(section),
+    queryKey,
+    enabled,
     initialPageParam: undefined,
     queryFn: ({ pageParam, signal }) =>
-      listConversations(
-        client,
-        { cursor: pageParam, limit: CONVERSATION_PAGE_SIZE, section },
-        signal,
-      ),
+      listConversations(client, { cursor: pageParam, limit: CONVERSATION_PAGE_SIZE, ...params }, signal),
     getNextPageParam: (last) => last.next_cursor ?? undefined,
     // A chat started or renamed on another device shows up when this tab regains focus.
     refetchOnWindowFocus: true,
   });
+}
+
+export function useConversationList(client: ApiClient, section: ConversationSection) {
+  return useConversationPages(client, conversationSectionQueryKey(section), { section });
+}
+
+/** The archived chats, read only while they are on screen. */
+export function useArchivedConversationList(client: ApiClient, enabled: boolean) {
+  return useConversationPages(client, archivedConversationListQueryKey, { archived: true }, enabled);
 }
 
 /** Every loaded page of the list as one array, in the order Core sent it. */
@@ -129,6 +144,10 @@ export function settleRefetchInterval(
   return SETTLE_BACKOFF_MS[i]!;
 }
 
+/** How often a chat is read while one of its answers waits for a marketplace search (LUM-1211)
+ * or a research run (LUM-48). */
+export const SEARCH_POLL_MS = 5000;
+
 export interface UseConversationOptions {
   /**
    * Poll while the last answer is `streaming` (default true). The page turns it
@@ -153,16 +172,19 @@ export function useConversation(
     refetchOnWindowFocus: true,
     refetchInterval: (query) => {
       const streaming = waitForSettle && lastAnswerStreaming(query.state.data);
+      // No upper limit: Core ends every search and every research run.
+      const searching = query.state.data?.messages.some((m) => m.search || m.research) ? SEARCH_POLL_MS : false;
       if (!streaming) {
         wait.current = null;
-        return false;
+        return searching;
       }
       wait.current ??= { startedAt: Date.now(), baseCount: query.state.dataUpdateCount };
-      return settleRefetchInterval(
+      const settle = settleRefetchInterval(
         true,
         query.state.dataUpdateCount - wait.current.baseCount,
         Date.now() - wait.current.startedAt,
       );
+      return settle === false ? searching : settle;
     },
   });
 }

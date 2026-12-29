@@ -114,6 +114,7 @@ async def transcribe_voice(
             mime_type=ctype,
             language=language,
             user_id=user_id,
+            house=True,
         )
     except SttDisabled as exc:
         raise HTTPException(

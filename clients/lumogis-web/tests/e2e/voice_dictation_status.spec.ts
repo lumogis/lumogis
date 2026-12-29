@@ -42,6 +42,7 @@ async function openChat(page: Page): Promise<void> {
       contentType: "application/json",
       body: JSON.stringify({
         email_connected: false,
+        calendar_on: false,
         feeds_on: false,
         paperless_on: false,
         can_act: false,

@@ -22,14 +22,21 @@ export interface CopyOnceModalProps {
   plaintext: string;
   onClose: () => void;
   extraBanner?: ReactNode;
+  /** What to do with it; the password manager line unless given. */
+  hint?: string;
 }
 
-export function CopyOnceModal({ open, title, plaintext, onClose, extraBanner }: CopyOnceModalProps): JSX.Element {
+export function CopyOnceModal({ open, title, plaintext, onClose, extraBanner, hint }: CopyOnceModalProps): JSX.Element {
   const [copied, setCopied] = useState(false);
+  const [byHand, setByHand] = useState(false);
   const copyBtnRef = useRef<HTMLButtonElement>(null);
+  const textRef = useRef<HTMLPreElement>(null);
 
   useEffect(() => {
-    if (!open) setCopied(false);
+    if (!open) {
+      setCopied(false);
+      setByHand(false);
+    }
   }, [open]);
 
   const onCopy = useCallback(async () => {
@@ -38,7 +45,9 @@ export function CopyOnceModal({ open, title, plaintext, onClose, extraBanner }: 
       setCopied(true);
       window.setTimeout(() => setCopied(false), 2000);
     } catch {
-      /* ignore */
+      // A home on plain http gives a page no clipboard: select the text for copying by hand.
+      if (textRef.current) window.getSelection()?.selectAllChildren(textRef.current);
+      setByHand(true);
     }
   }, [plaintext]);
 
@@ -51,10 +60,15 @@ export function CopyOnceModal({ open, title, plaintext, onClose, extraBanner }: 
           <DialogDescription>Save this now. It will not be shown again.</DialogDescription>
         </DialogHeader>
         {extraBanner}
-        <pre className="m-0 rounded-md bg-muted p-3 font-mono text-sm break-all whitespace-pre-wrap">{plaintext}</pre>
+        <pre ref={textRef} className="m-0 rounded-md bg-muted p-3 font-mono text-sm break-all whitespace-pre-wrap">{plaintext}</pre>
         <p className="m-0 text-xs text-muted-foreground">
-          Paste it into your password manager, then clear your clipboard.
+          {hint ?? "Paste it into your password manager, then clear your clipboard."}
         </p>
+        {byHand ? (
+          <p role="status" className="m-0 text-sm">
+            This browser doesn&apos;t let the page copy. The text is selected: copy it with Ctrl+C, or Cmd+C on a Mac.
+          </p>
+        ) : null}
         <DialogFooter showCloseButton>
           <Button ref={copyBtnRef} type="button" onClick={() => void onCopy()}>
             {copied ? "Copied" : "Copy to clipboard"}

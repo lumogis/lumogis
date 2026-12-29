@@ -17,6 +17,7 @@ from models.llm import LLMEvent
 from models.llm import LLMResponse
 from services.house import connection
 from services.house import now as house_now
+from services.house import registry
 from services.house import service
 from tests._house_fakes import state
 
@@ -534,6 +535,53 @@ def test_a_photo_question_is_about_the_photo(model, monkeypatch):
     assert model.sent[0][-1]["content"] == "Is this window closed?"
 
 
+@pytest.mark.parametrize(
+    "question, earlier, whole_house",
+    [
+        ("Is the window open?", None, False),
+        ("Are our windows closed tonight?", None, False),
+        ("Ist das Fenster zu?", None, False),
+        ("and now?", "Is the window open?", False),
+        ("Are all the windows closed?", None, True),
+        ("and now?", "Are all the windows closed?", True),
+        ("Is the attic window open?", None, True),
+        ("Is the window in the attic closed?", None, True),
+        ("Ist das Dachfenster offen?", None, True),
+        ("Are the doors and windows closed?", None, True),
+    ],
+)
+def test_at_a_speaker_only_a_bare_question_means_its_own_room(
+    model, monkeypatch, question, earlier, whole_house
+):
+    rooms = registry.Registry(
+        "full",
+        {"study": "Study", "attic": "Attic"},
+        {"binary_sensor.study_window": "study", "binary_sensor.attic_window": "attic"},
+        area_aliases={},
+    )
+    fakes.connect(monkeypatch, ha=fakes.FakeHA(states=HOUSE), rooms=rooms)
+    monkeypatch.setattr("services.speaker.tools.current_area", lambda: "study")
+    history = [{"role": "user", "content": earlier}] if earlier else []
+    _ask(question, history)
+    body = _read(model.sent[0][-1]["content"])
+    assert ("Attic Window" in " ".join(body["things"])) is whole_house
+    # Nothing is said of the other windows when only one room was read.
+    assert (CLOSED in body.get("note", "")) is whole_house
+
+
+def test_a_task_lumogis_wrote_itself_is_no_question_about_the_house(model):
+    from models.session_state import initial_session_state
+
+    params = loop.SessionParams(
+        user_id="u1", system="", tools=[], use_tools=True, model="m", auto_rag_point_ids=None
+    )
+    state_ = initial_session_state(
+        messages=[{"role": "user", "content": QUESTION}], chain_budget=None
+    )
+    loop.run_tool_loop(params, state_, provider=model)
+    assert model.sent[0][-1]["content"] == QUESTION
+
+
 def test_the_read_counts_as_outside_text(model):
     from services.turn_taint import TurnProvenance
 
@@ -567,6 +615,7 @@ def test_an_open_door_is_not_counted_as_a_window(monkeypatch):
         state("binary_sensor.velux", "on", "Velux"),
         state("binary_sensor.garage_fenster", "on", "Garage Fenster", dc="opening"),
         state("cover.garage_dachfenster", "open", "Garage Dachfenster"),
+        state("sensor.bathroom_window_handle", "tilted", "Bathroom Window Handle"),
     ],
 )
 def test_all_closed_is_never_said_of_a_window_that_may_be_open(monkeypatch, thing):
@@ -576,3 +625,11 @@ def test_all_closed_is_never_said_of_a_window_that_may_be_open(monkeypatch, thin
 def test_all_closed_is_never_said_when_a_window_is_hidden(monkeypatch):
     window = state("binary_sensor.yard_window", "on", "Yard Window", dc="window")
     assert CLOSED not in _note(monkeypatch, window, excluded=("yard",))
+
+
+def test_a_home_without_a_known_window_is_not_told_that_all_are_closed(monkeypatch):
+    fakes.connect(
+        monkeypatch,
+        ha=fakes.FakeHA(states=[state("binary_sensor.mailbox", "off", "Mailbox", dc="opening")]),
+    )
+    assert CLOSED not in " ".join(service.read_state(["windows"]).notes)

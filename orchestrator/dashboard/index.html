@@ -637,7 +637,7 @@ function esc(s) { return fmt.esc(s); }
 // A structured error (422 {detail: {code, message}}) must not print "[object Object]".
 function errText(body, fallback) {
   const d = body && body.detail;
-  if (d === 'standard_model') return 'This is the standard model. To remove it, choose the other one first in Lumogis Web, Settings, AI models.';
+  if (d === 'standard_model') return 'This is the standard model. To remove it, stop using it as the standard model first in Lumogis Web, Settings, AI models.';
   if (typeof d === 'string' && d) return d;
   if (d && typeof d === 'object' && typeof d.message === 'string' && d.message) return d.message;
   return fallback;

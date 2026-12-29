@@ -199,6 +199,36 @@ _require_ollama_model_rc() {
   fi
 }
 
+# The only local model is the standard one, and the RC stack has no graphics card: the
+# lane makes it the standard the way an admin does (it must be installed already).
+_choose_standard_model_rc() {
+  LUM_BASE="$1" python3 - <<'PY'
+import json
+import os
+import urllib.request
+
+
+def call(method, path, body, token=""):
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    req = urllib.request.Request(
+        os.environ["LUM_BASE"] + path, json.dumps(body).encode(), headers, method=method
+    )
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        return json.load(resp)
+
+
+env = os.environ
+login = {
+    "email": env.get("LUMOGIS_WEB_SMOKE_EMAIL") or env["LUMOGIS_BOOTSTRAP_ADMIN_EMAIL"],
+    "password": env.get("LUMOGIS_WEB_SMOKE_PASSWORD") or env["LUMOGIS_BOOTSTRAP_ADMIN_PASSWORD"],
+}
+token = call("POST", "/api/v1/auth/login", login)["access_token"]
+call("PUT", "/api/v1/admin/ollama/standard", {"model_id": "gemma-standard"}, token)
+PY
+}
+
 _wait_web_smoke_ready() {
   local origin="${LUMOGIS_WEB_BASE_URL:-http://127.0.0.1}"
   local email password i
@@ -385,7 +415,7 @@ cmd_ingest_live_pytest() {
   local logs="$cache_dir/ingest-live-logs.txt"
   local record="$cache_dir/ingest-live-run-record.txt"
   local port="${ORCHESTRATOR_HOST_PORT:-8000}"
-  local model="${LUMOGIS_INGEST_LIVE_LLM_MODEL:-llama3.2:3b}"
+  local model="gemma4:12b-it-qat"  # config/models.yaml gemma-standard
   mkdir -p "$cache_dir" "$(dirname "$junit")"
   rm -f "$logs"  # a passing run must not sit beside an older failure's logs
 
@@ -408,6 +438,11 @@ cmd_ingest_live_pytest() {
   healthz="$(curl -sf "http://127.0.0.1:${port}/healthz" || true)"
   if ! printf '%s' "$healthz" | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("inbox_watcher") == "ok" else 1)' 2>/dev/null; then
     echo "[integration-public-rc] ERROR: inbox watcher not ok — seed INBOX_OWNER_USER_ID (gate-start)" >&2
+    exit 1
+  fi
+
+  if ! _choose_standard_model_rc "http://127.0.0.1:${port}"; then
+    echo "[integration-public-rc] ERROR: could not make '${model}' the standard model" >&2
     exit 1
   fi
 

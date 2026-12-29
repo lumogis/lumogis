@@ -21,6 +21,7 @@ from services.outbound_signal_fetch import OutboundURLBlocked
 from services.outbound_signal_fetch import fetch_page
 from tests._httpx_streams import streamed_response as _R  # noqa: N814
 
+from services import note_links
 from services import outbound_http_url as ohu
 from services import outbound_signal_fetch as osf
 
@@ -460,3 +461,93 @@ def test_dribbled_headers_do_not_outlast_the_deadline():
     elapsed = time.monotonic() - started
     assert result.error == "unreachable"
     assert elapsed < 1.0 + osf.READ_SLICE_SECONDS
+
+
+# ── stop_at: redirect targets the caller does not want opened ────────────────
+
+
+def _chain(*locations):
+    """302 to each location in turn, then a page."""
+    left = list(locations)
+
+    def handler(request):
+        if left:
+            return _R(302, headers={"location": left.pop(0)})
+        return _R(200, content=b"<html>x</html>", headers=HTML)
+
+    return handler
+
+
+@pytest.mark.parametrize(
+    "locations",
+    [
+        ["https://other.example/confirm/abc"],
+        ["https://other.example/a?token=abc"],
+        ["https://other.example/hop", "https://third.example/confirm/abc"],
+        ["/confirm/abc"],
+        ["?token=abc"],
+        ["https://other.example/page#access_token=abc"],
+        ["/a/b", "../unsubscribe"],
+    ],
+)
+def test_stop_at_ends_the_read_before_the_private_target(monkeypatch, _dns, locations):
+    looked_up: list[str] = []
+
+    def resolve(host):
+        looked_up.append(host)
+        return [PUBLIC]
+
+    monkeypatch.setattr(ohu, "_resolved_ips", resolve)
+    seen: list[httpx.Request] = []
+    handler = _chain(*locations)
+    got = fetch_page(
+        "https://example.org/s",
+        max_bytes=CAP,
+        deadline_seconds=5,
+        require_global=True,
+        stop_at=note_links.looks_private,
+        transport=httpx.MockTransport(lambda r: seen.append(r) or handler(r)),
+    )
+    assert (got.error, got.body) == ("private_link", b"")
+    # one request per hop before the private one, and none for it
+    assert len(seen) == len(locations)
+    assert len(looked_up) == len(locations)
+    assert "third.example" not in looked_up
+
+
+@pytest.mark.parametrize(
+    "start,location",
+    [
+        ("http://example.org/a", "https://example.org/a"),
+        ("https://example.org/s", "https://other.example/blog/how-to-reset-a-router"),
+    ],
+)
+def test_stop_at_lets_an_ordinary_redirect_through(start, location):
+    seen: list[httpx.Request] = []
+    handler = _chain(location)
+    got = fetch_page(
+        start,
+        max_bytes=CAP,
+        deadline_seconds=5,
+        require_global=True,
+        stop_at=note_links.looks_private,
+        transport=httpx.MockTransport(lambda r: seen.append(r) or handler(r)),
+    )
+    assert got.error is None and got.final_url == location and len(seen) == 2
+
+
+def test_stop_at_is_not_asked_about_the_address_as_given():
+    got = fetch_page(
+        "https://example.org/confirm/abc",
+        max_bytes=CAP,
+        deadline_seconds=5,
+        require_global=True,
+        stop_at=note_links.looks_private,
+        transport=httpx.MockTransport(_ok()),
+    )
+    assert got.error is None
+
+
+def test_without_stop_at_a_redirect_to_a_confirm_link_is_followed():
+    got, seen = _read("https://example.org/s", _chain("/confirm/abc"))
+    assert got.error is None and len(seen) == 2

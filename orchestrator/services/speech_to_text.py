@@ -153,8 +153,11 @@ def transcribe_blob(
     mime_type: str,
     language: str | None,
     user_id: str,
+    house: bool = False,
 ) -> TranscriptionResult:
     """Validate request bytes and invoke the wired STT adapter (serialised).
+
+    With *house*, the household's Home Assistant is asked first, when an admin switched that on.
 
     Raises :class:`SttDisabled` / :class:`SttValidationError` /
     :class:`SttProcessingError`.
@@ -187,6 +190,14 @@ def transcribe_blob(
             "stt_duration_exceeded",
             f"Reported duration {dur}s exceeds STT_MAX_DURATION_SEC ({max_dur})",
         )
+
+    if house:
+        from services.house import speech
+
+        # Outside the gate: that protects our own engine; Home Assistant queues for itself.
+        result = speech.transcribe(audio_bytes, language=language)
+        if result is not None:
+            return result
 
     wait_start = time.monotonic()
     _log.debug("stt queue: waiting for slot")

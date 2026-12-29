@@ -128,6 +128,7 @@ def list_audit(
 
     target_user_id = as_user or caller.user_id
     exclude = _hidden_actions(caller.user_id, target_user_id)
+    household = target_user_id == caller.user_id
 
     total = audit_module.count_audit(
         connector=connector,
@@ -137,6 +138,7 @@ def list_audit(
         before=before,
         user_id=target_user_id,
         exclude_actions=exclude,
+        household=household,
     )
     rows = audit_module.get_audit(
         connector=connector,
@@ -148,6 +150,7 @@ def list_audit(
         limit=limit,
         offset=offset,
         exclude_actions=exclude,
+        household=household,
     )
     enriched = [AuditEntryDTO.model_validate(enrich_audit_row(r)) for r in rows]
     return AuditListResponse(audit=enriched, total=total, limit=limit, offset=offset)
@@ -184,6 +187,7 @@ async def stream_audit(
 
     target_user_id, caller_id = _audit_stream_target_user(request, as_user)
     exclude = _hidden_actions(caller_id, target_user_id)
+    household = target_user_id == caller_id
 
     last_event_header = request.headers.get("last-event-id") or request.headers.get("Last-Event-ID")
     cursor = since_id
@@ -208,6 +212,7 @@ async def stream_audit(
                     user_id=target_user_id,
                     after_id=cursor,
                     exclude_actions=exclude,
+                    household=household,
                 )
                 if rows:
                     for row in rows:

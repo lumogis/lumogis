@@ -252,6 +252,14 @@ def test_speak_posts_openai_body(monkeypatch: pytest.MonkeyPatch) -> None:
     }
 
 
+def test_speak_asks_the_engine_for_wav(monkeypatch: pytest.MonkeyPatch) -> None:
+    _, inst = _client(monkeypatch, _FakeResponse(200, b"RIFFaudio"))
+    out = _adapter().speak("Hi.", user_id="u", audio_format="wav")
+    assert out == SpokenAudio(b"RIFFaudio", "audio/wav")
+    asked = inst.stream.call_args.kwargs["json"]
+    assert (asked["response_format"], asked["sample_rate"]) == ("wav", 24000)
+
+
 def test_speak_bearer_when_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
     _, inst = _client(monkeypatch, _FakeResponse())
     _adapter("k").speak("Hi.", user_id="u")
@@ -365,6 +373,7 @@ def test_speaches_models_shared(monkeypatch: pytest.MonkeyPatch) -> None:
 class _Recorder:
     def __init__(self, *, ping: bool = True, exc: Exception | None = None) -> None:
         self.texts: list[str] = []
+        self.formats: list[str] = []
         self._ping = ping
         self._exc = exc
         self.speak_calls = 0
@@ -372,8 +381,9 @@ class _Recorder:
     def ping(self) -> bool:
         return self._ping
 
-    def speak(self, text: str, *, user_id: str) -> SpokenAudio:
+    def speak(self, text: str, *, user_id: str, audio_format: str = "mp3") -> SpokenAudio:
         self.speak_calls += 1
+        self.formats.append(audio_format)
         if self._exc is not None:
             raise self._exc
         self.texts.append(text)
@@ -396,6 +406,15 @@ def test_service_cleans_control_chars(monkeypatch: pytest.MonkeyPatch) -> None:
     rec = _wire(monkeypatch, _Recorder())
     svc.speak_text("Hi\x00\x1b there", user_id="u")
     assert rec.texts == ["Hi there"]
+
+
+def test_service_asks_mp3_for_members_and_passes_another_format_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rec = _wire(monkeypatch, _Recorder())
+    svc.speak_text("Hello", user_id="u")
+    svc.speak_text("Hello", user_id="u", audio_format="wav")
+    assert rec.formats == ["mp3", "wav"]
 
 
 def test_service_empty_after_clean(monkeypatch: pytest.MonkeyPatch) -> None:

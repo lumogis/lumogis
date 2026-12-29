@@ -240,6 +240,9 @@ class MockMetadataStore:
             key = params[0]
             if key == "privacy_mode":
                 return {"value": "allow_cloud"}
+            if key == "standard_model":
+                # What ``load_or_decide`` finds at startup: the home uses Gemma.
+                return {"value": '{"model": "gemma-standard", "source": "admin"}'}
         if "privacy_user_settings" in q:
             return None
         if "insert into sessions" in q and "returning session_id" in q:
@@ -391,10 +394,11 @@ def _override_config(
     from services import ollama_model_install
 
     ollama_model_install._reset_for_tests()
-    # No stored choice loaded: tests that load none see ``llama``.
+    # Tests start with Gemma as the standard; a test of a home without one says so.
     from services import standard_model
 
     standard_model._reset_for_tests()
+    standard_model._choice = standard_model.Choice("gemma-standard", "admin", "admin", False)
     # Test defaults: tests assume the legacy in-process graph plugin and an
     # empty capability registry. The test container inherits the live stack's
     # env (`GRAPH_MODE=service`, `CAPABILITY_SERVICE_URLS=...`) which would
@@ -529,6 +533,8 @@ _BATCH_QUEUE_REAL_TEST_FILES = frozenset(
         "test_family_folder_live.py",
         "test_family_destination_live.py",
         "test_family_folder_api_live.py",
+        # LUM-1158: upload jobs are queued and failed for real.
+        "test_unread_files_live.py",
         # LUM-1009: held kinds are claimed (or not) from a real enqueue.
         "test_batch_held_kinds.py",
         "test_ingest_paths_watcher.py",
@@ -557,6 +563,8 @@ _BATCH_QUEUE_REAL_TEST_FILES = frozenset(
         "test_unshare_text_first_live.py",
         # LUM-969: "Read again" jobs are read back and run.
         "test_deleted_while_read_live.py",
+        # LUM-1222: a noticing job is read back.
+        "test_chat_facts.py",
     }
 )
 

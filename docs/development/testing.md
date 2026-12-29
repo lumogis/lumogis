@@ -110,7 +110,7 @@ The default browser run does not start Ollama. To exercise real model pull and d
 | --- | --- | --- |
 | `LUMOGIS_WEB_SMOKE_EMAIL` / `LUMOGIS_WEB_SMOKE_PASSWORD` | yes | An admin account (password of 12 characters or more) |
 | `LUMOGIS_E2E_EXPECT_ADMIN` | yes (`1`) | Same gate as the other admin tests |
-| `LUMOGIS_E2E_EXPECT_OLLAMA` | yes (`1`) | Enables `admin_ollama_mutations.spec.ts` (skipped when unset) |
+| `LUMOGIS_E2E_EXPECT_OLLAMA` | yes (`1`) | Enables `admin_ollama_mutations.spec.ts` (skipped when unset). Set it too for a whole-suite run on a stack with a chat model: the chat specs then expect the model picker |
 | `LUMOGIS_E2E_OLLAMA_PULL_MODEL` | no | Throwaway model to pull (default `tinyllama:1.1b`) |
 | `PLAYWRIGHT_BASE_URL` | no | The Caddy front door (default `http://127.0.0.1`) |
 

@@ -240,6 +240,36 @@ def to_look_up(question: str, earlier: list[str] | None = None) -> list[str] | N
     return None
 
 
+#: Everything "is the window open?" is made of. At a speaker that is the window of its own room.
+_NO_PLACE = frozenset(
+    "is are isn't aren't it they there a an any the this that these those my our did do does have "
+    "has i we you anyone someone leave left close closed shut open opened ajar up down still now "
+    "right yet again currently today tonight just please thanks "
+    "hey hi ok okay so and or but lumogis check tell show see me "
+    "if whether can could would what's about what how status state in here room "
+    "ist sind es das die der den dem ein eine einen hab habe haben ich wir du und oder aber bitte "
+    "hier diesem raum zimmer im noch jetzt gerade auf zu offen geöffnet geschlossen "
+    "zugemacht gekippt was mit "
+    "window windows fenster fenstern blind blinds rollo rollos rollladen rolladen".split()
+)
+#: What ``house_state`` narrows to the speaker's room. Doors and locks it never does.
+_BY_ROOM = ("windows", "blind")
+
+
+def widened(kinds: list[str], question: str, earlier: list[str]) -> list[str]:
+    """*kinds* for ``house_state``, which reads only the speaker's room for "windows". When the
+    question says more than that ("all the windows", "the kitchen window"), every room is read:
+    each line names its room, and the model finds the one that was meant. "And now?" says as much
+    as the question it goes back to."""
+    if _asked(question) is None:
+        before = (e for e in reversed(earlier[-_LOOK_BACK:]) if _asked(e[:_MAX_QUESTION]))
+        question = f"{question} {next(before, '')[:_MAX_QUESTION]}"
+    words = re.findall(r"[^\W\d_][\w'-]*", question.lower().replace("’", "'"))
+    if all(w in _NO_PLACE for w in words):
+        return kinds
+    return [f"all {kind}" if kind in _BY_ROOM else kind for kind in kinds]
+
+
 # --- old states in remembered text -------------------------------------------------------
 
 # Only what a sentence says of a thing at home counts: the thing, "is" or "was", and its state close

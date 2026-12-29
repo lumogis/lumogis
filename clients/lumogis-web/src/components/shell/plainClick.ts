@@ -12,3 +12,12 @@ import type { MouseEvent } from "react";
 export function isPlainLeftClick(e: MouseEvent<HTMLElement>): boolean {
   return !(e.defaultPrevented || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0);
 }
+
+/** `onClick` for a link that goes through `onNavigate` on a plain left click, when there is one. */
+export function throughShell(href: string, onNavigate?: (href: string) => void) {
+  return (e: MouseEvent<HTMLElement>): void => {
+    if (onNavigate === undefined || !isPlainLeftClick(e)) return;
+    e.preventDefault();
+    onNavigate(href);
+  };
+}

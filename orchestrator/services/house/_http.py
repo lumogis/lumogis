@@ -2,8 +2,9 @@
 # Copyright (C) 2026 Proptagon Pty Ltd
 """The one way Core opens an HTTP client to Home Assistant.
 
-Reads (``HAClient``) and the one writer (``ha_write``) both build their client here, so the
-checked base URL, the no-redirect rule, the timeouts and the token header cannot drift apart.
+Reads (``HAClient``), the one writer (``ha_write``) and Talk's speech recognition (``speech``)
+all build their client here, so the checked base URL, the no-redirect rule, the timeouts and the
+token header cannot drift apart.
 """
 
 from __future__ import annotations

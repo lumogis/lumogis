@@ -11,11 +11,12 @@ import { fetchOpenSpeakerRequests, OPEN_SPEAKER_REQUESTS_KEY } from "../../api/s
 import { useAuth } from "../../auth/AuthProvider";
 import { LINE_LINK, LINE_TEXT } from "../../features/speaker/speakerCopy";
 import { Alert, AlertTitle } from "../ui/alert";
+import { throughShell } from "./plainClick";
 
 /** A request lasts two minutes, so ten seconds is soon enough. Not asked in a hidden tab. */
 const POLL_MS = 10_000;
 
-export function SpeakerRequestLine(): JSX.Element | null {
+export function SpeakerRequestLine({ onNavigate }: { onNavigate?: (href: string) => void }): JSX.Element | null {
   const { client, status, user } = useAuth();
   const { pathname } = useLocation();
   const enabled = status === "authenticated" && user?.role === "admin";
@@ -34,11 +35,16 @@ export function SpeakerRequestLine(): JSX.Element | null {
   if (!enabled || !first || query.isError || query.fetchStatus === "paused") return null;
   if (pathname.startsWith("/speaker/")) return null;
 
+  const href = `/speaker/${encodeURIComponent(first.id)}`;
+
   return (
     <aside aria-label="Speaker request" data-testid="speaker-request-line">
       <Alert role="status" className="border-accent-text/30 bg-accent-soft/40">
         <AlertTitle>
-          {LINE_TEXT} <Link to={`/speaker/${encodeURIComponent(first.id)}`}>{LINE_LINK}</Link>
+          {LINE_TEXT}{" "}
+          <Link to={href} onClick={throughShell(href, onNavigate)}>
+            {LINE_LINK}
+          </Link>
         </AlertTitle>
       </Alert>
     </aside>

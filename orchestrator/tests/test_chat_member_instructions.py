@@ -195,7 +195,7 @@ def test_c6_other_member_never_gets_my_block(client, captured, monkeypatch):
 @pytest.mark.parametrize(
     "row",
     [
-        mi.MemberInstructions("text", "text", False, None),
+        mi.MemberInstructions("text", "text", False, None, use_facts=False),
         mi.MemberInstructions("  ", "\n", True, None),
     ],
     ids=["disabled", "blank"],
@@ -261,6 +261,9 @@ def test_c10_nothing_else_reads_member_instructions():
         "db_default_user_remap.py",
         # LUM-1040: the project block reuses ``MemberBlock`` and the wrapper-tag list.
         "services/projects.py",
+        # LUM-1222: the switches "use facts" and "notice facts" live in the same row.
+        "services/facts.py",
+        "services/facts_notice.py",
     }
     found = set()
     for path in root.rglob("*.py"):

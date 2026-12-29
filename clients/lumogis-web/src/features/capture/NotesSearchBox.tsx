@@ -6,7 +6,7 @@
 
 import { Search, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
@@ -15,13 +15,14 @@ import { MAX_SEARCH_CHARS, searchTerm } from "./useNotesSearch";
 export const SEARCH_DEBOUNCE_MS = 250;
 
 export function NotesSearchBox(): JSX.Element {
-  const [params, setParams] = useSearchParams();
-  const inUrl = params.get("q") ?? "";
+  const location = useLocation();
+  const navigate = useNavigate();
+  const inUrl = new URLSearchParams(location.search).get("q") ?? "";
   const [value, setValue] = useState(inUrl);
   const written = useRef(inUrl);
   const timer = useRef<ReturnType<typeof setTimeout>>();
-  const setParamsRef = useRef(setParams);
-  setParamsRef.current = setParams;
+  const here = useRef({ location, navigate });
+  here.current = { location, navigate };
 
   // The URL changed by something other than this box (the nav link, history): follow it.
   useEffect(() => {
@@ -36,15 +37,12 @@ export function NotesSearchBox(): JSX.Element {
   const write = (term: string): void => {
     if (term === written.current) return;
     written.current = term;
-    setParamsRef.current(
-      (prev) => {
-        const next = new URLSearchParams(prev);
-        if (term) next.set("q", term);
-        else next.delete("q");
-        return next;
-      },
-      { replace: true },
-    );
+    const { location: at, navigate: go } = here.current;
+    const next = new URLSearchParams(at.search);
+    if (term) next.set("q", term);
+    else next.delete("q");
+    // The hash can hold what the browser button sent and nobody saved yet (`ShareReview.tsx`).
+    go({ search: next.toString(), hash: at.hash }, { replace: true });
   };
 
   const onType = (next: string): void => {

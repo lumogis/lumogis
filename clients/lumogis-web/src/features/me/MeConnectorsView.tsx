@@ -77,13 +77,13 @@ const MAILBOX_SURFACE = "/settings/email";
  * this list out of this file and pins the two equal, rather than a comment
  * asking politely.
  */
-const TESTED_ELSEWHERE = new Set(["imap", "smtp"]);
+const TESTED_ELSEWHERE = new Set(["imap", "smtp", "calendar"]);
 
 /**
  * Connectors that render NO card here (LUM-848).
  *
- * `imap` and `smtp` are credentialed per mailbox from Email signals, and this
- * surface PUTs without an `instance` — so every save was a `422
+ * `imap` and `smtp` are credentialed per mailbox from Email signals, `calendar`
+ * per calendar from Settings, Calendar, and this surface PUTs without an `instance` — so every save was a `422
  * instance_required`. A card that cannot save is the "surface that runs and
  * shows nothing" defect in its mildest form.
  *
@@ -92,7 +92,7 @@ const TESTED_ELSEWHERE = new Set(["imap", "smtp"]);
  * indication the answer exists elsewhere. So a signpost renders in their place
  * — the difference between removing a dead end and removing the map.
  */
-const HIDDEN_FROM_CARDS = new Set(["imap", "smtp"]);
+const HIDDEN_FROM_CARDS = new Set(["imap", "smtp", "calendar"]);
 
 /**
  * Connectors that exist only to prove the plumbing works (the registry's
@@ -119,7 +119,7 @@ const FRIENDLY: Record<string, { name: string; purpose: string }> = {
   },
   caldav: {
     name: "Calendar",
-    purpose: "Your calendar (CalDAV). Lumogis reads your events from it.",
+    purpose: "Your calendar login from before (CalDAV). Calendars are now added under Settings, Calendar.",
   },
   ntfy: {
     name: "Phone alerts (ntfy)",
@@ -257,8 +257,9 @@ export function MeConnectorsView({ llmOnly = false, basePath = ME_CONNECTORS_BAS
             .filter((i) => (llmOnly ? i.connector.startsWith("llm_") : true))
             .map((i) => ({ id: i.connector, description: "" }))
         : [];
-    return base.filter((i) => !HIDDEN_FROM_CARDS.has(i.id));
-  }, [regQ.isSuccess, regQ.isError, fromRegistry, listItems, llmOnly]);
+    // The old single calendar login is only for those who saved one.
+    return base.filter((i) => !HIDDEN_FROM_CARDS.has(i.id) && (i.id !== "caldav" || existing.has(i.id)));
+  }, [regQ.isSuccess, regQ.isError, fromRegistry, listItems, llmOnly, existing]);
 
   const loadError = useMemo(
     () => (listQ.error ? describeError(listQ.error, { action: "load your connected services" }) : null),

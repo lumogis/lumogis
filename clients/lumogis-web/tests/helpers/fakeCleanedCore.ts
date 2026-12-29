@@ -22,10 +22,16 @@ export class FakeCleanedCore {
   /** Value → type; the label is `[TYPE_n]` in this order. */
   hidden: Array<[value: string, type: string]> = [["Mia Kohl", "PERSON"]];
   locked = new Set<string>();
+  /** Other spellings Core treats as the same value ("500 kWh" for "500kWh"). */
+  spellings: Record<string, string[]> = {};
+  /** Words Core takes but leaves in the text. */
+  stubborn = new Set<string>();
   /** Extracts and earlier turns that come with every question. */
   extra: CleanedPart[] = [];
   leftOut: CleanedLeftOut[] = [];
   reason: CleanedAnswer["reason"] = null;
+  /** LUM-1211: the question is a command Core answers itself. */
+  command = false;
   /** Answer the next request to this step with a refusal, once. */
   refuse: { step: "prepare" | "change" | "send"; status: number; error: string } | null = null;
   /** Holds the answer to `prepare` until it is resolved. */
@@ -59,6 +65,7 @@ export class FakeCleanedCore {
     }
     if (step === "prepare") {
       if (this.gate) await this.gate;
+      if (this.command) return json(200, { state: "core_command", reason: null, left_out: [], preview: null });
       if (this.reason) return json(200, { state: "stays_home", reason: this.reason, left_out: this.leftOut, preview: null });
       const chat = this.chats.chats.get(String(body.conversation_id));
       const again = chat?.messages.find((m) => m.message_id === body.question_message_id);
@@ -80,8 +87,17 @@ export class FakeCleanedCore {
       const words = (body.hide as string[]) ?? [];
       const all = [draft.question, ...this.extra.map((p) => p.text)].join("\n");
       if (words.some((w) => !all.includes(w))) return json(422, { detail: { error: "unknown_word" } });
+      const before = draft.choice;
       draft.choice = body as unknown as CleanedChoice;
-      return json(200, this.preview(id!));
+      const answer = this.preview(id!);
+      // As Core's last look: a word of several pieces must not stand there with other signs either.
+      const pieces = (t: string): string => ` ${t.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean).join(" ")} `;
+      const left = pieces(answer.preview!.text.replace(/\[[A-Z_]+_\d+\]/g, " | "));
+      if (words.some((w) => !this.stubborn.has(w) && pieces(w).trim().includes(" ") && left.includes(pieces(w)))) {
+        draft.choice = before;
+        return json(200, { state: "stays_home", reason: "check_failed", left_out: this.leftOut, preview: null });
+      }
+      return json(200, answer);
     }
     return this.send(id!, draft, body, init);
   }
@@ -101,13 +117,19 @@ export class FakeCleanedCore {
     const draft = this.drafts.get(id)!;
     const items = this.items(draft);
     const clean = (t: string): string =>
-      items.filter((i) => !i.shown).reduce((s, i) => s.replaceAll(i.value, i.label), t);
+      items
+        .filter((i) => !i.shown && !(i.type === "CHOSEN" && this.stubborn.has(i.value)))
+        .reduce((s, i) => [i.value, ...(this.spellings[i.value] ?? [])].reduce((u, v) => u.replaceAll(v, i.label), s), t);
     const question: CleanedPart = { id: "question", kind: "question", role: "user", source: null, text: draft.question };
     const parts = [...this.extra, question]
       .filter((p) => !draft.choice.remove.includes(p.id))
       .map((p) => ({ ...p, text: clean(p.text) }));
     const text = parts.length === 1 ? parts[0]!.text : parts.map((p) => `${p.kind}:\n${p.text}`).join("\n\n");
-    const present = items.filter((i) => i.shown || text.includes(i.label));
+    // As in Core: the items of the parts that are in, not of those left out.
+    const kept = [...this.extra, question].filter((p) => !draft.choice.remove.includes(p.id));
+    const inKept = (i: CleanedItem): boolean =>
+      [i.value, ...(this.spellings[i.value] ?? [])].some((v) => kept.some((p) => p.text.includes(v)));
+    const present = items.filter((i) => (i.shown ? inKept(i) : text.includes(i.label)));
     let hash = 0;
     for (const c of text) hash = (hash * 31 + c.codePointAt(0)!) >>> 0;
     return {

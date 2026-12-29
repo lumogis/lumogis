@@ -223,7 +223,7 @@ describe("zone and admin lines", () => {
     );
     expect(zoneNote(resp({ timezone_source: "saved" }))).toBeNull();
     expect(zoneNote(resp({ timezone_source: "browser" }))).toBe(
-      "The Monday notification uses UTC weeks until you set your time zone.",
+      "The Monday notification goes by the server's clock until you set your time zone.",
     );
     expect(zoneNote(resp({ timezone_source: "utc" }))).not.toBeNull();
   });

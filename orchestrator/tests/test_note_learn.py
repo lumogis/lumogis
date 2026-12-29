@@ -659,3 +659,32 @@ def test_learn_with_the_graph_disabled(ms, model, stored, fired, monkeypatch):
     cid = _note(ms)
     _learn(ms, cid)
     assert _links(ms, cid) == {"Ada", "Acme"}
+
+
+@pytest.mark.parametrize("away", [True, False])
+def test_run_learn_household_model_cannot_be_seen_then_retries(
+    ms, model, stored, fired, monkeypatch, away
+):
+    from tests._standard_model_support import set_choice
+
+    cid = _note(ms)
+    assert _queue(ms, cid) == "queued"
+    set_choice(monkeypatch, None, "existing", False)
+    monkeypatch.setattr(entities, "entity_extraction_model", lambda user_id: None)
+    monkeypatch.setattr("services.default_model._stored_default", lambda: "qwen3")
+    monkeypatch.setattr(config, "get_all_models_config", dict)
+
+    def listing(timeout=5.0):
+        if away:
+            raise ConnectionError("refused")
+        return []
+
+    monkeypatch.setattr("ollama_client.installed_models", listing)
+    run = lambda: note_learn.run_note_learn(user_id=ME, capture_id=cid, job_id=_job_of(ms, cid))  # noqa: E731
+    if away:
+        with pytest.raises(entities.EntityExtractionUnavailable):
+            run()
+        assert ms.captures[cid]["learn_state"] == "queued"
+    else:
+        run()
+        assert ms.captures[cid]["learn_state"] == "failed"

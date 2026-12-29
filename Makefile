@@ -37,7 +37,7 @@ SHELL := /bin/bash
         graph-relates-to-merge-policy-check \
         compose-test-backup backup backup-prune backup-verify restore \
         migrate-dry-run update rollback \
-        test-backup-retention test-backup-disk-estimate test-backup-files test-backup-marks rescue-captures rescue-stop-entities \
+        test-backup-retention test-backup-disk-estimate test-backup-files test-backup-marks test-backup-schedule rescue-captures rescue-stop-entities \
         compose-policy-check compose-policy-check-baseline compose-policy-check-adversarial \
         compose-policy-check-adversarial-envfile compose-policy-check-community \
         compose-policy-check-egress compose-policy-check-name-squat egress-containment-test \
@@ -526,6 +526,9 @@ test-backup-files:
 test-backup-marks: ## LUM-1058 — backups refuse when a data folder's marker is wrong
 	bash tests/unit/test_backup_marks.sh
 
+test-backup-schedule: ## LUM-1226 — the scheduled backup runs, and a failure is a failed job
+	bash tests/unit/test_backup_schedule.sh
+
 # Phase 5 dev-only second capability (not part of default compose); see services/lumogis-mock-capability/README.md
 mock-capability-test:
 	cd services/lumogis-mock-capability && $(PYTHON) -m pip install -q -r requirements-dev.txt && $(PYTHON) -m pytest tests -q
@@ -582,6 +585,7 @@ test: check-pytest
 	$(MAKE) test-backup-retention
 	$(MAKE) test-backup-files
 	$(MAKE) test-backup-marks
+	$(MAKE) test-backup-schedule
 	$(MAKE) test-backup-bgsave-wait
 	$(MAKE) test-backup-restore-falkordb
 	$(MAKE) test-backup-restore-reset-schema
@@ -609,9 +613,9 @@ test-env-integration:
 	scripts/test-env.sh run --tier 2 -- bash -c 'cd orchestrator && python -m pytest tests/integration -q -rs'
 
 # LUM-1100: the Home Assistant fixture (demo house, last night, Frigate stub) and its smoke test;
-# LUM-908: the house tools read it through Core's own service.
+# LUM-908: the house tools read it through Core's own service; LUM-1198: the shared lists.
 test-env-home-assistant:
-	scripts/test-env.sh run --with home-assistant -- bash -c 'cd orchestrator && python -m pytest tests/integration/test_home_assistant_fixture_live.py tests/integration/test_house_live.py tests/integration/test_house_control_live.py tests/integration/test_ha_component_live.py -q -rs'
+	scripts/test-env.sh run --with home-assistant -- bash -c 'cd orchestrator && python -m pytest tests/integration/test_home_assistant_fixture_live.py tests/integration/test_house_live.py tests/integration/test_house_control_live.py tests/integration/test_ha_component_live.py tests/integration/test_house_lists_live.py tests/integration/test_ha_speaker_voice_live.py tests/integration/test_house_automations_live.py -q -rs'
 
 # LUM-542: recall latency at bank scale (1k/5k/10k synthetic memories) against
 # throwaway tier-2 Postgres + Qdrant; no network model. Not part of `make test`.

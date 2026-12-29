@@ -471,7 +471,8 @@ def _read_file(input_: dict, *, user_id: str) -> str:
         return json.dumps({"error": "Access denied: file is not in your library", "path": path})
 
     try:
-        with open_text(resolved) as f:
+        # Only the start is read, so only the start decides the encoding.
+        with open_text(resolved, look=65_536) as f:
             content = f.read(3000)
         truncated = len(content) >= 3000
         content = storable(content)  # no zero characters for the model
@@ -483,6 +484,10 @@ def _read_file(input_: dict, *, user_id: str) -> str:
 # --- LUM-908: read the house -----------------------------------------------------------
 # The handlers are thin: services.house does every read, every cap and all the wording. A
 # failure becomes a fixed string; no exception text, address or token reaches the model.
+
+_ROOM_ARGUMENT = (
+    "The room, when the person named one, for example 'living room'. 'house' for the whole home."
+)
 
 _HOUSE_NOTES = {
     "auth": "Home Assistant refused the saved token",
@@ -542,6 +547,17 @@ def _name_list(value: object) -> object:
     return [text] if text else []
 
 
+def _house_room(input_: dict) -> dict:
+    """``room`` as the model gave it, and ``room_hint``: the speaker's room, never the model's."""
+    from services.speaker.tools import current_area  # local: no speaker import at load
+
+    room = _house_arg(input_, "room")
+    if room is not None and len(room) > 60:
+        raise _BadHouseArgument("room")
+    given = {"room": room, "room_hint": current_area()}
+    return {k: v for k, v in given.items() if v}
+
+
 def _house_state(input_: dict, *, user_id: str) -> str:
     from services import house
 
@@ -549,9 +565,13 @@ def _house_state(input_: dict, *, user_id: str) -> str:
     if not isinstance(things, list) or not all(isinstance(t, str) for t in things):
         return json.dumps({"error": "bad_arguments", "detail": "things must be a list of names"})
     try:
+        where = _house_room(input_)
+    except _BadHouseArgument as bad:
+        return json.dumps({"error": "bad_arguments", "detail": f"{bad.key} must be text"})
+    try:
         speaker = is_speaker(user_id)
         view = {"speaker_view": True} if speaker else {}  # LUM-907: D-H4 allowlist
-        result = house.read_state(things[:5], **view)
+        result = house.read_state(things[:5], **where, **view)
         if speaker:
             _speaker_note_read(result.personal_only)
         return house.render_state(result)
@@ -559,19 +579,28 @@ def _house_state(input_: dict, *, user_id: str) -> str:
         return _house_failure(exc)
 
 
+# Only said when this answer really has pictures: speakers and other surfaces never see it.
+_PICTURES_NOTE = "Lumogis Web shows the camera picture, or a link to it, under this answer"
+
+
 def _house_timeline(input_: dict, *, user_id: str) -> str:
+    from services.house import pictures
+
     from services import house
 
     try:
         args = {k: _house_arg(input_, k) for k in ("window", "about", "start", "end")}
+        where = _house_room(input_)
     except _BadHouseArgument as bad:
         return json.dumps({"error": "bad_arguments", "detail": f"{bad.key} must be text"})
     try:
         speaker = is_speaker(user_id)
         view = {"speaker_view": True} if speaker else {}
-        result = house.timeline(**args, **view)
+        result = house.timeline(**args, **where, **view)
         if speaker:
             _speaker_note_read(result.personal_only)
+        elif pictures.offer(result):
+            result.notes.append(_PICTURES_NOTE)
         return house.render_timeline(result)
     except Exception as exc:  # noqa: BLE001
         return _house_failure(exc)
@@ -675,8 +704,8 @@ TOOL_SPECS: list[ToolSpec] = [
                 "by name. "
                 "With no names it returns the locks, doors, garage and alarm: do that for "
                 "'did I lock up?' or 'is everything closed?'. Use names for questions like "
-                "'is the garage open?'. Call it for every question about how things are now: "
-                "what was said earlier, in this chat or another, is out of date."
+                "'is the garage open?' or 'is a window open in the living room?'. Call it for "
+                "every question about now: what was said earlier is out of date."
             ),
             "parameters": {
                 "type": "object",
@@ -686,10 +715,11 @@ TOOL_SPECS: list[ToolSpec] = [
                         "items": {"type": "string"},
                         "maxItems": 5,
                         "description": (
-                            "Names of things, for example 'garage' or 'front door'. "
-                            "Leave empty for locks, doors, garage and alarm."
+                            "Names or kinds of things, for example 'garage', 'front door' or "
+                            "'window'. Leave empty for locks, doors, garage and alarm."
                         ),
-                    }
+                    },
+                    "room": {"type": "string", "description": _ROOM_ARGUMENT},
                 },
             },
         },
@@ -736,6 +766,7 @@ TOOL_SPECS: list[ToolSpec] = [
                             "(for example 'front door', 'driveway', 'person')."
                         ),
                     },
+                    "room": {"type": "string", "description": _ROOM_ARGUMENT},
                     "start": {
                         "type": "string",
                         "description": (
@@ -770,10 +801,18 @@ _STEP_LABELS = {
     "house_act": "Operated a device",
     "ask_in_lumogis": "Said to ask in Lumogis",
     "recall_chats": "Looked at your earlier chats",
+    # LUM-1201: the agent's own reading tools.
+    "find_documents": "Searched your documents",
+    "read_document": "Read a document",
+    "find_notes": "Searched your notes",
+    "read_note": "Read a note",
 }
 _SPEAKER_SURFACE = (
     "ha_endpoint"  # services.speaker.SURFACE, here so tools.py imports no speaker code
 )
+_AGENT_SURFACE = "agent"  # services.agent_tools.SURFACE, here so tools.py imports no agent code
+# Surfaces that never try a capability route.
+_CLOSED_SURFACES = frozenset({_SPEAKER_SURFACE, _AGENT_SURFACE})
 # The label of a name neither Core nor a capability defines (the name is model text).
 UNKNOWN_TOOL_LABEL = "Used a tool"
 
@@ -785,25 +824,36 @@ def _speaker_note_read(personal_only: bool) -> None:
     note_house_read(personal_only)
 
 
-def _speaker_specs(surface: str | None) -> tuple[ToolSpec, ...]:
-    """The speaker-only specs, and only on the Home Assistant speaker surface (LUM-907)."""
-    if surface != _SPEAKER_SURFACE:
-        return ()
-    from services.speaker.tools import SPEAKER_TOOL_SPECS
+def _surface_specs(surface: str | None) -> tuple[ToolSpec, ...]:
+    """The specs that exist on one surface only: a Home Assistant speaker turn (LUM-907) or
+    an agent run (LUM-1201)."""
+    if surface == _SPEAKER_SURFACE:
+        from services.speaker.tools import SPEAKER_TOOL_SPECS
 
-    return SPEAKER_TOOL_SPECS
+        return SPEAKER_TOOL_SPECS
+    if surface == _AGENT_SURFACE:
+        from services.agent_tools import AGENT_TOOL_SPECS
+
+        return AGENT_TOOL_SPECS
+    return ()
+
+
+def _registry_specs(surface: str | None) -> list[ToolSpec]:
+    """The shared registry (Core and plugin tools), which an agent run never sees: a tool a
+    plugin appends there may write (LUM-1201)."""
+    return [] if surface == _AGENT_SURFACE else TOOL_SPECS
 
 
 def _lookup(name: str, surface: str | None = None) -> "ToolSpec | OopCapabilityToolRoute | None":
-    """The in-process spec, else (on the speaker surface) a speaker-only spec, else this
-    request's capability route, else None. The speaker surface has no capability routes."""
-    spec = next((s for s in TOOL_SPECS if s.name == name), None)
+    """The in-process spec, else a spec of this surface only, else this request's capability
+    route, else None. The speaker and agent surfaces have no capability routes."""
+    spec = next((s for s in _registry_specs(surface) if s.name == name), None)
     if spec is not None:
         return spec
-    spec = next((s for s in _speaker_specs(surface) if s.name == name), None)
+    spec = next((s for s in _surface_specs(surface) if s.name == name), None)
     if spec is not None:
         return spec
-    if surface == _SPEAKER_SURFACE:
+    if surface in _CLOSED_SURFACES:
         return None
     from services.unified_tools import OOP_TOOL_ROUTES
 
@@ -841,8 +891,8 @@ def result_is_core_text(name: str, *, surface: str | None = None) -> bool:
 
 
 def specs_for_names(names: frozenset[str] | set[str], *, surface: str | None) -> list[ToolSpec]:
-    """The available specs among *names*, in registry order (speaker-only ones after Core's)."""
-    pool = [*TOOL_SPECS, *_speaker_specs(surface)]
+    """The available specs among *names*, in registry order (surface-only ones after Core's)."""
+    pool = [*_registry_specs(surface), *_surface_specs(surface)]
     return [s for s in pool if s.name in names and spec_available(s)]
 
 
@@ -916,6 +966,7 @@ def run_tool(
     ``surface`` (LUM-907, keyword-only): ``"ha_endpoint"`` on a Home Assistant speaker turn,
     where the speaker-only tools are found and **no capability route is ever tried**. With no
     surface (Lumogis Web, MCP, the legacy route) this is today's code path, unchanged.
+    ``"agent"`` (LUM-1201) finds the agent's reading tools only, and nothing else.
 
     ``force_ask_reason`` (LUM-976, keyword-only): the chat taint check escalated this
     sensitive call to Ask. It is **never run** in v1, whatever the permission check
@@ -942,10 +993,10 @@ def run_tool(
     if not isinstance(user_id, str) or not user_id:
         raise TypeError("run_tool: user_id (keyword-only) is required")
 
-    spec = next((s for s in TOOL_SPECS if s.name == name), None)
+    spec = next((s for s in _registry_specs(surface) if s.name == name), None)
     if spec is None:
-        spec = next((s for s in _speaker_specs(surface) if s.name == name), None)
-    if spec is None and surface == _SPEAKER_SURFACE:
+        spec = next((s for s in _surface_specs(surface) if s.name == name), None)
+    if spec is None and surface in _CLOSED_SURFACES:
         return json.dumps({"error": f"Unknown tool: {name}"})
     if spec is None:
         from services.unified_tools import try_run_oop_capability_tool
@@ -994,12 +1045,21 @@ def run_tool(
     # _tool_body_from_chunk), so a chunk that is merely flagged must not blank the result.
     # Known limit: a pre_wrapped chunk and the filename fallback skip that scan yet count as
     # scanned here; ingest never sets pre_wrapped.
+    # LUM-1201: the agent's tools clean every field themselves, under the same switches. Their
+    # text is a member's mail and notes, so a flagged result never goes into the audit row.
+    agent = surface == _AGENT_SURFACE
     prescanned = (
-        spec.name == "search_files"
+        (spec.name == "search_files" or agent)
         and config.is_injection_sanitiser_enabled()
         and config.get_injection_context_rescan()
     )
-    guarded = guard_tool_result(raw, user_id=user_id, tool_name=name, prescanned=prescanned)
+    guarded = guard_tool_result(
+        raw,
+        user_id=user_id,
+        tool_name=name,
+        prescanned=prescanned,
+        **({"audit_text": False} if agent else {}),
+    )
     if route_guard is not None:
         guarded = route_guard.apply(name, guarded, user_id=user_id)
     return guarded

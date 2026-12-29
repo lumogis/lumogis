@@ -35,6 +35,7 @@ from typing import List
 from typing import Literal
 from typing import Optional
 from typing import Union
+from uuid import UUID
 
 from models.auth import AckOk as AckOk  # noqa: F401 — re-export
 from models.auth import AdminUserPasswordResetRequest as AdminUserPasswordResetRequest  # noqa: F401
@@ -42,6 +43,10 @@ from models.auth import LoginRequest as LoginRequest  # noqa: F401 — re-export
 from models.auth import LoginResponse as LoginResponse  # noqa: F401 — re-export
 from models.auth import MePasswordChangeRequest as MePasswordChangeRequest  # noqa: F401
 from models.auth import UserPublic as UserDTO  # noqa: F401 — re-export under SPA-friendly alias
+from models.browser import ActiveSearch
+from models.chat_actions import Proposal
+from models.facts import FactRefDTO
+from models.research import ActiveResearch
 from pydantic import AnyHttpUrl
 from pydantic import BaseModel
 from pydantic import ConfigDict
@@ -96,6 +101,7 @@ ChatRouteReason = Literal[
     "no_cloud_model",
     "privacy_fallback",
     "approved_cleaned",
+    "no_local_model",
 ]
 
 
@@ -188,6 +194,9 @@ class ChatCompletionRequest(BaseModel):
     # ``model: "auto"`` (422 ``route_hint_requires_auto`` otherwise); ignored when the
     # member or the household is local only.
     route_hint: Literal["cloud"] | None = None
+    # An unsaved chat holds an answer a model on this computer wrote. Then Auto does not
+    # go online when the home has no local model any more.
+    history_from_home: bool | None = Field(default=None, strict=True)
     # LUM-1040 — file a NEW saved chat in this project (a UUID of a project the member can
     # see). Needs ``conversation_id``; an existing chat keeps its stored project.
     project_id: str | None = Field(default=None, max_length=36)
@@ -199,6 +208,13 @@ class ChatCompletionRequest(BaseModel):
     # LUM-1042 — the member is talking (voice mode): Core asks for a short spoken-style answer.
     # Saved like any turn. A real boolean: "yes" and 1 are refused (422).
     voice: bool = Field(default=False, strict=True)
+    # LUM-1211 — "Answer at home": Core starts no price check in the member's browser for this
+    # turn. A real boolean: "yes" and 1 are refused (422).
+    # LUM-1229: no online model answers this turn, and Auto keeps the chat at home afterwards.
+    stay_home: bool = Field(default=False, strict=True)
+    # LUM-48 — research this message on the web and write a report. Core answers itself;
+    # no model online takes part. Ignored with ``stay_home``.
+    research: bool = Field(default=False, strict=True)
 
 
 class ChatCompletionResponse(BaseModel):
@@ -296,10 +312,11 @@ class CleanedPreview(BaseModel):
 
 
 class CleanedQuestionResponse(BaseModel):
-    """``ready`` with a preview, or ``stays_home`` with a reason and nothing sent."""
+    """``ready`` with a preview, ``stays_home`` with a reason, or ``core_command``."""
 
     model_config = _RES
-    state: Literal["ready", "stays_home"]
+    # "core_command" (LUM-1211): Core answers the question itself; send it the ordinary way.
+    state: Literal["ready", "stays_home", "core_command"]
     reason: CleanedStayHomeReason | None = None
     left_out: list[CleanedLeftOut] = Field(default_factory=list)
     preview: CleanedPreview | None = None
@@ -403,6 +420,8 @@ class ModelDescriptor(BaseModel):
     # per-token. Lumogis Web groups it under "Subscription". Display only; not an availability or
     # privacy signal.
     subscription: bool = False
+    # A downloaded copy of the former small model. A person may pick it; no page does.
+    retired: bool = False
 
 
 class ModelsResponse(BaseModel):
@@ -418,9 +437,11 @@ class ModelsResponse(BaseModel):
     # LUM-878: "Ask online" can be offered under a local Auto answer (cloud allowed for
     # this member and an online model usable).
     auto_can_go_online: bool = False
-    # "small": the home runs on the small model. "slow" (admins): this computer no longer
-    # has what the standard model needs.
-    model_notice: Literal["small", "slow"] | None = None
+    # Auto works, but only online: this home has no local model.
+    auto_online_only: bool = False
+    # "none": this member has no chat model at all. "slow" (admins): this computer no
+    # longer has what the standard model needs.
+    model_notice: Literal["none", "slow"] | None = None
     # LUM-1126: online models that can be asked with a preview (names and numbers hidden, text
     # approved). Empty when that is switched off, not allowed at the member's level, or the
     # text cleaner is off.
@@ -645,6 +666,53 @@ class EntityConnectionsResponse(BaseModel):
     connections: List[EntityConnection]
     total: int  # connections before the cap
     truncated: bool  # total > len(connections)
+
+
+# ── KG: the map of entries ───────────────────────────────────────────
+
+MapItemKind = Literal["document", "chat", "note"]
+
+
+class MapEntry(BaseModel):
+    model_config = _RES
+    id: str
+    name: str
+    kind: EntityKind
+    aliases: List[str] = Field(default_factory=list)  # first five, as in the list
+    x: Optional[int] = None  # None until a place is saved
+    y: Optional[int] = None
+
+
+class MapItem(BaseModel):
+    model_config = _RES
+    kind: MapItemKind
+    ref_id: str  # file_index.id / session_id / captures.id the VIEWER can open
+    title: str  # <= 120 chars, same as "Mentioned in"
+    read_at: datetime  # when Lumogis read it (latest relation), not a date in the item
+    entries: List[int]  # positions in KnowledgeMapResponse.entries, ascending, never empty
+
+
+class KnowledgeMapResponse(BaseModel):
+    model_config = _RES
+    entries: List[MapEntry]  # most mentioned first
+    items: List[MapItem]  # newest first
+    entries_total: int  # entries with at least one item the viewer can open
+    items_total: int
+
+
+class MapPlace(BaseModel):
+    model_config = _REQ
+    id: UUID
+    x: int = Field(ge=-1_000_000, le=1_000_000)
+    y: int = Field(ge=-1_000_000, le=1_000_000)
+
+
+class MapPlacesRequest(BaseModel):
+    """``PUT /api/v1/kg/map/places``. ``replace`` forgets the caller's places first."""
+
+    model_config = _REQ
+    places: List[MapPlace] = Field(max_length=3000)
+    replace: bool = False
 
 
 _EntityAlias = Annotated[str, Field(min_length=1, max_length=256)]
@@ -1905,7 +1973,7 @@ class AdminDiagnosticsTask(BaseModel):
     configured: List[AdminDiagnosticsTaskEntry] = Field(
         description="Empty when the operator listed nothing."
     )
-    default_model: str
+    default_model: Optional[str]
     resolved_model: Optional[str] = Field(
         description="``None`` means the job skips the LLM (on-box-only task, nothing on-box)."
     )
@@ -2293,14 +2361,15 @@ class StandardModelStatus(BaseModel):
     """The home's standard local model and what this computer can run (admins only)."""
 
     model_config = _RES
-    model_id: str
-    label: str
+    # ``None``: the home has no standard model.
+    model_id: Optional[str] = None
+    label: Optional[str] = None
     # ``None`` until a choice has been loaded.
     source: Optional[Literal["first_run", "existing", "operator", "admin"]] = None
     reason: Optional[
         Literal["ok", "memory", "no_card", "ollama_elsewhere", "operator", "existing", "admin"]
     ] = None
-    notice: Optional[Literal["small", "slow"]] = None
+    notice: Optional[Literal["none", "slow"]] = None
     check_reason: Literal["ok", "memory", "no_card", "ollama_elsewhere"]
     memory_bytes: Optional[int] = None
     # Gemma's memory on the graphics card while it is loaded and the card file is on.
@@ -2308,14 +2377,16 @@ class StandardModelStatus(BaseModel):
     card_too_small: bool = False
     # ``None``: Ollama did not answer.
     gemma_installed: Optional[bool] = None
-    small_installed: Optional[bool] = None
     # Set when another local household default decides for chats, Auto and speakers.
     chat_default_label: Optional[str] = None
+    # Without a standard: the local model Auto uses instead, if there is one.
+    chat_local_label: Optional[str] = None
 
 
 class StandardModelRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    model_id: Literal["gemma-standard", "llama"]
+    # ``None``: stop using the standard model. The field must be sent.
+    model_id: Optional[Literal["gemma-standard"]]
 
 
 class OllamaDiscoveryResponse(BaseModel):
@@ -2528,6 +2599,7 @@ class ConversationSummary(_ConversationShareMixin):
     scope: str = "personal"
     message_count: int | None = None
     pinned: bool = False  # LUM-1014: the owner pinned this saved chat
+    archived: bool = False  # off the chat list; only ever set on the owner's own row
     # LUM-1040: the project the caller filed their OWN chat in; null on every other row.
     project_id: str | None = None
     # LUM-1048 — "Shared by {member}" on another member's shared row (LUM-585 label:
@@ -2542,12 +2614,37 @@ THINKING_MAX_CHARS = 32_000
 STEPS_MAX = 20
 
 
+class StepPicture(BaseModel):
+    """One camera event an answer mentions: never a picture, an address or a sign-in."""
+
+    model_config = _RES
+    event_id: str = Field(max_length=64)
+    caption: str = Field(max_length=200)  # the line the model read
+    person: bool
+    at: float  # when the line's event started, seconds since 1970
+
+
+class CameraEventRequest(BaseModel):
+    """Which camera event. In the body, never the URL: access logs keep URLs."""
+
+    model_config = _REQ
+    event_id: str
+
+
+class CameraEventLink(BaseModel):
+    """``url`` is null when only the server itself can open Frigate's address."""
+
+    model_config = _RES
+    url: str | None = None
+
+
 class MessageStep(BaseModel):
     """One thing an answer did: documents searched, a tool called, or the web searched
     (LUM-1013, LUM-56).
 
     The same shape is sent over SSE, saved in ``web_messages.steps`` and returned here.
-    Never carries tool arguments or results. A web step carries the query Core sent.
+    Never carries tool arguments or results. A web step carries the query Core sent; a house
+    timeline step names up to four camera events whose pictures the page may show.
     """
 
     model_config = _RES
@@ -2561,6 +2658,7 @@ class MessageStep(BaseModel):
     # LUM-976: a sensitive tool call Lumogis did not run because it needs the member's
     # approval; ``ran`` is False with it.
     needs_approval: bool = False
+    pictures: list[StepPicture] | None = Field(default=None, max_length=4)
 
 
 class ConversationMessage(BaseModel):
@@ -2597,6 +2695,14 @@ class ConversationMessage(BaseModel):
     # LUM-1037: hints rechecked per reader on every read; None for a question, an answer
     # saved before LUM-1037, or when no saved name is one this reader may open.
     entity_refs: list[EntryRefDTO] | None = None
+    # LUM-1222: the facts the answer used, as this reader may see them now; None when none.
+    fact_refs: list[FactRefDTO] | None = None
+    # LUM-1212: the card of a prepared action; the owner's chat detail only.
+    proposal: Proposal | None = None
+    # LUM-1211: the unfinished price search this answer waits for; the owner's chat detail only.
+    search: ActiveSearch | None = None
+    # LUM-48: the unfinished research run this answer waits for; the owner's chat detail only.
+    research: ActiveResearch | None = None
     # LUM-1047: the caller's own rating of this answer. Set only by ``GET /conversations/{id}``
     # (and routes that return that detail); null on every other response that carries messages,
     # such as append-message.
@@ -2625,6 +2731,7 @@ class ConversationDetail(_ConversationShareMixin):
     model: str | None = None
     read_only: bool = False
     pinned: bool = False  # LUM-1014
+    archived: bool = False  # only for the owner
     project_id: str | None = None  # LUM-1040: only for the owner
 
 
@@ -2635,6 +2742,8 @@ class ConversationListResponse(BaseModel):
     # LUM-1014: the caller's pinned saved chats, newest pin first; filled on the first page
     # only (no cursor). Pinned chats are not repeated in ``conversations``.
     pinned: list[ConversationSummary] = Field(default_factory=list)
+    # The caller has an archived chat; first page of their own list only.
+    has_archived: bool = False
 
 
 class ConversationSearchMatch(BaseModel):
@@ -2749,6 +2858,27 @@ class DocumentListResponse(BaseModel):
     has_more: bool = False
 
 
+class UnreadFile(BaseModel):
+    """A file Lumogis looked at but has no document for."""
+
+    model_config = _RES
+    id: int
+    name: str
+    # The folders inside the area, "" at its top. Never a full server path.
+    folder: str
+    area: Literal["upload", "library", "inbox", "quarantine"]
+    reason: Literal["too_large", "no_text", "blocked", "unreadable"]
+    size_bytes: int | None = None
+    noted_at: datetime
+    can_delete: bool
+
+
+class UnreadFileListResponse(BaseModel):
+    model_config = _RES
+    files: list[UnreadFile]
+    has_more: bool = False
+
+
 class DocumentProjectRef(BaseModel):
     model_config = _RES
     project_id: str
@@ -2841,6 +2971,7 @@ class ConversationPatchRequest(BaseModel):
     title: str | None = None
     model: str | None = None
     pinned: bool | None = None  # LUM-1014
+    archived: bool | None = None
     # LUM-1040: a UUID moves the chat into a project, null takes it out, absent keeps it
     # (the route reads ``model_fields_set``).
     project_id: str | None = None
@@ -2913,6 +3044,18 @@ class MessageRatingResponse(BaseModel):
     model_config = _RES
     message_id: str
     rating: Literal["up", "down"]
+
+
+class MessageProposalRequest(BaseModel):
+    """What the member did with an answer's card (LUM-1212)."""
+
+    model_config = _REQ
+    state: Literal["done", "declined"]
+
+
+class MessageProposalResponse(BaseModel):
+    model_config = _RES
+    state: Literal["done", "declined"]
 
 
 class AnswerRatingCount(BaseModel):
@@ -3801,17 +3944,33 @@ class MeShellState(BaseModel):
             "chat can offer Search the web (LUM-56)."
         ),
     )
+    research_available: bool = Field(
+        description=(
+            "Web search is on for this member and a tested model at home can do deep "
+            "research, so the chat can offer it (LUM-48)."
+        ),
+    )
     feeds_on: bool = Field(
         description="The user has at least one feed or web-page (rss/page) source.",
     )
+    calendar_on: bool = Field(description="The user has at least one calendar.")
     paperless_on: bool = Field(description="The user has at least one Paperless source.")
     connected_apps_on: bool = Field(description="AI apps can connect to this Lumogis.")
     mailbox_count: int = Field(ge=0, description="How many email (IMAP) sources the user has.")
+    family_with: Optional[list[str]] = Field(
+        description=(
+            "Names of the other people who can see Family. Empty when the user cannot see "
+            "Family or nobody else can; null when the names could not be read."
+        ),
+    )
     account_label: Optional[str] = Field(
         description=(
             "The signed-in user's display label (display name, else email local part); "
             "null when unknown."
         ),
+    )
+    lists_available: bool = Field(
+        description="Home Assistant is connected, so there are shared lists (LUM-1198).",
     )
 
 

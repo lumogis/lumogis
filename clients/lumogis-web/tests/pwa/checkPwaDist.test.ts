@@ -30,6 +30,7 @@ function makeDist(swBody: string): string {
   writeFileSync(path.join(dir, "icons", "icon-192.png"), "");
   writeFileSync(path.join(dir, "icons", "icon-512.png"), "");
   writeFileSync(path.join(dir, "icons", "apple-touch-icon-180.png"), "");
+  writeFileSync(path.join(dir, "lumogis-browser-extension.zip"), "");
   return dir;
 }
 
@@ -81,6 +82,17 @@ describe("check-pwa-dist.mjs precache guardrail", () => {
       makeDist(`${LISTENERS}precacheAndRoute([{revision:'a',url:'index.html'},{revision:null,url:'assets/x.js'}]);`),
     );
     expect(r.status).toBe(0);
+  });
+
+  it("fails when the browser extension is missing or precached (LUM-1210)", () => {
+    const dir = makeDist(GOOD_SW);
+    rmSync(path.join(dir, "lumogis-browser-extension.zip"));
+    const missing = run(dir);
+    expect(missing.status).toBe(1);
+    expect(missing.stderr).toContain("missing: dist/lumogis-browser-extension.zip");
+    const cached = run(makeDist(`${GOOD_SW}// lumogis-browser-extension.zip`));
+    expect(cached.status).toBe(1);
+    expect(cached.stderr).toContain("must not precache");
   });
 
   it("still fails on runtimeCaching", () => {

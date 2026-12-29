@@ -76,6 +76,14 @@ def get_speaker(satellite_id: str) -> Speaker | None:
     return _speaker(row) if row else None
 
 
+def speaker_label(satellite_id: str | None, area_id: str | None) -> str:
+    """What a speaker is called: its own label, else its room, else "Home"."""
+    sp = get_speaker(satellite_id) if satellite_id else None
+    return (sp.label if sp and sp.label else None) or (
+        (area_id or "").replace("_", " ").title() or "Home"
+    )
+
+
 def list_speakers() -> list[Speaker]:
     rows = config.get_metadata_store().fetch_all(
         "SELECT * FROM house_speakers ORDER BY last_seen DESC, satellite_id"

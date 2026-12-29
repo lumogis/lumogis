@@ -313,6 +313,11 @@ def _label(user: InternalUser | None) -> str | None:
     return None
 
 
+def label_of(user: InternalUser) -> str | None:
+    """The label of a user row already read, as :func:`display_label_for` would give it."""
+    return _label(user)
+
+
 def display_label_for(user_id: str) -> str | None:
     """Resolve a user id to their attribution label, or ``None`` (LUM-585).
 

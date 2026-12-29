@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Proptagon Pty Ltd
 //
 // LUM-1014 — chat tools in a real browser, at desktop and phone width: the ‹ 2/2 › arrows
-// after an edit, "Fork from here", Markdown export, pinning, and the temporary chat.
+// after an edit, "Fork from here", Markdown export, pinning, archiving, and the temporary chat.
 //
 // `/api/v1/conversations*`, `/api/v1/models` and `/api/v1/chat/completions` are MOCKED. The tree,
 // the shown path, the copies a fork makes, the pin cap and what a temporary chat saves
@@ -59,6 +59,7 @@ const PATHS: Record<string, unknown[]> = {
 interface Stub {
   shown: string;
   pinned: boolean;
+  archived: boolean;
   branchBodies: Array<Record<string, unknown>>;
   forkBodies: Array<Record<string, unknown>>;
   putBodies: Array<Record<string, unknown>>;
@@ -82,6 +83,7 @@ function detail(stub: Stub, id = CHAT) {
     can_share: false,
     shared_summary: null,
     pinned: stub.pinned,
+    archived: stub.archived,
   };
 }
 
@@ -95,11 +97,12 @@ function summary(stub: Stub, id: string) {
     message_count: 2,
     is_owner: true,
     pinned: id === CHAT && stub.pinned,
+    archived: id === CHAT && stub.archived,
   };
 }
 
 async function setup(page: Page): Promise<Stub> {
-  const stub: Stub = { shown: Q_NEW, pinned: false, branchBodies: [], forkBodies: [], putBodies: [], completions: [] };
+  const stub: Stub = { shown: Q_NEW, pinned: false, archived: false, branchBodies: [], forkBodies: [], putBodies: [], completions: [] };
   const ok = (body: unknown, status = 200) => ({ status, contentType: "application/json", body: JSON.stringify(body) });
   await page.route("**/api/v1/models", (r) => r.fulfill(ok({ models: MODELS })));
   await page.route("**/api/v1/chat/completions", (r) => {
@@ -120,8 +123,12 @@ async function setup(page: Page): Promise<Stub> {
     if (new URL(r.request().url()).searchParams.get("section") === "household") {
       return r.fulfill(ok({ conversations: [], next_cursor: null, pinned: [] }));
     }
-    const rows = stub.pinned ? [] : [summary(stub, CHAT)];
-    return r.fulfill(ok({ conversations: rows, next_cursor: null, pinned: stub.pinned ? [summary(stub, CHAT)] : [] }));
+    if (new URL(r.request().url()).searchParams.get("archived") === "true") {
+      return r.fulfill(ok({ conversations: stub.archived ? [summary(stub, CHAT)] : [], next_cursor: null, pinned: [] }));
+    }
+    const rows = stub.pinned || stub.archived ? [] : [summary(stub, CHAT)];
+    const pinned = stub.pinned ? [summary(stub, CHAT)] : [];
+    return r.fulfill(ok({ conversations: rows, next_cursor: null, pinned, has_archived: stub.archived }));
   });
   await page.route(/\/api\/v1\/conversations\/[^/?]+\/branch$/, (r) => {
     const body = r.request().postDataJSON() as Record<string, unknown>;
@@ -140,6 +147,7 @@ async function setup(page: Page): Promise<Stub> {
       const body = r.request().postDataJSON() as Record<string, unknown>;
       stub.putBodies.push(body);
       if (typeof body.pinned === "boolean") stub.pinned = body.pinned;
+      if (typeof body.archived === "boolean") stub.archived = body.archived;
       return r.fulfill(ok(summary(stub, id)));
     }
     if (method !== "GET") return r.fulfill(ok({}, 202));
@@ -218,6 +226,35 @@ for (const vp of VIEWPORTS) {
       }
       await expect.poll(() => stub.putBodies).toEqual([{ pinned: true }]);
       await expect(page.getByTestId("pinned-chats").first()).toContainText("Pinned");
+    });
+
+    test("archive moves a chat under Archived, and Bring back returns it", async ({ page }) => {
+      const stub = await setup(page);
+      await loginWithSmokeCredentials(page);
+      await page.goto(`/chat/${CHAT}`);
+      await expect(page.getByText("Answer to the edit")).toBeVisible({ timeout: 30_000 });
+      if (vp.size.width < 900) await page.getByRole("button", { name: "Chats" }).click();
+      const rowAction = async (name: string): Promise<void> => {
+        if (vp.hasTouch) {
+          await page.getByRole("button", { name: "Chat options for Roof quote" }).first().click();
+          await page.getByRole("dialog", { name: "Roof quote" }).getByRole("button", { name, exact: true }).click();
+        } else {
+          await page.getByRole("button", { name: "Actions for Roof quote" }).first().click();
+          await page.getByRole("menuitem", { name, exact: true }).click();
+        }
+      };
+      await rowAction("Archive");
+      // The open chat stays, and says it is archived.
+      await expect(page.getByTestId("chat-archived-line")).toBeAttached();
+      const archivedRow = page.getByRole("button", { name: "Archived", exact: true });
+      await archivedRow.click();
+      await expect(page.getByRole("button", { name: "Back to chats" })).toBeFocused();
+      await rowAction("Bring back");
+      await expect(page.getByText("No archived chats.")).toBeVisible();
+      await page.getByRole("button", { name: "Back to chats" }).click();
+      await expect(archivedRow).toHaveCount(0);
+      await expect(page.getByTestId("chat-archived-line")).toHaveCount(0);
+      expect(stub.putBodies).toEqual([{ archived: true }, { archived: false }]);
     });
 
     test("a temporary chat sends no conversation id, shows the banner and is empty after a reload", async ({ page }) => {

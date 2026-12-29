@@ -120,11 +120,15 @@ JUDGE_SUPERSEDES = json.dumps(
 REF = datetime(2026, 7, 3, 6, 0, 0, tzinfo=timezone.utc)
 
 
-# Hermetic model registry: the reference alias (the static ``llama`` entry), a
+# Hermetic model registry: the reference alias (the static ``gemma-standard`` entry), a
 # second alias on the same Ollama tag, and a judge on other weights. No Ollama.
-_REF_TAG = "llama3.2:3b"
+_REF_TAG = "gemma4:12b-it-qat"
 _REGISTRY = {
-    "llama": {"adapter": "openai", "model": _REF_TAG, "base_url": "http://ollama:11434/v1"},
+    "gemma-standard": {
+        "adapter": "openai",
+        "model": _REF_TAG,
+        "base_url": "http://ollama:11434/v1",
+    },
     "llama-judge": {"adapter": "openai", "model": _REF_TAG, "base_url": "http://ollama:11434/v1"},
     "qwen-judge": {
         "adapter": "openai",
@@ -591,10 +595,10 @@ def test_other_alias_on_the_reference_tag_counts_as_reference(monkeypatch, gs, m
 
 
 def test_reference_alias_repointed_at_other_weights_proposes(monkeypatch, gs, ms, provider_spy):
-    """An operator who points ``llama`` at another model leaves the reference."""
+    """An operator who points ``gemma-standard`` at another model leaves the reference."""
     monkeypatch.setenv("LUMOGIS_FF_TEMPORAL_KG", "true")
     monkeypatch.setenv("LUMOGIS_TEMPORAL_AUTO_APPLY", "true")
-    config._models_config["llama"]["model"] = "qwen2.5:7b"
+    config._models_config["gemma-standard"]["model"] = "qwen2.5:7b"
     _pin_judge(monkeypatch, tp.TEMPORAL_JUDGE_REFERENCE_MODEL)
     _seed_happy_path(gs, ms)
     result = _run(monkeypatch, gs, ms)
@@ -1016,7 +1020,7 @@ _CANDS = [
 
 def _judge(provider_spy, replies, **kw):
     provider_spy["provider"].replies = list(replies)
-    return tp.judge_contradictions("episode", _CANDS, "u1", REF, model="llama", **kw)
+    return tp.judge_contradictions("episode", _CANDS, "u1", REF, model="gemma-standard", **kw)
 
 
 def _verdict(uid="uid1", verdict="supersedes", confidence=0.9, **extra):
@@ -1100,3 +1104,29 @@ def test_judge_failure_is_one_call_never_a_second(provider_spy):
 
 def test_the_first_copy_of_the_temporal_parser_is_gone():
     assert not hasattr(tp, "_parse_llm_json")
+
+
+# ---------------------------------------------------------------------------
+# A home with no standard model
+# ---------------------------------------------------------------------------
+
+
+def test_no_model_when_checked_then_unstamped_and_handled_once_there_is_one(
+    monkeypatch, gs, ms, provider_spy
+):
+    from services import standard_model
+
+    monkeypatch.setenv("LUMOGIS_FF_TEMPORAL_KG", "true")
+    monkeypatch.setattr(
+        standard_model, "_choice", standard_model.Choice(None, "existing", "existing", False)
+    )
+    _seed_happy_path(gs, ms)
+    assert _run(monkeypatch, gs, ms) is None
+    assert provider_spy["factory_calls"] == []
+    assert gs.queries == [] and gs.nodes == {}  # nothing read, nothing stamped
+    monkeypatch.setattr(
+        standard_model, "_choice", standard_model.Choice("gemma-standard", "admin", "admin", True)
+    )
+    assert _run(monkeypatch, gs, ms) is not None
+    assert provider_spy["factory_calls"]
+    assert _stamp_status(gs) == temporal.STATUS_OK

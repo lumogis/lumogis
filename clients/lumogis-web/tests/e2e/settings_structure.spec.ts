@@ -28,9 +28,9 @@ import { hasTwoUserCreds, loginAs, memberCreds, twoUserCredsSkipMessage } from "
 
 const GB = 1e9;
 
-type Flags = { email_connected: boolean; feeds_on: boolean; paperless_on: boolean; knowledge_graph_on: boolean; connected_apps_on: boolean };
-const OFF: Flags = { email_connected: false, feeds_on: false, paperless_on: false, knowledge_graph_on: false, connected_apps_on: false };
-const ON: Flags = { email_connected: true, feeds_on: true, paperless_on: true, knowledge_graph_on: true, connected_apps_on: true };
+type Flags = { email_connected: boolean; calendar_on: boolean; feeds_on: boolean; paperless_on: boolean; knowledge_graph_on: boolean; connected_apps_on: boolean };
+const OFF: Flags = { email_connected: false, calendar_on: false, feeds_on: false, paperless_on: false, knowledge_graph_on: false, connected_apps_on: false };
+const ON: Flags = { email_connected: true, calendar_on: true, feeds_on: true, paperless_on: true, knowledge_graph_on: true, connected_apps_on: true };
 
 const MODELS = {
   models: [
@@ -136,29 +136,30 @@ for (const size of SIZES) {
     test.use(size.use);
     test.skip(!hasSmokeCreds, smokeCredsSkipMessage);
 
-    test("flags off: five groups in order, Add rows for Email and Feeds, no Paperless, graph or AI apps, 24 rows", async ({ page }) => {
+    test("flags off: five groups in order, Add rows for Email, Calendar and Feeds, no Paperless, graph or AI apps, 28 rows", async ({ page }) => {
       await mockAll(page, OFF);
       await loginWithSmokeCredentials(page);
       await visit(page, size.wide ? "/settings/profile" : "/settings");
       const scope = size.wide ? page.getByRole("navigation", { name: "Settings" }) : page.getByTestId("settings-home");
       await expect(scope.getByRole("heading", { level: 2 })).toHaveText(["You", "AI models", "Privacy and data", "Apps", "Household"]);
       await expect(scope.getByRole("link", { name: /Email · Add your mailbox/ })).toBeVisible();
+      await expect(scope.getByRole("link", { name: /Calendar · Add/ })).toBeVisible();
       await expect(scope.getByRole("link", { name: /Feeds and web pages · Add/ })).toBeVisible();
       await expect(scope.getByRole("link", { name: /^Paperless/ })).toHaveCount(0);
       await expect(scope.getByRole("link", { name: /^Knowledge graph/ })).toHaveCount(0);
       await expect(scope.getByRole("link", { name: /^Connected AI apps/ })).toHaveCount(0);
       await expect(scope.getByText("Advanced")).toHaveCount(0);
-      await expect(rows(page, size.wide)).toHaveCount(24);
+      await expect(rows(page, size.wide)).toHaveCount(28);
     });
 
-    test("flags on: Email, Feeds and web pages, Paperless, Knowledge graph and AI apps rows, 27 rows", async ({ page }) => {
+    test("flags on: Email, Feeds and web pages, Paperless, Knowledge graph and AI apps rows, 31 rows", async ({ page }) => {
       await mockAll(page, ON);
       await loginWithSmokeCredentials(page);
       await visit(page, size.wide ? "/settings/profile" : "/settings");
       for (const name of [/^Email$|^Email\b(?! ·)/, /^Feeds and web pages(?! ·)/, /^Paperless/, /^Knowledge graph/, /^Connected AI apps/]) {
         await expect(rows(page, size.wide).filter({ hasText: name }).first()).toBeVisible();
       }
-      await expect(rows(page, size.wide)).toHaveCount(27);
+      await expect(rows(page, size.wide)).toHaveCount(31);
     });
 
     test("old addresses land on their page and section", async ({ page }) => {

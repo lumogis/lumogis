@@ -66,6 +66,11 @@ export function EntityDetailPage(): JSX.Element {
         </Link>
       </p>
       <PageHeader title={name ?? "Entry"} info={help.entities.about} docs={pageDocs("entities")} />
+      <p className="mt-0 mb-4">
+        <Link to={`/map?entry=${encodeURIComponent(entityId)}`} className="text-accent-text underline underline-offset-2">
+          Show on the map
+        </Link>
+      </p>
       {splitOff !== null && (
         <Alert className="mb-3" data-testid="entity-split-done">
           <AlertDescription>

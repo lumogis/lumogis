@@ -19,7 +19,7 @@ Ask as usual. Lumogis answers at home. If you want a second answer from an onlin
 A panel opens, **Check before it goes online**. It shows the text that would be sent: your question, a few earlier messages of the chat, and up to about a page of passages from your documents that fit the question. Labels such as `[PERSON_1]` stand where names and numbers were.
 
 - Tap a label to show the real word again, if the online AI needs it for a good answer. Showing one person's full name keeps other people with the same surname hidden.
-- Tap any other word to hide it, or type it into **Hide another word**.
+- Tap any other word to hide it, or type it into **Hide another word**. A short word joined to another one, such as Oslo in OsloMarathon, stays, so read the text before you send.
 - **Leave out** drops a passage or the earlier messages.
 - **Send** sends exactly this text. **Cancel** sends nothing.
 
@@ -50,7 +50,7 @@ Some online models are used through a subscription, by way of the subscription's
 - Everything Lumogis does by itself, such as reading documents and suggesting follow-up questions.
 - Edited messages, tapped suggestions and spoken questions when an online-only model is picked. Lumogis answers these at home.
 
-If a question has to stay home, the panel says why and offers to answer it at home.
+If a question has to stay home, the panel says why and offers to answer it at home. When your privacy level is **Online AI allowed**, **Auto** keeps the rest of that chat at home too, after an answer from home; **Ask online** and picking an online model stay your choice.
 
 ## What hiding can't do
 

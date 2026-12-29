@@ -882,12 +882,21 @@ def hide_entry(user: UserContext, entity_id: str) -> str:
     key = _hide_key(user, entity_id)
     ms = config.get_metadata_store()
     try:
-        ms.execute(
-            "INSERT INTO entity_hidden (user_id, entity_key) VALUES (%s, %s::uuid) "
-            # SCOPE-EXEMPT: entity_hidden is a per-member view table (no scope column).
-            "ON CONFLICT DO NOTHING",
-            (user.user_id, key),
-        )
+        with ms.transaction():
+            ms.execute(
+                "INSERT INTO entity_hidden (user_id, entity_key) VALUES (%s, %s::uuid) "
+                # SCOPE-EXEMPT: entity_hidden is a per-member view table (no scope column).
+                "ON CONFLICT DO NOTHING",
+                (user.user_id, key),
+            )
+            # A hidden entry keeps no place on the caller's map (source row and copies).
+            ms.execute(
+                "DELETE FROM entity_map_places WHERE user_id = %s AND entity_id IN ("
+                # SCOPE-EXEMPT: ids only, to delete the caller's own places.
+                "SELECT entity_id FROM entities "
+                "WHERE entity_id = %s::uuid OR published_from = %s::uuid)",
+                (user.user_id, key, key),
+            )
     except (psycopg2.Error, PoolExhaustedError) as exc:
         _log.warning("entity_edit: hide failed entity_id=%s", key, exc_info=True)
         raise EntityStoreUnavailable("hide unavailable") from exc

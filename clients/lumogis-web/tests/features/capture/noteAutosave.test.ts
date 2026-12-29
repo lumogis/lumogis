@@ -810,4 +810,70 @@ describe("note engine (LUM-977 step 2b)", () => {
     await m.engine.addAttachment(png(), "image", "image/png");
     expect((await rawRow("n1"))?.fields.pinned).toBe(true);
   });
+
+  it("held for sign-out: a `missing` answer writes no row; release sends the words again", async () => {
+    const m = make();
+    const real = m.deps.syncRow;
+    let go: () => void = () => undefined;
+    const gate = new Promise<void>((r) => (go = r));
+    m.deps.syncRow = async (id) => {
+      await gate;
+      return real(id);
+    };
+    m.engine.change({ ...E, text: "a" });
+    await clock.advance(300);
+    await clock.advance(1200); // the send is on its way
+    await m.engine.suspend();
+    await outbox.discardOutboxItem("n1", OWNER);
+    const puts = m.puts.length;
+    go();
+    await settle();
+    expect(m.puts.length).toBe(puts);
+    expect(await rawRow("n1")).toBeUndefined();
+
+    m.engine.resume();
+    await clock.advance(1500);
+    await vi.waitFor(() => expect(noteOf()?.text).toBe("a"));
+  });
+
+  it("disposed: a write already queued does nothing, and no timer puts or sends", async () => {
+    const m = make();
+    m.engine.change({ ...E, text: "a" });
+    await clock.advance(300);
+    await outbox.discardOutboxItem("n1", OWNER);
+    const puts = m.puts.length;
+    let sends = 0;
+    m.deps.syncRow = async () => {
+      sends += 1;
+      return { kind: "skipped", reason: "missing" };
+    };
+    // Disposed as the engine queues the write that would bring the row back.
+    m.engine.subscribe(() => {
+      if (m.engine.getState().status === "on_device") m.engine.dispose();
+    });
+    await clock.advance(1200);
+    await clock.advance(120_000);
+    expect(sends).toBe(1);
+    expect(m.puts.length).toBe(puts);
+    expect(await rawRow("n1")).toBeUndefined();
+  });
+
+  it("released after a discard began: a note deleted on the server, or never written and empty, gets no row", async () => {
+    const empty = make({ localId: "n-empty" });
+    await empty.engine.hold();
+    empty.engine.resume({ rewrite: true });
+    await clock.advance(1500);
+    expect(await rawRow("n-empty")).toBeUndefined();
+
+    const m = make();
+    m.deps.syncRow = async () => ({ kind: "gone", serverId: "s1" });
+    m.engine.change({ ...E, text: "a" });
+    await clock.advance(1500);
+    await vi.waitFor(() => expect(m.engine.getState().gone).toBe(true));
+    await m.engine.hold();
+    await outbox.discardOutboxItem("n1", OWNER);
+    m.engine.resume({ rewrite: true });
+    await clock.advance(1500);
+    expect(await rawRow("n1")).toBeUndefined();
+  });
 });

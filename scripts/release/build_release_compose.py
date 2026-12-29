@@ -22,8 +22,10 @@ repo's ``docker-compose.yml`` (which builds, for developers and CI):
 * three development mounts whose files are baked into the images are dropped
   (``init.sql``, the ``Caddyfile`` and ``preflight.sh``), and any other mount
   that points into the checkout is an error;
-* stack-control gets ``HOST_PROJECT_DIR=${PWD}`` plus the same-path mount it
-  needs, so restarts from Settings recreate containers with the host folder;
+* stack-control gets ``HOST_PROJECT_DIR`` plus the same-path mount it needs, so
+  restarts from Settings recreate containers with the host folder. The folder is
+  ``${LUMOGIS_HOST_DIR:-${PWD}}``: on Windows the setup script writes the path as
+  the Docker engine sees it into ``.env``;
 * a header carries the install / update commands, the release and a fingerprint
   of the file (the orchestrator compares it at start-up and warns when the
   user's copy is out of date).
@@ -33,9 +35,10 @@ Usage:
                            [--update-manifest PATH] [--version X.Y.Z] [--check]
                            [--fingerprint-only]
 
-``--out`` receives four files: docker-compose.yml, example.env,
+``--out`` receives five files: docker-compose.yml, example.env,
 docker-compose.gpu.yml (the optional NVIDIA graphics card file, copied from the
-repo under a two-line header) and update-manifest.json (the in-app update contract, from
+repo under a two-line header), install.ps1 (the Windows setup script, copied from
+scripts/install/) and update-manifest.json (the in-app update contract, from
 scripts/release/update-manifest.yml; it is not part of SHA256SUMS).
 
 Exit codes: 0 ok; 1 a contract violation (each printed as ``release-compose: …``);
@@ -97,6 +100,12 @@ CLEANER_OVERLAY = "docker-compose.cleaner.yml"
 # the backup's build argument and defaults to the full image.
 RELEASE_FALKORDB_IMAGE = "falkordb/falkordb-server:v4.18.1"
 TAG = "${LUMOGIS_VERSION:-release}"
+
+# The install folder as the Docker engine sees it. ``${PWD}`` on Linux and macOS;
+# on Windows ``.env`` sets LUMOGIS_HOST_DIR (scripts/install/install.ps1).
+HOST_DIR = "${LUMOGIS_HOST_DIR:-${PWD}}"
+# Published beside the compose file, byte for byte.
+SETUP_SCRIPT = ROOT / "scripts" / "install" / "install.ps1"
 
 # The graphics card file ships beside the release compose file. It only adds
 # settings to services that file already has.
@@ -172,7 +181,7 @@ def classify_source(source: str) -> str:
     """Return one of: named, install-folder, data-dir, socket, baked, or raise Violation."""
     if not source:
         return "anonymous"
-    if source == ".":
+    if source in (".", HOST_DIR):  # HOST_DIR: exactly this text, no wider pattern
         return "install-folder"
     if source in BAKED_MOUNTS:
         return "baked"
@@ -366,10 +375,20 @@ def transform(
             svc["volumes"] = list(svc.get("volumes") or []) + [graph_extra["backup_volume"]]
         if name == "stack-control":
             env = dict(svc.get("environment") or {})
-            env["HOST_PROJECT_DIR"] = "${PWD}"
+            env["HOST_PROJECT_DIR"] = HOST_DIR
             env["COMPOSE_PROJECT_NAME"] = "${COMPOSE_PROJECT_NAME:-lumogis}"
             svc["environment"] = env
-            svc["volumes"] = list(svc.get("volumes") or []) + ["${PWD}:${PWD}:ro"]
+            # Long form: a ':' in the nested default is never read as a separator,
+            # and a wrong path is an error instead of a new empty folder.
+            svc["volumes"] = list(svc.get("volumes") or []) + [
+                {
+                    "type": "bind",
+                    "source": HOST_DIR,
+                    "target": HOST_DIR,
+                    "read_only": True,
+                    "bind": {"create_host_path": False},
+                }
+            ]
         out_services[name] = svc
     if overlays is not None:
         out_services["falkordb"] = falkordb
@@ -418,7 +437,8 @@ def render(doc: dict, version: str) -> str:
             "# Generated from the repository's docker-compose.yml by",
             "# scripts/release/build_release_compose.py. Do not edit it: put local changes",
             "# in docker-compose.override.yml, which Compose merges automatically.",
-            "# Run Compose from this folder (stack-control is given it as ${PWD}).",
+            "# Run Compose from this folder (stack-control is given it as ${PWD}, or as",
+            "# LUMOGIS_HOST_DIR when .env sets it, as the Windows setup does).",
             "# Upgrading and backups: docs/deployment/upgrading.md on GitHub.",
             f"{HEADER_RELEASE}{version}",
             f"{HEADER_FINGERPRINT}{fingerprint(body)}",
@@ -844,6 +864,7 @@ def main(argv: list[str] | None = None) -> int:
         (args.out / "docker-compose.yml").write_text(render(doc, args.version), encoding="utf-8")
         shutil.copyfile(args.example_env, args.out / "example.env")
         (args.out / GPU_OVERLAY).write_text(GPU_HEADER + gpu_text, encoding="utf-8")
+        shutil.copyfile(SETUP_SCRIPT, args.out / SETUP_SCRIPT.name)
         (args.out / "update-manifest.json").write_text(
             render_update_manifest(manifest_src, args.version, fingerprint(render_body(doc))),
             encoding="utf-8",
@@ -853,7 +874,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     print(
         f"release-compose: wrote {args.out / 'docker-compose.yml'}, example.env, "
-        f"{GPU_OVERLAY} and update-manifest.json"
+        f"{GPU_OVERLAY}, {SETUP_SCRIPT.name} and update-manifest.json"
     )
     return 0
 

@@ -5,7 +5,8 @@
 #
 # A household installs Lumogis from two files: download docker-compose.yml and
 # example.env from the latest Release, then `docker compose up -d`. A third,
-# docker-compose.gpu.yml, is for a home with an NVIDIA graphics card. This workflow
+# docker-compose.gpu.yml, is for a home with an NVIDIA graphics card. install.ps1 is
+# the Windows setup, which downloads those files itself. This workflow
 # is the only thing that publishes a Release, and it does so only after the files
 # and the six images they name have been checked as an anonymous user would see
 # them:
@@ -27,7 +28,9 @@
 # stopped part-way (for example while `release` was being moved).
 #
 # Dispatch only. Every job is guarded on `github.repository == 'lumogis/lumogis'`, so
-# it runs only in this repository (ADR 261). Third-party actions: immutable SHA pins (ADR 037).
+# it runs only in this repository (ADR 261), and on the branch `main`, or on
+# `release-rehearsal` for -rc.N versions only. A rehearsal is a prerelease: it moves
+# no `release`, `X.Y` or `latest` tag. Third-party actions: immutable SHA pins (ADR 037).
 
 name: Release assets
 
@@ -62,9 +65,9 @@ concurrency:
 
 jobs:
   stage:
-    # From main only, like the publish jobs: a dispatch runs the workflow file of
-    # the chosen ref, so another branch could carry a different one.
-    if: github.repository == 'lumogis/lumogis' && github.ref == 'refs/heads/main'
+    # From main, or from release-rehearsal for -rc.N only: a dispatch runs the
+    # workflow file of the chosen ref, so another branch could carry a different one.
+    if: github.repository == 'lumogis/lumogis' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release-rehearsal')
     runs-on: ubuntu-latest
     timeout-minutes: 150
     # contents: write only so "Require a draft Release" can see a draft; this job
@@ -92,6 +95,10 @@ jobs:
           set -euo pipefail
           if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
             echo "::error::version must look like 1.2.3 or 1.2.3-rc.1 (no leading v); got '$VERSION'"
+            exit 1
+          fi
+          if [[ "$GITHUB_REF" != "refs/heads/main" && ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]]; then
+            echo "::error::from ${GITHUB_REF#refs/heads/} only a rehearsal version like 1.2.3-rc.1 can be released; got '$VERSION'. Stable versions are released from main."
             exit 1
           fi
           if [[ ! "$WAIT_MINUTES" =~ ^[0-9]+$ ]] || (( WAIT_MINUTES < 1 || WAIT_MINUTES > 120 )); then
@@ -364,7 +371,10 @@ jobs:
           # never uploads.
           (cd dist/release && sha256sum docker-compose.yml example.env docker-compose.gpu.yml image-digests.txt > SHA256SUMS)
           (cd dist/release && sha256sum update-manifest.json > update-manifest.sha256)
-          cat dist/release/SHA256SUMS dist/release/update-manifest.sha256
+          # The Windows setup is the file a household starts with, so it is not one of
+          # the files it checks: same pattern as the manifest, not in SHA256SUMS.
+          (cd dist/release && sha256sum install.ps1 > install.sha256)
+          cat dist/release/SHA256SUMS dist/release/update-manifest.sha256 dist/release/install.sha256
 
       - name: Attest the install files
         uses: actions/attest-build-provenance@a2bbfa25375fe432b6a289bc6b6cd05ecd0c4c32 # v4.1.0
@@ -373,6 +383,7 @@ jobs:
             dist/release/docker-compose.yml
             dist/release/example.env
             dist/release/docker-compose.gpu.yml
+            dist/release/install.ps1
             dist/release/update-manifest.json
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -386,19 +397,21 @@ jobs:
             dist/release/image-digests.txt
             dist/release/update-manifest.json
             dist/release/update-manifest.sha256
+            dist/release/install.ps1
+            dist/release/install.sha256
           retention-days: 7
           overwrite: true
 
   smoke:
     needs: stage
-    if: github.repository == 'lumogis/lumogis' && github.ref == 'refs/heads/main'
+    if: github.repository == 'lumogis/lumogis' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release-rehearsal')
     permissions:
       contents: read
     uses: ./.github/workflows/release-smoke.yml
     with:
       version: ${{ inputs.version }}
       files_artifact: release-files-${{ inputs.version }}
-      expect: stt,signin,graph-switch,gpu-file
+      expect: stt,signin,graph-switch,gpu-file,no-small-model
       skip_reason: ${{ inputs.skip_smoke_reason }}
     secrets:
       HOME_DNS_CI_REGISTRATION_VALUE: ${{ secrets.HOME_DNS_CI_REGISTRATION_VALUE }}
@@ -408,7 +421,7 @@ jobs:
     # No always(), no needs.*.result: a failed, cancelled or skipped smoke can never
     # get here. The emergency skip is a *successful* smoke whose verdict is "skipped".
     needs: [stage, smoke]
-    if: github.repository == 'lumogis/lumogis' && github.ref == 'refs/heads/main'
+    if: github.repository == 'lumogis/lumogis' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release-rehearsal')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -434,6 +447,7 @@ jobs:
           set -euo pipefail
           sha256sum -c SHA256SUMS
           sha256sum -c update-manifest.sha256
+          sha256sum -c install.sha256
 
       - name: Upload the files to the Release
         run: |
@@ -447,6 +461,7 @@ jobs:
             dist/release/docker-compose.gpu.yml \
             dist/release/SHA256SUMS \
             dist/release/image-digests.txt \
+            dist/release/install.ps1 \
             dist/release/update-manifest.json
 
       - name: Record the release checks in the Release notes
@@ -480,7 +495,7 @@ jobs:
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
       - name: Move the release and X.Y tags
-        if: env.PRERELEASE == 'false' && env.NEWEST == 'true'
+        if: github.ref == 'refs/heads/main' && env.PRERELEASE == 'false' && env.NEWEST == 'true'
         env:
           GHCR_USER: ${{ github.actor }}
           GHCR_TOKEN: ${{ github.token }}
@@ -498,7 +513,7 @@ jobs:
           docker logout ghcr.io
 
       - name: Check the moved tags anonymously
-        if: env.PRERELEASE == 'false' && env.NEWEST == 'true'
+        if: github.ref == 'refs/heads/main' && env.PRERELEASE == 'false' && env.NEWEST == 'true'
         run: |
           set -euo pipefail
           # The household path (LUMOGIS_VERSION=release), which the smoke cannot reach

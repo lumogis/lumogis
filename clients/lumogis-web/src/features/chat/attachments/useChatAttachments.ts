@@ -11,6 +11,10 @@
 // in flight, stops polling and revokes previews. Rows Core holds for chips that were never
 // sent are swept after 24 hours.
 //
+// Chips belong to the saved chat they were added in, and wait there while another chat is
+// open (LUM-1191). `chatId: null` is the new chat, whichever one is open: a new chat's id is
+// thrown away when it is left, so files kept under it could not be reached again.
+//
 // A Library chip (LUM-1030, `addLibrary`) is a document already in the Library, attached by
 // id: it holds no file and no preview, and is ready as soon as Core answers.
 
@@ -36,6 +40,8 @@ export type ChipPhase = "uploading" | "reading" | "ready" | "failed";
 
 export interface AttachmentChip {
   localId: string;
+  /** The saved chat the chip waits in; `null` = the new chat. */
+  chatId: string | null;
   /** The picked file; a Library chip has none. */
   file?: File;
   /** The Library document a Library chip stands for (`file_index.id`). */
@@ -108,6 +114,7 @@ function isAbort(err: unknown): boolean {
 }
 
 export interface ChatAttachmentsApi {
+  /** The open chat's chips. Every call below that names no chip works on these only. */
   chips: AttachmentChip[];
   add(files: File[]): void;
   /** Attach a document that is already in the Library (no upload; ready when Core answers). */
@@ -128,15 +135,32 @@ export interface ChatAttachmentsApi {
    * fails before Core saves the turn, or to `release` when it is saved.
    */
   clearAfterSend(): AttachmentChip[];
-  restore(chips: AttachmentChip[]): void;
+  /** Put them back where `chatId` says: the chat of the send, or `null`. Without it, the open one. */
+  restore(chips: AttachmentChip[], chatId?: string | null): void;
+  /** The new chat was saved as `chatId`: its chips go with it. */
+  adopt(chatId: string): void;
+  /** `chatId` was deleted while open: its chips go to the new chat. */
+  orphan(chatId: string): void;
+  /** `chatId` was deleted while another chat was open: its chips are removed. */
+  discard(chatId: string): void;
   /** Revoke the previews of chips that will not come back. */
   release(chips: AttachmentChip[]): void;
   /** Core said these were not ready after all: read them again, and wait. */
   markReading(ids: readonly string[]): void;
 }
 
-export function useChatAttachments(client: ApiClient, limits: IngestLimits | null | undefined): ChatAttachmentsApi {
+export function useChatAttachments(
+  client: ApiClient,
+  limits: IngestLimits | null | undefined,
+  openChatId: string | null = null,
+): ChatAttachmentsApi {
   const [chips, setChips] = useState<AttachmentChip[]>([]);
+  const openChatRef = useRef(openChatId);
+  openChatRef.current = openChatId;
+  const openChips = useCallback(
+    (): AttachmentChip[] => chipsRef.current.filter((c) => c.chatId === openChatRef.current),
+    [],
+  );
   const chipsRef = useRef<AttachmentChip[]>(chips);
   const limitsRef = useRef(limits);
   limitsRef.current = limits;
@@ -215,11 +239,13 @@ export function useChatAttachments(client: ApiClient, limits: IngestLimits | nul
   const addLibrary = useCallback(
     (documentId: number): void => {
       const cur = chipsRef.current;
-      if (cur.some((c) => c.documentId === documentId)) return;
+      const here = openChips();
+      if (here.some((c) => c.documentId === documentId)) return;
       const max = limitsRef.current?.max_attachments_per_message ?? DEFAULT_MAX_FILES;
-      const kept = cur.filter((c) => c.refused !== true).length;
+      const kept = here.filter((c) => c.refused !== true).length;
       const chip: AttachmentChip = {
         localId: randomUuid(),
+        chatId: openChatRef.current,
         documentId,
         name: "Library document",
         size: 0,
@@ -232,20 +258,21 @@ export function useChatAttachments(client: ApiClient, limits: IngestLimits | nul
       commit([...cur, chip]);
       if (kept < max) postLibrary(chip.localId, documentId);
     },
-    [commit, postLibrary],
+    [commit, openChips, postLibrary],
   );
 
   const add = useCallback(
     (files: File[]): void => {
       if (files.length === 0) return;
       let next = chipsRef.current;
-      let kept = next.filter((c) => c.refused !== true).length;
+      let kept = openChips().filter((c) => c.refused !== true).length;
       const toUpload: AttachmentChip[] = [];
       for (const file of files) {
         const isImage = isImageFile(file, limitsRef.current);
         const reason = refusal(file, kept, limitsRef.current);
         const chip: AttachmentChip = {
           localId: randomUuid(),
+          chatId: openChatRef.current,
           file,
           name: file.name,
           size: file.size,
@@ -267,7 +294,7 @@ export function useChatAttachments(client: ApiClient, limits: IngestLimits | nul
       commit(next);
       for (const chip of toUpload) startUpload(chip.localId, chip.file!);
     },
-    [commit, startUpload],
+    [commit, openChips, startUpload],
   );
 
   const remove = useCallback(
@@ -307,7 +334,10 @@ export function useChatAttachments(client: ApiClient, limits: IngestLimits | nul
     (ids: readonly string[]): void => {
       commit(
         chipsRef.current.map((c) =>
-          c.phase === "ready" && (ids.length === 0 || (c.attachmentId !== undefined && ids.includes(c.attachmentId)))
+          c.phase === "ready" &&
+          (ids.length === 0
+            ? c.chatId === openChatRef.current
+            : c.attachmentId !== undefined && ids.includes(c.attachmentId))
             ? { ...c, phase: "reading" as const }
             : c,
         ),
@@ -363,16 +393,25 @@ export function useChatAttachments(client: ApiClient, limits: IngestLimits | nul
     };
   }, []);
 
+  /** Move the chips of one chat to another. */
+  const rekey = useCallback(
+    (from: string | null, to: string | null): void => {
+      if (!chipsRef.current.some((c) => c.chatId === from)) return;
+      commit(chipsRef.current.map((c) => (c.chatId === from ? { ...c, chatId: to } : c)));
+    },
+    [commit],
+  );
+
   return useMemo<ChatAttachmentsApi>(
     () => ({
-      chips,
+      chips: chips.filter((c) => c.chatId === openChatId),
       add,
       addLibrary,
       remove,
       retry,
-      readyIds: () => chipsRef.current.filter((c) => c.phase === "ready" && c.attachmentId).map((c) => c.attachmentId!),
+      readyIds: () => openChips().filter((c) => c.phase === "ready" && c.attachmentId).map((c) => c.attachmentId!),
       readyAttachments: () =>
-        chipsRef.current
+        openChips()
           .filter((c) => c.phase === "ready" && c.attachmentId)
           .map((c) => ({
             attachment_id: c.attachmentId!,
@@ -382,22 +421,28 @@ export function useChatAttachments(client: ApiClient, limits: IngestLimits | nul
               ? { document_id: c.documentId, library: "kept" as const, source: "library" as const }
               : { document_id: null, library: "filing" as const, source: "upload" as const }),
           })),
-      pending: () => chipsRef.current.filter((c) => c.phase === "uploading" || c.phase === "reading").map((c) => c.name),
-      failed: () => chipsRef.current.filter((c) => c.phase === "failed").map((c) => c.name),
+      pending: () => openChips().filter((c) => c.phase === "uploading" || c.phase === "reading").map((c) => c.name),
+      failed: () => openChips().filter((c) => c.phase === "failed").map((c) => c.name),
       clearAfterSend: () => {
-        const held = chipsRef.current;
+        const held = openChips();
         for (const c of held) detached.current.add(c);
-        commit([]);
+        commit(chipsRef.current.filter((c) => !held.includes(c)));
         return held;
       },
-      restore: (back) => {
+      restore: (back, chatId = openChatRef.current) => {
         for (const c of back) detached.current.delete(c);
         const present = new Set(chipsRef.current.map((c) => c.localId));
-        commit([...back.filter((c) => !present.has(c.localId)), ...chipsRef.current]);
+        const returned = back.filter((c) => !present.has(c.localId)).map((c) => ({ ...c, chatId }));
+        commit([...returned, ...chipsRef.current]);
+      },
+      adopt: (chatId) => rekey(null, chatId),
+      orphan: (chatId) => rekey(chatId, null),
+      discard: (chatId) => {
+        for (const c of chipsRef.current.filter((x) => x.chatId === chatId)) remove(c.localId);
       },
       release: revoke,
       markReading,
     }),
-    [chips, add, addLibrary, remove, retry, commit, revoke, markReading],
+    [chips, openChatId, openChips, add, addLibrary, remove, retry, commit, rekey, revoke, markReading],
   );
 }

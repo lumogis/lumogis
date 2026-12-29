@@ -16,6 +16,7 @@ from services.point_ids import session_conversation_point_id
 from services.projection import projection_point_id
 
 import config
+from services import facts
 from services import graph_items
 
 _log = logging.getLogger(__name__)
@@ -410,6 +411,8 @@ def purge_session_memory(*, user_id: str, session_id: str) -> PurgeResult:
                     "ON CONFLICT (user_id, conversation_id) DO NOTHING",
                     (user_id, session_id),
                 )
+            # LUM-1222: the facts it offered go with it; kept facts stay.
+            facts.drop_offers_of_chat(ms, user_id, session_id)
             ms.execute(
                 "DELETE FROM web_messages WHERE conversation_id = %s::uuid AND user_id = %s",
                 (session_id, user_id),

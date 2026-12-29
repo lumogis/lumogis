@@ -70,3 +70,4 @@ The weekly line is computed on request from records Core already keeps. Nothing 
 ## Amendments
 
 * **2026-12-23:** The admin's household view also holds, per member, how many of the online questions went with names and numbers hidden, and the member is told so.
+* **2026-12-26:** Without a saved time zone the Monday notification goes by the server's `TZ` when it names a zone, else UTC, like quiet hours and the morning message ([ADR 433](433-lum-950-morning-message.md)).

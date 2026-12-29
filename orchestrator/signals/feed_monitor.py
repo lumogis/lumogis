@@ -23,9 +23,11 @@ from typing import Literal
 from typing import Optional
 
 from models.signals import SourceConfig
+from services.outbound_signal_fetch import LeadsHome
 from services.signal_processor import mailbox_removed
 from services.signal_processor import process_signal
 from services.text_safety import header_text
+from services.text_safety import storable
 
 import config
 
@@ -39,7 +41,7 @@ _log = logging.getLogger(__name__)
 _SOURCE_POLL_COLUMNS = (
     "id, name, source_type, url, category, active, poll_interval, "
     "extraction_method, css_selector_override, last_polled_at, last_signal_at, "
-    "poll_cursor, user_id"
+    "poll_cursor, user_id, at_home"
 )
 
 
@@ -120,18 +122,21 @@ def schedule_source(source: SourceConfig) -> None:
     _log.info("Scheduled poll job %s every %ds", job_id, source.poll_interval)
 
 
-def _add_sync_now_job(scheduler, source: SourceConfig) -> None:
-    """Add the one-off ``signal_sync_now_{id}`` job (shared by Sync now and resume)."""
+def _add_sync_now_job(scheduler, source: SourceConfig, *, delay_seconds: int = 0) -> None:
+    """Add the one-off ``signal_sync_now_{id}`` job (shared by Sync now and resume).
+
+    It takes the place of one that is already queued.
+    """
     scheduler.add_job(
         _poll_source,
         trigger="date",
-        run_date=datetime.now(),
+        run_date=datetime.now() + timedelta(seconds=delay_seconds),
         args=[source],
         id=f"signal_sync_now_{source.id}",
         name=f"Sync now {source.name}",
         max_instances=1,
         coalesce=True,
-        replace_existing=False,
+        replace_existing=True,
         misfire_grace_time=None,
     )
 
@@ -202,7 +207,7 @@ def reconcile_source_schedule(
             if read_active and source_id not in _deleting:
                 source = _row_to_source(row)
                 schedule_source(source)
-                if run_now and scheduler.get_job(f"signal_sync_now_{source_id}") is None:
+                if run_now:  # in place of a queued one, which holds the row as it was
                     _add_sync_now_job(scheduler, source)
                 return True
             unschedule_source(source_id)
@@ -633,11 +638,15 @@ def _poll_email_ingest_source(source: SourceConfig, imp: dict | None = None) -> 
     from adapters.email_imap_source import EmailImapSource
     from services.ingest import ingest_external_document
 
+    from services import mail_filing
+
     try:
         cursor = _fetch_poll_cursor(source.id)
     except Exception as exc:
         _log_unread_position(source.id, exc)
         return
+    # From the stored text, so before the server is asked: it may be down.
+    mail_filing.file_waiting(source.user_id, str(source.id), _mail_name)
     try:
         adapter = EmailImapSource(source)
     except Exception as exc:
@@ -749,7 +758,7 @@ def _poll_email_ingest_source(source: SourceConfig, imp: dict | None = None) -> 
                 )
 
         # Attach the body so classification/relevance can use it locally.
-        body = bodies.get(uid, "")
+        body = storable(bodies.get(uid, ""))  # Postgres refuses a NUL character
         raw.raw_content = body
         # Transient, like `headers`: process_signal writes these to
         # `email_attachment` once the message itself is stored (LUM-695).
@@ -760,6 +769,20 @@ def _poll_email_ingest_source(source: SourceConfig, imp: dict | None = None) -> 
             # body-keyword rules (LUM-630) cannot fire on this signal and it is
             # deduped by URL, so the miss is permanent. Diagnosable, not fatal.
             _log.debug("email_body_absent_on_full_ingest source_id=%s uid=%s", source.id, uid)
+        # UIDVALIDITY is the middle url segment: imap://{source_id}/{uidvalidity}/{uid}
+        parts = raw.url.split("/")
+        external_id = f"{parts[-2] if len(parts) >= 2 else '0'}:{uid}"
+        if body:
+            try:
+                mail_filing.mark_waiting(source.user_id, str(source.id), external_id, raw.signal_id)
+            except Exception as exc:
+                _log.error(
+                    "email_mark_failed source_id=%s uid=%s type=%s",
+                    source.id,
+                    uid,
+                    type(exc).__name__,
+                )
+                break
         try:
             signal = process_signal(raw, user_id=source.user_id)
             new_count += 1
@@ -769,29 +792,30 @@ def _poll_email_ingest_source(source: SourceConfig, imp: dict | None = None) -> 
 
         # LUM-824: hidden mail is neither embedded nor read by a model, so its body
         # stays out of document search. Email search still finds it.
-        if body and not _stored_as_hidden(source.user_id, raw.url, signal):
-            # UIDVALIDITY is the middle url segment: imap://{source_id}/{uidvalidity}/{uid}
-            parts = raw.url.split("/")
-            uidvalidity = parts[-2] if len(parts) >= 2 else "0"
+        if body:
             try:
-                ingest_external_document(
-                    user_id=source.user_id,
-                    source_id=str(source.id),
-                    external_kind="email",
-                    external_document_id=f"{uidvalidity}:{uid}",
-                    content=body,
-                    # NOT the IMAP cursor — external_document_id dedups; the skew
-                    # guard is disabled by stored=None; our _persist_poll_cursor wins.
-                    poll_watermark=f"{uidvalidity}:{uid}",
-                    stored_source_poll_cursor=None,
-                    title=_mail_name(raw.title),
-                )
+                if _stored_as_hidden(source.user_id, raw.url, signal):
+                    mail_filing.forget(source.user_id, str(source.id), external_id)
+                else:
+                    ingest_external_document(
+                        user_id=source.user_id,
+                        source_id=str(source.id),
+                        external_kind="email",
+                        external_document_id=external_id,
+                        content=body,
+                        # NOT the IMAP cursor — external_document_id dedups; the skew
+                        # guard is disabled by stored=None; our _persist_poll_cursor wins.
+                        poll_watermark=external_id,
+                        stored_source_poll_cursor=None,
+                        title=_mail_name(raw.title),
+                    )
+                    mail_filing.settle(source.user_id, str(source.id), external_id)
             except Exception as exc:
                 _log.error(
-                    "email_ingest_failed source_id=%s uid=%s msg=%s",
+                    "email_ingest_failed source_id=%s uid=%s type=%s",
                     source.id,
                     uid,
-                    str(exc)[:200],
+                    type(exc).__name__,
                 )
                 break
 
@@ -826,27 +850,59 @@ def _poll_email_ingest_source(source: SourceConfig, imp: dict | None = None) -> 
 
 
 def _poll_calendar_source(source: SourceConfig) -> None:
-    """CalDAV path: events move and go away, so they are synced, not only added."""
-    from adapters.calendar_adapter import CalendarAdapter
-
+    """Calendar path: events move and go away, so they are synced, not only added."""
     from services import calendar_events
+    from services import calendars
 
     _log.info("Polling calendar source: %s", source.id)
     try:
-        result = calendar_events.sync(CalendarAdapter(source), source.user_id)
+        placed = _with_place(source)
+        if placed is None:  # removed since the job was queued
+            return
+        source = placed
+        reader = calendars.reader_for(source)
+        result = calendar_events.sync(reader, source.user_id, source.id)
     except Exception as exc:  # noqa: BLE001 - the job must survive to the next tick
         _log.error("Poll error for source %s: type=%s", source.id, type(exc).__name__)
         _record_poll_health(source.id, ok=False, error_code="poll_failed")
     else:
         if result is None:  # the poll that is running records its own outcome
+            _read_again(source)  # it may be reading with a login that was just replaced
             return
         _record_poll_health(source.id, ok=result.error_code is None, error_code=result.error_code)
+        if result.error_code in (None, "events_unreadable"):
+            _note_place(source, reader)
     _update_poll_timestamp(source)
+
+
+def _read_again(source: SourceConfig) -> None:
+    """Queue a read of a calendar in a minute, if it is still there and switched on."""
+    try:
+        with _source_schedule_lock:
+            row = config.get_metadata_store().fetch_one(
+                f"SELECT {_SOURCE_POLL_COLUMNS} FROM sources WHERE id::text = %s AND user_id = %s",
+                (source.id, source.user_id),
+            )
+            if row is None or not row["active"] or source.id in _deleting:
+                return
+            _add_sync_now_job(config.get_scheduler(), _row_to_source(row), delay_seconds=60)
+    except Exception as exc:  # noqa: BLE001 - the next hourly read catches up
+        _log.warning("calendar source %s: not queued, type=%s", source.id, type(exc).__name__)
 
 
 def _poll_signal_source(source: SourceConfig) -> None:
     """RSS/page/playwright path: adapter poll → dedup → process_signal."""
     _log.info("Polling source: %s (%s)", source.name, source.source_type)
+
+    try:
+        placed = _with_place(source)
+    except Exception as exc:  # noqa: BLE001 - no request without the note
+        _log.error("source %s: place not read, type=%s", source.id, type(exc).__name__)
+        _record_poll_health(source.id, ok=False, error_code="poll_failed")
+        return
+    if placed is None:  # removed since the job was queued
+        return
+    source = placed
 
     adapter = _build_adapter(source)
     if adapter is None:
@@ -854,6 +910,10 @@ def _poll_signal_source(source: SourceConfig) -> None:
 
     try:
         raw_signals = adapter.poll()
+    except LeadsHome:
+        _log.warning("source %s: leads into the home network, not read", source.id)
+        _record_poll_health(source.id, ok=False, error_code="leads_home")
+        raw_signals = []
     except Exception as exc:
         _log.error(
             "Poll error for source %s: type=%s msg=%s",
@@ -879,6 +939,7 @@ def _poll_signal_source(source: SourceConfig) -> None:
         # the question the exception could not answer.
         if getattr(adapter, "last_fetch_ok", True):
             _record_poll_health(source.id, ok=True)
+            _note_place(source, adapter)
         else:
             _record_poll_health(source.id, ok=False, error_code="poll_failed")
 
@@ -903,6 +964,32 @@ def _poll_signal_source(source: SourceConfig) -> None:
 
 _MAX_PAPERLESS_DOCS_PER_TICK = 500
 _MAX_PAPERLESS_CHUNKS_PER_TICK = 2000
+
+
+def _with_place(source: SourceConfig) -> SourceConfig | None:
+    """``source`` with the row's note on where it was saved from; None when the row is gone.
+    A database error is raised.
+
+    Read fresh because a scheduled job holds the source as it was when it was queued.
+    """
+    row = config.get_metadata_store().fetch_one(
+        "SELECT at_home FROM sources WHERE id = %s", (source.id,)
+    )
+    return None if row is None else replace(source, at_home=row.get("at_home"))
+
+
+def _note_place(source: SourceConfig, reader) -> None:
+    """After a good check of a source without a note, keep the one its read gives."""
+    at_home = getattr(reader, "at_home", None)
+    if source.at_home is not None or at_home is None:
+        return
+    try:
+        config.get_metadata_store().execute(
+            "UPDATE sources SET at_home = %s WHERE id = %s AND at_home IS NULL",
+            (at_home, source.id),
+        )
+    except Exception as exc:  # noqa: BLE001 - tried again at the next check
+        _log.warning("source %s: place not saved, type=%s", source.id, type(exc).__name__)
 
 
 def _fetch_poll_cursor(source_id: str) -> str | None:
@@ -1496,9 +1583,6 @@ def _record_poll_health(source_id: str, *, ok: bool, error_code: str | None = No
 
 
 def _row_to_source(row: dict) -> SourceConfig:
-    # NOTE (LUM-844): ``page_monitor._row_to_source`` is a divergent copy
-    # (``extraction_method`` default "trafilatura", ``poll_interval`` default
-    # ``_DEFAULT_INTERVAL``); converge them when either is next edited.
     pc = row.get("poll_cursor")
     if pc == "":
         pc = None
@@ -1518,4 +1602,5 @@ def _row_to_source(row: dict) -> SourceConfig:
         last_signal_at=row.get("last_signal_at"),
         poll_cursor=pc,
         user_id=row.get("user_id", "default"),
+        at_home=row.get("at_home"),
     )

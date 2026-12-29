@@ -47,7 +47,7 @@ from typing import Sequence
 from zoneinfo import ZoneInfo
 from zoneinfo import available_timezones
 
-from models.mcp_token import CAPTURE_WRITE_SCOPE
+from models.mcp_token import DEVICE_SCOPES
 from services.audit_taxonomy import CHAT_ROUTE
 
 import config
@@ -272,6 +272,12 @@ def _saved_zone(user_id: str) -> ZoneInfo | None:
         return None
 
 
+def server_zone() -> ZoneInfo | None:
+    """The zone of the server's ``TZ``. UTC is the default of a new install, not a choice."""
+    server = zone_or_none(os.environ.get("TZ"))
+    return server if server is not None and server.key not in _UTC_NAMES else None
+
+
 def member_timezone(user_id: str, browser_tz: str | None = None) -> tuple[ZoneInfo, Source]:
     """Saved notification zone, else the browser's, else the server's ``TZ``, else UTC."""
     saved = _saved_zone(user_id)
@@ -280,11 +286,8 @@ def member_timezone(user_id: str, browser_tz: str | None = None) -> tuple[ZoneIn
     browser = zone_or_none(browser_tz)
     if browser is not None:
         return browser, "browser"
-    server = zone_or_none(os.environ.get("TZ"))
-    # A TZ of UTC is the default of a new install, not a choice of zone.
-    if server is not None and server.key not in _UTC_NAMES:
-        return server, "server"
-    return ZoneInfo("UTC"), "utc"
+    server = server_zone()
+    return (server, "server") if server is not None else (ZoneInfo("UTC"), "utc")
 
 
 def week_bounds(
@@ -476,9 +479,9 @@ def _connected_app_last_use(user_id: str, start: datetime) -> datetime | None:
         "SELECT MAX(last_used_at) AS last_used_at FROM mcp_tokens "
         # SCOPE-EXEMPT: mcp_tokens has no scope column; the caller's own tokens.
         "WHERE user_id = %s AND last_used_at >= %s "
-        # A phone key is not an AI app. NULL scopes is an old, unrestricted app key.
-        "  AND (scopes IS NULL OR NOT (%s = ANY(scopes)))",
-        (user_id, start.astimezone(timezone.utc), CAPTURE_WRITE_SCOPE),
+        # A device key is not an AI app. NULL scopes is an old, unrestricted app key.
+        "  AND (scopes IS NULL OR NOT (scopes && %s::text[]))",
+        (user_id, start.astimezone(timezone.utc), list(DEVICE_SCOPES)),
     )
     return row.get("last_used_at") if row else None
 
@@ -494,7 +497,7 @@ def _background_online(user_id: str) -> list[BackgroundTask]:
         if task == "relation_extraction" and not config.is_mcp_enabled():
             continue
         model = resolve_task_model(task, user_id=user_id)
-        if path_of(model, cache=cache) == "cloud":
+        if model is not None and path_of(model, cache=cache) == "cloud":
             out.append(BackgroundTask(task, model))
     return out
 

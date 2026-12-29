@@ -81,13 +81,20 @@ export async function getModelDownload(): Promise<ModelDownload | null> {
   return parseModelDownload((await readStatusBody())?.models);
 }
 
-/** LUM-1085: before setup, whether this home will start on the small model. False when unknown. */
-export async function getSmallModel(): Promise<boolean> {
-  return (await readStatusBody())?.small_model === true;
+export type NoLocalModelReason = NonNullable<components["schemas"]["SetupStatus"]["no_local_model"]>;
+
+const NO_LOCAL_MODEL_REASONS: readonly string[] = ["memory", "no_card", "ollama_elsewhere", "operator"];
+
+/** Before setup: why this home will have no local model. `null` when it has one, or unknown. */
+export async function getNoLocalModel(): Promise<NoLocalModelReason | null> {
+  const reason = (await readStatusBody())?.no_local_model;
+  return typeof reason === "string" && NO_LOCAL_MODEL_REASONS.includes(reason)
+    ? (reason as NoLocalModelReason)
+    : null;
 }
 
 /** The public setup status body, or null for any failure. */
-async function readStatusBody(): Promise<{ models?: unknown; small_model?: unknown } | null> {
+async function readStatusBody(): Promise<{ models?: unknown; no_local_model?: unknown } | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), SETUP_STATUS_TIMEOUT_MS);
   try {
@@ -97,7 +104,7 @@ async function readStatusBody(): Promise<{ models?: unknown; small_model?: unkno
       signal: controller.signal,
     });
     if (!res.ok) return null;
-    return (await res.json()) as { models?: unknown; small_model?: unknown };
+    return (await res.json()) as { models?: unknown; no_local_model?: unknown };
   } catch {
     return null;
   } finally {

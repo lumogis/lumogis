@@ -108,8 +108,8 @@ export function QuietHoursEditor({ client, prefs }: Props): JSX.Element {
       description={
         <>
           While quiet hours are active, ntfy and browser push are held back for everything except urgent
-          security alerts, including the email &quot;needs you&quot; push. Nothing is lost: it still
-          appears in Lumogis right away and rolls into your next morning brief.
+          security alerts and your reminders, including the email &quot;needs you&quot; push. Nothing is lost: it still
+          appears in Lumogis right away and rolls into your next morning message.
         </>
       }
     >

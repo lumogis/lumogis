@@ -43,7 +43,10 @@ _DETAIL: dict[str, str] = {
     "certificate_changed": (
         "The certificate has changed since you confirmed it. Confirm it again if you expected that."
     ),
-    "tls_failed": "The secure connection failed. Check the address and its certificate.",
+    "tls_failed": (
+        "The secure connection failed. Check the address and its certificate, "
+        "which may have expired."
+    ),
 }
 
 

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Proptagon Pty Ltd
 //
-// A share (`/capture?title=&text=&url=`: the "Save to Lumogis" browser button, and Android phones
-// that still have the app's old manifest) is shown on the notes page and, once
+// A share (`/capture#title=&text=&url=` from the "Save to Lumogis" browser button; the same after a
+// `?` from older buttons and Android phones that still have the app's old manifest) is shown on the notes page and, once
 // the member saves it, opens a new note in the editor, filled in. A shared link goes into the note's text on its own line; the `url` field is not written by new Web notes.
 
 /** Align with capture API caps (`CapturePatchRequest`). */
@@ -29,7 +29,7 @@ export function sanitizeShareTargetUrl(raw: string | null): string {
 }
 
 /**
- * The words a share opens a new note with, or `null` when the query holds none. Order: sanitise
+ * The words a share opens a new note with, or `null` when the address holds none. Order: sanitise
  * the URL; clamp the title; clamp the shared text to leave room for the URL when one will be
  * appended, then append it, so the result never exceeds 32 000 characters and the link is never cut.
  */

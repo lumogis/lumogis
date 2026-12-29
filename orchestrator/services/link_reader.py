@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 import re
 import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
 from typing import Literal
@@ -37,6 +38,7 @@ ReadReason = Literal[
     "error_page",
     "needs_javascript",
     "too_little_text",
+    "private_link",
 ]
 
 MAX_PAGE_BYTES = 5 * 1024 * 1024
@@ -110,14 +112,18 @@ def _extract(body: bytes, final_url: str) -> tuple[str, str | None, str | None, 
     )
 
 
-def read(url: str) -> LinkReadResult:
-    """Read the page behind ``url``. Never raises."""
+def read(url: str, *, stop_at: Callable[[str], bool] | None = None) -> LinkReadResult:
+    """Read the page behind ``url``. Never raises.
+
+    ``stop_at``: redirect targets not to open (see ``fetch_page``).
+    """
     try:
         fetched = fetch_page(
             url,
             max_bytes=MAX_PAGE_BYTES,
             deadline_seconds=FETCH_DEADLINE_SECONDS,
             require_global=True,
+            stop_at=stop_at,
         )
     except OutboundURLBlocked:
         return _not_read("refused")

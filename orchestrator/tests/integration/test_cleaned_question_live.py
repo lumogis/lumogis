@@ -81,7 +81,7 @@ class Saved:
             after_message_id=after,
             question=question,
             seed=[],
-            model="llama",
+            model="gemma-standard",
         )
         columns = {"content": text, "status": "complete", "route_path": "local", **columns}
         self.ms.execute(
@@ -183,7 +183,7 @@ def _document(saved, path, head):
         "VALUES (%s, 'lum1126', 'txt', %s) RETURNING id",
         (path, ME),
     )
-    return {"document_id": row["id"], "file_path": path, "chunk_index": 0}
+    return {"document_id": row["id"], "file_path": path, "chunk_index": 0, "snippet": head[:200]}
 
 
 def _searched(count):

@@ -29,6 +29,7 @@ const DATE_PRESETS: { value: DatePreset; label: string }[] = [
 const EVENT_CHIPS: { label: string; value: string }[] = [
   { label: "All", value: "" },
   { label: "Actions", value: "action.executed" },
+  { label: "Speakers", value: "house.speaker" },
   { label: "Privacy", value: "privacy.external_call.denied" },
   { label: "Invites", value: "auth.invite" },
   { label: "Credentials", value: "auth.credential" },

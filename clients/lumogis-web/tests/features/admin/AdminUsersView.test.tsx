@@ -845,7 +845,7 @@ describe("AdminUsersView — invite shared-access toggle (LUM-577)", () => {
     const userEv = userEvent.setup();
     await userEv.click(await screen.findByRole("button", { name: /^invite member$/i }));
     // Default is checked (allows shared) — uncheck it to withhold shared-scope access.
-    const toggle = screen.getByRole("checkbox", { name: /allow access to shared household memory/i });
+    const toggle = screen.getByRole("checkbox", { name: /can see family/i });
     expect(toggle).toBeChecked();
     await userEv.click(toggle);
     await userEv.click(screen.getByRole("button", { name: /generate invite link/i }));
@@ -862,7 +862,7 @@ describe("AdminUsersView — invite shared-access toggle (LUM-577)", () => {
     const userEv = userEvent.setup();
     await userEv.click(await screen.findByRole("button", { name: /^invite member$/i }));
     // Withhold shared access as a member first…
-    const toggle = screen.getByRole("checkbox", { name: /allow access to shared household memory/i });
+    const toggle = screen.getByRole("checkbox", { name: /can see family/i });
     await userEv.click(toggle);
     expect(toggle).not.toBeChecked();
     // …then switch the role to Admin: the toggle is forced on and disabled.

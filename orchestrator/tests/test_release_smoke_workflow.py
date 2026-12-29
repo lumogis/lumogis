@@ -9,7 +9,9 @@ substrings that a rewording would slip past.
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -18,7 +20,10 @@ yaml = pytest.importorskip("yaml")
 
 _ROOT = Path(__file__).resolve().parent.parent.parent
 _WF = _ROOT / ".github" / "workflows"
-GUARD = "github.repository == 'lumogis/lumogis' && github.ref == 'refs/heads/main'"
+GUARD = (
+    "github.repository == 'lumogis/lumogis' && (github.ref == 'refs/heads/main'"
+    " || github.ref == 'refs/heads/release-rehearsal')"
+)
 
 
 def _load(name: str) -> dict:
@@ -46,11 +51,10 @@ def _all_uses(doc: dict) -> list[str]:
 # ---------------------------------------------------------------- release-smoke.yml
 
 
-def test_smoke_jobs_guarded_on_repo_and_main():
+def test_smoke_jobs_guarded_on_repo_and_release_refs():
+    assert SMOKE["jobs"]["files"]["if"] == GUARD
     for name, job in SMOKE["jobs"].items():
-        cond = str(job.get("if", ""))
-        assert "github.repository == 'lumogis/lumogis'" in cond, name
-        assert "refs/heads/main" in cond, name
+        assert GUARD in str(job.get("if", "")), name
 
 
 def test_smoke_has_no_pr_triggers():
@@ -159,6 +163,7 @@ def test_release_assets_publishes_only_after_smoke():
     jobs = ASSETS["jobs"]
     assert set(jobs) == {"stage", "smoke", "publish"}
     assert jobs["publish"]["needs"] == ["stage", "smoke"]
+    assert jobs["stage"]["if"] == GUARD
     assert jobs["publish"]["if"] == GUARD
     assert jobs["smoke"]["if"] == GUARD
     for name, job in jobs.items():
@@ -245,3 +250,79 @@ def test_release_assets_uploads_files_artifact_named_for_smoke():
 def test_release_assets_checks_core_version_in_stage():
     names = [s.get("name") for s in _steps(ASSETS["jobs"]["stage"])]
     assert "Core reports the release version" in names
+
+
+# ---------------------------------------------------------------- rehearsal branch
+
+
+def _check_version(tmp_path: Path, script: str, branch: str, version: str, skip: str = ""):
+    """Run a workflow's real version check. Nothing is inherited but ``PATH``."""
+    git = tmp_path / "git"
+    git.write_text("#!/usr/bin/env bash\nprintf 'abc123\\trefs/tags/v0\\n'\n")
+    git.chmod(0o755)
+    doc, job, step = {
+        "assets": (ASSETS, "stage", "Validate inputs"),
+        "smoke": (SMOKE, "files", "Plan"),
+    }[script]
+    run = next(s for s in _steps(doc["jobs"][job]) if s.get("name") == step)["run"]
+    env = {
+        "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+        "GITHUB_REF": f"refs/heads/{branch}",
+        "GITHUB_SHA": "0123456789abcdef",
+        "GITHUB_REPOSITORY": "lumogis/lumogis",
+        "GITHUB_OUTPUT": str(tmp_path / "output"),
+        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+        "VERSION": version,
+        "WAIT_MINUTES": "90",
+        "SKIP_SMOKE_REASON": skip,
+        "SKIP_REASON": skip,
+        "FILES_ARTIFACT": f"release-files-{version}",
+        "REQUESTED_SUITES": "",
+    }
+    return subprocess.run(["bash", "-e", "-c", run], cwd=tmp_path, env=env, capture_output=True)
+
+
+@pytest.mark.parametrize("script", ["assets", "smoke"])
+@pytest.mark.parametrize(
+    "branch,version",
+    [
+        ("main", "1.2.3"),
+        ("main", "1.2.3-rc.1"),
+        ("main", "1.2.3-beta.1"),
+        ("release-rehearsal", "1.2.3-rc.1"),
+        ("release-rehearsal", "1.2.3-rc.12"),
+    ],
+)
+def test_versions_each_branch_accepts(tmp_path, script, branch, version):
+    done = _check_version(tmp_path, script, branch, version)
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+@pytest.mark.parametrize("script", ["assets", "smoke"])
+@pytest.mark.parametrize(
+    "version",
+    ["1.2.3", "1.2.3-beta.1", "1.2.3-rc", "1.2.3-rc.1.2", "1.2.3-rc.x"],
+)
+def test_only_rc_versions_from_the_rehearsal_branch(tmp_path, script, version):
+    done = _check_version(tmp_path, script, "release-rehearsal", version)
+    assert done.returncode == 1
+    assert b"::error::from release-rehearsal only" in done.stdout
+
+
+def test_a_skip_reason_does_not_let_a_stable_version_through(tmp_path):
+    done = _check_version(tmp_path, "smoke", "release-rehearsal", "1.2.3", skip="LUM-1 outage")
+    assert done.returncode == 1
+    assert b"::error::from release-rehearsal only" in done.stdout
+
+
+def test_tags_move_only_from_main():
+    publish = ASSETS["jobs"]["publish"]
+    steps = {s.get("name"): s for s in _steps(publish)}
+    for name in ("Move the release and X.Y tags", "Check the moved tags anonymously"):
+        cond = steps[name]["if"]
+        assert cond == (
+            "github.ref == 'refs/heads/main' && env.PRERELEASE == 'false' && env.NEWEST == 'true'"
+        ), name
+    run = steps["Publish the Release"]["run"]
+    prerelease = run.split('if [[ "$PRERELEASE" == "true" ]]; then')[1].split("elif")[0]
+    assert "--latest=false" in prerelease

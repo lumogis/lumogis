@@ -118,7 +118,14 @@ test.describe("LUM-853 chat empty-library state", () => {
     await loginWithSmokeCredentials(page);
     await page.goto("/chat");
 
-    await expect(page.getByRole("combobox", { name: "Model" })).toBeVisible({ timeout: 30_000 });
+    // LUM-1224: the slim test stack has no local model, and no online one is on, so the chip is
+    // the "No model available" link. A stack with a model (LUMOGIS_E2E_EXPECT_OLLAMA=1) shows
+    // the picker.
+    const chip =
+      process.env.LUMOGIS_E2E_EXPECT_OLLAMA === "1"
+        ? page.getByRole("combobox", { name: "Model" })
+        : page.getByRole("link", { name: /^No model available/ });
+    await expect(chip).toBeVisible({ timeout: 30_000 });
     // LUM-993: the one history line replaced the old "ephemeral" sentences.
     await expect(page.getByText("Chats are saved to your account. Open them on any device.")).toBeVisible();
     await expect(note(page)).toHaveCount(0);

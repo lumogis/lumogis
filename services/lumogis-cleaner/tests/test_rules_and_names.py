@@ -205,7 +205,10 @@ def _finder(name: str):
 
 def test_a_name_across_a_cut_is_one_item():
     name = "Ottilie Zimmerknecht"
-    text = "x" * (WINDOW - 8) + " " + name + " " + "y" * 900
+    # The space inside the name is the last one before the window's end: the cut falls there.
+    text = "x" * (WINDOW - 12) + " " + name + " " + "y" * 900
+    cut = windows(text)[0][2]
+    assert text.index(name) < cut < text.index(name) + len(name)
     detector = Detector(lambda t, lang: ([], []), _finder(name))
     items, _ = detector.detect(text, language="en", names=[], terms=[], deadline=Deadline(5))
     assert [text[i.start : i.end] for i in items] == [name]

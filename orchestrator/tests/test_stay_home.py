@@ -212,3 +212,28 @@ def test_everyday_words_are_not_health(text):
 )
 def test_health_words_stay_health(text):
     assert is_health(text)
+
+
+@pytest.mark.parametrize(
+    ("name", "reason"),
+    [
+        ("Payslip2026.pdf", "money_paper"),
+        ("PayslipMarch.pdf", "money_paper"),
+        ("BankStatement_March.pdf", "money_paper"),
+        ("PassportScan.pdf", "id_document"),
+        ("passport1.pdf", "id_document"),
+        ("DriversLicence.pdf", "id_document"),
+        # One word in the list, written with a capital in the middle: still read as one.
+        ("KontoAuszug.pdf", "money_paper"),
+        ("SteuerBescheid.pdf", "money_paper"),
+    ],
+)
+def test_a_file_name_written_as_one_word_is_read(name, reason):
+    assert stay_home_reason("", name=name, head="See attached.", health_allowed=True) == reason
+
+
+@pytest.mark.parametrize(
+    "name", ["letter.pdf", "Letter2.pdf", "MeetingNotes2026.pdf", "shoppingList.pdf", "IMG1.pdf"]
+)
+def test_an_ordinary_name_with_numbers_or_capitals_still_goes(name):
+    assert stay_home_reason("", name=name, head="See attached.", health_allowed=False) is None

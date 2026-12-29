@@ -1041,7 +1041,7 @@ class TestUpdateStart:
         assert not [c for c in fake.calls if _is_launch(c)]
 
     @pytest.mark.parametrize(
-        "name", ["a:b", "a,b", "a\nb", "a$b", "a'b", "a;b", "a`b", "ä"]
+        "name", ["a:b", "a,b", "a\nb", "a$b", "a'b", 'a"b', "a;b", "a`b"]
     )
     def test_rejects_unsafe_host_dir(self, client, tmp_path, monkeypatch, name):
         # Real directories, so only the whitelist can refuse them.
@@ -1068,6 +1068,18 @@ class TestUpdateStart:
 
     def test_accepts_a_folder_name_with_a_space(self, client, tmp_path, monkeypatch):
         root = tmp_path / "My Lumogis"
+        (root / ".lumogis-state").mkdir(parents=True)
+        monkeypatch.setenv("HOST_PROJECT_DIR", str(root))
+        monkeypatch.setattr(main, "_COMPOSE_PROJECT", "lumogis")
+        fake = _FakeRun(_launch_ok())
+        with patch("main.subprocess.run", fake):
+            resp = client.post("/update/start", json=_update_body(), headers=_auth_headers())
+        assert resp.json()["code"] == "started"
+        (launch,) = [c for c in fake.calls if _is_launch(c)]
+        assert f"{root}:{root}:ro" in launch
+
+    def test_accepts_a_windows_user_folder_with_an_umlaut(self, client, tmp_path, monkeypatch):
+        root = tmp_path / "run/desktop/mnt/host/c/Users/Jörg/Lumogis"
         (root / ".lumogis-state").mkdir(parents=True)
         monkeypatch.setenv("HOST_PROJECT_DIR", str(root))
         monkeypatch.setattr(main, "_COMPOSE_PROJECT", "lumogis")

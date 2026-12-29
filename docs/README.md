@@ -49,6 +49,9 @@
 - [`guides/what-lumogis-knows.md`](guides/what-lumogis-knows.md) — member guide to the **What Lumogis knows** page
 - [`guides/online-ai-cleaned.md`](guides/online-ai-cleaned.md) — asking an online AI with names and numbers hidden: what is hidden and what hiding can't do
 - [`guides/home-assistant.md`](guides/home-assistant.md) — connect Home Assistant and Frigate so chat can answer about your home
+- [`guides/reminders.md`](guides/reminders.md) — reminders from a page or a sentence in chat
+- [`guides/do-it-for-me.md`](guides/do-it-for-me.md): a reminder, list items or a note prepared in chat from a document or note
+- [`guides/deep-research.md`](guides/deep-research.md): a question researched on the web, answered with a report and its sources
 - [`security/security-audit-2026-11.md`](security/security-audit-2026-11.md) and [`security/pre-launch-audit-2026.md`](security/pre-launch-audit-2026.md) — security audits
 
 ## Testing (reference)

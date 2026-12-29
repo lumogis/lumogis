@@ -58,5 +58,17 @@
       "title": "Lumogis couldn't check what Assist can read",
       "description": "This Home Assistant release changed how exposed entities are read. Open Settings → Voice assistants → Expose and remove people, device trackers, camera, Voxprint and Bermuda sensors, and motion, occupancy and presence sensors yourself."
     }
+  },
+  "services": {
+    "save_automation": {
+      "name": "Save an automation",
+      "description": "Used by Lumogis when you press Save automation in its chat.",
+      "fields": {
+        "ticket": {
+          "name": "One-time number",
+          "description": "Given by Lumogis for one save."
+        }
+      }
+    }
   }
 }

@@ -120,6 +120,12 @@ const PAIRS: Array<[string, string, string, number]> = [
   ["focus ring on muted", "--ring", "--muted", AA_UI],
   ["focus ring on accent-soft", "--ring", "--lumogis-accent-soft", AA_UI],
   ["danger text on card", "--destructive", "--card", AA_TEXT],
+  // The map: each kind of entry against the land it stands on and the sea around it.
+  ...["person", "org", "project", "concept", "other"].flatMap((kind): Array<[string, string, string, number]> => [
+    [`map ${kind} on land`, `--lumogis-map-${kind}`, "--lumogis-map-land", AA_UI],
+    [`map ${kind} on sea`, `--lumogis-map-${kind}`, "--background", AA_UI],
+  ]),
+  ["map names on land", "--foreground", "--lumogis-map-land", AA_TEXT],
 ];
 
 function bg(theme: Record<string, string>, spec: string): string {

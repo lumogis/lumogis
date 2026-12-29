@@ -106,6 +106,7 @@ const ROUTE_REASON_TEXT: Record<string, string> = {
   local_only_policy: "The privacy level keeps this answer on this computer.",
   no_cloud_model: "No online model is set up.",
   privacy_fallback: "The privacy level chose a model on this computer.",
+  no_local_model: "There is no model on this computer.",
 };
 
 /**
@@ -181,9 +182,11 @@ export function worseState(a: LongChatState, b: LongChatState): LongChatState {
 }
 
 /**
- * True when an answer's steps show a write action that ran (LUM-1014). Asking the question
- * again may make Lumogis do it again, so regenerate, edit-and-resend and Retry ask first.
+ * True when an answer's steps show a write action that ran (LUM-1014), or one was started and
+ * never reported back (LUM-1191). Asking the question again may make Lumogis do it again, so
+ * regenerate, edit-and-resend and Retry ask first.
  */
-export function answerRanWrite(m: { steps?: readonly MessageStep[] | null }): boolean {
+export function answerRanWrite(m: { steps?: readonly MessageStep[] | null; actionStarted?: boolean }): boolean {
+  if (m.actionStarted === true) return true;
   return (m.steps ?? []).some((s) => s.write === true && s.ran !== false);
 }

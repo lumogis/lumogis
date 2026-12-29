@@ -77,6 +77,8 @@ class IngestResult(BaseModel):
     skipped: bool = False
     # No text was found and the file has no document.
     no_text: bool = False
+    # No document because all text, or part of a new file, was held back.
+    blocked: bool = False
     # LUM-281: paperless poller advances ``sources.poll_cursor`` only when True.
     advance_external_poll_cursor: bool = False
     # LUM-604: personal entity ids whose DOCUMENT relation was pruned on this

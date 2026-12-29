@@ -294,7 +294,7 @@ def _all_words(col: str, n: int) -> str:
 
 
 _A_COLS = """wc.conversation_id AS session_id, wc.title AS wc_title, wc.message_count,
-           wc.updated_at, wc.pinned_at, wc.current_leaf_id,
+           wc.updated_at, wc.pinned_at, wc.archived_at, wc.current_leaf_id,
            COALESCE(wc.last_message_at, wc.updated_at) AS activity,
            'personal' AS scope, wc.user_id,
            COALESCE(s.summary, '') AS summary, (s.session_id IS NOT NULL) AS has_session"""

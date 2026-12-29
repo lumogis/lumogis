@@ -261,6 +261,10 @@ class SessionsMemoryMetadataStore:
             self.execute(query.replace("RETURNING message_id", ""), params)
             return {"message_id": str(p[0])} if len(self.web_messages) > before else None
 
+        # has_archived_conversations: the mock holds no archived chats.
+        if q.startswith("SELECT EXISTS (SELECT 1 FROM web_conversations"):
+            return {"found": False}
+
         # LUM-994 — assert_writable_conversation_id's ownership probe on sessions.
         if q.startswith("SELECT user_id, scope, published_from FROM sessions"):
             row = self.sessions.get(str(p[0]))

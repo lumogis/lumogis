@@ -291,7 +291,11 @@ def resolve_local_fallback_model(user_id: str | None) -> str | None:
     default_raw = get_setting("default_model", store)
     if default_raw:
         default_raw = config.canonical_model_name(default_raw)
-    if default_raw and config.is_local_model(default_raw):
+    if (
+        default_raw
+        and not standard_model.is_unchosen(default_raw)
+        and config.is_local_model(default_raw)
+    ):
         if config.is_model_enabled(
             default_raw,
             user_id=user_id,
@@ -299,8 +303,8 @@ def resolve_local_fallback_model(user_id: str | None) -> str | None:
         ):
             return default_raw
 
-    for name in config.get_all_models_config():
-        if not config.is_local_model(name):
+    for name, cfg in config.get_all_models_config().items():
+        if standard_model.is_retired(cfg) or not config.is_local_model(name):
             continue
         if config.is_model_enabled(
             name,
@@ -308,10 +312,6 @@ def resolve_local_fallback_model(user_id: str | None) -> str | None:
             _privacy_blocks_remote=blocks,
         ):
             return name
-
-    standard = standard_model.current()
-    if config.is_local_model(standard):
-        return standard
     return None
 
 
@@ -350,8 +350,11 @@ def resolve_model_for_request(
     )
 
 
-def resolve_job_model(requested_model: str, user_id: str | None) -> str | None:
+def resolve_job_model(requested_model: str | None, user_id: str | None) -> str | None:
     """Background jobs: swap to local fallback or skip when unavailable."""
+    # A task without a model is skipped; it must never turn into another one.
+    if requested_model is None:
+        return None
     try:
         effective, meta = resolve_model_for_request(requested_model, user_id)
         if meta:
@@ -453,7 +456,8 @@ def set_health_may_go_online(user_id: str, allowed: bool) -> None:
     )
 
 
-def patch_me_privacy_mode(user_id: str, restriction: PrivacyUserRestriction) -> dict:
+def check_me_privacy_restriction(user_id: str, restriction: PrivacyUserRestriction) -> None:
+    """403 when the member may not choose ``restriction``. Saves nothing."""
     from fastapi import HTTPException
 
     pol = effective_privacy_mode(user_id)
@@ -465,6 +469,13 @@ def patch_me_privacy_mode(user_id: str, restriction: PrivacyUserRestriction) -> 
         # would loosen the member the day the household level rises (ADR).
         if h < lookups and pol.user_restriction is not PrivacyUserRestriction.INHERIT:
             raise HTTPException(status_code=403, detail="privacy_restriction_denied")
+    elif _RANK[_RESTRICTION_CAP[restriction]] > h:
+        raise HTTPException(status_code=403, detail="privacy_restriction_denied")
+
+
+def patch_me_privacy_mode(user_id: str, restriction: PrivacyUserRestriction) -> dict:
+    check_me_privacy_restriction(user_id, restriction)
+    if restriction == PrivacyUserRestriction.INHERIT:
         ms = config.get_metadata_store()
         # SCOPE-EXEMPT: caller-owned privacy preference row only. The row stays when it also
         # holds the member's health choice (LUM-1126).
@@ -479,10 +490,6 @@ def patch_me_privacy_mode(user_id: str, restriction: PrivacyUserRestriction) -> 
             (user_id,),
         )
         return get_me_privacy_mode(user_id)
-
-    level = _RESTRICTION_CAP[restriction]
-    if _RANK[level] > h:
-        raise HTTPException(status_code=403, detail="privacy_restriction_denied")
 
     # local_only, or another level that the household's own level permits.
     ms = config.get_metadata_store()

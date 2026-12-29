@@ -154,7 +154,12 @@ def test_ingest_file_clears_all_chunks_when_reingest_extracts_empty(
         document_chunk_point_id(user_id, path, 0),
         document_chunk_point_id(user_id, path, 1),
     ]
-    mock_ms.execute.assert_called_once()
+    written = [c.args[0].split() for c in mock_ms.execute.call_args_list]
+    # The names go before the new hash is stored, so a stop in between is repeated.
+    assert [w[:3] for w in written if "unread_files" not in w] == [
+        ["DELETE", "FROM", "entity_relations"],
+        ["UPDATE", "file_index", "SET"],
+    ]
 
 
 @patch("services.ingest.hooks.fire")

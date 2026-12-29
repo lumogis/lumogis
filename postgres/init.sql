@@ -177,6 +177,15 @@ CREATE TABLE IF NOT EXISTS entity_hidden (
     hidden_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     PRIMARY KEY (user_id, entity_key)
 );
+-- Where entries stand on a member's map (migration 142): user_id is the viewer.
+CREATE TABLE IF NOT EXISTS entity_map_places (
+    user_id   TEXT    NOT NULL,
+    entity_id UUID    NOT NULL REFERENCES entities(entity_id) ON DELETE CASCADE,
+    x         INTEGER NOT NULL,
+    y         INTEGER NOT NULL,
+    PRIMARY KEY (user_id, entity_id)
+);
+CREATE INDEX IF NOT EXISTS entity_map_places_entity_idx ON entity_map_places (entity_id);
 CREATE TABLE IF NOT EXISTS entity_deletions (
     entity_id         UUID        PRIMARY KEY,
     user_id           TEXT        NOT NULL DEFAULT 'default',

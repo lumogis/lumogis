@@ -363,7 +363,7 @@ def test_admin_diagnostics_tasks_default_config(client, monkeypatch) -> None:
         assert r["resolved_from"] == "default"
         # LUM-927: the temporal judge default resolves too. LUM-878: chat_cloud's empty
         # default is "the first usable online model" (the router picks it).
-        assert r["resolved_model"] == ("" if r["task"] == "chat_cloud" else "llama")
+        assert r["resolved_model"] == ("" if r["task"] == "chat_cloud" else "gemma-standard")
         assert r["default_skip_reason"] is None
 
 
@@ -371,15 +371,17 @@ def test_admin_diagnostics_tasks_reasons(client, monkeypatch) -> None:
     from tests._task_models_support import CLOUD
 
     _task_setup(
-        monkeypatch, models={"claude": dict(CLOUD)}, tasks={"email_classify": ["claude", "llama"]}
+        monkeypatch,
+        models={"claude": dict(CLOUD)},
+        tasks={"email_classify": ["claude", "gemma-standard"]},
     )
     body = _tasks_get(client, monkeypatch)
     row = next(r for r in body["tasks"] if r["task"] == "email_classify")
     assert row["configured"] == [
         {"model": "claude", "skip_reason": "not_on_box"},
-        {"model": "llama", "skip_reason": None},
+        {"model": "gemma-standard", "skip_reason": None},
     ]
-    assert row["resolved_model"] == "llama" and row["resolved_from"] == "list"
+    assert row["resolved_model"] == "gemma-standard" and row["resolved_from"] == "list"
 
 
 def test_admin_diagnostics_local_only_offbox_default_reads_null(client, monkeypatch) -> None:
@@ -392,7 +394,7 @@ def test_admin_diagnostics_local_only_offbox_default_reads_null(client, monkeypa
         assert by_task[name]["resolved_model"] is None
         assert by_task[name]["resolved_from"] == "default"
     for name in ("entity_extraction", "routine_weekly_review"):
-        assert by_task[name]["resolved_model"] == "llama"
+        assert by_task[name]["resolved_model"] == "gemma-standard"
 
 
 def test_admin_diagnostics_tasks_failure_degrades(client, monkeypatch) -> None:
@@ -415,7 +417,7 @@ def test_admin_diagnostics_temporal_judge_cloud_entry_reads_default(client, monk
     _task_setup(monkeypatch, models={"claude": dict(CLOUD)}, tasks={"temporal_judge": ["claude"]})
     row = next(r for r in _tasks_get(client, monkeypatch)["tasks"] if r["task"] == "temporal_judge")
     assert row["configured"] == [{"model": "claude", "skip_reason": "not_on_box"}]
-    assert row["resolved_model"] == "llama"
+    assert row["resolved_model"] == "gemma-standard"
     assert row["resolved_from"] == "default"
     assert row["default_skip_reason"] is None
 
@@ -427,22 +429,22 @@ def test_admin_diagnostics_temporal_judge_cloud_entry_reads_default(client, monk
         ({"email_classify": ["lan"]}, True, None),
         ({"email_classify": ["claude"]}, True, None),
         ({"email_classify": ["lan"]}, False, None),
-        ({"entity_extraction": ["claude", "llama"]}, True, None),
+        ({"entity_extraction": ["claude", "gemma-standard"]}, True, None),
         # LUM-983: the judge follows the on-box answer; literal values so the rows
         # fail on the old unchecked first-entry branch.
         ({"temporal_judge": ["lan"]}, True, "lan"),
-        ({"temporal_judge": ["lan"]}, False, "llama"),
+        ({"temporal_judge": ["lan"]}, False, "gemma-standard"),
     ],
 )
 def test_admin_diagnostics_email_rows_match_resolve_on_box_model(
     client, monkeypatch, tasks, on_box, want_judge
 ) -> None:
     from tests._task_models_support import CLOUD
-    from tests._task_models_support import LLAMA
+    from tests._task_models_support import GEMMA
 
     from services import task_models
 
-    lan = dict(LLAMA, base_url="http://gpu.lan:11434/ollama/v1")
+    lan = dict(GEMMA, base_url="http://gpu.lan:11434/ollama/v1")
     _task_setup(monkeypatch, models={"claude": dict(CLOUD), "lan": lan}, tasks=tasks)
     monkeypatch.setattr(task_models, "is_on_box_local", lambda name, **kw: on_box)
     by_task = {r["task"]: r for r in _tasks_get(client, monkeypatch, "admin-m")["tasks"]}
@@ -479,7 +481,7 @@ def test_admin_diagnostics_lists_ollama_once(client, monkeypatch) -> None:
     from services import admin_diagnostics
 
     rows, warns = admin_diagnostics._tasks_block("admin-o")
-    assert warns == [] and len(rows) == 14
+    assert warns == [] and len(rows) == 18
     assert len(calls) - before == 1
 
 
@@ -518,14 +520,16 @@ def test_admin_diagnostics_lists_structured_output_counts_per_task(client, monke
     so.reset_counts()
     try:
         for reply in ('{"summary": "SECRET-CONTENT"}', "not json"):
-            so.parse_structured(reply, SessionSummaryReply, task="session_summary", model="llama")
+            so.parse_structured(
+                reply, SessionSummaryReply, task="session_summary", model="gemma-standard"
+            )
         by_task = {r["task"]: r for r in _tasks_get(client, monkeypatch)["tasks"]}
     finally:
         so.reset_counts()
     rows = by_task["session_summary"]["structured_output"]
     assert [(r["model"], r["outcome"], r["count"]) for r in rows] == [
-        ("llama", "invalid_json", 1),
-        ("llama", "ok", 1),
+        ("gemma-standard", "invalid_json", 1),
+        ("gemma-standard", "ok", 1),
     ]
     assert set(rows[0]) == {
         "model",

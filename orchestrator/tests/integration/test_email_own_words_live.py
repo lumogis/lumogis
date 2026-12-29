@@ -60,7 +60,7 @@ class _Model:
 @pytest.fixture
 def model(monkeypatch):
     m = _Model()
-    monkeypatch.setattr(email_classifier, "require_local_model", lambda *a, **k: "llama")
+    monkeypatch.setattr(email_classifier, "require_local_model", lambda *a, **k: "gemma-standard")
     monkeypatch.setattr(config, "get_llm_provider", lambda *a, **k: m)
     return m
 

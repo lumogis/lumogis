@@ -33,7 +33,7 @@ const shell = vi.hoisted(() => ({
     state: "ready",
     flags: {
       email_connected: true, can_act: false, pending_approvals: 0, voice_available: false,
-      online_ai_allowed: false, knowledge_graph_on: true, web_search_available: false, feeds_on: true, paperless_on: true,
+      online_ai_allowed: false, knowledge_graph_on: true, web_search_available: false, calendar_on: true, feeds_on: true, paperless_on: true,
       mailbox_count: 1, account_label: "Anna",
     },
   } as unknown,
@@ -211,7 +211,7 @@ describe("Settings frame", () => {
       state: "ready",
       flags: {
         email_connected: false, can_act: false, pending_approvals: 0, voice_available: false,
-        online_ai_allowed: false, knowledge_graph_on: false, web_search_available: false, feeds_on: false, paperless_on: false,
+        online_ai_allowed: false, knowledge_graph_on: false, web_search_available: false, calendar_on: false, feeds_on: false, paperless_on: false,
         mailbox_count: 0, account_label: null,
       },
     };

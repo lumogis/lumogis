@@ -10,9 +10,11 @@ being spoken is never logged (only its length).
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 
+from ports.text_to_speech import AudioFormat
 from ports.text_to_speech import SpokenAudio
 from ports.text_to_speech import TtsModelMissing
 from ports.text_to_speech import TtsUnreachable
@@ -66,8 +68,41 @@ def _clean(text: str) -> str:
     return " ".join(kept.split())
 
 
-def speak_text(text: str, *, user_id: str) -> SpokenAudio:
-    """Validate ``text`` and synthesise it. Raises the ``Tts*`` errors above."""
+# Kokoro names a voice by language and gender ("af_heart"): the first letter is the language.
+_KOKORO_VOICE_RE = re.compile(r"^[abefhijpz][fm]_")
+_KOKORO_LANGUAGES = {
+    "a": "en",
+    "b": "en",
+    "e": "es",
+    "f": "fr",
+    "h": "hi",
+    "i": "it",
+    "j": "ja",
+    "p": "pt",
+    "z": "zh",
+}
+
+
+def voice_language() -> str | None:
+    """The language of the household voice, or ``None`` when its name doesn't say."""
+    try:
+        voice = app_config.get_tts_voice()
+    except RuntimeError:
+        return None
+    return _KOKORO_LANGUAGES[voice[0]] if _KOKORO_VOICE_RE.match(voice) else None
+
+
+def speak_text(
+    text: str,
+    *,
+    user_id: str,
+    audio_format: AudioFormat = "mp3",
+    gate_wait_sec: float | None = None,
+) -> SpokenAudio:
+    """Validate ``text`` and synthesise it. Raises the ``Tts*`` errors above.
+
+    ``gate_wait_sec`` shortens the wait for the voice's turn (never beyond ``TTS_TIMEOUT_SEC``).
+    """
     try:
         if app_config.get_tts_backend() == "none":
             raise TtsDisabled()
@@ -89,7 +124,8 @@ def speak_text(text: str, *, user_id: str) -> SpokenAudio:
         )
 
     started = time.monotonic()
-    if not _tts_gate.acquire(timeout=float(timeout)):
+    wait = float(timeout if gate_wait_sec is None else min(gate_wait_sec, timeout))
+    if not _tts_gate.acquire(timeout=wait):
         _log.warning("event=tts_queue_wait_slow")
         raise TtsProcessingError("The voice is busy. Try again in a moment.", "tts_busy")
     try:
@@ -106,7 +142,7 @@ def speak_text(text: str, *, user_id: str) -> SpokenAudio:
             ) from None
 
         try:
-            audio = adapter.speak(clean, user_id=user_id)
+            audio = adapter.speak(clean, user_id=user_id, audio_format=audio_format)
         except TtsModelMissing:
             from services import stt_model_readiness
 

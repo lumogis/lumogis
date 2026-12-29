@@ -12,10 +12,12 @@ from models.sessions import SessionEndPayload
 from services.batch_queue import register_batch_handler
 from services.entities import extract_entities
 from services.entities import store_entities
+from services.memory import session_summary_model
 from services.memory import store_session
 from services.memory import summarize_session
 
 from services import ollama_model_install
+from services import task_models
 
 _log = logging.getLogger(__name__)
 
@@ -140,6 +142,18 @@ def handle(*, user_id: str, payload: SessionEndPayload, job_id: int) -> None:
         # Another member's chat or summary, or a shared copy (LUM-1139). Ids only.
         _log.info(
             "session_end skipped: chat id not writable user_id=%s session_id=%s",
+            user_id,
+            payload.session_id,
+        )
+        return
+
+    if session_summary_model(user_id) is None:
+        if task_models.household_model_unseen():
+            # The queue retries: the household's model may be back.
+            raise RuntimeError("session_end: the household's model is not seen now")
+        # Nothing to write it with: store nothing, as chat_summary does. Ids only.
+        _log.info(
+            "session_end: no summary model for user_id=%s session_id=%s",
             user_id,
             payload.session_id,
         )

@@ -115,6 +115,8 @@ export type LoginAttemptResult =
 const AuthContext = createContext<AuthValue | null>(null);
 
 const ME_KEY = ["auth", "me"] as const;
+/** How long a sign-in waits for Core before it gives up and frees the form. */
+const LOGIN_TIMEOUT_MS = 30_000;
 
 export interface AuthProviderProps {
   children: ReactNode;
@@ -425,23 +427,39 @@ function AuthProviderCore({
   const login = useCallback<AuthValue["login"]>(
     async (email, password, keepSignedIn = true) => {
       const url = "/api/v1/auth/login";
-      const res = await fetch(url, {
-        method: "POST",
-        credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password, keep_signed_in: keepSignedIn }),
-      });
-      if (!res.ok) {
-        let detail = "login failed";
-        try {
-          const body = (await res.json()) as { detail?: unknown };
-          if (typeof body.detail === "string") detail = body.detail;
-        } catch {
-          /* keep default */
+      // A network that is down, silent or cut off mid-answer must not leave the form busy (LUM-1191).
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), LOGIN_TIMEOUT_MS);
+      let body: LoginResponse;
+      let accepted = false;
+      try {
+        const res = await fetch(url, {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email, password, keep_signed_in: keepSignedIn }),
+          signal: controller.signal,
+        });
+        if (!res.ok) {
+          let detail = "login failed";
+          try {
+            const refused = (await res.json()) as { detail?: unknown };
+            if (typeof refused.detail === "string") detail = refused.detail;
+          } catch {
+            /* keep default */
+          }
+          return { ok: false, status: res.status, detail };
         }
-        return { ok: false, status: res.status, detail };
+        accepted = true;
+        body = (await res.json()) as LoginResponse;
+      } catch {
+        // Core said yes, so its cookie may be set although the page says it failed: sign that
+        // session out before the cookie is used. The next good sign-in drops the mark.
+        if (accepted) markSignOutPending();
+        return { ok: false, status: 0, detail: "network" };
+      } finally {
+        clearTimeout(timer);
       }
-      const body = (await res.json()) as LoginResponse;
       markOwnSignIn();
       clearPendingSignOut(); // the new cookie replaced the one a pending sign-out was for
       if (pendingSignOutRef.current) await pendingSignOutRef.current;
@@ -638,14 +656,17 @@ function LoginForm({ onSubmit }: LoginFormProps): JSX.Element {
           setBusy(true);
           setError(null);
           setSignInOff(false);
-          const result = await onSubmit(email, password, keepSignedIn);
-          if (!result.ok) {
-            setError(humaniseLoginError(result.status, result.detail));
-            setSignInOff(
-              result.status === 503 && result.detail === AUTH_ERROR_LITERALS.LOGIN_DISABLED_DEV_MODE,
-            );
+          try {
+            const result = await onSubmit(email, password, keepSignedIn);
+            if (!result.ok) {
+              setError(humaniseLoginError(result.status, result.detail));
+              setSignInOff(
+                result.status === 503 && result.detail === AUTH_ERROR_LITERALS.LOGIN_DISABLED_DEV_MODE,
+              );
+            }
+          } finally {
+            setBusy(false);
           }
-          setBusy(false);
         }}
       >
         {flash !== null && (

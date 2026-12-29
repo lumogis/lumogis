@@ -5,7 +5,7 @@
 // worker in a real browser is covered by hand (see the pull request); here the two halves run on
 // fake-indexeddb.
 
-import { delMany, get, keys, set } from "idb-keyval";
+import { del, delMany, get, keys, set } from "idb-keyval";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -17,7 +17,7 @@ import {
   MAX_LOCAL_MEDIA_BYTES_TOTAL,
 } from "../../src/pwa/captureOutbox";
 import { listWaitingShares, refusedPhotosCopy, saveShare, whereIsShare } from "../../src/pwa/receiveShares";
-import { listShareIds, readShare, setShareOwner, storeShare } from "../../src/pwa/shareInbox";
+import { deleteShare, listShareIds, readShare, setShareOwner, storeShare } from "../../src/pwa/shareInbox";
 import { answerShare } from "../../src/pwa/swShare";
 
 const notifyInfo = vi.hoisted(() => vi.fn());
@@ -108,7 +108,7 @@ describe("the service worker's half", () => {
 });
 
 describe("the page's half", () => {
-  const save = async (id: string, owner = "alice"): Promise<void> => saveShare(id, owner);
+  const save = (id: string, owner = "alice"): ReturnType<typeof saveShare> => saveShare(id, owner);
   const waiting = async (owner: string): Promise<string[]> => (await listWaitingShares(owner)).map((s) => s.id);
 
   it("showing a share makes no note", async () => {
@@ -166,7 +166,7 @@ describe("the page's half", () => {
     expect(notifyInfo).toHaveBeenCalledWith(refusedPhotosCopy(1));
   });
 
-  it("photos beyond this device's room are left out, the words are kept", async () => {
+  const fillDevice = async (): Promise<void> => {
     await set(`${CAPTURE_NOTES_PREFIX}index`, ["full"]);
     await set(`${CAPTURE_NOTES_PREFIX}meta:full`, {
       v: 2,
@@ -177,10 +177,33 @@ describe("the page's half", () => {
       rev: 1,
       acked_rev: 0,
     });
+  };
+
+  it("photos beyond this device's room are left out, the words are kept", async () => {
+    await fillDevice();
     const id = await storeShare(form({ text: "words" }, [photo()]));
-    await save(id);
+    expect(await save(id)).toBe("saved");
     expect((await getDeviceNote(id, "alice"))!.attachments).toEqual([]);
     expect(notifyInfo).toHaveBeenCalledWith(refusedPhotosCopy(1));
+  });
+
+  it("a share with only photos waits while this device has no room, and is saved later", async () => {
+    await fillDevice();
+    const id = await storeShare(form({}, [photo()]));
+    expect(await save(id)).toBe("no_room");
+    expect(await getDeviceNote(id, "alice")).toBeFalsy();
+    expect(await waiting("alice")).toEqual([id]);
+    await del(`${CAPTURE_NOTES_PREFIX}meta:full`);
+    await set(`${CAPTURE_NOTES_PREFIX}index`, []);
+    expect(await save(id)).toBe("saved");
+    expect((await getDeviceNote(id, "alice"))!.attachments).toHaveLength(1);
+    expect(await save(id)).toBe("saved");
+  });
+
+  it("saving what another tab discarded reports it", async () => {
+    const id = await storeShare(form({ text: "x" }));
+    await deleteShare(id);
+    expect(await save(id)).toBe("gone");
   });
 
   it("an unknown id is reported as missing", async () => {

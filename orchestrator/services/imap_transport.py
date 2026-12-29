@@ -296,7 +296,7 @@ def _probe_client(client) -> ProbeResult:
             raw = status.get("MESSAGES")
         message_count = int(raw) if raw is not None else None
     except Exception as exc:  # partial probe: auth worked, INBOX status did not
-        _log.info("imap.probe.folder_status_failed msg=%s", str(exc)[:120])
+        _log.info("imap.probe.folder_status_failed type=%s", type(exc).__name__)
 
     caps: list[str] = []
     try:

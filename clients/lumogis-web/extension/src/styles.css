@@ -1,0 +1,8 @@
+/* The panel uses the web app's tokens and components; light and dark follow the system. */
+@import "../../src/design/ui.css";
+@source "./";
+@source "../../src/components/ui/button.tsx";
+@source "../../src/components/ui/input.tsx";
+@source "../../src/components/ui/label.tsx";
+@source "../../src/components/ui/textarea.tsx";
+@source "../../src/components/ui/switch.tsx";

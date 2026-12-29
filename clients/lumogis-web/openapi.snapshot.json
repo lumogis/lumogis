@@ -52,6 +52,85 @@
         "title": "AckOk",
         "type": "object"
       },
+      "ActiveResearch": {
+        "description": "A research run that is not finished, on the chat message it will answer.",
+        "properties": {
+          "done": {
+            "title": "Done",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "step": {
+            "enum": [
+              "waiting",
+              "planning",
+              "searching",
+              "reading",
+              "writing"
+            ],
+            "title": "Step",
+            "type": "string"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "step",
+          "done",
+          "total"
+        ],
+        "title": "ActiveResearch",
+        "type": "object"
+      },
+      "ActiveSearch": {
+        "description": "A search that is not finished, on the chat message it will answer.",
+        "properties": {
+          "done": {
+            "title": "Done",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "site": {
+            "enum": [
+              "facebook",
+              "ebay",
+              "gumtree"
+            ],
+            "title": "Site",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "waiting",
+              "running"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "state",
+          "site",
+          "done",
+          "total"
+        ],
+        "title": "ActiveSearch",
+        "type": "object"
+      },
       "AdminAppPart": {
         "properties": {
           "id": {
@@ -751,8 +830,15 @@
             "type": "array"
           },
           "default_model": {
-            "title": "Default Model",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Model"
           },
           "default_skip_reason": {
             "anyOf": [
@@ -2562,6 +2648,136 @@
         "title": "AuditReverseResponse",
         "type": "object"
       },
+      "Automation": {
+        "additionalProperties": false,
+        "properties": {
+          "actions": {
+            "items": {
+              "$ref": "#/components/schemas/LastingCall"
+            },
+            "maxItems": 10,
+            "minItems": 1,
+            "title": "Actions",
+            "type": "array"
+          },
+          "start": {
+            "discriminator": {
+              "mapping": {
+                "device": "#/components/schemas/DeviceStart",
+                "sunrise": "#/components/schemas/SunStart",
+                "sunset": "#/components/schemas/SunStart",
+                "time": "#/components/schemas/TimeStart"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TimeStart"
+              },
+              {
+                "$ref": "#/components/schemas/SunStart"
+              },
+              {
+                "$ref": "#/components/schemas/DeviceStart"
+              }
+            ],
+            "title": "Start"
+          },
+          "weekdays": {
+            "items": {
+              "enum": [
+                "mon",
+                "tue",
+                "wed",
+                "thu",
+                "fri",
+                "sat",
+                "sun"
+              ],
+              "type": "string"
+            },
+            "maxItems": 7,
+            "title": "Weekdays",
+            "type": "array"
+          }
+        },
+        "required": [
+          "start",
+          "actions"
+        ],
+        "title": "Automation",
+        "type": "object"
+      },
+      "AutomationLines": {
+        "additionalProperties": false,
+        "properties": {
+          "does": {
+            "items": {
+              "maxLength": 2000,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 10,
+            "minItems": 1,
+            "title": "Does",
+            "type": "array"
+          },
+          "when": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "When",
+            "type": "string"
+          }
+        },
+        "required": [
+          "when",
+          "does"
+        ],
+        "title": "AutomationLines",
+        "type": "object"
+      },
+      "AutomationProposal": {
+        "additionalProperties": false,
+        "description": "An automation for Home Assistant (ADR 454); ``lines`` are made by Core from the fields.",
+        "properties": {
+          "automation": {
+            "$ref": "#/components/schemas/Automation"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "const": "automation",
+            "title": "Kind",
+            "type": "string"
+          },
+          "lines": {
+            "$ref": "#/components/schemas/AutomationLines"
+          },
+          "source": {
+            "$ref": "#/components/schemas/ProposalSource"
+          },
+          "state": {
+            "default": "open",
+            "enum": [
+              "open",
+              "done"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "source",
+          "id",
+          "automation",
+          "lines"
+        ],
+        "title": "AutomationProposal",
+        "type": "object"
+      },
       "BackupCoverageItem": {
         "description": "One line of \"what the DR backup covers\" (LUM-892). A fixed list built by Core.",
         "properties": {
@@ -3077,6 +3293,41 @@
         "title": "BouncesResponse",
         "type": "object"
       },
+      "BrowserStatus": {
+        "properties": {
+          "api": {
+            "default": 1,
+            "title": "Api",
+            "type": "integer"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "model_tested": {
+            "title": "Model Tested",
+            "type": "boolean"
+          },
+          "searches": {
+            "default": true,
+            "title": "Searches",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "model",
+          "model_tested"
+        ],
+        "title": "BrowserStatus",
+        "type": "object"
+      },
       "BulkCandidateRequest": {
         "properties": {
           "refs": {
@@ -3208,6 +3459,280 @@
           "signal_id"
         ],
         "title": "BulkTriageResult",
+        "type": "object"
+      },
+      "CalendarCheckRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "access": {
+            "discriminator": {
+              "mapping": {
+                "link": "#/components/schemas/CalendarLink",
+                "login": "#/components/schemas/CalendarLogin"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CalendarLink"
+              },
+              {
+                "$ref": "#/components/schemas/CalendarLogin"
+              }
+            ],
+            "title": "Access"
+          }
+        },
+        "required": [
+          "access"
+        ],
+        "title": "CalendarCheckRequest",
+        "type": "object"
+      },
+      "CalendarCheckResponse": {
+        "properties": {
+          "error": {
+            "anyOf": [
+              {
+                "enum": [
+                  "credential",
+                  "link_gone",
+                  "not_a_calendar",
+                  "address_refused",
+                  "network",
+                  "too_large",
+                  "poll_failed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set when ok is false.",
+            "title": "Error"
+          },
+          "events": {
+            "description": "At most five appointments of the next 14 days, soonest first.",
+            "items": {
+              "$ref": "#/components/schemas/CalendarEventPreview"
+            },
+            "title": "Events",
+            "type": "array"
+          },
+          "names": {
+            "description": "What the calendars call themselves; may be empty.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Names",
+            "type": "array"
+          },
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "unencrypted": {
+            "default": false,
+            "description": "A server on the internet, asked over plain http: others on the way can read the calendar and what opens it.",
+            "title": "Unencrypted",
+            "type": "boolean"
+          },
+          "unreadable": {
+            "title": "Unreadable",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ok",
+          "error",
+          "names",
+          "events",
+          "unreadable"
+        ],
+        "title": "CalendarCheckResponse",
+        "type": "object"
+      },
+      "CalendarCreateRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "access": {
+            "discriminator": {
+              "mapping": {
+                "link": "#/components/schemas/CalendarLink",
+                "login": "#/components/schemas/CalendarLogin"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CalendarLink"
+              },
+              {
+                "$ref": "#/components/schemas/CalendarLogin"
+              }
+            ],
+            "title": "Access"
+          },
+          "name": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "replaces": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "One of the member's calendars that gets this link or login. It keeps its name and events.",
+            "title": "Replaces"
+          }
+        },
+        "required": [
+          "access",
+          "name"
+        ],
+        "title": "CalendarCreateRequest",
+        "type": "object"
+      },
+      "CalendarCreated": {
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "replaced": {
+            "description": "A calendar the member already had got the new link or login.",
+            "title": "Replaced",
+            "type": "boolean"
+          },
+          "source_id": {
+            "format": "uuid",
+            "title": "Source Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_id",
+          "name",
+          "replaced"
+        ],
+        "title": "CalendarCreated",
+        "type": "object"
+      },
+      "CalendarEventPreview": {
+        "properties": {
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "when": {
+            "title": "When",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "when"
+        ],
+        "title": "CalendarEventPreview",
+        "type": "object"
+      },
+      "CalendarLink": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "link",
+            "title": "Kind",
+            "type": "string"
+          },
+          "link": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Link",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "link"
+        ],
+        "title": "CalendarLink",
+        "type": "object"
+      },
+      "CalendarLogin": {
+        "additionalProperties": false,
+        "properties": {
+          "base_url": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Base Url",
+            "type": "string"
+          },
+          "kind": {
+            "const": "login",
+            "title": "Kind",
+            "type": "string"
+          },
+          "password": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Password",
+            "type": "string"
+          },
+          "username": {
+            "maxLength": 320,
+            "minLength": 1,
+            "title": "Username",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "base_url",
+          "username",
+          "password"
+        ],
+        "title": "CalendarLogin",
+        "type": "object"
+      },
+      "CameraEventLink": {
+        "description": "``url`` is null when only the server itself can open Frigate's address.",
+        "properties": {
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          }
+        },
+        "title": "CameraEventLink",
+        "type": "object"
+      },
+      "CameraEventRequest": {
+        "additionalProperties": false,
+        "description": "Which camera event. In the body, never the URL: access logs keep URLs.",
+        "properties": {
+          "event_id": {
+            "title": "Event Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event_id"
+        ],
+        "title": "CameraEventRequest",
         "type": "object"
       },
       "CandidateGroup": {
@@ -4598,6 +5123,17 @@
             "description": "Retired. A request that sets it is refused with 422 document_chat_removed; attach the document with POST /api/v1/chat/attachments/library and send its attachment id instead.",
             "title": "Document Id"
           },
+          "history_from_home": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "History From Home"
+          },
           "messages": {
             "items": {
               "$ref": "#/components/schemas/ChatMessageDTO"
@@ -4637,6 +5173,11 @@
             ],
             "title": "Replaces Message Id"
           },
+          "research": {
+            "default": false,
+            "title": "Research",
+            "type": "boolean"
+          },
           "route_hint": {
             "anyOf": [
               {
@@ -4648,6 +5189,11 @@
               }
             ],
             "title": "Route Hint"
+          },
+          "stay_home": {
+            "default": false,
+            "title": "Stay Home",
+            "type": "boolean"
           },
           "stream": {
             "default": true,
@@ -4869,7 +5415,8 @@
                 "local_only_policy",
                 "no_cloud_model",
                 "privacy_fallback",
-                "approved_cleaned"
+                "approved_cleaned",
+                "no_local_model"
               ],
               "type": "string"
             },
@@ -5192,7 +5739,7 @@
         "type": "object"
       },
       "CleanedQuestionResponse": {
-        "description": "``ready`` with a preview, or ``stays_home`` with a reason and nothing sent.",
+        "description": "``ready`` with a preview, ``stays_home`` with a reason, or ``core_command``.",
         "properties": {
           "left_out": {
             "items": {
@@ -5238,7 +5785,8 @@
           "state": {
             "enum": [
               "ready",
-              "stays_home"
+              "stays_home",
+              "core_command"
             ],
             "title": "State",
             "type": "string"
@@ -6032,6 +6580,11 @@
       },
       "ConversationDetail": {
         "properties": {
+          "archived": {
+            "default": false,
+            "title": "Archived",
+            "type": "boolean"
+          },
           "can_share": {
             "default": true,
             "title": "Can Share",
@@ -6173,6 +6726,11 @@
             "title": "Conversations",
             "type": "array"
           },
+          "has_archived": {
+            "default": false,
+            "title": "Has Archived",
+            "type": "boolean"
+          },
           "next_cursor": {
             "anyOf": [
               {
@@ -6253,6 +6811,20 @@
             ],
             "title": "Entity Refs"
           },
+          "fact_refs": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/FactRefDTO"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fact Refs"
+          },
           "message_id": {
             "title": "Message Id",
             "type": "string"
@@ -6267,6 +6839,39 @@
               }
             ],
             "title": "Model"
+          },
+          "proposal": {
+            "anyOf": [
+              {
+                "discriminator": {
+                  "mapping": {
+                    "automation": "#/components/schemas/AutomationProposal",
+                    "list": "#/components/schemas/ListProposal",
+                    "note": "#/components/schemas/NoteProposal",
+                    "reminder": "#/components/schemas/ReminderProposal"
+                  },
+                  "propertyName": "kind"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/ReminderProposal"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ListProposal"
+                  },
+                  {
+                    "$ref": "#/components/schemas/NoteProposal"
+                  },
+                  {
+                    "$ref": "#/components/schemas/AutomationProposal"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proposal"
           },
           "rating": {
             "anyOf": [
@@ -6284,6 +6889,16 @@
             "description": "The caller's own rating of this answer. Set only by GET /conversations/{id} (and routes that return that detail); null on every other response that carries messages, such as append-message.",
             "title": "Rating"
           },
+          "research": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ActiveResearch"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "role": {
             "enum": [
               "user",
@@ -6297,6 +6912,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/ChatRouteDTO"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "search": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ActiveSearch"
               },
               {
                 "type": "null"
@@ -6460,6 +7085,17 @@
       "ConversationPatchRequest": {
         "additionalProperties": false,
         "properties": {
+          "archived": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archived"
+          },
           "model": {
             "anyOf": [
               {
@@ -6511,6 +7147,11 @@
       "ConversationSearchHit": {
         "description": "A chat list row plus where it matched.",
         "properties": {
+          "archived": {
+            "default": false,
+            "title": "Archived",
+            "type": "boolean"
+          },
           "can_share": {
             "default": true,
             "title": "Can Share",
@@ -6730,6 +7371,11 @@
       "ConversationSummary": {
         "description": "One row of the chat list.\n\n``ended_at`` means \"last activity\" (LUM-994): ``last_message_at`` for any chat\nwith saved messages, the summary's ``updated_at`` for summary-only and\nhousehold-shared rows. Never ``web_conversations.updated_at``, which the\n``set_updated_at`` trigger bumps on every rename, model change and\n``mark_summarised``. The name is kept: the Web groups the list by it.",
         "properties": {
+          "archived": {
+            "default": false,
+            "title": "Archived",
+            "type": "boolean"
+          },
           "can_share": {
             "default": true,
             "title": "Can Share",
@@ -7157,6 +7803,48 @@
           "represent_both_line"
         ],
         "title": "DetectedConflict",
+        "type": "object"
+      },
+      "DeviceStart": {
+        "additionalProperties": false,
+        "properties": {
+          "entity_id": {
+            "maxLength": 255,
+            "pattern": "^[a-z0-9_]+\\.[a-z0-9_]+$",
+            "title": "Entity Id",
+            "type": "string"
+          },
+          "for_minutes": {
+            "maximum": 1440.0,
+            "minimum": 0.0,
+            "title": "For Minutes",
+            "type": "integer"
+          },
+          "kind": {
+            "const": "device",
+            "title": "Kind",
+            "type": "string"
+          },
+          "to": {
+            "enum": [
+              "on",
+              "off",
+              "open",
+              "closed",
+              "locked",
+              "unlocked"
+            ],
+            "title": "To",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "entity_id",
+          "to",
+          "for_minutes"
+        ],
+        "title": "DeviceStart",
         "type": "object"
       },
       "DiscardResponse": {
@@ -9506,6 +10194,320 @@
         "title": "ExportRequest",
         "type": "object"
       },
+      "Fact": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "mine": {
+            "title": "Mine",
+            "type": "boolean"
+          },
+          "said_at": {
+            "format": "date-time",
+            "title": "Said At",
+            "type": "string"
+          },
+          "shared": {
+            "title": "Shared",
+            "type": "boolean"
+          },
+          "shared_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shared By"
+          },
+          "source": {
+            "$ref": "#/components/schemas/FactSource"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "text",
+          "mine",
+          "shared",
+          "source",
+          "said_at",
+          "updated_at"
+        ],
+        "title": "Fact",
+        "type": "object"
+      },
+      "FactCreate": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "text"
+        ],
+        "title": "FactCreate",
+        "type": "object"
+      },
+      "FactKeep": {
+        "additionalProperties": false,
+        "properties": {
+          "text": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text"
+          }
+        },
+        "title": "FactKeep",
+        "type": "object"
+      },
+      "FactLimits": {
+        "properties": {
+          "facts": {
+            "default": 300,
+            "title": "Facts",
+            "type": "integer"
+          },
+          "text": {
+            "default": 300,
+            "title": "Text",
+            "type": "integer"
+          }
+        },
+        "title": "FactLimits",
+        "type": "object"
+      },
+      "FactOffer": {
+        "properties": {
+          "conversation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conversation Id"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "said_at": {
+            "format": "date-time",
+            "title": "Said At",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "required": [
+          "id",
+          "text",
+          "said_at"
+        ],
+        "title": "FactOffer",
+        "type": "object"
+      },
+      "FactOffersResponse": {
+        "properties": {
+          "offers": {
+            "items": {
+              "$ref": "#/components/schemas/FactOffer"
+            },
+            "title": "Offers",
+            "type": "array"
+          }
+        },
+        "required": [
+          "offers"
+        ],
+        "title": "FactOffersResponse",
+        "type": "object"
+      },
+      "FactPatch": {
+        "additionalProperties": false,
+        "properties": {
+          "shared": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shared"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text"
+          }
+        },
+        "title": "FactPatch",
+        "type": "object"
+      },
+      "FactRefDTO": {
+        "description": "A fact an answer used, as the reader may see it now.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "mine": {
+            "title": "Mine",
+            "type": "boolean"
+          },
+          "shared_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shared By"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "text",
+          "mine"
+        ],
+        "title": "FactRefDTO",
+        "type": "object"
+      },
+      "FactSource": {
+        "properties": {
+          "conversation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conversation Id"
+          },
+          "kind": {
+            "enum": [
+              "told",
+              "noticed",
+              "typed"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "FactSource",
+        "type": "object"
+      },
+      "FactsResponse": {
+        "properties": {
+          "can_notice": {
+            "title": "Can Notice",
+            "type": "boolean"
+          },
+          "facts": {
+            "items": {
+              "$ref": "#/components/schemas/Fact"
+            },
+            "title": "Facts",
+            "type": "array"
+          },
+          "limits": {
+            "$ref": "#/components/schemas/FactLimits"
+          },
+          "offers": {
+            "items": {
+              "$ref": "#/components/schemas/FactOffer"
+            },
+            "title": "Offers",
+            "type": "array"
+          }
+        },
+        "required": [
+          "facts",
+          "offers",
+          "can_notice",
+          "limits"
+        ],
+        "title": "FactsResponse",
+        "type": "object"
+      },
       "FamilyFolderOwner": {
         "properties": {
           "exists": {
@@ -9695,6 +10697,7 @@
               "folder_missing",
               "only_me_missing",
               "removals_held",
+              "folder_empty",
               "scanning",
               "off",
               "ok"
@@ -10030,6 +11033,61 @@
           "total"
         ],
         "title": "FiledAttachmentsResponse",
+        "type": "object"
+      },
+      "FoundOffer": {
+        "additionalProperties": false,
+        "properties": {
+          "links": {
+            "items": {
+              "maxLength": 2000,
+              "type": "string"
+            },
+            "maxItems": 50,
+            "title": "Links",
+            "type": "array"
+          },
+          "price": {
+            "anyOf": [
+              {
+                "maximum": 1000000000.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price"
+          },
+          "price_text": {
+            "maxLength": 1000,
+            "title": "Price Text",
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 1000,
+            "title": "Title",
+            "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "pattern": "^[a-z_]+$",
+              "type": "string"
+            },
+            "maxItems": 20,
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "title",
+          "price_text",
+          "price",
+          "links",
+          "warnings"
+        ],
+        "title": "FoundOffer",
         "type": "object"
       },
       "FrigatePublic": {
@@ -10374,6 +11432,112 @@
         "title": "HomeAssistantPut",
         "type": "object"
       },
+      "HomeAssistantSpeech": {
+        "description": "Talk's use of Home Assistant's speech recognition (LUM-1216).",
+        "properties": {
+          "assistant": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assistant"
+          },
+          "enabled": {
+            "default": false,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "language": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ready",
+                  "none",
+                  "online_only",
+                  "remote",
+                  "unreadable",
+                  "paused",
+                  "stt_off",
+                  "other_language"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State"
+          }
+        },
+        "title": "HomeAssistantSpeech",
+        "type": "object"
+      },
+      "HouseListOut": {
+        "properties": {
+          "can_add": {
+            "title": "Can Add",
+            "type": "boolean"
+          },
+          "can_tick": {
+            "title": "Can Tick",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "The Home Assistant entity id, for example todo.shopping_list.",
+            "title": "Id",
+            "type": "string"
+          },
+          "items": {
+            "description": "Open items first, then ticked ones.",
+            "items": {
+              "$ref": "#/components/schemas/ListItemOut"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "more": {
+            "description": "How many items are left out of ``items``.",
+            "minimum": 0.0,
+            "title": "More",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "readable": {
+            "description": "False when Home Assistant refused this list's items.",
+            "title": "Readable",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "can_add",
+          "can_tick",
+          "readable",
+          "items",
+          "more"
+        ],
+        "title": "HouseListOut",
+        "type": "object"
+      },
       "HousePublic": {
         "properties": {
           "frigate": {
@@ -10422,6 +11586,9 @@
             "default": false,
             "title": "Speakers Need Sign In",
             "type": "boolean"
+          },
+          "speech": {
+            "$ref": "#/components/schemas/HomeAssistantSpeech"
           }
         },
         "required": [
@@ -11958,6 +13125,90 @@
         "title": "KgSettingsUpsertRequest",
         "type": "object"
       },
+      "KnowledgeMapResponse": {
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/MapEntry"
+            },
+            "title": "Entries",
+            "type": "array"
+          },
+          "entries_total": {
+            "title": "Entries Total",
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/MapItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "items_total": {
+            "title": "Items Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "entries",
+          "items",
+          "entries_total",
+          "items_total"
+        ],
+        "title": "KnowledgeMapResponse",
+        "type": "object"
+      },
+      "LastingCall": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "number"
+                }
+              ]
+            },
+            "maxProperties": 2,
+            "title": "Data",
+            "type": "object"
+          },
+          "domain": {
+            "maxLength": 64,
+            "pattern": "^[a-z0-9_]+$",
+            "title": "Domain",
+            "type": "string"
+          },
+          "entity_ids": {
+            "items": {
+              "maxLength": 255,
+              "pattern": "^[a-z0-9_]+\\.[a-z0-9_]+$",
+              "type": "string"
+            },
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Entity Ids",
+            "type": "array"
+          },
+          "service": {
+            "maxLength": 64,
+            "pattern": "^[a-z0-9_]+$",
+            "title": "Service",
+            "type": "string"
+          }
+        },
+        "required": [
+          "domain",
+          "service",
+          "entity_ids"
+        ],
+        "title": "LastingCall",
+        "type": "object"
+      },
       "LikeMail": {
         "additionalProperties": false,
         "properties": {
@@ -12053,6 +13304,190 @@
         "title": "LikeResponse",
         "type": "object"
       },
+      "ListItemAddRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "text": {
+            "maxLength": 2000,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "title": "ListItemAddRequest",
+        "type": "object"
+      },
+      "ListItemAddResponse": {
+        "properties": {
+          "result": {
+            "enum": [
+              "added",
+              "already_there"
+            ],
+            "title": "Result",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "ListItemAddResponse",
+        "type": "object"
+      },
+      "ListItemDoneRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "done": {
+            "title": "Done",
+            "type": "boolean"
+          },
+          "uid": {
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Uid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "uid",
+          "done"
+        ],
+        "title": "ListItemDoneRequest",
+        "type": "object"
+      },
+      "ListItemDoneResponse": {
+        "properties": {
+          "result": {
+            "const": "ok",
+            "default": "ok",
+            "title": "Result",
+            "type": "string"
+          }
+        },
+        "title": "ListItemDoneResponse",
+        "type": "object"
+      },
+      "ListItemOut": {
+        "properties": {
+          "done": {
+            "title": "Done",
+            "type": "boolean"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "uid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Home Assistant's id; an item without one can't be ticked.",
+            "title": "Uid"
+          }
+        },
+        "required": [
+          "uid",
+          "text",
+          "done"
+        ],
+        "title": "ListItemOut",
+        "type": "object"
+      },
+      "ListProposal": {
+        "properties": {
+          "items": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 30,
+            "title": "Items",
+            "type": "array"
+          },
+          "kind": {
+            "const": "list",
+            "title": "Kind",
+            "type": "string"
+          },
+          "left_out": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Left Out",
+            "type": "array"
+          },
+          "list_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "List Id"
+          },
+          "lists": {
+            "items": {
+              "$ref": "#/components/schemas/ProposalList"
+            },
+            "title": "Lists",
+            "type": "array"
+          },
+          "maybe": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 30,
+            "title": "Maybe",
+            "type": "array"
+          },
+          "source": {
+            "$ref": "#/components/schemas/ProposalSource"
+          },
+          "state": {
+            "default": "open",
+            "enum": [
+              "open",
+              "done"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "source",
+          "list_id",
+          "lists",
+          "items",
+          "left_out"
+        ],
+        "title": "ListProposal",
+        "type": "object"
+      },
+      "ListsResponse": {
+        "properties": {
+          "lists": {
+            "items": {
+              "$ref": "#/components/schemas/HouseListOut"
+            },
+            "title": "Lists",
+            "type": "array"
+          }
+        },
+        "required": [
+          "lists"
+        ],
+        "title": "ListsResponse",
+        "type": "object"
+      },
       "LoginRequest": {
         "properties": {
           "email": {
@@ -12106,6 +13541,160 @@
           "user"
         ],
         "title": "LoginResponse",
+        "type": "object"
+      },
+      "MapEntry": {
+        "properties": {
+          "aliases": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Aliases",
+            "type": "array"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "person",
+              "org",
+              "project",
+              "concept",
+              "other"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "x": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "X"
+          },
+          "y": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Y"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "kind"
+        ],
+        "title": "MapEntry",
+        "type": "object"
+      },
+      "MapItem": {
+        "properties": {
+          "entries": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Entries",
+            "type": "array"
+          },
+          "kind": {
+            "enum": [
+              "document",
+              "chat",
+              "note"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "read_at": {
+            "format": "date-time",
+            "title": "Read At",
+            "type": "string"
+          },
+          "ref_id": {
+            "title": "Ref Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "ref_id",
+          "title",
+          "read_at",
+          "entries"
+        ],
+        "title": "MapItem",
+        "type": "object"
+      },
+      "MapPlace": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "x": {
+            "maximum": 1000000.0,
+            "minimum": -1000000.0,
+            "title": "X",
+            "type": "integer"
+          },
+          "y": {
+            "maximum": 1000000.0,
+            "minimum": -1000000.0,
+            "title": "Y",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "x",
+          "y"
+        ],
+        "title": "MapPlace",
+        "type": "object"
+      },
+      "MapPlacesRequest": {
+        "additionalProperties": false,
+        "description": "``PUT /api/v1/kg/map/places``. ``replace`` forgets the caller's places first.",
+        "properties": {
+          "places": {
+            "items": {
+              "$ref": "#/components/schemas/MapPlace"
+            },
+            "maxItems": 3000,
+            "title": "Places",
+            "type": "array"
+          },
+          "replace": {
+            "default": false,
+            "title": "Replace",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "places"
+        ],
+        "title": "MapPlacesRequest",
         "type": "object"
       },
       "McpTokenAdminView": {
@@ -12816,6 +14405,11 @@
             "description": "The signed-in user's display label (display name, else email local part); null when unknown.",
             "title": "Account Label"
           },
+          "calendar_on": {
+            "description": "The user has at least one calendar.",
+            "title": "Calendar On",
+            "type": "boolean"
+          },
           "can_act": {
             "description": "Lumogis can act for the user: a mailbox with sending on, a healthy capability tool with a write scope, or an item already waiting.",
             "title": "Can Act",
@@ -12831,6 +14425,21 @@
             "title": "Email Connected",
             "type": "boolean"
           },
+          "family_with": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Names of the other people who can see Family. Empty when the user cannot see Family or nobody else can; null when the names could not be read.",
+            "title": "Family With"
+          },
           "feeds_on": {
             "description": "The user has at least one feed or web-page (rss/page) source.",
             "title": "Feeds On",
@@ -12844,6 +14453,11 @@
           "knowledge_graph_on": {
             "description": "The knowledge graph is enabled.",
             "title": "Knowledge Graph On",
+            "type": "boolean"
+          },
+          "lists_available": {
+            "description": "Home Assistant is connected, so there are shared lists (LUM-1198).",
+            "title": "Lists Available",
             "type": "boolean"
           },
           "mailbox_count": {
@@ -12867,6 +14481,11 @@
             "minimum": 0.0,
             "title": "Pending Approvals",
             "type": "integer"
+          },
+          "research_available": {
+            "description": "Web search is on for this member and a tested model at home can do deep research, so the chat can offer it (LUM-48).",
+            "title": "Research Available",
+            "type": "boolean"
           },
           "speaker_linked": {
             "default": false,
@@ -12894,11 +14513,15 @@
           "online_ai_allowed",
           "knowledge_graph_on",
           "web_search_available",
+          "research_available",
           "feeds_on",
+          "calendar_on",
           "paperless_on",
           "connected_apps_on",
           "mailbox_count",
-          "account_label"
+          "family_with",
+          "account_label",
+          "lists_available"
         ],
         "title": "MeShellState",
         "type": "object"
@@ -13174,21 +14797,61 @@
         "additionalProperties": false,
         "properties": {
           "about_you": {
-            "default": "",
-            "maxLength": 1000,
-            "title": "About You",
-            "type": "string"
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "About You"
           },
           "answer_style": {
-            "default": "",
-            "maxLength": 1000,
-            "title": "Answer Style",
-            "type": "string"
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answer Style"
           },
           "enabled": {
-            "default": true,
-            "title": "Enabled",
-            "type": "boolean"
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled"
+          },
+          "notice_facts": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notice Facts"
+          },
+          "use_facts": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Use Facts"
           }
         },
         "title": "MemberInstructionsPut",
@@ -13215,6 +14878,10 @@
           "limits": {
             "$ref": "#/components/schemas/MemberInstructionsLimits"
           },
+          "notice_facts": {
+            "title": "Notice Facts",
+            "type": "boolean"
+          },
           "updated_at": {
             "anyOf": [
               {
@@ -13226,12 +14893,18 @@
               }
             ],
             "title": "Updated At"
+          },
+          "use_facts": {
+            "title": "Use Facts",
+            "type": "boolean"
           }
         },
         "required": [
           "about_you",
           "answer_style",
           "enabled",
+          "use_facts",
+          "notice_facts",
           "active",
           "limits",
           "updated_at"
@@ -13447,6 +15120,42 @@
         "title": "MessageAttachmentDTO",
         "type": "object"
       },
+      "MessageProposalRequest": {
+        "additionalProperties": false,
+        "description": "What the member did with an answer's card (LUM-1212).",
+        "properties": {
+          "state": {
+            "enum": [
+              "done",
+              "declined"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "title": "MessageProposalRequest",
+        "type": "object"
+      },
+      "MessageProposalResponse": {
+        "properties": {
+          "state": {
+            "enum": [
+              "done",
+              "declined"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "title": "MessageProposalResponse",
+        "type": "object"
+      },
       "MessageRatingRequest": {
         "additionalProperties": false,
         "description": "``PUT /conversations/{id}/messages/{mid}/rating`` (LUM-1047).",
@@ -13489,7 +15198,7 @@
         "type": "object"
       },
       "MessageStep": {
-        "description": "One thing an answer did: documents searched, a tool called, or the web searched\n(LUM-1013, LUM-56).\n\nThe same shape is sent over SSE, saved in ``web_messages.steps`` and returned here.\nNever carries tool arguments or results. A web step carries the query Core sent.",
+        "description": "One thing an answer did: documents searched, a tool called, or the web searched\n(LUM-1013, LUM-56).\n\nThe same shape is sent over SSE, saved in ``web_messages.steps`` and returned here.\nNever carries tool arguments or results. A web step carries the query Core sent; a house\ntimeline step names up to four camera events whose pictures the page may show.",
         "properties": {
           "count": {
             "anyOf": [
@@ -13520,6 +15229,21 @@
             "default": false,
             "title": "Needs Approval",
             "type": "boolean"
+          },
+          "pictures": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/StepPicture"
+                },
+                "maxItems": 4,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pictures"
           },
           "query": {
             "anyOf": [
@@ -13580,7 +15304,8 @@
                   "enum": [
                     "mcp:read",
                     "mcp:write",
-                    "capture:write"
+                    "capture:write",
+                    "browser:read"
                   ],
                   "type": "string"
                 },
@@ -13672,6 +15397,11 @@
           "provider": {
             "title": "Provider",
             "type": "string"
+          },
+          "retired": {
+            "default": false,
+            "title": "Retired",
+            "type": "boolean"
           },
           "subscription": {
             "default": false,
@@ -13805,6 +15535,11 @@
             "title": "Auto Can Go Online",
             "type": "boolean"
           },
+          "auto_online_only": {
+            "default": false,
+            "title": "Auto Online Only",
+            "type": "boolean"
+          },
           "cleaned_models": {
             "items": {
               "type": "string"
@@ -13828,7 +15563,7 @@
             "anyOf": [
               {
                 "enum": [
-                  "small",
+                  "none",
                   "slow"
                 ],
                 "type": "string"
@@ -14132,6 +15867,54 @@
         "title": "NoteLearnResponse",
         "type": "object"
       },
+      "NoteProposal": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "const": "note",
+            "title": "Kind",
+            "type": "string"
+          },
+          "lines_dropped": {
+            "title": "Lines Dropped",
+            "type": "integer"
+          },
+          "source": {
+            "$ref": "#/components/schemas/ProposalSource"
+          },
+          "state": {
+            "default": "open",
+            "enum": [
+              "open",
+              "done"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 80,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "source",
+          "id",
+          "title",
+          "text",
+          "lines_dropped"
+        ],
+        "title": "NoteProposal",
+        "type": "object"
+      },
       "NotificationPreferenceCell": {
         "properties": {
           "channel": {
@@ -14365,7 +16148,8 @@
           "speaker_request",
           "speaker_answered_you",
           "speaker_wrong_person",
-          "speaker_token_ended"
+          "speaker_token_ended",
+          "reminder_due"
         ],
         "title": "NotificationType",
         "type": "string"
@@ -14558,6 +16342,73 @@
           "expires_in"
         ],
         "title": "OAuthDeviceStartResponse",
+        "type": "object"
+      },
+      "OfferFields": {
+        "properties": {
+          "already_sold": {
+            "title": "Already Sold",
+            "type": "boolean"
+          },
+          "asks_payment_elsewhere": {
+            "title": "Asks Payment Elsewhere",
+            "type": "boolean"
+          },
+          "fits_wish": {
+            "title": "Fits Wish",
+            "type": "boolean"
+          },
+          "kind": {
+            "enum": [
+              "for_sale",
+              "wanted",
+              "rental",
+              "parts_only"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "text_aimed_at_assistants": {
+            "title": "Text Aimed At Assistants",
+            "type": "boolean"
+          },
+          "total_price": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Price"
+          },
+          "what_is_offered": {
+            "title": "What Is Offered",
+            "type": "string"
+          },
+          "works": {
+            "enum": [
+              "yes",
+              "small_repair",
+              "no",
+              "not_said"
+            ],
+            "title": "Works",
+            "type": "string"
+          }
+        },
+        "required": [
+          "what_is_offered",
+          "kind",
+          "already_sold",
+          "works",
+          "total_price",
+          "fits_wish",
+          "asks_payment_elsewhere",
+          "text_aimed_at_assistants"
+        ],
+        "title": "OfferFields",
         "type": "object"
       },
       "OlderNotesAnswer": {
@@ -16149,6 +18000,76 @@
         "title": "ProposalExecuteWireResponse",
         "type": "object"
       },
+      "ProposalList": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "ProposalList",
+        "type": "object"
+      },
+      "ProposalSource": {
+        "properties": {
+          "capture_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Capture Id"
+          },
+          "document_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document Id"
+          },
+          "kind": {
+            "enum": [
+              "document",
+              "note",
+              "chat",
+              "message"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "quote": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Quote",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "title"
+        ],
+        "title": "ProposalSource",
+        "type": "object"
+      },
       "ProviderInfoModel": {
         "additionalProperties": false,
         "properties": {
@@ -16332,6 +18253,35 @@
           "quote"
         ],
         "title": "QuoteResponse",
+        "type": "object"
+      },
+      "ReadOfferRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "text": {
+            "maxLength": 8000,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 300,
+            "title": "Title",
+            "type": "string"
+          },
+          "wish": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Wish",
+            "type": "string"
+          }
+        },
+        "required": [
+          "wish",
+          "title",
+          "text"
+        ],
+        "title": "ReadOfferRequest",
         "type": "object"
       },
       "ReadRequest": {
@@ -16955,6 +18905,353 @@
         "title": "ReingestRequest",
         "type": "object"
       },
+      "ReminderCreate": {
+        "additionalProperties": false,
+        "properties": {
+          "date": {
+            "format": "date",
+            "title": "Date",
+            "type": "string"
+          },
+          "every": {
+            "default": 1,
+            "maximum": 52.0,
+            "minimum": 1.0,
+            "title": "Every",
+            "type": "integer"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "repeat": {
+            "default": "none",
+            "enum": [
+              "none",
+              "day",
+              "week",
+              "month",
+              "year"
+            ],
+            "title": "Repeat",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "time": {
+            "format": "time",
+            "title": "Time",
+            "type": "string"
+          },
+          "timezone": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timezone"
+          },
+          "weekdays": {
+            "items": {
+              "enum": [
+                "mon",
+                "tue",
+                "wed",
+                "thu",
+                "fri",
+                "sat",
+                "sun"
+              ],
+              "type": "string"
+            },
+            "maxItems": 7,
+            "title": "Weekdays",
+            "type": "array"
+          }
+        },
+        "required": [
+          "text",
+          "date",
+          "time",
+          "id"
+        ],
+        "title": "ReminderCreate",
+        "type": "object"
+      },
+      "ReminderFields": {
+        "additionalProperties": false,
+        "properties": {
+          "date": {
+            "format": "date",
+            "title": "Date",
+            "type": "string"
+          },
+          "every": {
+            "default": 1,
+            "maximum": 52.0,
+            "minimum": 1.0,
+            "title": "Every",
+            "type": "integer"
+          },
+          "repeat": {
+            "default": "none",
+            "enum": [
+              "none",
+              "day",
+              "week",
+              "month",
+              "year"
+            ],
+            "title": "Repeat",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "time": {
+            "format": "time",
+            "title": "Time",
+            "type": "string"
+          },
+          "timezone": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timezone"
+          },
+          "weekdays": {
+            "items": {
+              "enum": [
+                "mon",
+                "tue",
+                "wed",
+                "thu",
+                "fri",
+                "sat",
+                "sun"
+              ],
+              "type": "string"
+            },
+            "maxItems": 7,
+            "title": "Weekdays",
+            "type": "array"
+          }
+        },
+        "required": [
+          "text",
+          "date",
+          "time"
+        ],
+        "title": "ReminderFields",
+        "type": "object"
+      },
+      "ReminderOut": {
+        "properties": {
+          "date": {
+            "format": "date",
+            "title": "Date",
+            "type": "string"
+          },
+          "due_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Due At"
+          },
+          "every": {
+            "title": "Every",
+            "type": "integer"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "repeat": {
+            "enum": [
+              "none",
+              "day",
+              "week",
+              "month",
+              "year"
+            ],
+            "title": "Repeat",
+            "type": "string"
+          },
+          "rings_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rings At"
+          },
+          "snoozed_until": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Snoozed Until"
+          },
+          "state": {
+            "enum": [
+              "due",
+              "coming_up",
+              "paused"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "time": {
+            "title": "Time",
+            "type": "string"
+          },
+          "timezone": {
+            "title": "Timezone",
+            "type": "string"
+          },
+          "weekdays": {
+            "items": {
+              "enum": [
+                "mon",
+                "tue",
+                "wed",
+                "thu",
+                "fri",
+                "sat",
+                "sun"
+              ],
+              "type": "string"
+            },
+            "title": "Weekdays",
+            "type": "array"
+          },
+          "when": {
+            "title": "When",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "text",
+          "date",
+          "time",
+          "repeat",
+          "every",
+          "weekdays",
+          "timezone",
+          "state",
+          "when",
+          "rings_at",
+          "due_at",
+          "snoozed_until"
+        ],
+        "title": "ReminderOut",
+        "type": "object"
+      },
+      "ReminderProposal": {
+        "properties": {
+          "draft": {
+            "additionalProperties": true,
+            "title": "Draft",
+            "type": "object"
+          },
+          "kind": {
+            "const": "reminder",
+            "title": "Kind",
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/ProposalSource"
+          },
+          "state": {
+            "default": "open",
+            "enum": [
+              "open",
+              "done"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "source",
+          "draft"
+        ],
+        "title": "ReminderProposal",
+        "type": "object"
+      },
+      "RemindersResponse": {
+        "properties": {
+          "can_ring": {
+            "title": "Can Ring",
+            "type": "boolean"
+          },
+          "coming_up": {
+            "items": {
+              "$ref": "#/components/schemas/ReminderOut"
+            },
+            "title": "Coming Up",
+            "type": "array"
+          },
+          "due": {
+            "items": {
+              "$ref": "#/components/schemas/ReminderOut"
+            },
+            "title": "Due",
+            "type": "array"
+          },
+          "paused": {
+            "items": {
+              "$ref": "#/components/schemas/ReminderOut"
+            },
+            "title": "Paused",
+            "type": "array"
+          }
+        },
+        "required": [
+          "due",
+          "coming_up",
+          "paused",
+          "can_ring"
+        ],
+        "title": "RemindersResponse",
+        "type": "object"
+      },
       "RemoveNameRuleRequest": {
         "additionalProperties": false,
         "properties": {
@@ -17530,6 +19827,47 @@
         "title": "SaidSender",
         "type": "object"
       },
+      "SaveAutomationRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "automation": {
+            "$ref": "#/components/schemas/Automation"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "lines": {
+            "$ref": "#/components/schemas/AutomationLines"
+          }
+        },
+        "required": [
+          "id",
+          "automation",
+          "lines"
+        ],
+        "title": "SaveAutomationRequest",
+        "type": "object"
+      },
+      "SaveAutomationResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "result": {
+            "enum": [
+              "saved",
+              "already"
+            ],
+            "title": "Result",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "SaveAutomationResponse",
+        "type": "object"
+      },
       "SaveRequest": {
         "additionalProperties": false,
         "properties": {
@@ -17591,6 +19929,80 @@
           "category"
         ],
         "title": "SavedRule",
+        "type": "object"
+      },
+      "SearchAliveRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "done": {
+            "maximum": 12.0,
+            "minimum": 0.0,
+            "title": "Done",
+            "type": "integer"
+          },
+          "total": {
+            "maximum": 12.0,
+            "minimum": 0.0,
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "done",
+          "total"
+        ],
+        "title": "SearchAliveRequest",
+        "type": "object"
+      },
+      "SearchAliveResponse": {
+        "properties": {
+          "go_on": {
+            "title": "Go On",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "go_on"
+        ],
+        "title": "SearchAliveResponse",
+        "type": "object"
+      },
+      "SearchResultRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "ending": {
+            "maxLength": 40,
+            "pattern": "^[a-z_]+$",
+            "title": "Ending",
+            "type": "string"
+          },
+          "left_out": {
+            "maxProperties": 20,
+            "patternProperties": {
+              "^[a-z_]+$": {
+                "maximum": 1000.0,
+                "minimum": 1.0,
+                "type": "integer"
+              }
+            },
+            "title": "Left Out",
+            "type": "object"
+          },
+          "offers": {
+            "items": {
+              "$ref": "#/components/schemas/FoundOffer"
+            },
+            "maxItems": 12,
+            "title": "Offers",
+            "type": "array"
+          }
+        },
+        "required": [
+          "ending",
+          "offers",
+          "left_out"
+        ],
+        "title": "SearchResultRequest",
         "type": "object"
       },
       "SectionSummary": {
@@ -18309,10 +20721,22 @@
             "title": "Needs Setup",
             "type": "boolean"
           },
-          "small_model": {
-            "default": false,
-            "title": "Small Model",
-            "type": "boolean"
+          "no_local_model": {
+            "anyOf": [
+              {
+                "enum": [
+                  "memory",
+                  "no_card",
+                  "ollama_elsewhere",
+                  "operator"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "No Local Model"
           }
         },
         "required": [
@@ -18465,6 +20889,25 @@
           "signature"
         ],
         "title": "SignatureOut",
+        "type": "object"
+      },
+      "SnoozeRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "snooze_for": {
+            "enum": [
+              "ten_minutes",
+              "one_hour",
+              "tomorrow"
+            ],
+            "title": "Snooze For",
+            "type": "string"
+          }
+        },
+        "required": [
+          "snooze_for"
+        ],
+        "title": "SnoozeRequest",
         "type": "object"
       },
       "SourceModeUpdate": {
@@ -19332,6 +21775,24 @@
         "title": "SpeakerPut",
         "type": "object"
       },
+      "SpeakerRequestDevice": {
+        "properties": {
+          "change": {
+            "title": "Change",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "change"
+        ],
+        "title": "SpeakerRequestDevice",
+        "type": "object"
+      },
       "SpeakerRequestOpen": {
         "description": "A request waiting for a yes: where to go and until when, never what was asked.",
         "properties": {
@@ -19369,6 +21830,13 @@
             "format": "date-time",
             "title": "Created At",
             "type": "string"
+          },
+          "devices": {
+            "items": {
+              "$ref": "#/components/schemas/SpeakerRequestDevice"
+            },
+            "title": "Devices",
+            "type": "array"
           },
           "expires_at": {
             "format": "date-time",
@@ -19931,12 +22399,16 @@
         "additionalProperties": false,
         "properties": {
           "model_id": {
-            "enum": [
-              "gemma-standard",
-              "llama"
+            "anyOf": [
+              {
+                "const": "gemma-standard",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
             ],
-            "title": "Model Id",
-            "type": "string"
+            "title": "Model Id"
           }
         },
         "required": [
@@ -19964,6 +22436,17 @@
             ],
             "title": "Chat Default Label"
           },
+          "chat_local_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chat Local Label"
+          },
           "check_reason": {
             "enum": [
               "ok",
@@ -19986,8 +22469,15 @@
             "title": "Gemma Installed"
           },
           "label": {
-            "title": "Label",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
           },
           "memory_bytes": {
             "anyOf": [
@@ -20001,14 +22491,21 @@
             "title": "Memory Bytes"
           },
           "model_id": {
-            "title": "Model Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Id"
           },
           "notice": {
             "anyOf": [
               {
                 "enum": [
-                  "small",
+                  "none",
                   "slow"
                 ],
                 "type": "string"
@@ -20050,17 +22547,6 @@
             ],
             "title": "Reason"
           },
-          "small_installed": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Small Installed"
-          },
           "source": {
             "anyOf": [
               {
@@ -20080,11 +22566,40 @@
           }
         },
         "required": [
-          "model_id",
-          "label",
           "check_reason"
         ],
         "title": "StandardModelStatus",
+        "type": "object"
+      },
+      "StepPicture": {
+        "description": "One camera event an answer mentions: never a picture, an address or a sign-in.",
+        "properties": {
+          "at": {
+            "title": "At",
+            "type": "number"
+          },
+          "caption": {
+            "maxLength": 200,
+            "title": "Caption",
+            "type": "string"
+          },
+          "event_id": {
+            "maxLength": 64,
+            "title": "Event Id",
+            "type": "string"
+          },
+          "person": {
+            "title": "Person",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "event_id",
+          "caption",
+          "person",
+          "at"
+        ],
+        "title": "StepPicture",
         "type": "object"
       },
       "StopEntityRequest": {
@@ -20283,6 +22798,31 @@
         "title": "SuggestionsResponse",
         "type": "object"
       },
+      "SunStart": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "sunset",
+              "sunrise"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "offset_minutes": {
+            "maximum": 180.0,
+            "minimum": -180.0,
+            "title": "Offset Minutes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "offset_minutes"
+        ],
+        "title": "SunStart",
+        "type": "object"
+      },
       "SystemMailPublic": {
         "additionalProperties": false,
         "description": "Admin-facing view of the system mailer. Never carries the password.\n\nA dedicated model rather than ``InstanceSystemConnectorCredentialPublic``:\nthat projection sets ``extra=\"forbid\"`` and carries **zero** payload fields\nby design (it describes any system credential row without revealing its\nshape), so it cannot express host/port/from_addr — the things this page\nexists to show.",
@@ -20460,6 +23000,93 @@
         "title": "SystemMailTestResponse",
         "type": "object"
       },
+      "TakeSearchRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "busy": {
+            "default": false,
+            "title": "Busy",
+            "type": "boolean"
+          },
+          "sites": {
+            "items": {
+              "enum": [
+                "facebook",
+                "ebay",
+                "gumtree"
+              ],
+              "type": "string"
+            },
+            "maxItems": 3,
+            "title": "Sites",
+            "type": "array"
+          }
+        },
+        "required": [
+          "sites"
+        ],
+        "title": "TakeSearchRequest",
+        "type": "object"
+      },
+      "TakeSearchResponse": {
+        "properties": {
+          "search": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TakenSearch"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "search"
+        ],
+        "title": "TakeSearchResponse",
+        "type": "object"
+      },
+      "TakenSearch": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "max_price": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Price"
+          },
+          "site": {
+            "enum": [
+              "facebook",
+              "ebay",
+              "gumtree"
+            ],
+            "title": "Site",
+            "type": "string"
+          },
+          "words": {
+            "title": "Words",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "site",
+          "words",
+          "max_price"
+        ],
+        "title": "TakenSearch",
+        "type": "object"
+      },
       "TaxonomyPatch": {
         "additionalProperties": false,
         "properties": {
@@ -20519,6 +23146,243 @@
           "end"
         ],
         "title": "TextSpan",
+        "type": "object"
+      },
+      "TimeStart": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$",
+            "title": "At",
+            "type": "string"
+          },
+          "kind": {
+            "const": "time",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "at"
+        ],
+        "title": "TimeStart",
+        "type": "object"
+      },
+      "TodayAppointment": {
+        "properties": {
+          "all_day": {
+            "title": "All Day",
+            "type": "boolean"
+          },
+          "location": {
+            "title": "Location",
+            "type": "string"
+          },
+          "time": {
+            "title": "Time",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "time",
+          "title",
+          "location",
+          "all_day"
+        ],
+        "title": "TodayAppointment",
+        "type": "object"
+      },
+      "TodayAppointmentsResponse": {
+        "properties": {
+          "connected": {
+            "title": "Connected",
+            "type": "boolean"
+          },
+          "incomplete": {
+            "title": "Incomplete",
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/TodayAppointment"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "connected",
+          "incomplete",
+          "items"
+        ],
+        "title": "TodayAppointmentsResponse",
+        "type": "object"
+      },
+      "TodayEmail": {
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/TodayEmailItem"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "count",
+          "items"
+        ],
+        "title": "TodayEmail",
+        "type": "object"
+      },
+      "TodayEmailItem": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "sender": {
+            "title": "Sender",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "when": {
+            "title": "When",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "sender",
+          "when"
+        ],
+        "title": "TodayEmailItem",
+        "type": "object"
+      },
+      "TodayHouseResponse": {
+        "properties": {
+          "connected": {
+            "title": "Connected",
+            "type": "boolean"
+          },
+          "incomplete": {
+            "title": "Incomplete",
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/TodayNeed"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "connected",
+          "incomplete",
+          "items"
+        ],
+        "title": "TodayHouseResponse",
+        "type": "object"
+      },
+      "TodayNeed": {
+        "properties": {
+          "kind": {
+            "enum": [
+              "alert",
+              "open",
+              "bins",
+              "battery",
+              "offline"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "room": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Room"
+          },
+          "since": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Since"
+          },
+          "words": {
+            "title": "Words",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "name",
+          "words",
+          "room",
+          "since"
+        ],
+        "title": "TodayNeed",
+        "type": "object"
+      },
+      "TodayResponse": {
+        "properties": {
+          "date": {
+            "format": "date",
+            "title": "Date",
+            "type": "string"
+          },
+          "email": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TodayEmail"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reminders": {
+            "items": {
+              "$ref": "#/components/schemas/ReminderOut"
+            },
+            "title": "Reminders",
+            "type": "array"
+          }
+        },
+        "required": [
+          "date",
+          "reminders",
+          "email"
+        ],
+        "title": "TodayResponse",
         "type": "object"
       },
       "TranscriptionSegment": {
@@ -20673,6 +23537,95 @@
           "rules"
         ],
         "title": "UndoStepResponse",
+        "type": "object"
+      },
+      "UnreadFile": {
+        "description": "A file Lumogis looked at but has no document for.",
+        "properties": {
+          "area": {
+            "enum": [
+              "upload",
+              "library",
+              "inbox",
+              "quarantine"
+            ],
+            "title": "Area",
+            "type": "string"
+          },
+          "can_delete": {
+            "title": "Can Delete",
+            "type": "boolean"
+          },
+          "folder": {
+            "title": "Folder",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "noted_at": {
+            "format": "date-time",
+            "title": "Noted At",
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "too_large",
+              "no_text",
+              "blocked",
+              "unreadable"
+            ],
+            "title": "Reason",
+            "type": "string"
+          },
+          "size_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Size Bytes"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "folder",
+          "area",
+          "reason",
+          "noted_at",
+          "can_delete"
+        ],
+        "title": "UnreadFile",
+        "type": "object"
+      },
+      "UnreadFileListResponse": {
+        "properties": {
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/UnreadFile"
+            },
+            "title": "Files",
+            "type": "array"
+          },
+          "has_more": {
+            "default": false,
+            "title": "Has More",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "files"
+        ],
+        "title": "UnreadFileListResponse",
         "type": "object"
       },
       "UnsubscribeJobProgress": {
@@ -22474,6 +25427,47 @@
         ]
       }
     },
+    "/api/v1/admin/house/home-assistant/speech": {
+      "put": {
+        "operationId": "put_home_assistant_speech_api_v1_admin_house_home_assistant_speech_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnabledPut"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HousePublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Put Home Assistant Speech",
+        "tags": [
+          "admin-house"
+        ]
+      }
+    },
     "/api/v1/admin/house/home-assistant/test": {
       "post": {
         "description": "Always 200: the verdict carries a failure. Makes no request when off or not set up.",
@@ -23475,7 +26469,7 @@
     },
     "/api/v1/admin/ollama/standard": {
       "put": {
-        "description": "Make an installed model the home's standard local model.",
+        "description": "Make the installed model the home's standard local model, or (null) stop using it.",
         "operationId": "ollama_standard_v1_api_v1_admin_ollama_standard_put",
         "requestBody": {
           "content": {
@@ -26865,6 +29859,250 @@
         ]
       }
     },
+    "/api/v1/browser/read-offer": {
+      "post": {
+        "operationId": "read_offer_api_v1_browser_read_offer_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReadOfferRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OfferFields"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Read Offer",
+        "tags": [
+          "v1",
+          "browser"
+        ]
+      }
+    },
+    "/api/v1/browser/searches/take": {
+      "post": {
+        "operationId": "take_search_api_v1_browser_searches_take_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TakeSearchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TakeSearchResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Take Search",
+        "tags": [
+          "v1",
+          "browser"
+        ]
+      }
+    },
+    "/api/v1/browser/searches/{search_id}/alive": {
+      "post": {
+        "operationId": "search_alive_api_v1_browser_searches__search_id__alive_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "search_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Search Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SearchAliveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchAliveResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Search Alive",
+        "tags": [
+          "v1",
+          "browser"
+        ]
+      }
+    },
+    "/api/v1/browser/searches/{search_id}/result": {
+      "post": {
+        "operationId": "search_result_api_v1_browser_searches__search_id__result_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "search_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Search Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SearchResultRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Search Result",
+        "tags": [
+          "v1",
+          "browser"
+        ]
+      }
+    },
+    "/api/v1/browser/searches/{search_id}/stop": {
+      "post": {
+        "operationId": "stop_search_api_v1_browser_searches__search_id__stop_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "search_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Search Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Stop Search",
+        "tags": [
+          "v1",
+          "browser"
+        ]
+      }
+    },
+    "/api/v1/browser/status": {
+      "get": {
+        "operationId": "browser_status_api_v1_browser_status_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Browser Status",
+        "tags": [
+          "v1",
+          "browser"
+        ]
+      }
+    },
     "/api/v1/captures": {
       "get": {
         "description": "Return summary rows for the authenticated user's captures.\n\nOrdered pinned first, then newest edit (``updated_at DESC``), with or\nwithout ``q``. Use ``limit`` / ``offset`` for pagination (plan §12.4).\n``status`` (repeatable) restricts the set. ``q`` matches part of a word, any\ncase, taken literally; search results are not ranked.",
@@ -28321,6 +31559,16 @@
               ],
               "title": "Project Id"
             }
+          },
+          {
+            "in": "query",
+            "name": "archived",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Archived",
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -28838,6 +32086,69 @@
         ]
       }
     },
+    "/api/v1/conversations/{conversation_id}/messages/{message_id}/proposal": {
+      "put": {
+        "description": "Remember that the member carried out or declined an answer's card (LUM-1212).",
+        "operationId": "set_proposal_state_api_v1_conversations__conversation_id__messages__message_id__proposal_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversation_id",
+            "required": true,
+            "schema": {
+              "title": "Conversation Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "message_id",
+            "required": true,
+            "schema": {
+              "title": "Message Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MessageProposalRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageProposalResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Set Proposal State",
+        "tags": [
+          "v1",
+          "v1-conversations"
+        ]
+      }
+    },
     "/api/v1/conversations/{conversation_id}/messages/{message_id}/rating": {
       "delete": {
         "description": "Remove the caller's rating of an answer; 204 even when there was none (LUM-1047).",
@@ -29145,6 +32456,92 @@
         ]
       }
     },
+    "/api/v1/documents/unread": {
+      "get": {
+        "description": "The member's files Lumogis has no document for, each with its reason.",
+        "operationId": "list_unread_files_api_v1_documents_unread_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 200,
+              "maximum": 10000,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnreadFileListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Unread Files",
+        "tags": [
+          "v1",
+          "v1-documents"
+        ]
+      }
+    },
+    "/api/v1/documents/unread/{entry_id}": {
+      "delete": {
+        "description": "Delete the member's own upload that gave no document.",
+        "operationId": "delete_unread_file_api_v1_documents_unread__entry_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "entry_id",
+            "required": true,
+            "schema": {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "title": "Entry Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Unread File",
+        "tags": [
+          "v1",
+          "v1-documents"
+        ]
+      }
+    },
     "/api/v1/documents/{document_id}": {
       "delete": {
         "operationId": "delete_document_api_v1_documents__document_id__delete",
@@ -29223,6 +32620,43 @@
           }
         },
         "summary": "Get Document",
+        "tags": [
+          "v1",
+          "v1-documents"
+        ]
+      }
+    },
+    "/api/v1/documents/{document_id}/download": {
+      "get": {
+        "description": "The file the document was read from, unchanged.",
+        "operationId": "download_document_api_v1_documents__document_id__download_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "document_id",
+            "required": true,
+            "schema": {
+              "title": "Document Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Download Document",
         "tags": [
           "v1",
           "v1-documents"
@@ -31468,6 +34902,150 @@
         ]
       }
     },
+    "/api/v1/house/automation": {
+      "post": {
+        "description": "The automation a member just saved, once, for the number the service call carried.",
+        "operationId": "speaker_automation_api_v1_house_automation_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Speaker Automation",
+        "tags": [
+          "house-speaker"
+        ]
+      }
+    },
+    "/api/v1/house/automations": {
+      "post": {
+        "operationId": "save_automation_api_v1_house_automations_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveAutomationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SaveAutomationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Save Automation",
+        "tags": [
+          "v1-house"
+        ]
+      }
+    },
+    "/api/v1/house/camera-events/link": {
+      "post": {
+        "description": "A read, sent as POST: Caddy and uvicorn log URLs, and the event id is never logged.",
+        "operationId": "camera_event_link_api_v1_house_camera_events_link_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CameraEventRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CameraEventLink"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Where Frigate shows one camera event",
+        "tags": [
+          "v1",
+          "house"
+        ]
+      }
+    },
+    "/api/v1/house/camera-events/picture": {
+      "post": {
+        "description": "A read, sent as POST: Caddy and uvicorn log URLs, and the event id is never logged.",
+        "operationId": "camera_event_picture_api_v1_house_camera_events_picture_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CameraEventRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "image/jpeg": {},
+              "image/webp": {}
+            },
+            "description": "The event's picture"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "One camera event's picture, read from Frigate now",
+        "tags": [
+          "v1",
+          "house"
+        ]
+      }
+    },
     "/api/v1/house/conversation": {
       "post": {
         "operationId": "speaker_conversation_api_v1_house_conversation_post",
@@ -31482,6 +35060,21 @@
           }
         },
         "summary": "Speaker Conversation",
+        "tags": [
+          "house-speaker"
+        ]
+      }
+    },
+    "/api/v1/house/speak": {
+      "post": {
+        "description": "One piece of an answer as ``audio/wav`` in the household voice.",
+        "operationId": "speaker_speak_api_v1_house_speak_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Speaker Speak",
         "tags": [
           "house-speaker"
         ]
@@ -32518,6 +36111,65 @@
         ]
       }
     },
+    "/api/v1/kg/map": {
+      "get": {
+        "description": "Entries the caller may see and the items **they can open** that mention them.\n\nPostgres only and the same in every ``GRAPH_MODE``.",
+        "operationId": "knowledge_map_api_v1_kg_map_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeMapResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Knowledge Map",
+        "tags": [
+          "v1",
+          "v1-kg"
+        ]
+      }
+    },
+    "/api/v1/kg/map/places": {
+      "put": {
+        "description": "Remember where entries stand on the caller's map.\n\nIds the caller cannot see are skipped silently, so the answer never tells\nwhether an id exists. The first saved place wins unless ``replace`` is set.",
+        "operationId": "save_map_places_api_v1_kg_map_places_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MapPlacesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Save Map Places",
+        "tags": [
+          "v1",
+          "v1-kg"
+        ]
+      }
+    },
     "/api/v1/kg/merges/{merge_id}/undo": {
       "post": {
         "description": "Undo one of the caller's merges (newest first per entry).",
@@ -32685,6 +36337,220 @@
         ]
       }
     },
+    "/api/v1/lists": {
+      "get": {
+        "operationId": "get_lists_api_v1_lists_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Lists",
+        "tags": [
+          "v1",
+          "v1-lists"
+        ]
+      }
+    },
+    "/api/v1/lists/{list_id}/items": {
+      "patch": {
+        "operationId": "set_list_item_done_api_v1_lists__list_id__items_patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "list_id",
+            "required": true,
+            "schema": {
+              "maxLength": 255,
+              "pattern": "^todo\\.[a-z0-9_]+$",
+              "title": "List Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ListItemDoneRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListItemDoneResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Set List Item Done",
+        "tags": [
+          "v1",
+          "v1-lists"
+        ]
+      },
+      "post": {
+        "operationId": "add_list_item_api_v1_lists__list_id__items_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "list_id",
+            "required": true,
+            "schema": {
+              "maxLength": 255,
+              "pattern": "^todo\\.[a-z0-9_]+$",
+              "title": "List Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ListItemAddRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListItemAddResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Add List Item",
+        "tags": [
+          "v1",
+          "v1-lists"
+        ]
+      }
+    },
+    "/api/v1/me/calendars": {
+      "post": {
+        "operationId": "create_calendar_api_v1_me_calendars_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CalendarCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalendarCreated"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Calendar",
+        "tags": [
+          "v1",
+          "v1-me-calendars"
+        ]
+      }
+    },
+    "/api/v1/me/calendars/check": {
+      "post": {
+        "operationId": "check_calendar_api_v1_me_calendars_check_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CalendarCheckRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalendarCheckResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Check Calendar",
+        "tags": [
+          "v1",
+          "v1-me-calendars"
+        ]
+      }
+    },
     "/api/v1/me/connector-credentials": {
       "get": {
         "description": "Enumerate the caller's connector credential rows (metadata only).\n\nNo registry filtering — historical-but-still-stored connectors\nappear here so the dashboard / operator UI can offer a delete\naffordance for stale rows.",
@@ -32828,7 +36694,7 @@
         ]
       },
       "patch": {
-        "description": "Switch one of the caller's stored credentials on or off. ``actor=\"self\"``.\n\n**`PATCH`, deliberately not `PUT`.** On this surface `PUT` means\nwhole-payload replacement — the semantics behind LUM-846, where forms that\nomitted a secret silently destroyed it. Reusing that verb for a boolean\nflag would be the third time it bit this feature.\n\n**Disabling does not delete.** The credential stays encrypted in its row;\nre-enabling resumes without re-entering the secret.\n\nThe path carries no ``user_id``: the caller's own row is the only one\nreachable, which is what makes this safe without an ownership check.\n\n* ``404`` when there is no row — nothing saved yet to enable or disable.\n* ``422`` for a multi-instance connector. There is no ``instance``\n  parameter here, so a PATCH could only ever address the legacy\n  ``instance=\"\"`` row of a per-mailbox connector; disabling one of those\n  would raise inside mail polling with nothing to explain it. Refused\n  explicitly rather than half-supported.\n* ``422`` for ``system_smtp``, like every sibling verb.",
+        "description": "Switch one of the caller's stored credentials on or off. ``actor=\"self\"``.\n\n**`PATCH`, deliberately not `PUT`.** On this surface `PUT` means\nwhole-payload replacement — the semantics behind LUM-846, where forms that\nomitted a secret silently destroyed it. Reusing that verb for a boolean\nflag would be the third time it bit this feature.\n\n**Disabling does not delete.** The credential stays encrypted in its row;\nre-enabling resumes without re-entering the secret.\n\nThe path carries no ``user_id``: the caller's own row is the only one\nreachable, which is what makes this safe without an ownership check.\n\n* ``404`` when there is no row — nothing saved yet to enable or disable.\n* ``422`` for a multi-instance connector. There is no ``instance``\n  parameter here, so a PATCH could only ever address the legacy\n  ``instance=\"\"`` row of a connector with one row per mailbox or calendar;\n  disabling one of those would raise inside polling with nothing to explain it. Refused\n  explicitly rather than half-supported.\n* ``422`` for ``system_smtp``, like every sibling verb.",
         "operationId": "patch_my_credential_api_v1_me_connector_credentials__connector__patch",
         "parameters": [
           {
@@ -33819,6 +37685,309 @@
         ]
       }
     },
+    "/api/v1/me/facts": {
+      "get": {
+        "operationId": "list_my_facts_api_v1_me_facts_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FactsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List My Facts",
+        "tags": [
+          "v1",
+          "v1-facts"
+        ]
+      },
+      "post": {
+        "operationId": "add_fact_api_v1_me_facts_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FactCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Fact"
+                }
+              }
+            },
+            "description": "Already there"
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Fact"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Add Fact",
+        "tags": [
+          "v1",
+          "v1-facts"
+        ]
+      }
+    },
+    "/api/v1/me/facts/offers": {
+      "get": {
+        "operationId": "list_offers_of_chat_api_v1_me_facts_offers_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "conversation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Conversation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FactOffersResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Offers Of Chat",
+        "tags": [
+          "v1",
+          "v1-facts"
+        ]
+      }
+    },
+    "/api/v1/me/facts/{fact_id}": {
+      "delete": {
+        "operationId": "delete_fact_api_v1_me_facts__fact_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "fact_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Fact Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Fact",
+        "tags": [
+          "v1",
+          "v1-facts"
+        ]
+      },
+      "patch": {
+        "operationId": "change_fact_api_v1_me_facts__fact_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "fact_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Fact Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FactPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Fact"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Change Fact",
+        "tags": [
+          "v1",
+          "v1-facts"
+        ]
+      }
+    },
+    "/api/v1/me/facts/{fact_id}/dismiss": {
+      "post": {
+        "operationId": "dismiss_offer_api_v1_me_facts__fact_id__dismiss_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "fact_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Fact Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Dismiss Offer",
+        "tags": [
+          "v1",
+          "v1-facts"
+        ]
+      }
+    },
+    "/api/v1/me/facts/{fact_id}/keep": {
+      "post": {
+        "operationId": "keep_offer_api_v1_me_facts__fact_id__keep_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "fact_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Fact Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/FactKeep"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Fact"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Keep Offer",
+        "tags": [
+          "v1",
+          "v1-facts"
+        ]
+      }
+    },
     "/api/v1/me/instructions": {
       "get": {
         "operationId": "get_my_instructions_api_v1_me_instructions_get",
@@ -33965,7 +38134,7 @@
         ]
       },
       "post": {
-        "description": "Mint a fresh ``lmcp_…`` token for the caller. Returns the plaintext ONCE.\n\n``MintMcpTokenRequest.model_config = ConfigDict(extra='forbid')``\nrejects unknown fields with HTTP 422 (D4 / D16 — ``expires_at`` is\nintentionally not yet supported; rejecting it is part of the\ncontract, not an oversight).\n\nLUM-531: omitted/``null`` ``scopes`` default to least-privilege\n``[\"mcp:read\"]`` — the route NEVER mints a ``NULL`` (unrestricted) token.\nWriting requires explicitly sending ``mcp:write``. (Unrestricted/``NULL`` is\nreachable only via the internal service path, ``mcp_tokens.mint(scopes=None)``.)\n\nLUM-978: ``[\"capture:write\"]`` mints a phone key. It can only save notes and\nadd their photos (``POST /api/v1/captures`` and ``…/{id}/attachments``), and\nit expires after a year. It cannot be combined with an ``mcp:`` scope.\n\nWhile connected AI apps are switched off, only a phone key can be made; any\nother request is 403 ``connected_ai_apps_off``.",
+        "description": "Mint a fresh ``lmcp_…`` token for the caller. Returns the plaintext ONCE.\n\n``MintMcpTokenRequest.model_config = ConfigDict(extra='forbid')``\nrejects unknown fields with HTTP 422 (D4 / D16 — ``expires_at`` is\nintentionally not yet supported; rejecting it is part of the\ncontract, not an oversight).\n\nLUM-531: omitted/``null`` ``scopes`` default to least-privilege\n``[\"mcp:read\"]`` — the route NEVER mints a ``NULL`` (unrestricted) token.\nWriting requires explicitly sending ``mcp:write``. (Unrestricted/``NULL`` is\nreachable only via the internal service path, ``mcp_tokens.mint(scopes=None)``.)\n\nLUM-978: ``[\"capture:write\"]`` mints a phone key. It can only save notes and\nadd their photos (``POST /api/v1/captures`` and ``…/{id}/attachments``), and\nit expires after a year. It cannot be combined with another scope.\n\nLUM-1210: ``[\"browser:read\"]`` mints a browser key, under the same rules. It can\nonly use ``GET /api/v1/browser/status`` and ``POST /api/v1/browser/read-offer``.\n\nWhile connected AI apps are switched off, only a phone key or a browser key can\nbe made; any other request is 403 ``connected_ai_apps_off``.",
         "operationId": "mint_my_token_api_v1_me_mcp_tokens_post",
         "requestBody": {
           "content": {
@@ -34556,6 +38725,336 @@
         ]
       }
     },
+    "/api/v1/me/reminders": {
+      "get": {
+        "operationId": "list_reminders_api_v1_me_reminders_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemindersResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Reminders",
+        "tags": [
+          "v1",
+          "reminders"
+        ]
+      },
+      "post": {
+        "operationId": "create_reminder_api_v1_me_reminders_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReminderCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReminderOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Reminder",
+        "tags": [
+          "v1",
+          "reminders"
+        ]
+      }
+    },
+    "/api/v1/me/reminders/{reminder_id}": {
+      "delete": {
+        "operationId": "delete_reminder_api_v1_me_reminders__reminder_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "reminder_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Reminder Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Reminder",
+        "tags": [
+          "v1",
+          "reminders"
+        ]
+      },
+      "put": {
+        "operationId": "change_reminder_api_v1_me_reminders__reminder_id__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "reminder_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Reminder Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReminderFields"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReminderOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Change Reminder",
+        "tags": [
+          "v1",
+          "reminders"
+        ]
+      }
+    },
+    "/api/v1/me/reminders/{reminder_id}/done": {
+      "post": {
+        "operationId": "finish_reminder_api_v1_me_reminders__reminder_id__done_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "reminder_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Reminder Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Finish Reminder",
+        "tags": [
+          "v1",
+          "reminders"
+        ]
+      }
+    },
+    "/api/v1/me/reminders/{reminder_id}/pause": {
+      "post": {
+        "operationId": "pause_reminder_api_v1_me_reminders__reminder_id__pause_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "reminder_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Reminder Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReminderOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Pause Reminder",
+        "tags": [
+          "v1",
+          "reminders"
+        ]
+      }
+    },
+    "/api/v1/me/reminders/{reminder_id}/resume": {
+      "post": {
+        "operationId": "resume_reminder_api_v1_me_reminders__reminder_id__resume_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "reminder_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Reminder Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReminderOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Resume Reminder",
+        "tags": [
+          "v1",
+          "reminders"
+        ]
+      }
+    },
+    "/api/v1/me/reminders/{reminder_id}/snooze": {
+      "post": {
+        "operationId": "snooze_reminder_api_v1_me_reminders__reminder_id__snooze_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "reminder_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Reminder Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SnoozeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReminderOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Snooze Reminder",
+        "tags": [
+          "v1",
+          "reminders"
+        ]
+      }
+    },
     "/api/v1/me/sessions": {
       "get": {
         "operationId": "list_my_sessions_api_v1_me_sessions_get",
@@ -34915,6 +39414,72 @@
         "summary": "Restart My Trial",
         "tags": [
           "v1-speaker-identity"
+        ]
+      }
+    },
+    "/api/v1/me/today": {
+      "get": {
+        "operationId": "get_today_api_v1_me_today_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TodayResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Today",
+        "tags": [
+          "v1",
+          "today"
+        ]
+      }
+    },
+    "/api/v1/me/today/appointments": {
+      "get": {
+        "operationId": "get_today_appointments_api_v1_me_today_appointments_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TodayAppointmentsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Today Appointments",
+        "tags": [
+          "v1",
+          "today"
+        ]
+      }
+    },
+    "/api/v1/me/today/house": {
+      "get": {
+        "operationId": "get_today_house_api_v1_me_today_house_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TodayHouseResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Today House",
+        "tags": [
+          "v1",
+          "today"
         ]
       }
     },
@@ -35972,6 +40537,43 @@
         "tags": [
           "v1",
           "v1-projects"
+        ]
+      }
+    },
+    "/api/v1/research/{run_id}/stop": {
+      "post": {
+        "operationId": "stop_research_api_v1_research__run_id__stop_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Stop Research",
+        "tags": [
+          "v1",
+          "research"
         ]
       }
     },
@@ -39571,7 +44173,7 @@
     },
     "/sources/{source_id}": {
       "delete": {
-        "description": "Remove one of the caller's sources. Owner-scoped (404, no-oracle).\n\n**Retention decision (LUM-701):** ingested signals are NOT deleted. They\nremain as a historical record — ``signals.source_id`` is a plain TEXT\ncolumn with no FK to ``sources`` (migration 013), and each signal already\ncarries its own denormalized ``source_label``/``source_url``/``from_addr``,\nso rendering never depends on the source row still existing. Only the\n``sources`` row itself, and (for an IMAP mailbox) its background\nfootprint, are removed. The documents the source filed are deleted\n(``purge_source_documents``).\n\nFor ``source_type == 'imap'`` this additionally, in order:\n1. Pauses the row and reconciles (every source type, LUM-844) — nothing\n   fires or syncs against the row again.\n2. Cancels any in-flight cleanup job (``email_cleanup_job`` has no FK to\n   ``sources``, so an active job would otherwise orphan and error every\n   poll tick forever, silently — LUM-701).\n3. Invalidates the organize opt-in cache (closes the ~20s TTL window where\n   a stale \"still on\" read could fire one more IMAP call against a\n   just-deleted mailbox).\n4. Deletes the ``sources`` row (``email_organize_log`` cascades via its own\n   FK; ``email_cleanup_job`` rows are left as the failed record from step 2).\n   Its hide rules cascade too. Mail they hid stays hidden unless the caller\n   passed ``show_hidden_mail``, which un-hides it in the same transaction;\n   ``POST /api/v1/email/hidden-mail/show`` does it later.\n5. Compensating-deletes the IMAP and SMTP credential rows — best-effort;\n   failure here doesn't roll back the delete, since the row (and therefore\n   the mailbox as the user sees it) is already gone either way.\n\nNo in-flight OAuth device-flow collision is possible: ``start_device_flow``\nonly ever mints a brand-new ``source_id`` at persist time, never operates\non an existing row.",
+        "description": "Remove one of the caller's sources. Owner-scoped (404, no-oracle).\n\n**A calendar (``source_type == 'caldav'``) is removed with its appointments** and their\nshared copies, and its own login. A coming appointment that another calendar of the\nmember holds too goes to that one with its shared copy. What follows is about the other types.\n\n**Retention decision (LUM-701):** ingested signals are NOT deleted. They\nremain as a historical record — ``signals.source_id`` is a plain TEXT\ncolumn with no FK to ``sources`` (migration 013), and each signal already\ncarries its own denormalized ``source_label``/``source_url``/``from_addr``,\nso rendering never depends on the source row still existing. Only the\n``sources`` row itself, and (for an IMAP mailbox) its background\nfootprint, are removed. The documents the source filed are deleted\n(``purge_source_documents``).\n\nFor ``source_type == 'imap'`` this additionally, in order:\n1. Pauses the row and reconciles (every source type, LUM-844) — nothing\n   fires or syncs against the row again.\n2. Cancels any in-flight cleanup job (``email_cleanup_job`` has no FK to\n   ``sources``, so an active job would otherwise orphan and error every\n   poll tick forever, silently — LUM-701).\n3. Invalidates the organize opt-in cache (closes the ~20s TTL window where\n   a stale \"still on\" read could fire one more IMAP call against a\n   just-deleted mailbox).\n4. Deletes the ``sources`` row (``email_organize_log`` cascades via its own\n   FK; ``email_cleanup_job`` rows are left as the failed record from step 2).\n   Its hide rules cascade too. Mail they hid stays hidden unless the caller\n   passed ``show_hidden_mail``, which un-hides it in the same transaction;\n   ``POST /api/v1/email/hidden-mail/show`` does it later.\n5. Compensating-deletes the IMAP and SMTP credential rows — best-effort;\n   failure here doesn't roll back the delete, since the row (and therefore\n   the mailbox as the user sees it) is already gone either way.\n\nNo in-flight OAuth device-flow collision is possible: ``start_device_flow``\nonly ever mints a brand-new ``source_id`` at persist time, never operates\non an existing row.",
         "operationId": "delete_source_sources__source_id__delete",
         "parameters": [
           {

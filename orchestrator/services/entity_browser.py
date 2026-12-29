@@ -193,6 +193,23 @@ def resolve_viewable_entity(user: UserContext, entity_id: str) -> Optional[dict]
 # ── list ─────────────────────────────────────────────────────────────────────
 
 
+def _viewable_entries_sql(user: UserContext) -> tuple[str, tuple]:
+    """``WHERE`` conditions (on ``entities e``) for the entries ``user`` sees listed.
+
+    Used by the list and the map, so the two cannot disagree about who sees what.
+    """
+    vis_clause, vis_params = visible_filter(user, scope_filter=None, qualifier="e")
+    # LUM-966: an entry the caller hid is out of the list and out of the kind counts.
+    hidden_clause, hidden_params = not_hidden_sql(user.user_id, qualifier="e")
+    sql = (
+        vis_clause + " AND " + hidden_clause + " AND (e.is_staged IS NOT TRUE) "
+        # LUM-581 collapse: hide the caller's OWN shared projection rows so they
+        # see one entry (the personal source, marked share_status 'shared').
+        "AND NOT (e.published_from IS NOT NULL AND e.user_id = %s) "
+    )
+    return sql, (*vis_params, *hidden_params, user.user_id)
+
+
 def list_entities(
     user: UserContext,
     *,
@@ -211,18 +228,9 @@ def list_entities(
         raise ValueError(f"invalid shared={shared!r}")
 
     caller = user.user_id
-    vis_clause, vis_params = visible_filter(user, scope_filter=None, qualifier="e")
-    # LUM-966: an entry the caller hid is out of the list and out of the kind counts.
-    hidden_clause, hidden_params = not_hidden_sql(caller, qualifier="e")
+    where_sql, where_params = _viewable_entries_sql(user)
 
-    base = (
-        "FROM entities e "
-        "{lateral}"
-        "WHERE " + vis_clause + " AND " + hidden_clause + " AND (e.is_staged IS NOT TRUE) "
-        # LUM-581 collapse: hide the caller's OWN shared projection rows so they
-        # see one entry (the personal source, marked share_status 'shared').
-        "AND NOT (e.published_from IS NOT NULL AND e.user_id = %s) "
-    )
+    base = "FROM entities e {lateral}WHERE " + where_sql
     if shared == "only":
         base += "AND " + _IS_SHARED_SQL + " "
     elif shared == "exclude":
@@ -235,8 +243,8 @@ def list_entities(
         "       r.n AS own_mentions, r.last_at AS own_last_mentioned_at "
         + base.format(lateral="LEFT JOIN LATERAL (" + OWN_MENTIONS_SQL + ") r ON TRUE ")
     )
-    # Params in SQL text order: lateral caller, visibility, collapse caller.
-    items_params: list = [caller, *vis_params, *hidden_params, caller]
+    # Params in SQL text order: lateral caller, then the viewable-entry filter.
+    items_params: list = [caller, *where_params]
     if kind is not None:
         items_sql += "AND " + KIND_SQL + " = %s "
         items_params.append(kind)
@@ -250,7 +258,7 @@ def list_entities(
         + base.format(lateral="")
         + "GROUP BY 1"
     )
-    counts_params = (*vis_params, *hidden_params, caller)
+    counts_params = where_params
 
     ms = config.get_metadata_store()
     try:
@@ -321,8 +329,35 @@ def _mention_title(kind: str, row: dict) -> str:
     return "Added by an AI tool"
 
 
+# How an arm picks the relations: a source entry and that entry's owner. Constants,
+# never input.
+_ONE_SOURCE_SQL = "er.source_id = %s AND er.user_id = %s"
+# The map: every pair in a ``heads`` CTE with columns ``n_source`` and ``owner``.
+# ``IS TRUE`` keeps this a filter on the relations: pulled up into a join, the planner
+# pairs every entry with every document of its owner first (minutes at 3,000 entries).
+_ALL_HEADS_SQL = "((er.source_id, er.user_id) IN (SELECT n_source, owner FROM heads)) IS TRUE"
+
+
 def _mention_arms(
     user: UserContext, *, source_id: str, owner: str, is_owner_view: bool
+) -> tuple[str, tuple]:
+    """:func:`_mention_arms_for` for one entry."""
+    return _mention_arms_for(
+        user,
+        match_sql=_ONE_SOURCE_SQL,
+        match_params=(source_id, owner),
+        owner_arms=is_owner_view,
+        owner_arm_viewer=None,
+    )
+
+
+def _mention_arms_for(
+    user: UserContext,
+    *,
+    match_sql: str,
+    match_params: tuple,
+    owner_arms: bool,
+    owner_arm_viewer: Optional[str],
 ) -> tuple[str, tuple]:
     """The ``UNION ALL`` of one arm per evidence kind, with its params.
 
@@ -331,11 +366,15 @@ def _mention_arms(
     produces no row. The AI-tool arm has no item to join and is owner-only. So is
     the note arm: another member must not learn that a private note names an entry.
 
-    Three callers read different columns of the rows (all arms carry all of them):
+    ``owner_arms`` adds those two. For one entry the caller decides that from the
+    entry's owner. The map matches entries of several owners at once, so it passes
+    ``owner_arm_viewer``, which limits the two arms to that member's relations.
+
+    Four callers read different columns of the rows (all arms carry all of them):
     :func:`list_mentions` reads ``kind, ref_id, display_name, file_path, summary,
     mentioned_at``; :func:`list_mentions_since` also reads ``relation_id``;
     :func:`list_connections` reads ``evidence_type`` and ``evidence_id`` to find the
-    other entries recorded on the same item.
+    other entries recorded on the same item; the map reads ``source_id``.
     """
     fi_clause, fi_params = visible_filter(user, scope_filter=None, qualifier="fi")
     sv_clause, sv_params = visible_filter(user, scope_filter=None, qualifier="sv")
@@ -346,57 +385,64 @@ def _mention_arms(
         "(SELECT DISTINCT ON (er.id) 'document'::text AS kind, fi.id::text AS ref_id, "
         "fi.display_name AS display_name, fi.file_path AS file_path, "
         "NULL::text AS summary, er.created_at AS mentioned_at, er.id AS relation_id, "
-        "er.evidence_type AS evidence_type, er.evidence_id AS evidence_id "
+        "er.evidence_type AS evidence_type, er.evidence_id AS evidence_id, "
+        "er.source_id AS source_id "
         "FROM entity_relations er "
         "JOIN file_index src ON src.user_id = er.user_id AND src.file_path = er.evidence_id "
         "  AND src.published_from IS NULL "
         "JOIN file_index fi ON (fi.id = src.id OR fi.published_from = src.id) AND "
         + fi_clause
-        + " WHERE er.evidence_type = 'DOCUMENT' AND er.source_id = %s AND er.user_id = %s "
-        "ORDER BY er.id, (fi.scope = 'personal') DESC)",
+        + " WHERE er.evidence_type = 'DOCUMENT' AND "
+        + match_sql
+        + " ORDER BY er.id, (fi.scope = 'personal') DESC)",
         # chat
         "(SELECT DISTINCT ON (er.id) 'chat'::text AS kind, sv.session_id::text AS ref_id, "
         "NULL::text AS display_name, NULL::text AS file_path, "
         "sv.summary AS summary, er.created_at AS mentioned_at, er.id AS relation_id, "
-        "er.evidence_type AS evidence_type, er.evidence_id AS evidence_id "
+        "er.evidence_type AS evidence_type, er.evidence_id AS evidence_id, "
+        "er.source_id AS source_id "
         "FROM entity_relations er "
         "JOIN sessions src ON src.session_id::text = er.evidence_id "
         "  AND src.user_id = er.user_id AND src.published_from IS NULL "
         "JOIN sessions sv ON (sv.session_id = src.session_id "
         "  OR sv.published_from = src.session_id) "
         "  AND " + sv_clause + " WHERE er.evidence_type = 'SESSION' "
-        "AND er.source_id = %s AND er.user_id = %s "
+        "AND " + match_sql + " "
         "ORDER BY er.id, (sv.scope = 'personal') DESC)",
     ]
     params: list = [
         *fi_params,
-        source_id,
-        owner,
+        *match_params,
         *sv_params,
-        source_id,
-        owner,
+        *match_params,
     ]
-    if is_owner_view:
+    if owner_arms:
+        own_sql, own_params = match_sql, match_params
+        if owner_arm_viewer is not None:
+            own_sql += " AND er.user_id = %s"
+            own_params = (*match_params, owner_arm_viewer)
         arms.append(
             "(SELECT 'ai_tool'::text AS kind, er.evidence_id AS ref_id, "
             "NULL::text AS display_name, NULL::text AS file_path, NULL::text AS summary, "
             "er.created_at AS mentioned_at, er.id AS relation_id, "
-            "er.evidence_type AS evidence_type, er.evidence_id AS evidence_id "
+            "er.evidence_type AS evidence_type, er.evidence_id AS evidence_id, "
+            "er.source_id AS source_id "
             "FROM entity_relations er "
-            "WHERE er.evidence_type = 'MEMORY' AND er.source_id = %s AND er.user_id = %s)"
+            "WHERE er.evidence_type = 'MEMORY' AND " + own_sql + ")"
         )
-        params.extend([source_id, owner])
+        params.extend(own_params)
         arms.append(
             "(SELECT 'note'::text AS kind, c.id::text AS ref_id, "
             "c.title AS display_name, NULL::text AS file_path, "
             "left(c.text, 2000) AS summary, er.created_at AS mentioned_at, "
             "er.id AS relation_id, "
-            "er.evidence_type AS evidence_type, er.evidence_id AS evidence_id "
+            "er.evidence_type AS evidence_type, er.evidence_id AS evidence_id, "
+            "er.source_id AS source_id "
             "FROM entity_relations er "
             "JOIN captures c ON c.user_id = er.user_id AND c.id::text = er.evidence_id "
-            "WHERE er.evidence_type = 'NOTE' AND er.source_id = %s AND er.user_id = %s)"
+            "WHERE er.evidence_type = 'NOTE' AND " + own_sql + ")"
         )
-        params.extend([source_id, owner])
+        params.extend(own_params)
     return " UNION ALL ".join(arms), tuple(params)
 
 

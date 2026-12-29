@@ -16,7 +16,7 @@
 // LUM-844: pause/resume is a row action, not an edit field, and a paused row
 // hides Sync now because `POST /sources/{id}/sync` refuses it (409 source_paused).
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 
 import { ApiError } from "../../api/client";
 import { useAuth } from "../../auth/AuthProvider";
@@ -49,7 +49,7 @@ import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { formatDateTime } from "../../util/formatTimestamp";
 import { useSettingsHeading } from "../settings/settingsHeading";
-import { AddSourcePanel, type SourceKind } from "./AddSourcePanel";
+import { AddSourcePanel } from "./AddSourcePanel";
 import { EditSourceRow } from "./EditSourceRow";
 
 // Mailboxes are deliberately absent. They have a management surface already
@@ -92,16 +92,36 @@ function everyLabel(seconds: number): string {
   return m === 1 ? "Checked every minute" : `Checked every ${m} minutes`;
 }
 
+const LEADS_HOME =
+  "This site now points to an address in your home network, so Lumogis no longer reads it.";
+
+const CALENDAR_PROBLEMS: Readonly<Record<string, string>> = {
+  credential:
+    "Lumogis can't sign in to this calendar any more. Use Change link or login and type the current password; nothing is lost.",
+  link_gone:
+    "The link to this calendar doesn't work any more. Use Change link or login and paste the new link; nothing is lost.",
+  not_a_calendar: "There is no calendar at this address any more.",
+  address_refused: "Lumogis can't use this address.",
+  too_large: "This calendar is too large to read by link.",
+  leads_home: `${LEADS_HOME} If the address is yours, use Change link or login and paste the link again; nothing is lost.`,
+};
+
+// A calendar with one of these gets the change as a button of its own.
+const NEEDS_CHANGE = new Set(["credential", "link_gone", "not_a_calendar", "leads_home"]);
+
 // A sentence for each code the pollers record. Unknown codes fall back to a
 // generic line: the server can ship a new code before this client knows it, and
 // a raw code is not something a household member can act on.
-function problemSentence(code: string): string {
+function problemSentence(code: string, sourceType: string): string {
+  if (sourceType === "caldav" && CALENDAR_PROBLEMS[code]) return CALENDAR_PROBLEMS[code];
   switch (code) {
     case "credential":
       return "Lumogis can't sign in. Check the address and key you saved for it.";
     case "network":
     case "egress_blocked":
       return "Lumogis couldn't reach it. This often clears up on its own.";
+    case "leads_home":
+      return `${LEADS_HOME} If the address is yours, remove it here and add it again.`;
     case "events_unreadable":
       return "Some events in this calendar couldn't be read. The others are up to date.";
     default:
@@ -129,7 +149,7 @@ function healthOf(row: SourceRow): { label: string; failing: boolean; paused: bo
   if (!row.active) {
     return {
       label: row.last_poll_error_code
-        ? `Paused. The last check had a problem: ${problemSentence(row.last_poll_error_code)}`
+        ? `Paused. The last check had a problem: ${problemSentence(row.last_poll_error_code, row.source_type)}`
         : "Paused. Nothing new is checked until you resume it.",
       failing: false,
       paused: true,
@@ -137,7 +157,7 @@ function healthOf(row: SourceRow): { label: string; failing: boolean; paused: bo
   }
   if (row.last_poll_error_code) {
     return {
-      label: problemSentence(row.last_poll_error_code),
+      label: problemSentence(row.last_poll_error_code, row.source_type),
       failing: true,
       paused: false,
     };
@@ -151,10 +171,13 @@ function healthOf(row: SourceRow): { label: string; failing: boolean; paused: bo
 
 export type ManagedSourceType = "rss" | "page" | "paperless" | "caldav";
 
-const DEFAULT_TYPES: ReadonlyArray<ManagedSourceType> = ["paperless", "rss", "page", "caldav"];
+const DEFAULT_TYPES: ReadonlyArray<ManagedSourceType> = ["paperless", "rss", "page"];
 
-/** The words this list uses for what it holds (LUM-1061: one page for feeds, one for Paperless). */
+/** The words this list uses for what it holds (LUM-1061: a page each for feeds, Paperless, calendars). */
 function pageWords(types: ReadonlyArray<ManagedSourceType>): {
+  /** "Source" or "Calendar", as the status lines say it. */
+  one: string;
+  listTitle: string;
   empty: string;
   emptyHelp: string;
   listDescription: string;
@@ -162,8 +185,20 @@ function pageWords(types: ReadonlyArray<ManagedSourceType>): {
 } {
   const feeds = types.includes("rss") || types.includes("page");
   const paperless = types.includes("paperless");
+  if (types.length === 1 && types[0] === "caldav") {
+    return {
+      one: "Calendar",
+      listTitle: "Your calendars",
+      empty: "No calendar yet",
+      emptyHelp: "Lumogis can read your calendar, so it knows what your day looks like.",
+      listDescription: "Calendars Lumogis reads.",
+      loading: "Loading your calendars…",
+    };
+  }
+  const sources = { one: "Source", listTitle: "Your sources" };
   if (feeds && !paperless) {
     return {
+      ...sources,
       empty: "No feeds or web pages yet",
       emptyHelp: "Lumogis can read an RSS feed, or a web page you want watched.",
       listDescription: "Feeds and web pages. Mailboxes are managed on the email settings page.",
@@ -172,6 +207,7 @@ function pageWords(types: ReadonlyArray<ManagedSourceType>): {
   }
   if (paperless && !feeds) {
     return {
+      ...sources,
       empty: "No Paperless archive yet",
       emptyHelp: "Lumogis can read a Paperless-ngx archive.",
       listDescription: "Your Paperless archives.",
@@ -179,6 +215,7 @@ function pageWords(types: ReadonlyArray<ManagedSourceType>): {
     };
   }
   return {
+    ...sources,
     empty: "No document archives, feeds or watched pages yet",
     emptyHelp: "Lumogis can read a Paperless-ngx archive, an RSS feed, or a page you want watched.",
     listDescription: "Document archives, feeds and watched pages. Mailboxes are managed on the email settings page.",
@@ -187,16 +224,20 @@ function pageWords(types: ReadonlyArray<ManagedSourceType>): {
 }
 
 /**
- * `types`: which rows this page lists; `addKind`: which add form it offers
- * (LUM-1061: Settings → Feeds and web pages and Settings → Paperless render this
- * with different props). Without props it lists and adds all three, as before.
+ * `types`: which rows this page lists; `addPanel`: its add form, given a function that
+ * says what happened and re-reads the list (LUM-1061: Feeds and web pages, Paperless and
+ * Calendar render this with different props). Without props it lists and adds paperless,
+ * feeds and pages.
  */
 export function SourcesView({
   types = DEFAULT_TYPES,
-  addKind,
+  addPanel,
+  onChange,
 }: {
   types?: ReadonlyArray<ManagedSourceType>;
-  addKind?: SourceKind;
+  addPanel?: (added: (message: string) => void) => ReactNode;
+  /** Calendars only: give a row a new link or login. */
+  onChange?: (row: SourceRow) => void;
 } = {}): JSX.Element {
   const words = pageWords(types);
   const managed = new Set<string>(types);
@@ -235,7 +276,7 @@ export function SourcesView({
     mutationFn: (id: string) => deleteSource(client, id),
     onSuccess: () => {
       setConfirming(null);
-      say("Source removed.");
+      say(`${words.one} removed.`);
       void qc.invalidateQueries({ queryKey: SOURCES_KEY });
       // LUM-1061: the Settings menu's Add row / page row follows at once.
       refreshShellState();
@@ -250,7 +291,7 @@ export function SourcesView({
       setEditing(null);
       // `unchanged` means the values supplied already matched — saying "Saved"
       // there would claim a write that did not happen.
-      say(res.status === "unchanged" ? "No changes to save." : "Source updated.");
+      say(res.status === "unchanged" ? "No changes to save." : `${words.one} updated.`);
       void qc.invalidateQueries({ queryKey: SOURCES_KEY });
     },
     onError: (e: unknown) =>
@@ -283,8 +324,8 @@ export function SourcesView({
       } else {
         setMsg(
           now
-            ? "Source resumed. Checking it now."
-            : "Source paused. A check already in progress will finish; nothing new is checked until you resume it.",
+            ? `${words.one} resumed. Checking it now.`
+            : `${words.one} paused. A check already in progress will finish; nothing new is checked until you resume it.`,
         );
         setRetryVars(null);
       }
@@ -337,16 +378,12 @@ export function SourcesView({
     </p>
   ) : null;
 
-  const addPanel = (
-    <AddSourcePanel
-      kinds={addKind ? [addKind] : undefined}
-      onAdded={() => {
-        say("Source added.");
-        void qc.invalidateQueries({ queryKey: SOURCES_KEY });
-        refreshShellState();
-      }}
-    />
-  );
+  const added = (message: string) => {
+    say(message);
+    void qc.invalidateQueries({ queryKey: SOURCES_KEY });
+    refreshShellState();
+  };
+  const addForm = addPanel ? addPanel(added) : <AddSourcePanel onAdded={() => added("Source added.")} />;
 
   const removing = rows.find((r) => r.id === confirming) ?? null;
 
@@ -364,7 +401,7 @@ export function SourcesView({
         message={
           err instanceof ApiError && err.status === 401
             ? "You're not signed in, or your session has ended."
-            : "Lumogis couldn't load your sources."
+            : `Lumogis couldn't load your ${words.one.toLowerCase()}s.`
         }
         onRetry={() => void q.refetch()}
       />
@@ -393,7 +430,7 @@ export function SourcesView({
           title={words.empty}
           helperText={words.emptyHelp}
         >
-          {types.includes("paperless") ? (
+          {words.one === "Calendar" ? null : types.includes("paperless") ? (
             <p className="m-0 text-sm text-muted-foreground">
               Paperless takes two steps: save its address and API token first, then add it
               as a source below. Mailboxes are set up on the email settings page.
@@ -405,7 +442,7 @@ export function SourcesView({
 
         {statusLine}
 
-        {addPanel}
+        {addForm}
       </>
     );
   } else {
@@ -414,7 +451,7 @@ export function SourcesView({
         {statusLine}
 
         <PageSection
-          title="Your sources"
+          title={words.listTitle}
           description={words.listDescription}
         >
           <ul role="list" className="m-0 flex list-none flex-col divide-y divide-border p-0">
@@ -435,7 +472,7 @@ export function SourcesView({
                 <li key={row.id} data-source-id={row.id} className="flex flex-col gap-2 py-3">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="min-w-0 flex-1 text-sm font-medium break-words">{row.name}</span>
-                    <Badge variant="secondary">{kindLabel(row.source_type)}</Badge>
+                    {types.length > 1 ? <Badge variant="secondary">{kindLabel(row.source_type)}</Badge> : null}
                     {health.paused ? <Badge variant="outline">Paused</Badge> : null}
                     {row.active ? (
                       <Button
@@ -458,18 +495,15 @@ export function SourcesView({
                           onSelect: () => pauseM.mutate({ id: row.id, active: !row.active }),
                           disabled: pauseM.isPending && pauseM.variables?.id === row.id,
                         },
+                        ...(onChange && !NEEDS_CHANGE.has(row.last_poll_error_code ?? "")
+                          ? [{ label: "Change link or login", onSelect: () => onChange(row) }]
+                          : []),
                         { label: "Edit", onSelect: () => setEditing(row.id) },
-                        // Nothing in the app can add a calendar yet, so removing one
-                        // could not be undone here. Pause does the same job (LUM-1132).
-                        ...(row.source_type === "caldav"
-                          ? []
-                          : [
-                              {
-                                label: "Remove",
-                                destructive: true,
-                                onSelect: () => setConfirming(row.id),
-                              },
-                            ]),
+                        {
+                          label: "Remove",
+                          destructive: true,
+                          onSelect: () => setConfirming(row.id),
+                        },
                       ]}
                     />
                   </div>
@@ -483,13 +517,18 @@ export function SourcesView({
                   ) : (
                     <p className="m-0 text-xs text-muted-foreground">{health.label}</p>
                   )}
+                  {onChange && row.last_poll_error_code && NEEDS_CHANGE.has(row.last_poll_error_code) ? (
+                    <Button type="button" size="sm" className="self-start" onClick={() => onChange(row)}>
+                      Change link or login
+                    </Button>
+                  ) : null}
                 </li>
               );
             })}
           </ul>
         </PageSection>
 
-        {addPanel}
+        {addForm}
       </>
     );
   }
@@ -503,7 +542,9 @@ export function SourcesView({
           <AlertDialogHeader>
             <AlertDialogTitle>{`Remove ${removing?.name ?? "this source"}?`}</AlertDialogTitle>
             <AlertDialogDescription>
-              Lumogis stops checking it and forgets this source. You can add it again later.
+              {removing?.source_type === "caldav"
+                ? "Lumogis stops reading it and forgets its appointments, past ones and shared copies too. Coming ones that another of your calendars has stay. Your calendar itself doesn't change."
+                : "Lumogis stops checking it and forgets this source. You can add it again later."}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -527,15 +568,25 @@ export function SourcesView({
   );
 }
 
-const FEED_TYPES: ReadonlyArray<ManagedSourceType> = ["rss", "page", "caldav"];
+const FEED_TYPES: ReadonlyArray<ManagedSourceType> = ["rss", "page"];
 const PAPERLESS_TYPES: ReadonlyArray<ManagedSourceType> = ["paperless"];
 
 /** Settings → Feeds and web pages (LUM-1061). */
 export function FeedsView(): JSX.Element {
-  return <SourcesView types={FEED_TYPES} addKind="detect" />;
+  return (
+    <SourcesView
+      types={FEED_TYPES}
+      addPanel={(added) => <AddSourcePanel kinds={["detect"]} onAdded={() => added("Source added.")} />}
+    />
+  );
 }
 
 /** Settings → Paperless (LUM-1061). */
 export function PaperlessView(): JSX.Element {
-  return <SourcesView types={PAPERLESS_TYPES} addKind="paperless" />;
+  return (
+    <SourcesView
+      types={PAPERLESS_TYPES}
+      addPanel={(added) => <AddSourcePanel kinds={["paperless"]} onAdded={() => added("Source added.")} />}
+    />
+  );
 }

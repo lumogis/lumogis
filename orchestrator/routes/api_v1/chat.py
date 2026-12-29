@@ -26,7 +26,9 @@ import contextvars
 import dataclasses
 import logging
 import threading
+import time
 import uuid as _uuid
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 from typing import Callable
 from typing import NamedTuple
@@ -59,6 +61,7 @@ from models.api_v1 import LumogisChatExtensions
 from models.api_v1 import ModelDescriptor
 from models.api_v1 import ModelsResponse
 from models.api_v1 import WebSourceDTO
+from models.facts import MAX_FACTS
 from models.stream import StreamEvent
 from pydantic import ValidationError
 from routes.chat import _privacy_mode_blocked_response
@@ -67,6 +70,7 @@ from routes.chat import should_prepend_local_loading_note
 from routes.chat import stream_completion
 from services.connector_credentials import ConnectorNotConfigured
 from services.connector_credentials import CredentialUnavailable
+from services.conversations import CONTINUE_SUMMARY_PREFIX
 from services.conversations import EMPTY_ANSWER_TEXT
 from services.conversations import AnswerInProgressError
 from services.conversations import ConversationNotFoundError
@@ -78,18 +82,35 @@ from services.conversations import finish_turn
 from services.conversations import path_ids_for_turn
 from services.document_scope import resolve_citation_documents
 from services.document_scope import whose_label
+from services.house import connection as house_connection
+from services.house import list_commands
+from services.house import lists as house_lists
+from services.house.errors import HouseBusy
+from services.house.errors import HouseNotConnected
+from services.house.errors import HouseReadError
+from services.injection_sanitiser import neutralize_wrapper_breakout_literals
+from services.online_activity import member_timezone
 from services.text_safety import storable
 from services.turn_taint import TurnProvenance
 from starlette.concurrency import run_in_threadpool
 
 import config
+from services import chat_actions
 from services import chat_attachments as attachments_svc
+from services import chat_automations
 from services import cleaned_question
 from services import context_budget
 from services import entity_links
+from services import fact_words
+from services import facts as facts_svc
+from services import facts_told
+from services import market_chat
+from services import market_searches
 from services import member_instructions as member_instructions_svc
 from services import note_links as note_links_svc
 from services import projects as projects_svc
+from services import reminder_chat
+from services import research_runs
 from services import routing
 from services import standard_model
 from services import web_search as web_search_svc
@@ -165,10 +186,13 @@ class _TurnRecorder:
         source: Any,
         finish: Callable[..., None],
         link_entries: Callable[[str], list[dict]] | None = None,
+        used_facts: Callable[[str], list[dict]] | None = None,
     ) -> None:
         self._source = source
         self._finish = finish
         self._link_entries = link_entries
+        self._used_facts = used_facts
+        self._fact_ids: list[str] = []
         self._entry_refs: list[dict] = []
         self._lock = threading.Lock()
         self._parts: list[str] = []
@@ -181,9 +205,12 @@ class _TurnRecorder:
         self._thinking_cut = False
         self._steps: list[dict] = []
         self._model: str | None = None
+        self._proposal: dict | None = None
 
     def _note_display(self, event: Any) -> None:
         """Remember thinking, a step or the running model (LUM-1013). Caller holds the lock."""
+        # NOTE (LUM-1191): `action_started` is not saved. A saved chat stopped while an action
+        # runs has no step for it, so Retry does not ask first there. The question is safe.
         if event.type == "thinking" and event.content:
             room = THINKING_MAX_CHARS - self._thinking_len
             if room <= 0:
@@ -199,6 +226,8 @@ class _TurnRecorder:
                 self._steps.append(_short_step(event.data))
         elif event.type == "model":
             self._model = event.content or None
+        elif event.type == "proposal":
+            self._proposal = event.data  # LUM-1212; a "reminder" card is never saved
 
     def __iter__(self):
         try:
@@ -226,6 +255,15 @@ class _TurnRecorder:
         with self._lock:
             self._ended = True  # the source ran to its end: the answer is complete from here on
             text, error, finalized = "".join(self._parts), self._error, self._finalized
+        # LUM-1222: word matching only, no query; recorded before the slower entry match.
+        used = [] if error or finalized else _used_facts(self._used_facts, text)
+        with self._lock:
+            if not self._finalized:
+                self._fact_ids = [f["id"] for f in used]
+            else:
+                used = []
+        if used:
+            yield StreamEvent(type="facts", content="", data={"facts": used})
         refs: list[dict] = []
         if self._link_entries is not None and not error and not finalized and text.strip():
             try:
@@ -258,6 +296,8 @@ class _TurnRecorder:
             steps = list(self._steps)
             model = self._model
             entry_refs = list(self._entry_refs)
+            fact_ids = list(self._fact_ids)
+            proposal = self._proposal
         status_, content = _final_status(text, error, ended)
         if status_ == "error" and content == _EMPTY_ANSWER_TEXT:
             _log.info("api_v1.chat: the model returned no content (answer saved as error)")
@@ -272,12 +312,171 @@ class _TurnRecorder:
             extra["model"] = model
         if entry_refs and status_ == "complete":
             extra["entity_refs"] = entry_refs  # LUM-1037: a stopped or failed answer has none
+        if proposal and status_ == "complete":
+            extra["proposal"] = proposal  # LUM-1212: nor a card
+        if fact_ids and status_ == "complete":
+            extra["fact_refs"] = fact_ids  # LUM-1222
         self._finish(
             content=content,
             status=status_,
             cut_off=cut_off and status_ == "complete",
             **extra,
         )
+
+
+def _used_facts(used_facts: Callable[[str], list[dict]] | None, text: str) -> list[dict]:
+    """The facts a finished answer drew on; a display line never costs the answer."""
+    if used_facts is None or not text.strip():
+        return []
+    try:
+        return used_facts(text)
+    except Exception as exc:  # noqa: BLE001
+        _log.warning("api_v1.chat: fact match failed (%s)", type(exc).__name__)
+        return []
+
+
+def _with_facts_event(events: Any, used_facts: Callable[[str], list[dict]]):
+    """An unsaved turn's events with the used facts after them; nothing is saved."""
+    parts: list[str] = []
+    failed = False
+    try:
+        for event in events:
+            if event.type == "text":
+                parts.append(event.content)
+            elif event.type == "error":
+                failed = True
+            yield event
+        used = [] if failed else _used_facts(used_facts, "".join(parts))
+        if used:
+            yield StreamEvent(type="facts", content="", data={"facts": used})
+    finally:
+        _close_quietly(events)
+
+
+# LUM-1222: told facts. Core writes these answers; no model takes part.
+_FACTS_PAGE = "[What Lumogis knows about you](/settings/facts)"
+_FACTS_PAGE_SPOKEN = "What Lumogis knows about you"
+_TOO_LONG_FACT = "That is too long for one fact. Send it in a shorter sentence."
+_FACT_WITH_FILE = "Send the fact as a message of its own, without a file."
+_FACT_TEMPORARY = "This is a temporary chat, so I haven't saved that."
+_FACT_NOT_SAVED = "I couldn't save that. Nothing was saved."
+_CANNOT_SAVE_NOTE = (
+    "You cannot save facts yourself, so never say that you have noted or will remember "
+    "something. If the member wants something remembered, tell them to write, for example: "
+    "Remember that my shoe size is 42 (German: Merk dir, dass ...)."
+)
+_REST_NOTE_END = (
+    " Say so in one short sentence, then answer the rest of the message; if the rest asks "
+    "you to set or write something, ask them to send that as its own message."
+)
+
+
+class _ToldOutcome(NamedTuple):
+    saved: bool
+    #: The sentence Core answers with.
+    answer: str
+    #: The system line when the message also asks something else.
+    note: str
+
+
+def _told_refusal(body: ChatCompletionRequest, told: facts_told.Told) -> str | None:
+    """Why the fact isn't even tried, or ``None``."""
+    if facts_told.too_long(body.messages[-1].content, told):
+        return _TOO_LONG_FACT
+    return _FACT_WITH_FILE if body.attachment_ids else None
+
+
+def _save_told(
+    body: ChatCompletionRequest,
+    told: facts_told.Told,
+    *,
+    user_id: str,
+    turn_ids: TurnIdsIn | None,
+) -> _ToldOutcome:
+    """Save the fact and word what happened. "Saved" is said only after the row is written.
+    Never raises."""
+    page = _FACTS_PAGE_SPOKEN if body.voice else _FACTS_PAGE
+    reason = _told_refusal(body, told)
+    if reason is None and turn_ids is None:
+        reason = _FACT_TEMPORARY
+    if reason is None:
+        try:
+            saved = facts_svc.add(
+                user_id,
+                fact_id=str(uuid4()),
+                text=told.fact,
+                source="told",
+                conversation_id=turn_ids.conversation_id,
+            )
+        except facts_svc.TooManyFacts:
+            reason = (
+                f"{_FACT_NOT_SAVED} You already have {MAX_FACTS} facts; delete some under "
+                f"{page} first."
+            )
+        except Exception as exc:  # noqa: BLE001 - the answer says nothing was saved
+            _log.warning("api_v1.chat: a fact was not saved (%s)", type(exc).__name__)
+            reason = _FACT_NOT_SAVED
+    if reason is not None:
+        note = (
+            f"The member asked you to remember something. It was not saved. {reason} "
+            "Never say that it was." + _REST_NOTE_END
+        )
+        return _ToldOutcome(False, reason, note)
+    quoted = f'"{saved.fact["text"]}"'
+    try:
+        in_use = member_instructions_svc.get(user_id).use_facts
+    except Exception as exc:  # noqa: BLE001 - saved all the same
+        _log.warning("api_v1.chat: the facts switch was not read (%s)", type(exc).__name__)
+        in_use = True
+    already = not saved.created
+    lead = f"I already have that: {quoted}" if already else f"I'll remember that: {quoted}"
+    if not in_use:
+        unused = (
+            f'Saved, but it isn\'t used yet: "Use this in my chats" is switched off under {page}.'
+        )
+        answer = f"{lead if already else quoted} {unused}"
+    elif already or body.voice:
+        answer = lead
+    else:
+        answer = f"{lead} You can change or delete it under {page}."
+    if saved.also:
+        answer += f' I also have: "{saved.also}". If that is out of date, delete it there.'
+    if told.rest is not None and body.research:
+        answer += " Send the question for Deep research as a message of its own."
+    if fact_words.looks_secret(told.fact):
+        answer += " It goes along with your chats, also when an online model answers."
+    plain = neutralize_wrapper_breakout_literals(quoted, facts_svc._WRAPPER_TAGS)
+    note = f"Lumogis has saved this fact for the member: {plain}."
+    if not in_use:
+        note += ' It is not used in chats yet, because "Use this in my chats" is switched off.'
+    return _ToldOutcome(True, answer, note + _REST_NOTE_END)
+
+
+def _told_turn(
+    body: ChatCompletionRequest,
+    told: facts_told.Told,
+    *,
+    user_id: str,
+    turn_ids: TurnIdsIn | None,
+    project_id: str | None,
+) -> Any:
+    """A message that only states a fact: Core saves it and answers."""
+
+    def run() -> tuple[str, bool]:
+        # Catches everything itself: ``_core_turn``'s own fallback speaks of shared lists.
+        return _save_told(body, told, user_id=user_id, turn_ids=turn_ids).answer, False
+
+    return _core_turn(body, run, user_id=user_id, turn_ids=turn_ids, project_id=project_id)
+
+
+def _fact_step(saved: bool) -> dict:
+    return {
+        "kind": "tool",
+        "label": "Saved a fact" if saved else "A fact was not saved",
+        "tool": "facts",
+        "write": True,  # Regenerate, Edit and Retry ask first
+        "ran": saved,
+    }
 
 
 # LUM-1015: an SSE comment line every this many seconds while the model has produced
@@ -293,6 +492,20 @@ _VOICE_NOTE = (
     "Do not use tables, lists, headings, links, code, emoji or Markdown. "
     "Say numbers and dates the way a person would say them."
 )
+
+
+# LUM-1198: the system line of an ordinary turn that may have meant to add to a list, or
+# follows one of Core's own add answers, so the model never claims an add it cannot make.
+_LIST_NOTE = (
+    "You cannot add anything to the household's shared lists, and nothing was added for this "
+    "message. Never say that something was added. Only if the member wants something put on a "
+    "shared household list, tell them to write, for example: put milk on the shopping list "
+    "(German: setz Milch auf die Einkaufsliste). For anything else, such as writing a list here "
+    "in the chat, just answer."
+)
+
+# The model name of an answer Core wrote itself (LUM-1198, LUM-1143); Lumogis Web knows it.
+_CORE_MODEL = routing.CORE_MODEL
 
 
 def _consume_task_result(task: "asyncio.Future[Any]") -> None:
@@ -682,11 +895,16 @@ def _begin_turn_or_http(
     conversation_model: str | None = None,
     project_id: str | None = None,
     cleaned: dict | None = None,
+    keeps_search: bool = False,
 ):
-    """``begin_turn`` with its failures mapped to the contract's HTTP errors."""
+    """``begin_turn`` with its failures mapped to the contract's HTTP errors.
+
+    A turn that replaces a question stops the chat's price check that left the path
+    (LUM-1211), unless it is a price check itself (``keeps_search``).
+    """
     conversation_id, user_message_id, after_message_id, replaces_message_id = ids
     try:
-        return begin_turn(
+        turn = begin_turn(
             user_id=user_id,
             conversation_id=conversation_id,
             user_message_id=user_message_id,
@@ -739,6 +957,11 @@ def _begin_turn_or_http(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail={"error": "conversation_store_unavailable"},
         ) from exc
+    if replaces_message_id is not None and not keeps_search:
+        market_searches.stop_replaced(user_id, turn.assistant_message_id)  # never raises
+    if replaces_message_id is not None:
+        research_runs.stop_replaced(user_id, turn.assistant_message_id)  # never raises
+    return turn
 
 
 def _finisher(
@@ -973,6 +1196,7 @@ def _resolve_scoped_injection(
     recall_boundary: projects_svc.RecallBoundary | None = None,
     web: Any = None,
     web_search_kept_out: dict | None = None,
+    leave_out_kept_local: bool = False,
 ) -> tuple[str, list[dict], set[str], list[DocumentCitationDTO], bool, str | None]:
     """Gather the looked-up context for a turn (the name is kept; tests fake it).
 
@@ -1024,6 +1248,7 @@ def _resolve_scoped_injection(
             web=web,
             note_pages=True,
             find_asked_files=find_asked_files,
+            leave_out_kept_local=leave_out_kept_local,
         )
     except Exception:
         _log.warning(
@@ -1048,6 +1273,7 @@ def _resolve_scoped_injection(
                 recall_boundary=recall_boundary,
                 web=web,
                 note_pages=True,
+                leave_out_kept_local=leave_out_kept_local,
             )
         except Exception as exc:
             _log.warning(
@@ -1101,6 +1327,28 @@ class _Gathered(NamedTuple):
     outside_texts: tuple[str, ...] = ()
 
 
+def _no_answer(exc: Exception) -> HTTPException:
+    """The 503 for an Auto request nothing may answer."""
+    return HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail={"error": exc.code}
+    )
+
+
+def _history_seeded(history: list[dict]) -> bool:
+    """A summary of another chat is in the history. It has no route of its own."""
+    return any(
+        (m.get("content") or "").lstrip().startswith(CONTINUE_SUMMARY_PREFIX) for m in history
+    )
+
+
+def _is_unknown_model(name: str) -> bool:
+    try:
+        config.get_model_config(name)
+    except config.UnknownModelError:
+        return True
+    return False
+
+
 def _turn_project_or_404(
     user: UserContext, conversation_id: str | None, requested_project_id: str | None
 ) -> projects_svc.TurnProject:
@@ -1147,6 +1395,7 @@ def _gather(
     project_id: str | None = None,
     recall_boundary: projects_svc.RecallBoundary | None = None,
     web: Any = None,
+    leave_out_kept_local: bool = False,
 ) -> _Gathered:
     """Load the attachments and inject the looked-up context for ``model``, fresh each call."""
     # LUM-1017: the chat's attached files (this turn's first) and the photos this model
@@ -1183,6 +1432,7 @@ def _gather(
         outside_texts_out=outside_texts,
         **({"recall_boundary": recall_boundary} if recall_boundary is not None else {}),
         **({"web": web} if web is not None else {}),
+        leave_out_kept_local=leave_out_kept_local,
         **(
             {
                 "attachments": ctx_attachments,
@@ -1367,6 +1617,7 @@ def chat_completions(body: ChatCompletionRequest, request: Request) -> Any:
     # before the privacy check, because the router needs both to pick the model; a refused
     # request now costs these two reads.
     member = member_instructions_svc.system_block(user_id)
+    told = facts_told.find(typed_question)  # LUM-1222
     member_tokens = member.tokens if member else 0
     # LUM-1040: the turn's project, its instructions block and the recall boundary, computed
     # once (Auto's switch gathers again). A project lookup failure is "unknown": no project
@@ -1374,14 +1625,148 @@ def chat_completions(body: ChatCompletionRequest, request: Request) -> Any:
     turn_project = _turn_project_or_404(
         user, turn_ids.conversation_id if turn_ids is not None else None, requested_project_id
     )
+    # LUM-48: the member switched on Deep research for this message, so it comes before the
+    # reminder, list and price-check readings. "Answer at home" never starts it.
+    if body.research and not body.stay_home and told is None:
+        return _research_turn(
+            body,
+            typed_question,
+            user_id=user_id,
+            turn_ids=turn_ids,
+            project_id=turn_project.project_id if turn_project.state == "project" else None,
+            has_files=bool(attachment_ids),
+        )
+    # LUM-1143: a message about reminders is answered by Core, before a model is even
+    # picked, so it also works while none is loaded. A file means a question about the file.
+    # LUM-1212: with no day said, the step below may read it from a text first; the reader's
+    # own answer waits in ``held``.
+    held = None
+    if body.stream and not attachment_ids and told is None:
+        reminder = reminder_chat.answer(user_id, typed_question, voice=body.voice)
+        if reminder is not None and reminder.settled:
+            return _reminder_turn(
+                body,
+                reminder,
+                user_id=user_id,
+                turn_ids=turn_ids,
+                project_id=turn_project.project_id if turn_project.state == "project" else None,
+            )
+        held = reminder
     project_block = _project_block_or_none(turn_project, user)
     member_tokens += project_block.tokens if project_block else 0
     # LUM-1042: voice mode asks for a short spoken-style answer. Lumogis's own text, not a
     # routing piece; its tokens come off the history share like the other system layers.
     voice_note = _VOICE_NOTE if body.voice else None
     member_tokens += context_budget.estimate_tokens(voice_note) if voice_note else 0
+    # LUM-1143: the model must not promise a reminder that nothing set.
+    reminder_note = reminder_chat.system_note(typed_question, raw_history)
+    member_tokens += context_budget.estimate_tokens(reminder_note) if reminder_note else 0
     recall_boundary = _recall_boundary_for(turn_project, user)
     turn_project_id = turn_project.project_id if turn_project.state == "project" else None
+    # LUM-1222: "remember that ..." comes before every other reader of Core. With a further
+    # request the fact is saved first and the whole message goes to the model, so no other
+    # reader can take it over.
+    fact_note = fact_step = None
+    if told is not None:
+        # Deep research would answer in Core's name and hide what became of the fact. Any other
+        # further request, and whatever comes with a file, goes to the model, also when the
+        # fact can't be saved: the note says why.
+        if (told.rest is None and not attachment_ids) or body.research:
+            return _told_turn(
+                body,
+                told,
+                user_id=user_id,
+                turn_ids=turn_ids,
+                project_id=turn_project.project_id if turn_project.state == "project" else None,
+            )
+        outcome = _save_told(body, told, user_id=user_id, turn_ids=turn_ids)
+        fact_note = outcome.note
+        fact_step = _fact_step(outcome.saved)
+    elif facts_told.mentions_remembering(typed_question):
+        fact_note = _CANNOT_SAVE_NOTE
+    member_tokens += context_budget.estimate_tokens(fact_note) if fact_note else 0
+    # LUM-1198: a list command is Core's own answer, before any model is picked (it works
+    # with none). Every other turn may get one system line about lists.
+    # A held reminder never reaches the list command or the price check: they would write, or
+    # search, without a press and lose the reminder.
+    list_run = _list_command(body) if held is None and told is None else None
+    if list_run is not None:
+        return _core_turn(
+            body,
+            list_run,
+            user_id=user_id,
+            turn_ids=turn_ids,
+            project_id=turn_project_id,
+            announces=True,
+        )
+    # LUM-1211: a price check for the member's own browser is Core's answer too.
+    # "Answer at home" never starts one.
+    market = None
+    if not body.stay_home and held is None and told is None:
+        market = market_chat.answer(
+            user_id,
+            body.messages[-1].content,
+            saved=turn_ids is not None,
+            web_search=body.web_search,
+            has_files=bool(attachment_ids),
+        )
+    if market is not None:
+        answer_ids: list[str] = []
+        return _core_turn(
+            body,
+            lambda: (market.begin(answer_ids[0]) if answer_ids else market.text, False),
+            user_id=user_id,
+            turn_ids=turn_ids,
+            project_id=turn_project_id,
+            on_begun=answer_ids.append,
+            # A new price check moves or replaces the running search itself.
+            keeps_search=market.request is not None,
+        )
+    # ADR 454: "turn the light off at 11 every night": a card, nothing written.
+    # Its question and the next one share one time limit, so the browser waits no longer.
+    asking_since = time.monotonic()
+    prepared, automation_note, asked_in_vain = (
+        _automation_turn(body, user_id=user_id, turn_ids=turn_ids, project_id=turn_project_id)
+        if held is None and told is None
+        else (None, None, False)
+    )
+    if prepared is not None:
+        return prepared
+    # LUM-1212: "look at the letter and remind me": read one thing, show a card, write nothing.
+    # Not after a model that just failed or is still loading: the browser does not wait twice.
+    prepared, starting_note = (
+        (None, None)
+        if asked_in_vain or told is not None
+        else _prepared_turn(
+            body,
+            held,
+            user_id=user_id,
+            turn_ids=turn_ids,
+            project_id=turn_project_id,
+            asking_since=asking_since,
+        )
+    )
+    if prepared is not None:
+        return prepared
+    if held is not None:
+        return _reminder_turn(
+            body, held, user_id=user_id, turn_ids=turn_ids, project_id=turn_project_id
+        )
+    member_tokens += context_budget.estimate_tokens(starting_note) if starting_note else 0
+    list_note = _list_note(typed_question, raw_history)
+    member_tokens += context_budget.estimate_tokens(list_note) if list_note else 0
+    # LUM-1222: the member's facts, with a fixed room so they are costed before a model is
+    # picked (fail-soft; never raises).
+    facts_block = facts_svc.block(user, typed_question)
+    member_tokens += facts_block.tokens if facts_block else 0
+    member_tokens += context_budget.estimate_tokens(automation_note) if automation_note else 0
+    # A name no chat runs is never swapped for another model. Only here, so that what
+    # needs no model (reminders, lists, price checks) still works in an old chat.
+    if routing.refused_model_name(body.model):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"invalid_model:{body.model}",
+        )
     try:
         candidate = routing.choose_candidate(
             body.model,
@@ -1393,17 +1778,32 @@ def chat_completions(body: ChatCompletionRequest, request: Request) -> Any:
             history_class=history_class,
             route_hint=body.route_hint,
             cache=route_cache,
+            conversation_id=turn_ids.conversation_id if turn_ids is not None else None,
+            history_seeded=_history_seeded(raw_history),
+            # Unsaved and unsaid: an earlier answer may have been written here.
+            history_from_home=(
+                body.history_from_home
+                if body.history_from_home is not None
+                else any(m.get("role") == "assistant" for m in raw_history)
+            ),
+            stay_home=body.stay_home,
         )
-    except routing.NoLocalModel as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail={"error": "no_local_model"},
-        ) from exc
+    except routing.NO_ANSWER as exc:
+        raise _no_answer(exc) from exc
+    if candidate.no_local and turn_ids is None:
+        # ``history_label`` calls every unsaved history unlabelled; the router has just
+        # decided this one may go, so it must not count as private below.
+        history_class = routing.DataClass.history
 
     blocks_remote = blocks_remote_models(user_id)
     try:
         effective_model, privacy_meta = resolve_model_for_request(candidate.model, user_id)
     except PrivacyModeBlocked:
+        if _is_unknown_model(candidate.model):  # a model that is gone, not a privacy matter
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"invalid_model:{candidate.model}",
+            ) from None
         return _privacy_mode_blocked_response(body.model)
 
     if not config.is_model_enabled(
@@ -1441,6 +1841,8 @@ def chat_completions(body: ChatCompletionRequest, request: Request) -> Any:
         project_id=turn_project_id,
         recall_boundary=recall_boundary,
         **({"web": web} if web is not None else {}),
+        # Without a local model nothing Auto keeps here is put into the request at all.
+        leave_out_kept_local=candidate.no_local,
     )
     try:
         decision = routing.finalise(
@@ -1449,7 +1851,7 @@ def chat_completions(body: ChatCompletionRequest, request: Request) -> Any:
                 gathered,
                 history=raw_history,
                 history_class=history_class,
-                has_member_block=member is not None,
+                has_member_block=member is not None or facts_block is not None,
                 user_id=user_id,
                 has_project_block=project_block is not None,
             ),
@@ -1457,11 +1859,9 @@ def chat_completions(body: ChatCompletionRequest, request: Request) -> Any:
             effective_model=effective_model,
             cache=route_cache,
         )
-    except routing.NoLocalModel as exc:  # the local model went away since the candidate
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail={"error": "no_local_model"},
-        ) from exc
+    # A kept-local piece with no model here, or the local model went away since the candidate.
+    except routing.NO_ANSWER as exc:
+        raise _no_answer(exc) from exc
     if decision.switched:
         # A piece Auto keeps on this computer is in the context of an online candidate:
         # answer locally, with the context gathered again for the local model's budget.
@@ -1485,7 +1885,7 @@ def chat_completions(body: ChatCompletionRequest, request: Request) -> Any:
                 gathered,
                 history=raw_history,
                 history_class=history_class,
-                has_member_block=member is not None,
+                has_member_block=member is not None or facts_block is not None,
                 user_id=user_id,
                 has_project_block=project_block is not None,
             ),
@@ -1507,6 +1907,9 @@ def chat_completions(body: ChatCompletionRequest, request: Request) -> Any:
         history=raw_history,
         member_blocks=(
             member.text if member else "",
+            # LUM-1222: only the member's own facts are their words; others' shared facts
+            # count neither as theirs nor as outside text.
+            facts_block.own_text if facts_block else "",
             project_block.text if own_project else "",
         ),
         outside_blocks=(project_block.text if project_block and not own_project else "",),
@@ -1548,8 +1951,14 @@ def chat_completions(body: ChatCompletionRequest, request: Request) -> Any:
     # no note) gets the block.
     system_note = member_instructions_svc.join_system_text(
         member.text if member else None,
+        facts_block.text if facts_block else None,
         project_block.text if project_block else None,
         voice_note,
+        reminder_note,
+        list_note,
+        starting_note,
+        fact_note,
+        automation_note,
         gathered.system_note,
     )
     attachment_infos = _attachment_turn_info(current_attachments, images, attachment_report)
@@ -1560,6 +1969,12 @@ def chat_completions(body: ChatCompletionRequest, request: Request) -> Any:
         _source_refs_for_save(citation_dtos or [], web_sources) if turn_ids is not None else None
     )
     conversation_model = routing.AUTO_MODEL_ID if decision.auto else effective_model
+    # LUM-1222: which of the block's facts the finished answer drew on.
+    used_facts = (
+        (lambda text: facts_svc.used(text, typed_question, facts_block.facts))
+        if facts_block is not None
+        else None
+    )
 
     if body.stream:
         refusal = _provider_preflight(effective_model, user_id, body.model)
@@ -1618,6 +2033,8 @@ def chat_completions(body: ChatCompletionRequest, request: Request) -> Any:
                 route=route_payload,
                 web_step=web_step,
                 pages_step=pages_step,
+                fact_step=fact_step,
+                used_facts=used_facts,
                 web_sources=web_sources,
                 # LUM-1037: names of entries in the finished answer; a saved turn only.
                 link_entries=(
@@ -1664,6 +2081,7 @@ def chat_completions(body: ChatCompletionRequest, request: Request) -> Any:
         citation_dtos,
         {a.index_path for a in ctx_attachments if a.index_path},
         sum(1 for v in attachment_report.values() if v != "none"),
+        fact_step,
     )
     try:
         answer = ask(
@@ -1738,6 +2156,9 @@ def chat_completions(body: ChatCompletionRequest, request: Request) -> Any:
             extra["steps"] = [_short_step(s) for s in steps]
         if entry_refs:
             extra["entity_refs"] = entry_refs
+        used = _used_facts(used_facts, content) if status_ == "complete" else []
+        if used:
+            extra["fact_refs"] = [f["id"] for f in used]
         finish(content=content, status=status_, **extra)
 
     lumogis = LumogisChatExtensions(
@@ -1814,12 +2235,14 @@ def _first_steps(
     citation_dtos: Sequence[DocumentCitationDTO],
     attachment_paths: set[str],
     attached_read: int,
+    fact_step: dict | None = None,
 ) -> list[dict]:
     """The steps a turn has before the model runs, in the order they are shown and saved."""
     # LUM-56: the web step goes before the documents steps; LUM-1102: the saved-pages step
     # (the reason tools are off) follows it.
     return (
-        ([web_step] if web_step else [])
+        ([fact_step] if fact_step else [])
+        + ([web_step] if web_step else [])
         + ([pages_step] if pages_step else [])
         + _documents_steps(citation_dtos, attachment_paths, attached_read)
     )
@@ -1864,6 +2287,8 @@ def _stream_response(
     web_step: dict | None = None,
     pages_step: dict | None = None,
     web_sources: Sequence[dict] | None = None,
+    fact_step: dict | None = None,
+    used_facts: Callable[[str], list[dict]] | None = None,
 ) -> StreamingResponse:
     """Build the SSE response: a saving one for a saved turn, else a closing one.
 
@@ -1887,7 +2312,7 @@ def _stream_response(
     # LUM-1013: the documents step comes first, so the recorder saves it and the browser
     # sees it before any text.
     first_steps = _first_steps(
-        web_step, pages_step, citation_dtos, attachment_paths or set(), attached_read
+        web_step, pages_step, citation_dtos, attachment_paths or set(), attached_read, fact_step
     )
     if first_steps:
         events = _prepend_events(
@@ -1922,6 +2347,8 @@ def _stream_response(
     )
 
     if turn is None or finish is None or turn_ids is None:
+        if used_facts is not None:
+            events = _with_facts_event(events, used_facts)
         return _ClosingStreamingResponse(
             _iterate_abandonable(
                 stream_completion(
@@ -1940,7 +2367,7 @@ def _stream_response(
     # LUM-1055: stream_completion's frame must hold the only reference to iter(recorder) and
     # to the prepend; closing it then finalises them by refcount and the close reaches the
     # model. Do not keep them in a closure, a list or a second wrapper.
-    recorder = _TurnRecorder(events, finish, link_entries)
+    recorder = _TurnRecorder(events, finish, link_entries, used_facts)
     return _SavingStreamingResponse(
         _iterate_abandonable(
             stream_completion(
@@ -1970,11 +2397,614 @@ def _stream_response(
     )
 
 
+# ── LUM-1198: "put milk on the shopping list" ───────────────────────────
+
+
+def _list_note(question: str, history: list[dict]) -> str | None:
+    if not house_connection.house_available():
+        return None
+    added_before = any(
+        m.get("role") == "assistant" and list_commands.is_add_answer(m.get("content") or "")
+        for m in history
+    )
+    return _LIST_NOTE if added_before or list_commands.mentions_add(question) else None
+
+
+def _list_command(body: ChatCompletionRequest) -> Callable[[], tuple[str, bool]] | None:
+    """What Core does for a message that is a list command, or ``None`` for an ordinary turn.
+
+    The returned call adds (or does not) and gives ``(answer, something was or may have been
+    added)``. Only the member's typed message is read for the command.
+    """
+    if body.attachment_ids:
+        return None
+    command = list_commands.parse(body.messages[-1].content)
+    if command is None or not house_connection.house_available():
+        return None
+    if any(house_lists.clean_text(item) is None for item in command.items):
+        return None
+    known_kind = house_lists.kind_of_name(command.list_name) is not None
+
+    def says(text: str) -> Callable[[], tuple[str, bool]]:
+        return lambda: (text, False)
+
+    try:
+        lists = house_lists.read_lists()
+        target = house_lists.resolve(command.list_name, lists)
+    except Exception as exc:  # noqa: BLE001 - not reachable, busy or unreadable
+        _log.warning("api_v1.chat: the lists could not be read (%s)", type(exc).__name__)
+        return says(list_commands.UNREACHABLE) if known_kind else None
+    if target is None:
+        if not known_kind:
+            return None  # "the guest list": the member means something else
+        return says(list_commands.no_such_list([lst.name for lst in lists]))
+    if isinstance(target, tuple):
+        return says(list_commands.which_list([lst.name for lst in target]))
+    if not target.readable:
+        return says(list_commands.UNREACHABLE)
+    if not target.can_add:
+        return says(list_commands.READ_ONLY)
+
+    def add() -> tuple[str, bool]:
+        try:
+            done = house_lists.add_items(target.entity_id, command.items)
+        except house_lists.ListWriteStopped as stop:
+            text = list_commands.add_answer(
+                stop.list_name, stop.added, stop.already, stop.not_sent, stop.unclear
+            )
+            return text, bool(stop.added) or stop.unclear is not None
+        except house_lists.ListReadOnly:
+            return list_commands.READ_ONLY, False
+        except house_lists.ListNotFound:
+            return list_commands.NO_SUCH_LIST, False
+        except (HouseNotConnected, HouseReadError, HouseBusy) as exc:
+            _log.warning("api_v1.chat: nothing was added to a list (%s)", type(exc).__name__)
+            return list_commands.UNREACHABLE, False
+        return (
+            list_commands.add_answer(done.list_name, done.added, done.already),
+            bool(done.added),
+        )
+
+    return add
+
+
+# ── Core's own answer, without a model (LUM-1198, LUM-1143) ─────────────
+
+
+def _begin_core_turn(
+    body: ChatCompletionRequest,
+    *,
+    user_id: str,
+    turn_ids: TurnIdsIn | None,
+    project_id: str | None,
+    keeps_search: bool = False,
+) -> tuple[routing.RouteDecision, Any]:
+    """``(route, turn)`` of an answer Core writes itself; ``turn`` is ``None`` unsaved."""
+    decision = routing.RouteDecision(
+        requested=body.model,
+        auto=body.model == routing.AUTO_MODEL_ID,
+        model=_CORE_MODEL,
+        path="local",
+        reasons=(),
+        member_choice=False,
+        # "Answer at home" marks the chat. Where there is certainly no model here the web
+        # app sends the flag on ordinary turns too, so it marks nothing there.
+        kept_local_seen=body.stay_home
+        and (
+            routing.resolve_chat_local(user_id, cache={}) is not None
+            or not routing.local_ai_absent()
+        ),
+    )
+    if turn_ids is None:
+        return decision, None
+    return decision, _begin_turn_or_http(
+        user_id=user_id,
+        ids=turn_ids,
+        question=body.messages[-1].content,
+        seed=list(body.messages[:-1]),
+        model=_CORE_MODEL,
+        route=decision,
+        # "Lumogis" is no model: the chat keeps the member's pick, else Auto.
+        conversation_model=(
+            body.model
+            if config.is_model_enabled(body.model, user_id=user_id)
+            else routing.AUTO_MODEL_ID
+        ),
+        project_id=project_id,
+        keeps_search=keeps_search,
+    )
+
+
+def _reminder_turn(
+    body: ChatCompletionRequest,
+    reminder: reminder_chat.ChatReminder,
+    *,
+    user_id: str,
+    turn_ids: TurnIdsIn | None,
+    project_id: str | None,
+) -> Any:
+    """The reminder reader's own answer and card; nothing is set before the card's button."""
+    return _core_turn(
+        body,
+        lambda: (reminder.text, False),
+        user_id=user_id,
+        turn_ids=turn_ids,
+        project_id=project_id,
+        first_chunk={"reminder": reminder.card} if reminder.card is not None else None,
+    )
+
+
+def _research_turn(
+    body: ChatCompletionRequest,
+    question: str,
+    *,
+    user_id: str,
+    turn_ids: TurnIdsIn | None,
+    project_id: str | None,
+    has_files: bool,
+) -> Any:
+    """Core's answer to a research question; the report replaces it later (LUM-48)."""
+    research = research_runs.answer(
+        user_id, question, saved=turn_ids is not None, has_files=has_files
+    )
+    answer_ids: list[str] = []
+    return _core_turn(
+        body,
+        lambda: (research.begin(answer_ids[0]) if answer_ids else research.text, False),
+        user_id=user_id,
+        turn_ids=turn_ids,
+        project_id=project_id,
+        on_begun=answer_ids.append,
+        # A refusal carries the step too, so asking again asks the same thing.
+        steps=lambda: [{"kind": "web", "label": "Deep research", "ran": research.started}],
+    )
+
+
+def _core_turn(
+    body: ChatCompletionRequest,
+    run: Callable[[], tuple[str, bool]],
+    *,
+    user_id: str,
+    turn_ids: TurnIdsIn | None,
+    project_id: str | None,
+    first_chunk: dict[str, Any] | None = None,
+    on_begun: Callable[[str], None] | None = None,
+    keeps_search: bool = False,
+    announces: bool = False,
+    steps: Callable[[], list[dict]] | None = None,
+) -> Any:
+    """Save the question, get Core's answer, save it, then answer. No model is reached.
+
+    ``run`` gives ``(answer, something was or may have been added to a list)`` and
+    ``first_chunk`` is added to ``lumogis`` on a stream's first chunk. ``on_begun`` gets the
+    id of a saved chat's answer before ``run``. The answer is saved before the response starts,
+    so a closed tab loses nothing.
+
+    ``announces`` (list commands): an unsaved streamed turn sends ``action_started`` first and
+    runs inside the stream, so a temporary chat stopped meanwhile can warn (LUM-1191).
+    ``steps`` is asked after ``run`` for the answer's steps.
+    """
+    decision, turn = _begin_core_turn(
+        body,
+        user_id=user_id,
+        turn_ids=turn_ids,
+        project_id=project_id,
+        keeps_search=keeps_search,
+    )
+    if turn is not None and on_begun is not None:
+        on_begun(turn.assistant_message_id)
+    conversation: dict[str, str] | None = None
+
+    def answered() -> tuple[str, str, list[dict[str, Any]]]:
+        status_ = "complete"
+        try:
+            answer, wrote = run()
+        except Exception as exc:  # noqa: BLE001 - never leave the answer unfinished (list add)
+            _log.warning("api_v1.chat: Core's own answer failed (%s)", type(exc).__name__)
+            answer, wrote, status_ = list_commands.UNEXPECTED, True, "error"
+        added = [
+            {
+                "kind": "tool",
+                "label": "Added to a shared list",
+                "tool": "lists",
+                "write": True,  # Regenerate, Edit and Retry ask first
+                "ran": True,
+            }
+        ]
+        return answer, status_, (added if wrote else []) + (steps() if steps else [])
+
+    def events_of(answer: str, status_: str, taken: list[dict[str, Any]]) -> list[StreamEvent]:
+        events = [StreamEvent(type="step", content="", data=step) for step in taken]
+        events.append(StreamEvent(type="error" if status_ == "error" else "text", content=answer))
+        return events
+
+    def stream(events: Any) -> StreamingResponse:
+        return StreamingResponse(
+            stream_completion(
+                events,
+                _CORE_MODEL,
+                extra_lumogis={
+                    **({"conversation": conversation} if conversation else {}),
+                    "route": route_payload,
+                    **(first_chunk or {}),
+                },
+            ),
+            media_type="text/event-stream",
+        )
+
+    route_payload = routing.route_dto_fields(decision)
+    if announces and turn is None and body.stream:
+
+        def announced():
+            yield StreamEvent(type="action_started", content="")
+            yield from events_of(*answered())
+
+        return stream(announced())
+
+    answer, status_, taken = answered()
+    if turn is not None and turn_ids is not None:
+        finish_turn(
+            user_id=user_id,
+            conversation_id=turn_ids.conversation_id,
+            assistant_message_id=turn.assistant_message_id,
+            content=answer,
+            status=status_,
+            steps=taken or None,
+        )
+        conversation = {
+            "conversation_id": turn_ids.conversation_id,
+            "user_message_id": turn.user_message_id,
+            "assistant_message_id": turn.assistant_message_id,
+        }
+    if body.stream:
+        return stream(event for event in events_of(answer, status_, taken))
+    return ChatCompletionResponse(
+        id=f"chatcmpl-{uuid4().hex[:12]}",
+        model=_CORE_MODEL,
+        message=ChatMessageDTO(role="assistant", content=answer),
+        finished_at=_utcnow(),
+        lumogis=LumogisChatExtensions(
+            route=ChatRouteDTO(**route_payload), conversation=conversation
+        ),
+    )
+
+
 def _utcnow():
     from datetime import datetime
     from datetime import timezone
 
     return datetime.now(timezone.utc)
+
+
+# ── LUM-1212: a prepared reminder, list or note ─────────────────────────
+
+# The browser waits 120 s for the response's headers: both together stay under it.
+_ASK_LIMIT_S = 60.0
+_FIND_LIMIT_S = 25.0
+# Above what preparing an automation gives itself (``PREPARE_DEADLINE_SEC``).
+_PREPARE_LIMIT_S = 20.0
+_STARTING_AUTOMATION = "The model at home is starting; they can ask again in two minutes."
+
+_STARTING_NOTE = (
+    "The model at home is starting. If the member wanted a reminder, a list or a note "
+    "prepared, tell them to ask again in two minutes."
+)
+_SOURCE_STEPS = {
+    "document": {"kind": "documents", "label": "Read a document for this", "count": 1},
+    "note": {"kind": "tool", "label": "Read a note for this", "tool": "notes", "ran": True},
+    "chat": {"kind": "tool", "label": "Read an earlier answer", "tool": "chat", "ran": True},
+}
+# Nothing to read: the step still says that a model here worked on the message, which is how
+# the page keeps a temporary chat's history at home.
+_NOTHING_FOUND_STEP = {
+    "kind": "tool",
+    "label": "Looked for a document or note",
+    "tool": "documents",
+    "ran": True,
+}
+
+
+def _within(seconds: float, run: Callable[..., Any], *args: Any) -> Any:
+    """``run(*args)`` in a worker thread, or ``TimeoutError``. A late result is dropped: a
+    model call can't be stopped."""
+    pool = ThreadPoolExecutor(max_workers=1)
+    try:
+        return pool.submit(contextvars.copy_context().run, run, *args).result(timeout=seconds)
+    finally:
+        pool.shutdown(wait=False)
+
+
+def _kept_home(sources: Sequence[chat_actions.Source], user_id: str) -> bool:
+    """True when a source may hold what Auto keeps on this computer. Notes and earlier
+    answers count as kept."""
+    labels = routing.classify_paths([s.path for s in sources if s.path], user_id=user_id)
+    return any(
+        s.kind in ("note", "chat")
+        or (s.kind == "document" and labels.get(s.path) in routing.KEPT_LOCAL_UNDER_AUTO)
+        for s in sources
+    )
+
+
+def _source_ref(source: chat_actions.Source) -> list[dict] | None:
+    if source.kind != "document" or not source.path:
+        return None
+    return _source_refs_for_save(
+        [
+            DocumentCitationDTO(
+                file_path=source.path,
+                score=1.0,
+                score_kind="name",
+                document_id=source.document_id,
+                whose="household" if source.household else None,
+            )
+        ]
+    )
+
+
+def _prepared_turn(
+    body: ChatCompletionRequest,
+    held: reminder_chat.ChatReminder | None,
+    *,
+    user_id: str,
+    turn_ids: TurnIdsIn | None,
+    project_id: str | None,
+    asking_since: float | None = None,
+) -> tuple[Any, str | None]:
+    """``(response, None)`` when this message is prepared for a card, else ``(None, note)``:
+    the ordinary turn goes on, with ``note`` for the model while the home model is starting.
+
+    Both questions go to the model at home, whatever model the member picked. Code finds the
+    source between them. The second runs inside the stream, so the heartbeat covers it.
+    """
+    ordinary = (None, None)
+    question = body.messages[-1].content
+    if (
+        not body.stream
+        or body.attachment_ids
+        or body.web_search
+        or not chat_actions.may_be_request(question)
+    ):
+        return ordinary
+    model = chat_actions.home_model(user_id)
+    if model is None:
+        return ordinary
+    history = _split_messages(body.messages)[1]
+    draft_held = held is not None and held.card is not None
+    #: What ends the turn without a second question: a sentence.
+    sentence: str | None = None
+    sources: list[chat_actions.Source] = []
+    lists: Sequence[house_lists.HouseList] = ()
+    try:
+        if not chat_actions.is_loaded(model):  # loading takes minutes: not in this turn
+            threading.Thread(target=chat_actions.warm_up, args=(model,), daemon=True).start()
+            return None, _STARTING_NOTE
+        limit = _ASK_LIMIT_S
+        if asking_since is not None:  # what an earlier question took comes off
+            limit -= time.monotonic() - asking_since
+        asked = _within(max(limit, 0), chat_actions.ask, user_id, question)
+    except Exception as exc:  # noqa: BLE001 - timeout, unreadable or gone
+        _log.warning("api_v1.chat: the action question failed (%s)", type(exc).__name__)
+        return ordinary
+    if asked is None:
+        return ordinary
+    # A reminder that already has a card only gives way to one read from a text.
+    if draft_held and asked.wants != "reminder":
+        return ordinary
+    zone, zone_source = member_timezone(user_id, None)
+    if asked.wants == "reminder" and zone_source == "utc":  # never silently UTC
+        sentence = reminder_chat.CANNOT_TIME
+    if asked.wants == "list_items":
+        if not house_connection.house_available():
+            return ordinary
+        try:
+            lists = house_lists.read_lists()
+        except HouseNotConnected:
+            return ordinary
+        except Exception as exc:  # noqa: BLE001 - not reachable, busy or unreadable
+            _log.warning("api_v1.chat: the lists could not be read (%s)", type(exc).__name__)
+            sentence = list_commands.UNREACHABLE
+        else:
+            if not any(lst.can_add and lst.readable for lst in lists):
+                return ordinary
+    if sentence is None:
+        try:
+            sources = _within(_FIND_LIMIT_S, chat_actions.find, user_id, asked, question, history)
+        except Exception as exc:  # noqa: BLE001 - search or store down, or too slow
+            _log.warning("api_v1.chat: looking for a source failed (%s)", type(exc).__name__)
+            sentence = chat_actions.CANNOT_LOOK
+        else:
+            if draft_held and asked.read_first == "nothing":
+                sources = [
+                    s for s in sources if chat_actions.fits_held(asked, s, held.card["text"])
+                ]
+            if not sources:
+                if asked.wants == "list_items" and asked.read_first == "nothing":
+                    return ordinary
+                sentence = chat_actions.not_found(asked)
+    failed_lookup = sentence is not None
+
+    decision, turn = _begin_core_turn(
+        body, user_id=user_id, turn_ids=turn_ids, project_id=project_id
+    )
+    read: dict[str, Any] = {"source_refs": None}
+
+    def instead(reason: str, *, failed: bool = False):
+        """No new card: the reason, and a held reminder's own answer and card."""
+        if draft_held:
+            own = reminder_chat.check_it(held)
+            yield StreamEvent(type="reminder", content="", data=own.card)
+            # The reminder stands on its own, with no word about what was looked for or read,
+            # unless the member named a text.
+            silent = reason == chat_actions.not_found(asked) or not (
+                reminder_chat.names_a_source(question)
+            )
+            said = own.text if silent else f"{reason} {own.text}"
+            yield StreamEvent(type="text", content=said)
+        else:
+            yield StreamEvent(type="error" if failed else "text", content=reason)
+
+    def events():
+        if sentence is not None:
+            if not draft_held and sentence == chat_actions.not_found(asked):
+                yield StreamEvent(type="step", content="", data=_NOTHING_FOUND_STEP)
+            yield from instead(sentence)
+            return
+        kept = None
+        for source in sources:
+            if kept is None:
+                read["source_refs"] = _source_ref(source)
+            step = _SOURCE_STEPS.get(source.kind)
+            if step:
+                yield StreamEvent(type="step", content="", data=step)
+            try:
+                done = chat_actions.prepare(
+                    user_id,
+                    question,
+                    asked,
+                    source,
+                    _utcnow(),
+                    zone,
+                    lists=lists,
+                    voice=body.voice,
+                )
+            except Exception as exc:  # noqa: BLE001 - never an unfinished answer
+                _log.warning("api_v1.chat: preparing failed (%s)", type(exc).__name__)
+                yield from instead(chat_actions.FAILED, failed=True)
+                return
+            # The second source is read only when the first gives nothing to work with.
+            if done.card is not None or kept is None:
+                kept = done
+                read["source_refs"] = _source_ref(source)  # of the source the text names
+            if done.card is not None or done.why not in chat_actions.TRY_NEXT:
+                break
+        if kept.card is None:
+            yield from instead(kept.text)
+            return
+        yield StreamEvent(type="proposal", content="", data=kept.card.model_dump())
+        yield StreamEvent(type="text", content=kept.text)
+
+    response = _card_response(
+        events(),
+        decision,
+        turn,
+        user_id=user_id,
+        turn_ids=turn_ids,
+        # Without a source the answer counts as kept too: it names what was looked for.
+        kept_local=lambda: failed_lookup or _kept_home(sources, user_id),
+        source_refs=lambda: read["source_refs"],
+    )
+    return response, None
+
+
+def _card_response(
+    events: Any,
+    decision: routing.RouteDecision,
+    turn: Any,
+    *,
+    user_id: str,
+    turn_ids: TurnIdsIn | None,
+    kept_local: Callable[[], bool],
+    source_refs: Callable[[], list[dict] | None],
+) -> StreamingResponse:
+    """Stream an answer with a card, and save both when the chat is saved.
+
+    A model on this computer read or wrote what is in it (``home_model``). ``kept_local``
+    says whether it also holds what Auto keeps on this computer.
+    """
+    extra: dict[str, Any] = {"route": routing.route_dto_fields(decision)}
+    if turn is None or turn_ids is None:
+        chunks = stream_completion(events, _CORE_MODEL, extra_lumogis=extra)
+        return _ClosingStreamingResponse(
+            _iterate_abandonable(chunks, heartbeat_s=_HEARTBEAT_S), media_type="text/event-stream"
+        )
+    guard = routing.ToolRouteGuard.for_decision(decision)
+    guard.seen_kept_local = kept_local()
+
+    def finish(**kwargs: Any) -> None:
+        _finisher(
+            user_id=user_id,
+            conversation_id=turn_ids.conversation_id,
+            assistant_message_id=turn.assistant_message_id,
+            source_refs=source_refs(),
+            route_guard=guard,
+            path=decision.path,
+        )(home_model=True, **kwargs)
+
+    recorder = _TurnRecorder(events, finish)
+    extra["conversation"] = {
+        "conversation_id": turn_ids.conversation_id,
+        "user_message_id": turn.user_message_id,
+        "assistant_message_id": turn.assistant_message_id,
+    }
+    chunks = stream_completion(recorder, _CORE_MODEL, extra_lumogis=extra)
+    return _SavingStreamingResponse(
+        _iterate_abandonable(chunks, heartbeat_s=_HEARTBEAT_S),
+        on_close=recorder.finalize,
+        media_type="text/event-stream",
+    )
+
+
+# ── ADR 454: "turn the light off at 11 every night" ─────────────────────
+
+
+def _automation_turn(
+    body: ChatCompletionRequest,
+    *,
+    user_id: str,
+    turn_ids: TurnIdsIn | None,
+    project_id: str | None,
+) -> tuple[Any, str | None, bool]:
+    """``(response, note, asked_in_vain)``. A response is a card, or why there is none. Without
+    one, ``note`` tells the model that nothing was set up, when the message passed the word
+    gate or could be taken for a wish. ``asked_in_vain``: the model at home did not answer, or is
+    still loading."""
+    question = body.messages[-1].content
+    note = chat_automations.NOTE
+    if not house_connection.house_available():
+        return None, None, False
+    wish = chat_automations.may_be_wish(question)
+    if not (wish or chat_automations.may_claim(question)):
+        return None, None, False
+    if not chat_automations.about_the_house(question):
+        return None, None, False
+    if not wish:
+        return None, note, False
+    if not body.stream or body.attachment_ids or body.web_search:
+        return None, note, False
+    model = chat_actions.home_model(user_id)
+    if model is None:
+        return None, note, False
+    try:
+        if not chat_actions.is_loaded(model):  # loading takes minutes: not in this turn
+            threading.Thread(target=chat_actions.warm_up, args=(model,), daemon=True).start()
+            return None, f"{note} {_STARTING_AUTOMATION}", True
+        reply = _within(_ASK_LIMIT_S, chat_automations.ask, user_id, question)
+    except Exception as exc:  # noqa: BLE001 - timeout, unreadable or gone
+        _log.warning("api_v1.chat: the automation question failed (%s)", type(exc).__name__)
+        return None, note, True
+    try:
+        answer = _within(_PREPARE_LIMIT_S, chat_automations.prepare_card, reply, question)
+    except Exception as exc:  # noqa: BLE001 - never an unfinished answer
+        _log.warning("api_v1.chat: preparing an automation failed (%s)", type(exc).__name__)
+        answer = chat_automations.Answer(chat_actions.FAILED)
+    if answer is None:
+        return None, note, False
+    decision, turn = _begin_core_turn(
+        body, user_id=user_id, turn_ids=turn_ids, project_id=project_id
+    )
+    events = [StreamEvent(type="text", content=answer.text)]
+    if answer.card is not None:
+        events.insert(0, StreamEvent(type="proposal", content="", data=answer.card.model_dump()))
+    response = _card_response(
+        (event for event in events),
+        decision,
+        turn,
+        user_id=user_id,
+        turn_ids=turn_ids,
+        kept_local=lambda: True,  # it names devices of the house
+        source_refs=lambda: None,
+    )
+    return response, None, False
 
 
 # NOTE (LUM-881): if LUM-877 ships its own "skipped because of privacy mode"
@@ -1995,8 +3025,7 @@ def list_models(request: Request) -> ModelsResponse:
     # in the credential tiers under the single "default" user.
     blocks_remote = blocks_remote_models(user_id)
     present = get_user_credentials_snapshot(user_id)
-    everything = config.get_all_models_config()
-    raw = config.offered_models(everything)
+    raw = config.get_all_models_config()
     descriptors: list[ModelDescriptor] = []
     # Each dynamic Ollama model still costs up to three uncached Ollama
     # listings per request (``is_local_model``, ``get_model_config`` and
@@ -2037,6 +3066,7 @@ def list_models(request: Request) -> ModelsResponse:
                 # LUM-1047: display grouping only. YAML ``true`` alone counts; a local model
                 # stays "On this computer" whatever the key says.
                 subscription=cfg.get("subscription") is True and not is_local,
+                retired=name not in config._load_models_yaml() and standard_model.is_retired(cfg),
             )
         )
     descriptors.sort(key=lambda m: (not m.enabled, m.label.lower()))
@@ -2044,27 +3074,30 @@ def list_models(request: Request) -> ModelsResponse:
     # ``provider == "lumogis"``). It sees photos and uses tools only when the local model
     # it starts on does: a photo under Auto is answered on this computer.
     route_cache: dict[str, str] = {}
+    auto_local = None
     try:
         auto_local = routing.resolve_chat_local(user_id, cache=route_cache)
         auto_cfg = raw.get(auto_local) if auto_local else None
+        can_go_online = routing.auto_can_go_online(
+            user_id, cache=route_cache, blocks_remote=blocks_remote, credentials_present=present
+        )
+        # The same test the chat route makes before Auto goes online.
+        auto_online_only = auto_local is None and can_go_online and routing.local_ai_absent()
         descriptors.insert(
             0,
             ModelDescriptor(
                 id=routing.AUTO_MODEL_ID,
                 label="Auto",
                 is_local=False,
-                # Auto needs an on-box model to start on; without one it would answer 503.
-                enabled=auto_local is not None,
+                # Auto starts on an on-box model, or online when the home has none.
+                enabled=auto_local is not None or auto_online_only,
                 provider="lumogis",
                 accepts_images=bool(auto_cfg) and config.model_accepts_images(auto_local, auto_cfg),
             ),
         )
-        can_go_online = routing.auto_can_go_online(
-            user_id, cache=route_cache, blocks_remote=blocks_remote, credentials_present=present
-        )
     except Exception as exc:  # noqa: BLE001 - the model list must still load
         _log.warning("list_models: Auto unavailable — %s", type(exc).__name__)
-        can_go_online = False
+        can_go_online = auto_online_only = False
     # The stored household default if it is configured, else None: no enablement
     # walk on every chat page load; Lumogis Web's pickStartModel applies the same
     # fallback per member (LUM-1061).
@@ -2073,9 +3106,15 @@ def list_models(request: Request) -> ModelsResponse:
     except Exception as exc:  # noqa: BLE001 - the model list must still load
         _log.warning("list_models: household default unavailable — %s", type(exc).__name__)
         default_model_id = None
+    cleaned = cleaned_question.online_models(user_id, credentials_present=present)
     try:
         model_notice = standard_model.notice(
-            is_admin=get_user(request).role == "admin", all_models=everything
+            is_admin=get_user(request).role == "admin",
+            has_model=routing.has_chat_model(
+                auto_local,
+                [raw.get(d.id, {}) for d in descriptors if d.enabled and d.id != "auto"],
+                cleaned,
+            ),
         )
     except Exception as exc:  # noqa: BLE001 - the model list must still load
         _log.warning("standard model notice unavailable (%s)", type(exc).__name__)
@@ -2085,7 +3124,8 @@ def list_models(request: Request) -> ModelsResponse:
         models=descriptors,
         default_model_id=default_model_id,
         auto_can_go_online=can_go_online,
-        cleaned_models=cleaned_question.online_models(user_id, credentials_present=present),
+        auto_online_only=auto_online_only,
+        cleaned_models=cleaned,
     )
 
 

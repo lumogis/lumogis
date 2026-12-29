@@ -151,6 +151,45 @@ export async function mockPhoneData(page: Page): Promise<void> {
     }),
   );
 
+  // Today: one long name in each of its four parts.
+  await page.route("**/api/v1/me/today", (route) =>
+    json(route, 200, {
+      date: "2026-11-24",
+      reminders: [
+        {
+          id: "00000000-0000-4000-8000-000000000001",
+          text: LONG_NAME,
+          date: "2026-11-24",
+          time: "09:00",
+          repeat: "none",
+          every: 1,
+          weekdays: [],
+          timezone: "Europe/Berlin",
+          state: "due",
+          when: "Today 09:00",
+          rings_at: null,
+          due_at: "2026-11-24T08:00:00Z",
+          snoozed_until: null,
+        },
+      ],
+      email: { count: 1, items: [{ id: "mail-phone-1", title: LONG_NAME, sender: LONG_NAME, when: "Monday" }] },
+    }),
+  );
+  await page.route("**/api/v1/me/today/appointments", (route) =>
+    json(route, 200, {
+      connected: true,
+      incomplete: false,
+      items: [{ time: "10:40", title: LONG_NAME, location: LONG_NAME, all_day: false }],
+    }),
+  );
+  await page.route("**/api/v1/me/today/house", (route) =>
+    json(route, 200, {
+      connected: true,
+      incomplete: false,
+      items: [{ kind: "open", name: LONG_NAME, words: "open", room: LONG_NAME, since: "yesterday 21:10" }],
+    }),
+  );
+
   // Notes: no older notes waiting for the one-time offer (LUM-977).
   await page.route(/\/api\/v1\/captures\/older-notes$/, (route) => json(route, 200, { count: 0 }));
 

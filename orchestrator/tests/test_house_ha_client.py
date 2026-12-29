@@ -276,8 +276,10 @@ def test_excluded_camera_entity_never_in_state_or_summary(monkeypatch):
     fake = fakes.FakeHA(states=states)
     fakes.connect(monkeypatch, ha=fake, excluded=["Driveway"])
     named = service.read_state(["driveway"], now=NOW)
-    assert named.lines == [] and named.not_found == ["driveway"]
-    assert not any("Driveway" in t for t in lines(service.read_state([], now=NOW)))
+    summary = service.read_state([], now=NOW)
+    for result in (named, summary):  # the gate's lock is no camera
+        said = [t for t in lines(result) if "Driveway" in t]
+        assert len(said) == 1 and "Driveway gate" in said[0]
 
 
 # -- LUM-907: the reads the off-limits check stands on ---------------------------------------

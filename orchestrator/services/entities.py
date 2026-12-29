@@ -189,7 +189,7 @@ def extract_entities(
     resolves the key per-user.
 
     The model comes from the ``entity_extraction`` task (``services/task_models.py``;
-    the code default is ``llama``). Listed models must be on-box: email attachment
+    the code default is the standard local model). Listed models must be on-box: email attachment
     text reaches this task (``ingest.ingest_email_attachment``), so the resolver
     skips any off-box entry.
     """

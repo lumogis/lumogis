@@ -11,9 +11,12 @@ from models.calendar import CalendarSnapshot
 from services.calendar_events import SyncResult
 from signals import feed_monitor
 
+import config
 from services import calendar_events
 
-SOURCE = SimpleNamespace(id="cal-1", source_type="caldav", user_id="alice", name="Private name")
+SOURCE = SimpleNamespace(
+    id="cal-1", source_type="caldav", user_id="alice", name="Private name", at_home=None
+)
 NOW = datetime(2026, 3, 2, tzinfo=timezone.utc)
 
 
@@ -26,12 +29,14 @@ def recorded(monkeypatch):
         lambda source_id, *, ok, error_code=None: calls.append((ok, error_code)),
     )
     monkeypatch.setattr(feed_monitor, "_update_poll_timestamp", lambda s: calls.append("polled"))
-    monkeypatch.setattr("adapters.calendar_adapter.CalendarAdapter", lambda source: source)
+    monkeypatch.setattr("services.calendars.reader_for", lambda source: source)
+    # The note on where the calendar was saved from: tests/test_source_at_home.py.
+    monkeypatch.setattr(feed_monitor, "_with_place", lambda source: source)
     return calls
 
 
 def _sync(monkeypatch, outcome):
-    def sync(_reader, _user_id):
+    def sync(_reader, _user_id, _source_id):
         if isinstance(outcome, Exception):
             raise outcome
         return outcome
@@ -61,24 +66,24 @@ def test_a_skipped_poll_records_nothing(recorded, monkeypatch):
     assert recorded == []
 
 
-def test_one_members_syncs_do_not_overlap():
+def test_syncs_of_one_calendar_do_not_overlap_and_of_two_do():
     inner = []
 
     class Reader:
-        def __init__(self, nested_user):
-            self.nested_user = nested_user
+        def __init__(self, nested_source):
+            self.nested_source = nested_source
 
         def read(self):
-            if self.nested_user:
-                inner.append(calendar_events.sync(Reader(None), self.nested_user))
+            if self.nested_source:
+                inner.append(calendar_events.sync(Reader(None), "alice", self.nested_source))
             return CalendarSnapshot(start=NOW, end=NOW, zone=timezone.utc, error_code="network")
 
-    assert calendar_events.sync(Reader("alice"), "alice").error_code == "network"
+    assert calendar_events.sync(Reader("cal-1"), "alice", "cal-1").error_code == "network"
     assert inner == [None]
-    calendar_events.sync(Reader("bob"), "alice")
+    calendar_events.sync(Reader("cal-2"), "alice", "cal-1")
     assert inner[1].error_code == "network"
     # and the guard is free again
-    assert calendar_events.sync(Reader(None), "alice") is not None
+    assert calendar_events.sync(Reader(None), "alice", "cal-1") is not None
 
 
 def test_the_guard_is_released_when_reading_fails():
@@ -88,4 +93,37 @@ def test_the_guard_is_released_when_reading_fails():
 
     for _ in range(2):
         with pytest.raises(RuntimeError):
-            calendar_events.sync(Broken(), "alice")
+            calendar_events.sync(Broken(), "alice", "cal-1")
+
+
+@pytest.mark.parametrize(("row_active", "queued"), [(True, 1), (False, 0), (None, 0)])
+def test_a_skipped_poll_is_queued_again_in_a_minute(recorded, monkeypatch, row_active, queued):
+    """A new login saved while the old one is being read must be read too."""
+    jobs = []
+    row = {
+        "id": "cal-1",
+        "name": "Calendar",
+        "source_type": "caldav",
+        "url": "",
+        "category": "calendar",
+        "active": row_active,
+        "poll_interval": 3600,
+        "extraction_method": "calendar_link",
+        "css_selector_override": None,
+        "last_polled_at": None,
+        "last_signal_at": None,
+        "user_id": "alice",
+    }
+    store = SimpleNamespace(fetch_one=lambda *_a: None if row_active is None else row)
+    scheduler = SimpleNamespace(add_job=lambda *a, **kw: jobs.append(kw))
+    monkeypatch.setitem(config._instances, "metadata_store", store)
+    monkeypatch.setattr(config, "get_scheduler", lambda: scheduler)
+    _sync(monkeypatch, None)
+
+    before = datetime.now()
+    feed_monitor._poll_source(SOURCE)
+
+    assert len(jobs) == queued
+    if queued:
+        assert jobs[0]["id"] == "signal_sync_now_cal-1" and jobs[0]["replace_existing"]
+        assert 55 <= (jobs[0]["run_date"] - before).total_seconds() <= 65

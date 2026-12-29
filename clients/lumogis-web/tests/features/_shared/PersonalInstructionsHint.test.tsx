@@ -14,10 +14,10 @@ import { PersonalInstructionsHint } from "../../../src/features/_shared/Personal
 import { jsonResponse } from "../../helpers/jsonResponse";
 import { seedSignedInDevice } from "../../helpers/signedInDevice";
 
-function body(active: boolean) {
+function body(active: boolean, answerStyle = "") {
   return {
     about_you: active ? "a" : "",
-    answer_style: "",
+    answer_style: answerStyle,
     enabled: true,
     active,
     limits: { about_you: 1000, answer_style: 1000 },
@@ -80,8 +80,13 @@ describe("PersonalInstructionsHint", () => {
     expect(screen.queryByTestId("personal-instructions-hint")).toBeNull();
   });
 
-  it("W11 links to the Settings page", async () => {
-    mount(() => jsonResponse(200, body(true)));
+  it("W11 links to the answer page when an answer style is sent", async () => {
+    mount(() => jsonResponse(200, body(true, "Be brief")));
     expect(await screen.findByRole("link", { name: "Change" })).toHaveAttribute("href", "/settings/instructions");
+  });
+
+  it("W11 links to the facts page when only About you or facts are active", async () => {
+    mount(() => jsonResponse(200, body(true)));
+    expect(await screen.findByRole("link", { name: "Change" })).toHaveAttribute("href", "/settings/facts");
   });
 });

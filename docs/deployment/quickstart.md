@@ -7,11 +7,11 @@ Install Lumogis from the published images in an empty folder, start it with Dock
 ## Prerequisites
 
 - **Operating system:** Linux (Docker Engine + Compose v2); macOS on Apple Silicon or Intel with Docker Desktop; Windows 10/11 with Docker Desktop on WSL 2, which should work, but the release checks test Linux only ([Windows: Docker Desktop or WSL problems](../guides/troubleshooting.md#windows-docker-desktop-or-wsl-problems)). Intel/AMD (x86-64) and ARM (arm64) both work.
-- **Memory:** 32 GB recommended; Lumogis installs from 8 GB. With less than 32 GB, or without an NVIDIA graphics card (so on Macs too), it uses a small model: see [which model you get](#pull-the-default-ollama-model). With Docker Desktop, give it at least 8 GB, and on a 32 GB computer [enough for the standard model](../guides/gpu-setup.md#docker-desktop-memory).
+- **Memory:** 32 GB recommended; Lumogis installs from 8 GB. With less than 32 GB, or without an NVIDIA graphics card (so on Macs too, which we have not tested), it has no local AI model: see [which model you get](#pull-the-default-ollama-model). Docker Desktop gives Lumogis only part of that: see [Docker Desktop memory](../guides/gpu-setup.md#docker-desktop-memory) for a Mac and for Windows. A computer with 8 GB in all is slow and has little to spare.
 - **Graphics card:** an NVIDIA card with 12 GB is recommended, [switched on](../guides/gpu-setup.md) before the first start.
-- **Disk:** at least **35 GB free** for the standard model, Gemma 4 12B, or **30 GB** for the small model, plus room for your documents and backups.
-- **First download:** about **14 GB** with Gemma 4 12B, worked out from the model sizes, not measured. With the small model it is about **9 GB** on Intel/AMD (about 8 GB on arm64): the Lumogis images, Ollama, the speech engine and four models. The 9 GB take about 50 minutes at 25 Mbit/s or 12 minutes at 100 Mbit/s, plus a few minutes to unpack. (Images measured 2026-11-24 for 0.13.1 plus the speech engine; the model sizes are added to them. Later releases are about the same.) If it seems stuck, see [The first download seems stuck](../guides/troubleshooting.md#the-first-download-seems-stuck).
-  <!-- Re-measure when a release changes the images or default models. Method (2026-11-24): `docker buildx imagetools inspect --raw <ref>` for every image in the release compose, then the amd64/arm64 manifest; sum `.layers[].size` with each layer digest counted once; add the default models (llama3.2:3b, nomic-embed-text, faster-whisper-small.en, the Kokoro voice). On amd64: 5.78 GB images (2026-11-24) + 3.10 GB models (2.0 + 0.27 + 0.49 + 0.34, the last two 2026-12-27), about 9 GB. -->
+- **Disk:** at least **35 GB free** with Gemma 4 12B, or **30 GB** without it, plus room for your documents and backups.
+- **First download:** about **14 GB** with Gemma 4 12B, worked out from the model sizes, not measured. Without it, about **7 GB** on Intel/AMD (about 6 GB on arm64), also worked out: the Lumogis images, Ollama, the speech engine and three models. The 7 GB take about 40 minutes at 25 Mbit/s or 10 minutes at 100 Mbit/s, plus a few minutes to unpack. (Images measured 2026-11-24 for 0.13.1 plus the speech engine; the model sizes are added to them. Later releases are about the same.) If it seems stuck, see [The first download seems stuck](../guides/troubleshooting.md#the-first-download-seems-stuck).
+  <!-- Re-measure when a release changes the images or default models. Method (2026-11-24): `docker buildx imagetools inspect --raw <ref>` for every image in the release compose, then the amd64/arm64 manifest; sum `.layers[].size` with each layer digest counted once; add the models every install downloads (nomic-embed-text, faster-whisper-small.en, the Kokoro voice). On amd64: 5.78 GB images (2026-11-24) + 1.10 GB models (0.27 + 0.49 + 0.34, the last two 2026-12-27), about 7 GB. -->
 
 Before you start, open a **new** terminal and check that Docker answers:
 
@@ -24,9 +24,15 @@ Both should print version information, and `docker version` should show a **Serv
 
 ---
 
-## Quick start (4 steps)
+## Windows
 
-**On Windows,** use an Ubuntu window: run `wsl --install` in PowerShell once, restart, switch on **Settings → Resources → WSL integration** for Ubuntu in Docker Desktop, open Ubuntu and use the commands below. Keep the folder inside Ubuntu, not on `C:\`.
+### Windows: the Ubuntu way
+
+**On Windows,** use an Ubuntu window: run `wsl --install` in PowerShell once, restart, switch on **Settings → Resources → WSL integration** for Ubuntu in Docker Desktop, open Ubuntu and use the commands in [Quick start](#quick-start-4-steps). Keep the folder inside Ubuntu, not on `C:\`.
+
+---
+
+## Quick start (4 steps)
 
 1. **Make a folder for Lumogis and go into it**
 
@@ -89,11 +95,9 @@ Update a checkout with `git pull && make update`. To pull the published images w
 Lumogis downloads its AI models itself, after it starts, so `docker compose up -d` returns at once and Lumogis Web opens straight away:
 
 - **`nomic-embed-text`**: the search model (`EMBEDDING_MODEL` in `.env`), about 0.3 GB, downloaded first so search and reading documents work early
-- the chat model, which depends on the computer:
-  - **Gemma 4 12B** (`gemma4:12b-it-qat`, 7.2 GB), the standard model, when Lumogis finds 32 GB of memory and an NVIDIA graphics card that is switched on ([GPU setup](../guides/gpu-setup.md))
-  - **Llama 3.2 3B** (`llama3.2:3b`, about 2 GB) on every other new computer
+- **Gemma 4 12B** (`gemma4:12b-it-qat`, 7.2 GB), the local chat model, only when Lumogis finds 32 GB of memory and an NVIDIA graphics card that is switched on ([GPU setup](../guides/gpu-setup.md)). No other computer gets a chat model.
 
-Recommended: 32 GB of memory and an NVIDIA graphics card with 12 GB. Lumogis then uses Gemma 4 12B, its standard model. A card with 8 GB should be enough; that is calculated, not tested. Smaller computers (from 8 GB of memory, no graphics card) can install Lumogis too, but it then uses a small model whose answers will often be wrong, and speakers and multi-step tasks stay off.
+Recommended: 32 GB of memory and an NVIDIA graphics card with 12 GB. Lumogis then uses Gemma 4 12B, its local AI model. A card with 8 GB should be enough; that is calculated, not tested. Lumogis also installs on smaller computers (from 8 GB of memory, no graphics card), but then has no local AI model: documents and search work, and chat needs an online AI.
 
 With a graphics card, [switch it on](../guides/gpu-setup.md) before the first start, or at the latest before you create the admin account: on a computer with 32 GB of memory Lumogis then chooses Gemma 4 12B by itself. To choose the download list yourself, set `OLLAMA_EXTRA_MODELS` in `.env` (see `.env.example` on GitHub).
 
@@ -107,16 +111,28 @@ docker compose logs -f orchestrator
 
 ```bash
 docker compose exec ollama ollama pull nomic-embed-text
-docker compose exec ollama ollama pull llama3.2:3b
 ```
 
-For Gemma 4 12B the second command is `docker compose exec ollama ollama pull gemma4:12b-it-qat`.
+For Gemma 4 12B, on a computer that can run it:
+
+```bash
+docker compose exec ollama ollama pull gemma4:12b-it-qat
+```
 
 Or use **Settings → AI models** → **Models on this computer** in Lumogis Web (admins).
 
-### A bigger chat model (optional)
+### Without a local model
 
-On a computer that started with the small model, an admin can change to Gemma 4 12B under **Settings → AI models**: press **Download**, then **Use as the standard model**. It works with speakers, and background jobs (summaries, entity extraction, email sorting) use it too. It needs 32 GB of memory and an NVIDIA graphics card with at least 8 GB; 12 GB is better. Lumogis lets you choose it on a smaller computer too, but answers can then be very slow or fail.
+On a computer without Gemma 4 12B, chat needs one of these:
+
+- **An online AI.** Add its key under **Settings → AI models**, and allow online AI under **Settings → Privacy**: Lumogis starts at **Local only**, and nothing goes online until you change that. **Auto** then answers online. Passages from your documents and your saved facts can go with a question; emails, photos and memories are not sent with it.
+- **A local model you choose.** Add one under **Models on this computer** and make it the household's default under **New chats start with**. Its answers can be much worse than Gemma's; we have not tested it.
+
+With neither, documents and search still work.
+
+### Change to Gemma 4 12B later (optional)
+
+An admin can change to Gemma 4 12B under **Settings → AI models**: press **Download**, then **Use as the standard model**. It works with speakers, and background jobs (summaries, entity extraction, email sorting) use it too. It needs 32 GB of memory and an NVIDIA graphics card with at least 8 GB; 12 GB is better. Lumogis lets you choose it on a smaller computer too, but answers can then be very slow or fail.
 
 If this household chose its own default model for new chats, that model keeps deciding new chats, **Auto** and speakers. The page says so and has a button that moves the default too.
 
@@ -239,7 +255,7 @@ All core services should show **healthy** (or **running** for short-lived helper
 | **Port already in use** (`failed to bind host port … address already in use`) | The stack publishes **80** and **443** (Caddy), **8000** (orchestrator, `127.0.0.1` only) and **6334** (Qdrant, `127.0.0.1` only); Postgres and Ollama are not published, so other databases or an Ollama already on this machine do not clash. Find the owner with `sudo ss -ltnp | grep -E ':(80|443|8000|6334) '`, stop it, or move Lumogis in `.env`: `CADDY_HTTP_HOST_PORT`, `CADDY_HTTPS_HOST_PORT`, `ORCHESTRATOR_HOST_PORT`, `QDRANT_HOST_PORT`. Then `docker compose up -d` again. |
 | **Insufficient RAM / Ollama OOM** | Lumogis needs at least 8 GB; Gemma 4 12B needs 32 GB and an NVIDIA graphics card. Reduce `OLLAMA_EXTRA_MODELS`, disable optional reranker (`RERANKER_BACKEND=none` is the default), add swap, or wait for first pulls to finish before load-testing chat. |
 | **Docker isn't running** (`docker version` shows no **Server** section, or `Cannot connect to the Docker daemon`) | Start Docker Desktop (or `sudo systemctl start docker` on Linux), then `docker compose up -d`. See [Lumogis Web doesn't open](../guides/troubleshooting.md#lumogis-web-doesnt-open). |
-| **The first download seems stuck** | It is about 14 GB with Gemma 4 12B, or 9 GB with the small model, and takes a while on a slow connection. See [The first download seems stuck](../guides/troubleshooting.md#the-first-download-seems-stuck). |
+| **The first download seems stuck** | It is about 14 GB with Gemma 4 12B, or 7 GB without it, and takes a while on a slow connection. See [The first download seems stuck](../guides/troubleshooting.md#the-first-download-seems-stuck). |
 | **Ollama not running / model not pulled** | Check `docker compose ps ollama` and `docker compose logs ollama orchestrator`. Pull models manually (see **Pull the default Ollama model** above) or restart after Ollama is healthy. |
 
 If Lumogis Web does not open, or says it cannot reach Lumogis, run `docker compose logs orchestrator | tail -20`. A message about **data folders** means a folder Lumogis keeps your data in is not mounted: see [Lumogis did not start](../guides/troubleshooting.md#lumogis-did-not-start-a-data-folder-does-not-look-right).
@@ -252,7 +268,7 @@ For more issues, see [Troubleshooting](../guides/troubleshooting.md) or the [hel
 
 The knowledge graph is optional and off by default. Lumogis learns the people, places, organisations and projects in your documents and chats whether the graph is on or off, and search and chat work without it. The graph adds the links between them, so chat can use how people, projects and documents connect as context.
 
-**What it needs.** Two more containers: FalkorDB (the graph database) and the Lumogis graph service. Together they need about 2 GB more memory. Lumogis itself needs about 8 GB, so plan on about 10 GB in total. If you use Docker Desktop, that is the memory Docker Desktop may use (Settings → Resources). Settings → Knowledge graph tells you what Lumogis reads on this machine.
+**What it needs.** Two more containers: FalkorDB (the graph database) and the Lumogis graph service. Together they need about 2 GB more memory. Lumogis itself needs about 8 GB, so plan on about 10 GB in total. If you use Docker Desktop, that is the memory Docker Desktop may use (on a Mac: **Settings → Resources**; on Windows with WSL 2: the file `.wslconfig`, see [Docker Desktop memory](../guides/gpu-setup.md#docker-desktop-memory)). Settings → Knowledge graph tells you what Lumogis reads on this machine.
 
 ### From the Release files
 
@@ -292,7 +308,7 @@ On a small test machine you can cap the graph service's memory with `KG_MEM_LIMI
 
 Web search is optional and off by default. It lets a member turn on **Search the web** in a chat: Lumogis writes a few search words on this computer from the message the member sends, and a search service that runs here (SearXNG) looks them up.
 
-**What leaves the house.** Only those search words, from this home's internet address, to Brave and Mojeek. Documents, chats, answers and memory are never sent. The words are written by a model on this computer; a fixed check refuses words that look like an e-mail address, a run of six or more digits, an IBAN or a link with a password, but it does not catch names, street addresses, postcodes, number plates or dates written with `/`. Members can search only while their privacy level is **Local AI + online lookups** or **Online AI allowed**; at **Local only** the toggle is hidden and Lumogis refuses to search. See [TELEMETRY.md](../../TELEMETRY.md).
+**What leaves the house.** Only those search words, from this home's internet address, to Brave and Mojeek. Documents, chats, answers and memory are never sent. The words are written by a model on this computer; a fixed check refuses words that look like an e-mail address, a run of six or more digits, an IBAN or a link with a password, but it does not catch names, street addresses, postcodes, number plates or dates written with `/`. Members can search only while their privacy level is **Local AI + online lookups** or **Online AI allowed**; at **Local only** the toggle is hidden and Lumogis refuses to search. See [TELEMETRY.md](../../TELEMETRY.md). With web search on, a member can also switch on [Deep research](../guides/deep-research.md) for a question; it sends search words to Wikipedia as well and opens some of the pages found.
 
 **What it needs.** One more container (about half a gigabyte of memory) and about 100 MB of downloads.
 
@@ -335,5 +351,7 @@ If you set `LUMOGIS_ALLOW_PRIVATE_OUTBOUND_URLS=false`, add `lumogis-cleaner` to
 ---
 
 ## Next steps
+
+Lumogis backs itself up every night at 03:00 in the time zone set by `TZ` in `.env`, which is UTC unless you change it (for example `TZ=Australia/Brisbane`, then `docker compose up -d`): see [Backup and restore](../guides/backup-restore.md#the-nightly-backup).
 
 For HTTPS on phones and laptops at home (**Settings → Home address**), and what to know about using Lumogis away from home, see **[Remote access](remote-access.md)**.

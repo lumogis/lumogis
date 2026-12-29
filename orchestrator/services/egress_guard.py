@@ -449,6 +449,7 @@ def _ceiling_extra_hosts() -> frozenset[str]:
         "STT_SIDECAR_URL",
         "TTS_SIDECAR_URL",
         "CALENDAR_CALDAV_URL",
+        "TEXT_CLEANER_URL",
     ):
         _add_env_host(extra, os.environ.get(env_name))
     # LUM-331 — Lumogis Home DNS is an intentional, opt-in outbound to Lumogis
@@ -520,7 +521,7 @@ def build_allowlist(
             # which is where a corporate egress proxy is most likely to exist.
             # Residual, stated rather than hidden: an operator who sets a CLOUD
             # `proxy_url` on a model that `is_local_model` counts as local (an
-            # Ollama base_url, the OLLAMA_URL host, or a discovered Ollama model)
+            # Ollama at home, the OLLAMA_URL host, or a discovered Ollama model)
             # gets that host allowlisted even under local-only. That configuration
             # is self-contradictory and operator-authored; the place to refuse it
             # is the privacy/model-enablement

@@ -24,6 +24,7 @@ import re
 import threading
 import time
 from collections import OrderedDict
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Literal
@@ -32,6 +33,9 @@ from urllib.parse import urlsplit
 import jwt
 from fastapi import Request
 from fastapi.responses import JSONResponse
+from models.mcp_token import BROWSER_READ_SCOPE
+from models.mcp_token import CAPTURE_WRITE_SCOPE
+from models.mcp_token import DEVICE_SCOPES
 from rate_limit import RequestRateLimiter
 
 import config
@@ -676,12 +680,17 @@ def _mcp_401(message: str) -> JSONResponse:
     return JSONResponse(status_code=401, content={"error": message})
 
 
-# LUM-907: the two paths a Home Assistant speaker token may call. Exact match, no prefix.
-SPEAKER_PATHS = ("/api/v1/house/conversation", "/api/v1/house/speaker/check")
+# LUM-907: the four paths a Home Assistant speaker token may call. Exact match, no prefix.
+SPEAKER_PATHS = (
+    "/api/v1/house/conversation",
+    "/api/v1/house/speaker/check",
+    "/api/v1/house/speak",
+    "/api/v1/house/automation",
+)
 
 
 def _check_speaker_bearer(request: Request) -> JSONResponse | None:
-    """Gate the two speaker paths on an ``lspk_`` token (and nothing else).
+    """Gate the four speaker paths on an ``lspk_`` token (and nothing else).
 
     A member's JWT is refused here and an ``lspk_`` token is refused everywhere else (it is not a
     JWT, so the normal check fails it). With sign-in off the feature is off, even for a valid
@@ -943,36 +952,79 @@ def _path_is_bypassed(path: str) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# Phone keys (LUM-978): an ``lmcp_…`` token with the ``capture:write`` scope may
-# save a note and add its photos, and nothing else. Everywhere else an ``lmcp_``
-# bearer is still not a sign-in: it falls through to ``verify_token`` and gets 401.
+# Device keys: an ``lmcp_…`` token with a device scope is a sign-in on the few
+# routes of its row below, and nothing else. A phone key (LUM-978) saves notes
+# and their photos; a browser key (LUM-1210) has offers read and runs the searches its
+# member asked for in a chat (LUM-1211). Everywhere else an
+# ``lmcp_`` bearer is still not a sign-in: it falls through to ``verify_token``
+# and gets 401.
 # ---------------------------------------------------------------------------
-
-_CAPTURE_TOKEN_PATH = re.compile(r"/api/v1/captures(?:/[^/]+/attachments)?")
 
 # Every request counts. A share is one request plus one per photo.
 _capture_token_limiter = RequestRateLimiter(max_requests=60, window_seconds=60.0)
+_browser_token_limiter = RequestRateLimiter(max_requests=30, window_seconds=60.0)
+_UUID = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
 
 
-def _takes_capture_token(request: Request) -> bool:
-    return (
-        request.method == "POST"
-        and _CAPTURE_TOKEN_PATH.fullmatch(request.url.path) is not None
-        and _read_bearer(request).startswith("lmcp_")
+@dataclass(frozen=True)
+class _DeviceKeyRule:
+    methods: frozenset[str]
+    path: re.Pattern[str]
+    scope: str
+    refusal: str
+    limiter: Callable[[], RequestRateLimiter]  # looked up per request, so tests can swap it
+
+
+def _browser_rule(method: str, path: str) -> _DeviceKeyRule:
+    return _DeviceKeyRule(
+        frozenset({method}),
+        re.compile(path),
+        BROWSER_READ_SCOPE,
+        "token cannot search",
+        lambda: _browser_token_limiter,
     )
 
 
-def _capture_token_context(request: Request) -> UserContext | JSONResponse:
+_DEVICE_KEY_RULES: tuple[_DeviceKeyRule, ...] = (
+    _DeviceKeyRule(
+        frozenset({"POST"}),
+        re.compile(r"/api/v1/captures(?:/[^/]+/attachments)?"),
+        CAPTURE_WRITE_SCOPE,
+        "token cannot save notes",
+        lambda: _capture_token_limiter,
+    ),
+    _browser_rule("GET", r"/api/v1/browser/status"),
+    _browser_rule("POST", r"/api/v1/browser/read-offer"),
+    _browser_rule("POST", r"/api/v1/browser/searches/take"),
+    _browser_rule("POST", rf"/api/v1/browser/searches/{_UUID}/alive"),
+    _browser_rule("POST", rf"/api/v1/browser/searches/{_UUID}/result"),
+)
+
+
+def _device_key_rule(request: Request) -> _DeviceKeyRule | None:
+    if not _read_bearer(request).startswith("lmcp_"):
+        return None
+    for rule in _DEVICE_KEY_RULES:
+        if request.method in rule.methods and rule.path.fullmatch(request.url.path):
+            return rule
+    return None
+
+
+def _device_key_context(request: Request, rule: _DeviceKeyRule) -> UserContext | JSONResponse:
     """The token owner as a plain member, or the refusal to send back."""
     from services import mcp_tokens as _mcp_tokens
 
     row = _mcp_tokens.verify(_read_bearer(request))
     if row is None:
         return JSONResponse(status_code=401, content={"error": "invalid token"})
+    scopes = row.scopes or ()
+    # Another device's key is no sign-in here, as on every other route.
+    if rule.scope not in scopes and any(s in DEVICE_SCOPES for s in scopes):
+        return JSONResponse(status_code=401, content={"error": "invalid token"})
     # ``None`` (unrestricted) means every MCP tool, not this surface.
-    if "capture:write" not in (row.scopes or ()):
-        return JSONResponse(status_code=403, content={"error": "token cannot save notes"})
-    if not _capture_token_limiter.check(row.id):
+    if rule.scope not in scopes:
+        return JSONResponse(status_code=403, content={"error": rule.refusal})
+    if not rule.limiter().check(row.id):
         return JSONResponse(
             status_code=429,
             content={"error": "too many requests"},
@@ -1054,13 +1106,15 @@ async def auth_middleware(request: Request, call_next):
             return rejection
         return await call_next(request)
 
-    if _takes_capture_token(request):
-        # Both modes: a revoked phone key must stop working with sign-in off too.
-        ctx = _capture_token_context(request)
+    rule = _device_key_rule(request)
+    if rule is not None:
+        # Both modes: a revoked device key must stop working with sign-in off too.
+        ctx = _device_key_context(request, rule)
         if isinstance(ctx, JSONResponse):
             return ctx
         request.state.user = ctx
-        request.state.phone_key = True  # own notes and photos only (routes/api_v1/captures.py)
+        if rule.scope == CAPTURE_WRITE_SCOPE:
+            request.state.phone_key = True  # own notes and photos only (routes/api_v1/captures.py)
         return await call_next(request)
 
     if not auth_enabled():

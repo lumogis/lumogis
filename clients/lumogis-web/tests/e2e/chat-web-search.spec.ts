@@ -111,6 +111,7 @@ async function setup(page: Page, chat: Chat, webSearchAvailable: boolean): Promi
         online_ai_allowed: false,
         knowledge_graph_on: false,
         web_search_available: webSearchAvailable,
+        calendar_on: false,
         feeds_on: false,
         paperless_on: false,
         mailbox_count: 0,

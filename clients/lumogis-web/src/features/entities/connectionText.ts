@@ -12,7 +12,7 @@ import { formatMentionDate, mentionCountsSentence } from "./EntityMentions";
  * "Together in 2 documents and 1 chat · last found 3 Dec 2026". The date is when
  * Lumogis recorded the two entries together, not an event date, so the words say so.
  */
-export function connectionWhyLine(c: EntityConnection): string {
+export function connectionWhyLine(c: Pick<EntityConnection, "shared" | "last_shared_at">): string {
   const counts = mentionCountsSentence({ ...c.shared, ai_tool: 0 }).replace(
     /, ([^,]*)$/,
     " and $1",

@@ -44,11 +44,18 @@ class _DictStore:
             self.executes += 1
             if self.raise_on_execute:
                 raise self.raise_on_execute
-            uid, about, style, enabled = params
+            uid, given = params[0], params[-5:]
+            stored = self.rows.get(uid) or {
+                "about_you": "",
+                "answer_style": "",
+                "enabled": True,
+                "use_facts": True,
+                "notice_facts": True,
+            }
+            # As the statement's COALESCE: a field left out keeps the stored value.
             self.rows[uid] = {
-                "about_you": about,
-                "answer_style": style,
-                "enabled": enabled,
+                **stored,
+                **{k: v for k, v in zip(stored, given) if v is not None},
                 "updated_at": datetime.now(timezone.utc),
             }
 
@@ -96,6 +103,8 @@ def test_get_defaults(client):
         "about_you": "",
         "answer_style": "",
         "enabled": True,
+        "use_facts": True,
+        "notice_facts": True,
         "active": False,
         "limits": {"about_you": 1000, "answer_style": 1000},
         "updated_at": None,
@@ -113,10 +122,27 @@ def test_put_then_get_round_trip(client):
 
 
 def test_put_disabled_keeps_text_inactive(client):
-    r = client.put(_URL, json={"about_you": "a", "answer_style": "b", "enabled": False})
+    r = client.put(
+        _URL,
+        json={"about_you": "a", "answer_style": "b", "enabled": False, "use_facts": False},
+    )
     body = r.json()
     assert (body["about_you"], body["answer_style"]) == ("a", "b")
     assert body["enabled"] is False and body["active"] is False
+
+
+def test_a_page_from_before_the_update_switches_about_you_off_too(client):
+    body = client.put(_URL, json={"about_you": "a", "answer_style": "b", "enabled": False}).json()
+    assert body["use_facts"] is False and body["active"] is False
+
+
+def test_put_of_one_page_keeps_the_others_fields(client):
+    client.put(_URL, json={"about_you": "a", "use_facts": False, "notice_facts": False})
+    body = client.put(_URL, json={"answer_style": "b", "enabled": True}).json()
+    assert (body["about_you"], body["answer_style"]) == ("a", "b")
+    assert body["use_facts"] is False and body["notice_facts"] is False
+    body = client.put(_URL, json={"use_facts": True}).json()
+    assert (body["about_you"], body["answer_style"], body["enabled"]) == ("a", "b", True)
 
 
 def test_active_false_when_blank(client):

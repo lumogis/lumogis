@@ -43,6 +43,7 @@
       "knowledge_graph_on": false,
       "web_search_available": false,
       "feeds_on": false,
+      "calendar_on": false,
       "paperless_on": false,
       "mailbox_count": 1,
       "account_label": "Anna"

@@ -4,8 +4,8 @@
 // /settings with no page (LUM-993 Decision 5): the grouped list of every page
 // this person may see, each with its purpose line. On a phone it is the start
 // page; on a wide screen it fills the content pane beside the menu. It ends with
-// Sign out: when Settings is a phone tab of its own there is no More sheet to
-// hold it (LUM-993 follow-up).
+// Sign out, for whoever looks for it here (LUM-993 follow-up); on a phone Settings
+// itself is under More, since Reminders (LUM-1143).
 //
 // LUM-1048 (item 12, P4): a row shows its current value before the chevron ("AI models ·
 // Llama 3.2 · at home only"); a row without one keeps its purpose line. A row with a value

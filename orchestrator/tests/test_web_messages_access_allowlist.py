@@ -51,6 +51,9 @@ ALLOWLIST: dict[str, str] = {
         "chat search reads every version on purpose (a word in an older version is found and "
         "offered, never switched); the shown path is chosen first via shown_path"
     ),
+    "services/market_searches.py": (
+        "takes a search's chat id from the answer row the search belongs to; reads no text"
+    ),
 }
 
 

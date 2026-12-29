@@ -95,13 +95,13 @@ def _claim(client, body=None, **headers):
 def test_r1_status_true_when_open(open_setup, client):
     r = client.get("/api/v1/setup/status")
     assert r.status_code == 200
-    assert r.json() == {"needs_setup": True, "models": None, "small_model": False}
+    assert r.json() == {"needs_setup": True, "models": None, "no_local_model": None}
     assert r.headers["cache-control"] == "no-store"
 
 
 def test_r2_status_false_when_closed(users_store, auth_env, client):
     r = client.get("/api/v1/setup/status")
-    assert r.json() == {"needs_setup": False, "models": None, "small_model": False}
+    assert r.json() == {"needs_setup": False, "models": None, "no_local_model": None}
     assert r.headers["cache-control"] == "no-store"
 
 
@@ -152,7 +152,7 @@ def test_status_survives_public_status_error(open_setup, client, monkeypatch):
     monkeypatch.setattr(setup_routes.ollama_model_install, "public_status", boom)
     r = client.get("/api/v1/setup/status")
     assert r.status_code == 200
-    assert r.json() == {"needs_setup": True, "models": None, "small_model": False}
+    assert r.json() == {"needs_setup": True, "models": None, "no_local_model": None}
     assert "secret-family-model" not in r.text
 
 
@@ -161,7 +161,7 @@ def test_r3_status_false_with_sign_in_off(users_store, dev_env, client):
     assert client.get("/api/v1/setup/status").json() == {
         "needs_setup": False,
         "models": None,
-        "small_model": False,
+        "no_local_model": None,
     }
 
 
@@ -350,15 +350,48 @@ def test_c11_foreign_origin_on_an_allowed_host_is_403_origin_mismatch(open_setup
     assert open_setup.rows == {}
 
 
-@pytest.mark.parametrize("source", ["first_run", "operator", "existing", "admin"])
+@pytest.mark.parametrize(
+    "source, reason, card, told",
+    [
+        ("first_run", "memory", True, "memory"),
+        ("first_run", "no_card", False, "no_card"),
+        ("first_run", "ollama_elsewhere", True, "ollama_elsewhere"),
+        ("operator", "operator", True, "operator"),
+        # No computer reason was stored: the computer as it is now.
+        ("existing", "existing", False, "no_card"),
+        ("admin", "admin", True, "operator"),
+    ],
+)
 @pytest.mark.parametrize("is_open", [True, False])
-def test_small_model_is_told_only_before_setup(client, monkeypatch, source, is_open):
-    """A yes or no, never a model name, and only while the first account can be made."""
-    from tests._standard_model_support import set_choice
+def test_no_local_model_reason_is_told_only_before_setup(
+    client, monkeypatch, source, reason, card, told, is_open
+):
+    """A reason, never a model name or a number, and only while the first account can be made."""
+    from tests._standard_model_support import computer
+
+    from services import standard_model
 
     monkeypatch.setenv("AUTH_ENABLED", "true")
     monkeypatch.setattr("services.instance_setup.is_open", lambda: is_open)
-    set_choice(monkeypatch, "llama", source, False)
+    computer(monkeypatch, card=card)
+    monkeypatch.setattr(
+        standard_model, "_choice", standard_model.Choice(None, source, reason, False)
+    )
+    monkeypatch.setattr(standard_model, "_loaded", True)
     body = client.get("/api/v1/setup/status").json()
-    assert body["small_model"] is (is_open and source in ("first_run", "operator"))
-    assert "llama" not in str(body)
+    assert body["no_local_model"] == (told if is_open else None)
+    assert "llama3" not in str(body) and "gemma" not in str(body)
+
+
+@pytest.mark.parametrize("model, loaded", [("gemma-standard", True), (None, False)])
+def test_no_local_model_reason_is_null_when_the_choice_is_gemma_or_unknown(
+    client, monkeypatch, model, loaded
+):
+    from services import standard_model
+
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    monkeypatch.setattr("services.instance_setup.is_open", lambda: True)
+    choice = standard_model.Choice(model, "admin", "admin", True) if loaded else None
+    monkeypatch.setattr(standard_model, "_choice", choice)
+    monkeypatch.setattr(standard_model, "_loaded", loaded)
+    assert client.get("/api/v1/setup/status").json()["no_local_model"] is None

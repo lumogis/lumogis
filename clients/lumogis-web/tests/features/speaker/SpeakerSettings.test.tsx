@@ -30,6 +30,7 @@ const HOUSE: HousePublic = {
   speakers_model_reason: null,
   speakers_need_sign_in: false,
   rooms_level: "full",
+  speech: { enabled: false, state: null, assistant: null, language: null },
 };
 
 const IDENTITY_OFF = {

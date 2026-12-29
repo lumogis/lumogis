@@ -51,7 +51,7 @@ def sandbox(tmp_path):
     return root, bindir, log
 
 
-def _run(sandbox, project: str | None):
+def _run(sandbox, project: str | None, **extra: str):
     root, bindir, log = sandbox
     env = {
         "PATH": f"{bindir}:{os.environ['PATH']}",
@@ -60,6 +60,7 @@ def _run(sandbox, project: str | None):
     }
     if project is not None:
         env["BACKUP_ROUNDTRIP_PROJECT"] = project
+    env.update(extra)
     return subprocess.run(
         ["bash", str(root / "scripts" / "integration-backup-roundtrip.sh")],
         env=env,
@@ -99,6 +100,72 @@ def test_fake_docker_is_actually_on_path(sandbox):
     assert sandbox[2].read_text().strip() != ""
     # The refused-name tests rely on the guard, not on the fake failing: this one got past it.
     assert "refusing" not in proc.stderr
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("BACKUP_HOST_DIR", "./ai-workspace/backups"),
+        ("BACKUP_HOST_DIR", "/srv/household/backups"),
+        ("BACKUP_HOST_DIR", "./ai-workspace/backups-test/.."),
+        ("WORKSPACE_HOST_DIR", "./ai-workspace"),
+        # Compose gets the absolute path as it is, not one inside the checkout.
+        ("WORKSPACE_HOST_DIR", "/ai-workspace/workspace-test"),
+    ],
+)
+def test_folder_outside_the_test_folders_is_refused_before_docker(sandbox, name, value):
+    """LUM-1226: the run prunes and wipes. No docker call, not even the EXIT trap's cleanup,
+    which empties the mounted workspace."""
+    proc = _run(sandbox, "lumogis-ci-backup-1-1", **{name: value})
+    assert proc.returncode == 2, proc.stderr
+    assert "refusing" in proc.stderr and name in proc.stderr
+    assert sandbox[2].read_text() == ""
+
+
+@pytest.mark.parametrize("value", ["", "./ai-workspace/backups-test"])
+def test_test_backups_folder_is_accepted(sandbox, value):
+    proc = _run(sandbox, "lumogis-ci-backup-1-1", BACKUP_HOST_DIR=value)
+    assert "refusing" not in proc.stderr
+    assert sandbox[2].read_text().strip() != ""
+
+
+def test_a_linked_test_workspace_is_refused(sandbox, tmp_path):
+    real = tmp_path / "documents"
+    real.mkdir()
+    (sandbox[0] / "ai-workspace").mkdir()
+    (sandbox[0] / "ai-workspace" / "workspace-test").symlink_to(real)
+    proc = _run(sandbox, "lumogis-ci-backup-1-1")
+    assert proc.returncode == 2, proc.stderr
+    assert sandbox[2].read_text() == ""
+
+
+def test_the_developers_env_file_is_put_back(sandbox):
+    env_file = sandbox[0] / ".env"
+    env_file.write_text("POSTGRES_PASSWORD=mine\n")
+    proc = _run(sandbox, "lumogis-ci-backup-1-1")
+    assert proc.returncode != 0
+    assert sandbox[2].read_text().strip() != ""
+    assert env_file.read_text() == "POSTGRES_PASSWORD=mine\n"
+    assert not (sandbox[0] / ".env.roundtrip.local").exists()
+
+
+def test_an_env_file_left_aside_by_a_killed_run_is_put_back(sandbox):
+    root = sandbox[0]
+    (root / ".env.roundtrip.local").write_text("POSTGRES_PASSWORD=mine\n")
+    shutil.copy(root / "config" / "test.env.example", root / ".env")
+    _run(sandbox, "lumogis-ci-backup-1-1")
+    assert (root / ".env").read_text() == "POSTGRES_PASSWORD=mine\n"
+
+
+def test_two_different_env_files_are_refused_and_kept(sandbox):
+    root = sandbox[0]
+    (root / ".env.roundtrip.local").write_text("POSTGRES_PASSWORD=mine\n")
+    (root / ".env").write_text("POSTGRES_PASSWORD=newer\n")
+    proc = _run(sandbox, "lumogis-ci-backup-1-1")
+    assert proc.returncode == 2, proc.stderr
+    assert sandbox[2].read_text() == ""
+    assert (root / ".env").read_text() == "POSTGRES_PASSWORD=newer\n"
+    assert (root / ".env.roundtrip.local").read_text() == "POSTGRES_PASSWORD=mine\n"
 
 
 # ---------------------------------------------------------------- shape (static)

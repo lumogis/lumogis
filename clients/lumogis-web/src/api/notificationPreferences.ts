@@ -25,7 +25,9 @@ export type NotificationType =
   // LUM-1111: a speaker gave this member a personal answer; also tells admins when one was wrong.
   | "speaker_answered_you"
   | "speaker_wrong_person"
-  | "speaker_token_ended";
+  | "speaker_token_ended"
+  // LUM-1143: rings in quiet hours too.
+  | "reminder_due";
 
 export interface NotificationPreferenceCell {
   channel: ChannelId;

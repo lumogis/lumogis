@@ -34,4 +34,5 @@ export const ONLINE_CLEANED_DOCS_URL = docUrl("docs/guides/online-ai-cleaned.md"
 export const SECURE_ADDRESS_DOCS_URL = docUrl("docs/deployment/remote-access.md", "secure-address-at-home");
 export const SHARE_IPHONE_DOC_URL = docUrl("docs/guides/share-to-lumogis.md", "iphone-and-ipad");
 export const SHARE_BROWSER_DOC_URL = docUrl("docs/guides/share-to-lumogis.md", "computer-browser");
+export const BROWSER_SEARCH_DOC_URL = docUrl("docs/guides/browser-search.md");
 export const REMOTE_ACCESS_DOC_URL = docUrl("docs/deployment/remote-access.md");

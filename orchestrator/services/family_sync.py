@@ -35,6 +35,7 @@ import config
 from services import data_folders
 from services import family_folder
 from services import ingest
+from services import unread_files
 
 _log = logging.getLogger(__name__)
 
@@ -80,6 +81,7 @@ class _Doc:
     stat: Stat | None
     shared: bool = False
     folder_share: str | None = None
+    text_is_current: bool = False  # this run read the file, so the index holds its text
 
 
 class _SettingChanged(Exception):
@@ -241,6 +243,32 @@ def list_files(
                         return out
                     out.files[full] = (st.st_mtime_ns, st.st_size)
     return out
+
+
+def subfolders(folder: str, *, private: tuple[str, ...] = ()) -> list[str]:
+    """Names of the folders directly in ``folder``, also empty ones, for an admin to open.
+
+    Left out as in :func:`list_files`: links, hidden folders, names that are not valid text,
+    folders of Lumogis' own data and second paths to one of the ``private`` folders.
+    """
+    marked = {i: p for p in private if (i := _identity(p)) is not None}
+    names = []
+    try:
+        with os.scandir(folder) as entries:
+            for e in entries:
+                if e.name.startswith(".") or not e.is_dir(follow_symlinks=False):
+                    continue
+                try:
+                    e.name.encode("utf-8")
+                except UnicodeEncodeError:
+                    continue
+                if os.path.lexists(os.path.join(e.path, data_folders.MARKER_NAME)):
+                    continue
+                if not (marked and _other_path_to(e.path, marked)):
+                    names.append(e.name)
+    except OSError:
+        return []
+    return sorted(names)
 
 
 def family_folder_away(layout: Layout | None) -> bool:
@@ -781,7 +809,11 @@ def _handle_file(r: _Run, path: str, counter) -> bool:
     else:
         r.skipped += 1
 
-    if place.shared and not r.missing and (not doc.shared or doc.folder_share == "pending"):
+    # A changed file that could not be read: what is indexed may hold something its owner
+    # took out before the folder was shared, so it is not newly shared.
+    current = doc.text_is_current or doc.stat == st
+    to_share = place.shared and (not doc.shared or doc.folder_share == "pending")
+    if to_share and current and not r.missing:
         try:
             if share(place.owner_user_id, path):
                 doc.shared, doc.folder_share = True, "done"
@@ -807,7 +839,17 @@ def _read(r: _Run, path: str, owner: str, root: str, st: Stat, counter) -> tuple
     """Read a file through the ordinary pipeline. Returns ``(document, was_read)``."""
     from services import projection
 
-    had_document = _load_doc(owner, path) is not None
+    before = _load_doc(owner, path)
+    had_document = before is not None
+    if before is not None and before.shared and before.stat is not None:
+        # Reading takes the household's copy apart. If this stops before the copy is whole
+        # again, the next run must not take the file for done.
+        config.get_metadata_store().execute(
+            "UPDATE file_index SET source_mtime_ns = NULL, source_size = NULL "
+            # SCOPE-EXEMPT: the owner's own source row, named by id.
+            "WHERE id = %s",
+            (before.id,),
+        )
     transient_before = ingest._transient_ingest_failures
     try:
         result = ingest._ingest_file_safe(
@@ -823,6 +865,8 @@ def _read(r: _Run, path: str, owner: str, root: str, st: Stat, counter) -> tuple
         if not _failed_too_often(path, st):
             r.retry = True
             r.unread.add(path)
+        else:
+            unread_files.note(owner, path, "unreadable")
         return _load_doc(owner, path), True
     doc = _load_doc(owner, path)
     if result is None:
@@ -845,6 +889,7 @@ def _read(r: _Run, path: str, owner: str, root: str, st: Stat, counter) -> tuple
         else:
             _give_up(path, st)  # no text in it
         return None, was_read
+    doc.text_is_current = was_read
 
     if doc.shared:
         # Reading deleted the household's copy of the text; put the new text there.
@@ -990,8 +1035,8 @@ def save(
 ) -> int:
     """Store the decision and take back what the household may no longer see.
 
-    Returns how many copies could not be taken back yet. The run is queued first, so it
-    finishes the work if this request does not.
+    Returns how many copies could not be taken back yet. A run is queued together with the
+    decision, so it finishes the work if this request does not.
     """
     from services import family_watch
 
@@ -1003,7 +1048,8 @@ def save(
         drop_orphaned=drop_orphaned,
         accept_replaced=accept_replaced,
     )
-    request_sync()
+    forget_given_up()  # the files may have a new owner, who has no note of them yet
+    request_sync()  # again, in case that run has begun and skipped files given up before
     _taken, failed = take_back_misplaced(layout)
     family_watch.restart()
     return failed

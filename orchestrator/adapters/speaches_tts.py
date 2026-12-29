@@ -18,15 +18,17 @@ from typing import Any
 import httpx
 from adapters.speaches_models import MODEL_NOT_INSTALLED_MARKER
 from adapters.speaches_models import SpeachesModelClient
+from ports.text_to_speech import AudioFormat
 from ports.text_to_speech import SpokenAudio
 from ports.text_to_speech import TtsModelMissing
 from ports.text_to_speech import TtsUnreachable
 
 _log = logging.getLogger(__name__)
 
-# One place decides the encoding (Pass 0 P0-5 measured mp3 against wav: no gain from wav).
-_RESPONSE_FORMAT = "mp3"
+# Members get mp3 (measured against wav: no gain from wav); a speaker asks for wav.
+_RESPONSE_FORMAT: AudioFormat = "mp3"
 _MEDIA_TYPES = {"mp3": "audio/mpeg", "wav": "audio/wav"}
+_WAV_SAMPLE_RATE = 24000
 _MAX_AUDIO_BYTES = 5 * 1024 * 1024
 
 _rejected_logged: set[tuple[int, str, str]] = set()
@@ -97,15 +99,20 @@ class SpeachesTextToSpeechAdapter:
             return False
         return r.status_code == 200
 
-    def speak(self, text: str, *, user_id: str) -> SpokenAudio:
+    def speak(
+        self, text: str, *, user_id: str, audio_format: AudioFormat = _RESPONSE_FORMAT
+    ) -> SpokenAudio:
         _ = user_id
         body = {
             "model": self._model,
             "input": text,
             "voice": self._voice,
-            "response_format": _RESPONSE_FORMAT,
+            "response_format": audio_format,
             "speed": 1.0,
         }
+        if audio_format == "wav":
+            # Else the engine labels the wav of a non-Kokoro model with the wrong rate.
+            body["sample_rate"] = _WAV_SAMPLE_RATE
         url = f"{self._base}/v1/audio/speech"
         try:
             with httpx.Client(**self._client_opts()) as client:
@@ -116,11 +123,11 @@ class SpeachesTextToSpeechAdapter:
                     headers=self._headers(),
                     timeout=httpx.Timeout(self._timeout),
                 ) as resp:
-                    return self._read(resp)
+                    return self._read(resp, audio_format)
         except (httpx.ConnectError, httpx.ConnectTimeout, OSError) as exc:
             raise TtsUnreachable("speech engine is not reachable") from exc
 
-    def _read(self, resp: httpx.Response) -> SpokenAudio:
+    def _read(self, resp: httpx.Response, audio_format: AudioFormat) -> SpokenAudio:
         status = resp.status_code
         # Anything but 2xx fails: with redirects off a 3xx would otherwise read as empty audio.
         if not 200 <= status < 300:
@@ -144,4 +151,4 @@ class SpeachesTextToSpeechAdapter:
             if total > _MAX_AUDIO_BYTES:
                 raise ValueError("speech synthesis failed: audio too large")
             parts.append(chunk)
-        return SpokenAudio(b"".join(parts), _MEDIA_TYPES[_RESPONSE_FORMAT])  # type: ignore[arg-type]
+        return SpokenAudio(b"".join(parts), _MEDIA_TYPES[audio_format])  # type: ignore[arg-type]

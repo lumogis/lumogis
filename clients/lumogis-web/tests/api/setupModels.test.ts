@@ -6,7 +6,7 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { getModelDownload, getSmallModel, parseModelDownload } from "../../src/api/setup";
+import { getModelDownload, getNoLocalModel, parseModelDownload } from "../../src/api/setup";
 
 const VALID = {
   state: "downloading",
@@ -78,13 +78,17 @@ describe("parseModelDownload", () => {
   });
 });
 
-describe("getSmallModel (LUM-1085)", () => {
-  it("is true only when the status says so", async () => {
-    respond(200, { needs_setup: true, small_model: true });
-    expect(await getSmallModel()).toBe(true);
-    respond(200, { needs_setup: true });
-    expect(await getSmallModel()).toBe(false);
-    respond(503, { small_model: true });
-    expect(await getSmallModel()).toBe(false);
+describe("getNoLocalModel", () => {
+  it("gives the reason only when the status names a known one", async () => {
+    for (const reason of ["memory", "no_card", "ollama_elsewhere", "operator"]) {
+      respond(200, { needs_setup: true, no_local_model: reason });
+      expect(await getNoLocalModel()).toBe(reason);
+    }
+    for (const body of [{ needs_setup: true }, { no_local_model: null }, { no_local_model: "new_one" }]) {
+      respond(200, body);
+      expect(await getNoLocalModel()).toBeNull();
+    }
+    respond(503, { no_local_model: "no_card" });
+    expect(await getNoLocalModel()).toBeNull();
   });
 });

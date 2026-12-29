@@ -31,7 +31,7 @@ export const FILE_GONE_OTHER = "A file you cannot open";
 export const FILE_NOT_SHARED = "Only you can read this file. Share it in the Library so the household can.";
 export const CHATS_HEADING = "Chats";
 export const SEARCH_PROJECT_LINK = "Search this project's files and chats";
-export const NO_CHATS = "No chats in this project yet.";
+export const NO_CHATS = "No chats in this project's list.";
 export const PROJECT_UNAVAILABLE = "This project is not available.";
 
 export const LIBRARY_PICKER_TITLE = "From your Library";

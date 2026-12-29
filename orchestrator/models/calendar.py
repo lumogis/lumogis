@@ -40,6 +40,8 @@ class CalendarSnapshot:
     occurrences: tuple[CalendarOccurrence, ...] = ()
     unreadable: int = 0
     error_code: Optional[str] = None
+    # What the calendars call themselves; may be empty.
+    names: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

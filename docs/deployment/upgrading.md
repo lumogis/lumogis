@@ -4,7 +4,47 @@ This page is for an install made from the two release files (`docker-compose.yml
 
 Run every command below from the install folder, the one that holds `docker-compose.yml` and `.env`.
 
-On Windows, run them in the Ubuntu window you installed Lumogis from, not in PowerShell ([how to set it up](quickstart.md#quick-start-4-steps)). Keep the folder inside Ubuntu, not on `C:\`.
+On Windows, run them in the Ubuntu window you installed Lumogis from, not in PowerShell ([how to set it up](quickstart.md#windows-the-ubuntu-way)). Keep the folder inside Ubuntu, not on `C:\`.
+
+---
+
+## With the Windows setup script
+
+The setup script for Windows has not been run on a real Windows computer yet and is not offered as a way to install. This section and the three below are only for an install made with it. **Update now** ([Update from Settings](#update-from-settings)) is the easy way. To update by hand, paste these lines into PowerShell together. Windows PowerShell does not know `&&`, so do not join commands that way:
+
+```powershell
+cd $env:USERPROFILE\Lumogis
+docker compose run --rm backup /scripts/backup/backup.sh run
+if ($LASTEXITCODE -eq 0) {
+  docker compose pull
+  if ($LASTEXITCODE -eq 0) { docker compose up -d }
+}
+```
+
+The two `if` lines matter: nothing is downloaded when the backup failed, and `up` runs only when every image was downloaded. To download a new compose file when a release note says it changed ([When the compose file changed](#when-the-compose-file-changed)):
+
+```powershell
+curl.exe -fsSL -o docker-compose.yml https://github.com/lumogis/lumogis/releases/latest/download/docker-compose.yml
+```
+
+Running the setup again does not update: it only starts what is there.
+
+### A moved or copied folder on Windows
+
+Lumogis remembers where its folder is, in the line `LUMOGIS_HOST_DIR` in `.env`. If you moved or renamed the folder, the setup stops and changes nothing. Move the folder back, or, to keep the new place: open `.env` in Notepad, change the end of the `LUMOGIS_HOST_DIR` path to the new folder (keep its beginning, up to the drive letter; write the drive letter in lower case and use `/`), save, then run `docker compose up -d` in the new folder. A copy of the folder is not a second Lumogis: both would use the same data.
+
+If the line is missing, Lumogis was installed another way (by hand or through Ubuntu). Keep updating it the way you installed it.
+
+### After Docker was reset, or on a new computer (Windows)
+
+First install Docker Desktop from [docker.com](https://www.docker.com/products/docker-desktop/) and start it. The folder is still there, but Docker has no Lumogis containers. The databases are kept inside Docker, not in the folder, so bring them back from a backup: follow [On a new machine](../guides/backup-restore.md#on-a-new-machine) in PowerShell, in your Lumogis folder. Where it joins two commands with `&&`, run them one after the other. Check the `LUMOGIS_HOST_DIR` line in `.env` if the folder is in another place than before. If you have no backup and want to start empty, move the old folder away, then run the setup again.
+
+### Lumogis data from an earlier install on Windows
+
+The setup stops when Docker already holds Lumogis data and the folder has no `.env` for it, or when another folder started that data. A new `.env` could not read the passwords saved there. The setup has not touched that data.
+
+- **You want to keep it:** go on using that install, in the folder or the Ubuntu window it runs from.
+- **You are sure you no longer need it:** this deletes everything in it, for good. In PowerShell run `docker compose -p lumogis down`, then `docker volume ls --filter label=com.docker.compose.project=lumogis` and remove each listed volume with `docker volume rm <name>`. Then run the setup again.
 
 ---
 
@@ -39,11 +79,32 @@ Updating stops Lumogis for a minute or two. Avoid the backup hour (03:00 by defa
 
 ---
 
+<a id="no-small-model"></a>
+
+## The small model is gone
+
+Lumogis now has one local AI model, Gemma 4 12B, or none. It no longer uses or downloads `llama3.2:3b`. A home on Gemma 4 12B needs to do nothing.
+
+**If your home used the small model** (`llama3.2:3b`), chat and the background jobs no longer use it after the update. Do one of these:
+
+- **Gemma 4 12B:** on a computer with 32 GB of memory and an NVIDIA graphics card with 12 GB (8 GB is calculated, not tested), [switch the card on](../guides/gpu-setup.md), then an admin opens **Settings → AI models**, presses **Download** (7.2 GB) and **Use as the standard model**.
+- **An online AI:** add its key under **Settings → AI models** and allow online AI under **Settings → Privacy**. **Auto** then answers online. Passages from your documents and your saved facts can go with a question; emails, photos and memories are not sent with it.
+- **A local model you choose:** download one under **Models on this computer** and make it the household's default under **New chats start with**. Background jobs that only read use it too.
+
+Your chats and documents stay. Documents added while there was no model have no names picked out of them; read one again from **Library** (re-ingest) if you want them.
+
+- **The downloaded `llama3.2:3b` stays on the disk.** It is an ordinary downloaded model now: you can pick it in a chat, but new chats, **Auto** and background jobs don't take it unless you make it the household's default. To delete it, open **Settings → AI models** → **Models on this computer**.
+- **If your `.env` names it** in `OLLAMA_EXTRA_MODELS`, it keeps being downloaded. Remove it from that line.
+- **If `OLLAMA_URL` points to a computer outside your home** and you allow online AI, **Auto** can now answer online, because that address does not count as a model at home.
+- Apps that ask for the model `llama` by name must ask for another one; the answer is `invalid_model:llama`. The same goes for `gemma-standard` on a home where it is not the standard model.
+
+---
+
 <a id="standard-model"></a>
 
 ## Gemma 4 12B is the new standard model
 
-**An install you already have keeps its model.** The update downloads nothing new and switches nothing, also when your `.env` still names `llama3.2:3b` in `OLLAMA_EXTRA_MODELS`.
+**An update downloads and switches nothing.** A home that has Gemma 4 12B as its model keeps it. For a home that used the small model, see [The small model is gone](#no-small-model).
 
 **To change,** an admin opens **Settings → AI models**, presses **Download** (7.2 GB), then **Use as the standard model**. Gemma 4 12B needs 32 GB of memory and an NVIDIA graphics card with at least 8 GB; 12 GB is better. We tested 12 GB, 8 GB is calculated. Switch the card on first ([GPU setup](../guides/gpu-setup.md)). Background jobs use the new model from then on. If this household chose its own default model for new chats, new chats, **Auto** and speakers keep using it until you press the button that moves the default too.
 

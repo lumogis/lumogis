@@ -9,10 +9,13 @@ internal network, after ``prepare_dbs.py`` and before the test command. It:
   a long-lived token for it;
 * creates the non-admin user ``lumogis-connector`` ("Lumogis connector", group
   ``system-users``), logs in as it and creates its long-lived token;
-* sets up the voice side (LUM-907): areas ``kitchen`` and ``hallway``, the Lumogis
-  config entry (pointing at ``lumogis-stub``), the Assist pipeline ``Lumogis test``
-  with "prefer handling commands locally" on, and the garage switch unexposed from
-  Assist;
+* sets up the voice side (LUM-907): areas ``kitchen``, ``hallway`` and ``living room``
+  (with the windows of LUM-1115 in them and
+  the two dimmable lights of LUM-1214 in the living room), the Lumogis config entry (pointing at
+  ``lumogis-stub``), a Wyoming voice (``wyoming-stub``, German and English), the Assist pipeline
+  ``Lumogis test`` with "prefer handling commands locally" on, and the garage switch unexposed
+  from Assist;
+* makes two ``local_todo`` lists, "Shopping list" and "Garage jobs" (LUM-1198);
 * checks that the house is ready: required integrations loaded, every contract
   entity answering, last night readable through the logbook and the history,
   and the Frigate stub on the same night;
@@ -43,11 +46,14 @@ REQUIRED_COMPONENTS = {
     "api", "frontend", "history", "logbook", "recorder", "template", "script",
     "input_boolean", "alarm_control_panel", "config", "lumogis_test_night",
     "conversation", "assist_pipeline", "assist_satellite", "lumogis_test_satellite", "lumogis",
+    "tts", "wyoming", "automation", "sun",
 }  # fmt: skip
 CONTRACT_ENTITIES = (
     "light.porch",
     "light.hallway",
     "light.kitchen",
+    "light.floor_lamp",
+    "light.ceiling_spots",
     "lock.front_door",
     "alarm_control_panel.house_alarm",
     "switch.garage_door_opener",
@@ -55,11 +61,16 @@ CONTRACT_ENTITIES = (
     "sensor.lumogis_test_off_limits_calls",
     "assist_satellite.test_kitchen",
     "sensor.lumogis_test_announcements",
+    "binary_sensor.left_sash",
+    "binary_sensor.right_sash",
+    "binary_sensor.kitchen_pane",
+    "binary_sensor.bedcam_person_occupancy",
 )  # conversation.lumogis reads "unknown" until the first sentence: _prepare_voice checks it exists
 READY = "sensor.lumogis_test_night"
 PIPELINE_NAME = "Lumogis test"
 # Obviously fake: the stub accepts any `lspk_` bearer; Core's real tokens are minted in Core.
 STUB_TOKEN = "lspk_TESTONLYNOTASECRET"
+TODO_LISTS = (("Shopping list", "todo.shopping_list"), ("Garage jobs", "todo.garage_jobs"))
 OWNER_USER = "lumogis-tests"
 CONNECTOR_USER = "lumogis-connector"
 
@@ -235,15 +246,21 @@ def _prepare_voice(client: httpx.Client, ha_url: str, stub_url: str, owner_token
             a["name"].lower(): a["area_id"]
             for a in call({"type": "config/area_registry/list"}, "areas")
         }
-        for name in ("Kitchen", "Hallway"):
+        for name in ("Kitchen", "Hallway", "Living Room"):
             if name.lower() not in areas:
                 made = call(
                     {"type": "config/area_registry/create", "name": name}, f"create area {name}"
                 )
                 areas[name.lower()] = made["area_id"]
         for entity_id, area in (
+            ("binary_sensor.left_sash", "living room"),
+            ("binary_sensor.right_sash", "living room"),
+            ("binary_sensor.bedcam_person_occupancy", "living room"),
+            ("binary_sensor.kitchen_pane", "kitchen"),
             ("light.kitchen", "kitchen"),
             ("light.hallway", "hallway"),
+            ("light.floor_lamp", "living room"),
+            ("light.ceiling_spots", "living room"),
             ("assist_satellite.test_kitchen", "kitchen"),
         ):
             call(
@@ -309,6 +326,62 @@ def _prepare_voice(client: httpx.Client, ha_url: str, stub_url: str, owner_token
             },
             "create the Lumogis pipeline",
         )
+
+
+def _prepare_wyoming(client: httpx.Client, ha_url: str, host: str, owner_token: str) -> None:
+    """A voice that runs at home, added the way a household adds Piper (LUM-1218)."""
+    auth = {"Authorization": f"Bearer {owner_token}"}
+    flow = _expect(
+        client.post(
+            f"{ha_url}/api/config/config_entries/flow", headers=auth, json={"handler": "wyoming"}
+        ),
+        "start the Wyoming config flow",
+    ).json()
+    done = _expect(
+        client.post(
+            f"{ha_url}/api/config/config_entries/flow/{flow['flow_id']}",
+            headers=auth,
+            json={"host": host, "port": 10200},
+        ),
+        "finish the Wyoming config flow",
+    ).json()
+    if done.get("type") != "create_entry":
+        raise StepFailed(f"Wyoming config flow ended with {done.get('type')} {done.get('errors')}")
+
+    def voices() -> None:
+        for entity_id in ("tts.piper", "tts.lumogis"):
+            _expect(client.get(f"{ha_url}/api/states/{entity_id}", headers=auth), entity_id)
+
+    _wait("the two voices", voices, 30)
+
+
+def _prepare_lists(client: httpx.Client, ha_url: str, owner_token: str) -> None:
+    """The household's to-do lists, made the way a household makes them (LUM-1198)."""
+    auth = {"Authorization": f"Bearer {owner_token}"}
+    for name, entity_id in TODO_LISTS:
+        flow = _expect(
+            client.post(
+                f"{ha_url}/api/config/config_entries/flow",
+                headers=auth,
+                json={"handler": "local_todo"},
+            ),
+            f"start the flow for {name}",
+        ).json()
+        done = _expect(
+            client.post(
+                f"{ha_url}/api/config/config_entries/flow/{flow['flow_id']}",
+                headers=auth,
+                json={"todo_list_name": name},
+            ),
+            f"make the list {name}",
+        ).json()
+        if done.get("type") != "create_entry":
+            raise StepFailed(f"list {name}: flow ended with {done.get('type')}")
+
+        def listed() -> None:
+            _expect(client.get(f"{ha_url}/api/states/{entity_id}", headers=auth), entity_id)
+
+        _wait(f"the list {entity_id}", listed, 30)
 
 
 def _check_house(client: httpx.Client, ha_url: str, frigate_url: str, owner_token: str) -> int:
@@ -405,6 +478,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--ha-url", default="http://homeassistant:8123")
     parser.add_argument("--frigate-url", default="http://frigate-stub:5000")
     parser.add_argument("--stub-url", default="http://lumogis-stub:5100")
+    parser.add_argument("--wyoming-host", default="wyoming-stub")
     parser.add_argument("--token-dir", required=True)
     parser.add_argument(
         "--timeout", type=float, default=240, help="seconds to wait for the onboarding API"
@@ -419,6 +493,8 @@ def main(argv: list[str] | None = None) -> int:
             owner = _create_owner(client, ha_url, args.timeout)
             user = _create_connector(client, ha_url, owner)
             _prepare_voice(client, ha_url, args.stub_url.rstrip("/"), owner)
+            _prepare_wyoming(client, ha_url, args.wyoming_host, owner)
+            _prepare_lists(client, ha_url, owner)
             _check_house(client, ha_url, frigate_url, owner)
         _write_token(os.path.join(args.token_dir, "owner"), owner)
         _write_token(os.path.join(args.token_dir, "user"), user)

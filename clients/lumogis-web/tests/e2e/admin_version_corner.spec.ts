@@ -86,7 +86,7 @@ test.describe("Admin version corner (phone)", () => {
   test.skip(!hasSmokeCreds, smokeCredsSkipMessage);
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
 
-  test("no version on a phone; a red dot label on More or Settings only when an update is out", async ({ page }) => {
+  test("no version on a phone; a red dot label on More only when an update is out", async ({ page }) => {
     await page.route(UPDATE_STATUS, (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(UPDATE_OUT) }));
     await loginWithSmokeCredentials(page);
     const admin = await isAdmin(page);

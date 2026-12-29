@@ -15,7 +15,7 @@
  * What it does not do, on purpose: order, paging, titles and summary timing are proven in
  * pytest; this double only has to hand the page a consistent saved chat.
  */
-import type { ChatRoute, MessageStep } from "../../src/api/chat";
+import type { ChatProposal, ChatRoute, MessageStep } from "../../src/api/chat";
 import type { MessageAttachment } from "../../src/api/chatAttachments";
 import type { ConversationDetail, ConversationMessage } from "../../src/api/conversations";
 
@@ -35,6 +35,8 @@ export interface FakeChat {
   canShare?: boolean;
   /** LUM-1040: the project the chat is filed in (the owner's detail carries it). */
   projectId?: string | null;
+  /** Off the chat list; Core clears it when a question is saved. */
+  archived?: boolean;
   messages: ConversationMessage[];
 }
 
@@ -70,8 +72,14 @@ export interface Answer {
   context?: { history_dropped: number; history_share: number };
   /** LUM-1013: the model Core saves on the answer row (it may differ from the one asked for). */
   model?: string;
+  /** LUM-1198: the model name the stream's chunks carry; "m" when not set. */
+  streamModel?: string;
   /** LUM-1127: `lumogis.route` on the first chunk; saved on the row without its reasons. */
   route?: ChatRoute;
+  /** LUM-1143: `lumogis.reminder` on the first chunk, from Core's own answer; never saved. */
+  reminder?: Record<string, unknown>;
+  /** LUM-1212: `lumogis.proposal` on its own chunk before the text; saved on the answer row. */
+  proposal?: ChatProposal;
   /** LUM-1188: the model fails after the chunks: a flagged chunk, and the row is saved `error`. */
   modelError?: string;
 }
@@ -135,6 +143,8 @@ export class FakeChatCore {
   continueSeed: Array<{ role: string; content: string }> = [];
   /** The `replaces_message_id` of each replace Core accepted. */
   replaced: string[] = [];
+  /** The body of every archive or bring-back request. */
+  archiveCalls: Array<Record<string, unknown>> = [];
   /** Answer the next replace with this 409 code (e.g. `answer_in_progress`), once. */
   refuseReplace: string | null = null;
   /** LUM-1047: every rating request, in order (`rating` is null for a DELETE). */
@@ -184,6 +194,7 @@ export class FakeChatCore {
       can_share: chat.canShare === true,
       shared_summary: chat.readOnly ? chat.summary : null,
       project_id: chat.projectId ?? null,
+      archived: chat.archived === true,
     };
   }
 
@@ -237,6 +248,12 @@ export class FakeChatCore {
       if (this.continueRefusal !== null) return json(this.continueRefusal.status, this.continueRefusal.body);
       return json(200, { seed_messages: this.continueSeed, conversation_id: null });
     }
+    const archivedChat = method === "PUT" && typeof body.archived === "boolean" ? this.chats.get(id) : undefined;
+    if (archivedChat !== undefined) {
+      this.archiveCalls.push(body);
+      archivedChat.archived = body.archived as boolean;
+      return json(200, {});
+    }
     if (sub === "messages" || method === "PUT") {
       this.legacy.push({ method, path, body });
       return json(200, {});
@@ -283,6 +300,12 @@ export class FakeChatCore {
     }
     const userId = body.user_message_id as string;
     if (chat?.messages.some((x) => x.message_id === userId)) return json(409, { detail: { error: "duplicate_message_id" } });
+    // begin_turn binds the files after it saved the question, so a file already sent is refused last.
+    const sent = (chat?.messages ?? []).flatMap((x) => x.attachments ?? []).map((a) => a.attachment_id);
+    const taken = ((body.attachment_ids as string[] | undefined) ?? []).filter((aid) => sent.includes(aid));
+    if (taken.length > 0 && !body.replaces_message_id) {
+      return json(409, { detail: { error: "attachment_already_sent", attachment_ids: taken } });
+    }
     chat ??= this.addChat(id, { title: "New chat" });
     const wire = body.messages as Array<{ role: ConversationMessage["role"]; content: string }>;
     // begin_turn 4b/4c: the target must be a user message of this chat; it and every later row go.
@@ -329,6 +352,7 @@ export class FakeChatCore {
       savedMessage(chat.messages.length + 1, "assistant", "", { message_id: assistantId, status: "streaming" }),
     );
     chat.model = body.model as string;
+    chat.archived = false;
     return this.stream(id, [userId, assistantId], this.answer, init);
   }
 
@@ -339,7 +363,7 @@ export class FakeChatCore {
         id: "chatcmpl-lumogis",
         object: "chat.completion.chunk",
         created: 1,
-        model: "m",
+        model: answer.streamModel ?? "m",
         choices: [{ index: 0, delta: delta === null ? { role: "assistant" } : { content: delta }, finish_reason: null }],
         ...(lumogis ? { lumogis } : {}),
       })}\n\n`;
@@ -352,6 +376,7 @@ export class FakeChatCore {
     if (answer.webSources) first.web_sources = answer.webSources;
     if (answer.context) first.context = answer.context;
     if (answer.route) first.route = answer.route;
+    if (answer.reminder) first.reminder = answer.reminder;
     const mode = answer.mode ?? "close";
     const text = answer.chunks.join("");
     const body = new ReadableStream<Uint8Array>({
@@ -362,12 +387,13 @@ export class FakeChatCore {
             id: "chatcmpl-lumogis",
             object: "chat.completion.chunk",
             created: 1,
-            model: "m",
+            model: answer.streamModel ?? "m",
             choices: [{ index: 0, delta: {}, finish_reason: null }],
             lumogis,
           })}\n\n`;
         for (const st of answer.steps ?? []) controller.enqueue(enc.encode(extra({ step: st })));
         for (const t of answer.thinking ?? []) controller.enqueue(enc.encode(extra({ thinking: t })));
+        if (answer.proposal) controller.enqueue(enc.encode(extra({ proposal: answer.proposal })));
         for (const c of answer.chunks) controller.enqueue(enc.encode(chunk(c)));
         if (answer.modelError !== undefined) controller.enqueue(enc.encode(chunk(answer.modelError, { error: true })));
         if (mode === "close") {
@@ -378,7 +404,7 @@ export class FakeChatCore {
                   id: "chatcmpl-lumogis",
                   object: "chat.completion.chunk",
                   created: 1,
-                  model: "m",
+                  model: answer.streamModel ?? "m",
                   choices: [{ index: 0, delta: {}, finish_reason: "length" }],
                 })}\n\n`,
               ),
@@ -392,6 +418,7 @@ export class FakeChatCore {
             const saved = this.chats.get(conversationId)?.messages.filter((m) => m.role === "assistant").pop();
             if (saved && answer.thinking) saved.thinking = answer.thinking.join("");
             if (saved && answer.steps) saved.steps = answer.steps;
+            if (saved && answer.proposal) saved.proposal = answer.proposal;
             if (saved && answer.model) saved.model = answer.model;
             if (saved && answer.route) saved.route = { ...answer.route, reasons: [] };
             if (answer.finish === "length") {

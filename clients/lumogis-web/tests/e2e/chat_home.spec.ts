@@ -37,7 +37,14 @@ test.describe("Chat home, wide screen", () => {
     await expect(home.getByRole("heading", { level: 1, name: "What can I help you with?" })).toBeVisible();
 
     const form = home.locator("form").filter({ has: page.getByLabel("Message", { exact: true }) });
-    await expect(form.getByRole("combobox", { name: "Model" })).toBeVisible({ timeout: 30_000 });
+    // LUM-1224: the slim test stack has no local model, and no online one is on, so the chip in
+    // the composer is the "No model available" link. A stack with a model
+    // (LUMOGIS_E2E_EXPECT_OLLAMA=1) shows the picker.
+    const chip =
+      process.env.LUMOGIS_E2E_EXPECT_OLLAMA === "1"
+        ? form.getByRole("combobox", { name: "Model" })
+        : form.getByRole("link", { name: /^No model available/ });
+    await expect(chip).toBeVisible({ timeout: 30_000 });
     await expect(form.getByRole("button", { name: "Send" })).toBeDisabled();
 
     // Centred in the chat column (within a few pixels).

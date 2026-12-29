@@ -30,11 +30,11 @@ vi.mock("../../../src/features/setup/useModelDownload", () => ({
   useModelDownload: () => download.value,
 }));
 
-// LUM-1085: the setup status's small-model flag, settable like the download.
-const smallModel = { value: false };
+// LUM-1085: why the setup status says there will be no local model, settable like the download.
+const noModel: { value: "memory" | "no_card" | "ollama_elsewhere" | "operator" | null } = { value: null };
 vi.mock("../../../src/api/setup", async (orig) => ({
   ...(await orig<typeof import("../../../src/api/setup")>()),
-  getSmallModel: async () => smallModel.value,
+  getNoLocalModel: async () => noModel.value,
 }));
 
 interface AuthState {
@@ -128,7 +128,7 @@ beforeEach(() => {
   globalThis.fetch = fetchMock as unknown as typeof fetch;
   auth.state = { needsSetup: true, status: "anonymous" };
   download.value = null;
-  smallModel.value = false;
+  noModel.value = null;
   auth.listeners.clear();
   auth.adoptSession.mockReset();
   auth.leaveSetup.mockReset();
@@ -325,22 +325,22 @@ describe("SetupPage (LUM-981)", () => {
   });
 });
 
-describe("SetupPage small-model warning (LUM-1085)", () => {
-  it("warns above the account form, with the question and the guide", async () => {
-    smallModel.value = true;
+describe("SetupPage without a model on this computer (LUM-1085)", () => {
+  it.each([
+    ["no_card", "The standard model needs an NVIDIA graphics card with at least 8 GB"],
+    ["memory", "The standard model needs 32 GB of memory."],
+    ["ollama_elsewhere", "Ollama runs outside Lumogis, so Lumogis can't check that computer."],
+    ["operator", "The model list in .env (OLLAMA_EXTRA_MODELS) does not name the standard model."],
+  ] as const)("says why (%s) above the account form, with both ways on", async (reason, sentence) => {
+    noModel.value = reason;
     renderPage();
-    const heading = await screen.findByRole("heading", { name: "This Lumogis runs on a small AI model", level: 2 });
-    const warning = screen.getByTestId("setup-small-model");
+    const heading = await screen.findByRole("heading", { name: "No AI model yet", level: 2 });
+    const warning = screen.getByTestId("setup-no-model");
+    expect(warning.textContent).toContain(sentence);
     expect(warning.textContent).toContain(
-      "Its answers will often be wrong, so check anything that matters. Speakers and multi-step tasks stay off.",
+      "Or create your account, add an online AI key under Settings → AI models and allow online AI under Settings → Privacy. Nothing goes online until you do.",
     );
-    expect(warning.textContent).toContain(
-      "Does this computer have 32 GB of memory and an NVIDIA graphics card with at least 8 GB? Switch the card on for Lumogis first, then start it again.",
-    );
-    expect(screen.getByRole("link", { name: "Graphics card guide" })).toHaveAttribute(
-      "href",
-      GPU_SETUP_DOCS_URL,
-    );
+    expect(screen.getByRole("link", { name: "Graphics card guide" })).toHaveAttribute("href", GPU_SETUP_DOCS_URL);
     const form = screen.getByTestId("setup-form");
     expect(heading.compareDocumentPosition(form) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
@@ -348,6 +348,6 @@ describe("SetupPage small-model warning (LUM-1085)", () => {
   it("says nothing on a computer that gets the standard model", async () => {
     renderPage();
     await act(async () => {});
-    expect(screen.queryByTestId("setup-small-model")).toBeNull();
+    expect(screen.queryByTestId("setup-no-model")).toBeNull();
   });
 });

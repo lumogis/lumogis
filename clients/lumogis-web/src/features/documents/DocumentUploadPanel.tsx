@@ -3,11 +3,13 @@
 //
 // Multi-file library upload with batch counter (LUM-511 Phase B).
 
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import type { ApiClient } from "../../api/client";
-import { getIngestBatch, uploadIngestFile } from "../../api/ingest";
+import { getIngestBatch, uploadIngestFile, type UploadDestination } from "../../api/ingest";
+import { refreshShellState } from "../../api/meShell";
+import { SegmentedControl } from "../../components/SegmentedControl";
 import { ErrorAlert } from "../../components/page/ErrorAlert";
 import { PageSection } from "../../components/page/PageSection";
 import { Badge } from "../../components/ui/badge";
@@ -19,6 +21,7 @@ import { IngestProgressBar } from "./IngestProgressBar";
 import { acceptFromLimits, useIngestLimits } from "../chat/attachments/useIngestLimits";
 import { documentsQueryKey } from "./useDocuments";
 import { useIngestJobProgress } from "./useIngestJobProgress";
+import { namesList } from "../../util/namesList";
 import { randomUuid } from "../../util/uuid";
 
 interface UploadRow {
@@ -53,7 +56,22 @@ function UploadRowProgress({
   );
 }
 
-export function DocumentUploadPanel({ client }: { client: ApiClient }): JSX.Element {
+const NO_FAMILY_ACCESS = "You can't save to Family. Ask an admin to turn it on.";
+
+export interface DocumentUploadPanelProps {
+  client: ApiClient;
+  /** Who else sees Family; with nobody there is no choice to make. */
+  familyWith?: readonly string[];
+  destination?: UploadDestination;
+  onDestinationChange?: (destination: UploadDestination) => void;
+}
+
+export function DocumentUploadPanel({
+  client,
+  familyWith = [],
+  destination = "personal",
+  onDestinationChange,
+}: DocumentUploadPanelProps): JSX.Element {
   const qc = useQueryClient();
   // What the picker offers comes from Core (LUM-1017), the same list the chat's paperclip uses.
   // While it loads, or if the call fails, there is no `accept` and Core decides on upload.
@@ -68,6 +86,9 @@ export function DocumentUploadPanel({ client }: { client: ApiClient }): JSX.Elem
   const [totalFiles, setTotalFiles] = useState(0);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<DescribedError | null>(null);
+  /** Where the running batch goes; the tab can change under it. */
+  const [batchDestination, setBatchDestination] = useState<UploadDestination>(destination);
+  const shownDestination = uploading ? batchDestination : destination;
   const [dragOver, setDragOver] = useState(false);
 
   const batchQuery = useQuery({
@@ -76,11 +97,22 @@ export function DocumentUploadPanel({ client }: { client: ApiClient }): JSX.Elem
     enabled: batchId !== null,
     refetchInterval: (q) => {
       if (uploading) return 1000;
+      // Until every uploaded file is counted: the first answers can come before its job.
       const d = q.state.data;
-      if (d && d.in_progress > 0) return 1000;
-      return false;
+      return d && d.completed + d.failed < rows.length ? 1000 : false;
     },
   });
+
+  // The Library normally hears of each finished file; if that message is lost, look once at the end.
+  const counted = batchQuery.data;
+  const batchDone =
+    !uploading &&
+    rows.length > 0 &&
+    counted !== undefined &&
+    counted.completed + counted.failed >= rows.length;
+  useEffect(() => {
+    if (batchDone) void qc.invalidateQueries({ queryKey: documentsQueryKey });
+  }, [batchDone, qc]);
 
   const onFilesSelected = useCallback(
     async (fileList: FileList | null) => {
@@ -92,12 +124,14 @@ export function DocumentUploadPanel({ client }: { client: ApiClient }): JSX.Elem
       setSelectedNames(files.map((f) => f.name));
       setRows([]);
       setUploading(true);
+      setBatchDestination(destination);
       setError(null);
 
       try {
         for (const file of files) {
           try {
-            const res = await uploadIngestFile(client, file, { batchId: bid });
+            // One batch has one destination: the one shown when the files were chosen.
+            const res = await uploadIngestFile(client, file, { batchId: bid, destination });
             setRows((prev) => [
               ...prev,
               { fileName: file.name, jobId: res.job_id, fileId: res.file_id },
@@ -106,10 +140,15 @@ export function DocumentUploadPanel({ client }: { client: ApiClient }): JSX.Elem
             // One alert for the whole batch: each failed file adds its own sentence.
             const d = describeError(err, {
               action: `upload ${file.name}`,
+              codes: { no_family_access: NO_FAMILY_ACCESS },
               statuses: { 415: `Lumogis can't read ${file.name}: that kind of file isn't supported.` },
             });
+            // Access was taken away: the choice goes once the shell is read again.
+            if (d.code === "no_family_access") refreshShellState();
             setError((prev) =>
-              prev
+              prev?.message.includes(d.message)
+                ? prev
+                : prev
                 ? {
                     ...d,
                     message: `${prev.message} ${d.message}`,
@@ -124,7 +163,7 @@ export function DocumentUploadPanel({ client }: { client: ApiClient }): JSX.Elem
         void qc.invalidateQueries({ queryKey: documentsQueryKey });
       }
     },
-    [client, qc],
+    [client, destination, qc],
   );
 
   const onDrop = (e: React.DragEvent) => {
@@ -145,6 +184,28 @@ export function DocumentUploadPanel({ client }: { client: ApiClient }): JSX.Elem
   return (
     <div data-testid="document-upload-panel">
       <PageSection title="Upload documents">
+        {familyWith.length > 0 ? (
+          <div className="mb-3 flex min-w-0 flex-col items-start gap-1">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span className="text-sm font-medium">Who can see it</span>
+              <SegmentedControl
+                ariaLabel="Who can see it"
+                testId="upload-destination"
+                value={shownDestination}
+                onChange={(v) => onDestinationChange?.(v as UploadDestination)}
+                options={[
+                  { value: "personal", label: "Only me", disabled: uploading },
+                  { value: "family", label: "Family", disabled: uploading },
+                ]}
+              />
+            </div>
+            {shownDestination === "family" ? (
+              <p className="m-0 text-sm text-muted-foreground">
+                {namesList(familyWith)} will see it too once Lumogis has read it.
+              </p>
+            ) : null}
+          </div>
+        ) : null}
         <div
           ref={dropRef}
           className={cn(

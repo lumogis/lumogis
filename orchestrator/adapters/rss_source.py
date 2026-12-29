@@ -77,6 +77,17 @@ class RSSSource:
         # Whether the address the member typed is on the home network. Only then may a
         # feed it names, or one guessed beside it, be there too (LUM-914).
         self._at_home: bool = False
+        # Per (address, answered): whether every read of it found it at home.
+        self._notes: dict[tuple[str, bool], bool] = {}
+
+    @property
+    def at_home(self) -> bool | None:
+        """The note on the saved address from this instance's reads; None before one."""
+        return self._note(self._config.url)
+
+    def _note(self, url: str) -> bool | None:
+        # Reads that were answered count; else what the lookups said.
+        return self._notes.get((url, True), self._notes.get((url, False)))
 
     # ------------------------------------------------------------------
     # Public interface (SignalSource protocol)
@@ -243,12 +254,15 @@ class RSSSource:
         not answer" would bury it.
         """
         typed = url == self._config.url
-        text, at_home = outbound_signal_fetch.fetch_from(
-            url, timeout=timeout, allow_home=typed or self._at_home
-        )
+        allowed = self._config.at_home is not False if typed else self._at_home
+        # Also not home once an earlier read of this address was answered from outside.
+        allow_home = allowed and self._notes.get((url, True)) is not False
+        got = outbound_signal_fetch.fetch_from(url, timeout=timeout, allow_home=allow_home)
         if typed:
-            self._at_home = at_home
-        return text
+            self._at_home = got.from_home
+        key = (url, got.status != 0)
+        self._notes[key] = self._notes.get(key, True) and got.first_home
+        return got.text
 
     def _feed_link_in(self, url: str, html: str) -> str | None:
         """Find a feed named by a ``<link rel="alternate">`` tag in `html`.
@@ -294,8 +308,10 @@ class RSSSource:
     # ------------------------------------------------------------------
 
     @classmethod
-    def detect(cls, url: str) -> tuple[str | None, list[dict], bool]:
-        """Return ``(feed_url, preview_items[3], reachable)``.
+    def detect(cls, url: str) -> tuple[str | None, list[dict], bool, bool | None]:
+        """Return ``(feed_url, preview_items[3], reachable, at_home)``.
+
+        ``at_home`` is the note on the address returned, or on ``url`` when none is.
 
         Used by the ``POST /sources`` detection step. ``feed_url`` is ``None``
         when no feed was found.
@@ -325,7 +341,7 @@ class RSSSource:
         # become an unbounded urllib fetch inside feedparser (LUM-843).
         body = instance._fetch_text(feed_url, timeout=_DETECT_TIMEOUT_S)
         if body is None:
-            return None, [], instance.last_fetch_ok
+            return None, [], instance.last_fetch_ok, instance.at_home
         try:
             feed = _parse_feed(body)
             items = []
@@ -339,7 +355,7 @@ class RSSSource:
                     }
                 )
             if items:
-                return feed_url, items, True
+                return feed_url, items, True, instance._note(feed_url)
         except Exception:
             pass
-        return None, [], instance.last_fetch_ok
+        return None, [], instance.last_fetch_ok, instance.at_home

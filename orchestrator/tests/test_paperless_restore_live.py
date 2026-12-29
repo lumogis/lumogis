@@ -339,6 +339,48 @@ def test_a_second_large_loss_is_kept_and_named_too(ms, paperless):
     assert "Doc 7" in second and "Doc 1," not in second
 
 
+def test_a_paperless_that_was_empty_for_a_day_costs_no_document(ms, paperless):
+    """A restore that brings the documents back one after the other."""
+    library = Library(ms, paperless, 6)
+    paperless.live = set()
+    library.sweep()
+    _a_day_later(library)
+    paperless.live = {1}
+    library.sweep()
+    _a_day_later(library)
+    library.sweep()
+
+    assert library.names() == [f"Doc {i}" for i in range(1, 7)]
+    [kept] = _kept_rows(library)
+    assert "none of the documents" in kept
+
+    paperless.live = {1, 2, 3, 4, 5, 6}
+    library.sweep()
+    paperless.live.discard(2)
+    library.sweep()
+    _a_day_later(library)
+    library.sweep()
+    assert library.names() == [f"Doc {i}" for i in (1, 3, 4, 5, 6)], "checked as usual again"
+
+
+def test_a_document_back_before_its_own_check_waits_a_day_again(ms, paperless, monkeypatch):
+    """Document 1 is back but not due when document 2 leads to asking about every one."""
+    library = Library(ms, paperless, 4)
+    paperless.live = {3, 4}
+    library.sweep()
+    _a_day_later(library)
+    paperless.live.add(1)
+    monkeypatch.setenv("PAPERLESS_RECONCILE_INTERVAL_S", "1800")
+    ms.execute("UPDATE external_documents SET last_reconciled_at = NULL WHERE external_id = '2'")
+    library.sweep()
+    assert library.names() == ["Doc 1", "Doc 3", "Doc 4"]
+
+    monkeypatch.setenv("PAPERLESS_RECONCILE_INTERVAL_S", "0")
+    paperless.live.discard(1)
+    library.sweep()
+    assert library.names() == ["Doc 1", "Doc 3", "Doc 4"]
+
+
 def test_hidden_documents_that_were_kept_do_not_block_a_later_removal(ms, paperless):
     """The key lost access to six documents; a single deletion weeks later still counts."""
     library = Library(ms, paperless, 9)

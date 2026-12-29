@@ -343,6 +343,9 @@ _ID_SIGN = _words(
 )
 _MRZ = re.compile(r"(?:[A-Z0-9]{0,44}<){5,}|\b[PIAC][A-Z<][A-Z]{3}[A-Z<]+<<")
 
+# Where one name runs two words together: "Payslip2026", "PassportScan".
+_JOINED = re.compile(r"(?<=[^\W\d_])(?=\d)|(?<=[a-zäöüß])(?=[A-ZÄÖÜ])")
+
 _HEAD = 600
 _ID_HEAD = 100
 
@@ -371,8 +374,14 @@ def is_health(text: str) -> bool:
 
 
 def _spaced(name: str) -> str:
-    """A file name as words: "Payslip_2026-03.pdf" reads like "Payslip 2026 03 pdf"."""
-    return re.sub(r"[\W_]+", " ", _plain(name))
+    """A file name as words: "Payslip_2026-03.pdf" reads like "Payslip 2026 03 pdf".
+
+    A name with words run together is read a second time with them apart: "KontoAuszug" is one
+    word of the rules, "BankStatement" is two.
+    """
+    name = _plain(name)
+    readings = dict.fromkeys((name, _JOINED.sub(" ", name)))
+    return "\n".join(re.sub(r"[\W_]+", " ", reading) for reading in readings)
 
 
 def stay_home_reason(

@@ -15,8 +15,10 @@ import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from services.house import compaction
+from services.house import morning
 from services.house import service
 from services.house import state as state_mod
 from services.house.connection import house_available
@@ -65,12 +67,29 @@ def write_act(*args, **kwargs):
 
 
 def read_state(
-    things: list[str] | None = None, *, now: datetime | None = None, speaker_view: bool = False
+    things: list[str] | None = None,
+    *,
+    room: str | None = None,
+    room_hint: str | None = None,
+    now: datetime | None = None,
+    speaker_view: bool = False,
 ) -> StateResult:
-    """Current state of named things (or locks, doors, garage and alarm when none are named)."""
+    """Current state of named things or kinds, in a room if one is given (or locks, doors,
+    garage and alarm when nothing is named)."""
     _acquire()
     try:
-        return service.read_state(things, now=now, speaker_view=speaker_view)
+        return service.read_state(
+            things, room=room, room_hint=room_hint, now=now, speaker_view=speaker_view
+        )
+    finally:
+        _slots.release()
+
+
+def morning_needs(*, now: datetime, zone: ZoneInfo) -> morning.HouseNeeds:
+    """What the house needs today (``morning.read``), for the morning message and page."""
+    _acquire()
+    try:
+        return morning.read(now=now, zone=zone)
     finally:
         _slots.release()
 
@@ -81,6 +100,8 @@ def timeline(
     start: str | None = None,
     end: str | None = None,
     *,
+    room: str | None = None,
+    room_hint: str | None = None,
     now: datetime | None = None,
     speaker_view: bool = False,
 ) -> TimelineResult:
@@ -88,7 +109,16 @@ def timeline(
     or use :func:`render_timeline`."""
     _acquire()
     try:
-        return service.read_timeline(window, about, start, end, now=now, speaker_view=speaker_view)
+        return service.read_timeline(
+            window,
+            about,
+            start,
+            end,
+            room=room,
+            room_hint=room_hint,
+            now=now,
+            speaker_view=speaker_view,
+        )
     finally:
         _slots.release()
 
@@ -104,6 +134,7 @@ __all__ = [
     "StateResult",
     "TimelineResult",
     "house_available",
+    "morning_needs",
     "read_state",
     "render_state",
     "render_timeline",

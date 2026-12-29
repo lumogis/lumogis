@@ -59,6 +59,7 @@ from routes.admin_system_mail import router as admin_system_mail_router
 from routes.admin_users import imports_router as admin_user_imports_router
 from routes.admin_users import router as admin_users_router
 from routes.altcha import router as altcha_router
+from routes.api_v1.house_automations import router as house_automations_router
 from routes.api_v1.house_conversation import router as house_conversation_router
 from routes.api_v1.online_activity import admin_router as online_activity_admin_router
 from routes.api_v1.online_activity import me_router as online_activity_me_router
@@ -793,6 +794,12 @@ async def lifespan(app: FastAPI):
     from permissions import seed_defaults
 
     seed_defaults()
+
+    # LUM-48: a research run lives in memory, so an answer that still waits for one has lost it.
+    from services import conversations
+    from services import research_runs
+
+    conversations.end_left_over(research_runs.STARTED, research_runs.RESTARTED)
 
     try:
         config.warmup_injection_sanitiser()
@@ -1720,18 +1727,21 @@ app = FastAPI(title="Lumogis", description="Personal AI assistant orchestrator",
 
 @app.exception_handler(RequestValidationError)
 async def _validation_error(request: Request, exc: RequestValidationError):
-    """FastAPI's 422, except that a lone surrogate in the body stays a 422 (LUM-1018).
+    """FastAPI's 422, except where it may not repeat what was sent.
 
-    ``{"about_you": "\\ud800"}`` survives ``json.loads`` but fails Pydantic's ``str`` check,
-    and the default handler then echoes the offending ``input`` back, which cannot be
-    encoded as UTF-8: the client's mistake would surface as a 500. Only when that
-    encoding fails are ``input`` and ``ctx`` dropped; every other 422 is unchanged.
+    A calendar's private link and password are under ``/api/v1/me/calendars``, so the
+    answer there never has ``input`` or ``ctx``. Elsewhere they are dropped only when a
+    lone surrogate (LUM-1018) is in the body: ``{"about_you": "\\ud800"}`` survives
+    ``json.loads`` but fails Pydantic's ``str`` check, and echoing the ``input`` back
+    cannot be encoded as UTF-8, so the client's mistake would surface as a 500.
     """
-    try:
-        return await request_validation_exception_handler(request, exc)
-    except UnicodeEncodeError:
-        errors = [{k: v for k, v in e.items() if k not in ("input", "ctx")} for e in exc.errors()]
-        return JSONResponse(status_code=422, content={"detail": jsonable_encoder(errors)})
+    if not request.url.path.startswith("/api/v1/me/calendars"):
+        try:
+            return await request_validation_exception_handler(request, exc)
+        except UnicodeEncodeError:
+            pass
+    errors = [{k: v for k, v in e.items() if k not in ("input", "ctx")} for e in exc.errors()]
+    return JSONResponse(status_code=422, content={"detail": jsonable_encoder(errors)})
 
 
 @app.exception_handler(PoolExhaustedError)
@@ -1904,6 +1914,7 @@ app.include_router(admin_answer_ratings_router)
 app.include_router(online_activity_me_router)
 app.include_router(online_activity_admin_router)
 app.include_router(house_conversation_router)
+app.include_router(house_automations_router)
 app.include_router(speaker_requests_router)
 app.include_router(speaker_identity_router)
 app.include_router(speaker_identity_admin_router)

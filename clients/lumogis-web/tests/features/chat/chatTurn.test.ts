@@ -19,8 +19,11 @@ import {
   buildWireMessages,
   classifySendFailure,
   isFinalStatus,
+  neverSaved,
   regenerateTarget,
+  savedAfterAll,
   visibleSavedRows,
+  withSavedIds,
   type InFlightTurn,
 } from "../../../src/features/chat/chatTurn";
 
@@ -294,6 +297,16 @@ describe("LUM-1014", () => {
     expect(body.stream).toBe(true);
   });
 
+  it("buildTemporaryTurnBody always says whether a history comes from home", () => {
+    const messages = [
+      { role: "user" as const, content: "hi" },
+      { role: "assistant" as const, content: "Hello" },
+      { role: "user" as const, content: "and?" },
+    ];
+    expect(buildTemporaryTurnBody({ model: "m", messages }).history_from_home).toBe(false);
+    expect(buildTemporaryTurnBody({ model: "m", messages, historyFromHome: true }).history_from_home).toBe(true);
+  });
+
   it("buildWireMessages over a shown path with a replace drops the target and later rows only", () => {
     // The shown path of a chat that has other versions: seq rises along it, with gaps.
     const d = detail([msg(1, "user", "q1"), msg(2, "assistant", "a1"), msg(5, "user", "q2b"), msg(6, "assistant", "a2b")]);
@@ -313,6 +326,12 @@ describe("web search in the turn body (LUM-56)", () => {
     expect(buildChatTurnBody({ ...base, webSearch: true }).web_search).toBe(true);
     expect(buildChatTurnBody({ ...base, webSearch: false })).not.toHaveProperty("web_search");
     expect(buildChatTurnBody(base)).not.toHaveProperty("web_search");
+  });
+
+  it("stay_home is sent only when true", () => {
+    expect(buildChatTurnBody({ ...base, stayHome: true }).stay_home).toBe(true);
+    expect(buildChatTurnBody({ ...base, stayHome: false })).not.toHaveProperty("stay_home");
+    expect(buildChatTurnBody(base)).not.toHaveProperty("stay_home");
   });
 
   it("the default body keys equal the pinned fixture", () => {
@@ -335,5 +354,48 @@ describe("web search in the turn body (LUM-56)", () => {
       steps: [{ kind: "web" as const, label: "Used pages saved in your notes", ran: true, count: 1 }],
     };
     expect(answerSearchedWeb(detail([q, pages]), q)).toBe(false);
+  });
+});
+
+describe("a turn without Core's ids (LUM-1191)", () => {
+  const stopped = (over: Partial<InFlightTurn> = {}): InFlightTurn =>
+    turn({ userMessageId: "m1", assistantMessageId: null, state: "aborted", text: "", ...over });
+
+  it("withSavedIds takes the answer row after the saved question", () => {
+    const d = detail([msg(2, "assistant", "", "stopped"), msg(1, "user", "Q?")]);
+    expect(withSavedIds([stopped()], d)[0]!.assistantMessageId).toBe("m2");
+  });
+
+  it("withSavedIds leaves an unsent or a streaming turn, and a question saved without an answer row", () => {
+    const d = detail([msg(1, "user", "Q?"), msg(2, "assistant", "")]);
+    for (const state of ["unsent", "streaming"] as const) {
+      expect(withSavedIds([stopped({ state })], d)[0]!.assistantMessageId).toBeNull();
+    }
+    const noAnswer = detail([msg(1, "user", "Q?"), msg(2, "user", "Next")]);
+    expect(withSavedIds([stopped()], noAnswer)[0]!.assistantMessageId).toBeNull();
+  });
+
+  it("withSavedIds returns the same array when nothing changes", () => {
+    const turns = [stopped()];
+    expect(withSavedIds(turns, undefined)).toBe(turns);
+    expect(withSavedIds(turns, detail([msg(5, "user", "other")]))).toBe(turns);
+  });
+
+  it("savedAfterAll names the unsent turns whose question is saved", () => {
+    const d = detail([msg(1, "user", "Q?")]);
+    expect(savedAfterAll([stopped({ state: "unsent" })], d)).toEqual(["m1"]);
+    expect(savedAfterAll([stopped({ state: "unsent", userMessageId: "x" })], d)).toEqual([]);
+    expect(savedAfterAll([stopped()], d)).toEqual([]);
+  });
+
+  it("neverSaved names a stopped turn only when a later turn is saved and it is not", () => {
+    const turns = [stopped({ userMessageId: "lost" }), stopped({ userMessageId: "m1" })];
+    const d = detail([msg(1, "user", "Q?")]);
+    expect(neverSaved(turns, d)).toEqual(["lost"]);
+    expect(neverSaved([turns[0]!], d)).toEqual([]);
+    expect(neverSaved(turns, detail([]))).toEqual([]);
+    expect(neverSaved(turns, detail([msg(1, "user", "Q?"), { ...msg(2, "user", "L"), message_id: "lost" }]))).toEqual([]);
+    // An earlier saved turn says nothing about a later one.
+    expect(neverSaved([turns[1]!, turns[0]!], d)).toEqual([]);
   });
 });

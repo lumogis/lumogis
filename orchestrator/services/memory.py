@@ -33,6 +33,8 @@ from visibility import visible_qdrant_filter
 
 import config
 from services import embed_text
+from services import fact_words
+from services import facts
 from services import structured_output
 from services import task_models
 
@@ -136,7 +138,7 @@ def summarize_session(
     Plan llm_provider_keys_per_user_migration Pass 2.10: ``user_id`` is
     threaded into ``get_llm_provider`` so a future switch to a cloud model
     here resolves the key per-user. The model comes from the ``session_summary``
-    task (``services/task_models.py``; the code default is ``llama``).
+    task (``services/task_models.py``; the code default is the standard local model).
     """
     sid = session_id or str(uuid.uuid4())
     if _rc_session_end_stub_enabled():
@@ -528,18 +530,28 @@ def recent_sessions(
         _log.warning("recent_sessions: DB query failed — %s", exc)
         return []
 
-    return [
-        SessionSummary(
-            session_id=r["session_id"],
-            summary=r["summary"] or "",
-            topics=r.get("topics") or [],
-            entities=r.get("entities") or [],
-            entity_ids=r.get("entity_ids") or [],
-            scope=r.get("scope", "personal"),
-            updated_at=r.get("updated_at"),
+    forgotten = _Forgotten(user_id)
+    sessions = []
+    for r in rows:
+        summary = r["summary"] or ""
+        # A personal row is the caller's own; a shared copy is another's or a copy made to
+        # be read by the household, and stays as it is.
+        if summary and r.get("scope", "personal") == "personal":
+            summary = forgotten.strip(summary)
+            if not summary:
+                continue
+        sessions.append(
+            SessionSummary(
+                session_id=r["session_id"],
+                summary=summary,
+                topics=r.get("topics") or [],
+                entities=r.get("entities") or [],
+                entity_ids=r.get("entity_ids") or [],
+                scope=r.get("scope", "personal"),
+                updated_at=r.get("updated_at"),
+            )
         )
-        for r in rows
-    ]
+    return sessions
 
 
 def _boundary_filter(visible: dict, boundary: "RecallBoundary") -> dict | None:
@@ -628,14 +640,44 @@ def retrieve_context(
     )
 
     hits: list[ContextHit] = []
+    forgotten = _Forgotten(user_id)
     for r in raw:
         hit = _context_hit(r)
-        if hit.summary and _is_chat_summary(r.get("payload") or {}):
-            hit = hit.model_copy(update={"summary": without_home_states(hit.summary)})
+        payload = r.get("payload") or {}
+        if hit.summary and _is_chat_summary(payload):
+            summary = without_home_states(hit.summary)
+            if (payload.get("user_id") or user_id) == user_id:
+                summary = forgotten.strip(summary)
+            hit = hit.model_copy(update={"summary": summary})
             if not hit.summary:
-                continue  # it told only how the house was then
+                continue  # it told only how the house was then, or what was forgotten
         hits.append(hit)
     return hits
+
+
+class _Forgotten:
+    """What the member deleted or corrected, taken out of their own chat summaries
+    (LUM-1222). The marks are read once; when they can't be, no summary comes back."""
+
+    def __init__(self, user_id: str) -> None:
+        self._user_id = user_id
+        self._marks: list[dict] | None = None
+        self._unreadable = False
+
+    def strip(self, summary: str) -> str:
+        if self._marks is None and not self._unreadable:
+            try:
+                self._marks = [m for m in facts.marks(self._user_id) if m["recall"]]
+            except Exception as exc:  # noqa: BLE001 - fail closed
+                self._unreadable = True
+                _log.warning("memory: chat summaries left out (%s)", type(exc).__name__)
+        if self._unreadable:
+            return ""
+        try:
+            return fact_words.without_matching(summary, self._marks or [])
+        except Exception as exc:  # noqa: BLE001 - fail closed
+            _log.warning("memory: a chat summary was left out (%s)", type(exc).__name__)
+            return ""
 
 
 def without_home_states(summary: str) -> str:

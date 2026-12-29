@@ -20,12 +20,12 @@ Each service is one card with:
 - An on/off switch. Turning a service off keeps the saved details.
 - For each secret field, whether it is **saved** or **not set**. Lumogis never shows a saved secret again, so to change one you type the new value.
 
-Only services Lumogis knows how to use appear. Mailboxes are set up in **Settings → Email** (Mailboxes), and what Lumogis may do with each service (Ask or Do) is set in **Settings → What Lumogis may do**. See [ADR 218](../decisions/218-lum-834-connector-test-connection.md), [ADR 219](../decisions/219-lum-834-connector-enabled-and-field-presence.md) and [ADR 220](../decisions/220-lum-849-autonomy-surface.md).
+Only services Lumogis knows how to use appear. Mailboxes are set up in **Settings → Email** (Mailboxes), calendars in **Settings → Calendar** (see [Your calendar](calendar.md)), and what Lumogis may do with each service (Ask or Do) is set in **Settings → What Lumogis may do**. See [ADR 218](../decisions/218-lum-834-connector-test-connection.md), [ADR 219](../decisions/219-lum-834-connector-enabled-and-field-presence.md) and [ADR 220](../decisions/220-lum-849-autonomy-surface.md).
 
 ## Security
 
 * **A saved secret is never shown again.** The server stores ciphertext (Fernet, key from `LUMOGIS_CREDENTIAL_KEY[S]`) and a key fingerprint (`key_version`). No endpoint returns the decrypted value.
-* **Per-person isolation.** Rows are keyed by `(user_id, connector)`; IMAP mailboxes also carry an `instance`, so one person can hold several. Each person's calls see only their own rows; only admins can reach another person's rows, and every such call is audited.
+* **Per-person isolation.** Rows are keyed by `(user_id, connector)`; IMAP mailboxes and calendars also carry an `instance`, so one person can hold several. Each person's calls see only their own rows; only admins can reach another person's rows, and every such call is audited.
 * **Audit.** Every save and delete writes a row to `audit_log` (`__connector_credential__.put` / `.deleted`) with the actor (`self` or `admin:<id>`) and the `key_version`. Read-only diagnostics are not audited.
 * **A service Lumogis no longer knows.** If a service is removed from Lumogis but a row remains, Lumogis Web does not list it. The API can still delete it, and a save for an unknown service is refused with `unknown_connector` (see the API reference below).
 

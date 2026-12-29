@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
+import { Toaster } from "../../../src/components/ui/sonner";
 import { AuthProvider, RequireAuth } from "../../../src/auth/AuthProvider";
 import { CapturePage } from "../../../src/features/capture/CapturePage";
 import { NoteEditorPage } from "../../../src/features/capture/NoteEditorPage";
@@ -19,6 +20,7 @@ import { __setNoteEngineOptionsForTests } from "../../../src/features/capture/no
 import {
   CAPTURE_NOTES_PREFIX,
   listDeviceNotes,
+  MAX_LOCAL_MEDIA_BYTES_TOTAL,
   putDeviceNote,
   type DeviceNote,
   type NoteFields,
@@ -273,6 +275,25 @@ describe("notes kept on this device", () => {
     expect(where()).toMatch(/^\/capture\/(new|device\/)/);
   });
 
+  it("G10a the browser button's words behind the # are offered and leave the address", async () => {
+    const user = userEvent.setup();
+    renderCapture(h, [`/capture#url=${encodeURIComponent("https://x.example/a?b=1#c")}&title=A&text=${encodeURIComponent("1 + 1 & 中")}`]);
+    await signedIn();
+    await user.click(await screen.findByRole("button", { name: "Save note" }));
+    expect(await screen.findByLabelText("Note")).toHaveValue("1 + 1 & 中\nhttps://x.example/a?b=1#c");
+    expect(where()).not.toContain("#");
+  });
+
+  it("G10a2 searching the notes keeps the browser button's unsaved words", async () => {
+    const user = userEvent.setup();
+    renderCapture(h, ["/capture#title=A&text=B"]);
+    await signedIn();
+    await screen.findByTestId("share-review-item");
+    await user.type(screen.getByRole("textbox", { name: "Search your notes" }), "milk");
+    await waitFor(() => expect(where()).toBe("/capture?q=milk#title=A&text=B"));
+    expect(screen.getByTestId("share-review-item")).toBeInTheDocument();
+  });
+
   it("G10b a shared photo is saved only on a tap, then opens as a note and uploads (LUM-978)", async () => {
     const user = userEvent.setup();
     stubObjectUrls();
@@ -314,6 +335,23 @@ describe("notes kept on this device", () => {
     expect(await listDeviceNotes(OWNER)).toEqual([]);
   });
 
+  it("G10b3 photos that don't fit on the device stay offered", async () => {
+    const user = userEvent.setup();
+    stubObjectUrls();
+    const id = "5f0c1c9e-0000-4000-8000-000000000003";
+    const big = { byteLength: MAX_LOCAL_MEDIA_BYTES_TOTAL + 1 } as ArrayBuffer;
+    const share = { title: "", text: "", url: "", photos: [{ buffer: big, type: "image/jpeg" }], refused: 0, owner_user_id: OWNER, created_at: "2026-12-22T00:00:00Z" };
+    await set(`lumogis:share-inbox:${id}`, share);
+    renderCapture(h, [`/capture?share=${id}`]);
+    render(<Toaster />);
+    await signedIn();
+    await user.click(await screen.findByRole("button", { name: "Save note" }));
+    expect(await screen.findByText(/no room for these photos/)).toBeInTheDocument();
+    expect(screen.getByTestId("share-review-item")).toBeInTheDocument();
+    expect(where()).toContain("/capture?share=");
+    expect(await get(`lumogis:share-inbox:${id}`)).toBeDefined();
+  });
+
   it("G10c a share that never arrived lands on the notes, without a new note", async () => {
     renderCapture(h, ["/capture?share=missing"]);
     await signedIn();
@@ -330,7 +368,7 @@ describe("notes kept on this device", () => {
     );
     h.client.tryRefresh = () => Promise.resolve(false);
     render(
-      <MemoryRouter initialEntries={["/capture?url=https%3A%2F%2Fx.example&title=A&text=B"]}>
+      <MemoryRouter initialEntries={["/capture#url=https%3A%2F%2Fx.example&title=A&text=B"]}>
         <AuthProvider client={h.client}>
           <RequireAuth>
             <Routes>

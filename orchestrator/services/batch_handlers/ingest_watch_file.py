@@ -13,6 +13,7 @@ from services.ingest import ingest_file
 
 import config
 from services import ollama_model_install
+from services import unread_files
 
 
 class IngestWatchFilePayload(BaseModel):
@@ -37,6 +38,8 @@ def handle(*, user_id: str, payload: IngestWatchFilePayload, job_id: int) -> str
         )
 
     if _too_large(payload.path):
+        if os.path.splitext(payload.path)[1].lower() in config.get_extractors():
+            unread_files.note(user_id, payload.path, "too_large")
         return ip.TOO_LARGE_MESSAGE
 
     if not _may_read(user_id, payload.path):
@@ -83,6 +86,8 @@ def _may_read(user_id: str, path: str) -> bool:
         return True
     if place.owner_user_id != user_id or layout.must_wait(path):
         return False
+    if os.path.realpath(path) != path:
+        return False  # a link took the file's place since; the mirror doesn't follow links
     # Forget the file's time and size, so the mirror checks the household's copy even if
     # this job stops halfway.
     return bool(

@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Proptagon Pty Ltd
+#
+# The household's own automation (ADR 454): a test proves that saving from Lumogis leaves
+# this comment and this entry exactly as they are.
+- id: "lumogis_test_hand_written"
+  alias: Written by hand   # keep this note
+  triggers:
+    - trigger: event
+      event_type: lumogis_test_never_fired
+  actions:
+    - delay: 1

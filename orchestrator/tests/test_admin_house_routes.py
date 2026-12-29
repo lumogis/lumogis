@@ -4,19 +4,25 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import ssl
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from routes import admin_house
 from services.house import connection
 from services.house import frigate_client
+from services.house.errors import HouseReadError
 from services.house.frigate_client import FrigateClient
 from services.house.ha_client import HAClient
 from tests.test_credential_tiers_routes import _mint_jwt
 from tests.test_credential_tiers_routes import _RoutesFakeStore
 from tests.test_credential_tiers_routes import _seed
 from tests.test_credential_tiers_routes import auth_env  # noqa: F401 - fixture
+from tests.test_house_frigate_client import TlsServer
+from tests.test_house_frigate_client import make_cert
 
 from tests import _house_fakes as fakes
 
@@ -95,6 +101,7 @@ ROUTES = [
     ("GET", ""),
     ("PUT", "/home-assistant"),
     ("PUT", "/home-assistant/enabled"),
+    ("PUT", "/home-assistant/speech"),
     ("DELETE", "/home-assistant"),
     ("POST", "/home-assistant/test"),
     ("PUT", "/frigate"),
@@ -109,6 +116,149 @@ ROUTES = [
 def test_member_gets_403_and_anonymous_401(client, member, method, path):
     assert client.request(method, BASE + path, json={}, headers=member).status_code == 403
     assert client.request(method, BASE + path, json={}).status_code in (401, 403)
+
+
+# --- Talk's speech recognition (LUM-1216) ----------------------------------------------
+
+
+def _speech(client, admin):
+    return client.get(BASE, headers=admin).json()["speech"]
+
+
+@pytest.fixture
+def quiet_house(monkeypatch):
+    """No sockets: the rooms and the assistants are what the test says."""
+    from services.house import registry
+    from services.house import speech
+
+    said = {"platform": "wyoming", "rooms": True}
+    pipelines = [{"id": "p", "name": "Helper", "stt_engine": "stt.w", "stt_language": "de"}]
+    monkeypatch.setattr(registry, "load_assistants", lambda conn, *, deadline: (pipelines, "p"))
+    monkeypatch.setattr(
+        registry,
+        "load",
+        lambda conn, deadline=None: (
+            registry.Registry("full", entity_platform={"stt.w": said["platform"]})
+            if said["rooms"]
+            else None
+        ),
+    )
+    monkeypatch.setenv("STT_BACKEND", "fake_stt")
+    speech._clear()
+    yield said
+    speech._clear()
+
+
+def test_speech_is_off_at_first_and_says_what_it_would_use(client, admin, store, quiet_house):
+    assert _speech(client, admin) == {
+        "enabled": False,
+        "state": None,
+        "assistant": None,
+        "language": None,
+    }
+    put_ha(client, admin)
+    assert _speech(client, admin) == {
+        "enabled": False,
+        "state": "ready",
+        "assistant": "Helper",
+        "language": "de",
+    }
+
+
+def test_speech_switch_on_off_is_audited_and_delete_forgets_it(client, admin, store, quiet_house):
+    put_ha(client, admin)
+    for on in (True, False, True):
+        r = client.put(f"{BASE}/home-assistant/speech", json={"enabled": on}, headers=admin)
+        assert r.status_code == 200 and r.json()["speech"]["enabled"] is on
+        row = [a for a in store.audit_log_rows if a["action_name"].startswith("house_speech")][-1]
+        assert row["action_name"] == f"house_speech_{'enabled' if on else 'disabled'}"
+        assert row["user_id"]
+    # Switching Home Assistant off keeps it; removing the connection forgets it.
+    client.put(f"{BASE}/home-assistant/enabled", json={"enabled": False}, headers=admin)
+    assert _speech(client, admin) == {
+        "enabled": True,
+        "state": None,
+        "assistant": None,
+        "language": None,
+    }
+    client.delete(f"{BASE}/home-assistant", headers=admin)
+    put_ha(client, admin)
+    assert _speech(client, admin)["enabled"] is False
+
+
+def test_a_new_connection_starts_with_speech_off_whatever_was_left_behind(
+    client, admin, store, quiet_house
+):
+    put_ha(client, admin)
+    client.put(f"{BASE}/home-assistant/speech", json={"enabled": True}, headers=admin)
+    put_ha(client, admin, token="u" * 40)  # the same connection, a new token: the yes stays
+    assert _speech(client, admin)["enabled"] is True
+    client.delete(f"{BASE}/home-assistant", headers=admin)
+    assert store.app_settings[connection.SPEECH_KEY] == "true"  # not cleared on the way out
+    put_ha(client, admin)
+    assert _speech(client, admin)["enabled"] is False
+
+
+def test_the_old_yes_is_taken_back_before_a_new_connection_is_saved(
+    client, admin, store, quiet_house, monkeypatch
+):
+    store.app_settings[connection.SPEECH_KEY] = "true"
+    seen = []
+    real = admin_house.credential_tiers.household_put_payload
+
+    def put(*args, **kw):
+        seen.append(store.app_settings[connection.SPEECH_KEY])
+        return real(*args, **kw)
+
+    monkeypatch.setattr(admin_house.credential_tiers, "household_put_payload", put)
+    assert put_ha(client, admin).status_code == 200
+    assert seen == ["false"]
+
+
+def test_speech_switch_is_404_when_not_connected(client, admin, store):
+    r = client.put(f"{BASE}/home-assistant/speech", json={"enabled": True}, headers=admin)
+    assert r.status_code == 404 and r.json()["detail"]["code"] == "not_configured"
+    assert connection.SPEECH_KEY not in store.app_settings
+
+
+def test_speech_switch_refuses_another_origin():
+    """A bearer request skips the origin check by design, so the dependency is what to pin."""
+    from csrf import require_same_origin
+    from routes.admin_house import router
+
+    (route,) = [r for r in router.routes if r.path.endswith("/home-assistant/speech")]
+    assert require_same_origin in [d.call for d in route.dependant.dependencies]
+
+
+@pytest.mark.parametrize("state", ["none", "online_only", "remote", "unreadable", "paused"])
+def test_speech_states_reach_the_page(client, admin, quiet_house, monkeypatch, state):
+    from services.house import registry
+    from services.house import speech
+
+    from services import task_models
+
+    put_ha(client, admin)
+    asked: list[object] = []
+    if state == "none":
+        monkeypatch.setattr(registry, "load_assistants", lambda conn, *, deadline: ([], None))
+    elif state == "online_only":
+        quiet_house["platform"] = "cloud"
+    elif state == "remote":
+        monkeypatch.setattr(task_models, "house_ips", lambda url: [])
+    elif state == "unreadable":
+        quiet_house["rooms"] = False  # then the assistants are not asked
+        monkeypatch.setattr(registry, "load_assistants", lambda conn, *, deadline: asked.append(1))
+    else:
+        monkeypatch.setattr(speech, "_is_paused", lambda key: True)
+    speech._clear()  # saving the connection already looked the engine up
+    assert _speech(client, admin)["state"] == state
+    assert asked == []
+
+
+def test_speech_state_when_speech_to_text_is_off(client, admin, quiet_house, monkeypatch):
+    put_ha(client, admin)
+    monkeypatch.setenv("STT_BACKEND", "none")
+    assert _speech(client, admin)["state"] == "stt_off"
 
 
 # --- Home Assistant --------------------------------------------------------------------
@@ -375,19 +525,124 @@ def test_frigate_test_verified_lists_cameras_and_http_needs_no_certificate(
     )
 
 
-def test_frigate_test_pinned_handshake_failure_is_certificate_changed(client, admin, monkeypatch):
+def _pinned_handshake_failure(client, admin, monkeypatch):
+    """A pinned Frigate whose next read fails the TLS handshake."""
     monkeypatch.setattr(frigate_client, "_fetch_unverified_certificate", lambda a, p, *_: PIN)
     put_fr(client, admin, base_url="https://10.0.0.6:8971")
     client.post(f"{BASE}/frigate/certificate", json={"fingerprint_sha256": PIN[1]}, headers=admin)
-    import ssl
 
     def handshake(req):
         raise httpx.ConnectError("handshake") from ssl.SSLCertVerificationError("bad certificate")
 
     monkeypatch.setattr(FrigateClient, "default_transport", httpx.MockTransport(handshake))
+
+
+def test_frigate_test_pinned_handshake_failure_is_certificate_changed(client, admin, monkeypatch):
+    _pinned_handshake_failure(client, admin, monkeypatch)
+    monkeypatch.setattr(frigate_client, "_fetch_unverified_certificate", lambda a, p, *_: CHANGED)
     body = client.post(f"{BASE}/frigate/test", headers=admin).json()
-    assert body["code"] == "certificate_changed"
+    assert body["code"] == "certificate_changed" and body["fingerprint_sha256"] == CHANGED[1]
     assert client.get(BASE, headers=admin).json()["frigate"]["needs_attention"] is True
+
+
+def test_frigate_test_same_certificate_failing_is_tls_failed(client, admin, monkeypatch):
+    """An expired pinned certificate, say: confirming the same one again would not help."""
+    _pinned_handshake_failure(client, admin, monkeypatch)
+    body = client.post(f"{BASE}/frigate/test", headers=admin).json()
+    assert body["code"] == "tls_failed" and body["fingerprint_sha256"] is None
+
+
+def test_frigate_test_without_a_stored_fingerprint_compares_the_pinned_pem(
+    client, admin, monkeypatch
+):
+    from services import credential_tiers
+
+    pem, _key = make_cert(False)
+    fingerprint = hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()
+    _pinned_handshake_failure(client, admin, monkeypatch)
+    payload = credential_tiers.household_get_payload("frigate")
+    payload["tls_cert_pem"] = pem
+    del payload["tls_fingerprint_sha256"]
+    credential_tiers.household_put_payload("frigate", payload, actor="admin:test")
+    monkeypatch.setattr(
+        frigate_client, "_fetch_unverified_certificate", lambda a, p, *_: (pem, fingerprint)
+    )
+    assert client.post(f"{BASE}/frigate/test", headers=admin).json()["code"] == "tls_failed"
+
+
+@pytest.mark.parametrize(
+    "error,code", [("unreachable", "unreachable"), ("invalid_url", "invalid_config")]
+)
+def test_frigate_test_pinned_and_the_certificate_cannot_be_fetched(
+    client, admin, monkeypatch, error, code
+):
+    _pinned_handshake_failure(client, admin, monkeypatch)
+
+    def fail(base_url):
+        raise HouseReadError(error)
+
+    monkeypatch.setattr(frigate_client, "fetch_certificate", fail)
+    body = client.post(f"{BASE}/frigate/test", headers=admin).json()
+    assert body["code"] == code and body["fingerprint_sha256"] is None
+
+
+def test_a_new_certificate_is_offered_and_trusted_only_once_confirmed(client, admin, tmp_path):
+    """Real TLS: Frigate swaps certificate A for B between two Tests."""
+    from services import credential_tiers
+
+    pem_a, key_a = make_cert(False)
+    pem_b, key_b = make_cert(False)
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    server = TlsServer(tmp_path / "a", pem_a, key_a)
+    other = TlsServer(tmp_path / "b", pem_b, key_b)
+    other.close()  # only its context is used: the same address now presents B
+
+    def run_test():
+        return client.post(f"{BASE}/frigate/test", headers=admin).json()
+
+    def confirm(fingerprint):
+        return client.post(
+            f"{BASE}/frigate/certificate",
+            json={"fingerprint_sha256": fingerprint},
+            headers=admin,
+        )
+
+    try:
+        put_fr(
+            client,
+            admin,
+            base_url=f"https://127.0.0.1:{server.port}",
+            username="lumogis",
+            password="pw-secret",
+        )
+        fp_a = run_test()["fingerprint_sha256"]
+        assert confirm(fp_a).status_code == 200
+        assert run_test()["code"] == "verified"
+        pinned = credential_tiers.household_get_payload("frigate")
+
+        server.ctx = other.ctx
+        server.received.clear()
+        connection.clear_cache()  # so the next read has to sign in again
+        body = run_test()
+        fp_b = body["fingerprint_sha256"]
+        assert body["code"] == "certificate_changed" and fp_b and fp_b != fp_a
+        assert server.received == []  # no sign-in, no request
+        assert credential_tiers.household_get_payload("frigate") == pinned
+        assert client.get(BASE, headers=admin).json()["frigate"]["needs_attention"] is True
+
+        r = confirm(fp_a)
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "certificate_changed"
+        assert credential_tiers.household_get_payload("frigate") == pinned
+
+        r = confirm(fp_b)
+        assert r.status_code == 200
+        assert r.json()["frigate"]["fingerprint_sha256"] == fp_b
+        assert r.json()["frigate"]["needs_attention"] is False
+        assert server.received == []
+        assert run_test()["code"] == "verified" and server.received
+    finally:
+        server.close()
 
 
 def test_frigate_sign_in_refused_is_auth_failed(client, admin, monkeypatch):

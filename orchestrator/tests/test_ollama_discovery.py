@@ -37,7 +37,11 @@ class TestOllamaDiscovery(unittest.TestCase):
         self.assertIn("default_model", response)
         self.assertEqual(response["embedding_model"], "nomic-embed-text")
         self.assertEqual(response["default_model"], "llama")
-        self.assertEqual(response["alias_map"], {"llama3.2:3b": "llama"})
+        # Gemma's tag is there also while the list leaves it out, for the page's Use button.
+        self.assertEqual(
+            response["alias_map"],
+            {"llama3.2:3b": "llama", "gemma4:12b-it-qat": "gemma-standard"},
+        )
         self.assertEqual(len(response["local"]), 1)
         self.assertIn("display_name", response["local"][0])
         self.assertFalse(response["catalog"][0]["installed"])
@@ -95,7 +99,7 @@ def test_memory_needed() -> None:
 
 
 def test_suggested_models_are_sane() -> None:
-    assert len(ao.SUGGESTED_MODELS) == 5
+    assert len(ao.SUGGESTED_MODELS) == 4
     for s in ao.SUGGESTED_MODELS:
         assert s.size_bytes > 0
         base, _, tag = s.name.partition(":")
@@ -135,18 +139,17 @@ def test_discovery_adds_fit_per_local_model(monkeypatch) -> None:
     assert by["llama3.1:8b"]["fit"] == "too_big"
 
 
-def test_discovery_suggestions_are_the_five_with_installed_by_exact_tag(monkeypatch) -> None:
-    body = _discover(monkeypatch, [{"name": "llama3.2:1b", "size": 1}], 16 * GIB)
+def test_discovery_suggestions_are_the_four_with_installed_by_exact_tag(monkeypatch) -> None:
+    body = _discover(monkeypatch, [{"name": "qwen3:8b", "size": 1}], 16 * GIB)
     names = [s["name"] for s in body["suggestions"]]
     assert names == [
         "gemma4:12b-it-qat",
-        "llama3.2:3b",
         "qwen3:4b",
         "gemma3:4b",
         "llama3.1:8b",
     ]
     assert body["suggestions"][1]["installed"] is False
-    body = _discover(monkeypatch, [{"name": "llama3.2:3b", "size": 1}], 16 * GIB)
+    body = _discover(monkeypatch, [{"name": "qwen3:4b", "size": 1}], 16 * GIB)
     assert body["suggestions"][1]["installed"] is True
     assert all(s["fit"] for s in body["suggestions"])
 

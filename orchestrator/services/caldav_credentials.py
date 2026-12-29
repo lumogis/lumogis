@@ -46,6 +46,7 @@ ADR 018). This module mirrors its shape, swapping the field set.
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
@@ -159,6 +160,37 @@ def load_connection(user_id: str) -> CaldavConnection:
     )
 
 
+def validate_values(
+    base_url: str,
+    username: str,
+    password: str,
+    *,
+    resolve_host: Callable[[str], list[str]] | None = None,
+) -> None:
+    """Raise ``ValueError`` when a login must not be used: an empty value or one with
+    surrounding spaces, or an address that is not http(s) with a host or that outbound
+    policy refuses. ``resolve_host`` bounds the name lookup (``bounded_resolver``).
+    """
+    for key, value in zip(_PAYLOAD_KEYS, (base_url, username, password)):
+        if not value:
+            raise ValueError(f"caldav payload field {key!r} is empty")
+        if value.strip() != value:
+            raise ValueError(f"caldav payload field {key!r} has leading/trailing whitespace")
+
+    parsed = urlparse(base_url)
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in {"http", "https"}:
+        raise ValueError("caldav base_url must use scheme http or https")
+    # ``parsed.netloc`` of ``"https:// /dav"`` is the literal string
+    # ``" "`` — non-empty per ``str``, but functionally hostless. The
+    # ``.strip()`` rejects whitespace-only netlocs without inviting
+    # the validator to second-guess otherwise-valid hostnames.
+    if not parsed.netloc.strip():
+        raise ValueError("caldav base_url must include a non-empty host")
+
+    validate_outbound_connector_base_url(base_url, resolve_host=resolve_host)
+
+
 def _validate_payload(payload: Any) -> tuple[str, str, str]:
     """Enforce the v1 wire contract on a decrypted payload.
 
@@ -186,23 +218,8 @@ def _validate_payload(payload: Any) -> tuple[str, str, str]:
         value = payload[key]
         if not isinstance(value, str):
             raise ccs.CredentialUnavailable(f"caldav payload field {key!r} must be a string")
-        if not value:
-            raise ValueError(f"caldav payload field {key!r} is empty")
-        if value.strip() != value:
-            raise ValueError(f"caldav payload field {key!r} has leading/trailing whitespace")
         values[key] = value
 
-    parsed = urlparse(values["base_url"])
-    scheme = (parsed.scheme or "").lower()
-    if scheme not in {"http", "https"}:
-        raise ValueError("caldav base_url must use scheme http or https")
-    # ``parsed.netloc`` of ``"https:// /dav"`` is the literal string
-    # ``" "`` — non-empty per ``str``, but functionally hostless. The
-    # ``.strip()`` rejects whitespace-only netlocs without inviting
-    # the validator to second-guess otherwise-valid hostnames.
-    if not parsed.netloc.strip():
-        raise ValueError("caldav base_url must include a non-empty host")
-
-    validate_outbound_connector_base_url(values["base_url"])
+    validate_values(values["base_url"], values["username"], values["password"])
 
     return values["base_url"], values["username"], values["password"]

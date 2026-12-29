@@ -18,6 +18,7 @@ import {
   putHomeAssistant,
   removeHouse,
   setHouseEnabled,
+  setHouseSpeech,
   testHouse,
   type HouseKind,
   type HousePublic,
@@ -59,6 +60,14 @@ import {
   HA_ADMIN_TOKEN_WARNING,
   HA_INTRO,
   HA_TOKEN_HELP,
+  NEW_CERT_DIALOG_BODY,
+  NEW_CERT_DIALOG_TITLE,
+  NEW_CERT_LABEL,
+  OLD_CERT_LABEL,
+  SPEECH_HELP,
+  SPEECH_SWITCH_LABEL,
+  SPEECH_TITLE,
+  speechStatus,
   unknownCameraWarning,
 } from "./houseCopy";
 
@@ -75,6 +84,25 @@ const ACTION_CODES = {
 
 function failure(e: unknown, action: string): DescribedError {
   return describeError(e, { action, codes: ACTION_CODES, statuses: { 403: "Admin role required." } });
+}
+
+/** The fingerprint a Test verdict asks the admin to confirm, if it asks for one. */
+function offeredFingerprint(result: HouseTestResult | null): string | null {
+  if (result?.code !== "certificate_unconfirmed" && result?.code !== "certificate_changed") return null;
+  return result.fingerprint_sha256 || null;
+}
+
+function Fingerprint({ label, value, testId }: { label: string; value: string; testId: string }): JSX.Element {
+  return (
+    <div role="group" aria-labelledby={`${testId}-label`} className="flex flex-col gap-1">
+      <span id={`${testId}-label`} className="text-sm font-medium">
+        {label}
+      </span>
+      <code className="block break-all rounded-md bg-muted p-2 text-xs" data-testid={testId}>
+        {value}
+      </code>
+    </div>
+  );
 }
 
 function VerdictLine({ result }: { result: HouseTestResult }): JSX.Element {
@@ -188,6 +216,11 @@ export function AdminHouseView(): JSX.Element {
     onSuccess: (data) => adopt(data),
     onError: (e) => setError(failure(e, "switch it on or off")),
   });
+  const speechToggle = useMutation({
+    mutationFn: (on: boolean) => setHouseSpeech(client, on),
+    onSuccess: (data) => adopt(data),
+    onError: (e) => setError(failure(e, "switch it on or off")),
+  });
   const remove = useMutation({
     mutationFn: (kind: HouseKind) => removeHouse(client, kind),
     onSuccess: (data, kind) => {
@@ -205,7 +238,7 @@ export function AdminHouseView(): JSX.Element {
       if (kind === "home-assistant") setHaVerdict(result);
       else {
         setFrVerdict(result);
-        if (result.code === "certificate_unconfirmed") setCertOpen(true);
+        if (offeredFingerprint(result)) setCertOpen(true);
       }
       void qc.invalidateQueries({ queryKey: HOUSE_QUERY_KEY });
     },
@@ -243,7 +276,8 @@ export function AdminHouseView(): JSX.Element {
 
   const ha = q.data.home_assistant;
   const fr = q.data.frigate;
-  const busy = saveHa.isPending || saveFr.isPending || toggle.isPending || remove.isPending || test.isPending;
+  const speechLine = speechStatus(q.data.speech);
+  const busy = saveHa.isPending || saveFr.isPending || toggle.isPending || speechToggle.isPending || remove.isPending || test.isPending;
   const known = frVerdict?.known_cameras ?? null;
   // Names match without case (as the server does), so "Porch" and "porch" are one checkbox.
   const sameCamera = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
@@ -252,6 +286,9 @@ export function AdminHouseView(): JSX.Element {
     .sort();
   const unknownSaved = known && frVerdict?.known_cameras_source === "config" ? fr.excluded_cameras.filter((n) => !known.some((k) => k.toLowerCase() === n.toLowerCase())) : [];
   const excludedReal = known ? excluded.filter((n) => known.some((k) => sameCamera(k, n))).length : 0;
+
+  const offered = offeredFingerprint(frVerdict);
+  const replacing = frVerdict?.code === "certificate_changed";
 
   function toggleCamera(name: string, on: boolean): void {
     setExcluded((cur) => {
@@ -344,6 +381,31 @@ export function AdminHouseView(): JSX.Element {
           ) : null}
         </form>
       </PageSection>
+
+      {ha.configured ? (
+        <PageSection title={SPEECH_TITLE}>
+          <div className="flex flex-col gap-2" data-testid="house-speech">
+            <div className="flex items-center gap-2">
+              <Switch
+                id="house-speech-enabled"
+                checked={q.data.speech.enabled}
+                disabled={busy}
+                onCheckedChange={(on) => speechToggle.mutate(on)}
+                aria-label={SPEECH_SWITCH_LABEL}
+              />
+              <Label htmlFor="house-speech-enabled" className="text-sm">
+                {SPEECH_SWITCH_LABEL}
+              </Label>
+            </div>
+            <p className="m-0 text-xs text-muted-foreground">{SPEECH_HELP}</p>
+            {speechLine ? (
+              <p role="status" className="m-0 text-sm" data-testid="house-speech-status">
+                {speechLine}
+              </p>
+            ) : null}
+          </div>
+        </PageSection>
+      ) : null}
 
       <PageSection title="Cameras (Frigate)" description="Optional. Adds who was at the door to the answers.">
         <form onSubmit={onSubmitFr} className="flex flex-col gap-4" data-testid="house-frigate-card">
@@ -485,7 +547,7 @@ export function AdminHouseView(): JSX.Element {
             ) : null}
           </div>
           {frVerdict ? <VerdictLine result={frVerdict} /> : null}
-          {frVerdict?.code === "certificate_unconfirmed" ? (
+          {offered ? (
             <Button type="button" variant="outline" onClick={() => setCertOpen(true)} data-testid="house-cert-review">
               Review the certificate
             </Button>
@@ -502,17 +564,24 @@ export function AdminHouseView(): JSX.Element {
       <AlertDialog open={certOpen} onOpenChange={setCertOpen}>
         <AlertDialogContent data-testid="house-cert-dialog">
           <AlertDialogHeader>
-            <AlertDialogTitle>{CERT_DIALOG_TITLE}</AlertDialogTitle>
-            <AlertDialogDescription>{CERT_DIALOG_BODY}</AlertDialogDescription>
+            <AlertDialogTitle>{replacing ? NEW_CERT_DIALOG_TITLE : CERT_DIALOG_TITLE}</AlertDialogTitle>
+            <AlertDialogDescription>{replacing ? NEW_CERT_DIALOG_BODY : CERT_DIALOG_BODY}</AlertDialogDescription>
           </AlertDialogHeader>
-          <code className="block break-all rounded-md bg-muted p-2 text-xs" data-testid="house-cert-fingerprint">
-            {frVerdict?.fingerprint_sha256 ?? ""}
-          </code>
+          {replacing ? (
+            <>
+              <Fingerprint label={OLD_CERT_LABEL} value={fr.fingerprint_sha256 ?? "Not recorded"} testId="house-cert-old-fingerprint" />
+              <Fingerprint label={NEW_CERT_LABEL} value={offered ?? ""} testId="house-cert-fingerprint" />
+            </>
+          ) : (
+            <code className="block break-all rounded-md bg-muted p-2 text-xs" data-testid="house-cert-fingerprint">
+              {offered ?? ""}
+            </code>
+          )}
           <AlertDialogFooter>
             <AlertDialogCancel disabled={confirmCert.isPending}>Cancel</AlertDialogCancel>
             <AlertDialogAction
-              disabled={confirmCert.isPending || !frVerdict?.fingerprint_sha256}
-              onClick={() => frVerdict?.fingerprint_sha256 && confirmCert.mutate(frVerdict.fingerprint_sha256)}
+              disabled={confirmCert.isPending || !offered}
+              onClick={() => offered && confirmCert.mutate(offered)}
             >
               Confirm this certificate
             </AlertDialogAction>

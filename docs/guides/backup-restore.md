@@ -42,6 +42,22 @@ The card also warns when documents or captures the database knows about are **mi
 
 Without `make` (an install from the release files), the same commands are `docker compose run --rm backup /scripts/backup/backup.sh run` and `docker compose run --rm --no-deps -it backup /scripts/backup/restore.sh YYYYMMDD-HHMMSS --yes`, with the orchestrator, Lumogis Web and FalkorDB stopped for a restore: see [Upgrading](../deployment/upgrading.md#backup-and-restore).
 
+## The nightly backup
+
+The `backup` service runs a backup every night at 03:00 and then removes the snapshots that retention no longer keeps. The newest snapshot with a complete copy of your files is never cleaned up, however often later file copies fail. A backup that cannot take its lock file (`.backup.lock` in the backup folder) is a failure, not a skipped night.
+
+**Time zone.** 03:00 means 03:00 in the time zone set by `TZ` in `.env`. The default is `UTC`, which is 13:00 in Brisbane, for example. Set your own, such as `TZ=Australia/Brisbane` or `TZ=Europe/Berlin`, then run `docker compose up -d`. A backup that was missed because the computer was off at that hour is not made up later.
+
+**Check that it ran.**
+
+- **Settings → Health and backups** shows the age of the last verified snapshot and warns when it is older than 24 hours.
+- `ls ai-workspace/backups/snapshots/` (or your `BACKUP_HOST_DIR`) lists a new folder for each night. The folder names are the date and time in UTC.
+- `docker compose logs backup` shows, when the service starts, a line such as `nightly backup scheduled: 0 3 * * * (time zone UTC, +0000)`. After a night's run it says `job succeeded`, or, when the backup or its clean-up did not work, `error running command` with the reason in the lines above (`nightly backup FAILED` for the backup itself). A mistyped `TZ` is reported when the service starts (`unknown time zone`) and UTC is used.
+
+The log starts again when the backup container is recreated, for example by an update. The snapshot folders stay.
+
+**If you added the command to `.env`.** Scheduled backups did not start in earlier versions, and some households worked round it by writing the backup command into `BACKUP_SCHEDULE_CRON`. Only the schedule in front of the command is used now, and the log says so. Remove the command and leave just the schedule, or delete the line.
+
 ## Layout
 
 Host path (default `./ai-workspace/backups`, override with `BACKUP_HOST_DIR`):
@@ -81,8 +97,9 @@ Inside containers:
 | Variable | Default | Notes |
 | --- | --- | --- |
 | `BACKUP_HOST_DIR` | `./ai-workspace/backups` | Host bind only — relocation knob |
-| `BACKUP_ENABLED` | `true` | Set `false` and `docker compose stop backup` to opt out |
-| `BACKUP_SCHEDULE_CRON` | `0 3 * * *` | Container-local time — set `TZ` for local 03:00 |
+| `BACKUP_ENABLED` | `true` | Set `false` and `docker compose stop backup` to opt out. `0`, `no` and `off` switch backups off too |
+| `BACKUP_SCHEDULE_CRON` | `0 3 * * *` | The schedule only, no command. Container-local time: set `TZ` for local 03:00 |
+| `BACKUP_KEEP_DAILY`, `BACKUP_KEEP_WEEKLY` | `7`, `4` | How many snapshots to keep. Whole numbers: with anything else nothing is cleaned up and the nightly job fails |
 | `BACKUP_STALE_HOURS` | `24` | Admin UI stale warning |
 | `BACKUP_INCLUDE_FALKORDB` | auto | `true` when `GRAPH_MODE` ≠ `disabled` and `FALKORDB_URL` set |
 | `WORKSPACE_HOST_DIR` | `./ai-workspace` | Host folder mounted at `/workspace` in the orchestrator **and** the backup sidecar |

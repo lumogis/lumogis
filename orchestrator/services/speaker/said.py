@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 
+from services.house.ha_write import MAX_NAMED
 from services.speaker.speech import to_speech
 from services.speaker.tools import SpeakerTurnContext
 
@@ -22,8 +23,19 @@ SAY_NOTHING_DONE = {
     "de": "Gerade wurde nichts geschaltet. Wenn ich etwas tun soll, sag es bitte noch einmal.",
 }
 _DE_DONE = "Erledigt."
-_DE_ASKED = "Ich habe eine Nachricht an ein Handy geschickt, damit das jemand bestätigt."
+_DE_ASKED = "Ich habe um Bestätigung gebeten. Ein Admin kann in Lumogis zustimmen."
+_DE_NOT_DONE = "Das konnte ich gerade nicht machen."
+_DE_NO_ANSWER = "Das konnte ich gerade nicht beantworten."
 _DE_PART = "Einen Teil davon konnte ich nicht machen."
+_DE_LEFT = {
+    "off_limits": "{} darf ich nicht bedienen.",
+    "offline": "{} ist nicht erreichbar.",
+    "failed": "{} hat nicht reagiert.",
+    "unsure": "Bei {} bin ich nicht sicher.",
+}
+_DE_CANNOT = "Das geht bei {} nicht."
+_DE_MISSING = "Eins davon habe ich nicht gefunden."
+_DE_MORE = "Und {} weitere."
 
 
 def _re(pattern: str) -> re.Pattern[str]:
@@ -70,6 +82,13 @@ _DE_SWITCHED = _re(
 # "I've gone ahead and turned on ...".
 _AHEAD = rf"(?:{_ADV}\s+(?:gone|went)\s+ahead\s+and)?"
 _DE_I_HAVE = r"\b(?:ich habe?|habe? ich)\b"  # the verb comes first after "das Licht", "jetzt"
+# A word of the same statement: "dass" and "in der Zeitung" lead to what somebody else did.
+_DE_WORD = r"(?:\s+(?!(?:dass|daß|in)\b)\w+)"
+# "um … Erlaubnis gefragt" with little in between; the thing asked for may be longer.
+_DE_ASKED_FOR = (
+    rf"{_DE_WORD}{{0,5}}\s+um{_DE_WORD}{{0,2}}\s+(?:bestätigung|zustimmung|erlaubnis)\b"
+    r"(?:\s+(?!(?:dass|daß)\b)\w+){0,6}\s+(?:gebeten|gefragt)\b"
+)
 _EN_DEVICE = (
     r"(?:light\w*|lamps?|fans?|heating|heater|thermostat|blinds?|shutters?|curtains?|music|plugs?"
     r"|switch(?:es)?|vacuum|tv|windows?|doors?|garage|gate)"
@@ -170,12 +189,17 @@ _STATE_NOW = (
 
 _I_SENT = (
     _re(
-        rf"\bi(?:'ve| have)?{_AHEAD}{_ADV}\s+(?:sent|asked)\b"
+        rf"\bi(?:'ve| have)?{_AHEAD}{_ADV}\s+(?:sent|asked|requested)\b"
         r".*\b(?:phone|approve|approval|request)\b"
     ),
     _re(rf"\bi(?:'m| am){_ADV}\s+(?:sending|asking)\b.*\b(?:phone|approve|approval|request)\b"),
     _re(rf"\bi(?:'ve| have)?{_ADV}\s+asked an admin\b"),
     _re(rf"{_DE_I_HAVE}.*\b(?:nachricht|anfrage|benachrichtigung)\b.*\b(?:geschickt|gesendet)\b"),
+    _re(_DE_I_HAVE + _DE_ASKED_FOR),
+    # The second half of Core's own sentence, and no more: "an admin can approve that" is a true
+    # answer to how approvals work.
+    _re(r"^an admin can say yes in lumogis$"),
+    _re(r"^ein admin kann in lumogis zustimmen$"),
 )
 _WAS_SENT = (
     _re(rf"\b(?:request|message)\b.*\b(?:was|has{_ADV} been){_ADV}\s+sent\b"),
@@ -236,8 +260,9 @@ def _found(patterns: tuple[re.Pattern[str], ...], clause: str) -> bool:
     )
 
 
-def claims_done(text: str, *, read: bool) -> bool:
-    """Whether ``text`` says a device was operated. ``read``: the turn looked something up."""
+def claims_done(text: str, *, read: bool, refused: bool = False) -> bool:
+    """Whether ``text`` says a device was operated. ``read``: the turn looked something up.
+    ``refused``: a command was not done, so "it is off" is a claim also without "now"."""
     if "house_act" in text:  # the model repeating HISTORY_NOTE
         return True
     for clause, first, reported in _clauses(text):
@@ -259,7 +284,10 @@ def claims_done(text: str, *, read: bool) -> bool:
             return True
         if (
             subject
-            and any(all(p.search(clause) for p in parts) for parts in _STATE_NOW)
+            and any(
+                verb.search(clause) and state.search(clause) and (refused or now.search(clause))
+                for verb, now, state in _STATE_NOW
+            )
             and not _UNSURE.search(clause)
         ):
             return True
@@ -300,9 +328,23 @@ def nothing_done(language: str) -> str:
     return SAY_NOTHING_DONE["de" if primary_language(language) == "de" else "en"]
 
 
+def no_answer(language: str) -> str:
+    """For a German turn without words of the model; ``""``: the English sentence does."""
+    return _DE_NO_ANSWER if primary_language(language) == "de" else ""
+
+
 def core_sentence(ctx: SpeakerTurnContext, language: str) -> str:
-    """Core's own account of a turn that acted or asked a phone."""
+    """Core's own account of a turn that tried a command."""
     if primary_language(language) != "de":
         return to_speech(" ".join(ctx.act_words))
-    said = ((ctx.acted, _DE_DONE), (ctx.asked_phone, _DE_ASKED), (ctx.refused, _DE_PART))
-    return " ".join(words for flag, words in said if flag)
+    sentences = [_DE_DONE] if ctx.acted else []
+    sentences += [_DE_ASKED] if ctx.asked_phone else []
+    named = list(dict.fromkeys((n, r) for n, r in ctx.left_out if n is not None))
+    sentences += [_DE_LEFT.get(r, _DE_CANNOT).format(n) for n, r in named[:MAX_NAMED]]
+    if len(named) > MAX_NAMED:
+        sentences.append(_DE_MORE.format(len(named) - MAX_NAMED))
+    if any(n is None for n, _r in ctx.left_out):
+        sentences.append(_DE_MISSING)
+    if ctx.other_refusal or (ctx.refused and not ctx.left_out):
+        sentences.append(_DE_PART if sentences else _DE_NOT_DONE)
+    return to_speech(" ".join(dict.fromkeys(sentences)))

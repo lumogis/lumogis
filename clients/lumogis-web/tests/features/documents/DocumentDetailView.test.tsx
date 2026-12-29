@@ -13,6 +13,8 @@ import { DocumentDetailView } from "../../../src/features/documents/DocumentDeta
 const deleteMutate = vi.fn();
 const reingestMutate = vi.fn();
 let deleteMutationIsPending = false;
+const downloadMutate = vi.fn();
+let downloadState: { isPending: boolean; error: Error | null } = { isPending: false, error: null };
 
 vi.mock("../../../src/auth/AuthProvider", () => ({
   useAuth: () => ({
@@ -32,6 +34,7 @@ vi.mock("../../../src/features/documents/useDocuments", () => ({
   useDocument: vi.fn(),
   useDeleteDocument: () => ({ mutateAsync: deleteMutate, isPending: deleteMutationIsPending }),
   useReingestDocument: () => ({ mutateAsync: reingestMutate }),
+  useDownloadOriginal: () => ({ mutate: downloadMutate, ...downloadState }),
   useShareDocument: () => ({ mutateAsync: shareMutate, isPending: false }),
   useUnshareDocument: () => ({ mutateAsync: unshareMutate, isPending: false }),
   shareStatusLabel: (s: string | undefined) => s ?? "Personal",
@@ -85,6 +88,8 @@ describe("DocumentDetailView", () => {
     shareMutate.mockReset();
     unshareMutate.mockReset();
     deleteMutationIsPending = false;
+    downloadMutate.mockReset();
+    downloadState = { isPending: false, error: null };
     vi.mocked(useDocument).mockReturnValue({
       data: BASE_DOC,
       isLoading: false,
@@ -137,6 +142,34 @@ describe("DocumentDetailView", () => {
     await user.click(screen.getByRole("button", { name: "More actions for notes.txt" }));
     await user.click(await screen.findByRole("menuitem", { name: "Check for changes" }));
     expect(reingestMutate).toHaveBeenLastCalledWith({ documentId: 5, force: false });
+  });
+
+  async function fromMenu(user: ReturnType<typeof userEvent.setup>, item: string) {
+    await user.click(await screen.findByRole("button", { name: "More actions for notes.txt" }));
+    await user.click(await screen.findByRole("menuitem", { name: item }));
+  }
+
+  it.each(["Read again", "Check for changes"])("a failed '%s' says so, and a new try clears it", async (item) => {
+    reingestMutate.mockRejectedValueOnce(new ApiError(409, JSON.stringify({ detail: { error: "source_unavailable" } })));
+    const user = userEvent.setup();
+    renderDetail();
+
+    await fromMenu(user, item);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Lumogis couldn't read this file on the server.");
+
+    reingestMutate.mockResolvedValue({ job_id: 9 });
+    await fromMenu(user, item);
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  });
+
+  it("a re-read on a lost connection says so", async () => {
+    reingestMutate.mockRejectedValue(new TypeError("Failed to fetch"));
+    const user = userEvent.setup();
+    renderDetail();
+
+    await fromMenu(user, "Read again");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/connection/i);
   });
 
   it("keeps the raw file path in a collapsed Details", async () => {
@@ -429,5 +462,71 @@ describe("DocumentDetailView", () => {
     expect(screen.queryByText("Deletion incomplete:")).toBeNull();
     expect(screen.queryByRole("button", { name: "Retry cleanup" })).toBeNull();
     expect(deleteMutate.mock.calls).toEqual([[5]]);
+  });
+
+  // LUM-930: the file, for everyone who can see the document.
+  const showDoc = (changes: object) =>
+    vi.mocked(useDocument).mockReturnValue({
+      data: { ...BASE_DOC, ...changes },
+      isLoading: false,
+      error: null,
+    } as unknown as ReturnType<typeof useDocument>);
+
+  it.each([true, false])("offers Download original (is_owner %s)", async (is_owner) => {
+    showDoc({ is_owner, scope: is_owner ? "personal" : "shared" });
+    const user = userEvent.setup();
+    renderDetail();
+
+    await user.click(await screen.findByRole("button", { name: "Download original" }));
+    expect(downloadMutate).toHaveBeenCalledWith({ documentId: 5, fallbackName: "notes.txt" });
+  });
+
+  it.each([
+    ["the file is not on disk", { source_available: false }],
+    ["it is a Paperless document", { file_path: "paperless://1/documents/42" }],
+  ])("offers no download when %s", async (_why, changes) => {
+    showDoc(changes);
+    renderDetail();
+
+    await screen.findByTestId("document-detail");
+    expect(screen.queryByRole("button", { name: "Download original" })).toBeNull();
+  });
+
+  it("is disabled while the file is downloading", async () => {
+    downloadState = { isPending: true, error: null };
+    const user = userEvent.setup();
+    renderDetail();
+
+    const button = await screen.findByRole("button", { name: "Downloading…" });
+    expect(button).toBeDisabled();
+    await user.click(button);
+    expect(downloadMutate).not.toHaveBeenCalled();
+  });
+
+  it("says that the file could not be read", async () => {
+    downloadState = {
+      isPending: false,
+      error: new ApiError(404, JSON.stringify({ detail: { error: "source_unavailable" } })),
+    };
+    renderDetail();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Lumogis couldn't read this file on the server. It may have been moved or deleted.",
+    );
+  });
+});
+
+describe("DocumentDetailView in the family folder (LUM-893)", () => {
+  it("says how to take the document out instead of offering the share switch", () => {
+    vi.mocked(useDocument).mockReturnValue({
+      data: { ...BASE_DOC, share_status: "shared", is_owner: true, in_family_folder: true },
+      isLoading: false,
+      error: null,
+    } as never);
+    renderDetail();
+    expect(screen.getByTestId("in-family-folder")).toHaveTextContent(
+      "In the family folder. To take it out, move or delete the file there.",
+    );
+    expect(screen.queryByRole("switch")).toBeNull();
   });
 });

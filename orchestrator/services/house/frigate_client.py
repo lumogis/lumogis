@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Proptagon Pty Ltd
-"""Frigate over HTTP: events, the camera list, sign-in and the certificate pin.
+"""Frigate over HTTP: events and their pictures, the camera list, sign-in and the certificate pin.
 
 Frigate's own UI signs in with ``POST /api/login`` and keeps the JWT in the
 ``frigate_token`` cookie; so does this client. With no username there is no sign-in
@@ -42,6 +42,8 @@ _CONNECT_SEC = 3.0
 _READ_SEC = 8.0
 
 _lock = threading.Lock()
+# One sign-in at a time: Frigate limits them, and its 429 would block the address for every read.
+_login_lock = threading.Lock()
 _jwt: dict[tuple[str, str], tuple[float, str]] = {}  # (base_url, user) -> (valid until, token)
 _refused: dict[
     tuple[str, str], tuple[float, str]
@@ -180,6 +182,26 @@ class FrigateClient:
         """Sign in (when a username is set); the JWT is cached until just before it expires."""
         if not self._conn.username:
             return None
+        token = self._cached_token()
+        if token:
+            return token
+        started = time.monotonic()
+        wait = _CONNECT_SEC + _READ_SEC if remaining is None else max(0.0, remaining)
+        if not _login_lock.acquire(timeout=wait):
+            raise HouseReadError("deadline")
+        try:
+            # Whoever held the lock may have signed in, or been refused, in the meantime.
+            token = self._cached_token()
+            if token:
+                return token
+            if remaining is not None:
+                remaining -= time.monotonic() - started
+            return self._sign_in(remaining)
+        finally:
+            _login_lock.release()
+
+    def _cached_token(self) -> str | None:
+        """The cached JWT, or None; raises while a refused sign-in is still remembered."""
         key = self._key()
         now = time.monotonic()
         with _lock:
@@ -187,8 +209,10 @@ class FrigateClient:
             if refused and now < refused[0]:
                 raise HouseReadError(refused[1])
             hit = _jwt.get(key)
-            if hit and now < hit[0]:
-                return hit[1]
+            return hit[1] if hit and now < hit[0] else None
+
+    def _sign_in(self, remaining: float | None) -> str:
+        """``POST /api/login``; the caller holds the sign-in lock."""
         try:
             with self._client(remaining) as client:
                 resp = client.post(
@@ -210,11 +234,18 @@ class FrigateClient:
         if not token:
             raise HouseReadError("bad_response")
         with _lock:
-            _jwt[key] = (
+            _jwt[self._key()] = (
                 time.monotonic() + max(0.0, _jwt_expiry(token) - JWT_REFRESH_MARGIN_SEC),
                 token,
             )
         return token
+
+    def _drop_token(self, token: str) -> None:
+        """Forget *token*, unless another read has signed in again since it was sent."""
+        with _lock:
+            hit = _jwt.get(self._key())
+            if hit and hit[1] == token:
+                del _jwt[self._key()]
 
     def _refuse(self, code: str) -> None:
         with _lock:
@@ -238,6 +269,20 @@ class FrigateClient:
         raise HouseReadError("unreachable") from None
 
     def _get(self, path: str, params: dict | None = None, *, deadline: float | None = None):
+        body = self._get_bytes(path, params, deadline=deadline)
+        try:
+            return json.loads(body)
+        except ValueError:
+            raise HouseReadError("bad_response") from None
+
+    def _get_bytes(
+        self,
+        path: str,
+        params: dict | None = None,
+        *,
+        deadline: float | None = None,
+        max_bytes: int = MAX_BODY,
+    ) -> bytes:
         remaining = None if deadline is None else deadline - time.monotonic()
         if remaining is not None and remaining < 1.0:
             raise HouseReadError("deadline")
@@ -249,8 +294,7 @@ class FrigateClient:
                     with client.stream("GET", path, params=params, headers=headers) as resp:
                         status = resp.status_code
                         if status == 401 and token and attempt == 0:
-                            with _lock:
-                                _jwt.pop(self._key(), None)
+                            self._drop_token(token)
                             continue  # one re-login, then the error stands
                         if status in (401, 403):
                             raise HouseReadError("auth")
@@ -258,7 +302,7 @@ class FrigateClient:
                             raise HouseReadError("not_found")
                         if status != 200:
                             raise HouseReadError("bad_response")
-                        body = read_capped_body(resp, max_bytes=MAX_BODY, deadline=deadline)
+                        body = read_capped_body(resp, max_bytes=max_bytes, deadline=deadline)
             except HouseReadError:
                 raise
             except BodyTooLarge:
@@ -268,10 +312,7 @@ class FrigateClient:
             except httpx.HTTPError as exc:
                 self._raise_for_transport(exc)
             connection.set_frigate_needs_attention(False)
-            try:
-                return json.loads(body)
-            except ValueError:
-                raise HouseReadError("bad_response") from None
+            return body
         raise HouseReadError("auth")
 
     # -- reads --------------------------------------------------------------------------
@@ -322,6 +363,23 @@ class FrigateClient:
         if not isinstance(data, list):
             raise HouseReadError("bad_response")
         return [e for e in data if isinstance(e, dict)]
+
+    def event(self, event_id: str, *, deadline: float | None = None) -> dict:
+        """``GET /api/events/<id>``. The caller has checked the id's shape."""
+        data = self._get(f"/api/events/{event_id}", deadline=deadline)
+        if not isinstance(data, dict):
+            raise HouseReadError("bad_response")
+        return data
+
+    def event_image(self, event_id: str, *, deadline: float | None = None, max_bytes: int) -> bytes:
+        """The event's snapshot, else (a camera with snapshots off has none) its thumbnail."""
+        path = f"/api/events/{event_id}"
+        try:
+            return self._get_bytes(f"{path}/snapshot.jpg", deadline=deadline, max_bytes=max_bytes)
+        except HouseReadError as exc:
+            if exc.code != "not_found":
+                raise
+        return self._get_bytes(f"{path}/thumbnail.jpg", deadline=deadline, max_bytes=max_bytes)
 
     def known_cameras(self, *, deadline: float | None = None) -> tuple[list[str], str]:
         """Camera names and where they came from: ``config``, else ``recent_events``."""

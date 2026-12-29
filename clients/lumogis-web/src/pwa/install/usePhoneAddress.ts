@@ -8,7 +8,7 @@
 // never flips it back to pending and never unmounts the form (R12).
 
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import { fetchPublicSecureAddress, fetchSecureAddress } from "../../api/secureAddress";
 import { useAuth, useUser } from "../../auth/AuthProvider";
@@ -22,6 +22,14 @@ import {
 } from "./phoneAddress";
 
 export const PHONE_ADDRESS_QUERY_KEY = ["phone-address"] as const;
+
+/** Every use on the page follows one typed address, also where it can't be kept (storage blocked). */
+const storedListeners = new Set<(origin: string | null) => void>();
+
+function changeStored(origin: string | null): void {
+  writeStoredPhoneAddress(origin);
+  storedListeners.forEach((tell) => tell(origin));
+}
 
 const PENDING: PhoneAddress = {
   url: null,
@@ -60,6 +68,10 @@ export function usePhoneAddress(opts: UsePhoneAddressOptions = {}): UsePhoneAddr
   const isAdmin = useUser()?.role === "admin";
   const qc = useQueryClient();
   const [stored, setStored] = useState<string | null>(() => readStoredPhoneAddress());
+  useEffect(() => {
+    storedListeners.add(setStored);
+    return () => void storedListeners.delete(setStored);
+  }, []);
   const [usePlain, setUsePlain] = useState(false);
 
   const query = useQuery({
@@ -86,14 +98,12 @@ export function usePhoneAddress(opts: UsePhoneAddressOptions = {}): UsePhoneAddr
   const saveTyped = useCallback((raw: string): "ok" | "invalid" => {
     const origin = normaliseOrigin(raw);
     if (origin === null) return "invalid";
-    writeStoredPhoneAddress(origin);
-    setStored(origin);
+    changeStored(origin);
     return "ok";
   }, []);
 
   const clearTyped = useCallback(() => {
-    writeStoredPhoneAddress(null);
-    setStored(null);
+    changeStored(null);
   }, []);
 
   return {

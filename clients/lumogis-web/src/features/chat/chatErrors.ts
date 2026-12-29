@@ -17,6 +17,13 @@ export const ANSWER_IN_PROGRESS_COPY =
 export const GENERIC_ANSWER_ERROR_COPY = "Something went wrong while answering. Try again.";
 export const STILL_WORKING_COPY = "Still working on it — a local model can take a while to start.";
 export const EMPTY_ANSWER_COPY = "The model returned no content.";
+export const MODEL_GONE_COPY = "This chat used a model that is no longer here. Pick another one below.";
+export const NO_MODEL_CAN_ANSWER_COPY =
+  "No AI model can answer yet. An admin can set one up in Settings → AI models. An online AI key alone isn't enough: online AI must also be allowed in Settings → Privacy.";
+export const KEPT_LOCAL_NEEDS_MODEL_COPY =
+  "This chat holds something that stays on this computer, and there is no AI model here to read it. Start a new chat, or pick an online model yourself.";
+export const LOCAL_AI_UNREACHABLE_COPY =
+  "Lumogis can't reach the AI on this computer right now. Try again in a minute, or pick an online model yourself.";
 export const IDLE_TIMEOUT_COPY = "Lumogis stopped responding. Check the connection, then Retry.";
 
 /** Map shipped wire literals to user-facing copy. */
@@ -52,8 +59,17 @@ export function humaniseChatError(status: number, detail: string): string {
     return "System messages must appear before any user message.";
   }
   if (status === 400 && detail.startsWith("invalid_model:")) {
-    // The one echo allowed: the name is the model the member picked in the chooser, not server prose.
-    return `Selected model is not available: ${detail.slice("invalid_model:".length)}.`;
+    // No name: it can be an id the member never saw.
+    return MODEL_GONE_COPY;
+  }
+  if (status === 503 && detail === "no_local_model") {
+    return NO_MODEL_CAN_ANSWER_COPY;
+  }
+  if (status === 503 && detail === "kept_local_needs_local_model") {
+    return KEPT_LOCAL_NEEDS_MODEL_COPY;
+  }
+  if (status === 503 && detail === "local_ai_unreachable") {
+    return LOCAL_AI_UNREACHABLE_COPY;
   }
   if (status === 401) {
     return statusSentence(401);

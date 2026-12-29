@@ -36,6 +36,15 @@ class SpeakerTurnIn(BaseModel):
     speaker_claim: dict | None = None  # parsed by speaker.claims.parse; size-capped by the route
 
 
+class SpeakerSpeakIn(BaseModel):
+    """One piece of an answer to speak. Unknown keys are ignored, as above."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    text: str = Field(min_length=1, max_length=200)
+    language: str | None = Field(default=None, pattern=r"^[A-Za-z]{2,3}([-_][A-Za-z0-9]{1,8})*$")
+
+
 class SpeakerClaim(BaseModel):
     """Who the speaker-ID add-on thinks is talking (LUM-1101's shape).
 
@@ -121,11 +130,17 @@ class SpeakerRequestsOpen(BaseModel):
     requests: list[SpeakerRequestOpen]
 
 
+class SpeakerRequestDevice(BaseModel):
+    name: str  # the friendly name, with the entity id behind it
+    change: str
+
+
 class SpeakerRequestView(BaseModel):
     id: str
     kind: Literal["action"]
     state: Literal["open", "claimed", "done", "declined", "expired", "failed"]
     action_words: str | None = None
+    devices: list[SpeakerRequestDevice] = Field(default_factory=list)
     utterance: str | None = None
     reason: Literal["read_outside", "ask_mode"] | None = None
     speaker_label: str

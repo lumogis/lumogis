@@ -2,7 +2,7 @@
 
 Lumogis runs its AI models with Ollama. It works without a graphics card, but an NVIDIA card makes answers much faster and decides which model a new install uses.
 
-**Recommended: 32 GB of memory and an NVIDIA graphics card with 12 GB. Lumogis then uses Gemma 4 12B, its standard model. A card with 8 GB should be enough; that is calculated, not tested. Smaller computers (from 8 GB of memory, no graphics card) can install Lumogis too, but it then uses a small model whose answers will often be wrong, and speakers and multi-step tasks stay off.**
+**Recommended: 32 GB of memory and an NVIDIA graphics card with 12 GB. Lumogis then uses Gemma 4 12B, its local AI model. A card with 8 GB should be enough; that is calculated, not tested. Lumogis also installs on smaller computers (from 8 GB of memory, no graphics card), but then has no local AI model: documents and search work, and chat needs an [online AI](../deployment/quickstart.md#without-a-local-model).**
 
 Gemma 4 12B (`gemma4:12b-it-qat`) is a 7.2 GB download. In our test on a 12 GB card it used about 6.5 GB of the card and took 3.3 seconds for a chat answer.
 
@@ -11,7 +11,7 @@ After each start Lumogis loads Gemma by itself, which can take a minute or two; 
 **When to switch the card on:**
 
 - **Before the first start, or before the first account is created:** Lumogis chooses Gemma 4 12B by itself, if the computer has 32 GB of memory.
-- **Later:** your model stays as it is. An admin opens **Settings → AI models**, presses **Download**, then **Use as the standard model**.
+- **Later:** nothing changes by itself. An admin opens **Settings → AI models**, presses **Download**, then **Use as the standard model**.
 
 ---
 
@@ -105,7 +105,7 @@ Then [switch the card on](#switch-the-card-on).
 
 ## Docker Desktop memory
 
-Docker Desktop gives containers only part of the computer's memory, and Lumogis can only count that part. On a computer with 32 GB, Docker may get 16 GB, and Lumogis then chooses the small model.
+Docker Desktop gives containers only part of the computer's memory, and Lumogis can only count that part. On a computer with 32 GB, Docker may get 16 GB, and Lumogis then has no local AI model.
 
 - **Windows with WSL 2:** WSL decides how much Docker gets. Open (or create) the file `.wslconfig` in your user folder, add these two lines, then run `wsl --shutdown` in PowerShell and start Docker Desktop again:
 
@@ -113,6 +113,8 @@ Docker Desktop gives containers only part of the computer's memory, and Lumogis 
   [wsl2]
   memory=30GB
   ```
+
+  On a smaller computer write a smaller number: `memory=8GB` with 16 GB, `memory=5GB` with 8 GB.
 
 - **Docker Desktop with a memory slider:** raise it under **Settings → Resources**.
 
@@ -141,7 +143,7 @@ You can install Ollama on the Mac itself, which does use the graphics chip, and 
 
 4. Run `docker compose up -d`, without the graphics card file.
 
-Lumogis can't check a computer outside Docker, so it starts with the small model. To use Gemma 4 12B, run `ollama pull gemma4:12b-it-qat`, then open **Settings → AI models** and press **Use as the standard model**. We have not tested this on a Mac.
+Lumogis can't check a computer outside Docker, so it starts without a local AI model. To use Gemma 4 12B, run `ollama pull gemma4:12b-it-qat`, then open **Settings → AI models** and press **Use as the standard model**. We have not tested this on a Mac.
 
 The same applies when Ollama runs on another computer.
 

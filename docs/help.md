@@ -11,6 +11,8 @@ Download two files and run one command: see the [Quick start](deployment/quickst
 - Open Lumogis in your browser and create the first admin account: [Sign-in and the first admin](deployment/quickstart.md#sign-in).
 - Invite the household in **Settings → Members and invites**.
 - Add feeds and web pages in **Settings → Feeds and web pages**. **Settings → Apps** (admins) lists every optional part, Paperless included, and opens its page.
+- Add your calendar in **Settings → Calendar**: [Your calendar](guides/calendar.md).
+- With Home Assistant connected, the household shares its shopping and to-do lists on the **Lists** page, and chat understands "put milk on the shopping list": [Shared lists](guides/home-assistant.md#shared-lists).
 - Read [What Lumogis knows about you](guides/what-lumogis-knows.md) to see what it keeps and how to change it.
 - Optional: an admin can let members look things up on the web from a chat: [Turn on web search](deployment/quickstart.md#turn-on-web-search).
 
@@ -21,6 +23,18 @@ Open Lumogis at the computer's network address, not `localhost`. To put Lumogis 
 On the sign-in page, **Keep me signed in** is ticked: you stay signed in on that device until 30 days pass without using it (an admin can change the time). Untick it on a shared computer, and the sign-in ends when you close the browser, or after 24 hours with Lumogis closed. A Lumogis page left open can keep you signed in, and so can a browser that reopens your last tabs, so use **Sign out** to be sure.
 
 To save links, text and photos from other apps, see [Share to Lumogis](guides/share-to-lumogis.md).
+
+To have Lumogis read several web pages and write you a report with its sources, see [Deep research](guides/deep-research.md).
+
+To have Lumogis search a marketplace for you in Chrome or Edge on a computer, see [Lumogis in your browser](guides/browser-search.md).
+
+To have your phone ring at a time you choose, see [Reminders](guides/reminders.md).
+
+To have a chat read a document or note and prepare a reminder, list items or a note from it, see [Do it for me in chat](guides/do-it-for-me.md).
+
+To have your home switch something by itself, say when and what in chat, for example "turn off the kitchen light at 11 every night": see [Automations from chat](guides/home-assistant.md#automations-from-chat).
+
+For what Lumogis tells you about your day, see [The morning message](guides/morning-message.md).
 
 ## Backups
 

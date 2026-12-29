@@ -944,8 +944,9 @@ VERSION_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 _RUN_ID = re.compile(r"^[0-9a-f]{16}$")
 _PROJECT_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 # A ``:`` or ``,`` would change how ``-v`` parses, and HOST_PROJECT_DIR comes from
-# the household's ``${PWD}``: anything outside this set is refused.
-_HOST_DIR = re.compile(r"^/[A-Za-z0-9._@+/ -]*$")
+# the household's ``.env`` or ``${PWD}``: anything outside this set is refused. ``\w``
+# takes letters of any alphabet, so a Windows user folder such as ``Jörg`` works.
+_HOST_DIR = re.compile(r"^/[\w.@+/ -]*$")
 _UPDATE_HEALTH_RANGE = (120, 3600)
 _UPDATER_RUN_TIMEOUT_SEC = 60
 _UPDATER_STOP_TIMEOUT_SEC = 30
@@ -986,7 +987,8 @@ class UpdateStartRequest(BaseModel):
 def _update_host_dir() -> str | None:
     """The install folder's host path, or None when the updater cannot be given it.
 
-    Needs ``HOST_PROJECT_DIR`` (the release compose sets it to ``${PWD}``), a path
+    Needs ``HOST_PROJECT_DIR`` (the release compose sets it to ``${PWD}``, or to
+    ``LUMOGIS_HOST_DIR`` from ``.env``), a path
     that is safe inside a ``-v`` argument, mounted here at the same path, and an
     existing ``.lumogis-state`` folder (Core creates it before asking).
     """

@@ -18,8 +18,9 @@ One-way: paperless is only ever read. Rules that keep a live library safe:
   ``_CONFIRM_AFTER_HOURS`` later, paperless still shows other documents of this source,
   and no more than ``_MAX_UNPROVEN`` documents of the WHOLE source are missing without
   trash evidence. Otherwise it is kept and reported in Activity.
-* More than that at once are all stamped ``held_at`` and named in Activity. A held
-  document never goes on absence alone, and no longer counts against later removals.
+* More than that at once, or everything of the source, are all stamped ``held_at`` and
+  named in Activity. A held document never goes on absence alone, and no longer counts
+  against later removals.
 
 Removal goes through ``purge_document``, the same path as Delete in the Library. The
 ``external_documents`` row stays, stamped ``removed_upstream_at``: when paperless lists the
@@ -119,10 +120,12 @@ def sweep_source(source: SourceConfig, conn: PaperlessConnection) -> SweepResult
     missing: list[dict] = []
     try:
         lookups = 0
+        any_listed = False
         for start in range(0, len(rows), reader.BATCH):
             batch = rows[start : start + reader.BATCH]
             present = reader.present([int(r["external_id"]) for r in batch])
             listed = [r for r in batch if int(r["external_id"]) in present]
+            any_listed = any_listed or bool(listed)
             kept: list[dict] = []
             for row in batch:
                 if int(row["external_id"]) in present:
@@ -144,8 +147,7 @@ def sweep_source(source: SourceConfig, conn: PaperlessConnection) -> SweepResult
             trashed = reader.trashed()
             proven = [r for r in missing if int(r["external_id"]) in trashed]
             unproven = [r for r in missing if int(r["external_id"]) not in trashed]
-            _mark_missing(source, unproven)
-            confirmed = _confirmed(source, reader, unproven, trashed, result)
+            confirmed = _confirmed(source, reader, unproven, trashed, any_listed, result)
     except PaperlessSweepAborted as exc:
         result.aborted = exc.code
         _log.warning("paperless_reconcile_aborted source_id=%s code=%s", source.id, exc.code)
@@ -177,45 +179,73 @@ def _confirmed(
     reader: PaperlessExistenceReader,
     unproven: list[dict],
     trashed: set[int],
+    any_listed: bool,
     result: SweepResult,
 ) -> list[dict]:
-    """The documents that may go without trash evidence. Counts over the whole source."""
-    marked = _marked_missing(source)
+    """Mark the unproven documents, and return those that may go without trash evidence.
+
+    Counts over the whole source.
+    """
+    if not unproven:
+        return []
+    every = _all_rows(source)
+    new = [r for r in every if not r["held"]]
+    if not new:
+        _mark_missing(source, unproven)
+        return []
+    ids = {int(r["id"]) for r in unproven}
+    marked = [r for r in new if r["marked"] or int(r["id"]) in ids]
     waited = [r for r in unproven if r["waited"] and not r["held"]]
-    if marked <= _MAX_UNPROVEN and not waited:
+    # A sweep that saw no document at all asks further: when paperless shows nothing, no
+    # waiting time may start, or it runs out once a single document is back.
+    if len(marked) <= _MAX_UNPROVEN and not waited and any_listed:
+        _mark_missing(source, unproven)
         return []
 
     # The marks cover only what earlier sweeps reached, so ask about every document now.
-    every = _all_rows(source)
     shown: set[int] = set()
     for start in range(0, len(every), reader.BATCH):
         batch = every[start : start + reader.BATCH]
-        shown |= reader.present([int(r["external_id"]) for r in batch])
-    new = [r for r in every if not r["held"]]
+        present = reader.present([int(r["external_id"]) for r in batch])
+        # Seen again, so a later absence waits from its own start.
+        _stamp_listed(
+            source, [r for r in batch if r["marked"] and int(r["external_id"]) in present]
+        )
+        shown |= present
+    # Only now: an answer that broke off must not leave a mark behind.
+    _mark_missing(source, [r for r in unproven if int(r["external_id"]) not in shown])
     gone = [r for r in new if int(r["external_id"]) not in shown | trashed]
     if not shown:
-        result.held = len(gone)
-        _note_held(
+        _hold(
             source,
+            gone,
+            result,
             "all",
             "Paperless shows none of the documents Lumogis has from it, so they were kept: "
             f"{_names(source, gone)}. If you did delete them, delete them in the Library too.",
         )
         return []
     if len(gone) > _MAX_UNPROVEN:
-        _hold(source, gone, result)
+        _hold(
+            source,
+            gone,
+            result,
+            "many",
+            f"Kept {len(gone)} documents that Paperless no longer shows: {_names(source, gone)}. "
+            "So many at once can mean the Paperless key lost access, so they were not removed. "
+            "If you did delete them, delete them in the Library too.",
+        )
         return []
     absent = {int(r["external_id"]) for r in gone}
     return [r for r in waited if int(r["external_id"]) in absent]
 
 
-def _hold(source: SourceConfig, rows: list[dict], result: SweepResult) -> None:
+def _hold(
+    source: SourceConfig, rows: list[dict], result: SweepResult, reason: str, message: str
+) -> None:
     """Keep these for good unless paperless trashes or lists them, and name them once."""
-    message = (
-        f"Kept {len(rows)} documents that Paperless no longer shows: {_names(source, rows)}. "
-        "So many at once can mean the Paperless key lost access, so they were not removed. "
-        "If you did delete them, delete them in the Library too."
-    )
+    if not rows:
+        return
     config.get_metadata_store().execute(
         # SCOPE-EXEMPT: owner-keyed bookkeeping, as in `_due_rows`.
         "UPDATE external_documents SET held_at = NOW(), "
@@ -223,8 +253,8 @@ def _hold(source: SourceConfig, rows: list[dict], result: SweepResult) -> None:
         (source.user_id, [int(r["id"]) for r in rows]),
     )
     result.held = len(rows)
-    _log.warning("paperless_reconcile_held source_id=%s reason=many", source.id)
-    _write_held(source, json.dumps({"source_id": str(source.id), "reason": "many"}), message)
+    _log.warning("paperless_reconcile_held source_id=%s reason=%s", source.id, reason)
+    _write_held(source, json.dumps({"source_id": str(source.id), "reason": reason}), message)
 
 
 def _names(source: SourceConfig, rows: list[dict]) -> str:
@@ -404,21 +434,11 @@ def _mark_missing(source: SourceConfig, rows: list[dict]) -> None:
     )
 
 
-def _marked_missing(source: SourceConfig) -> int:
-    row = config.get_metadata_store().fetch_one(
-        # SCOPE-EXEMPT: owner-keyed, as in `_due_rows`.
-        "SELECT COUNT(*) AS n FROM external_documents "
-        "WHERE user_id = %s AND source_id = %s::uuid AND external_kind = 'paperless' "
-        "AND purged_at IS NULL AND missing_since IS NOT NULL AND held_at IS NULL",
-        (source.user_id, str(source.id)),
-    )
-    return int(row["n"]) if row else 0
-
-
 def _all_rows(source: SourceConfig) -> list[dict]:
     return config.get_metadata_store().fetch_all(
         # SCOPE-EXEMPT: owner-keyed, as in `_due_rows`.
-        "SELECT id, external_id, logical_path, held_at IS NOT NULL AS held "
+        "SELECT id, external_id, logical_path, held_at IS NOT NULL AS held, "
+        "missing_since IS NOT NULL AS marked "
         "FROM external_documents "
         "WHERE user_id = %s AND source_id = %s::uuid AND external_kind = 'paperless' "
         "AND purged_at IS NULL AND external_id ~ '^[0-9]{1,18}$' ORDER BY id",

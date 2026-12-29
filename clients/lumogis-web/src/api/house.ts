@@ -31,6 +31,15 @@ export interface FrigatePublic {
   updated_at: string | null;
 }
 
+/** Talk's use of Home Assistant's speech recognition (LUM-1216). */
+export interface HomeAssistantSpeech {
+  enabled: boolean;
+  /** `null` when Home Assistant is not connected or off. */
+  state: "ready" | "none" | "online_only" | "remote" | "unreadable" | "paused" | "stt_off" | "other_language" | null;
+  assistant: string | null;
+  language: string | null;
+}
+
 export interface HousePublic {
   home_assistant: HomeAssistantPublic;
   frigate: FrigatePublic;
@@ -39,6 +48,7 @@ export interface HousePublic {
   speakers_model_reason: "no_local_model" | "no_tool_support" | null;
   speakers_need_sign_in: boolean;
   rooms_level: "full" | "entities_only" | "none" | null;
+  speech: HomeAssistantSpeech;
 }
 
 export type HouseVerdictCode =
@@ -97,6 +107,10 @@ export function putFrigate(client: ApiClient, body: FrigatePutBody): Promise<Hou
 
 export function setHouseEnabled(client: ApiClient, kind: HouseKind, enabled: boolean): Promise<HousePublic> {
   return client.putJson<{ enabled: boolean }, HousePublic>(`${BASE}/${kind}/enabled`, { enabled });
+}
+
+export function setHouseSpeech(client: ApiClient, enabled: boolean): Promise<HousePublic> {
+  return client.putJson<{ enabled: boolean }, HousePublic>(`${BASE}/home-assistant/speech`, { enabled });
 }
 
 export function removeHouse(client: ApiClient, kind: HouseKind): Promise<HousePublic> {

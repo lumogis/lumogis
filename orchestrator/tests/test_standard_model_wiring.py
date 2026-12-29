@@ -29,7 +29,7 @@ from services import standard_model
 from services import task_models
 
 GEMMA = standard_model.GEMMA
-SMALL = standard_model.SMALL
+LEFTOVER = "llama"  # the former small model's entry name
 E2B = "gemma4:e2b"
 
 
@@ -47,28 +47,30 @@ def _followers() -> dict:
     tasks = {
         name: task_models.resolve_task_model(name, user_id=None)
         for name in task_models.TASKS
-        if name not in ("temporal_judge", "chat_cloud")
+        if name != "chat_cloud"
     }
-    assert len(tasks) == 12
+    assert len(tasks) == 17
     tasks["auto"] = routing.resolve_chat_local("default", cache={})
     tasks["privacy_fallback"] = privacy_mode.resolve_local_fallback_model("default")
     tasks["speaker"] = turn.speaker_model()
     return tasks
 
 
-@pytest.mark.parametrize("model", [GEMMA, SMALL])
+@pytest.mark.parametrize("model", [GEMMA, None])
 def test_tasks_auto_fallback_and_speakers_follow(monkeypatch, model):
+    """Without a standard, installed Gemma and a leftover llama are taken by nothing."""
     set_choice(monkeypatch, model)
     assert set(_followers().values()) == {model}
-    assert turn.model_supports_tools(turn.speaker_model()) is (model == GEMMA)
-    assert task_models.resolve_task_model("temporal_judge", user_id=None) == SMALL
+    if model:
+        assert turn.model_supports_tools(turn.speaker_model()) is True
     assert task_models.explain_task("session_summary", user_id=None).resolved_model == model
 
 
-def test_the_last_resort_of_the_fallback_is_the_standard(monkeypatch):
-    set_choice(monkeypatch, GEMMA)
+@pytest.mark.parametrize("model", [GEMMA, None])
+def test_the_fallback_has_no_last_resort_outside_the_list(monkeypatch, model):
+    set_choice(monkeypatch, model)
     monkeypatch.setattr(config, "get_all_models_config", lambda: {})
-    assert privacy_mode.resolve_local_fallback_model("default") == GEMMA
+    assert privacy_mode.resolve_local_fallback_model("default") is None
 
 
 def test_only_code_default_reads_spec_default():
@@ -81,10 +83,8 @@ def test_only_code_default_reads_spec_default():
         if re.search(r"spec\.default\b", line)
     ]
     assert reads == [
-        (
-            "task_models.py",
-            "return standard_model.current() if spec.default == STANDARD else spec.default",
-        )
+        ("task_models.py", "if spec.default != STANDARD:"),
+        ("task_models.py", "return spec.default"),
     ]
 
 
@@ -232,7 +232,7 @@ def test_a_remote_standard_tag_is_not_local(monkeypatch, field):
     assert task_models.resolve_on_box_model("email_classify", user_id=None) == GEMMA
 
 
-@pytest.mark.parametrize("name", ["auto", SMALL, "qwen3", GEMMA, "claude-x"])
+@pytest.mark.parametrize("name", ["auto", LEFTOVER, "qwen3", GEMMA, "claude-x"])
 def test_a_saved_name_of_another_model_makes_no_listing(monkeypatch, name):
     calls = _listing(monkeypatch, {"name": GEMMA_TAG})
     assert config.canonical_model_names({name, None}) == {}
@@ -266,9 +266,10 @@ def _four_lists(client, tmp_path, monkeypatch) -> list[set[str]]:
 
     path = tmp_path / "librechat.yaml"
     monkeypatch.setattr(librechat_config, "_LIBRECHAT_CONFIG_PATH", path)
-    assert librechat_config.generate_librechat_yaml()
-    libre = yaml.safe_load(path.read_text())["endpoints"]["custom"][0]["models"]["default"]
-    both = {GEMMA, SMALL}
+    libre: list[str] = []
+    if librechat_config.generate_librechat_yaml():  # not written with nothing to list
+        libre = yaml.safe_load(path.read_text())["endpoints"]["custom"][0]["models"]["default"]
+    both = {GEMMA, LEFTOVER}
     return [
         both & {m["id"] for m in client.get("/api/v1/models").json()["models"]},
         both & {m["id"] for m in client.get("/v1/models").json()["data"]},
@@ -280,17 +281,17 @@ def _four_lists(client, tmp_path, monkeypatch) -> list[set[str]]:
 @pytest.mark.parametrize(
     "standard, tags, down, default, shown",
     [
-        (SMALL, (SMALL_TAG,), False, None, {SMALL}),
-        (SMALL, (SMALL_TAG, GEMMA_TAG), False, None, {SMALL, GEMMA}),
-        (SMALL, (SMALL_TAG,), False, GEMMA, {SMALL, GEMMA}),
-        # Ollama down: kept, so a saved chat is not moved off it.
-        (SMALL, (), True, None, {SMALL, GEMMA}),
+        (None, (), False, None, set()),
+        (None, (GEMMA_TAG,), False, None, set()),
+        (None, (GEMMA_TAG,), False, GEMMA, set()),
+        (None, (), True, None, set()),
         (GEMMA, (GEMMA_TAG,), False, None, {GEMMA}),
-        (GEMMA, (GEMMA_TAG, SMALL_TAG), False, None, {SMALL, GEMMA}),
-        (GEMMA, (), True, SMALL, {SMALL, GEMMA}),
+        (GEMMA, (GEMMA_TAG, SMALL_TAG), False, None, {GEMMA}),
+        # Ollama down: kept, so a saved chat is not moved off it.
+        (GEMMA, (), True, None, {GEMMA}),
     ],
 )
-def test_the_other_bundled_model_is_listed_only_when_it_matters(
+def test_gemma_is_listed_only_when_it_is_the_standard(
     monkeypatch, tmp_path, standard, tags, down, default, shown
 ):
     ollama(monkeypatch, *tags, down=down)
@@ -320,16 +321,17 @@ def test_no_stored_default_stays_none_and_auto_is_first(monkeypatch):
 
 def test_the_model_list_carries_the_notice(monkeypatch):
     computer(monkeypatch, card=False)
+    ollama(monkeypatch)
     import main
 
     with TestClient(main.app) as client:
-        assert client.get("/api/v1/models").json()["model_notice"] == "small"
+        assert client.get("/api/v1/models").json()["model_notice"] == "none"
 
 
 def test_is_agent_tested(monkeypatch):
     ollama(monkeypatch, "qwen3:4b")
-    assert config.is_agent_tested(GEMMA) is True
-    assert [config.is_agent_tested(n) for n in (SMALL, "qwen3", "nope")] == [False] * 3
+    assert config.is_agent_tested(GEMMA) is False
+    assert [config.is_agent_tested(n) for n in (LEFTOVER, "qwen3", "nope")] == [False] * 3
 
 
 def test_the_bundled_entry_switches_thinking_off():

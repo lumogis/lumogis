@@ -79,6 +79,7 @@ async function setup(
     await route.fulfill(
       ok({
         email_connected: false,
+        calendar_on: false,
         feeds_on: false,
         paperless_on: false,
         can_act: false,
@@ -256,6 +257,57 @@ test.beforeEach(async ({ page }) => {
   );
 });
 
+/** A saved chat with both lines that step aside while typing: the weekly line and the privacy hint. */
+async function setupWithQuietLines(page: Page): Promise<Stub> {
+  const ok = (body: unknown) => ({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
+  const stub = await setup(page, {
+    models: [...MODELS, { id: "mock-online", label: "Mock Online", enabled: false, is_local: false, disabled_reason: "privacy_mode" }],
+  });
+  await page.route("**/api/v1/me/privacy-mode", (r) =>
+    r.fulfill(
+      ok({
+        instance: { privacy_mode: "local_only", privacy_effective: "local_only" },
+        user_restriction: "inherit",
+        privacy_effective: "local_only",
+        choices: ["local_only"],
+        health_online: false,
+      }),
+    ),
+  );
+  await page.route("**/api/v1/me/online-activity?*", (r) =>
+    r.fulfill(
+      ok({
+        week: 1,
+        week_start: "2026-12-06T23:00:00Z",
+        week_end: "2026-12-13T23:00:00Z",
+        timezone: "Europe/Berlin",
+        timezone_source: "saved",
+        online_questions: 2,
+        local_questions: 3,
+        by_model: [{ model: "mock-online", questions: 2 }],
+        kinds: [],
+        chats: [],
+        more_chats: 0,
+        other_online: 0,
+        recorded_since: null,
+        lookup_models: [],
+        connected_app_last_used_at: null,
+        background_online: [],
+        checks_failed: [],
+      }),
+    ),
+  );
+  await openSaved(page);
+  await expect(page.getByTestId("weekly-online-line")).toBeVisible();
+  await expect(page.getByTestId("privacy-blocked-hint")).toBeVisible();
+  return stub;
+}
+
+// The wrappers are measured, not their children: a hidden child keeps its own size.
+const quietLines = (page: Page) => page.locator(".lumogis-steps-aside");
+const heights = (page: Page) => quietLines(page).evaluateAll((els) => els.map((el) => el.getBoundingClientRect().height));
+const textBox = (page: Page) => form(page).getByRole("textbox");
+
 test.describe("LUM-1047 chat on a phone (390)", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
   test.skip(!hasSmokeCreds, smokeCredsSkipMessage);
@@ -268,6 +320,82 @@ test.describe("LUM-1047 chat on a phone (390)", () => {
       hover: matchMedia("(hover: hover) and (pointer: fine)").matches,
     }));
     expect(media).toEqual({ coarse: true, hover: false });
+  });
+
+  test("while typing, the weekly line and the privacy hint take no room", async ({ page }) => {
+    await setupWithQuietLines(page);
+    const rest = await heights(page);
+    expect(rest).toHaveLength(2);
+    for (const h of rest) expect(h).toBeGreaterThan(0);
+    const before = (await transcript(page).boundingBox())!.height;
+
+    await textBox(page).click();
+    await expect.poll(() => heights(page)).toEqual([0, 0]);
+    await stable(page);
+    expect((await transcript(page).boundingBox())!.height - before).toBeGreaterThanOrEqual(rest[0]! + rest[1]!);
+    // Nor do their gaps: the column around the box is as high as the box.
+    const column = (await quietLines(page).first().locator("..").boundingBox())!;
+    expect(Math.abs(column.height - (await form(page).boundingBox())!.height)).toBeLessThanOrEqual(1);
+
+    await page.setViewportSize({ width: 390, height: 420 });
+    await expect.poll(async () => (await transcript(page).boundingBox())!.height).toBeGreaterThanOrEqual(150);
+    await expect(page.getByLabel("assistant message").last()).toBeInViewport();
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await textBox(page).blur();
+    await page.waitForTimeout(REST_DELAY_MS + 50);
+    await expect.poll(() => heights(page)).toEqual(rest);
+  });
+
+  // A button that takes the focus: the tab bar and the lines must not move under the finger.
+  test("they come back only after the delay when a tap takes the focus from the box", async ({ page }) => {
+    const stub = await setupWithQuietLines(page);
+    const rest = await heights(page);
+    const good = page.getByLabel("assistant message").last().getByRole("button", { name: "Good answer", exact: true });
+    await textBox(page).tap();
+    await expect.poll(() => heights(page)).toEqual([0, 0]);
+    await stable(page);
+    // Timed in the page, so that the test runner's own delays don't count.
+    await textBox(page).evaluate((box) => {
+      box.addEventListener(
+        "blur",
+        () => {
+          const left = performance.now();
+          window.setTimeout(() => {
+            const lines = [...document.querySelectorAll(".lumogis-steps-aside")];
+            Object.assign(window, {
+              soon: { after: performance.now() - left, heights: lines.map((el) => el.getBoundingClientRect().height) },
+            });
+          }, 100);
+        },
+        { once: true },
+      );
+    });
+
+    await good.tap();
+    const soon = await (await page.waitForFunction(() => (window as { soon?: unknown }).soon)).jsonValue();
+    expect((soon as { after: number }).after).toBeLessThan(300);
+    expect((soon as { heights: number[] }).heights).toEqual([0, 0]);
+    await expect(textBox(page)).not.toBeFocused();
+    await expect(good).toHaveAttribute("aria-pressed", "true");
+    expect(stub.ratingCalls).toHaveLength(1);
+    await page.waitForTimeout(REST_DELAY_MS + 50);
+    await expect.poll(() => heights(page)).toEqual(rest);
+  });
+
+  test("a tap on Send while they are hidden sends exactly one message", async ({ page }) => {
+    await setupWithQuietLines(page);
+    let sent = 0;
+    page.on("request", (r) => {
+      if (r.url().endsWith("/api/v1/chat/completions")) sent += 1;
+    });
+    await textBox(page).click();
+    await textBox(page).fill("And the gutters?");
+    await expect.poll(() => heights(page)).toEqual([0, 0]);
+    await form(page).getByRole("button", { name: "Send", exact: true }).tap();
+    await expect(page.getByText("A temporary answer.").first()).toBeVisible();
+    await page.waitForTimeout(REST_DELAY_MS + 50);
+    expect(sent).toBe(1);
   });
 
   test("the shell is fixed and the tab bar stays put after scrolling a long chat", async ({ page }) => {
@@ -619,6 +747,15 @@ test.describe("LUM-1047 chat on a phone (390)", () => {
 test.describe("LUM-1047 chat on a desktop (1440)", () => {
   test.use({ viewport: { width: 1440, height: 900 } });
   test.skip(!hasSmokeCreds, smokeCredsSkipMessage);
+
+  test("with a mouse and keyboard nothing steps aside while typing", async ({ page }) => {
+    await setupWithQuietLines(page);
+    const rest = await heights(page);
+    await textBox(page).click();
+    await expect.poll(() => heights(page)).toEqual(rest);
+    await expect(page.getByTestId("weekly-online-line")).toBeVisible();
+    await expect(page.getByTestId("privacy-blocked-hint")).toBeVisible();
+  });
 
   test("the composer is two rows and the keyboard hints show", async ({ page }) => {
     await setup(page, { voice: true });

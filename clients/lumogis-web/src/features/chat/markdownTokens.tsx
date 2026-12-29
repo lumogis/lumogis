@@ -8,12 +8,14 @@
 // tracking-pixel fetch); links open only for http(s) and show their host in
 // `title`; headings stay bold paragraphs. An unknown token shows its raw text.
 // The one element not built from the answer's own text is an internal router link to an
-// entry page (LUM-1037): its target comes from an id Core sent, never from the answer.
+// entry page (LUM-1037): its target comes from an id Core sent, never from the answer. A link
+// to exactly the facts page (LUM-1222) is the one internal address an answer's text may open.
 
 import type { ReactNode } from "react";
 import { marked, type Token, type Tokens } from "marked";
 import { Link } from "react-router-dom";
 
+import { FACTS_PATH } from "../../copy/facts";
 import { CodeBlock } from "./CodeBlock";
 import { splitLeafWithLinks, type PlannedLink } from "./entryLinks";
 
@@ -102,6 +104,14 @@ function renderInlineToken(t: Tk, key: string, links?: LinkCtx): ReactNode {
       return <br key={key} />;
     case "link": {
       const href = String(tok.href ?? "");
+      // LUM-1222: Core's own answers point here. A fixed page of this app, so nothing leaves.
+      if (href === FACTS_PATH) {
+        return (
+          <Link key={key} to={FACTS_PATH} className="text-accent-text underline underline-offset-2">
+            {renderInline(tok.tokens, key)}
+          </Link>
+        );
+      }
       return SAFE_LINK.test(href) ? (
         <a
           key={key}

@@ -24,6 +24,9 @@ class TtsModelMissing(SttModelMissing):
     """The engine answered that the configured voice model is not installed."""
 
 
+AudioFormat = Literal["mp3", "wav"]
+
+
 @dataclass(frozen=True)
 class SpokenAudio:
     """One spoken sentence: encoded audio plus its media type."""
@@ -38,5 +41,5 @@ class TextToSpeech(Protocol):
     def ping(self) -> bool:
         """Return True when the backend is reachable (not that a model is installed)."""
 
-    def speak(self, text: str, *, user_id: str) -> SpokenAudio:
-        """Turn ``text`` into audio."""
+    def speak(self, text: str, *, user_id: str, audio_format: AudioFormat = "mp3") -> SpokenAudio:
+        """Turn ``text`` into audio. A fake may answer in its own format."""

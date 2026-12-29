@@ -70,7 +70,7 @@ import { usePhoneAddress } from "../../pwa/install/usePhoneAddress";
 import { formatDateTime } from "../../util/formatTimestamp";
 import type { UserRow } from "../_shared/UserPicker";
 import { downloadBlob } from "../../lib/downloadBlob";
-import { adminResetConsequence, isPhoneKey } from "../me/mcpTokenDisplay";
+import { adminResetConsequence, isBrowserKey, isDeviceKey, isPhoneKey } from "../me/mcpTokenDisplay";
 import { formatLastActive, roleLabel } from "./adminUsersDisplay";
 
 interface UserAdminView extends UserRow {
@@ -263,9 +263,10 @@ export function AdminUsersView(): JSX.Element {
     enabled: Boolean(resetFor),
   });
   const resetActiveTokens = resetTokensQ.isSuccess
-    ? resetTokensQ.data.filter((t) => t.revoked_at == null && !isPhoneKey(t)).length
+    ? resetTokensQ.data.filter((t) => t.revoked_at == null && !isDeviceKey(t)).length
     : null;
   const resetPhoneKeys = resetTokensQ.data?.filter((t) => t.revoked_at == null && isPhoneKey(t)).length ?? 0;
+  const resetBrowserKeys = resetTokensQ.data?.filter((t) => t.revoked_at == null && isBrowserKey(t)).length ?? 0;
 
   const activeAdmins = useMemo(
     () => listQ.data?.filter((u) => u.role === "admin" && !u.disabled) ?? [],
@@ -589,7 +590,7 @@ export function AdminUsersView(): JSX.Element {
     if (confirm.kind === "delete") {
       return {
         title: `Delete ${confirm.user.email}?`,
-        body: "Their account and everything Lumogis holds for them is deleted: documents, chats, notes, mail, entries and connections. They are signed out on every device, their keys for connected AI apps revoked and any invites they sent cancelled. This cannot be undone, so offer them a download first (Export backup). What they shared with the household stays, without their name; you can delete it under Settings → Shared with the household." + speakers,
+        body: "Their account and everything Lumogis holds for them is deleted: documents, chats, notes, mail, entries and connections. They are signed out on every device, their keys for connected AI apps revoked and any invites they sent cancelled. This cannot be undone, so offer them a download first (Export backup). What they shared with the household stays, without their name; you can delete it under Settings → Shared with the household. Facts about them are deleted, shared ones too." + speakers,
         action: "Delete",
         destructive: true,
         run: () => delM.mutate(confirm.user.id),
@@ -797,7 +798,7 @@ export function AdminUsersView(): JSX.Element {
                       </div>
                       <div className="text-xs text-muted-foreground">
                         {status === "Active" ? "Expires" : "Was due to expire"} {formatDateTime(inv.expires_at)}.{" "}
-                        Shared household memory: {inv.role === "admin" || inv.allows_shared ? "yes" : "no"}.
+                        Can see Family: {inv.role === "admin" || inv.allows_shared ? "yes" : "no"}.
                       </div>
                     </div>
                     {status === "Active" ? (
@@ -905,7 +906,7 @@ export function AdminUsersView(): JSX.Element {
             <DialogHeader>
               <DialogTitle>Reset password — {resetFor?.email}</DialogTitle>
               <DialogDescription data-testid="admin-reset-consequence">
-                {resetFor ? adminResetConsequence(resetFor.email, resetActiveTokens, resetPhoneKeys) : null}
+                {resetFor ? adminResetConsequence(resetFor.email, resetActiveTokens, resetPhoneKeys, resetBrowserKeys) : null}
               </DialogDescription>
             </DialogHeader>
             <ErrorAlert error={formErr} />
@@ -1008,13 +1009,13 @@ export function AdminUsersView(): JSX.Element {
                   onCheckedChange={(c) => setInviteAllowsShared(c === true)}
                 />
                 <Label htmlFor="invite-allows-shared" className="font-normal">
-                  Allow access to shared household memory
+                  Can see Family
                 </Label>
               </div>
               <p className="m-0 text-xs text-muted-foreground">
                 {inviteRole === "admin"
-                  ? "Admins always see the shared household memory."
-                  : "When off, this member sees only their own personal memory — shared household items stay hidden (system items remain visible)."}
+                  ? "Admins always see Family."
+                  : "Family is what people here share: documents, chats, notes and the family folder. Without this, this member sees only their own things."}
               </p>
             </div>
             {lastInviteUrl ? (

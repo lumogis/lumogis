@@ -21,6 +21,7 @@ from models.member_instructions import MemberInstructionsPut
 from models.member_instructions import MemberInstructionsResponse
 from ports.metadata_store import PoolExhaustedError
 
+from services import facts
 from services import member_instructions as svc
 
 _log = logging.getLogger(__name__)
@@ -32,12 +33,14 @@ router = APIRouter(
 )
 
 
-def _response(mi: svc.MemberInstructions) -> MemberInstructionsResponse:
+def _response(mi: svc.MemberInstructions, user: UserContext) -> MemberInstructionsResponse:
     return MemberInstructionsResponse(
         about_you=mi.about_you,
         answer_style=mi.answer_style,
         enabled=mi.enabled,
-        active=svc.is_active(mi),
+        use_facts=mi.use_facts,
+        notice_facts=mi.notice_facts,
+        active=svc.is_active(mi) or (mi.use_facts and facts.any_for(user)),
         limits=MemberInstructionsLimits(),
         updated_at=mi.updated_at,
     )
@@ -45,7 +48,7 @@ def _response(mi: svc.MemberInstructions) -> MemberInstructionsResponse:
 
 @router.get("", response_model=MemberInstructionsResponse)
 def get_my_instructions(user: UserContext = Depends(require_user)):
-    return _response(svc.get(user.user_id))
+    return _response(svc.get(user.user_id), user)
 
 
 @router.put(
@@ -58,15 +61,14 @@ def put_my_instructions(
     user: UserContext = Depends(require_user),
 ):
     try:
-        mi = svc.put(
-            user.user_id,
-            about_you=body.about_you,
-            answer_style=body.answer_style,
-            enabled=body.enabled,
-        )
+        given = body.model_dump()
+        if body.use_facts is None and body.about_you is not None and body.enabled is not None:
+            # A page from before LUM-1222 is still open: its one switch meant About you too.
+            given["use_facts"] = body.enabled
+        mi = svc.put(user.user_id, **given)
     except PoolExhaustedError:
         raise  # the app answers 503 + Retry-After (LUM-816): busy, not broken
     except Exception as exc:
         _log.warning("member_instructions update failed exc=%s", type(exc).__name__)
         raise HTTPException(status_code=500, detail="member_instructions_update_failed") from None
-    return _response(mi)
+    return _response(mi, user)

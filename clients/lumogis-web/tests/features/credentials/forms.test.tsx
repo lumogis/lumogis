@@ -86,6 +86,14 @@ describe("NtfyForm", () => {
     expect(input.getAttribute("aria-describedby")).toBe(note.id);
   });
 
+  it("warns at the address what a public server gets to see (LUM-1228)", () => {
+    render(<NtfyForm value={{}} onChange={vi.fn()} />);
+    const input = screen.getByLabelText(/^url/i);
+    const note = screen.getByText(/public server such as ntfy\.sh/i);
+    expect(input.getAttribute("aria-describedby")).toBe(note.id);
+    expect(note).toHaveTextContent(/sender, subject and a short summary of an email, and calendar entries/i);
+  });
+
   it("rejects an invalid topic with an inline error (does not call onChange)", async () => {
     const onChange = vi.fn();
     const u = userEvent.setup();

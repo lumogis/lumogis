@@ -12,7 +12,7 @@ import logging
 
 import pytest
 from tests._task_models_support import CLOUD
-from tests._task_models_support import LLAMA
+from tests._task_models_support import GEMMA
 from tests._task_models_support import install
 
 import config
@@ -67,18 +67,18 @@ def test_retired_env_var_warns_name_not_value(monkeypatch, caplog, var):
 def test_signal_enrichment_ignores_retired_signal_llm_model(monkeypatch):
     install(monkeypatch, models={"claude": dict(CLOUD)}, tasks={})
     monkeypatch.setenv("SIGNAL_LLM_MODEL", "claude")
-    assert task_models.resolve_task_model("signal_enrichment", user_id=None) == "llama"
+    assert task_models.resolve_task_model("signal_enrichment", user_id=None) == "gemma-standard"
 
 
 def test_unknown_task_key_warns(monkeypatch, caplog):
-    install(monkeypatch, tasks={"nope": ["llama"]})
+    install(monkeypatch, tasks={"nope": ["gemma-standard"]})
     assert any("task_config_invalid" in m and "'nope'" in m for m in _boot(caplog))
 
 
 def test_bad_task_value_shape_warns(monkeypatch, caplog):
-    install(monkeypatch, tasks={"session_summary": "llama"})
+    install(monkeypatch, tasks={"session_summary": "gemma-standard"})
     assert any("task_config_invalid" in m and "session_summary" in m for m in _boot(caplog))
-    assert task_models.resolve_task_model("session_summary", user_id="u1") == "llama"
+    assert task_models.resolve_task_model("session_summary", user_id="u1") == "gemma-standard"
 
 
 def test_unsatisfiable_entry_warns(monkeypatch, caplog):
@@ -99,14 +99,16 @@ def test_keyed_entry_on_no_user_task_warns_under_auth(monkeypatch, caplog):
     install(
         monkeypatch,
         models={"claude": dict(CLOUD)},
-        tasks={"signal_enrichment": ["claude", "llama"]},
+        tasks={"signal_enrichment": ["claude", "gemma-standard"]},
     )
     monkeypatch.setenv("AUTH_ENABLED", "true")
     assert any("task_model_needs_user" in m and "claude" in m for m in _boot(caplog))
 
 
 def _keyed_llama(monkeypatch, tasks):
-    install(monkeypatch, models={"llama": dict(LLAMA, api_key_env="SOME_KEY")}, tasks=tasks)
+    install(
+        monkeypatch, models={"gemma-standard": dict(GEMMA, api_key_env="SOME_KEY")}, tasks=tasks
+    )
 
 
 def test_no_keyless_candidate_on_no_user_task_raises_under_auth(monkeypatch):
@@ -164,7 +166,7 @@ def test_dns_failure_at_boot_reads_not_on_box(monkeypatch, caplog):
 def test_unknown_default_under_auth_warns_does_not_refuse(monkeypatch):
     # A models.yaml without `llama` used to warn at boot, not stop it.
     install(monkeypatch, tasks={})
-    monkeypatch.setattr(config, "_models_config", {"qwen": dict(LLAMA)})
+    monkeypatch.setattr(config, "_models_config", {"qwen": dict(GEMMA)})
     monkeypatch.setenv("AUTH_ENABLED", "true")
     config._check_background_model_defaults()
 
@@ -196,7 +198,7 @@ def test_entry_without_context_budget_warns(monkeypatch, caplog):
     install(monkeypatch, tasks={"session_summary": ["qwen"]}, dynamic=dyn)
     assert not any("task_model_no_context_budget" in m for m in _boot(caplog))
     caplog.clear()
-    install(monkeypatch, tasks={"session_summary": ["llama"]})
+    install(monkeypatch, tasks={"session_summary": ["gemma-standard"]})
     assert not any("task_model_no_context_budget" in m for m in _boot(caplog))
 
 
@@ -221,12 +223,12 @@ def test_ollama_unreachable_at_boot_warns_once(monkeypatch, caplog):
 
 
 def test_destructive_task_with_two_entries_warns(monkeypatch, caplog):
-    install(monkeypatch, tasks={"temporal_judge": ["llama", "llama3.2"]})
+    install(monkeypatch, tasks={"temporal_judge": ["gemma-standard", "llama3.2"]})
     assert any("task_config_invalid" in m and "uses only the first" in m for m in _boot(caplog))
 
 
 def test_non_string_item_warns_per_item(monkeypatch, caplog):
-    install(monkeypatch, tasks={"session_summary": ["llama", 3]})
+    install(monkeypatch, tasks={"session_summary": ["gemma-standard", 3]})
     bad = [m for m in _boot(caplog) if "task_config_invalid" in m]
     assert len(bad) == 1 and "item 1" in bad[0]
 

@@ -18,7 +18,9 @@ from ollama_client import _prettify_name
 from services.ollama_pull_jobs import finalize_ollama_pull
 
 import config
+from services import cleaned_question
 from services import default_model as default_model_svc
+from services import routing
 from services import standard_model
 
 _log = logging.getLogger(__name__)
@@ -92,11 +94,6 @@ SUGGESTED_MODELS: tuple[SuggestedModel, ...] = (
         "least 8 GB; 12 GB is better.",
     ),
     SuggestedModel(
-        "llama3.2:3b",
-        2_000_000_000,
-        "Small and quick, but its answers will often be wrong.",
-    ),
-    SuggestedModel(
         "qwen3:4b",
         2_500_000_000,
         "A little larger, and at home in many languages.",
@@ -128,19 +125,29 @@ def _model_label(cfg: dict) -> str:
     return cfg.get("label") or friendly_model_name(cfg.get("model", ""))
 
 
-def build_standard_status(all_models: dict | None = None) -> StandardModelStatus:
-    """The standard model block of the AI models page."""
+def _usable_by(name: str, user_id: str | None) -> bool:
+    if user_id is None:
+        return default_model_svc._safe_is_enabled(name)
+    try:
+        return config.is_model_enabled(name, user_id=user_id)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def build_standard_status(
+    all_models: dict | None = None, *, user_id: str | None = None
+) -> StandardModelStatus:
+    """The standard model block of the AI models page, as ``user_id`` (the admin) sees it."""
     if all_models is None:
         all_models = config.get_all_models_config()
     current = standard_model.current()
     choice = standard_model.choice()
     check = standard_model.computer_check()
-    gemma_tag = all_models.get(standard_model.GEMMA, {}).get("model")
-    small_tag = all_models.get(standard_model.SMALL, {}).get("model")
+    # From models.yaml: the page offers it also while it is not the standard.
+    gemma_tag = config._load_models_yaml().get(standard_model.GEMMA, {}).get("model")
 
     gemma_installed = _installed(gemma_tag)
     reachable = gemma_installed is not None
-    small_installed = _installed(small_tag) if reachable else None
 
     on_card = None
     if reachable and check.graphics_card and gemma_tag:
@@ -151,19 +158,31 @@ def build_standard_status(all_models: dict | None = None) -> StandardModelStatus
     if default in all_models and default != current and config.is_local_config(all_models[default]):
         chat_default_label = _model_label(all_models[default])
 
+    local = chat_local_label = None
+    if current is None:
+        local = routing.resolve_chat_local(user_id or "default", cache={})
+        if local is not None:
+            chat_local_label = _model_label(all_models.get(local, {}))
+
+    has_model = routing.has_chat_model(
+        local,
+        [cfg for name, cfg in all_models.items() if _usable_by(name, user_id)],
+        cleaned_question.online_models(user_id) if user_id else [],
+    )
+
     return StandardModelStatus(
         model_id=current,
-        label=_model_label(all_models.get(current, {})),
+        label=_model_label(all_models.get(current, {})) if current else None,
         source=choice.source if choice else None,
         reason=choice.reason if choice else None,
-        notice=standard_model.notice(is_admin=True, all_models=all_models),
+        notice=standard_model.notice(is_admin=True, has_model=has_model),
         check_reason=check.reason,
         memory_bytes=check.memory_bytes,
         on_card_bytes=on_card,
         card_too_small=on_card is not None and on_card < standard_model.MIN_ON_CARD_BYTES,
         gemma_installed=gemma_installed,
-        small_installed=small_installed,
         chat_default_label=chat_default_label,
+        chat_local_label=chat_local_label,
     )
 
 
@@ -174,7 +193,7 @@ def validate_model_name(name: str) -> str:
     return cleaned
 
 
-def build_ollama_discovery() -> dict[str, Any]:
+def build_ollama_discovery(user_id: str | None = None) -> dict[str, Any]:
     """Return local Ollama models and the public catalog for admin UIs."""
     local = ollama_client.list_local_models()
     catalog = ollama_client.fetch_catalog()
@@ -217,6 +236,10 @@ def build_ollama_discovery() -> dict[str, Any]:
         ollama_model = cfg.get("model", "")
         if config.is_ollama_config(cfg):
             alias_map[ollama_model] = alias
+    # Always named, so Download, Use and Delete work while it is not the standard.
+    gemma_tag = config._load_models_yaml().get(standard_model.GEMMA, {}).get("model")
+    if gemma_tag:
+        alias_map[gemma_tag] = standard_model.GEMMA
 
     default_model = default_model_svc.household_default_model(all_models)
     embedding_model = os.environ.get("EMBEDDING_MODEL", "nomic-embed-text")
@@ -230,7 +253,9 @@ def build_ollama_discovery() -> dict[str, Any]:
         "machine_memory_bytes": total,
         "suggestions": suggestions,
         # The legacy route returns this dict as it is, so it matches v1's without nulls.
-        "standard": build_standard_status(all_models).model_dump(exclude_none=True),
+        "standard": build_standard_status(all_models, user_id=user_id).model_dump(
+            exclude_none=True
+        ),
     }
 
 

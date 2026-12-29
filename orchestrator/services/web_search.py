@@ -73,6 +73,7 @@ LABEL_OFF = "Web search is off"
 LABEL_PRIVACY = "Web search is off at your privacy level"
 LABEL_RATE = "Too many web searches; try again in a minute"
 LABEL_BUSY = "Could not search the web: this computer was busy"
+LABEL_NO_MODEL = "Could not search the web: no model here to write the search words"
 LABEL_NO_ANSWER = "Could not search the web: web search did not answer"
 LABEL_ENGINES = "Search engines did not answer"
 LABEL_PRIVATE = "Did not search: the search words looked private"
@@ -85,6 +86,7 @@ STEP_LABELS = frozenset(
         LABEL_PRIVACY,
         LABEL_RATE,
         LABEL_BUSY,
+        LABEL_NO_MODEL,
         LABEL_NO_ANSWER,
         LABEL_ENGINES,
         LABEL_PRIVATE,
@@ -171,25 +173,30 @@ def _clean_query(raw: str) -> str | None:
     return None
 
 
-def write_query(typed: str, *, user_id: str, turn_model: str | None = None) -> str | None:
+def _writer_model(user_id: str, turn_model: str | None) -> str | None:
+    """The model on this computer that writes the search words, or ``None``."""
+    if turn_model:
+        try:
+            if task_models.is_on_box_local(turn_model):
+                return turn_model
+        except Exception:  # noqa: BLE001 - an unknown alias falls to the task model
+            pass
+    task_model = task_models.resolve_task_model("web_query", user_id=user_id)
+    return privacy_mode.resolve_job_model(task_model, user_id)
+
+
+def write_query(
+    typed: str, *, user_id: str, turn_model: str | None = None, writer: str | None = None
+) -> str | None:
     """A short search query written on this computer from the message sent this time.
 
     The only input is that message (never history, answers, documents or memory). ``None``
     when no on-box model is available, the writer is busy or late, or it wrote nothing.
-    Never raises.
+    Never raises. ``writer`` is the model when the caller has resolved it already.
     """
     outcome = "no_model"
     try:
-        model: str | None = None
-        if turn_model:
-            try:
-                if task_models.is_on_box_local(turn_model):
-                    model = turn_model
-            except Exception:  # noqa: BLE001 - an unknown alias falls to the task model
-                model = None
-        if model is None:
-            task_model = task_models.resolve_task_model("web_query", user_id=user_id)
-            model = privacy_mode.resolve_job_model(task_model, user_id)
+        model = writer or _writer_model(user_id, turn_model)
         if model is None:
             _log.info("web_search query_failed outcome=%s", outcome)
             return None
@@ -305,7 +312,11 @@ def _run(question: str, *, user_id: str, turn_model: str | None) -> WebSearchOut
     if not provider.healthy():
         _log.info("web_search provider_unhealthy")
         return _not_run(LABEL_NO_ANSWER)
-    query = write_query(question, user_id=user_id, turn_model=turn_model)
+    writer = _writer_model(user_id, turn_model)  # ``run`` catches a failed lookup
+    if writer is None:
+        _log.info("web_search query_failed outcome=no_model")
+        return _not_run(LABEL_NO_MODEL)
+    query = write_query(question, user_id=user_id, writer=writer)
     if query is None:
         return _not_run(LABEL_BUSY)
     if query_looks_private(query):

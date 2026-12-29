@@ -33,6 +33,7 @@ FRIGATE = "frigate"
 KINDS = (HOMEASSISTANT, FRIGATE)
 AVAILABLE_TTL_SEC = 30.0
 URL_CHECK_BUDGET_SEC = 5.0
+SPEECH_KEY = "house.homeassistant.speech"
 
 
 @dataclass(frozen=True)
@@ -70,6 +71,18 @@ def set_enabled(kind: str, on: bool) -> None:
 def forget_enabled(kind: str) -> None:
     """A removed connection forgets its switch, so a later re-add starts on (D11)."""
     settings_store.put_settings(config.get_metadata_store(), {_key(kind): ""})
+
+
+def speech_enabled() -> bool:
+    """Off unless the stored value is exactly ``"true"``: recordings go nowhere unasked."""
+    return settings_store.get_setting(SPEECH_KEY, config.get_metadata_store()) == "true"
+
+
+def set_speech_enabled(on: bool) -> None:
+    settings_store.put_settings(
+        config.get_metadata_store(), {SPEECH_KEY: "true" if on else "false"}
+    )
+    clear_cache()
 
 
 # --- caches ----------------------------------------------------------------------------

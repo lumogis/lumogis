@@ -15,9 +15,11 @@ import ast
 import hashlib
 import importlib.util
 import json
+import os
 import socket
 import subprocess
 import sys
+import time
 from email.parser import BytesParser
 from email.policy import HTTP
 from pathlib import Path
@@ -27,6 +29,7 @@ import pytest
 _ROOT = Path(__file__).resolve().parent.parent.parent
 _SCRIPT = _ROOT / "scripts" / "release" / "smoke" / "release_smoke.py"
 _FAKES = Path(__file__).with_name("_release_smoke_fakes.py")
+_STANDIN = _SCRIPT.with_name("standin_ollama.py")
 
 
 def _load(name: str, path: Path):
@@ -142,7 +145,9 @@ class World:
         self.speak_status = 200
         self.jobs = ["queued", "embedding", "done"]
         self.job_stage_failed = False
-        self.chat_model = "llama3.2:3b"
+        self.chat_model = "gemma-standard"
+        # A runner has no card: what setup says before the first account.
+        self.no_local_model = "no_card"
         self.expired: set[str] = set()
         self.scenario: dict = {
             "services": list(SERVICES),
@@ -154,11 +159,6 @@ class World:
             },
             "repo_digests": {},
             "rules": [
-                {
-                    "cmd": "docker",
-                    "has": ["exec", "ollama", "list"],
-                    "stdout": "llama3.2:3b  abc\n",
-                },
                 {
                     "cmd": "docker",
                     "has": ["exec", "stack-control", "{{.Client.APIVersion}}"],
@@ -247,6 +247,9 @@ class World:
     def argvs(self, cmd: str = "docker") -> list[list[str]]:
         return [c["argv"] for c in self.calls() if c["cmd"] == cmd]
 
+    def stood_in(self) -> bool:
+        return (self.work / "docker-compose.override.yml").exists()
+
     def auth_ok(self, req) -> bool:
         tok = req["auth"].replace("Bearer ", "")
         return tok not in self.expired
@@ -262,7 +265,13 @@ class World:
 
             return wrapped
 
-        r[("GET", "/api/v1/setup/status")] = lambda q: (200, {"needs_setup": not self.claimed})
+        r[("GET", "/api/v1/setup/status")] = lambda q: (
+            200,
+            {
+                "needs_setup": not self.claimed,
+                "no_local_model": None if self.claimed else self.no_local_model,
+            },
+        )
 
         def claim(q):
             body = json.loads(q["body"])
@@ -344,16 +353,29 @@ class World:
         r[("GET", "/api/v1/me/privacy-mode")] = authed(
             lambda q: (200, {"privacy_effective": "local_only"})
         )
-        r[("POST", "/api/v1/chat/completions")] = authed(
-            lambda q: (
-                200,
-                {
-                    "id": "c",
-                    "model": self.chat_model,
-                    "message": {"role": "assistant", "content": "ready"},
-                },
-            )
-        )
+
+        def models(q):
+            gemma = {
+                "id": "gemma-standard",
+                "is_local": True,
+                "enabled": True,
+                "provider": "ollama",
+            }
+            auto = {"id": "auto", "is_local": False, "enabled": False, "provider": "lumogis"}
+            if self.stood_in():
+                return 200, {"models": [gemma], "model_notice": None}
+            return 200, {"models": [auto], "model_notice": "none"}
+
+        r[("GET", "/api/v1/models")] = authed(models)
+
+        def chat(q):
+            # Core's Auto with no local model and no online one (routes/api_v1/chat.py).
+            if json.loads(q["body"])["model"] == "auto" and not self.stood_in():
+                return 503, {"detail": {"error": "no_local_model"}}
+            answer = {"role": "assistant", "content": "ready"}
+            return 200, {"id": "c", "model": self.chat_model, "message": answer}
+
+        r[("POST", "/api/v1/chat/completions")] = authed(chat)
 
         def transcribe(q):
             body = q["body"]
@@ -377,7 +399,12 @@ class World:
 
         r[("POST", "/settings/restart")] = authed(restart)
 
-    def ctx(self, suite: str = "install", expect: str = "stt,signin,graph-switch,gpu-file", **kw):
+    def ctx(
+        self,
+        suite: str = "install",
+        expect: str = "stt,signin,graph-switch,gpu-file,no-small-model",
+        **kw,
+    ):
         return smoke.Ctx(
             suite=suite,
             arch="amd64",
@@ -789,7 +816,7 @@ def test_egress_check_fails_on_counted_connection_during_chat(world):
     assert res["MS-005"]["result"] == "fail" and "outbound" in res["MS-005"]["detail"]
 
 
-def test_egress_check_passes_with_local_model_and_zero_counter(world):
+def test_egress_check_passes_without_a_model_and_zero_counter(world):
     res = run_install(world)
     assert res["MS-005"]["result"] == "pass"
     paths = world.core.paths()
@@ -862,7 +889,7 @@ def test_egress_window_relogs_before_not_during(world, fake_time):
     ctx.run("MS-001", lambda: smoke.fresh_install(ctx))
     ctx.run("SETUP-CLAIM", lambda: smoke.claim_admin(ctx))
     fake_time.sleep(660)  # the token is now older than 10 minutes
-    ctx.run("MS-005", lambda: smoke.egress_guarded_chat(ctx))
+    ctx.run("MS-005", lambda: smoke.no_model_chat(ctx))
     assert results(world)["MS-005"]["result"] == "pass"
     paths = world.core.paths()
     assert paths.index("/api/v1/auth/login") < paths.index("/api/v1/chat/completions")
@@ -1167,6 +1194,28 @@ def test_graph_enable_409_needs_confirmation_fails(tmp_path, monkeypatch):
         ctx = started_graph_ctx(w)
         with pytest.raises(smoke.CheckFailed, match="needs_confirmation"):
             smoke.graph_on(ctx)
+    finally:
+        w.close()
+
+
+def test_graph_enable_refusal_names_the_block(tmp_path, monkeypatch):
+    w = graph_world(tmp_path, monkeypatch)
+    try:
+        graph_routes(w, enable=(409, {"detail": "blocked", "block": "env_unwritable"}))
+        ctx = started_graph_ctx(w)
+        with pytest.raises(smoke.CheckFailed, match="env_unwritable"):
+            smoke.graph_on(ctx)
+    finally:
+        w.close()
+
+
+def test_graph_backup_reads_the_graph_the_service_writes(tmp_path, monkeypatch):
+    w = graph_world(tmp_path, monkeypatch)
+    try:
+        ctx = started_graph_ctx(w)
+        smoke.graph_backup(ctx)
+        queried = {a[a.index("GRAPH.QUERY") + 1] for a in w.argvs() if "GRAPH.QUERY" in a}
+        assert queried == {"personal"}
     finally:
         w.close()
 
@@ -1725,16 +1774,106 @@ def test_going_back_doc_matches_the_smoke_steps():
         assert sentence in section, sentence
 
 
-def test_graph_suite_keeps_the_chat_model_and_waits_for_it(tmp_path, monkeypatch):
+def test_graph_suite_stands_in_for_the_model_and_waits_for_it(tmp_path, monkeypatch):
     """Entity extraction calls the chat model (0.14.0-rc.2 smoke: Ollama 404, no entities)."""
     w = graph_world(tmp_path, monkeypatch)
     try:
         ctx = started_graph_ctx(w)
-        assert "OLLAMA_EXTRA_MODELS" not in smoke.read_env(w.work / ".env")
+        env = smoke.read_env(w.work / ".env")
+        assert env["OLLAMA_URL"] == "http://standin-ollama:11434"
+        assert env["OLLAMA_EXTRA_MODELS"] == "gemma4:12b-it-qat"
+        assert (w.work / "standin_ollama.py").read_bytes() == _STANDIN.read_bytes()
         smoke.graph_entities(ctx)
-        assert any("ollama" in a and "list" in a for a in w.argvs())
+        assert "/api/v1/models" in w.core.paths()
     finally:
         w.close()
+
+
+def test_standin_override_is_merged_by_compose_without_a_compose_file_line(tmp_path):
+    """The graph switch must keep it: stack-control reads ``docker-compose.override.yml``
+    only while ``.env`` names no other ``COMPOSE_FILE``, which the release file does not."""
+    import yaml
+
+    doc = yaml.safe_load(smoke.standin_override("img:1"))
+    service = doc["services"]["standin-ollama"]
+    assert service["image"] == "img:1"
+    assert service["entrypoint"] == ["python", "/standin_ollama.py"]
+    assert service["volumes"] == ["./standin_ollama.py:/standin_ollama.py:ro"]
+    assert service["healthcheck"]["test"][:2] == ["CMD", "python"]
+    assert "ports" not in service
+    assert "standin-ollama" in doc["services"]["orchestrator"]["depends_on"]
+    example = (_ROOT / "docker/release/example.env").read_text().splitlines()
+    assert not [ln for ln in example if ln.startswith("COMPOSE_FILE=")]
+
+
+def test_no_shipped_compose_file_has_the_standin():
+    for path in [*_ROOT.glob("docker-compose*"), *(_ROOT / "docker").rglob("*.yml")]:
+        assert "standin" not in path.read_text(encoding="utf-8").lower(), path.name
+
+
+def test_graph_suite_checks_egress_on_the_standard_model(tmp_path, monkeypatch):
+    w = graph_world(tmp_path, monkeypatch)
+    try:
+        smoke.suite_graph(w.ctx("graph"))
+        res = results(w)
+        assert res["MS-005"]["result"] == "pass", res["MS-005"]["detail"]
+        assert "gemma-standard" in res["MS-005"]["detail"]
+        chat = next(r for r in w.core.requests if r["path"] == "/api/v1/chat/completions")
+        assert json.loads(chat["body"])["model"] == "gemma-standard"
+    finally:
+        w.close()
+
+
+def test_graph_egress_check_refuses_another_model(tmp_path, monkeypatch):
+    w = graph_world(tmp_path, monkeypatch)
+    try:
+        w.chat_model = "claude"
+        smoke.suite_graph(w.ctx("graph"))
+        assert "not the local model" in results(w)["MS-005"]["detail"]
+    finally:
+        w.close()
+
+
+def test_setup_must_say_why_before_the_first_account(world):
+    world.no_local_model = None  # Core's real shape when a model was chosen
+    res = run_install(world)
+    assert res["SETUP-CLAIM"]["result"] == "fail"
+    assert "no_local_model=None" in res["SETUP-CLAIM"]["detail"]
+    assert ("POST", "/api/v1/setup/claim") not in [
+        (r["method"], r["path"]) for r in world.core.requests
+    ]
+
+
+@pytest.mark.parametrize(
+    "path, answer, says",
+    [
+        # Auto answered although there is no local model: it went online.
+        (
+            ("POST", "/api/v1/chat/completions"),
+            (200, {"model": "claude", "message": {"content": "ready"}}),
+            "not 503 no_local_model",
+        ),
+        (
+            ("POST", "/api/v1/chat/completions"),
+            (503, {"detail": {"error": "local_ai_unreachable"}}),
+            "not 503 no_local_model",
+        ),
+        (
+            ("GET", "/api/v1/models"),
+            (200, {"models": [{"id": "auto", "enabled": True}], "model_notice": "none"}),
+            "offers auto",
+        ),
+        (
+            ("GET", "/api/v1/models"),
+            (200, {"models": [], "model_notice": None}),
+            "model_notice",
+        ),
+    ],
+)
+def test_install_without_a_model_must_say_so(world, path, answer, says):
+    world.core.routes[path] = lambda q: answer
+    res = run_install(world)
+    assert res["MS-005"]["result"] == "fail" and says in res["MS-005"]["detail"]
 
 
 # --- wait_models_ready (LUM-1009) -------------------------------------------------
@@ -2002,7 +2141,7 @@ def _own_returns(fn: ast.FunctionDef) -> list[ast.Return]:
 
 def test_every_ctx_wait_predicate_explains_itself():
     preds = _wait_predicates()
-    assert len(preds) == 16  # the text cleaner's two (LUM-1128) are the last
+    assert len(preds) == 17  # graph_backup's wait for nodes is one of them
     for name, fn in preds:
         returns = _own_returns(fn)
         for r in returns:
@@ -2479,3 +2618,164 @@ def test_websearch_off_waits_for_off(tmp_path, monkeypatch):
         assert smoke.websearch_off(ctx) == "web search off; services healthy"
     finally:
         w.close()
+
+
+# ---- the stand-in for Ollama (standin_ollama.py), run as the process it is
+
+standin = _load("standin_ollama", _STANDIN)
+
+
+class _Upstream:
+    """The real Ollama's shapes for what the stand-in passes on."""
+
+    def __init__(self) -> None:
+        self.core = fakes.FakeCore()
+        embed = {"model": "nomic-embed-text:latest", "embeddings": [[0.5, 0.25]]}
+        llama = {"name": "qwen3:8b", "model": "qwen3:8b"}
+        routes = self.core.routes
+        routes[("GET", "/api/version")] = lambda q: (200, {"version": "0.40.25"})
+        routes[("GET", "/api/tags")] = lambda q: (200, {"models": [llama]})
+        routes[("GET", "/api/ps")] = lambda q: (200, {"models": []})
+        routes[("POST", "/api/embed")] = lambda q: (200, embed)
+        # Ollama 404s a model it does not have; Gemma must never reach this.
+        routes[("POST", "/api/show")] = lambda q: (404, {"error": "model not found"})
+
+    def bodies(self, path: str) -> list[dict]:
+        return [json.loads(r["body"]) for r in self.core.requests if r["path"] == path]
+
+
+@pytest.fixture
+def standin_url(monkeypatch):
+    import ollama_client
+
+    upstream = _Upstream()
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    # Keep the runner's environment: a CI-installed Python needs LD_LIBRARY_PATH to start.
+    env = {**os.environ, "STANDIN_PORT": str(port), "STANDIN_UPSTREAM": upstream.core.url}
+    proc = subprocess.Popen([sys.executable, str(_STANDIN)], env=env)
+    url = f"http://127.0.0.1:{port}"
+    try:
+        for _ in range(200):
+            with socket.socket() as s:
+                if s.connect_ex(("127.0.0.1", port)) == 0:
+                    break
+            assert proc.poll() is None, "the stand-in did not start"
+            time.sleep(0.05)
+        monkeypatch.setattr(ollama_client, "_OLLAMA_URL", url)
+        ollama_client.clear_capabilities_cache()
+        yield url, upstream
+    finally:
+        proc.terminate()
+        proc.wait(10)
+        upstream.core.close()
+        ollama_client.clear_capabilities_cache()
+
+
+def test_the_standins_tag_is_the_standard_models():
+    import yaml
+
+    models = yaml.safe_load((_ROOT / "config/models.yaml").read_text())["models"]
+    assert models[smoke.STANDIN_MODEL]["model"] == standin.GEMMA_TAG
+    assert smoke.STANDIN_ENV["OLLAMA_EXTRA_MODELS"] == standin.GEMMA_TAG
+
+
+def test_standin_lists_shows_pulls_and_warms_gemma_for_core(standin_url):
+    import ollama_client
+
+    url, upstream = standin_url
+    names = [m["name"] for m in ollama_client.installed_models()]
+    assert names == ["qwen3:8b", standin.GEMMA_TAG]
+    assert ollama_client.model_present(standin.GEMMA_TAG) is True
+    assert ollama_client.show_capabilities(standin.GEMMA_TAG) >= {"completion", "tools"}
+    ollama_client.pull_model(standin.GEMMA_TAG)
+    steps = list(ollama_client.iter_pull_progress(standin.GEMMA_TAG))
+    assert [s["status"] for s in steps] == ["success"]
+    ollama_client.warm_up(standin.GEMMA_TAG, f"{url}/v1")
+    assert ollama_client.loaded_vram_bytes(standin.GEMMA_TAG) > 4 << 30
+    assert ollama_client.is_loaded(standin.GEMMA_TAG, f"{url}/v1")
+    # None of the Gemma calls reached Ollama: a passed-on show would start the download.
+    assert upstream.bodies("/api/show") == []
+    assert "/api/pull" not in upstream.core.paths() and "/api/chat" not in upstream.core.paths()
+
+
+def test_standin_passes_everything_else_on(standin_url):
+    import httpx
+    import ollama_client
+
+    url, upstream = standin_url
+    body = {"model": "nomic-embed-text", "input": ["a"]}
+    r = httpx.post(f"{url}/api/embed", json=body)
+    assert r.json()["embeddings"] == [[0.5, 0.25]]
+    assert upstream.bodies("/api/embed") == [body]
+    assert ollama_client.model_present("qwen3:8b") is False  # Ollama's own 404
+    assert httpx.get(f"{url}/api/version").json() == {"version": "0.40.25"}
+
+
+def test_standin_says_so_when_ollama_is_away(standin_url):
+    import httpx
+    import ollama_client
+
+    url, upstream = standin_url
+    upstream.core.close()
+    with pytest.raises(httpx.HTTPStatusError):
+        ollama_client.installed_models()
+    assert httpx.post(f"{url}/api/embed", json={"model": "x"}).status_code == 502
+
+
+def test_standin_answers_the_real_openai_adapter(standin_url):
+    from adapters.openai_llm import OpenAILLM
+
+    url, _ = standin_url
+    llm = OpenAILLM(model=standin.GEMMA_TAG, base_url=f"{url}/v1", is_ollama=True)
+    ask = [{"role": "user", "content": "Reply with the single word: ready " * 200}]
+    reply = llm.chat(ask)
+    assert (reply.text, reply.stop_reason, reply.tool_calls) == ("ready", "stop", [])
+    events = list(llm.chat_stream(ask))
+    assert "".join(e.content for e in events if e.type == "text") == "ready"
+    assert events[-1].type == "end"
+
+
+def test_standin_gives_core_the_entities_of_the_fixture(standin_url, monkeypatch):
+    """Core's own extraction and quality gate, so GRAPH-ENTITIES has something to store."""
+    from adapters.openai_llm import OpenAILLM
+
+    import config
+    from services import entities
+    from services import entity_quality
+
+    url, _ = standin_url
+    llm = OpenAILLM(model=standin.GEMMA_TAG, base_url=f"{url}/v1", is_ollama=True)
+    monkeypatch.setattr(entities, "entity_extraction_model", lambda user_id: "gemma-standard")
+    monkeypatch.setattr(config, "get_llm_provider", lambda *a, **k: llm)
+    text = (_SCRIPT.parent / "fixtures" / "smoke-document.txt").read_text()
+    found = entities.extract_entities(text, user_id="default", strict=True)
+    assert [e.name for e in found] == [e["name"] for e in standin.ENTITIES]
+    assert all(e.name in text for e in found)
+    kept, discarded = entity_quality.score_and_filter_entities(found, "default")
+    assert (len(kept), discarded) == (len(found), 0)
+
+
+def test_a_release_with_the_small_model_can_still_be_rehearsed(world):
+    """A published 0.18.x has a chat model on a runner: neither check applies to it."""
+    world.no_local_model = None
+    smoke.suite_install(world.ctx(expect="signin"))
+    res = results(world)
+    assert res["SETUP-CLAIM"]["result"] == "pass", res["SETUP-CLAIM"]["detail"]
+    assert res["MS-005"]["result"] == "na", res["MS-005"]["detail"]
+
+
+def test_the_release_workflows_expect_no_small_model():
+    root = _SCRIPT.parents[3] / ".github" / "workflows"
+    for name, times in (("release-assets.yml", 1), ("release-smoke.yml", 2)):
+        text = (root / name).read_text(encoding="utf-8")
+        assert text.count("stt,signin,graph-switch,gpu-file,no-small-model") == times, name
+    assert (
+        "no-small-model"
+        in smoke.build_parser()
+        .parse_args(
+            ["install", "--files-dir", "f", "--version", "1.0.0", "--arch", "amd64", "--out", "o"]
+        )
+        .expect
+    )

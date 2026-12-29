@@ -311,6 +311,29 @@ describe("MeNotificationsView", () => {
     await waitFor(() => expect(patched).toBe(true));
   });
 
+  it("LUM-950: the morning message has its own name", async () => {
+    const withMorning = { ...samplePrefs, types: [{ ...weeklyRow, notification_type: "signal_morning_brief" }] };
+    const fetchImpl = vi.fn(async (input: RequestInfo) => {
+      const u = String(input);
+      if (u.includes("/api/v1/auth/me")) return jsonResponse(200, user);
+      if (u.includes("/api/v1/me/notification-preferences")) return jsonResponse(200, withMorning);
+      if (u.includes("/api/v1/notifications/vapid-public-key")) {
+        return jsonResponse(503, { detail: { error: "webpush_not_configured" } });
+      }
+      if (/\/api\/v1\/notifications\/subscriptions$/.test(u)) return jsonResponse(200, { subscriptions: [] });
+      if (u.includes("/api/v1/me/notifications")) return jsonResponse(200, samplePayload);
+      return jsonResponse(404, {});
+    });
+    const store = new AccessTokenStore();
+    const client = new ApiClient({ tokens: store, fetchImpl: fetchImpl as unknown as typeof fetch });
+    render(
+      <AuthProvider client={client} tokens={store} skipRefreshOnMount>
+        <MeNotificationsView />
+      </AuthProvider>,
+    );
+    expect(await screen.findByRole("checkbox", { name: "Morning message — Browser" })).toBeInTheDocument();
+  });
+
   it("LUM-1038: the weekly line has a plain label and a fixed ntfy cell", async () => {
     const withWeekly = { ...samplePrefs, types: [...samplePrefs.types, weeklyRow] };
     const fetchImpl = vi.fn(async (input: RequestInfo) => {

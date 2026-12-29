@@ -1,7 +1,7 @@
 # ADR-298: Chat tools — message tree, fork, export, pin and temporary chat
 **Status:** Finalised
 **Created:** 2026-11-25
-**Last updated:** 2026-12-25 (amended)
+**Last updated:** 2026-12-27 (amended)
 **Decided by:** claude-opus-5-5 (exploration (LUM-1014)); revised in plan review (round 1); finalised by verification
 **Linear:** LUM-1014
 **Builds on:** ADR 281 (chats saved on the server), ADR 287 (chat basics, `replaces_message_id`), ADR 291 (chat attachments), ADR 297 (thinking and steps), ADR 242 (sign-out wipe)
@@ -137,3 +137,4 @@ Constraints:
 - 2026-11-25: Finalised by verification — implementation confirmed the decision. Corrected: fork copies the named answer's own ancestors (not the shown path); readers listed as detail, transcript, attachment context, continue seed and export (share is LUM-594); added the empty-answer rule as built, attachment copies on replace, the purge lock, the pin cap at write and the rollback evidence.
 - 2026-12-07: References reworded for the public tree (no change to the decision).
 - 2026-12-25: Amended. In a temporary chat a model error is a failed answer: its sentence is never the answer's text and never sent back as history, and a failed edit or regenerate without answer text puts the earlier messages back, unless a write step already ran (LUM-1188). The same day: Stop before any answer text keeps the turn too when a write step ran.
+- 2026-12-27: Amended. A temporary chat also keeps a turn whose action was announced and never reported back (Stop, a timeout or a lost connection while it ran), with the note that an action may already have run. A model error on a turn that stays shows once, on the turn (LUM-1191).

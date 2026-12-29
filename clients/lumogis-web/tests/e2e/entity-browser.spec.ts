@@ -558,6 +558,7 @@ async function mockShell(page: Page, graphOn: boolean): Promise<void> {
       online_ai_allowed: false,
       knowledge_graph_on: graphOn,
       web_search_available: false,
+      calendar_on: false,
       feeds_on: false,
       paperless_on: false,
       mailbox_count: 0,

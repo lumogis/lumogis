@@ -80,39 +80,51 @@ _log = logging.getLogger(__name__)
 
 # The models that run come from the ``temporal_extract`` / ``temporal_judge``
 # tasks (``services/task_models.py``, LUM-877). Extraction fails safe → the
-# small/fast local tier (code default ``llama``).
+# home's standard local model.
 
 # Judgment: destructive-if-wrong → the eval-reference judge class
 # (checkpoint decision a). The eval report records the exact reference model;
 # precision measured on it does NOT transfer to a different judge. A separate
 # concept from "the model that runs": it equals ``TASKS["temporal_judge"].default``
 # (a test holds them equal); change both together.
-# LUM-927: the reference is the static ``llama`` entry of config/models.yaml, the
-# model a standard install pulls (OLLAMA_EXTRA_MODELS). The ADR 151 live eval has
+# LUM-927: the reference is the static ``gemma-standard`` entry of config/models.yaml,
+# the standard local model. The ADR 151 live eval has
 # not been run on it yet, so this is a deployment pin, not a measured pass.
 # ``apply_or_propose`` enforces the pin: verdicts from any other judge are
 # proposed, never applied, whatever LUMOGIS_TEMPORAL_AUTO_APPLY says.
-TEMPORAL_JUDGE_REFERENCE_MODEL = "llama"
+TEMPORAL_JUDGE_REFERENCE_MODEL = "gemma-standard"
 
 # The Ollama tag the reference alias names on a standard install. The pin
-# compares this tag, not the alias: an operator who repoints ``llama`` at other
+# compares this tag, not the alias: an operator who repoints ``gemma-standard`` at other
 # weights is no longer on the reference, and one who reaches the same tag under
-# another alias still is. A test holds it equal to config/models.yaml and to the
-# default OLLAMA_EXTRA_MODELS pull.
-TEMPORAL_JUDGE_REFERENCE_TAG = "llama3.2:3b"
+# another alias still is. A test holds it equal to config/models.yaml.
+TEMPORAL_JUDGE_REFERENCE_TAG = "gemma4:12b-it-qat"
 
 # Stable reason code logged when the pin downgrades auto-apply to proposals.
 JUDGE_NOT_REFERENCE = "judge_not_reference"
 
 
-def _extract_model(user_id: str | None = None) -> str:
+def _extract_model(user_id: str | None = None) -> str | None:
     return task_models.resolve_task_model("temporal_extract", user_id=user_id)
 
 
-def _judge_model(user_id: str | None = None) -> str:
+def _judge_model(user_id: str | None = None) -> str | None:
     # Destructive task: the first listed entry or the code default, never a
     # fall-through down the list.
     return task_models.resolve_task_model("temporal_judge", user_id=user_id)
+
+
+def _models(user_id: str | None) -> tuple[bool, str | None]:
+    """``(ready, judge)``. Not ready: no model for a stage, so episodes wait unstamped.
+
+    A resolution error is ready with no judge: the run records it as a judge failure.
+    """
+    try:
+        judge = _judge_model(user_id)
+        return judge is not None and _extract_model(user_id) is not None, judge
+    except Exception:  # noqa: BLE001 — same fail-open contract as the judge call
+        _log.warning("temporal: judge model resolution failed — no action taken")
+        return True, None
 
 
 def is_reference_judge(model: str | None) -> bool:
@@ -893,6 +905,10 @@ def on_episode_temporal_check(
     del _kw
     if not features.is_enabled("TEMPORAL_KG"):
         return None
+    # Resolved once: the model that judges is the model the ADR 151 pin checks.
+    ready, judge_model = _models(user_id)
+    if not ready:
+        return None
     with _inflight_lock:
         if evidence_id in _inflight:
             return None
@@ -912,6 +928,7 @@ def on_episode_temporal_check(
             evidence_type=evidence_type,
             user_id=user_id,
             reference_time=reference_time,
+            judge_model=judge_model,
         )
     except Exception:
         # Deliberately unstamped: the sweep retries the episode end-to-end.
@@ -928,6 +945,7 @@ def _run_episode_check(
     evidence_type: str,
     user_id: str,
     reference_time: datetime | None,
+    judge_model: str | None,
 ) -> TemporalCheckResult | None:
     gs = config.get_graph_store()
     if gs is None:
@@ -1004,14 +1022,6 @@ def _run_episode_check(
     if not candidates:
         return _finish(extract_status, extracted_valid_at=valid_at, candidates=0)
 
-    # Resolve the judge once: the model that judges is the model the ADR 151 pin
-    # in ``apply_or_propose`` checks. A resolution error is a judge failure, as it
-    # was when ``judge_contradictions`` resolved inside its own try.
-    try:
-        judge_model = _judge_model(user_id)
-    except Exception:  # noqa: BLE001 — same fail-open contract as the judge call
-        _log.warning("temporal: judge model resolution failed — no action taken")
-        judge_model = None
     verdicts = (
         judge_contradictions(text, candidates, user_id, ref, model=judge_model)
         if judge_model is not None
@@ -1100,6 +1110,8 @@ def run_temporal_sweep(batch: int = _SWEEP_BATCH) -> int:
         return 0
     gs = config.get_graph_store()
     if gs is None:
+        return 0
+    if not _models(None)[0]:
         return 0
     found: list[tuple[str, str, str, str]] = []  # (ts, eid, etype, uid)
     for label, etype in sorted(_LABEL_TO_EVIDENCE_TYPE.items()):

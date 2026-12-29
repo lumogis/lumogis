@@ -17,19 +17,21 @@ resolve_model_for_request in routes/api_v1/chat_followups.py.
 from __future__ import annotations
 
 import logging
-import os
 import re
 import threading
 import time
 from dataclasses import dataclass
 
-import httpx
+import ollama_client
 from models.llm import LLMEvent
 from models.structured_tasks import FollowUpsReply
 from ports.llm_provider import LLMProvider
+from services.house import list_commands
 from services.llm_json import parse_json_list
 
 import config
+from services import chat_actions
+from services import market_chat
 from services import structured_output
 
 _log = logging.getLogger(__name__)
@@ -100,7 +102,12 @@ def _unquote(text: str) -> str:
 
 
 def clean_suggestions(items: list, question: str) -> list[str]:
-    """Keep at most three short, plain, distinct questions; drop anything link-like."""
+    """Keep at most three short, plain, distinct questions; drop anything link-like.
+
+    A suggestion that is itself a list command, a price check or a request to prepare something is
+    dropped too: a tap would send words a model wrote, perhaps from a mail, as the member's own
+    request (ADR 431, 441, 442).
+    """
     out: list[str] = []
     seen = {_key(question)}
     for item in items:
@@ -112,6 +119,10 @@ def clean_suggestions(items: list, question: str) -> list[str]:
         if any(tok in text for tok in _MARKDOWN_TOKENS) or text.startswith("#"):
             continue
         if _URL.search(text) or _EMAIL.search(text):
+            continue
+        if list_commands.parse(text) is not None or market_chat.parse(text) is not None:
+            continue
+        if chat_actions.may_be_request(text):  # a tap would prepare a card (ADR 442)
             continue
         if not (MIN_LEN <= len(text) <= MAX_LEN):
             continue
@@ -225,10 +236,6 @@ _SLOW_CACHE: dict[str, tuple[float, bool]] = {}
 _SLOW_LOCK = threading.Lock()
 
 
-def _ollama_tag(name: str) -> str:
-    return name if ":" in name.rsplit("/", 1)[-1] else f"{name}:latest"
-
-
 def _cpu_bound_now(model: str) -> bool:
     try:
         cfg = config.get_model_config(model)
@@ -237,31 +244,15 @@ def _cpu_bound_now(model: str) -> bool:
     ollama_id = str(cfg.get("model") or "")
     if not ollama_id:
         return False
-    # Ask the Ollama that serves this model (its base_url without /v1), else OLLAMA_URL.
-    base = str(cfg.get("base_url") or "").rstrip("/")
-    if base.endswith("/v1"):
-        base = base[: -len("/v1")]
-    url = base or os.environ.get("OLLAMA_URL", "http://ollama:11434").rstrip("/")
-    try:
-        r = httpx.get(f"{url}/api/ps", timeout=2.0)
-        if not r.is_success:
-            return False
-        entries = r.json().get("models") or []
-    except Exception:  # noqa: BLE001 — Ollama unreachable or odd body: do not skip
+    # Ask the Ollama that serves this model. Not loaded or unreachable: do not skip.
+    entry = ollama_client.loaded_entry(ollama_id, str(cfg.get("base_url") or ""))
+    if entry is None:
         return False
-    want = _ollama_tag(ollama_id)
-    for entry in entries:
-        if not isinstance(entry, dict):
-            continue
-        names = {_ollama_tag(str(entry.get(k) or "")) for k in ("name", "model")}
-        if want not in names:
-            continue
-        size = entry.get("size")
-        vram = entry.get("size_vram")
-        if not isinstance(size, int) or not isinstance(vram, int) or size <= 0:
-            return False
-        return vram < 0.5 * size
-    return False  # not loaded: do not skip
+    size = entry.get("size")
+    vram = entry.get("size_vram")
+    if not isinstance(size, int) or not isinstance(vram, int) or size <= 0:
+        return False
+    return vram < 0.5 * size
 
 
 def is_cpu_bound_local(model: str) -> bool:

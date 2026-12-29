@@ -28,8 +28,8 @@ from tests._task_models_support import set_policy
 from tests.integration._pgguard import require_postgres
 from tests.test_chat_route_api import CLAUDE_T
 from tests.test_chat_route_api import EMAIL
+from tests.test_chat_route_api import GEMMA_T
 from tests.test_chat_route_api import LIB
-from tests.test_chat_route_api import LLAMA_T
 from tests.test_chat_route_api import Providers
 from tests.test_chat_route_api import _doc
 from tests.test_chat_route_api import _hit
@@ -111,7 +111,9 @@ def live(ms, monkeypatch):
         "services.llm_connector_map.key_tier",
         lambda uid, env, *, snapshot=None: "env" if os.environ.get(env) else "none",
     )
-    install(monkeypatch, models={"llama": LLAMA_T, "claude": CLAUDE_T})
+    install(monkeypatch, models={"gemma-standard": GEMMA_T, "claude": CLAUDE_T})
+    # Start-up reads the real database, which names no standard model: keep Gemma chosen.
+    monkeypatch.setattr("services.standard_model.load_or_decide", lambda: True)
     set_policy(monkeypatch, "allow_cloud")
     monkeypatch.setattr("services.default_model.get_setting", lambda key, store: None)
     monkeypatch.setattr(config, "get_graph_mode", lambda: "disabled")
@@ -167,7 +169,7 @@ def test_a_switch_saves_the_kept_local_flag(live):
     _, route2, a2 = live.turn(cid=cid, history=_history(LONG_TEXT), after=a1)
     assert route2["path"] == "local"
     assert route2["reasons"] == ["too_long_for_local", "kept_local:email"]
-    assert live.providers.sent[-1][0] == "llama"
+    assert live.providers.sent[-1][0] == "gemma-standard"
     row = live.answer_row(cid, a2)
     assert row["route_path"] == "local" and row["route_auto"] is True
     assert row["route_kept_local_seen"] is True and row["route_kept_local_sent"] is False
@@ -201,7 +203,7 @@ def test_an_earlier_filed_email_keeps_a_long_history_local(live):
     _, route2, _ = live.turn(cid=cid, history=_history(LONG_TEXT), after=a1)
     assert route2["path"] == "local"
     assert route2["reasons"] == ["local_first", "kept_local:history"]
-    assert all(model == "llama" for model, _ in live.providers.sent)
+    assert all(model == "gemma-standard" for model, _ in live.providers.sent)
 
 
 def test_a_tool_in_a_local_turn_marks_the_answer(live):
@@ -225,7 +227,7 @@ def test_an_answer_saved_before_routing_keeps_the_history_local(live):
         after_message_id=None,
         question=LONG_TEXT,
         seed=[],
-        model="llama",
+        model="gemma-standard",
     )
     conv.finish_turn(
         user_id="default",
@@ -259,11 +261,11 @@ def test_history_label_reads_only_the_callers_rows(ms):
             after_message_id=None,
             question="q",
             seed=[],
-            model="llama",
+            model="gemma-standard",
             route=routing.RouteDecision(
                 requested="auto",
                 auto=True,
-                model="llama",
+                model="gemma-standard",
                 path="local",
                 reasons=("local_first",),
                 member_choice=False,
@@ -317,3 +319,198 @@ def test_a_named_cloud_answer_whose_tool_sent_a_filed_email_is_flagged(live):
     assert route3["path"] == "cloud"
     row3 = live.answer_row(cid2, a3)
     assert row3["route_kept_local_seen"] is True and row3["route_kept_local_sent"] is False
+
+
+@pytest.mark.parametrize("wrote", [True, False])
+def test_answered_here_reads_the_mark_on_cores_own_answers(ms, wrote):
+    """LUM-1224: a report or offers, not a fixed sentence; never "private content"."""
+    uid, cid = f"it-{uuid.uuid4().hex[:10]}", str(uuid.uuid4())
+    ids = conv.begin_turn(
+        user_id=uid,
+        conversation_id=cid,
+        user_message_id=str(uuid.uuid4()),
+        after_message_id=None,
+        question="q",
+        seed=[],
+        model=routing.CORE_MODEL,
+        route=routing.RouteDecision(
+            requested="auto",
+            auto=True,
+            model=routing.CORE_MODEL,
+            path="local",
+            reasons=(),
+            member_choice=False,
+        ),
+    )
+    mid = ids.assistant_message_id
+    conv.finish_turn(
+        user_id=uid,
+        conversation_id=cid,
+        assistant_message_id=mid,
+        content="x",
+        status="complete",
+    )
+    assert routing.answered_here(uid, cid) is False
+    assert conv.replace_core_answer(ms, user_id=uid, message_id=mid, content="y", home_model=wrote)
+    assert routing.answered_here(uid, cid) is wrote
+    history = [{"role": "assistant", "content": "y"}]
+    assert routing.history_label(uid, cid, history) is DataClass.history
+    ms.execute("DELETE FROM web_conversations WHERE conversation_id = %s::uuid", (cid,))
+
+
+# ── "Answer at home" keeps the chat home (LUM-1229) ──────────────────────────────
+
+
+def _no_online(live) -> None:
+    assert "claude" not in live.providers.built
+    assert {model for model, _ in live.providers.sent} == {"gemma-standard"}
+
+
+def _from_home(live):
+    """A long chat whose second question, with a document found, is answered at home."""
+    cid, _, a1 = live.turn(LONG_TEXT)
+    live.docs = [_doc(LIB)]
+    question_id = str(uuid.uuid4())
+    _, route, a2 = live.turn(
+        cid=cid, history=_history(LONG_TEXT), after=a1, stay_home=True, user_message_id=question_id
+    )
+    assert route["path"] == "local"
+    return cid, a1, question_id, a2
+
+
+def test_answer_at_home_keeps_the_chat_home(live):
+    cid, _, _, a2 = _from_home(live)
+    row = live.answer_row(cid, a2)
+    assert row["route_kept_local_seen"] is True and row["route_kept_local_sent"] is False
+    history = [*_history(LONG_TEXT), *_history("What is my balance?")]
+    _, route, _ = live.turn(cid=cid, history=history, after=a2)
+    assert route["path"] == "local"
+    assert route["reasons"] == ["local_first", "kept_local:history"]
+    _no_online(live)
+
+
+def test_regenerating_an_answer_from_home_stays_home(live):
+    cid, _, question_id, a2 = _from_home(live)
+    _, route, a3 = live.turn(
+        cid=cid, history=_history(LONG_TEXT), after=a2, replaces_message_id=question_id
+    )
+    assert route["path"] == "local"
+    assert live.answer_row(cid, a3)["route_kept_local_seen"] is True
+    _no_online(live)
+
+
+def test_a_retry_of_a_stopped_first_question_keeps_the_mark(live):
+    question_id = str(uuid.uuid4())
+    cid, _, a1 = live.turn(LONG_TEXT, stay_home=True, user_message_id=question_id)
+    live.ms.execute(
+        "UPDATE web_messages SET content = '', status = 'stopped' "
+        "WHERE conversation_id = %s::uuid AND message_id = %s::uuid",
+        (cid, a1),
+    )
+    _, _, a2 = live.turn(LONG_TEXT, cid=cid, after=a1, replaces_message_id=question_id)
+    assert live.answer_row(cid, a1) is None  # the blank version is deleted
+    assert live.answer_row(cid, a2)["route_kept_local_seen"] is True
+    live.docs = [_doc(LIB)]
+    _, route, _ = live.turn(cid=cid, history=_history(LONG_TEXT), after=a2)
+    assert route["path"] == "local"
+    _no_online(live)
+
+
+def test_a_fork_of_a_regenerated_first_answer_stays_home(live):
+    question_id = str(uuid.uuid4())
+    cid, _, a1 = live.turn(LONG_TEXT, stay_home=True, user_message_id=question_id)
+    _, _, a2 = live.turn(LONG_TEXT, cid=cid, after=a1, replaces_message_id=question_id)
+    resp = live.client.post(f"/api/v1/conversations/{cid}/fork", json={"message_id": a2})
+    assert resp.status_code in (200, 201), resp.text
+    new_id = resp.json()["conversation_id"]
+    live.chats.append(new_id)
+    leaf = live.client.get(f"/api/v1/conversations/{new_id}").json()["messages"][-1]
+    live.docs = [_doc(LIB)]
+    _, route, _ = live.turn(cid=new_id, history=_history(LONG_TEXT), after=leaf["message_id"])
+    assert route["path"] == "local"
+    assert route["reasons"] == ["local_first", "kept_local:history"]
+    _no_online(live)
+
+
+def test_replacing_an_unmarked_answer_leaves_the_new_one_unmarked(live):
+    question_id = str(uuid.uuid4())
+    cid, _, a1 = live.turn("hello", user_message_id=question_id)
+    _, _, a2 = live.turn("hello", cid=cid, after=a1, replaces_message_id=question_id)
+    assert live.answer_row(cid, a2)["route_kept_local_seen"] is False
+
+
+def test_ask_online_after_answer_at_home_is_the_members_choice(live):
+    cid, _, _, a2 = _from_home(live)
+    history = [*_history(LONG_TEXT), *_history("What is my balance?")]
+    _, route, a3 = live.turn(cid=cid, history=history, after=a2, route_hint="cloud")
+    assert route["path"] == "cloud" and route["reasons"] == ["ask_online"]
+    assert live.answer_row(cid, a3)["route_kept_local_sent"] is True
+
+
+def _no_local_model(monkeypatch, *, certain=True):
+    """No local model to pick; ``certain`` is False while Ollama is away."""
+    monkeypatch.setattr(routing, "resolve_chat_local", lambda user_id, *, cache: None)
+    monkeypatch.setattr(routing, "local_ai_absent", lambda: certain)
+
+
+def _blank_failed(live, cid, mid):
+    live.ms.execute(
+        "UPDATE web_messages SET content = '', status = 'error' "
+        "WHERE conversation_id = %s::uuid AND message_id = %s::uuid",
+        (cid, mid),
+    )
+
+
+def test_an_online_retry_without_a_local_model_drops_the_carried_mark(live, monkeypatch):
+    """Nothing here could answer later, so a mark would refuse every Auto question."""
+    _no_local_model(monkeypatch)
+    live.docs = [_doc(EMAIL)]
+    question_id = str(uuid.uuid4())
+    cid, _, a1 = live.turn(model="claude", user_message_id=question_id)
+    assert live.answer_row(cid, a1)["route_kept_local_seen"] is True
+    _blank_failed(live, cid, a1)
+    _, route, a2 = live.turn(cid=cid, after=a1, replaces_message_id=question_id)
+    assert route["path"] == "cloud" and route["reasons"] == ["no_local_model"]
+    assert live.answer_row(cid, a2)["route_kept_local_seen"] is False
+    live.docs = []
+    history = _history("What is my balance?")
+    _, route, _ = live.turn("And now?", cid=cid, history=history, after=a2)
+    assert route["path"] == "cloud"
+
+
+def test_a_retry_from_home_is_refused_once_the_local_model_is_gone(live, monkeypatch):
+    question_id = str(uuid.uuid4())
+    cid, _, a1 = live.turn(LONG_TEXT, stay_home=True, user_message_id=question_id)
+    _blank_failed(live, cid, a1)
+    _no_local_model(monkeypatch)
+    resp = live.client.post(
+        "/api/v1/chat/completions",
+        json={
+            "model": "auto",
+            "stream": True,
+            "messages": [{"role": "user", "content": LONG_TEXT}],
+            "conversation_id": cid,
+            "user_message_id": str(uuid.uuid4()),
+            "after_message_id": a1,
+            "replaces_message_id": question_id,
+        },
+    )
+    assert resp.status_code == 503, resp.text
+    assert resp.json()["detail"] == {"error": "kept_local_needs_local_model"}
+    _no_online(live)
+
+
+@pytest.mark.parametrize(
+    "found, certain, marked",
+    [(True, False, True), (False, False, True), (False, True, False)],
+    ids=["local_model", "ollama_away", "no_model"],
+)
+def test_a_core_answer_at_home_marks_the_chat(live, monkeypatch, found, certain, marked):
+    """A reminder is answered by Core. Where there is certainly no model here the web app
+    sends the flag on ordinary turns, so it marks nothing there."""
+    if not found:
+        _no_local_model(monkeypatch, certain=certain)
+    cid, _, mid = live.turn("remind me tomorrow at 9am to call the plumber", stay_home=True)
+    assert live.answer_row(cid, mid)["model"] == routing.CORE_MODEL
+    assert live.answer_row(cid, mid)["route_kept_local_seen"] is marked
+    assert live.providers.sent == []

@@ -15,14 +15,15 @@
 #   summary  one table; its exit code is the verdict
 #
 # The script is scripts/release/smoke/release_smoke.py (standard library only). It runs
-# from the commit whose workflow file is running (github.sha, public main), never from
-# the tag: images and install files under test come only from the staged or published
-# files. Secrets are mapped into the one script step of the suite that needs them and
-# are never printed; the script redacts its own logs before they become artifacts
-# (artifacts of a public repository are public).
+# from the commit whose workflow file is running (github.sha of `main` or
+# `release-rehearsal`), never from the tag: images and install files under test come
+# only from the staged or published files. Secrets are mapped into the one script step
+# of the suite that needs them and are never printed; the script redacts its own logs
+# before they become artifacts (artifacts of a public repository are public).
 #
 # Every job is guarded on `github.repository == 'lumogis/lumogis'` (ADR 261), so it runs
-# only in this repository, and on refs/heads/main. Third-party actions: immutable SHA pins (ADR 037).
+# only in this repository, and on the branch `main`, or on `release-rehearsal` for
+# -rc.N versions only. Third-party actions: immutable SHA pins (ADR 037).
 # No pull_request trigger, no inherited secrets, no top-level concurrency (the caller's
 # release-assets group already serialises releases).
 #
@@ -50,7 +51,7 @@ on:
         required: true
       expect:
         type: string
-        default: "stt,signin,graph-switch,gpu-file"
+        default: "stt,signin,graph-switch,gpu-file,no-small-model"
       skip_reason:
         type: string
         default: ""
@@ -72,7 +73,7 @@ on:
       expect:
         description: Features the release must have; empty for 0.13.x
         type: string
-        default: "stt,signin,graph-switch,gpu-file"
+        default: "stt,signin,graph-switch,gpu-file,no-small-model"
       suites:
         description: Comma list (rehearsal)
         type: string
@@ -82,7 +83,7 @@ permissions: {}
 
 jobs:
   files:
-    if: github.repository == 'lumogis/lumogis' && github.ref == 'refs/heads/main'
+    if: github.repository == 'lumogis/lumogis' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release-rehearsal')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -108,6 +109,10 @@ jobs:
           set -euo pipefail
           if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
             echo "::error::version must look like 1.2.3 or 1.2.3-rc.1 (no leading v); got '$VERSION'"
+            exit 1
+          fi
+          if [[ "$GITHUB_REF" != "refs/heads/main" && ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]]; then
+            echo "::error::from ${GITHUB_REF#refs/heads/} only a rehearsal version like 1.2.3-rc.1 can be tested; got '$VERSION'. Stable versions are tested from main."
             exit 1
           fi
           if [[ -n "$SKIP_REASON" ]]; then
@@ -226,7 +231,7 @@ jobs:
 
   smoke:
     needs: files
-    if: github.repository == 'lumogis/lumogis' && github.ref == 'refs/heads/main' && needs.files.outputs.matrix_suites != '[]'
+    if: github.repository == 'lumogis/lumogis' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release-rehearsal') && needs.files.outputs.matrix_suites != '[]'
     strategy:
       fail-fast: false
       matrix:
@@ -352,7 +357,7 @@ jobs:
 
   smoke-cloud-llm:
     needs: files
-    if: github.repository == 'lumogis/lumogis' && github.ref == 'refs/heads/main' && contains(format(',{0},', needs.files.outputs.suites), ',cloud-llm@amd64,')
+    if: github.repository == 'lumogis/lumogis' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release-rehearsal') && contains(format(',{0},', needs.files.outputs.suites), ',cloud-llm@amd64,')
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
@@ -406,7 +411,7 @@ jobs:
 
   summary:
     needs: [files, smoke, smoke-cloud-llm]
-    if: always() && github.repository == 'lumogis/lumogis' && github.ref == 'refs/heads/main'
+    if: always() && github.repository == 'lumogis/lumogis' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release-rehearsal')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

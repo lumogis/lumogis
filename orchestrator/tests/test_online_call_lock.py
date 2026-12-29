@@ -15,8 +15,10 @@ from datetime import datetime
 from datetime import timezone
 from pathlib import Path
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
+from models.agent import RunError
 from models.llm import LLMEvent
 from models.llm import LLMResponse
 from services.online_call_lock import OnlineCallNotApproved
@@ -78,7 +80,7 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr("adapters.openai_llm.OpenAILLM", _Local)
     monkeypatch.setattr("services.routines._OUTBOX", tmp_path / "outbox")
     _Online.calls, _Local.calls = [], []
-    circuit_breaker.reset_all()  # another test may have left "llama" switched off
+    circuit_breaker.reset_all()  # another test may have left "gemma-standard" switched off
     for key in [k for k in config._instances if str(k).startswith("llm:")]:
         monkeypatch.delitem(config._instances, key)
     yield store
@@ -224,6 +226,34 @@ def test_members_sharing_a_model_without_a_key_are_judged_one_by_one(world):
         bobs.chat([{"role": "user", "content": "raw"}])
     alices.chat(_TEXT)
     assert len(_Online.calls) == 1
+    # Bob's approved text goes out through a provider of his own.
+    bobs.chat(_TEXT, system=_SYSTEM)
+    assert len(_Online.calls) == 2
+    assert bobs._inner is not alices._inner
+
+
+@pytest.mark.parametrize("online", [True, False], ids=["online", "local"])
+def test_a_short_name_that_moves_to_another_tag_goes_to_the_new_model(world, monkeypatch, online):
+    asked: list[str] = []
+
+    class _Named(_Local):
+        def chat(self, messages, **kw):
+            asked.append(self.kw["model"])
+            return super().chat(messages, **kw)
+
+    monkeypatch.setattr("adapters.openai_llm.OpenAILLM", _Named)
+    _level(world, "allow_cloud")
+    for tag in ("big:120b", "small:20b"):
+        entry = {
+            "adapter": "openai",
+            "model": tag,
+            "base_url": "http://ollama:11434/v1",
+            "dynamic_ollama": True,
+            "ollama_remote": online,
+        }
+        monkeypatch.setattr(config, "_dynamic_ollama_models", lambda e=entry: {"oss": dict(e)})
+        _provider(model="oss").chat(_TEXT)
+    assert asked == ["big:120b", "small:20b"]
 
 
 def test_an_unreadable_level_refuses(world, monkeypatch):
@@ -274,7 +304,7 @@ def test_a_refusal_is_recorded_without_text_and_stands_when_it_cannot_be(
 
 def test_a_model_at_home_needs_no_approval_and_no_lock(world):
     _level(world, "local_only")
-    config.get_llm_provider("llama", user_id="alice").chat(_TEXT)
+    config.get_llm_provider("gemma-standard", user_id="alice").chat(_TEXT)
     assert len(_Local.calls) == 1
 
 
@@ -302,12 +332,28 @@ def test_a_model_ollama_passes_on_to_its_online_service_is_online(world, monkeyp
     with pytest.raises(PrivacyModeBlocked):
         _provider(model="far")
     # A background task takes its next model instead of a blocked one.
-    monkeypatch.setattr(config, "_tasks_config", {"signal_enrichment": ["far", "llama"]})
-    assert task_models.resolve_task_model("signal_enrichment", user_id="alice") == "llama"
+    monkeypatch.setattr(config, "_tasks_config", {"signal_enrichment": ["far", "gemma-standard"]})
+    assert task_models.resolve_task_model("signal_enrichment", user_id="alice") == "gemma-standard"
     # LibreChat's model list does not call it local.
     import librechat_config
 
     assert librechat_config._model_label("far", cfg, None).endswith("(Cloud)")
+
+
+@pytest.mark.parametrize("level", ["local_only", "allow_lookups", "allow_cleaned"])
+def test_an_ollama_outside_the_home_needs_approval_like_any_online_model(world, monkeypatch, level):
+    from services import task_models
+
+    monkeypatch.delenv("OLLAMA_URL", raising=False)
+    monkeypatch.setattr("services.outbound_http_url._resolved_ips", lambda host: ["93.184.216.34"])
+    far = {"adapter": "openai", "model": "q", "base_url": "https://ollama.example.com/v1"}
+    install(monkeypatch, models={"far": far})
+    _level(world, level)
+    with pytest.raises(PrivacyModeBlocked):
+        _provider(model="far")
+    # A background task takes its next model instead of a blocked one.
+    monkeypatch.setattr(config, "_tasks_config", {"signal_enrichment": ["far", "gemma-standard"]})
+    assert task_models.resolve_task_model("signal_enrichment", user_id="alice") == "gemma-standard"
 
 
 def test_ollamas_list_marks_the_models_it_answers_online(monkeypatch):
@@ -348,7 +394,7 @@ def test_the_provider_factory_tells_the_guard_which_model_is_online(world, monke
     monkeypatch.setattr("services.egress_guard.wrap_llm_provider_egress", spy)
     _level(world, "allow_cloud")
     _provider()
-    config.get_llm_provider("llama", user_id="alice")
+    config.get_llm_provider("gemma-standard", user_id="alice")
     assert seen == {"_Online": True, "_Local": False}
 
 
@@ -492,6 +538,50 @@ def _home_speaker(_mp):
     loop.ask("q", model="claude", use_tools=False, user_id="speaker-kitchen")
 
 
+def _agent(_mp):
+    # An agent run takes a model in this house only: the online one gets nothing.
+    from services import agent_run
+
+    for model in ("claude", "gemma-standard"):
+        agent_run.run_agent(user_id="alice", model=model, system="s", task="t", seed=(), tools=())
+
+
+def _brief(_mp):
+    from models.agent import Found
+
+    from services import morning_brief
+
+    readers = morning_brief.BriefReaders(
+        events=lambda user_id, **k: ([Found("event", "1", "Maria", "today", "")], False),
+        due_soon=lambda user_id, **k: [],
+        recent_notes=lambda user_id, **k: [],
+    )
+    for model in ("claude", "gemma-standard"):
+        morning_brief.build_brief(
+            "alice", model=model, now=_NOW, zone=ZoneInfo("UTC"), readers=readers
+        )
+
+
+def _offer(_mp):
+    # An offer from the browser extension is read at home, whatever the task list says.
+    from services import offer_reader
+
+    try:
+        offer_reader.read_offer(user_id="alice", wish="bike", title="Bike", text="Bike, $5")
+    except offer_reader.OfferReadError:
+        pass  # the recorder's answer is not the fields
+
+
+def _actions(_mp):
+    # A chat request to prepare something is read at home, both questions.
+    from services import chat_actions
+
+    try:
+        chat_actions.ask("alice", "put the milk from the note on the shopping list")
+    except chat_actions.home_reader.HomeReadError:
+        pass  # the recorder's answer is not the fields
+
+
 # Source file that asks for a provider -> the features run below that go through it.
 _FEATURES = {
     "loop.py": (_chat, _chat_stream, _home_speaker),
@@ -507,6 +597,9 @@ _FEATURES = {
     "services/mcp_write.py": (_relations,),
     "services/local_llm_task.py": (_bounded,),
     "plugins/graph/temporal_pipeline.py": (_valid_at, _judge),
+    "services/agent_run.py": (_agent,),
+    "services/morning_brief.py": (_brief,),
+    "services/home_reader.py": (_offer, _actions),
 }
 # These only check that a provider can be had; the answer itself comes from loop.py.
 _PREFLIGHT_ONLY = {"routes/chat.py", "routes/api_v1/chat.py"}
@@ -528,7 +621,8 @@ _GOES_ONLINE_WHEN_ALLOWED = {
 
 def _run(feature, monkeypatch) -> None:
     tasks = ("signal_enrichment", "relation_extraction", "entity_extraction", "session_summary")
-    tasks += ("routine_weekly_review", "temporal_extract", "temporal_judge")
+    tasks += ("routine_weekly_review", "temporal_extract", "temporal_judge", "browser_offer")
+    tasks += ("chat_actions",)
     monkeypatch.setattr(config, "_tasks_config", {t: ["claude"] for t in tasks})
     try:
         feature(monkeypatch)
@@ -652,6 +746,115 @@ def test_a_name_that_turns_online_while_it_is_looked_up_never_skips_the_lock(
             config.get_llm_provider("gpt-oss", user_id="alice").chat(_TEXT)
         except PrivacyModeBlocked:
             pass
-    cached = config._instances.get("llm:_local:gpt-oss")
+    cached = config._instances.get("llm:_local:gpt-oss:gpt-oss:20b")
     assert cached is not None and Adapter.calls
     assert all(m.kw["model"] == "gpt-oss:20b" for m in made if m.calls)
+
+
+def _agent_run_of_gpt_oss():
+    from services.agent_run import run_agent
+
+    return run_agent(user_id="alice", model="gpt-oss", system="s", task="t", seed=[], tools=[])
+
+
+def _brief_of_gpt_oss():
+    from models.agent import Found
+    from services.morning_brief import BriefReaders
+    from services.morning_brief import build_brief
+
+    event = Found("event", "v1", "Dentist", "Saturday 26 December 2026", "")
+    readers = BriefReaders(
+        lambda user_id, **kw: ([event], False),
+        lambda user_id, **kw: [],
+        lambda user_id, **kw: [],
+    )
+    zone = ZoneInfo("Australia/Brisbane")
+    now = datetime(2026, 12, 25, 7, tzinfo=zone)
+    return build_brief("alice", model="gpt-oss", now=now, zone=zone, readers=readers)
+
+
+@pytest.mark.parametrize("level", ["allow_cloud", "local_only"])
+@pytest.mark.parametrize("start", [_agent_run_of_gpt_oss, _brief_of_gpt_oss])
+@pytest.mark.parametrize("before", range(14))
+def test_an_agent_call_never_goes_to_a_name_that_turned_online(
+    world, monkeypatch, level, start, before
+):
+    """Reading and writing: online AI allowed for the member does not let a brief go out."""
+    home = ["gpt-oss:20b", "gpt-oss:120b-cloud"]
+    made = []
+
+    class Adapter(_Recorder):
+        calls: list[dict] = []
+
+        def __init__(self, **kw):
+            super().__init__(**kw)
+            made.append(self)
+            self.sent = 0
+
+        def chat(self, messages, **kw):
+            self.sent += 1
+            return super().chat(messages, **kw)
+
+    monkeypatch.setattr("adapters.openai_llm.OpenAILLM", Adapter)
+    _level(world, level)
+    # The order changes for exactly one question during the lookup, then changes back.
+    _ollama_lists(monkeypatch, [home] * before + [home[::-1], home])
+
+    out = start()
+
+    assert [m.kw["model"] for m in made if m.sent and m.kw["model"].endswith("-cloud")] == []
+    assert out.error in (None, RunError.NOT_ON_BOX, RunError.BAD_REPLY)
+
+
+def test_a_local_only_provider_refuses_a_proxy(world, monkeypatch):
+    proxied = {
+        "adapter": "openai",
+        "base_url": "http://ollama:11434/v1",
+        "model": "m",
+        "proxy_url": "http://litellm:4000",
+    }
+    monkeypatch.setattr(config, "_models_config", {"proxied": proxied})
+    with pytest.raises(PrivacyModeBlocked):
+        config.get_llm_provider("proxied", user_id="alice", local_only=True)
+    assert config.get_llm_provider("proxied", user_id="alice") is not None
+    with pytest.raises(PrivacyModeBlocked):  # also when an adapter is already cached
+        config.get_llm_provider("proxied", user_id="alice", local_only=True)
+
+
+@pytest.mark.parametrize("level", ["allow_cloud", "local_only"])
+@pytest.mark.parametrize("start", [_agent_run_of_gpt_oss, _brief_of_gpt_oss])
+def test_a_model_ollama_no_longer_lists_is_unavailable_not_online(world, monkeypatch, level, start):
+    """Ollama stops answering at any moment: no crash, and no privacy block is recorded."""
+    blocks = []
+    monkeypatch.setattr("services.privacy_mode.write_audit", blocks.append)
+    _level(world, level)
+    seen = []
+    for before in range(14):
+        for key in [k for k in config._instances if str(k).startswith("llm:")]:
+            del config._instances[key]
+        _ollama_lists(monkeypatch, [["gpt-oss:20b"]] * before + [[]])
+        seen.append(start().error)
+
+    assert set(seen) <= {None, RunError.MODEL_UNAVAILABLE, RunError.BAD_REPLY}
+    assert seen[0] is RunError.MODEL_UNAVAILABLE
+    assert seen[-1] is not RunError.MODEL_UNAVAILABLE  # every lookup was covered
+    assert blocks == []
+
+
+def test_a_local_only_provider_refuses_an_ollama_outside_the_house(world, monkeypatch):
+    def entry(url):
+        return {"adapter": "openai", "base_url": url, "model": "m"}
+
+    # The household's own Ollama may have an address without "ollama" in it.
+    monkeypatch.setenv("OLLAMA_URL", "http://192.168.1.5:11434")
+    models = {
+        "far": entry("http://ollama.example.net:11434/v1"),
+        "home": entry("http://192.168.1.5:11434/v1"),
+    }
+    monkeypatch.setattr(config, "_models_config", models)
+    answers = {"ollama.example.net": ["93.184.216.34"], "192.168.1.5": ["192.168.1.5"]}
+    monkeypatch.setattr("services.outbound_http_url._resolved_ips", answers.__getitem__)
+
+    with pytest.raises(PrivacyModeBlocked):
+        config.get_llm_provider("far", user_id="alice", local_only=True)
+    assert config.get_llm_provider("home", user_id="alice", local_only=True) is not None

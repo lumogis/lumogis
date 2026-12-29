@@ -29,6 +29,7 @@ _DYNAMIC_BODY_TYPES: frozenset[NotificationType] = frozenset(
         NotificationType.SPEAKER_ANSWERED_YOU,
         NotificationType.SPEAKER_WRONG_PERSON,
         NotificationType.SPEAKER_TOKEN_ENDED,
+        NotificationType.REMINDER_DUE,
     }
 )
 
@@ -39,6 +40,11 @@ _DYNAMIC_BODY_TYPES: frozenset[NotificationType] = frozenset(
 # LUM-907: speaker_request joins too: its title and body are two fixed Core sentences.
 # LUM-1111: so do speaker_answered_you (a fixed sentence with the admin's name for the speaker)
 # and speaker_wrong_person (one fixed sentence), and speaker_token_ended (one fixed sentence).
+# LUM-1143: reminder_due carries the member's own words, which web push encrypts to their
+# device; ``notify_on_signals`` is the consent for email text and does not apply.
+# LUM-950: the morning message names appointments, reminders and things in the house, and
+# email only as a number. The consent is still asked unless ``needs_email_consent`` is exactly
+# False, so nobody who left email pushes off is rung because of email.
 _UNGATED_DYNAMIC_TYPES: frozenset[NotificationType] = frozenset(
     {
         NotificationType.PRIVACY_WEEKLY,
@@ -46,6 +52,8 @@ _UNGATED_DYNAMIC_TYPES: frozenset[NotificationType] = frozenset(
         NotificationType.SPEAKER_ANSWERED_YOU,
         NotificationType.SPEAKER_WRONG_PERSON,
         NotificationType.SPEAKER_TOKEN_ENDED,
+        NotificationType.REMINDER_DUE,
+        NotificationType.SIGNAL_MORNING_BRIEF,
     }
 )
 
@@ -81,6 +89,10 @@ class WebPushChannel:
                 )
             meta = notification.metadata or {}
             url = meta.get("target_path") or "/email"
+            gated = notification.notification_type not in _UNGATED_DYNAMIC_TYPES or (
+                notification.notification_type == NotificationType.SIGNAL_MORNING_BRIEF
+                and meta.get("needs_email_consent") is not False
+            )
             # async_send: the slow pywebpush network I/O runs on webpush._executor,
             # so emit() never blocks its caller on the network — critical on the
             # ingest path (signal_processor._notify) where a needs-you email must not
@@ -90,10 +102,9 @@ class WebPushChannel:
                 notification.title,
                 notification.body,
                 url,
-                require_notify_on_signals=(
-                    notification.notification_type not in _UNGATED_DYNAMIC_TYPES
-                ),
+                require_notify_on_signals=gated,
                 async_send=True,
+                tag=meta.get("notification_tag"),
             )
             return _result_from_send(result)
 

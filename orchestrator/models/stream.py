@@ -27,8 +27,32 @@ class StreamEvent:
     ``{"entities": [{"entity_id", "text"}, ...]}``. It is the last event of a saved Lumogis
     Web answer that finished and named an entry the asker can see; only the api_v1 turn
     recorder produces it. A consumer that does not know it ignores it.
+
+    LUM-1222 adds ``facts``: ``content`` is ``""`` and ``data`` is
+    ``{"facts": [{"id", "text", "mine", "shared_by"}, ...]}``, the member's facts a finished
+    Lumogis Web answer drew on. It comes after the answer's text, before ``entries``.
+
+    LUM-1191 adds ``action_started``: ``content`` is ``""``, no data. It is sent before
+    the calls of a round run when one of them may write; "may", because Core can still
+    refuse the call. It is not a step: a step says what happened.
+
+    LUM-1212 adds ``proposal`` and ``reminder``: ``content`` is ``""`` and ``data`` is the card of
+    a prepared action, or the reminder reader's own card when it arrives after the first chunk.
     """
 
-    type: Literal["text", "tool_status", "error", "cut_off", "thinking", "step", "model", "entries"]
+    type: Literal[
+        "text",
+        "tool_status",
+        "error",
+        "cut_off",
+        "thinking",
+        "step",
+        "model",
+        "entries",
+        "facts",
+        "action_started",
+        "proposal",
+        "reminder",
+    ]
     content: str
     data: dict | None = None

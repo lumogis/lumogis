@@ -49,6 +49,8 @@ const CODES = {
   done: "This one is already done.",
   tampered: "This one changed after it was asked, so Lumogis did not do it.",
   off_limits: "Lumogis is not allowed to operate that.",
+  is_off: "That's off already.",
+  offline: "That device is offline.",
   house_off: "Home Assistant is switched off in Lumogis, so nothing was done. You can try again.",
   house_write_failed: "Lumogis couldn't reach Home Assistant. You can try again.",
   house_rejected: "Home Assistant refused it, so nothing was done.",
@@ -102,7 +104,7 @@ function SpeakerRequestCard({ requestId }: { requestId: string }): JSX.Element {
     enabled: requestId !== "",
   });
   const [error, setError] = useState<DescribedError | null>(null);
-  const [result, setResult] = useState<string | null>(null);
+  const [result, setResult] = useState<{ words: string; partial: boolean } | null>(null);
 
   const refresh = (): void => {
     void qc.invalidateQueries({ queryKey: speakerRequestKey(requestId) });
@@ -111,10 +113,10 @@ function SpeakerRequestCard({ requestId }: { requestId: string }): JSX.Element {
 
   const approve = useMutation({
     mutationFn: () => approveSpeakerRequest(client, requestId),
-    onSuccess: () => {
+    onSuccess: ({ words, partial = false }) => {
       setError(null);
-      setResult(ACTION_DONE);
-      notifyDone(ACTION_DONE);
+      setResult({ words: partial ? words : ACTION_DONE, partial });
+      if (!partial) notifyDone(ACTION_DONE);
       refresh();
     },
     onError: (e) => {
@@ -184,6 +186,15 @@ function SpeakerRequestCard({ requestId }: { requestId: string }): JSX.Element {
             {view.action_words}
           </p>
         ) : null}
+        {open && view.devices?.length ? (
+          <ul className="mb-0 mt-2 pl-5 text-sm" data-testid="speaker-devices">
+            {view.devices.map((d) => (
+              <li key={d.name}>
+                {d.name}: {d.change}
+              </li>
+            ))}
+          </ul>
+        ) : null}
         {open && view.reason === "read_outside" ? (
           <p className="mb-0 mt-2 text-sm text-warning" data-testid="speaker-read-outside">
             {READ_OUTSIDE_NOTE}
@@ -195,8 +206,11 @@ function SpeakerRequestCard({ requestId }: { requestId: string }): JSX.Element {
           </p>
         ) : null}
         {result ? (
-          <p role="status" className="mb-0 mt-3 text-sm font-semibold text-success">
-            {result}
+          <p
+            role="status"
+            className={`mb-0 mt-3 text-sm font-semibold ${result.partial ? "text-warning" : "text-success"}`}
+          >
+            {result.words}
           </p>
         ) : null}
       </PageSection>

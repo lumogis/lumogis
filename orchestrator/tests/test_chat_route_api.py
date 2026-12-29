@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import json
 import os
+from datetime import datetime
+from datetime import timezone
 from pathlib import Path
 
 import loop
@@ -27,7 +29,7 @@ from models.memory import DocumentContextHit
 from models.search import SearchResult
 from services.routing import DataClass
 from tests._task_models_support import CLOUD
-from tests._task_models_support import LLAMA
+from tests._task_models_support import GEMMA
 from tests._task_models_support import install
 from tests._task_models_support import set_policy
 from tests.conftest import MockMetadataStore
@@ -38,8 +40,9 @@ from services import routing
 EMAIL = "email-attachment://acct/1/statement.pdf"
 MAILBOX = "paperless://5e0c8a35-0000-4000-8000-000000000001/documents/7:42"
 LIB = "/data/u/boiler.pdf"
-LLAMA_T = dict(LLAMA, tools=True, vision=True)
+GEMMA_T = dict(GEMMA, tools=True, vision=True)
 CLAUDE_T = dict(CLOUD, tools=True)
+OWN = dict(GEMMA_T, model="own:8b")
 # Far past llama's plain-turn history share (0.58 x 8192 tokens), well inside claude's.
 LONG = [
     {"role": "user", "content": "x " * 8000},
@@ -130,7 +133,7 @@ def env(monkeypatch):
         "services.llm_connector_map.key_tier",
         lambda uid, env, *, snapshot=None: "env" if os.environ.get(env) else "none",
     )
-    install(monkeypatch, models={"llama": LLAMA_T, "claude": CLAUDE_T})
+    install(monkeypatch, models={"gemma-standard": GEMMA_T, "claude": CLAUDE_T})
     set_policy(monkeypatch, "allow_cloud")
     monkeypatch.setattr("services.default_model.get_setting", lambda key, store: None)
     monkeypatch.setattr(config, "get_metadata_store", lambda: e.store)
@@ -206,11 +209,11 @@ def test_auto_short_chat_answers_on_this_computer(env, client):
     assert route == {
         "path": "local",
         "auto": True,
-        "model": "llama",
+        "model": "gemma-standard",
         "reasons": ["local_first"],
         "kept_local_sent": False,
     }
-    assert set(env.providers.built) == {"llama"}  # the stream pre-flight builds it too
+    assert set(env.providers.built) == {"gemma-standard"}  # the stream pre-flight builds it too
 
 
 def test_auto_long_chat_goes_online(env, client):
@@ -227,7 +230,7 @@ def test_real_gather_switches_to_local_for_a_filed_email(env, client, stream):
     resp = _post(client, history=LONG, stream=stream)
     assert resp.status_code == 200
     route = _route(resp, stream)
-    assert route["path"] == "local" and route["model"] == "llama"
+    assert route["path"] == "local" and route["model"] == "gemma-standard"
     assert route["reasons"] == ["too_long_for_local", "kept_local:email"]
     assert "claude" not in env.providers.built
     (row,) = env.route_rows()
@@ -282,6 +285,46 @@ def test_ask_online_goes_online_with_a_filed_email(env, client):
     route = _route(resp)
     assert route["path"] == "cloud" and route["reasons"] == ["ask_online"]
     assert route["kept_local_sent"] is True
+
+
+@pytest.mark.parametrize("stream", [True, False])
+@pytest.mark.parametrize(
+    "extra", [{}, {"route_hint": "cloud"}, {"model": "claude"}], ids=["auto", "ask", "named"]
+)
+def test_answer_at_home_sends_nothing_online(env, client, monkeypatch, stream, extra):
+    from routes.api_v1 import chat as v1_chat
+
+    from services import chat_attachments as attachments_svc
+
+    upload = attachments_svc.TurnAttachment(
+        id="a1",
+        filename="letter.txt",
+        kind="text",
+        stored_path="/data/chat/letter.txt",
+        stored_suffix=".txt",
+        mime_type="text/plain",
+        text="UPLOADED-PIECE",
+        text_truncated=False,
+        current=False,
+        created_at=datetime.now(timezone.utc),
+    )
+    monkeypatch.setattr(
+        v1_chat,
+        "_load_attachment_context",
+        lambda **kw: ([], [upload], attachments_svc.ImageSelection([], 0, [])),
+    )
+    found = _doc(LIB)
+    found.chunk_text = "LIBRARY-PIECE"
+    env.docs = [found]
+    resp = _post(client, history=LONG, stream=stream, stay_home=True, **extra)
+    assert resp.status_code == 200, resp.text
+    assert "claude" not in env.providers.built
+    assert {model for model, _ in env.providers.sent} == {"gemma-standard"}
+    sent = json.dumps(env.providers.sent)
+    assert "LIBRARY-PIECE" in sent and "UPLOADED-PIECE" in sent
+    assert _route(resp, stream)["path"] == "local"
+    (row,) = env.route_rows()
+    assert row["path"] == "local"
 
 
 def test_photo_with_claude_is_sent_and_flagged(env, client, monkeypatch):
@@ -372,21 +415,21 @@ def test_local_only_member_with_ask_online_stays_local(env, client, monkeypatch)
     resp = _post(client, route_hint="cloud", history=LONG)
     route = _route(resp)
     assert route["path"] == "local" and route["reasons"] == ["local_only_policy"]
-    assert env.providers.built and set(env.providers.built) == {"llama"}
+    assert env.providers.built and set(env.providers.built) == {"gemma-standard"}
 
 
-def test_auto_with_no_on_box_model_is_503(env, client, monkeypatch):
+def test_auto_with_a_standard_models_yaml_does_not_know_is_503(env, client, monkeypatch):
     install(monkeypatch, models={"claude": CLAUDE_T})
     monkeypatch.setattr(config, "_models_config", {"claude": CLAUDE_T})
     resp = _post(client)
     assert resp.status_code == 503
-    assert resp.json()["detail"] == {"error": "no_local_model"}
+    assert resp.json()["detail"] == {"error": "local_ai_unreachable"}
     assert env.providers.built == [] and env.route_rows() == []
 
 
 @pytest.mark.parametrize("stream", [True, False])
 def test_a_local_failure_never_retries_online(env, client, stream):
-    env.providers.fail_on = "llama"
+    env.providers.fail_on = "gemma-standard"
     resp = _post(client, stream=stream)
     assert "claude" not in env.providers.built
     if not stream:
@@ -452,7 +495,7 @@ def test_models_list_auto_first(env, client):
 
 
 def test_models_auto_images_follow_the_local_model(env, client, monkeypatch):
-    install(monkeypatch, models={"llama": dict(LLAMA, vision=False), "claude": CLAUDE_T})
+    install(monkeypatch, models={"gemma-standard": dict(GEMMA, vision=False), "claude": CLAUDE_T})
     body = client.get("/api/v1/models").json()
     assert body["models"][0]["accepts_images"] is False
 
@@ -479,7 +522,7 @@ def test_auto_as_household_default(env, client, monkeypatch):
     assert client.get("/api/v1/models").json()["default_model_id"] == "auto"
     # The privacy fallback never picks "auto"; removing an Ollama model never clears it.
     monkeypatch.setattr(privacy_mode, "get_setting", lambda key, store: "auto")
-    assert privacy_mode.resolve_local_fallback_model("u1") == "llama"
+    assert privacy_mode.resolve_local_fallback_model("u1") == "gemma-standard"
     assert dm.stored_default_names_ollama_model("llama3.2:3b") is None
 
 
@@ -522,9 +565,11 @@ _FIRST_CHUNK_FIXTURE = (
 )
 
 
-def test_first_chunk_matches_the_web_fixture(env, client):
+def test_first_chunk_matches_the_web_fixture(env, client, monkeypatch):
     """The web's stream parser and Playwright replay this first chunk: it must be what the
     route really sends (a switch to local for a filed email)."""
+    # The web's fixture names the local model ``llama``: here an operator's own model.
+    monkeypatch.setattr(config, "_models_config", {"llama": OWN, "claude": CLAUDE_T})
     env.docs = [_doc(EMAIL)]
     first = _sse(_post(client, history=LONG))[0]
     if os.environ.get("LUMOGIS_WRITE_FIXTURES") == "1":  # pragma: no cover - maintainer aid

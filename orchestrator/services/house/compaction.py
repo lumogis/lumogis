@@ -26,6 +26,7 @@ import json
 import logging
 import math
 import re
+import sys
 from bisect import bisect_right
 from dataclasses import dataclass
 from dataclasses import field
@@ -131,10 +132,16 @@ def _run_by_the_clock(row: dict) -> bool:
     return re.search(r"\btriggered by time\b", row["message"]) is not None
 
 
-def _logbook_rows(rows: list, tz: ZoneInfo, excluded: list[str], timers: bool) -> list[_Row]:
+def _logbook_rows(
+    rows: list,
+    tz: ZoneInfo,
+    excluded: list[str],
+    index: dict[str, names.EntityRef],
+    timers: bool,
+) -> list[_Row]:
     out: list[_Row] = []
     for r in rows:
-        if not isinstance(r, dict) or names.row_hidden(r, excluded):
+        if not isinstance(r, dict) or names.row_hidden(r, excluded, index):
             continue
         if not timers and _run_by_the_clock(r):
             continue
@@ -163,7 +170,9 @@ def history_rows(
         if not isinstance(series, list) or not series or not isinstance(series[0], dict):
             continue
         eid = series[0].get("entity_id")
-        if not isinstance(eid, str) or names.excluded_by_camera(eid, excluded):
+        if not isinstance(eid, str) or (
+            names.excluded_by_camera(eid, excluded) and eid not in (index or {})
+        ):
             continue
         for r in series:
             if not isinstance(r, dict) or not isinstance(r.get("state"), str):
@@ -418,6 +427,22 @@ def _event_sub_label(ev: dict) -> str | None:
     return sub if isinstance(sub, str) and sub else None
 
 
+def _picture_id(burst: list[dict]) -> str | None:
+    """The one event whose picture stands for a burst: with a snapshot, best score, latest."""
+
+    def worth(ev: dict) -> tuple[bool, float, float]:
+        data = ev.get("data")
+        score = data.get("top_score") if isinstance(data, dict) else None
+        # ``true`` is an int in Python. The comparison is exact for a huge integer and False for
+        # NaN, where ``math.isfinite`` would raise on the first.
+        ok = isinstance(score, (int, float)) and not isinstance(score, bool)
+        ok = ok and abs(score) <= sys.float_info.max
+        return ev.get("has_snapshot") is not False, score if ok else 0.0, ev["start_time"]
+
+    with_id = [ev for ev in burst if isinstance(ev.get("id"), str)]
+    return max(with_id, key=worth)["id"] if with_id else None
+
+
 def _camera_items(
     events: list, tz: ZoneInfo, excluded: list[str], with_day: bool
 ) -> list[TimelineItem]:
@@ -470,7 +495,16 @@ def _camera_items(
             else:
                 text = f"{pretty}: {label} ×{len(g)}"
                 out.append(
-                    TimelineItem(first, "camera", f"{cam}|{label}", text, rank, len(g), last_end)
+                    TimelineItem(
+                        first,
+                        "camera",
+                        f"{cam}|{label}",
+                        text,
+                        rank,
+                        len(g),
+                        last_end,
+                        _picture_id([x[2] for x in g]),
+                    )
                 )
     return out
 
@@ -495,7 +529,7 @@ def build_items(
     excluded = list(excluded)
     tz = ZoneInfo(window.tz)
     with_day = (window.end_utc - window.start_utc) > timedelta(hours=24)
-    lb = _logbook_rows(logbook, tz, excluded, timers)
+    lb = _logbook_rows(logbook, tz, excluded, index, timers)
     seen = {(r.entity_id, int(r.at.timestamp()), r.state) for r in lb if r.state is not None}
     hist = [
         r

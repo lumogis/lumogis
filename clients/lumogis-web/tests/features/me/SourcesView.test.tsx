@@ -193,20 +193,21 @@ describe("SourcesView", () => {
     expect(screen.queryByText(/Last checked/)).not.toBeInTheDocument();
   });
 
-  it("shows a calendar's trouble in words and does not offer to remove it", async () => {
+  it("says why a feed or page that leads home is no longer read", async () => {
     const s = setup({
-      sources: [
-        sourceRow({ name: "Family", source_type: "caldav", last_poll_error_code: "events_unreadable" }),
-      ],
+      sources: [sourceRow({ source_type: "rss", last_poll_error_code: "leads_home" })],
     });
-    const user = userEvent.setup();
     renderView(s);
-    expect(await screen.findByText("Calendar")).toBeInTheDocument();
-    expect(screen.getByRole("alert")).toHaveTextContent("Some events in this calendar couldn't be read.");
-    // Nothing in the app can add it again.
-    await user.click(screen.getByRole("button", { name: "Actions for Family" }));
-    expect(await screen.findByRole("menuitem", { name: "Pause" })).toBeInTheDocument();
-    expect(screen.queryByRole("menuitem", { name: "Remove" })).not.toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "This site now points to an address in your home network, so Lumogis no longer reads it. If the address is yours, remove it here and add it again.",
+    );
+  });
+
+  it("leaves calendars to their own page", async () => {
+    const s = setup({ sources: [sourceRow(), sourceRow({ id: "c", name: "Family", source_type: "caldav" })] });
+    renderView(s);
+    expect(await screen.findByText("Household archive")).toBeInTheDocument();
+    expect(screen.queryByText("Family")).not.toBeInTheDocument();
   });
 
   it("removing asks for confirmation first", async () => {

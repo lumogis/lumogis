@@ -30,6 +30,14 @@ test.describe("documents library", () => {
   });
 });
 
+/** The Family tab shows only when somebody else can see Family; the smoke account is alone. */
+async function mockSecondFamilyMember(page: Page): Promise<void> {
+  await page.route("**/api/v1/me/shell", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...(await response.json()), family_with: ["Ben"] } });
+  });
+}
+
 test.describe("documents library paging and name search", () => {
   test.skip(!hasSmokeCreds, smokeCredsSkipMessage);
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
@@ -56,6 +64,7 @@ test.describe("documents library paging and name search", () => {
           : { documents: [row(1, "newer.pdf")], has_more: true };
       await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
     });
+    await mockSecondFamilyMember(page);
     await loginWithSmokeCredentials(page);
     await page.goto("/documents");
 
@@ -208,12 +217,13 @@ test.describe("LUM-157 household document sharing (/documents)", () => {
   }) => {
     const state: ShareMockState = { sharedStatus: "personal" };
     await mockShareRoutes(page, state);
+    await mockSecondFamilyMember(page);
     await loginWithSmokeCredentials(page);
 
     const sharedRow = () => page.locator(`li[data-document-id="${SHARED_DOC_ID}"]`);
     const otherRow = () => page.locator(`li[data-document-id="${OTHER_DOC_ID}"]`);
     const filter = () => page.getByTestId("documents-shared-filter");
-    const showShared = () => filter().getByRole("button", { name: "Shared with the household" }).click();
+    const showShared = () => filter().getByRole("button", { name: "Family" }).click();
     const showAll = () => filter().getByRole("button", { name: "All" }).click();
 
     // Library: both docs listed; the target starts "Only you".
@@ -221,9 +231,9 @@ test.describe("LUM-157 household document sharing (/documents)", () => {
     await expect(page.getByTestId("documents-page")).toBeVisible({ timeout: 15_000 });
     await expect(sharedRow()).toContainText("Only you");
 
-    // Filter before sharing: nothing shared yet → empty-shared message, both hidden.
+    // Filter before sharing: nothing shared yet → empty-Family message, both hidden.
     await showShared();
-    await expect(page.getByTestId("documents-no-match")).toBeVisible();
+    await expect(page.getByTestId("documents-family-empty")).toBeVisible();
     await showAll();
 
     // Detail: owner sees the interactive toggle, unchecked + "Personal".
@@ -245,9 +255,9 @@ test.describe("LUM-157 household document sharing (/documents)", () => {
       page.getByText("Everyone in your household can find and read this."),
     ).toBeVisible();
 
-    // Library row now reads "Shared with the household"; the filter keeps only the shared doc.
+    // Library row now reads "Family"; the filter keeps only the shared doc.
     await page.goto("/documents");
-    await expect(sharedRow()).toContainText("Shared with the household", { timeout: 15_000 });
+    await expect(sharedRow()).toContainText("Family", { timeout: 15_000 });
     await showShared();
     await expect(sharedRow()).toBeVisible();
     await expect(otherRow()).toHaveCount(0);
@@ -267,7 +277,7 @@ test.describe("LUM-157 household document sharing (/documents)", () => {
     await page.goto("/documents");
     await expect(sharedRow()).toContainText("Only you", { timeout: 15_000 });
     await showShared();
-    await expect(page.getByTestId("documents-no-match")).toBeVisible();
+    await expect(page.getByTestId("documents-family-empty")).toBeVisible();
   });
 });
 

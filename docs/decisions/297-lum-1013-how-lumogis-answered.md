@@ -1,7 +1,7 @@
 # ADR-297: How Lumogis answered — thinking, steps, answering model and the long-chat warning
 **Status:** Finalised
 **Created:** 2026-11-25
-**Last updated:** 2026-12-25 (amended, also by ADR 422)
+**Last updated:** 2026-12-27 (amended)
 **Decided by:** claude-opus-5-5 (exploration (LUM-1013)); revised in plan review (round 1); finalised by verification
 **Linear:** LUM-1013
 **Builds on:** ADR 281 (chats saved on the server, single writer), ADR 287 (chat basics), ADR 039 (injection envelope, unchanged).
@@ -94,3 +94,4 @@ Constraints:
 - 2026-12-07: References reworded for the public tree (no change to the decision).
 - 2026-12-25: Amended. A model error is marked on the stream: its sentence stays in `delta.content`, and the same chunk carries `lumogis.error: true`. Lumogis Web treats it as a failed answer; other clients read it as before (LUM-1188).
 - 2026-12-25: Amended by ADR 422: the bundled Claude model always thinks, so its entry ships `adaptive`, and background calls think too
+- 2026-12-27: Amended. Before a round of calls in which one may write, Core sends `lumogis.action_started: true` on an empty-delta chunk. It means "may have started", never that an action ran: a step still says that. It is not saved, and carries no tool name (LUM-1191).

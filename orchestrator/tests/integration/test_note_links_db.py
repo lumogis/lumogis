@@ -14,6 +14,7 @@ Skips without a backend on a laptop; fails under ``scripts/test-env.sh run --tie
 
 from __future__ import annotations
 
+import functools
 import logging
 import statistics
 import time
@@ -24,6 +25,7 @@ from datetime import timedelta
 from datetime import timezone
 from types import SimpleNamespace
 
+import httpx
 import psycopg2
 import psycopg2.errors
 import pytest
@@ -32,7 +34,9 @@ from models.api_v1 import CaptureCreateRequest
 from models.api_v1 import CapturePatchRequest
 from services.batch_handlers import note_links as handler_mod
 from services.link_reader import LinkReadResult
+from services.outbound_signal_fetch import fetch_page
 from services.point_ids import note_link_point_id
+from tests._httpx_streams import streamed_response
 
 import config
 from services import batch_queue
@@ -41,8 +45,10 @@ from services import captures
 from services import link_reader
 from services import memory
 from services import note_links
+from services import outbound_http_url
 
 CONV = "conversations"
+_REAL_READ = link_reader.read
 _DIM = 768
 
 ARTICLE = LinkReadResult(
@@ -88,7 +94,7 @@ def h(live_stores, monkeypatch):
     reads: dict[str, LinkReadResult] = {}
     calls: list[str] = []
 
-    def fake_read(url: str) -> LinkReadResult:
+    def fake_read(url: str, *, stop_at=None) -> LinkReadResult:
         calls.append(url)
         return reads.get(url, ARTICLE)
 
@@ -417,7 +423,7 @@ def test_five_links_read_first_three(h):
 def test_job_skips_a_row_whose_link_changed_meanwhile(h, monkeypatch):
     cap = _save(h, f"read {L1}")
 
-    def racing(url):
+    def racing(url, *, stop_at=None):
         h.calls.append(url)
         h.ms.execute(
             "UPDATE capture_links SET url = %s WHERE capture_id = %s::uuid",
@@ -942,3 +948,32 @@ def test_search_time_on_a_seeded_corpus(h, capsys):
     print("\n".join(str(list(r.values())[0]) for r in plan))
     with capsys.disabled():
         pass
+
+
+def test_a_redirect_to_a_private_link_is_stored_as_private_link_until_asked(h, monkeypatch):
+    seen: list[str] = []
+
+    def handler(request):
+        seen.append(request.url.path)
+        if request.url.path == "/s":
+            return streamed_response(302, headers={"location": "/confirm/abc"})
+        return streamed_response(404, headers={"content-type": "text/html"}, content=b"<html/>")
+
+    monkeypatch.setattr(outbound_http_url, "_resolved_ips", lambda host: ["93.184.216.34"])
+    monkeypatch.setattr(link_reader, "read", _REAL_READ)
+    monkeypatch.setattr(
+        link_reader,
+        "fetch_page",
+        functools.partial(fetch_page, transport=httpx.MockTransport(handler)),
+    )
+    cap = _save(h, "see https://example.org/s")
+    _job(h, cap)
+    row = _rows(h, cap)[0]
+    assert (row["state"], row["reason"]) == ("not_read", "private_link")
+    assert seen == ["/s"]
+    link = _detail(h, cap).links[0]
+    assert link.can_retry is True
+    assert note_links.request_read(h.ms, user_id=h.a, capture_id=cap, link_id=link.id) == "queued"
+    _job(h, cap)
+    assert seen == ["/s", "/s", "/confirm/abc"]
+    assert _rows(h, cap)[0]["reason"] != "private_link"

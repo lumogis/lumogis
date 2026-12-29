@@ -10,17 +10,24 @@ export interface MemberInstructions {
   about_you: string;
   answer_style: string;
   enabled: boolean;
-  /** On and at least one box has text. */
+  /** LUM-1222: "Use this in my chats" on What Lumogis knows about you (About you and facts). */
+  use_facts: boolean;
+  /** LUM-1222: Lumogis offers facts it notices in chats. */
+  notice_facts: boolean;
+  /** Something of this is really sent with chats. */
   active: boolean;
   limits: { about_you: number; answer_style: number };
   /** `null` until the first save. */
   updated_at: string | null;
 }
 
+/** LUM-1222: every field is optional; an absent one keeps the stored value. */
 export interface MemberInstructionsBody {
-  about_you: string;
-  answer_style: string;
-  enabled: boolean;
+  about_you?: string;
+  answer_style?: string;
+  enabled?: boolean;
+  use_facts?: boolean;
+  notice_facts?: boolean;
 }
 
 /** One query key for the page and the chat hint, so a save updates both. */

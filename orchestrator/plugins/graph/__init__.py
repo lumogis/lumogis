@@ -214,10 +214,13 @@ def _register_temporal_pipeline() -> None:
         # the code default and boot check §3 reports the entry
         # (task_model_unsatisfiable; when Ollama listed no models, only the resolver's
         # first-entry warning names it). So this fires when the code default itself does
-        # not resolve, for example when the static `llama` entry was removed from
+        # not resolve, for example when the static `gemma-standard` entry was removed from
         # config/models.yaml (LUM-927, LUM-983). The destructive rule makes the result
         # independent of keys, so None is enough here.
         judge = _judge_model(None)
+        if judge is None:
+            _log.info("Graph plugin: no model for the temporal judge; episodes wait")
+            return
         try:
             config.get_model_config(judge)
         except Exception:

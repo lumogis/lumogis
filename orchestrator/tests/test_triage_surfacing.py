@@ -82,7 +82,7 @@ def test_count_needs_you_email_dedups_by_published_from_in_sql(install_store):
     assert store.last_params[0] == "alice"
 
 
-def test_count_needs_you_email_zero_on_error(monkeypatch):
+def test_count_needs_you_email_raises_when_unreadable():
     class _BoomStore:
         def fetch_one(self, *a, **k):
             raise RuntimeError("db down")
@@ -90,4 +90,5 @@ def test_count_needs_you_email_zero_on_error(monkeypatch):
     import config as _config
 
     _config._instances["metadata_store"] = _BoomStore()
-    assert triage_surfacing.count_needs_you_email("bob") == 0
+    with pytest.raises(RuntimeError):
+        triage_surfacing.count_needs_you_email("bob")

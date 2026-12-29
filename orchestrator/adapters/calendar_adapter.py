@@ -29,9 +29,10 @@ caldav / requests / urllib3 stack can carry credential URLs in
 
 import logging
 import os
-from datetime import date
+import threading
+import time
+from contextlib import contextmanager
 from datetime import datetime
-from datetime import time
 from datetime import timedelta
 from datetime import timezone
 from typing import Any
@@ -49,32 +50,23 @@ from models.signals import SourceConfig
 from services.caldav_credentials import CaldavConnection
 from services.connector_credentials import ConnectorNotConfigured
 from services.connector_credentials import CredentialUnavailable
+from services.ical_events import uid_of
 from services.online_activity import member_timezone
-from services.point_ids import caldav_signal_id
+from services.outbound_http_url import OutboundResolveDeadline
+from services.outbound_http_url import bounded_resolver
+from services.outbound_signal_fetch import FEED_MAX_BYTES
 
 from services import caldav_credentials
+from services import ical_events
 
 _log = logging.getLogger(__name__)
 
 
 _TIMEOUT_S = 30
+# All requests of one client together. ``_TIMEOUT_S`` only bounds each wait for bytes.
+_TOTAL_S = 60
+_DNS_SECONDS = 5.0
 _DAY = timedelta(days=1)
-
-# More than a day ever holds; bounds what one broken or hostile calendar can queue
-# for the language model.
-_MAX_OCCURRENCES = 100
-
-# What a repeating event may ask for. The library steps through every date since the
-# start, so a rule by the second, or `INTERVAL=0`, never ends, and anyone can send one
-# in an invitation. Calendar apps offer none of what is refused here.
-_FREQUENCIES = {"DAILY", "WEEKLY", "MONTHLY", "YEARLY"}
-_MAX_TIMES_A_DAY = 24
-_FIRST_YEAR = 1900
-_MAX_REPEATED_LENGTH = timedelta(days=366)
-
-_MAX_TITLE = 500
-_MAX_LOCATION = 1_000
-_MAX_DESCRIPTION = 10_000
 
 _CONNECTION_UNRESOLVED = object()
 """Sentinel for the per-instance connection cache.
@@ -86,10 +78,12 @@ next ``CalendarAdapter`` instance, never on the same instance).
 
 
 class CalendarAdapter:
-    def __init__(self, config: SourceConfig) -> None:
+    def __init__(self, config: SourceConfig, connection: CaldavConnection | None = None) -> None:
         self._config = config
         self._lookahead_hours = int(os.environ.get("CALENDAR_LOOKAHEAD_HOURS", "24"))
-        self._connection: object = _CONNECTION_UNRESOLVED
+        # A calendar with a login of its own brings it; the others load the member's.
+        self._own_login = connection is not None
+        self._connection: object = connection or _CONNECTION_UNRESOLVED
         # From the last ``read``: the addresses of each UID's objects, and where the
         # calendars live. ``recheck`` sends the login only there: a stored
         # address may be from an account used before.
@@ -121,13 +115,24 @@ class CalendarAdapter:
         snapshot = self.read()
         return [self.to_signal(o, snapshot.zone) for o in snapshot.occurrences]
 
-    def read(self, start: datetime | None = None, end: datetime | None = None) -> CalendarSnapshot:
-        """Every occurrence that overlaps ``[start, end)``, soonest first."""
+    def read(
+        self,
+        start: datetime | None = None,
+        end: datetime | None = None,
+        *,
+        zone: ZoneInfo | None = None,
+    ) -> CalendarSnapshot:
+        """Every occurrence that overlaps ``[start, end)``, soonest first.
+
+        ``zone`` places whole-day events and times without a zone; None means the
+        member's own (``member_timezone``).
+        """
         self._origins = set()
         self._urls = {}
         start = start or datetime.now(timezone.utc)
         end = end or start + timedelta(hours=self._lookahead_hours)
-        zone, _ = member_timezone(self._config.user_id)
+        if zone is None:
+            zone, _ = member_timezone(self._config.user_id)
 
         def failed(code: str) -> CalendarSnapshot:
             return CalendarSnapshot(start=start, end=end, zone=zone, error_code=code)
@@ -135,52 +140,47 @@ class CalendarAdapter:
         conn = self._get_connection()
         if conn is None:
             return failed("credential")
+        if self._own_login and (refused := _refusal(conn)):
+            return failed(refused)
 
-        found: dict[tuple[str, str], CalendarOccurrence] = {}
+        found: list[CalendarOccurrence] = []
+        names: list[str] = []
         unreadable = 0
         calendar_failed = False
+        # The calendars of one login share the time there is for expanding.
+        deadline = time.monotonic() + ical_events.EXPAND_SECONDS
         try:
             with self._client(conn) as client:
-                for calendar in client.principal().calendars():
+                calendars = client.principal().calendars()
+                if not calendars:  # an ordinary web page answers like this
+                    return failed("not_a_calendar")
+                for calendar in calendars:
+                    if name := _display_name(calendar):
+                        names.append(name)
                     self._origins.add(_origin(str(calendar.url)))
                     try:
-                        occurrences, bad = _read_calendar(calendar, start, end, zone, self._urls)
+                        occurrences, bad = _read_calendar(
+                            calendar, start, end, zone, self._urls, deadline
+                        )
                     except Exception as exc:  # noqa: BLE001 - the other calendars still count
                         _log.error("CalDAV event fetch error: type=%s", type(exc).__name__)
                         calendar_failed = True
                         continue
                     unreadable += bad
-                    for occ in occurrences:
-                        # The same invitation in two calendars is one event.
-                        found.setdefault((occ.uid, occ.occurrence), occ)
+                    found += occurrences
         except Exception as exc:  # noqa: BLE001
             _log.error("CalDAV connection error: type=%s", type(exc).__name__)
             return failed(_error_code(exc))
 
-        ordered = sorted(found.values(), key=lambda o: (o.starts_at, o.uid, o.occurrence))
-        if len(ordered) > _MAX_OCCURRENCES:
-            _log.warning(
-                "calendar source %s: %d occurrences, only the first %d are read",
-                self._config.id,
-                len(ordered),
-                _MAX_OCCURRENCES,
-            )
-        if unreadable:
-            _log.warning(
-                "calendar source %s: %d events could not be read", self._config.id, unreadable
-            )
-        error_code = None
-        if calendar_failed:
-            error_code = "poll_failed"
-        elif unreadable:
-            error_code = "events_unreadable"
-        return CalendarSnapshot(
-            start=start,
-            end=end,
-            zone=zone,
-            occurrences=tuple(ordered[:_MAX_OCCURRENCES]),
-            unreadable=unreadable,
-            error_code=error_code,
+        return ical_events.snapshot_of(
+            self._config.id,
+            start,
+            end,
+            zone,
+            found,
+            unreadable,
+            error_code="poll_failed" if calendar_failed else None,
+            names=tuple(names),
         )
 
     def recheck(
@@ -205,70 +205,38 @@ class CalendarAdapter:
                     response = client.request(url, "GET")
                     if response.status in (404, 410):
                         continue
-                    found = [e for e in _parse(response.raw) if _uid(e, url) == uid]
+                    found = [e for e in _events(response.raw) if uid_of(e, url) == uid]
                     if not found:  # an error page or a sign-in page, for example
                         return Recheck("unknown")
                     events += found
-            changed = [e for e in events if occurrence and _own_slot(e) == occurrence]
-            if changed:
-                occ = _occurrence(changed[-1], object_url, zone, occurrence)
-                return Recheck("found", occ) if occ else Recheck("gone")
-            if not events:
-                return Recheck("gone")
-            for occ in _expand(events, object_url, start, end, zone, anywhere=not occurrence):
-                if occ.occurrence == occurrence:
-                    return Recheck("found", occ)
-            return Recheck("gone")
+            return ical_events.settle(events, object_url, occurrence, start, end, zone)
         except Exception as exc:  # noqa: BLE001
             _log.warning("CalDAV recheck failed: type=%s", type(exc).__name__)
             return Recheck("unknown")
 
     def to_signal(self, occ: CalendarOccurrence, zone: ZoneInfo) -> Signal:
-        lines = [f"Event: {occ.title}"]
-        if occ.location:
-            lines.append(f"Location: {occ.location}")
-        if occ.description:
-            lines.append(f"Description: {occ.description}")
-        starts = occ.starts_at.astimezone(zone)
-        ends = occ.ends_at.astimezone(zone)
-        if occ.all_day:
-            first, last = starts.date(), (ends - timedelta(microseconds=1)).date()
-            lines.append(f"All day: {first}" + (f" to {last}" if last > first else ""))
-        else:
-            lines.append(f"Starts: {starts.isoformat()}")
-            lines.append(f"Ends: {ends.isoformat()}")
-        return Signal(
-            signal_id=caldav_signal_id(self._config.user_id, occ.uid, occ.occurrence),
-            source_id=self._config.id,
-            title=f"Upcoming: {occ.title}",
-            url="",
-            published_at=occ.starts_at,
-            content_summary="",
-            raw_content="\n".join(lines),
-            entities=[],
-            topics=["calendar", "event"],
-            importance_score=0.0,
-            relevance_score=0.0,
-            notified=False,
-            created_at=datetime.now(timezone.utc),
-            user_id=self._config.user_id,
-            source_type="caldav",
-        )
+        return ical_events.to_signal(self._config, occ, zone)
 
     # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
 
     @staticmethod
+    @contextmanager
     def _client(conn: CaldavConnection):
         import caldav
 
-        return caldav.DAVClient(
+        with caldav.DAVClient(
             url=conn.base_url,
             username=conn.username,
             password=conn.password,
             timeout=_TIMEOUT_S,
-        )
+        ) as client:
+            watchdog = _bound(client.session)
+            try:
+                yield client
+            finally:
+                watchdog.cancel()
 
     def _get_connection(self) -> Optional[CaldavConnection]:
         """Resolve and cache the per-user CalDAV connection.
@@ -348,20 +316,20 @@ class CalendarAdapter:
         )
 
 
-# ----------------------------------------------------------------------
-# iCalendar text to occurrences
-# ----------------------------------------------------------------------
-
-
 def _read_calendar(
-    calendar: Any, start: datetime, end: datetime, zone: ZoneInfo, urls: dict[str, set[str]]
+    calendar: Any,
+    start: datetime,
+    end: datetime,
+    zone: ZoneInfo,
+    urls: dict[str, set[str]],
+    deadline: float,
 ) -> tuple[list[CalendarOccurrence], int]:
     """``(occurrences, how many events could not be read)`` for one calendar.
 
     Adds the addresses of each UID's objects to ``urls``.
     """
     # A day wider on each side: a server places whole-day events and times without a
-    # zone in its own time zone. `_expand` applies the exact window.
+    # zone in its own time zone. `ical_events.expand` applies the exact window.
     objects = calendar.search(
         start=start - _DAY, end=end + _DAY, event=True, expand=False, post_filter=False
     )
@@ -373,150 +341,84 @@ def _read_calendar(
     for obj in objects:
         url = str(obj.url or "")
         try:
-            events = list(obj.icalendar_instance.walk("VEVENT"))
+            # The text, not ``obj.icalendar_instance``: see ``ical_events.parse``.
+            events = _events(obj.data)
         except Exception as exc:  # noqa: BLE001
             _log.debug("Unreadable CalDAV object: type=%s", type(exc).__name__)
             events = []
         if not events:
             unreadable += 1
         for event in events:
-            uid = _uid(event, url)
+            uid = uid_of(event, url)
             groups.setdefault(uid, []).append((event, url))
             urls.setdefault(uid, set()).add(url)
 
-    occurrences: list[CalendarOccurrence] = []
-    for members in groups.values():
-        # The series itself rather than a changed date of it: that one is always there.
-        url = next((u for e, u in members if not e.get("RECURRENCE-ID")), members[0][1])
-        try:
-            occurrences += _expand([e for e, _ in members], url, start, end, zone)
-        except Exception as exc:  # noqa: BLE001
-            _log.debug("Unreadable CalDAV event: type=%s", type(exc).__name__)
-            unreadable += 1
-    return occurrences, unreadable
+    occurrences, bad, _ = ical_events.expand_groups(groups, start, end, zone, deadline)
+    return occurrences, unreadable + bad
 
 
-def _parse(data: Any) -> list[Any]:
-    from icalendar import Calendar
+def _bound(session: Any) -> threading.Timer:
+    """Give all of ``session``'s requests ``_TOTAL_S`` together, and no compressed answers.
 
-    return [
-        event for cal in Calendar.from_ical(data, multiple=True) for event in cal.walk("VEVENT")
-    ]
-
-
-def _expand(
-    events: list[Any],
-    object_url: str,
-    start: datetime,
-    end: datetime,
-    zone: ZoneInfo,
-    *,
-    anywhere: bool = False,
-) -> list[CalendarOccurrence]:
-    """The occurrences of one UID that overlap ``[start, end)`` and are not cancelled.
-
-    ``anywhere`` returns a one-off event whatever its date.
+    At the deadline the session is closed, which ends a wait for headers; a body is read
+    in the pieces it arrives in, so that the time and its size can be looked at.
     """
-    import recurring_ical_events
-    from icalendar import Calendar
+    deadline = time.monotonic() + _TOTAL_S
+    send = session.request
 
-    repeats = any(e.get(key) for e in events for key in ("RRULE", "RDATE", "RECURRENCE-ID"))
-    if repeats:
-        series = Calendar()
-        for event in events:
-            _refuse_endless(event)
-            series.add_component(event)
-        found = recurring_ical_events.of(series).between(start - _DAY, end + _DAY)
-    else:
-        # Not through the library: it gives a one-off event a RECURRENCE-ID too (its
-        # start), and a moved event would then look like a new one.
-        found = events[:1]
+    def request(method, url, **kwargs):
+        if time.monotonic() >= deadline:
+            raise TimeoutError
+        kwargs["headers"] = {**(kwargs.get("headers") or {}), "Accept-Encoding": "identity"}
+        if str(method).upper() == "GET":
+            # The library would read the body of a redirect itself, whatever its size.
+            kwargs["allow_redirects"] = False
+        response = send(method, url, stream=True, **kwargs)
+        if (response.headers.get("content-encoding") or "identity").lower() != "identity":
+            raise OSError("compressed answer")  # unpacked, it could be of any size
+        body = bytearray()
+        for piece in response.iter_content(-1):
+            body += piece
+            if time.monotonic() >= deadline or len(body) > FEED_MAX_BYTES:
+                raise TimeoutError
+        response._content, response._content_consumed = bytes(body), True
+        return response
 
-    out = []
-    for event in found:
-        slot = _own_slot(event) if repeats else ""
-        occ = _occurrence(event, object_url, zone, slot)
-        if occ is None:
-            continue
-        in_window = occ.starts_at < end and (
-            occ.ends_at > start or start <= occ.starts_at == occ.ends_at
+    session.request = request
+    watchdog = threading.Timer(_TOTAL_S, session.close)
+    watchdog.daemon = True
+    watchdog.start()
+    return watchdog
+
+
+def _events(data: Any) -> list[Any]:
+    return [event for cal in ical_events.parse(data) for event in cal.walk("VEVENT")]
+
+
+def _refusal(conn: CaldavConnection) -> str | None:
+    """Why this login is not used, as a problem code; checked before connecting."""
+    if conn.username.strip() != conn.username or conn.password.strip() != conn.password:
+        return "credential"
+    try:
+        caldav_credentials.validate_values(
+            conn.base_url,
+            conn.username,
+            conn.password,
+            resolve_host=bounded_resolver(time.monotonic() + _DNS_SECONDS),
         )
-        if in_window or (anywhere and not repeats):
-            out.append(occ)
-    return out
+    except OutboundResolveDeadline:
+        return "network"
+    except ValueError:
+        return "address_refused"
+    return None
 
 
-def _occurrence(
-    event: Any, object_url: str, zone: ZoneInfo, slot: str
-) -> CalendarOccurrence | None:
-    """One event at its own time, or ``None`` when it is cancelled."""
-    starts_at, all_day = _instant(event.start, zone)
-    ends_at, _ = _instant(event.end, zone)
-    if _text(event, "STATUS").upper() == "CANCELLED":
-        return None
-    return CalendarOccurrence(
-        uid=_uid(event, object_url),
-        occurrence=slot,
-        title=_text(event, "SUMMARY")[:_MAX_TITLE] or "Calendar Event",
-        location=_text(event, "LOCATION")[:_MAX_LOCATION],
-        description=_text(event, "DESCRIPTION")[:_MAX_DESCRIPTION],
-        starts_at=starts_at,
-        ends_at=max(ends_at, starts_at),
-        all_day=all_day,
-        object_url=object_url,
-    )
-
-
-def _refuse_endless(event: Any) -> None:
-    """Raise for a repeating event that could keep the library busy for minutes or for ever."""
-    if event.duration > _MAX_REPEATED_LENGTH:
-        raise ValueError("repeated event is too long")
-    rule = event.get("RRULE")
-    if not rule:
-        return
-    if isinstance(rule, list):
-        raise ValueError("more than one repeat rule")
-    times_a_day = len(rule.get("BYHOUR", [0])) * len(rule.get("BYMINUTE", [0]))
-    if (
-        str(rule["FREQ"][0]).upper() not in _FREQUENCIES
-        or rule.get("INTERVAL", [1])[0] < 1
-        or rule.get("BYSECOND")
-        or times_a_day > _MAX_TIMES_A_DAY
-        or event.start.year < _FIRST_YEAR
-    ):
-        raise ValueError("repeat rule is not one a calendar app makes")
-
-
-def _instant(value: date | datetime, zone: ZoneInfo) -> tuple[datetime, bool]:
-    """``(UTC time, was it a whole day)``. Dates and times without a zone are local."""
-    whole_day = not isinstance(value, datetime)
-    moment = datetime.combine(value, time.min) if whole_day else value
-    if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=zone)
-    return moment.astimezone(timezone.utc), whole_day
-
-
-def _own_slot(event: Any) -> str:
-    """The date in the series that this event stands for, or ``""``."""
-    recurrence_id = event.get("RECURRENCE-ID")
-    if recurrence_id is None:
+def _display_name(calendar: Any) -> str:
+    try:
+        return str(calendar.get_display_name() or "").strip()
+    except Exception as exc:  # noqa: BLE001 - a calendar without a name is still a calendar
+        _log.debug("CalDAV calendar name not read: type=%s", type(exc).__name__)
         return ""
-    value = recurrence_id.dt
-    if isinstance(value, datetime) and value.tzinfo is not None:
-        value = value.astimezone(timezone.utc)
-    return value.isoformat()
-
-
-def _text(event: Any, key: str) -> str:
-    value = event.get(key)
-    if isinstance(value, list):  # a property that must be there once, but is repeated
-        value = value[0]
-    # Postgres refuses NUL in text.
-    return str(value or "").replace("\x00", "").strip()
-
-
-def _uid(event: Any, object_url: str) -> str:
-    return _text(event, "UID") or object_url
 
 
 def _origin(url: str) -> tuple:
@@ -528,8 +430,12 @@ def _error_code(exc: Exception) -> str:
     """The poll health code. The HTTP library's errors are ``OSError``."""
     try:
         from caldav.lib.error import AuthorizationError
+        from caldav.lib.error import NotFoundError
     except ImportError:
         return "poll_failed"
     if isinstance(exc, AuthorizationError):
         return "credential"
+    # Only this one: a 500 or 405 can be an outage.
+    if isinstance(exc, NotFoundError):
+        return "not_a_calendar"
     return "network" if isinstance(exc, OSError) else "poll_failed"

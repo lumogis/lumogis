@@ -459,9 +459,45 @@ def is_ollama_online(cfg: dict) -> bool:
     return host == "ollama.com" or host.endswith(".ollama.com")
 
 
+def _is_at_home(cfg: dict) -> bool:
+    """True when an Ollama entry's address leads to this household.
+
+    Found by asking Ollama, at the ``OLLAMA_URL`` address, or a house address
+    (``task_models.is_house_address``). An address that can't be looked up is not at home.
+    """
+    if cfg.get("dynamic_ollama"):
+        return True
+    base = (cfg.get("base_url") or "").strip()
+    if _is_configured_ollama_url(base.lower()):
+        return True
+    from services.task_models import is_house_address
+
+    try:
+        return is_house_address(base)
+    except Exception:  # the egress guard can refuse the lookup itself
+        return False
+
+
 def is_local_config(cfg: dict) -> bool:
     """True when the model of this config entry runs on this household's Ollama."""
-    return is_ollama_config(cfg) and not is_ollama_online(cfg)
+    return is_ollama_config(cfg) and not is_ollama_online(cfg) and _is_at_home(cfg)
+
+
+def is_ollama_outside_home(cfg: dict) -> bool:
+    """True for an Ollama that counts as online only because of its address."""
+    return is_ollama_config(cfg) and not is_ollama_online(cfg) and not _is_at_home(cfg)
+
+
+def _warn_ollama_outside_home() -> None:
+    """One line per models.yaml entry that an address keeps from counting as local."""
+    for name, cfg in _load_models_yaml().items():
+        if is_ollama_outside_home(cfg):
+            _log.warning(
+                "ollama_outside_home: model=%s counts as online because its Ollama address is "
+                "not on the home network. If that computer is your own, set that address as "
+                "OLLAMA_URL, or add its host to EMAIL_LLM_ALLOWLIST.",
+                name,
+            )
 
 
 def log_ollama_context_length() -> None:
@@ -480,19 +516,21 @@ def log_ollama_context_length() -> None:
 _old_model_names: dict[str, str] = {}
 
 
-def _dynamic_ollama_models() -> dict:
+def _dynamic_ollama_models(listing: list[dict] | None = None) -> dict:
     """Return synthetic config entries for Ollama models not in models.yaml.
 
     Queries Ollama for installed models and creates entries for any that
     aren't already defined in the YAML. This lets users pull models via
     the dashboard and immediately use them in LibreChat.
     """
-    try:
-        import ollama_client
+    local = listing
+    if local is None:
+        try:
+            import ollama_client
 
-        local = ollama_client.list_local_models()
-    except Exception:
-        return {}
+            local = ollama_client.list_local_models()
+        except Exception:
+            return {}
 
     yaml_models = _load_models_yaml()
     yaml_ollama_names = set()
@@ -567,23 +605,16 @@ def _dynamic_ollama_models() -> dict:
 def get_all_models_config() -> dict:
     """Return models from YAML merged with dynamically pulled Ollama models.
 
-    The home's standard local model comes first of the two bundled ones, so "the first
-    enabled local model" picks it. Only the order changes.
+    The bundled local model is listed only while it is this home's standard, so nothing
+    takes it after an admin stops using it.
     """
     from services import standard_model
 
     merged = dict(_load_models_yaml())
     merged.update(_dynamic_ollama_models())
-    gemma, small = standard_model.GEMMA, standard_model.SMALL
-    if standard_model.current() != gemma or small not in merged:
-        return merged
-    ordered: dict = {}
-    for name, cfg in merged.items():
-        if name == small:
-            ordered[gemma] = merged[gemma]
-        if name != gemma:
-            ordered[name] = cfg
-    return ordered
+    if standard_model.current() is None:
+        merged.pop(standard_model.GEMMA, None)
+    return merged
 
 
 def listed_model_name(name: str) -> str:
@@ -612,39 +643,37 @@ def canonical_model_name(name: str) -> str:
     return canonical_model_names([name]).get(name, name)
 
 
-def offered_models(all_models: dict | None = None) -> dict:
-    """The models a model list shows.
-
-    Of the two bundled local models, the one that is not the standard is left out when
-    Ollama says it is not installed and it is not the household default.
-    """
-    from services.default_model import household_default_model
-
-    from services import standard_model
-
-    models = dict(get_all_models_config() if all_models is None else all_models)
-    other = standard_model.GEMMA
-    if standard_model.current() == standard_model.GEMMA:
-        other = standard_model.SMALL
-    if other in models and household_default_model(models, fallback=False) != other:
-        import ollama_client
-
-        try:
-            installed = ollama_client.model_present(models[other]["model"])
-        except Exception:  # noqa: BLE001 - Ollama down: keep it
-            # A web page moves a saved chat off a model that is missing from the list.
-            installed = True
-        if not installed:
-            del models[other]
-    return models
+def _is_marked(name: str, flag: str) -> bool:
+    """True when the config entry of model ``name`` carries ``flag: true``."""
+    try:
+        return get_model_config(name).get(flag) is True
+    except UnknownModelError:
+        return False
 
 
 def is_agent_tested(name: str) -> bool:
     """True when the model is marked good enough for multi-step tasks."""
-    try:
-        return get_model_config(name).get("agent_tested") is True
-    except UnknownModelError:
-        return False
+    return _is_marked(name, "agent_tested")
+
+
+def is_offer_tested(name: str) -> bool:
+    """True when the model is marked good enough to read marketplace offers."""
+    return _is_marked(name, "offers_tested")
+
+
+def is_actions_tested(name: str) -> bool:
+    """True when the model is marked good enough to prepare a reminder, list or note."""
+    return _is_marked(name, "actions_tested")
+
+
+def is_facts_tested(name: str) -> bool:
+    """True when the model is marked good enough to notice facts in chats."""
+    return _is_marked(name, "facts_tested")
+
+
+def is_research_tested(name: str) -> bool:
+    """True when the model is marked good enough for deep research."""
+    return _is_marked(name, "research_tested")
 
 
 def get_graphics_card() -> bool:
@@ -950,6 +979,8 @@ def get_llm_provider(
     *,
     user_id: str | None = None,
     approval: "ApprovedText | None" = None,
+    breaker_scope: str | None = None,
+    local_only: bool = False,
 ) -> LLMProvider:
     """Return a cached LLMProvider adapter for the given model name.
 
@@ -974,24 +1005,43 @@ def get_llm_provider(
       material. An online model without a key is kept per user, because
       the egress guard inside it asks for that user's privacy level.
 
+    A model found by asking Ollama has its full tag in the key too, because its short name
+    can move to another tag.
+
     Credential resolution for cloud models is delegated to
     :func:`services.llm_connector_map.effective_api_key`, which
     raises :class:`ConnectorNotConfigured` (mapped to HTTP 424 by
     the chat route) or :class:`CredentialUnavailable` (mapped to
     HTTP 503) on the documented failure shapes. ``get_llm_provider``
     propagates both unchanged.
+
+    ``breaker_scope`` (LUM-1201) gives the caller an adapter and a circuit breaker of its
+    own, so failures of background work cannot open the circuit that chat uses.
+
+    ``local_only`` (LUM-1201) is for work whose text must not leave the house whatever the
+    member's privacy level allows: ``PrivacyModeBlocked`` when the entry the adapter is built
+    from is online, has a ``proxy_url`` or has an address outside the house. A check made
+    before this call does not cover that. The member's level is not asked and no privacy
+    block is recorded; a name that is gone raises :class:`UnknownModelError`.
     """
     from models.privacy_mode import OutboundUse
     from services.online_call_lock import OnlineCallLock
+    from services.privacy_mode import PrivacyModeBlocked
     from services.privacy_mode import assert_remote_allowed
     from services.privacy_mode import assert_use_allowed
 
     use = OutboundUse.ONLINE_AI if approval is None else OutboundUse.ONLINE_AI_CLEANED
-    assert_remote_allowed(model_name, user_id, use=use)
+    if not local_only:
+        assert_remote_allowed(model_name, user_id, use=use)
     # Everything below follows from this one entry. A name can stand for another model the
     # next time Ollama is asked, so the check above does not answer for ``cfg``.
     cfg = get_model_config(model_name)
     remote = not is_local_config(cfg)
+    if local_only:
+        from services.task_models import is_house_address
+
+        if remote or cfg.get("proxy_url") or not is_house_address(cfg.get("base_url")):
+            raise PrivacyModeBlocked(model_name)
     if remote:
         assert_use_allowed(model_name, user_id, use=use)
 
@@ -1014,6 +1064,12 @@ def get_llm_provider(
         cache_key = f"llm:{user_id or '_global'}:{model_name}"
     else:
         cache_key = f"llm:_local:{model_name}"
+    if cfg.get("dynamic_ollama"):
+        # A short name can move to another tag the next time Ollama is asked.
+        cache_key = f"{cache_key}:{cfg['model']}"
+    if breaker_scope:
+        # At the end, so the per-user invalidation by prefix still finds it.
+        cache_key = f"{cache_key}:{breaker_scope}"
 
     if cache_key in _instances:
         return locked(_instances[cache_key])
@@ -1097,6 +1153,10 @@ def _check_background_model_defaults() -> None:
         log_ollama_context_length()
     except Exception:
         _log.warning("ollama_context_length boot line failed", exc_info=True)
+    try:
+        _warn_ollama_outside_home()
+    except Exception as exc:
+        _log.warning("ollama_outside_home check failed (%s)", type(exc).__name__)
 
 
 def get_vector_store() -> VectorStore:
@@ -2716,6 +2776,15 @@ def get_web_search_provider():
     return _optional_part("web_search", "WEB_SEARCH_SEARXNG_URL", "web search", make)
 
 
+def get_wikipedia_search():
+    """Return Wikipedia's search (deep research only; web search has its own switch)."""
+    if "wikipedia_search" not in _instances:
+        from adapters.wikipedia_search import WikipediaSearch
+
+        _instances["wikipedia_search"] = WikipediaSearch()
+    return _instances["wikipedia_search"]
+
+
 def get_text_cleaner():
     """Return the text cleaner (LUM-1124), or ``None`` when it is off.
 
@@ -2771,7 +2840,6 @@ def get_web_search_per_member_per_minute() -> int:
 # background (``services/ollama_model_install``) and reports progress on the public setup
 # status. The defaults keep the entrypoint's meaning.
 DEFAULT_EMBEDDING_MODEL = "nomic-embed-text"
-DEFAULT_OLLAMA_EXTRA_MODELS = "llama3.2:3b"
 
 
 def ollama_skip_wait() -> bool:
@@ -2791,33 +2859,24 @@ def get_ollama_startup_models() -> list[tuple[Literal["search", "chat"], str]]:
     """Models Core makes sure Ollama has, in download order: the embedder (role
     ``search``) first, then the chat models (role ``chat``).
 
-    ``OLLAMA_EXTRA_MODELS`` unset: the standard model. Set but empty: no chat model.
-    Set: that list, plus the standard model unless the home already existed (an old
-    ``.env`` names only the small model, and backups hold no models). Repeats are dropped.
+    ``OLLAMA_EXTRA_MODELS`` unset: the standard model if there is one, else no chat model.
+    Set but empty: no chat model. Set: that list, plus the standard model unless the home
+    already existed (backups hold no models). Repeats are dropped.
     """
-    import features
-
     from services import standard_model
 
     embedder = os.environ.get("EMBEDDING_MODEL", "").strip() or DEFAULT_EMBEDDING_MODEL
-    standard = DEFAULT_OLLAMA_EXTRA_MODELS
-    if standard_model.current() == standard_model.GEMMA:
+    standard = None
+    if standard_model.current() is not None:
         standard = _load_models_yaml()[standard_model.GEMMA]["model"]
     extra = get_ollama_extra_models()
     if extra is None:
-        chat = [standard]
+        chat = [standard] if standard else []
     else:
         chat = list(extra)
         choice = standard_model.choice()
-        if chat and choice is not None and choice.source != "existing":
+        if chat and standard and choice is not None and choice.source != "existing":
             chat.append(standard)
-    # The temporal judge stays on the small model (ADR 151).
-    if (
-        chat
-        and standard_model.current() == standard_model.GEMMA
-        and features.is_enabled("TEMPORAL_KG")
-    ):
-        chat.append(DEFAULT_OLLAMA_EXTRA_MODELS)
 
     out: list[tuple[Literal["search", "chat"], str]] = [("search", embedder)]
     seen = {embedder}
