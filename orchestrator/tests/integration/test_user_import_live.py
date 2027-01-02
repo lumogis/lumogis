@@ -236,6 +236,8 @@ def _seed_every_table(ms, uid: str) -> dict[str, dict]:
             "role": "assistant",
         },
         "web_message_ratings": {"message_id": ids["message"]},
+        "facts": {"state": "offered", "kept_at": None},  # a kept one has a date, an offer none
+        "reminders": {"weekdays": "mon,thu"},  # its CHECK is a pattern, not a list
         "notes": {"note_id": ids["note"]},
         "signals": {"signal_id": signal},
         "review_queue": {"candidate_a_id": low, "candidate_b_id": high},
@@ -344,6 +346,20 @@ def test_every_exported_table_survives_an_import(env):
     [document] = _rows(ms, "file_index", new)
     old = seeded["file_index"]
     assert document["file_path"] == f"imported://{new}/{old['id']}/{old['file_path']}"
+
+
+def test_an_archived_chat_arrives_archived(env):
+    ms = env.ms
+    uid = env.member()
+    chat = _insert(ms, "web_conversations", uid, project_id=None, current_leaf_id=None)
+    assert chat["archived_at"] is not None
+    archive = env.export(uid)
+    env.delete_rows(uid)
+
+    new = env.load(archive).new_user_id
+
+    [got] = _rows(ms, "web_conversations", new)
+    assert got["archived_at"] == chat["archived_at"]
 
 
 def test_numbers_another_member_already_has(env):
@@ -459,6 +475,61 @@ def test_a_shared_copy_and_the_chat_sources_follow_the_new_numbers(env):
         ("shared", mine["id"])
     ]
     assert {s.name: s.row_count for s in receipt.sections_imported}["qdrant/documents.json"] == 1
+
+
+@pytest.mark.parametrize("original_path", ["paperless://1/documents/1", ""])
+def test_an_edited_archive_cannot_name_a_file_on_this_server(env, original_path):
+    """A shared copy is downloadable by path, so it takes its original's, not the archive's."""
+    ms = env.ms
+    uid = env.member()
+    original = _insert(ms, "file_index", uid, file_path=original_path, folder_share=None)
+    copy = _insert(
+        ms,
+        "file_index",
+        uid,
+        file_path=original_path,
+        scope="shared",
+        published_from=original["id"],
+        folder_share=None,
+    )
+    archive = env.export(uid)
+
+    def name_another_file(rows):
+        for row in rows:
+            if row["id"] == copy["id"]:
+                row["file_path"] = "/data/other/secret.pdf"
+        return rows
+
+    _rewrite(archive, "file_index", name_another_file)
+    env.delete_rows(uid)
+
+    new = env.load(archive).new_user_id
+
+    assert sorted((r["scope"], r["file_path"]) for r in _rows(ms, "file_index", new)) == [
+        ("personal", original_path),
+        ("shared", original_path),
+    ]
+
+
+def test_an_archive_cannot_hide_a_path_behind_an_odd_column_name(env):
+    """Postgres reads a name with a line break after it as the column itself."""
+    ms = env.ms
+    uid = env.member()
+    _insert(ms, "file_index", uid, file_path=f"/docs/{uid}/a.pdf", folder_share=None)
+    archive = env.export(uid)
+
+    def hide_the_path(rows):
+        for row in rows:
+            del row["file_path"]
+            row["file_path\n"] = "/data/other/secret.pdf"
+        return rows
+
+    _rewrite(archive, "file_index", hide_the_path)
+    env.delete_rows(uid)
+
+    new = env.load(archive).new_user_id
+
+    assert _rows(ms, "file_index", new) == []
 
 
 def test_a_shared_passage_needs_its_shared_copy(env):

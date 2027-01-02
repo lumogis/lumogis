@@ -53,13 +53,22 @@ export async function listWaitingShares(ownerId: string): Promise<WaitingShare[]
   return found.sort((a, b) => a.at.localeCompare(b.at));
 }
 
-/** The member said yes: the share becomes their note, with the share's id as its id on this device. */
-export async function saveShare(id: string, ownerId: string): Promise<void> {
+/**
+ * The member said yes: the share becomes their note, with the share's id as its id on this device.
+ * `"no_room"`: only photos, and none fits on this device now; the share still waits.
+ * `"gone"`: there is no share and no note, for example because another tab discarded it.
+ */
+export async function saveShare(id: string, ownerId: string): Promise<"saved" | "no_room" | "gone"> {
   const share = await readShare(id);
-  if (!share || !mayTake(share, ownerId)) return;
+  if (!share || !mayTake(share, ownerId)) return (await whereIsShare(id, ownerId)) === "note" ? "saved" : "gone";
   const { taken, noRoom } = await importSharedNote(id, ownerId, wordsOf(share), share.photos);
   const refused = share.refused + noRoom;
   if (taken && refused > 0) notifyInfo(refusedPhotosCopy(refused));
+  if (taken) return "saved";
+  // Another tab was first, or nothing fitted.
+  const where = await whereIsShare(id, ownerId);
+  if (where === "note") return "saved";
+  return noRoom > 0 && where !== "missing" ? "no_room" : "gone";
 }
 
 /** Why the share in the address is not among the waiting ones. */

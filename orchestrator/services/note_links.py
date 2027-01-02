@@ -124,6 +124,15 @@ def find_links(text: str | None) -> list[str]:
     return out
 
 
+def replace_links(text: str, by: str) -> str:
+    """``text`` with every http(s) link replaced by ``by`` (LUM-1201).
+
+    Unlike :func:`find_links` it takes all of them, whole: no limit of 20, and nothing is
+    cut off the end of a link, so no rest of an address stays behind.
+    """
+    return _LINK_RE.sub(lambda _m: by, text)
+
+
 def link_targets(url: str | None, text: str | None) -> list[str]:
     """The links to read: the ``url`` field first, then the text's, three at most."""
     ordered: list[str] = []
@@ -144,7 +153,8 @@ def link_targets(url: str | None, text: str | None) -> list[str]:
 
 #: A GET 20 seconds after saving can consume a one-time or sign-in link, confirm or
 #: unsubscribe something, or hand a tokenised address to its site (the CVE-2023-48307
-#: class). Such links are not opened on their own; the member's own "Read the page" does.
+#: class). Such links are not opened on their own, not even as the target of a redirect;
+#: the member's own "Read the page" does.
 #: Short keys match exactly (a prefix rule skipped ``keywords``, ``author``, ``sidebar``).
 _PRIVATE_KEYS = frozenset(
     {
@@ -570,8 +580,10 @@ def _reconcile(ms: MetadataStore, *, user_id: str, capture_id: str, targets: lis
 def _decide(user_id: str, row: dict) -> link_reader.LinkReadResult:
     """What becomes of one ``waiting`` row. No lock held: this may fetch."""
     url = row["url"]
-    if looks_private(url) and not _asked_recently(row):
-        return link_reader.LinkReadResult("not_read", "private_link")  # type: ignore[arg-type]
+    # Holds for the link as written and for every address it redirects to.
+    stop_at = None if _asked_recently(row) else looks_private
+    if stop_at is not None and stop_at(url):
+        return link_reader.LinkReadResult("not_read", "private_link")
     try:
         allowed = lookups_allowed(user_id)
     except PrivacyLevelUnreadable:
@@ -581,7 +593,7 @@ def _decide(user_id: str, row: dict) -> link_reader.LinkReadResult:
         return link_reader.LinkReadResult("not_read", "privacy_level")  # type: ignore[arg-type]
     if not _read_limiter.check(user_id):
         return link_reader.LinkReadResult("not_read", "busy")  # type: ignore[arg-type]
-    result = link_reader.read(url)
+    result = link_reader.read(url, stop_at=stop_at)
     _audit_read(user_id, "read" if result.state == "read" else f"not_read:{result.reason}")
     return result
 

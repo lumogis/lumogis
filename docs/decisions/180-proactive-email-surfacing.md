@@ -43,3 +43,4 @@ The original draft said needs-you web push uses "a web-push **template**". The s
 ## Status history
 - 2026-07-21: Draft created in exploration (LUM-648); revised during plan review R1 (dynamic-body web push) and finalised by verification — implementation confirmed the decision.
 - 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-26: Extended by 433: the morning brief says the whole day.

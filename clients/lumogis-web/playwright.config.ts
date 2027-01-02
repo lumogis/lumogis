@@ -131,6 +131,8 @@ const SHARED_USER_SPECS = [
   "**/phone_install.spec.ts",
   // LUM-1018: owns the smoke user's instructions row, so one worker.
   "**/personal_instructions.spec.ts",
+  // LUM-1222: owns the smoke user's facts, so one worker.
+  "**/facts.spec.ts",
   // LUM-1016: signs in as the smoke admin once per test, so one worker.
   "**/phone_layout.spec.ts",
   // LUM-977: both sign in as the smoke user and change its notes, so one worker.
@@ -191,8 +193,7 @@ export default defineConfig({
         "**/demo/**",
         // Its own lane: playwright.screenshots.config.ts (`make web-screenshots`).
         // testDir is ./tests/e2e, which otherwise swallows this subdirectory and
-        // makes the default e2e run take screenshots nobody asked for, and, with
-        // README_PICTURES set, rewrite the tracked pictures in branding/screenshots.
+        // makes the default e2e run take screenshots nobody asked for.
         "**/screenshots/**",
         ...SHARED_USER_SPECS,
       ],

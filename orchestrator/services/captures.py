@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 from typing import Literal
 from typing import Optional
+from typing import Sequence
 from uuid import UUID
 from uuid import uuid4
 
@@ -444,6 +445,10 @@ def list_captures(
     offset: int,
     status_filter: Optional[list[str]] = None,
     q: Optional[str] = None,
+    edited_since: Optional[datetime] = None,
+    exclude_tag: Optional[str] = None,
+    in_chat_only: bool = False,
+    any_text: Optional[Sequence[str]] = None,
 ) -> tuple[list[CaptureListItem], int]:
     """List captures for user. MVP: no ``scope`` column — only *personal* rows exist.
 
@@ -455,6 +460,11 @@ def list_captures(
     3+ characters) the title or words of a page read from one of its links contains it
     (part of a word, any case). LIKE wildcards in ``q`` match literally. Order
     with and without ``q``: pinned first, then newest edit.
+
+    For an agent run (LUM-1201): ``edited_since`` keeps notes edited at or after it and
+    orders by the edit alone (no pinned ones on top), ``exclude_tag`` leaves out notes with
+    that tag, ``in_chat_only`` keeps the notes the member lets the AI use, ``any_text``
+    keeps notes whose title, text or a complete transcript holds any one of the strings.
     """
     if scope is None:
         scope = "personal"
@@ -489,6 +499,29 @@ def list_captures(
             pattern,
         )
 
+    if any_text:
+        patterns = [f"%{escape_like(t)}%" for t in any_text]
+        where += (
+            " AND (c.title ILIKE ANY(%s) OR c.text ILIKE ANY(%s)"
+            " OR EXISTS (SELECT 1 FROM capture_transcripts t"
+            " WHERE t.capture_id = c.id AND t.user_id = c.user_id"
+            " AND t.transcript_status = 'complete' AND t.transcript_text ILIKE ANY(%s)))"
+        )
+        params = (*params, patterns, patterns, patterns)
+
+    if edited_since is not None:
+        where += " AND c.updated_at >= %s"
+        params = (*params, edited_since)
+    if exclude_tag:
+        # ``tags`` can be NULL, and ``NOT (x = ANY(NULL))`` is not true.
+        where += " AND NOT (%s = ANY(COALESCE(c.tags, ARRAY[]::text[])))"
+        params = (*params, exclude_tag)
+    if in_chat_only:
+        where += " AND c.in_chat"
+    order = "c.updated_at DESC, c.id DESC"
+    if edited_since is None:
+        order = f"(c.pinned_at IS NULL), {order}"
+
     total_row = ms.fetch_one(
         f"SELECT COUNT(*) AS c FROM captures c WHERE {where}",
         params,
@@ -513,7 +546,7 @@ def list_captures(
         " AND l.user_id = c.user_id AND l.state = 'not_read' "
         " AND l.reason <> 'privacy_level')) AS link_not_read "
         f"FROM captures c WHERE {where} "
-        "ORDER BY (c.pinned_at IS NULL), c.updated_at DESC, c.id DESC LIMIT %s OFFSET %s",
+        f"ORDER BY {order} LIMIT %s OFFSET %s",
         (*params, limit, offset),
     )
     items = [

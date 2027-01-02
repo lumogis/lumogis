@@ -32,7 +32,7 @@ export const PRIVACY_LEVELS: PrivacyLevel[] = [
     value: "allow_lookups",
     label: "Local AI + online lookups",
     description:
-      "The AI runs here. Online lookups are allowed too, such as web search when an admin turns it on and reading the pages behind links saved in notes.",
+      "The AI runs here. Online lookups are allowed too, such as web search when an admin turns it on, price checks you ask for in chat, and reading the pages behind links saved in notes.",
   },
   {
     value: "allow_cleaned",

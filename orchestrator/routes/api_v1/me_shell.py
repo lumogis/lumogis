@@ -22,6 +22,7 @@ from authz import require_user
 from fastapi import APIRouter
 from fastapi import Depends
 from models.api_v1 import MeShellState
+from visibility import _effective_allows_shared
 
 import config
 
@@ -75,8 +76,8 @@ def _has_type(sources: list, types: frozenset[str]) -> bool:
 
 
 _EMAIL_TYPES = frozenset({"imap"})
-# Calendars too: Settings, Feeds and web pages is where their health shows (LUM-1132).
-_FEED_TYPES = frozenset({"rss", "page", "caldav"})
+_FEED_TYPES = frozenset({"rss", "page"})
+_CALENDAR_TYPES = frozenset({"caldav"})
 _PAPERLESS_TYPES = frozenset({"paperless"})
 
 
@@ -135,10 +136,30 @@ def _account_label(user_id: str) -> str | None:
     return users.display_label_for(user_id)
 
 
+def _family_with(user: UserContext) -> list[str]:
+    """Names of the others who see Family; an account without a name or email is left out."""
+    from services import users
+
+    if not _effective_allows_shared(user):
+        return []
+    labels = (
+        users.label_of(u)
+        for u in users.list_users()
+        if not u.disabled and u.id != user.user_id and (u.role == "admin" or u.allows_shared)
+    )
+    return sorted((label for label in labels if label), key=str.casefold)
+
+
 def _speaker_linked(user_id: str) -> bool:
     from services.speaker import identity_settings
 
     return identity_settings.get_member(user_id).linked
+
+
+def _lists_available() -> bool:
+    from services.house import connection
+
+    return connection.house_available()
 
 
 def _knowledge_graph_on() -> bool:
@@ -155,6 +176,12 @@ def _web_search_available(user_id: str) -> bool:
     from services import web_search
 
     return web_search.availability(user_id) == "on"
+
+
+def _research_available(user_id: str) -> bool:
+    from services import research_runs
+
+    return _web_search_available(user_id) and research_runs.model_ready(user_id)
 
 
 @router.get("", response_model=MeShellState)
@@ -184,9 +211,13 @@ def get_my_shell_state(
         knowledge_graph_on=_safe("graph_mode", _knowledge_graph_on, False),
         speaker_linked=_safe("speaker_identity", lambda: _speaker_linked(user.user_id), False),
         web_search_available=_safe("web_search", lambda: _web_search_available(uid), False),
+        research_available=_safe("research", lambda: _research_available(uid), False),
         feeds_on=_has_type(sources, _FEED_TYPES),
+        calendar_on=_has_type(sources, _CALENDAR_TYPES),
         paperless_on=_has_type(sources, _PAPERLESS_TYPES),
         connected_apps_on=_safe("mcp_server", _connected_apps_on, False),
         mailbox_count=_count_type(sources, _EMAIL_TYPES),
+        family_with=_safe("family_with", lambda: _family_with(user), None),
         account_label=_safe("account_label", lambda: _account_label(uid), None),
+        lists_available=_safe("house", _lists_available, False),
     )

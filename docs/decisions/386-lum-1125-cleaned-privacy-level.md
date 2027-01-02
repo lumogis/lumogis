@@ -37,6 +37,8 @@ The new use is `OutboundUse.ONLINE_AI_CLEANED`. `ONLINE_AI` keeps its meaning, r
 
 **Which earlier answers may go (note, 2026-12-23).** An earlier answer goes with a cleaned question only when Core can show what it was made from. **Once any earlier turn of the shown path has stayed home, every later answer that was not itself made from cleaned text stays home too**, because a follow-up can repeat what stayed home without naming a source. A turn that failed or is still running never goes, and counts only when it would have stayed home. An answer from documents is judged on the passages it was made from as well as on each document's beginning. A long chat with one private turn therefore sends less history: unclear stays home.
 
+**What counts as at home (note, 2026-12-26).** An entry counted as local when "ollama" stood anywhere in its `base_url`, so a hosted Ollama passed the Local only level. It now also has to lead home: found by asking Ollama, the `OLLAMA_URL` address, this computer, a private network address or a name that leads only to such addresses, or a host in `EMAIL_LLM_ALLOWLIST`. A name that can't be looked up, and a lookup the egress guard refuses, count as not at home. Tailscale addresses count as online unless named in one of the two ways. `is_ollama_config` is unchanged, because it says how to talk to the server, not where it is. The address is checked when a model is prepared for a turn, not at each call in it.
+
 ## Alternatives considered
 
 - **Trust each feature to follow the rule.** One that forgets would leak; now it gets an error.
@@ -64,3 +66,4 @@ The new use is `OutboundUse.ONLINE_AI_CLEANED`. `ONLINE_AI` keeps its meaning, r
 - 2026-12-23: Finalised in verification.
 - 2026-12-23: Note on which earlier answers may go, after a second-model review.
 - 2026-12-23: The feature flag `CLEANED_ONLINE_AI` is removed, so the level can always be chosen and a stored one is in force; this replaces **Switch** above. A leftover env line that names the flag is ignored. The link that selects the cleaned level for an admin now does so only while the text cleaner is on.
+- 2026-12-26: Note on what counts as at home, after a second-model code review.

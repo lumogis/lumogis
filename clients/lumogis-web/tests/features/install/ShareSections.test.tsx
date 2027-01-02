@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Proptagon Pty Ltd
 // LUM-978 — Settings → Phone app: phone keys, the bookmark, and what each device sees.
 
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -15,6 +15,7 @@ import { bookmarkletHref } from "../../../src/features/install/bookmarklet";
 import { ShareSections } from "../../../src/features/install/ShareSections";
 import { MeMcpTokensView } from "../../../src/features/me/MeMcpTokensView";
 import { selfPasswordConsequence } from "../../../src/features/me/mcpTokenDisplay";
+import { usePhoneAddress } from "../../../src/pwa/install/usePhoneAddress";
 import { jsonResponse } from "../../helpers/jsonResponse";
 import { seedSignedInDevice } from "../../helpers/signedInDevice";
 
@@ -90,6 +91,31 @@ describe("phone keys", () => {
     expect(dialog).not.toHaveTextContent("http://localhost");
   });
 
+  it("shows the address typed above, and drops it when it is forgotten", async () => {
+    const user = userEvent.setup();
+    function Typed(): JSX.Element {
+      const pa = usePhoneAddress();
+      return (
+        <>
+          <button onClick={() => pa.saveTyped("192.168.1.20")}>type</button>
+          <button onClick={() => pa.clearTyped()}>forget</button>
+          <ShareSections />
+        </>
+      );
+    }
+    mount([], <Typed />);
+    const create = async (): Promise<HTMLElement> => {
+      await user.type(await screen.findByLabelText("Phone key name"), "x");
+      await user.click(screen.getByRole("button", { name: "Create a phone key" }));
+      return screen.findByRole("dialog", { name: "Your new phone key" });
+    };
+    await user.click(screen.getByText("type"));
+    const dialog = await create();
+    await vi.waitFor(() => expect(dialog).toHaveTextContent("Lumogis address: http://192.168.1.20"));
+    fireEvent.click(screen.getByText("forget"));
+    await vi.waitFor(() => expect(dialog).not.toHaveTextContent("192.168.1.20"));
+  });
+
   it("revokes a key after asking", async () => {
     const user = userEvent.setup();
     const { deleted } = mount([key({})]);
@@ -152,17 +178,20 @@ describe("the bookmark", () => {
     expect(open).toHaveBeenCalledTimes(1);
     return new URL(String(open.mock.calls[0]![0]));
   }
+  const words = (url: URL): URLSearchParams => new URLSearchParams(url.hash.slice(1));
 
   it("opens this Lumogis with the page's link, title and selection", () => {
     const url = run("https://home.example:8443", { href: "https://a.example/?q=1&r=2#x", title: "A & B", selection: "chosen +words" });
     expect(url.origin + url.pathname).toBe("https://home.example:8443/capture");
-    expect(Object.fromEntries(url.searchParams)).toEqual({ url: "https://a.example/?q=1&r=2#x", title: "A & B", text: "chosen +words" });
+    // Behind the "#", so nothing of it reaches a server or its log.
+    expect(url.search).toBe("");
+    expect(Object.fromEntries(words(url))).toEqual({ url: "https://a.example/?q=1&r=2#x", title: "A & B", text: "chosen +words" });
   });
 
   it("leaves text out when nothing is selected, and cuts a long selection without breaking an emoji", () => {
-    expect(run("https://h.example", { href: "https://a.example/", title: "t", selection: "" }).searchParams.has("text")).toBe(false);
+    expect(words(run("https://h.example", { href: "https://a.example/", title: "t", selection: "" })).has("text")).toBe(false);
     const long = run("https://h.example", { href: "https://a.example/", title: "t", selection: "a".repeat(3999) + "😀😀" });
-    expect(long.searchParams.get("text")).toBe("a".repeat(3999));
+    expect(words(long).get("text")).toBe("a".repeat(3999));
   });
 
   it("is a real link to drag; clicking it here does not run it", async () => {

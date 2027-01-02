@@ -349,6 +349,47 @@ def test_a_stop_after_reading_a_changed_file_is_repaired(home, monkeypatch):
     assert home.found(home.ben) == {"a.txt": "two, longer"}
 
 
+@pytest.mark.parametrize("stop", ["copy fails", "process ends"])
+def test_a_stop_after_a_rescan_read_an_unchanged_file_is_repaired(home, monkeypatch, stop):
+    home.write("a.txt", "one")
+    home.save()
+    home.sync()
+    home.pg.execute("UPDATE file_index SET ingest_version = 1 WHERE user_id = %s", (home.anna,))
+
+    def ended(*_a, **_k):
+        raise SystemExit
+
+    with monkeypatch.context() as m:
+        broken = ended if stop == "process ends" else lambda *a, **k: False
+        m.setattr("services.projection.reproject_shared_on_reingest", broken)
+        if stop == "process ends":
+            with pytest.raises(SystemExit):
+                home.sync(reread_older=True)
+        else:
+            home.sync(reread_older=True)
+    assert home.found(home.ben) == {}
+    home.sync()
+    assert home.found(home.ben) == {"a.txt": "one"}
+
+
+def test_old_text_is_not_shared_when_the_changed_file_cannot_be_read(home, monkeypatch):
+    import config
+
+    home.write("a.txt", "one, and a secret")
+    home.write("b.txt", "unchanged")
+    home.save(mode="private")
+    home.sync()
+    home.write("a.txt", "one")
+    repair = _break(monkeypatch, config._instances["embedder"], "embed_batch")
+    home.save()
+    home.sync()
+    assert home.sees(home.ben) == {"b.txt"}
+    assert home.repeats_later()
+    repair()
+    home.sync()
+    assert home.found(home.ben) == {"a.txt": "one", "b.txt": "unchanged"}
+
+
 def test_an_embedder_outage_keeps_the_old_text_and_asks_for_another_run(home, monkeypatch):
     home.write("a.txt", "one")
     home.save()
@@ -533,6 +574,42 @@ def test_a_job_the_old_watcher_left_behind_does_not_index_a_private_file(home):
     home.do_job(home.anna, "ingest_watch_file", {"path": str(path)})
     home.do_job(home.anna, "ingest_folder", {"path": str(home.root)})
     assert home.sees(home.anna) == set()
+
+
+def test_reading_again_does_not_follow_a_link_that_took_the_files_place(home):
+    path = home.write("a.txt", "one")
+    secret = home.write("Taxes/t.txt", "secret income")
+    home.save(only_me=["Taxes"])
+    home.sync()
+    path.unlink()
+    path.symlink_to(secret)
+    home.do_job(home.anna, "ingest_watch_file", {"path": str(path)})
+    assert "secret income" not in home.found(home.ben).values()
+
+
+def test_a_decision_is_not_stored_without_its_run(home, monkeypatch):
+    home.write("a.txt", "one")
+    home.save()
+    home.sync()
+    repair = _break(monkeypatch, family_sync, "_enqueue")
+    with pytest.raises(Exception):  # noqa: B017 - whatever the queue raises
+        home.save(mode="private")
+    repair()
+    assert family_folder.get_settings().mode == "family"
+    assert home.sees(home.ben) == {"a.txt"}
+
+
+def test_the_queued_run_does_the_work(home):
+    home.write("a.txt", "one")
+    home.save()
+    (job,) = home.jobs()
+    payload = job["payload"]
+    home.do_job(
+        job["user_id"],
+        "family_folder_sync",
+        json.loads(payload) if isinstance(payload, str) else payload,
+    )
+    assert home.sees(home.ben) == {"a.txt"}
 
 
 def test_an_old_job_does_not_read_a_file_that_became_someone_elses(home):
@@ -726,6 +803,22 @@ def test_a_name_left_behind_by_a_stop_is_settled_by_the_next_run(home, names, mo
         home.sync()
     home.sync()
     assert names() == set()
+
+
+@pytest.mark.parametrize("how", ["mirror", "read again"])
+def test_the_names_of_an_emptied_file_leave_family(home, names, how):
+    path = home.write("a.txt", "dinner with Marta and Piotr")
+    home.write("b.txt", "call Piotr")
+    home.save()
+    home.sync()
+    path.write_text("")
+    if how == "mirror":
+        home.sync()
+    else:
+        home.do_job(home.anna, "ingest_watch_file", {"path": str(path)})
+    assert names() == {"Piotr"}
+    links = "SELECT 1 AS x FROM entity_relations WHERE evidence_id = %s"
+    assert home.pg.fetch_all(links, (str(path),)) == []
 
 
 def test_names_in_an_only_me_folder_are_never_shared(home, names):

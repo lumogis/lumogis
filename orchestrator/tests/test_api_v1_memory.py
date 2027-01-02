@@ -145,7 +145,7 @@ def test_recent_returns_nonempty_via_fetch_all(client, monkeypatch):
     import config as _config
 
     ms = _config.get_metadata_store()
-    monkeypatch.setattr(ms, "fetch_all", lambda q, p=None: rows)
+    monkeypatch.setattr(ms, "fetch_all", lambda q, p=None: [] if "fact_marks" in q else rows)
 
     resp = client.get("/api/v1/memory/recent", params={"limit": 5})
     assert resp.status_code == 200

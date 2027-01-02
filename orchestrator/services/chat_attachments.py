@@ -1422,6 +1422,36 @@ def _question_words(question: str) -> set[str]:
     return set(question_words(question))
 
 
+def _around_words(para: str, words: set[str], *, max_tokens: int) -> str:
+    """The part of a too long paragraph that holds the most of ``words``.
+
+    Its beginning when that holds as many; text from a PDF often has no blank line, so a
+    whole bill can be one paragraph.
+    """
+
+    def held(part: str) -> int:
+        return len(words & {m.lower() for m in WORD.findall(part)})
+
+    beginning = truncate_text(para, max_tokens)
+    matches = [m for m in WORD.finditer(para) if m.group().lower() in words]
+    size = max_tokens * 4  # as ``truncate_text`` counts
+    best, best_held = beginning, held(beginning)
+    for match in matches:
+        start = max(0, min(match.start() - size // 4, len(para) - size))
+        end = start + size
+        # Whole words at both edges.
+        if start:
+            space = re.compile(r"\s").search(para, start, match.start())
+            start = space.end() if space else match.start()
+        part = para[start:end]
+        if end < len(para) and not para[end].isspace():
+            whole = part.rsplit(maxsplit=1)[0]
+            part = whole if start + len(whole) >= match.end() else part
+        if held(part) > best_held:
+            best, best_held = part.strip(), held(part)
+    return best
+
+
 def select_passages(text: str, question: str, *, max_tokens: int) -> str:
     """The parts of a long text that best match the question, in their original order.
 
@@ -1447,7 +1477,7 @@ def select_passages(text: str, question: str, *, max_tokens: int) -> str:
         cost = estimate_tokens(para)
         if used + cost > max_tokens:
             if not kept:
-                kept.append((pos, truncate_text(para, max_tokens)))
+                kept.append((pos, _around_words(para, words, max_tokens=max_tokens)))
             break
         kept.append((pos, para))
         used += cost

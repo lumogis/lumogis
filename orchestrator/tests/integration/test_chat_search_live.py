@@ -213,7 +213,9 @@ def test_I6_allows_shared_off_gets_no_shared_rows(ms, who):
     assert len(_found(_ctx(alice), "holiday")[0]) == 1
 
 
-def test_I8_a_temporary_chat_is_never_saved(ms, web, who):  # noqa: F811
+def test_I8_a_temporary_chat_is_never_saved(ms, web, who, monkeypatch):  # noqa: F811
+    # The database here may name no standard model: a named Gemma needs it chosen.
+    monkeypatch.setattr("services.standard_model.current", lambda: "gemma-standard")
     alice, _, _ = who
     client, script = web
     word = f"quokka{uuid.uuid4().hex[:8]}"
@@ -221,7 +223,7 @@ def test_I8_a_temporary_chat_is_never_saved(ms, web, who):  # noqa: F811
     resp = client.post(
         "/api/v1/chat/completions",
         json={
-            "model": "llama",
+            "model": "gemma-standard",
             "stream": True,
             "messages": [{"role": "user", "content": f"tell me about {word}"}],
         },

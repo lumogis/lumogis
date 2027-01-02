@@ -986,7 +986,7 @@ def _get_settings_response(
     # Build per-model info including optional toggle state
     models = []
     optional_models: dict[str, bool] = {}
-    for name, cfg in config.offered_models(all_models).items():
+    for name, cfg in all_models.items():
         is_optional = bool(cfg.get("optional", False))
         enabled = _safe_is_enabled(name)
         entry: dict = {
@@ -1438,9 +1438,9 @@ class OllamaPullRequest(BaseModel):
 
 
 @router.get("/settings/ollama-discovery", dependencies=[Depends(require_admin)])
-def ollama_discovery():
+def ollama_discovery(user: UserContext = Depends(require_admin)):
     """Return local Ollama models and the public catalog for the dashboard."""
-    return admin_ollama_svc.build_ollama_discovery()
+    return admin_ollama_svc.build_ollama_discovery(user.user_id)
 
 
 @router.post("/settings/ollama-pull", dependencies=[Depends(require_admin)])

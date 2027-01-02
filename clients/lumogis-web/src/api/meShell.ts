@@ -27,12 +27,18 @@ export interface MeShellState {
   knowledge_graph_on: boolean;
   /** Web search is turned on and this member's privacy level allows online lookups (LUM-56). */
   web_search_available: boolean;
+  /** LUM-48: web search is on for this member and a tested model at home can do deep research. */
+  research_available?: boolean;
+  /** The user has at least one calendar. */
+  calendar_on: boolean;
   /** The user has at least one feed or web-page source (LUM-1061). */
   feeds_on: boolean;
   /** The user has at least one Paperless source (LUM-1061). */
   paperless_on: boolean;
   /** An admin linked this member to their phone and voiceprint (LUM-1111). Older servers omit it. */
   speaker_linked?: boolean;
+  /** Home Assistant is connected, so there are shared lists (LUM-1198). Older servers omit it. */
+  lists_available?: boolean;
   /** AI apps can connect to this Lumogis (LUM-1192). Read as `=== true`: older servers omit it. */
   connected_apps_on?: boolean;
   /**
@@ -42,6 +48,11 @@ export interface MeShellState {
   mailbox_count: number;
   /** The signed-in user's display label (display name, else email local part) (LUM-1048). */
   account_label: string | null;
+  /**
+   * Names of the other people who can see Family (LUM-893). Null when Lumogis
+   * could not read them; older servers omit it.
+   */
+  family_with?: string[] | null;
 }
 
 /** Shell state with its load status: Settings tells "loading" from "failed" (LUM-1061). */

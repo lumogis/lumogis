@@ -3,7 +3,9 @@
 //
 // Document library API client (LUM-160).
 
-import type { ApiClient } from "./client";
+import { downloadBlob } from "../lib/downloadBlob";
+import { parseFilenameFromContentDisposition } from "../util/contentDisposition";
+import { apiErrorFrom, type ApiClient } from "./client";
 import type { TextSpan } from "./conversations";
 
 export type DocumentStatus = "indexing" | "indexed" | "failed";
@@ -33,6 +35,8 @@ export interface DocumentSummary {
   share_status?: ShareStatus;
   in_flight_share_job_id?: number | null;
   is_owner?: boolean;
+  /** The family folder shares it; it leaves Family only with its file (LUM-893). */
+  in_family_folder?: boolean;
   // LUM-585 — "Shared by {member}" attribution (non-owner detail view only).
   shared_by?: string | null;
 }
@@ -156,6 +160,20 @@ export async function getDocument(
     `/api/v1/documents/${encodeURIComponent(String(documentId))}`,
     { signal },
   );
+}
+
+/** Save the file a document was read from. `fallbackName` is used when the answer names none. */
+export async function downloadOriginal(
+  client: ApiClient,
+  documentId: number,
+  fallbackName: string,
+): Promise<void> {
+  const res = await client.fetch(
+    `/api/v1/documents/${encodeURIComponent(String(documentId))}/download`,
+  );
+  if (!res.ok) throw await apiErrorFrom(res);
+  const name = parseFilenameFromContentDisposition(res.headers.get("Content-Disposition"));
+  downloadBlob(await res.blob(), name ?? fallbackName);
 }
 
 export async function deleteDocument(

@@ -23,6 +23,11 @@ HA_URL = "http://10.0.0.5:8123"
 FR_URL = "http://10.0.0.6:5000"
 TOKEN = "t" * 40
 
+#: What the fake Frigate serves as an image: only the first three bytes matter to Core.
+JPEG = b"\xff\xd8\xff\xe0"
+#: What Frigate 0.16 and 0.17 may answer at ``thumbnail.jpg``: the stored WebP, as it is.
+WEBP = b"RIFF\x1a\x00\x00\x00WEBPVP8 "
+
 
 def iso(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).isoformat()
@@ -61,6 +66,8 @@ class FakeHA:
         tz="Asia/Kolkata",
         fail=None,
         temperature_unit="°C",
+        calendars=None,
+        post_fail=None,
     ):
         self.states = list(HOUSE_STATES if states is None else states)
         self.logbook = list(logbook or [])
@@ -68,9 +75,16 @@ class FakeHA:
         self.tz = tz
         self.fail = fail or {}  # path prefix -> status code or Exception
         self.temperature_unit = temperature_unit
+        #: entity id -> status code or Exception for any service call that names it: Home
+        #: Assistant fails the whole call, not only that device.
+        self.post_fail = dict(post_fail or {})
+        #: entity id -> rows of ``GET /api/calendars/<id>``, as Home Assistant sends them.
+        self.calendars = dict(calendars or {})
         #: Home Assistant's clock: the ``Date`` header it puts on every reply (LUM-1111).
         self.clock: datetime | None = None
         self.requests: list[httpx.Request] = []
+        #: engine id -> what ``POST /api/stt/<id>`` answers; an unknown engine is 404.
+        self.stt: dict[str, dict] = {}
         #: ``(domain, service, json body)`` of every ``POST /api/services/...`` answered 2xx.
         self.calls: list[tuple[str, str, dict]] = []
 
@@ -86,9 +100,29 @@ class FakeHA:
             return httpx.Response(401)
         if path == "/api/":
             return httpx.Response(200, json={"message": "API running."})
+        if request.method == "POST" and path.startswith("/api/stt/"):
+            # Home Assistant refuses a header without all six fields with 400.
+            fields = dict(
+                part.strip().split("=", 1)
+                for part in request.headers.get("x-speech-content", "").split(";")
+                if "=" in part
+            )
+            answer = self.stt.get(path.removeprefix("/api/stt/"))
+            if answer is None:
+                return httpx.Response(404)
+            need = {"format", "codec", "sample_rate", "bit_rate", "channel", "language"}
+            if set(fields) != need:
+                return httpx.Response(400, text="")
+            return httpx.Response(200, json=answer)
         if request.method == "POST" and path.startswith("/api/services/"):
             domain, _, service_name = path.removeprefix("/api/services/").partition("/")
             body = json.loads(request.content or b"{}")
+            for eid in body.get("entity_id", []):
+                what = self.post_fail.get(eid)
+                if isinstance(what, Exception):
+                    raise what
+                if what:
+                    return httpx.Response(what, text="")
             self.calls.append((domain, service_name, body))
             return httpx.Response(
                 200, json=[s for s in self.states if s["entity_id"] in body.get("entity_id", [])]
@@ -111,6 +145,12 @@ class FakeHA:
                 if s["entity_id"] == eid:
                     return httpx.Response(200, json=s)
             return httpx.Response(404, json={"message": "Entity not found."})
+        if path.startswith("/api/calendars/"):
+            # Home Assistant answers 400 without both times or for what is no calendar.
+            rows = self.calendars.get(path.removeprefix("/api/calendars/"))
+            if rows is None or not {"start", "end"} <= set(request.url.params):
+                return httpx.Response(400, text="")
+            return httpx.Response(200, json=rows)
         if path.startswith("/api/logbook/"):
             return httpx.Response(200, json=self.logbook)
         if path.startswith("/api/history/period/"):
@@ -129,6 +169,9 @@ class FakeHA:
 class FakeFrigate:
     def __init__(self, events=None, cameras=("driveway", "front_door"), auth=False):
         self.events = list(events or [])
+        #: event id -> bytes; absent ids get ``JPEG + b"snapshot-<id>"`` / ``b"thumb-<id>"``.
+        self.snapshots: dict[str, bytes] = {}
+        self.thumbnails: dict[str, bytes] = {}
         self.cameras = list(cameras)
         self.auth = auth
         self.requests: list[httpx.Request] = []
@@ -153,14 +196,38 @@ class FakeFrigate:
                 evs = [e for e in evs if e["camera"] in q["cameras"].split(",")]
             evs = sorted(evs, key=lambda e: -e["start_time"])
             return httpx.Response(200, json=evs[: int(q.get("limit", "100"))])
+        if path.startswith("/api/events/"):
+            return self._event(path.removeprefix("/api/events/"))
         return httpx.Response(404)
 
+    def _event(self, rest: str) -> httpx.Response:
+        """One event, its snapshot (404 when it has none) or its thumbnail, as Frigate does."""
+        eid, _, what = rest.partition("/")
+        ev = next((e for e in self.events if e["id"] == eid), None)
+        if ev is None:
+            return httpx.Response(404, json={"success": False, "message": "Event not found"})
+        if not what:
+            return httpx.Response(200, json=ev)
+        if what == "snapshot.jpg" and ev.get("has_snapshot", True):
+            body = self.snapshots.get(eid, JPEG + f"snapshot-{eid}".encode())
+        elif what == "thumbnail.jpg":
+            body = self.thumbnails.get(eid, JPEG + f"thumb-{eid}".encode())
+        else:
+            return httpx.Response(404, json={"success": False, "message": "Not found"})
+        return httpx.Response(200, content=body, headers={"content-type": "image/jpeg"})
 
-def connect(monkeypatch, ha=None, frigate=None, excluded=(), ha_off=False, set_up=None):
+    def paths(self) -> list[str]:
+        return [r.url.path for r in self.requests]
+
+
+def connect(monkeypatch, ha=None, frigate=None, excluded=(), ha_off=False, rooms=None, set_up=None):
     """Make the household look connected, with the fakes behind every client the service builds."""
     from services.house import frigate_client
     from services.house import ha_client
+    from services.house import registry
 
+    # No unit test opens a socket for the room lists: *rooms* is what they would have said.
+    monkeypatch.setattr(registry, "load", lambda conn, deadline=None: rooms)
     monkeypatch.setattr(
         connection,
         "load_home_assistant",
@@ -205,4 +272,4 @@ def event(cam, label, start, end=None, fp=False, **extra):
     return d
 
 
-__all__ = ["FakeFrigate", "FakeHA", "connect", "event", "iso", "json", "state"]
+__all__ = ["JPEG", "WEBP", "FakeFrigate", "FakeHA", "connect", "event", "iso", "json", "state"]

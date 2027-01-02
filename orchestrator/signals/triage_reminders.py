@@ -11,31 +11,25 @@ Two in-process APScheduler jobs on the existing ``config.get_scheduler()`` singl
   leaves the row correctly ``needs_you`` and the next tick does not re-ping (the flip
   already removed it from the snoozed set). The ``WHERE status='snoozed'`` guard makes
   it idempotent and immune to a re-snooze race between scan ticks.
-* ``triage_morning_brief`` (cron, ``minute=5``) — once per hour, emits a
-  ``SIGNAL_MORNING_BRIEF`` to each user whose *local* hour equals ``TRIAGE_BRIEF_HOUR``
-  and whose needs-you email count is > 0 (silent when empty). ``minute=5`` clears the
+* ``triage_morning_brief`` (cron, ``minute=5``) — once per hour, sends the morning message
+  (``services.today``, ``SIGNAL_MORNING_BRIEF``) to each active member whose *local* hour
+  equals ``TRIAGE_BRIEF_HOUR``, unless there is nothing to say. ``minute=5`` clears the
   dispatcher's *inclusive* quiet-hours boundary at a common ``07:00`` end;
   ``misfire_grace_time=3600`` runs the hour's brief even if the process was down across
   the fire minute.
 
-**Advisory-lock discipline (LUM-358 pattern):** each sweep holds a *dedicated*
-``checkout_connection`` open for its whole run and takes ``pg_try_advisory_lock`` on it
-— NOT on the shared metadata-store connection (whose ``_ensure_conn`` reconnect can drop
-a session lock mid-sweep, as ``digest.py`` risks). The scan/brief SQL itself runs on the
-normal store; Postgres advisory locks are cluster-wide keyed, so cross-connection mutual
-exclusion still holds. Closing the checkout connection auto-releases the session lock even
-if the explicit unlock is skipped. Grep the repo for ``pg_advisory`` before picking a new
-key pair; ``8420607/40`` and ``/41`` are reserved here (digest is ``/39``); ``/42`` is
-``signals/privacy_weekly.py``, which imports :func:`_sweep_lock` (it takes ``key2``).
+**Advisory lock:** each sweep runs under :func:`signals.sweep_lock.sweep_lock`
+(key2 ``40`` and ``41``).
 """
 
 from __future__ import annotations
 
 import logging
 import os
-from contextlib import contextmanager
 from datetime import datetime
 from datetime import timezone
+
+from signals.sweep_lock import sweep_lock
 
 import config
 
@@ -46,8 +40,6 @@ _INTERVAL = int(os.environ.get("TRIAGE_REMINDER_INTERVAL", "900"))
 _BRIEF_ENABLED = os.environ.get("TRIAGE_BRIEF_ENABLED", "true").lower() != "false"
 _BRIEF_HOUR = int(os.environ.get("TRIAGE_BRIEF_HOUR", "7"))
 
-# Stable salt + issue id; grep the repo for ``pg_advisory`` before picking a new pair.
-ADVISORY_LOCK_KEY1 = 8420607
 ADVISORY_LOCK_KEY2_SCAN = 40
 ADVISORY_LOCK_KEY2_BRIEF = 41
 
@@ -103,43 +95,6 @@ def stop() -> None:
         _log.debug("triage_reminders stop: %s", exc)
 
 
-@contextmanager
-def _sweep_lock(key2: int):
-    """Hold a dedicated connection + session advisory lock for the sweep.
-
-    Yields ``True`` when the lock was acquired (this worker owns the tick), ``False``
-    when another worker holds it (no-op tick). The connection closes on exit —
-    auto-releasing the session lock as defense-in-depth even if unlock is skipped.
-
-    Other jobs on key1 ``8420607`` import this helper (``signals/privacy_weekly.py``, key2
-    ``42``) rather than copy it. ``signals/digest.py`` still holds an inline copy of the
-    pattern; if a fourth job needs it, move this helper into a shared ``signals/`` module
-    and point ``digest.py`` at it.
-    """
-    ms = config.get_metadata_store()
-    with ms.checkout_connection() as conn:
-        acquired = False
-        try:
-            with conn.cursor() as cur:
-                cur.execute(
-                    "SELECT pg_try_advisory_lock(%s::integer, %s::integer)",
-                    (ADVISORY_LOCK_KEY1, key2),
-                )
-                row = cur.fetchone()
-                acquired = bool(row and row[0])
-            yield acquired
-        finally:
-            if acquired:
-                try:
-                    with conn.cursor() as cur:
-                        cur.execute(
-                            "SELECT pg_advisory_unlock(%s::integer, %s::integer)",
-                            (ADVISORY_LOCK_KEY1, key2),
-                        )
-                except Exception as exc:
-                    _log.warning("triage_reminders: advisory unlock failed key2=%s: %s", key2, exc)
-
-
 # The snooze-flip statement, hoisted to a module constant so the real-Postgres test
 # EXECUTES THIS EXACT STRING instead of a hand-copy. That duplication is why the bug
 # below survived: the test carried a byte-identical copy, so it faithfully reproduced
@@ -183,7 +138,7 @@ FLIP_DUE_SNOOZES_SQL = (
 
 def _scan_due_snoozes() -> None:
     try:
-        with _sweep_lock(ADVISORY_LOCK_KEY2_SCAN) as acquired:
+        with sweep_lock(ADVISORY_LOCK_KEY2_SCAN) as acquired:
             if not acquired:
                 _log.debug("triage_reminders: snooze scan skipped, advisory lock not acquired")
                 return
@@ -260,7 +215,7 @@ def _emit_needs_you(user_id: str, signals: list[dict]) -> None:
 
 def _send_morning_briefs() -> None:
     try:
-        with _sweep_lock(ADVISORY_LOCK_KEY2_BRIEF) as acquired:
+        with sweep_lock(ADVISORY_LOCK_KEY2_BRIEF) as acquired:
             if not acquired:
                 _log.debug("triage_reminders: morning brief skipped, advisory lock not acquired")
                 return
@@ -270,65 +225,44 @@ def _send_morning_briefs() -> None:
 
 
 def _run_morning_briefs() -> None:
-    from models.notifications import NotificationType
-    from models.notifications import TypedNotification
-    from services.notifications.dispatcher import _resolve_timezone
-    from services.notifications.dispatcher import emit
-    from services.triage_surfacing import EMAIL_TARGET_PATH
-    from services.triage_surfacing import brief_copy
-    from services.triage_surfacing import count_needs_you_email
+    """Send the morning message (``services.today``) to each member whose hour it is."""
+    from services.online_activity import member_timezone
+    from services.today import house_needs
+    from services.today import send
 
-    user_ids = _enumerate_brief_users()
-    # LUM-665: one batched timezone read instead of a per-user settings fetch — the
-    # local-hour gate rejects ~23/24 users each run, so a per-user query is wasteful.
-    tz_by_user = _load_brief_timezones()
     now_utc = datetime.now(timezone.utc)
-    for user_id in user_ids:
+    # One read of the house per zone and run. ``None`` is kept too, so a dead Home Assistant
+    # is not asked once per member.
+    houses: dict = {}
+    for user_id in _active_members():
         try:
-            tz = _resolve_timezone({"timezone": tz_by_user.get(user_id)})
-            if now_utc.astimezone(tz).hour != _BRIEF_HOUR:
+            zone = member_timezone(user_id)[0]
+            if now_utc.astimezone(zone).hour != _BRIEF_HOUR:
                 continue
-            count = count_needs_you_email(user_id)
-            if count <= 0:
-                continue
-            title, body = brief_copy(count)
-            emit(
-                TypedNotification(
-                    user_id=user_id,
-                    notification_type=NotificationType.SIGNAL_MORNING_BRIEF,
-                    title=title,
-                    body=body,
-                    metadata={"count": count, "target_path": EMAIL_TARGET_PATH},
-                )
-            )
+            if zone.key not in houses:
+                houses[zone.key] = house_needs(now_utc, zone)
+            send(user_id, now_utc, zone, houses[zone.key])
         except Exception as exc:
-            _log.warning("triage_reminders: brief skipped user_id=%s: %s", user_id, exc)
+            _log.warning(
+                "triage_reminders: brief skipped user_id=%s type=%s", user_id, type(exc).__name__
+            )
 
 
-def _enumerate_brief_users() -> list[str]:
-    """Distinct user_ids that could have a needs-you brief.
+ACTIVE_MEMBERS_SQL = "SELECT id FROM users WHERE NOT disabled ORDER BY id"
 
-    UNION of signal *owners* and triage-row *owners*: a household member who owns no
-    sources of their own can still triage shared signals (needs_you / snooze) and
-    must receive a brief. Returns ``[]`` on any DB error so the job never crashes.
-    """
+
+def _active_members() -> list[str]:
+    """Every member whose account is on. ``[]`` on a DB error so the job never crashes."""
     try:
-        ms = config.get_metadata_store()
-        rows = ms.fetch_all(
-            "SELECT DISTINCT user_id FROM signals WHERE user_id IS NOT NULL "
-            "UNION "
-            "SELECT DISTINCT user_id FROM signal_triage WHERE user_id IS NOT NULL "
-            "ORDER BY user_id",
-            (),
-        )
-        return [r["user_id"] for r in rows if r.get("user_id")]
+        rows = config.get_metadata_store().fetch_all(ACTIVE_MEMBERS_SQL, ())
+        return [str(r["id"]) for r in rows]
     except Exception as exc:
-        _log.warning("triage_reminders: brief user enumeration failed: %s", exc)
+        _log.warning("triage_reminders: member list failed: %s", type(exc).__name__)
         return []
 
 
 def _load_brief_timezones() -> dict[str, str | None]:
-    """One batched ``{user_id: timezone}`` read for the brief's local-hour gate.
+    """One batched ``{user_id: saved timezone}`` read, for the Monday line's local-hour gate.
 
     Users with no ``notification_user_settings`` row are simply absent from the map
     → the caller falls back to the dispatcher's UTC default. Returns ``{}`` on any DB

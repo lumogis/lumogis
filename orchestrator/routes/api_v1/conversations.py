@@ -30,6 +30,8 @@ from models.api_v1 import ConversationPatchRequest
 from models.api_v1 import ConversationSearchResponse
 from models.api_v1 import ConversationSummariseResponse
 from models.api_v1 import ConversationSummary
+from models.api_v1 import MessageProposalRequest
+from models.api_v1 import MessageProposalResponse
 from models.api_v1 import MessageRatingRequest
 from models.api_v1 import MessageRatingResponse
 from services.conversations import ActionProposalNotFoundError
@@ -95,9 +97,18 @@ def list_conversations(
     # LUM-1040: only the caller's own chats in this project (pinned ones included in the
     # rows; the separate ``pinned`` list is empty). Never an implicit default.
     project_id: str | None = Query(default=None, max_length=36),
+    # Only the caller's own archived chats; every other list leaves them out.
+    archived: bool = Query(default=False),
 ) -> ConversationListResponse:
     """The caller's chats, newest first (LUM-994). ``next_cursor`` is opaque to clients."""
     scope_filter = {None: None, "mine": "personal", "household": "household"}[section]
+    if archived:
+        if section == "household":
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail={"error": "invalid_archived_filter"},
+            )
+        scope_filter = "personal"
     project = None
     if project_id is not None:
         if section == "household":
@@ -114,6 +125,7 @@ def list_conversations(
             cursor=cursor,
             scope_filter=scope_filter,
             **({"project_id": project} if project is not None else {}),
+            **({"archived": True} if archived else {}),
         )
     except ValueError as exc:
         raise HTTPException(
@@ -121,12 +133,14 @@ def list_conversations(
             detail={"error": "invalid_cursor"},
         ) from exc
     # LUM-1014: the pinned chats ride on the first page only; they are not in ``rows``.
-    pinned = (
-        conv_svc.list_pinned_conversations(user)
-        if cursor is None and section != "household" and project is None
-        else []
+    # ``has_archived`` rides along for the same pages.
+    own_first_page = cursor is None and section != "household" and project is None and not archived
+    return ConversationListResponse(
+        conversations=rows,
+        next_cursor=next_cursor,
+        pinned=conv_svc.list_pinned_conversations(user) if own_first_page else [],
+        has_archived=own_first_page and conv_svc.has_archived_conversations(user),
     )
-    return ConversationListResponse(conversations=rows, next_cursor=next_cursor, pinned=pinned)
 
 
 # Declared before ``GET /{conversation_id}``, or "search" would be read as a chat id.
@@ -230,6 +244,7 @@ def patch_conversation(
             title=title,
             model=body.model,
             pinned=body.pinned,
+            **({"archived": body.archived} if body.archived is not None else {}),
             **move,
         )
     except projects_svc.ProjectNotFound as exc:
@@ -247,13 +262,14 @@ def patch_conversation(
             detail={"error": "too_many_pinned"},
         ) from exc
     except Exception as exc:
-        if body.pinned is None:
+        if body.pinned is None and body.archived is None:
             raise
-        raise _store_unavailable("pin", cid, exc) from exc
+        what = "archive" if body.archived is not None else "pin"
+        raise _store_unavailable(what, cid, exc) from exc
 
 
 def _store_unavailable(what: str, conversation_id: str, exc: Exception) -> HTTPException:
-    """503 for a database failure in branch/fork/pin; the log carries ids and the class only."""
+    """503 for a database failure in branch/fork/pin/archive; logs ids and the class only."""
     _log.warning(
         "api_v1.conversations: %s failed conversation_id=%s (%s)",
         what,
@@ -404,6 +420,37 @@ def unrate_message(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+@router.put(
+    "/{conversation_id}/messages/{message_id}/proposal", response_model=MessageProposalResponse
+)
+def set_proposal_state(
+    conversation_id: str,
+    message_id: str,
+    body: MessageProposalRequest,
+    user: UserContext = Depends(require_user),
+) -> MessageProposalResponse:
+    """Remember that the member carried out or declined an answer's card (LUM-1212)."""
+    cid = _parse_conversation_id(conversation_id)
+    mid = _parse_message_id(message_id)
+    try:
+        conv_svc.set_proposal_state(user.user_id, cid, mid, body.state)
+    except ConversationNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail={"error": "conversation_not_found"}
+        ) from exc
+    except conv_svc.NoProposalError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail={"error": "message_not_found"}
+        ) from exc
+    except conv_svc.ProposalDoneError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail={"error": "already_done"}
+        ) from exc
+    except Exception as exc:
+        raise _store_unavailable("proposal", cid, exc) from exc
+    return MessageProposalResponse(state=body.state)
+
+
 @router.delete("/{conversation_id}", response_model=ConversationDeleteResponse)
 def delete_conversation(
     conversation_id: str,
@@ -473,7 +520,9 @@ def continue_conversation(
             detail={"error": "conversation_not_found"},
         ) from exc
     try:
-        seed = conv_svc.build_continue_seed(detail, summary_only=bool(body and body.summary_only))
+        seed = conv_svc.build_continue_seed(
+            detail, summary_only=bool(body and body.summary_only), user_id=user.user_id
+        )
     except conv_svc.SummaryNotReadyError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,

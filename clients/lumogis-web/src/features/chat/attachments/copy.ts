@@ -63,6 +63,12 @@ export function removeOrRetryLabel(name: string): string {
   return `Remove or retry ${name} before sending.`;
 }
 export const ATTACHMENT_ALREADY_SENT = "That file is already on an earlier message. Attach it again.";
+/** A send whose files turned out to be on an earlier message: they leave the composer (LUM-1191). */
+export function alreadySentRemoved(count: number): string {
+  return count === 1
+    ? "The file was already sent with an earlier message, so it was removed here."
+    : "The files were already sent with an earlier message, so they were removed here.";
+}
 export const ATTACHMENT_IN_OTHER_CHAT = "That file belongs to another chat. Attach it again.";
 
 /** Core's refusals of the attachment ids on a turn, as the page shows them; null = not one of them. */

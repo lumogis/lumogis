@@ -24,6 +24,7 @@ import { LoadingPlaceholder, SkeletonText } from "../../components/page/LoadingS
 import { PageSection } from "../../components/page/PageSection";
 import { Button } from "../../components/ui/button";
 import { formatDateTime } from "../../util/formatTimestamp";
+import { itemHref } from "./itemHref";
 
 const PAGE_SIZE = 50;
 
@@ -121,7 +122,7 @@ export function EntityMentions({
               {m.kind === "document" && (
                 <>
                   <Link
-                    to={`/documents/${encodeURIComponent(m.ref_id)}`}
+                    to={itemHref({ kind: m.kind, ref_id: m.ref_id })}
                     className="text-accent-text underline underline-offset-2"
                   >
                     {m.title}
@@ -132,7 +133,7 @@ export function EntityMentions({
               {m.kind === "chat" && (
                 <>
                   <Link
-                    to={`/chat/${encodeURIComponent(m.ref_id)}`}
+                    to={itemHref({ kind: m.kind, ref_id: m.ref_id })}
                     className="text-accent-text underline underline-offset-2"
                   >
                     {m.title}
@@ -145,7 +146,7 @@ export function EntityMentions({
               {m.kind === "note" && (
                 <>
                   <Link
-                    to={`/capture/${encodeURIComponent(m.ref_id)}`}
+                    to={itemHref({ kind: m.kind, ref_id: m.ref_id })}
                     className="text-accent-text underline underline-offset-2"
                   >
                     {m.title}

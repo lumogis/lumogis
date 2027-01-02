@@ -18,6 +18,7 @@ import { AccessTokenStore } from "../../../src/api/tokens";
 import { Sheet, SheetContent, SheetTitle } from "../../../src/components/ui/sheet";
 import { ChatListPanel, ConversationSidebar, subtitleFor } from "../../../src/features/chat/ConversationSidebar";
 import { groupConversationByEndedAt } from "../../../src/features/chat/conversationGroups";
+import { archivedConversationListQueryKey } from "../../../src/features/chat/useConversations";
 
 
 /**
@@ -429,6 +430,173 @@ describe("ConversationSidebar pins (LUM-1014)", () => {
   });
 });
 
+describe("ConversationSidebar archive", () => {
+  /** The "mine" and archived lists as Core would answer them after each PUT. */
+  function archiveSetup(initiallyArchived: string[], chats = [row(A, { title: "Roof" }), row(B, { title: "Garden" })]) {
+    const archived = new Set(initiallyArchived);
+    const ctx = setup([], (req) => {
+      const query = new URLSearchParams(req.search);
+      if (req.method === "PUT") {
+        const id = req.path.split("/").pop()!;
+        if (req.body?.archived === true) archived.add(id);
+        else archived.delete(id);
+        return json(200, row(id));
+      }
+      if (req.method !== "GET" || req.path !== "/api/v1/conversations") return undefined;
+      if (query.get("section") === "household") return json(200, { conversations: [] });
+      if (query.get("archived") === "true") {
+        return json(200, {
+          conversations: chats.filter((c) => archived.has(c.conversation_id)).map((c) => ({ ...c, archived: true })),
+        });
+      }
+      return json(200, {
+        conversations: chats.filter((c) => !archived.has(c.conversation_id)),
+        has_archived: archived.size > 0,
+      });
+    });
+    const puts = () => ctx.requests.filter((r) => r.method === "PUT").map((r) => r.body);
+    const archivedGets = () => ctx.requests.filter((r) => r.search.includes("archived=true"));
+    return { ...ctx, puts, archivedGets };
+  }
+
+  it("there is no Archived row, and no request for the archive, when nothing is archived", async () => {
+    const ctx = archiveSetup([]);
+    renderSidebar(ctx);
+    await screen.findByText("Roof");
+    expect(screen.queryByRole("button", { name: "Archived" })).toBeNull();
+    expect(ctx.archivedGets()).toHaveLength(0);
+  });
+
+  it("Archived lists the chats, Back to chats returns, and focus follows", async () => {
+    const user = userEvent.setup();
+    renderSidebar(archiveSetup([A]));
+    await user.click(await screen.findByRole("button", { name: "Archived" }));
+    const back = screen.getByRole("button", { name: "Back to chats" });
+    expect(back).toHaveFocus();
+    expect(screen.getByRole("heading", { name: "Archived" })).toBeInTheDocument();
+    expect(await screen.findByText("Roof")).toBeInTheDocument();
+    expect(screen.queryByText("Garden")).toBeNull();
+    expect(screen.queryByText("Today")).toBeNull();
+
+    await user.click(back);
+    expect(screen.getByRole("button", { name: "Archived" })).toHaveFocus();
+    expect(screen.getByText("Garden")).toBeInTheDocument();
+    expect(screen.queryByText("Roof")).toBeNull();
+  });
+
+  it("bringing back the last one says so; going back then focuses the list's heading", async () => {
+    const user = userEvent.setup();
+    const ctx = archiveSetup([A]);
+    renderSidebar(ctx);
+    await user.click(await screen.findByRole("button", { name: "Archived" }));
+    await user.click(await screen.findByRole("button", { name: "Actions for Roof" }));
+    expect(screen.queryByRole("menuitem", { name: /^(Pin|Unpin|Archive)$/ })).toBeNull();
+    await user.click(await screen.findByRole("menuitem", { name: "Bring back" }));
+    expect(await screen.findByText("No archived chats.")).toBeInTheDocument();
+    expect(ctx.puts()).toEqual([{ archived: false }]);
+    await user.click(screen.getByRole("button", { name: "Back to chats" }));
+    expect(screen.getByRole("heading", { name: "Chats" })).toHaveFocus();
+    expect(screen.queryByRole("button", { name: "Archived" })).toBeNull();
+    expect(screen.getByText("Roof")).toBeInTheDocument();
+  });
+
+  it("Archive from the row menu moves the chat under Archived", async () => {
+    const user = userEvent.setup();
+    const ctx = archiveSetup([]);
+    renderSidebar(ctx);
+    await rowAction(user, "Roof", "Archive");
+    await user.click(await screen.findByRole("button", { name: "Archived" }));
+    expect(await screen.findByText("Roof")).toBeInTheDocument();
+    expect(ctx.puts()).toEqual([{ archived: true }]);
+  });
+
+  it("the phone sheet archives and brings back, closing itself", async () => {
+    const user = userEvent.setup();
+    const ctx = archiveSetup([]);
+    renderSidebar(ctx);
+    await user.click(await screen.findByRole("button", { name: "Chat options for Roof" }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Archive" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await user.click(await screen.findByRole("button", { name: "Archived" }));
+    await user.click(await screen.findByRole("button", { name: "Chat options for Roof" }));
+    const sheet = await screen.findByRole("dialog");
+    expect(within(sheet).queryByRole("button", { name: /^(Pin|Unpin|Archive)$/ })).toBeNull();
+    await user.click(within(sheet).getByRole("button", { name: "Bring back" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(await screen.findByText("No archived chats.")).toBeInTheDocument();
+    expect(ctx.puts()).toEqual([{ archived: true }, { archived: false }]);
+  });
+
+  it("does not say there are no archived chats while a cached empty page is read again", async () => {
+    const user = userEvent.setup();
+    let answer: (res: Response) => void = () => undefined;
+    const ctx = setup([{ conversations: [row(B, { title: "Garden" })], has_archived: true }], (req) =>
+      req.search.includes("archived=true")
+        ? new Promise<Response>((resolve) => {
+            answer = resolve;
+          })
+        : undefined,
+    );
+    ctx.qc.setQueryData(archivedConversationListQueryKey, {
+      pages: [{ conversations: [] }],
+      pageParams: [undefined],
+    });
+    renderSidebar(ctx);
+    await user.click(await screen.findByRole("button", { name: "Archived" }));
+    expect(screen.queryByText("No archived chats.")).toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent("Loading…");
+
+    answer(json(200, { conversations: [row(A, { title: "Roof", archived: true })] }));
+    expect(await screen.findByText("Roof")).toBeInTheDocument();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("says all chats are archived rather than 'you have none'", async () => {
+    renderSidebar(archiveSetup([A], [row(A, { title: "Roof" })]));
+    expect(await screen.findByText("All your chats are archived.")).toBeInTheDocument();
+    expect(screen.queryByText(/Chats you start show up here/)).toBeNull();
+  });
+
+  it("offers no Archive on a household row or a summary-only row", async () => {
+    renderSidebar(
+      setup(
+        [{ conversations: [row(B, { title: "Summary only", message_count: 0 })] }],
+        undefined,
+        [{ conversations: [row(A, { title: "Shared one", is_owner: false, scope: "shared" })] }],
+      ),
+    );
+    await screen.findByText("Shared one");
+    expect(screen.queryByRole("button", { name: "Actions for Shared one" })).toBeNull();
+    await userEvent.setup().click(screen.getByRole("button", { name: "Actions for Summary only" }));
+    expect(await screen.findByRole("menuitem", { name: "Rename" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Archive" })).toBeNull();
+  });
+
+  it("a failed archive says so and the chat stays", async () => {
+    const user = userEvent.setup();
+    const ctx = setup([{ conversations: [row(B, { title: "Plain chat" })] }], (req) =>
+      req.method === "PUT" ? json(503, { detail: { error: "conversation_store_unavailable" } }) : undefined,
+    );
+    renderSidebar(ctx);
+    await rowAction(user, "Plain chat", "Archive");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not archive this chat. Try again.");
+    expect(screen.getByText("Plain chat")).toBeInTheDocument();
+  });
+
+  it("an archived list that cannot be read says so in the archived view only", async () => {
+    const user = userEvent.setup();
+    const ctx = setup([{ conversations: [row(B, { title: "Plain chat" })], has_archived: true }], (req) =>
+      req.search.includes("archived=true") ? json(503, { detail: { error: "store_unavailable" } }) : undefined,
+    );
+    renderSidebar(ctx);
+    await user.click(await screen.findByRole("button", { name: "Archived" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/archived chats/);
+    expect(screen.queryByText("No archived chats.")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Back to chats" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+});
+
 // LUM-1048 follow-up: on a touch screen a row has one "⋯" instead of four buttons. Which of
 // the two shows is CSS (`pointer-coarse:`), which jsdom does not apply, so both are in the
 // DOM here; that a phone sees only the "⋯" (and the title's width) is chat_drawer.spec's.
@@ -459,6 +627,7 @@ describe("ConversationSidebar Chat options sheet (touch screens)", () => {
       "Move to project…",
       "Rename",
       "Pin",
+      "Archive",
       "Delete chat",
       "", // the sheet's Close
     ]);

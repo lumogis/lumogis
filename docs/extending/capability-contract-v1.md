@@ -50,7 +50,7 @@ tool. (A tool may call Core's public API back over HTTP if it needs to — see
 | `version` | str | Your service's own version. |
 | `type` | `"service" \| "plugin" \| "adapter"` | Use `"service"` for an HTTP capability. |
 | `transport` | `"http" \| "mcp"` | `"http"` for this contract. |
-| `license_mode` | `"community" \| "commercial"` | See [§8](#8-license-mode). |
+| `license_mode` | `"community" \| "commercial"` | See [§8](#8-license_mode). |
 | `maturity` | `"experimental" \| "preview" \| "stable"` | Advisory. |
 | `description` | str | One-line summary. |
 | `tools` | list of `CapabilityTool` | See below. |

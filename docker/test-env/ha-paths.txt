@@ -19,3 +19,6 @@
 ^orchestrator/tests/integration/test_house_control_live\.py$
 ^orchestrator/tests/integration/test_ha_component_live\.py$
 ^orchestrator/tests/integration/test_ha_voice_claim_live\.py$
+^orchestrator/tests/integration/test_house_lists_live\.py$
+^orchestrator/tests/integration/test_ha_speaker_voice_live\.py$
+^orchestrator/tests/integration/test_house_automations_live\.py$

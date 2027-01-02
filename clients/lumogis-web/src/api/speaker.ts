@@ -15,6 +15,8 @@ export interface SpeakerRequestView {
   kind: "action";
   state: SpeakerRequestState;
   action_words: string | null;
+  /** Every device the request would operate, while it is open. */
+  devices: { name: string; change: string }[];
   utterance: string | null;
   reason: "read_outside" | "ask_mode" | null;
   speaker_label: string;
@@ -70,8 +72,15 @@ export function fetchSpeakerRequest(client: ApiClient, id: string): Promise<Spea
   return client.getJson<SpeakerRequestView>(`${REQ}/${encodeURIComponent(id)}`);
 }
 
-export function approveSpeakerRequest(client: ApiClient, id: string): Promise<{ done: boolean; words: string }> {
-  return client.postJson<Record<string, never>, { done: boolean; words: string }>(
+/** `partial`: some of it was not done, and `words` names the rest. */
+export interface SpeakerApproval {
+  done: boolean;
+  words: string;
+  partial?: boolean;
+}
+
+export function approveSpeakerRequest(client: ApiClient, id: string): Promise<SpeakerApproval> {
+  return client.postJson<Record<string, never>, SpeakerApproval>(
     `${REQ}/${encodeURIComponent(id)}/approve`,
     {},
   );

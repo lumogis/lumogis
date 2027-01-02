@@ -67,16 +67,29 @@ resolve_backup_include_falkordb() {
   fi
 }
 
+# Returns 0 with the lock held on fd 9, 1 when another process holds it, and 2
+# (with an error line) when the lock file cannot be opened or locked at all.
+# Callers must tell 1 from 2: only 1 means that a backup is already running.
+# Every step is checked by hand because callers use `||`, which turns set -e off.
 acquire_backup_lock() {
-  local lock
+  local lock rc=0
   lock="$(lock_file_path)"
-  mkdir -p "$(backup_root_dir)"
-  exec 9>"$lock"
-  if ! flock -n 9; then
-    log_warn "backup lock held at $lock — skipping"
-    return 1
+  if ! mkdir -p "$(backup_root_dir)" || ! exec 9>"$lock"; then
+    log_error "cannot open the backup lock file $lock"
+    return 2
   fi
-  return 0
+  flock -n 9 || rc=$?
+  case "$rc" in
+    0) return 0 ;;
+    1)
+      log_warn "backup lock held at $lock — skipping"
+      return 1
+      ;;
+    *)
+      log_error "cannot lock the backup lock file $lock (flock exit $rc)"
+      return 2
+      ;;
+  esac
 }
 
 release_backup_lock() {
@@ -272,29 +285,51 @@ compute_protected_snapshot_ids() {
   done
 }
 
+# Prints the number, or fails. Blanks around it and a plus sign are fine; 10# reads
+# 08 as eight, not as a bad octal number.
+whole_number() {
+  [[ "$1" =~ ^[[:space:]]*\+?([0-9]+)[[:space:]]*$ ]] || return 1
+  printf '%s' "$((10#${BASH_REMATCH[1]}))"
+}
+
 # Retention is count-based. After a loss the marker check (lib/marks.sh) cannot see
 # (the database and the data folder lost together, one wiped disk), good snapshots
 # rotate out over the following runs. A size-drop guard was considered and not built:
 # it needs a threshold, and a household that deletes much of its library on purpose
 # would then keep snapshots for ever (LUM-1058).
+# One exception to the count: the newest good snapshot that holds the files is
+# always kept, so databases-only nights cannot push it out (LUM-1226).
 prune_snapshots() {
   local keep_daily keep_weekly max_failed
-  keep_daily="$(env_default BACKUP_KEEP_DAILY 7)"
-  keep_weekly="$(env_default BACKUP_KEEP_WEEKLY 4)"
-  max_failed="$(env_default BACKUP_MAX_FAILED_SNAPSHOTS 3)"
+  # A number bash cannot count with would protect nothing and delete nearly every
+  # snapshot, so stop here.
+  if ! keep_daily="$(whole_number "$(env_default BACKUP_KEEP_DAILY 7)")" \
+    || ! keep_weekly="$(whole_number "$(env_default BACKUP_KEEP_WEEKLY 4)")"; then
+    log_error "BACKUP_KEEP_DAILY and BACKUP_KEEP_WEEKLY must be whole numbers; no snapshot was removed"
+    return 1
+  fi
+  # Only for the warning below.
+  max_failed="$(whole_number "$(env_default BACKUP_MAX_FAILED_SNAPSHOTS 3)")" || max_failed=3
 
   local snap_root
   snap_root="$(snapshots_dir)"
 
-  if ! acquire_backup_lock; then
+  local lock_rc=0
+  acquire_backup_lock || lock_rc=$?
+  if (( lock_rc == 1 )); then
     log_warn "prune skipped: backup lock held"
     return 0
+  elif (( lock_rc != 0 )); then
+    return 1
   fi
   clear_snapshot_tmp
 
   local -a successful=()
   local -a failed=()
   local -a orphan=()
+  # Snapshots whose file copy succeeded. Taken in the same read as verify_status: a
+  # manifest that cannot be read counts as failed and is never removed.
+  local -A with_files=()
 
   shopt -s nullglob
   for dir in "$snap_root"/*/; do
@@ -307,9 +342,10 @@ prune_snapshots() {
       orphan+=("$base")
       continue
     fi
-    local status
-    status="$(read_manifest_field "$manifest" '.verify_status')"
+    local status files_status
+    read -r status files_status < <(read_manifest_field "$manifest" '"\(.verify_status) \(.stores.files.status?)"') || true
     if [[ "$status" == "ok" ]]; then
+      [[ "$files_status" == "ok" ]] && with_files["$base"]=1
       successful+=("$base")
     else
       failed+=("$base")
@@ -331,6 +367,14 @@ prune_snapshots() {
 
   IFS=$'\n' successful_sorted=($(printf '%s\n' "${successful[@]}" | LC_ALL=C sort -r))
   unset IFS
+
+  for id in "${successful_sorted[@]}"; do
+    [[ -z "$id" ]] && continue
+    if [[ -n "${with_files[$id]:-}" ]]; then
+      protected["$id"]=1
+      break
+    fi
+  done
 
   for id in "${successful_sorted[@]}"; do
     [[ -z "$id" ]] && continue

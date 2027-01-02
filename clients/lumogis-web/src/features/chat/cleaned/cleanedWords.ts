@@ -63,8 +63,9 @@ export function hiddenCount(n: number): string {
 }
 
 export const SWITCHED_OFF_COPY = "Online questions are switched off for you. Nothing was sent.";
-export const TOO_OLD_COPY = "This text was prepared too long ago. Nothing was sent.";
-const NOT_SENT_COPY = "The text could not be sent. Nothing went online. Try again.";
+const NEW_STARTS = "A new preview starts without the words you hid and the parts you left out.";
+export const TOO_OLD_COPY = `This text was prepared too long ago. Nothing was sent. ${NEW_STARTS}`;
+const NOT_SENT_COPY = `The text could not be sent. Nothing went online. Try again. ${NEW_STARTS}`;
 
 /** Why an approved text was refused before it was sent; `null` for an error every chat knows. */
 export function sendRefusedCopy(status: number, code: string): string | null {

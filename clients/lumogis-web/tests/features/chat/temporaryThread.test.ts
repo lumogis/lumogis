@@ -6,7 +6,7 @@
 import { describe, expect, it } from "vitest";
 
 import { MAX_WIRE_MESSAGES, type InFlightTurn } from "../../../src/features/chat/chatTurn";
-import { splitForReplace, toExportMessages, wireHistory } from "../../../src/features/chat/temporaryThread";
+import { historyFromHome, splitForReplace, toExportMessages, wireHistory } from "../../../src/features/chat/temporaryThread";
 
 function turn(id: string, state: InFlightTurn["state"], text: string, over: Partial<InFlightTurn> = {}): InFlightTurn {
   return {
@@ -20,6 +20,23 @@ function turn(id: string, state: InFlightTurn["state"], text: string, over: Part
     ...over,
   };
 }
+
+describe("historyFromHome: what a model here wrote under Core's name", () => {
+  const core = {
+    model: "Lumogis",
+    route: { path: "local" as const, auto: true, model: "Lumogis", reasons: [], kept_local_sent: false },
+  };
+  const step = (tool: string) => [{ kind: "tool" as const, label: "x", tool }];
+
+  it.each([
+    ["a prepared card", { proposal: {} as InFlightTurn["proposal"] }, true],
+    ["words about a text that was read", { steps: step("notes") }, true],
+    ["a list line", { steps: step("lists") }, false],
+    ["a plain line", {}, false],
+  ])("%s", (_what, over, expected) => {
+    expect(historyFromHome([turn("1", "complete", "done", { ...core, ...over })])).toBe(expected);
+  });
+});
 
 describe("wireHistory", () => {
   it("includes finished answers, and stopped ones that have text, in order", () => {

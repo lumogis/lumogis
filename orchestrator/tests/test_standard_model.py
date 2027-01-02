@@ -23,7 +23,6 @@ from services import ollama_model_install
 from services import standard_model
 
 GEMMA = standard_model.GEMMA
-SMALL = standard_model.SMALL
 EMBEDDER = "nomic-embed-text"
 
 
@@ -31,6 +30,7 @@ EMBEDDER = "nomic-embed-text"
 def _env(monkeypatch):
     for var in ("OLLAMA_EXTRA_MODELS", "EMBEDDING_MODEL", "LUMOGIS_FF_TEMPORAL_KG"):
         monkeypatch.delenv(var, raising=False)
+    standard_model._reset_for_tests()  # as at process start: nothing loaded yet
     computer(monkeypatch)
     ollama(monkeypatch)
 
@@ -53,11 +53,11 @@ def _chat_downloads() -> list[str]:
     "url, card, memory, model, reason",
     [
         ("http://ollama:11434", True, 28 * GIB, GEMMA, "ok"),
-        ("http://ollama:11434", True, 28 * GIB - 1, SMALL, "memory"),
-        ("http://ollama:11434", True, None, SMALL, "memory"),
-        ("http://ollama:11434", False, 64 * GIB, SMALL, "no_card"),
-        ("http://host.docker.internal:11434", True, 64 * GIB, SMALL, "ollama_elsewhere"),
-        ("http://192.168.1.5:11434", False, 1 * GIB, SMALL, "ollama_elsewhere"),
+        ("http://ollama:11434", True, 28 * GIB - 1, None, "memory"),
+        ("http://ollama:11434", True, None, None, "memory"),
+        ("http://ollama:11434", False, 64 * GIB, None, "no_card"),
+        ("http://host.docker.internal:11434", True, 64 * GIB, None, "ollama_elsewhere"),
+        ("http://192.168.1.5:11434", False, 1 * GIB, None, "ollama_elsewhere"),
     ],
 )
 def test_new_home_is_decided_by_the_computer(monkeypatch, url, card, memory, model, reason):
@@ -77,8 +77,8 @@ def test_new_home_is_decided_by_the_computer(monkeypatch, url, card, memory, mod
     "extra, model",
     [
         (f"{SMALL_TAG},{GEMMA_TAG}", GEMMA),
-        ("qwen3:4b", SMALL),
-        ("", SMALL),
+        ("qwen3:4b", None),
+        ("", None),
     ],
 )
 def test_the_download_list_decides_a_new_home(monkeypatch, extra, model):
@@ -98,11 +98,11 @@ def test_the_download_list_decides_a_new_home(monkeypatch, extra, model):
         (0, "none", "first_run"),
     ],
 )
-def test_an_existing_home_keeps_the_small_model(users, ledger, source):
+def test_an_existing_home_gets_no_model_by_itself(users, ledger, source):
     store = use_store(Store(users=users, ledger=ledger))
     standard_model.load_or_decide()
     assert store.choice()["source"] == source
-    assert standard_model.current() == (SMALL if source == "existing" else GEMMA)
+    assert standard_model.current() == (None if source == "existing" else GEMMA)
 
 
 def test_a_stored_choice_wins_over_a_changed_computer_and_variable(monkeypatch):
@@ -115,9 +115,9 @@ def test_a_stored_choice_wins_over_a_changed_computer_and_variable(monkeypatch):
 
 def test_first_run_is_decided_again_until_there_is_an_account(monkeypatch):
     computer(monkeypatch, card=False)
-    store = use_store(Store(ledger="old", stored=record(SMALL, "first_run", "no_card")))
+    store = use_store(Store(ledger="old", stored=record(None, "first_run", "no_card")))
     standard_model.load_or_decide()
-    assert standard_model.current() == SMALL
+    assert standard_model.current() is None
     computer(monkeypatch, card=True)
     standard_model.load_or_decide()
     assert standard_model.current() == GEMMA  # an old ledger does not make it "existing"
@@ -131,19 +131,20 @@ def test_a_download_list_removed_before_the_first_account_no_longer_counts(monke
     monkeypatch.setenv("OLLAMA_EXTRA_MODELS", SMALL_TAG)
     store = use_store(Store())
     standard_model.load_or_decide()
-    assert (standard_model.current(), store.choice()["source"]) == (SMALL, "operator")
+    assert (standard_model.current(), store.choice()["source"]) == (None, "operator")
     monkeypatch.delenv("OLLAMA_EXTRA_MODELS")
     store.ledger = "old"  # the second start can be hours later
     standard_model.load_or_decide()
     assert (standard_model.current(), store.choice()["source"]) == (GEMMA, "first_run")
 
 
-def test_unreadable_store_gives_llama_writes_nothing_and_loads_later(caplog):
+def test_unreadable_store_gives_no_model_writes_nothing_and_loads_later(caplog):
     store = use_store(Store(users=1, stored=record(GEMMA, "admin")))
     store.broken = True
     with caplog.at_level(logging.WARNING):
         assert standard_model.load_or_decide() is False
-    assert standard_model.current() == SMALL
+    assert standard_model.current() is None
+    assert standard_model.known_absent() is False
     assert standard_model.choice() is None
     store.broken = False
     assert standard_model.ensure_loaded() is True
@@ -151,19 +152,31 @@ def test_unreadable_store_gives_llama_writes_nothing_and_loads_later(caplog):
     assert standard_model.ensure_loaded() is False
 
 
-@pytest.mark.parametrize("raw", ["{not json", '{"model": "claude"}', "[1]"])
-def test_an_invalid_stored_value_is_not_overwritten(raw):
-    store = use_store(Store(stored=raw))
+@pytest.mark.parametrize(
+    "raw, absent",
+    [
+        ("{not json", False),
+        ("[1]", False),
+        ('{"model": 4}', False),
+        # A readable choice that names another model is a choice of no standard model.
+        ('{"model": "claude"}', True),
+        ('{"model": "llama"}', True),
+        ('{"model": null}', True),
+    ],
+)
+def test_a_stored_value_that_is_not_gemma_is_not_overwritten(raw, absent):
+    store = use_store(Store(users=1, stored=raw))
     assert standard_model.load_or_decide() is True
-    assert standard_model.current() == SMALL
+    assert standard_model.current() is None
+    assert standard_model.known_absent() is absent
     assert store.settings["standard_model"] == raw
 
 
-def test_without_the_entry_in_models_yaml_it_is_llama(monkeypatch, audit):
-    monkeypatch.setattr(config, "_models_config", {SMALL: {"model": SMALL_TAG}})
+def test_without_the_entry_in_models_yaml_there_is_no_standard(monkeypatch, audit):
+    monkeypatch.setattr(config, "_models_config", {"mine": {"model": "qwen3:4b"}})
     use_store(Store(users=1, stored=record(GEMMA, "admin")))
     standard_model.load_or_decide()
-    assert standard_model.current() == SMALL
+    assert standard_model.current() is None
     with pytest.raises(standard_model.NotInstalled):
         standard_model.set_by_admin(GEMMA, actor_user_id="admin")
 
@@ -207,28 +220,39 @@ def test_retry_tick_downloads_again_when_a_late_load_changes_the_model(monkeypat
 # ── The button ──────────────────────────────────────────────────────────────
 
 
-def _installed_home(monkeypatch, **store_kwargs) -> Store:
+def _installed_home(monkeypatch, *, stored=None, **store_kwargs) -> Store:
     ollama(monkeypatch, GEMMA_TAG, SMALL_TAG)
-    store = use_store(Store(users=1, stored=record(SMALL), **store_kwargs))
+    store = use_store(Store(users=1, stored=record(stored), **store_kwargs))
     standard_model.load_or_decide()
     return store
 
 
-@pytest.mark.parametrize(
-    "default, after",
-    [(SMALL, GEMMA), ("auto", "auto"), (None, None), ("claude", "claude")],
-)
-def test_set_by_admin_moves_only_a_default_on_the_old_standard(monkeypatch, audit, default, after):
+@pytest.mark.parametrize("default", ["llama", "auto", None, "claude"])
+def test_set_by_admin_chooses_gemma_and_leaves_the_default(monkeypatch, audit, default):
     store = _installed_home(monkeypatch, default=default)
     monkeypatch.setattr(config, "model_disabled_reason", lambda *a, **k: None)
     standard_model.set_by_admin(GEMMA, actor_user_id="admin")
     assert standard_model.current() == GEMMA
     assert store.choice() == record(GEMMA, "admin", passed=True)
-    assert store.settings.get("default_model") == after
+    assert store.settings.get("default_model") == default
     row = next(r for r in audit if r.action_name == "standard_model.changed")
     assert row.user_id == "admin"
     assert '"model_id": "gemma-standard"' in row.input_summary
-    assert '"previous": "llama"' in row.input_summary
+    assert '"previous": null' in row.input_summary
+
+
+@pytest.mark.parametrize(
+    "default, after",
+    [(GEMMA, None), ("auto", "auto"), (None, None), ("claude", "claude")],
+)
+def test_set_by_admin_none_clears_only_a_gemma_default(monkeypatch, audit, default, after):
+    store = _installed_home(monkeypatch, stored=GEMMA, default=default)
+    ollama(monkeypatch, down=True)  # stopping needs no answer from Ollama
+    standard_model.set_by_admin(None, actor_user_id="admin")
+    assert standard_model.current() is None
+    assert standard_model.known_absent() is True
+    assert store.choice() == record(None, "admin", passed=True)
+    assert (store.settings.get("default_model") or None) == after
 
 
 @pytest.mark.parametrize(
@@ -245,53 +269,50 @@ def test_set_by_admin_refuses_and_changes_nothing(monkeypatch, audit, installed,
     with pytest.raises(error):
         standard_model.set_by_admin(GEMMA, actor_user_id="admin")
     assert store.settings == before
-    assert standard_model.current() == SMALL
+    assert standard_model.current() is None
     assert audit == []
 
 
-def test_a_failed_default_move_keeps_the_standard(monkeypatch, audit, caplog):
-    store = _installed_home(monkeypatch, default=SMALL)
+def test_a_failed_default_clear_keeps_the_choice(monkeypatch, audit, caplog):
+    _installed_home(monkeypatch, stored=GEMMA, default=GEMMA)
 
     def refuse(*a, **k):
         raise RuntimeError("store went away")
 
-    monkeypatch.setattr("services.default_model.set_household_default_model", refuse)
+    monkeypatch.setattr("services.default_model.clear_household_default", refuse)
     with caplog.at_level(logging.WARNING):
-        standard_model.set_by_admin(GEMMA, actor_user_id="admin")
-    assert standard_model.current() == GEMMA
-    assert store.settings["default_model"] == SMALL
-    assert "household default not moved" in caplog.text
+        standard_model.set_by_admin(None, actor_user_id="admin")
+    assert standard_model.current() is None
+    assert "household default not cleared" in caplog.text
 
 
 # ── The notice ──────────────────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize(
-    "model, source, default, passed, computer_ok, member, admin",
+    "model, source, has_model, passed, computer_ok, member, admin",
     [
-        (SMALL, "first_run", None, False, False, "small", "small"),
-        (SMALL, "operator", "auto", True, True, "small", "small"),
-        (SMALL, "operator", SMALL, True, True, "small", "small"),
-        (SMALL, "first_run", "claude", False, False, None, None),
-        (SMALL, "existing", None, False, False, None, None),
-        (SMALL, "admin", None, False, False, None, None),
-        (GEMMA, "first_run", None, True, True, None, None),
-        (GEMMA, "admin", None, True, False, None, "slow"),
+        (None, "first_run", False, False, False, "none", "none"),
+        (None, "existing", False, False, False, "none", "none"),
+        (None, "admin", False, True, True, "none", "none"),
+        (None, "first_run", True, False, False, None, None),
+        (GEMMA, "first_run", True, True, True, None, None),
+        (GEMMA, "admin", True, True, False, None, "slow"),
         # The admin chose it although the check failed: they have seen the reason.
-        (GEMMA, "admin", None, False, False, None, None),
+        (GEMMA, "admin", True, False, False, None, None),
     ],
 )
-def test_notice(monkeypatch, model, source, default, passed, computer_ok, member, admin):
-    use_store(Store(default=default))
+def test_notice(monkeypatch, model, source, has_model, passed, computer_ok, member, admin):
     set_choice(monkeypatch, model, source, passed)
     computer(monkeypatch, card=computer_ok)
-    assert standard_model.notice(is_admin=False) == member
-    assert standard_model.notice(is_admin=True) == admin
+    assert standard_model.notice(is_admin=False, has_model=has_model) == member
+    assert standard_model.notice(is_admin=True, has_model=has_model) == admin
 
 
-def test_no_notice_before_a_choice_is_loaded():
-    assert standard_model.notice(is_admin=True) is None
-    assert standard_model.small_by_start() is False
+def test_no_slow_notice_before_a_choice_is_loaded():
+    standard_model._reset_for_tests()
+    assert standard_model.notice(is_admin=True, has_model=True) is None
+    assert standard_model.known_absent() is False
 
 
 # ── What Core downloads ─────────────────────────────────────────────────────
@@ -300,19 +321,19 @@ def test_no_notice_before_a_choice_is_loaded():
 @pytest.mark.parametrize(
     "model, source, extra, downloads",
     [
-        # Unset: the standard.
-        (SMALL, "existing", None, [SMALL_TAG]),
-        (SMALL, "first_run", None, [SMALL_TAG]),
+        # Unset: the standard, else no chat model.
+        (None, "existing", None, []),
+        (None, "first_run", None, []),
         (GEMMA, "first_run", None, [GEMMA_TAG]),
         (GEMMA, "admin", None, [GEMMA_TAG]),
         # Set but empty: no chat model.
         (GEMMA, "first_run", "", []),
-        (SMALL, "existing", "", []),
-        # An old .env names only the small model.
-        (SMALL, "existing", SMALL_TAG, [SMALL_TAG]),
-        (SMALL, "existing", "qwen3:4b", ["qwen3:4b"]),
-        (SMALL, "operator", "qwen3:4b", ["qwen3:4b", SMALL_TAG]),
-        (SMALL, "first_run", SMALL_TAG, [SMALL_TAG]),
+        (None, "existing", "", []),
+        # An old .env still downloads what it names.
+        (None, "existing", SMALL_TAG, [SMALL_TAG]),
+        (None, "existing", "qwen3:4b", ["qwen3:4b"]),
+        (None, "operator", "qwen3:4b", ["qwen3:4b"]),
+        (None, "first_run", SMALL_TAG, [SMALL_TAG]),
         (GEMMA, "admin", SMALL_TAG, [SMALL_TAG, GEMMA_TAG]),
         (GEMMA, "operator", f"{SMALL_TAG},{GEMMA_TAG}", [SMALL_TAG, GEMMA_TAG]),
     ],
@@ -327,12 +348,12 @@ def test_startup_downloads(monkeypatch, model, source, extra, downloads):
 @pytest.mark.parametrize(
     "model, extra, downloads",
     [
-        (GEMMA, None, [GEMMA_TAG, SMALL_TAG]),
+        (GEMMA, None, [GEMMA_TAG]),
         (GEMMA, "", []),
-        (SMALL, None, [SMALL_TAG]),
+        (None, None, []),
     ],
 )
-def test_the_temporal_judge_brings_the_small_model(monkeypatch, model, extra, downloads):
+def test_the_temporal_judge_brings_no_extra_model(monkeypatch, model, extra, downloads):
     monkeypatch.setenv("LUMOGIS_FF_TEMPORAL_KG", "true")
     set_choice(monkeypatch, model)
     if extra is not None:

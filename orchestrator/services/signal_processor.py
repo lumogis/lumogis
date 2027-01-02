@@ -166,6 +166,13 @@ def mailbox_removed(source_id: str) -> bool:
         return False
 
 
+def _has_email_model(user_id: str) -> bool:
+    """A model resolves for mail at all. When it was still refused, it is not on this box."""
+    from services import task_models
+
+    return task_models.resolve_task_model("email_classify", user_id=user_id) is not None
+
+
 def _email_llm_data(user_id: str, source_id: str, *, title: str, content: str) -> dict:
     """The on-box model's summary of one email. ``{}`` when there is none, or no answer."""
     from services import email_classifier
@@ -175,10 +182,14 @@ def _email_llm_data(user_id: str, source_id: str, *, title: str, content: str) -
     # A cloud/off-box model → skip the LLM entirely, never fall back to a cloud model.
     email_model = email_classifier.require_local_model(user_id, task="email_classify")
     if email_model is None:
-        _log.warning(
-            "email_body_cloud_blocked source_id=%s task=email_classify — LLM skipped, rules only",
-            source_id,
-        )
+        if _has_email_model(user_id):
+            _log.warning(
+                "email_body_cloud_blocked source_id=%s task=email_classify — LLM skipped, "
+                "rules only",
+                source_id,
+            )
+        else:
+            _log.info("email: no model on this computer, rules only source_id=%s", source_id)
         return {}
     budget = _input_budget(email_model, "email_classify")
     return _call_llm(
@@ -260,11 +271,13 @@ def process_signal(raw_signal: Signal, user_id: str = "default") -> Signal:
         # Budget is sized pre-privacy here (_call_llm still runs resolve_job_model).
         # A swap can only hit the unconditional code default, which is local and
         # never swaps.
-        budget = _input_budget(signal_model, task)
-        content = truncate_text(raw_signal.raw_content, budget)
-        llm_data = _call_llm(
-            raw_signal.title, content, user_id=user_id, model_override=signal_model, task=task
-        )
+        llm_data = {}  # no model: the event is kept without a summary
+        if signal_model is not None:
+            budget = _input_budget(signal_model, task)
+            content = truncate_text(raw_signal.raw_content, budget)
+            llm_data = _call_llm(
+                raw_signal.title, content, user_id=user_id, model_override=signal_model, task=task
+            )
 
     # `.get(key, default)` falls back only when the key is ABSENT. A model that
     # emits `"importance_score": null` — llama3.2:3b does, intermittently — returns
@@ -378,10 +391,11 @@ def score_importance(signal: Signal) -> float:
 
         email_model = email_classifier.require_local_model(signal.user_id, task="email_classify")
         if email_model is None:
-            _log.warning(
-                "email_body_cloud_blocked source_id=%s (score_importance) — LLM skipped",
-                signal.source_id,
-            )
+            if _has_email_model(signal.user_id):  # without one there is nothing to say
+                _log.warning(
+                    "email_body_cloud_blocked source_id=%s (score_importance) — LLM skipped",
+                    signal.source_id,
+                )
             _cache_put(cache_key, signal.importance_score)
             return signal.importance_score
         budget = _input_budget(email_model, "email_classify")
@@ -397,11 +411,17 @@ def score_importance(signal: Signal) -> float:
         task = _enrichment_task(signal)
         signal_model = task_models.resolve_task_model(task, user_id=signal.user_id)
         # Budget sized pre-privacy; see process_signal.
-        budget = _input_budget(signal_model, task)
-        content = truncate_text(signal.raw_content or signal.content_summary, budget)
-        data = _call_llm(
-            signal.title, content, user_id=signal.user_id, model_override=signal_model, task=task
-        )
+        data = {}
+        if signal_model is not None:
+            budget = _input_budget(signal_model, task)
+            content = truncate_text(signal.raw_content or signal.content_summary, budget)
+            data = _call_llm(
+                signal.title,
+                content,
+                user_id=signal.user_id,
+                model_override=signal_model,
+                task=task,
+            )
     # `or 0.0`: a reply without a score (or a null one) is 0.0, not a TypeError.
     score = max(0.0, min(1.0, float(data.get("importance_score") or 0.0)))
     _cache_put(cache_key, score)
@@ -573,6 +593,8 @@ def _call_llm(
     """
     prompt = _build_process_prompt(title, content)
     model_name = model_override or task_models.resolve_task_model(task, user_id=user_id)
+    if model_name is None:
+        return {}
     try:
         needs_user_key = bool(config.get_model_config(model_name).get("api_key_env"))
     except Exception:

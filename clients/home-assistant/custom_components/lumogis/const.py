@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Proptagon Pty Ltd
-"""Constants of the Lumogis conversation agent."""
+"""Constants of the Lumogis component."""
 
 DOMAIN = "lumogis"
 
@@ -16,6 +16,15 @@ MIN_HA_VERSION = (2026, 12, 2)
 CONTRACT_VERSION = 1
 CONVERSE_PATH = "/api/v1/house/conversation"
 CHECK_PATH = "/api/v1/house/speaker/check"
+# Lumogis's voice: one piece of an answer in, `audio/wav` out.
+SPEAK_PATH = "/api/v1/house/speak"
+# The automation a member saved, fetched once with the one-time number of the call.
+AUTOMATION_PATH = "/api/v1/house/automation"
+AUTOMATION_TIMEOUT_S = 5
+MAX_AUTOMATION_BYTES = 64 * 1024
+# A spoken piece bigger than this is not one (the longest is about 8 seconds of sound).
+MAX_SPEAK_BYTES = 2 * 1024 * 1024
+SPEAK_CONNECT_TIMEOUT_S = 2
 
 # Every key the component may send. A pinned test compares this set with Core's
 # request model, so the two cannot drift apart without a red test.

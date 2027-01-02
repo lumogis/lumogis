@@ -14,6 +14,7 @@ from services.house import names
 from services.house import render_timeline
 from services.house import service
 from services.house.ha_client import StateRead
+from services.house.registry import Registry
 from services.house.state import render
 from services.house.state import state_line
 from tests._house_fakes import state
@@ -35,8 +36,6 @@ def handle(said, eid="sensor.attic_window_handle", name="Attic Window Handle", *
 @pytest.fixture(autouse=True)
 def _nobody(monkeypatch):
     monkeypatch.setattr(service, "member_first_names", lambda: frozenset())
-    # Room names come over a WebSocket of their own, which the fakes don't have.
-    monkeypatch.setattr(service.registry_mod, "load", lambda conn, deadline=None: None)
 
 
 def _asked(monkeypatch, *things, asked=(), **kw):
@@ -154,11 +153,31 @@ def test_at_a_speaker_a_members_window_stays_personal(monkeypatch):
     assert "don't say that everything is closed" in body["note"] and CLOSED not in body["note"]
 
 
-def test_a_handle_behind_an_excluded_camera_is_said_to_be_hidden(monkeypatch):
+def test_a_handle_beside_an_excluded_camera_is_told(monkeypatch):
     window = handle("tilted", "sensor.yard_window_handle", "Yard Window Handle")
     fakes.connect(monkeypatch, ha=fakes.FakeHA(states=[*HOUSE, window]), excluded=("yard",))
+    (line,) = json.loads(render(service.read_state(["windows"])))["open_now"]
+    assert line.startswith("Yard Window Handle (window): tilted open")
+    # Excluded by its own name it stays hidden, and that is said.
+    own = ("yard window handle",)
+    fakes.connect(monkeypatch, ha=fakes.FakeHA(states=[*HOUSE, window]), excluded=own)
     note = json.loads(render(service.read_state(["windows"])))["note"]
     assert "hidden" in note and CLOSED not in note
+
+
+@pytest.mark.parametrize("asked", [["window"], []])
+@pytest.mark.parametrize("speaker", [False, True])
+def test_a_handle_is_a_window_of_its_room(monkeypatch, asked, speaker):
+    windows = [handle("tilted"), handle("closed", "sensor.den_window_handle", "Den Window Handle")]
+    reg = Registry(
+        "full",
+        {"a": "Attic", "d": "Den"},
+        {"sensor.attic_window_handle": "a", "sensor.den_window_handle": "d"},
+    )
+    for room, said in (("attic", "tilted open"), ("den", "closed")):
+        fakes.connect(monkeypatch, ha=fakes.FakeHA(states=windows), rooms=reg)
+        body = json.loads(render(service.read_state(asked, room=room, speaker_view=speaker)))
+        assert any(line.split(": ")[1].startswith(said) for line in body["things"])
 
 
 @pytest.mark.parametrize(
@@ -299,3 +318,11 @@ def test_a_door_is_no_window_also_while_a_window_is_open(monkeypatch):
 def test_a_gate_and_a_garage_shutter_are_doors(monkeypatch, door):
     note = _asked(monkeypatch, handle("tilted"), door, asked=("windows",))["note"]
     assert "An open door is not a window" in note
+
+
+def test_a_handle_takes_no_place_of_a_numeric_sensor():
+    """Its changes stand in the log; only numbers need the history."""
+    sensors = [state(f"sensor.t{i}", "21", f"T{i}", dc="temperature") for i in range(5)]
+    index = names.build_index([handle("closed"), *sensors])
+    ids, left_out = service._history_ids(list(index), index)
+    assert ids == [s["entity_id"] for s in sensors] and left_out == 0

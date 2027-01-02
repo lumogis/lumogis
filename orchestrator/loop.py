@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass
 from dataclasses import replace
 from typing import Any
@@ -35,6 +36,7 @@ from models.session_state import initial_session_state
 from models.stream import StreamEvent
 from services.house import connection as house_connection
 from services.house import now as house_now
+from services.house import pictures
 from services.injection_sanitiser import PLAIN_BLOCK_LEAD
 from services.tools import TOOL_SPECS  # noqa: F401 — tests patch loop.TOOL_SPECS
 from services.tools import TOOLS  # noqa: F401 — tests patch loop.TOOLS
@@ -346,7 +348,9 @@ def _dispatch_calls(
     steps: list[dict] = []
     with oop_routes_scope(params.oop_routes):
         for tc in calls:
-            outcome = _run_call(tc, params, state)
+            # Only Lumogis Web (no surface) shows pictures, so no other surface collects any.
+            with pictures.collecting() if params.surface is None else nullcontext([]) as refs:
+                outcome = _run_call(tc, params, state)
             result, ran = outcome.result, outcome.ran
             label, write = tool_step(tc.name, surface=params.surface)
             replaced = False
@@ -363,6 +367,8 @@ def _dispatch_calls(
             if outcome.needs_approval:
                 step["needs_approval"] = True
                 _announce_forced_ask(tc, known, write, outcome.decision, params)
+            elif ran and (shown := pictures.accepted(refs, result)):
+                step["pictures"] = shown
             hook_reason = (
                 (outcome.decision.reason if outcome.decision else None)
                 if outcome.needs_approval
@@ -519,14 +525,16 @@ def _look_at_the_house(
     text = question.get("content")
     if not isinstance(text, str) or question.get("images"):
         return state, []  # "is this window closed?" is about the photo
-    kinds = house_now.to_look_up(text, _person_said(earlier))
+    said = _person_said(earlier)
+    kinds = house_now.to_look_up(text, said)
     if kinds is None or not house_connection.house_set_up():
         return state, []  # without Home Assistant "is the alarm set?" is about something else
     steps: list[dict] = []
     read: str | None = None
     if _tool_definition(params.tools, house_now.TOOL) is not None:
         # A thing no name fits ("Haustor") is looked for once more among everything.
-        for things in (kinds, []) if kinds else ([],):
+        asked = house_now.widened(kinds, text, said)
+        for things in (asked, []) if asked else ([],):
             call = LLMToolCall(id="house_now", name=house_now.TOOL, arguments={"things": things})
             messages, taken = _dispatch_calls([call], params, state)
             steps = steps or taken
@@ -562,14 +570,20 @@ def _run_session_loop(
     provider,
     stream: bool,
     on_loop_event: Callable[[SessionLoopEvent, SessionState], None] | None = None,
+    look: bool = True,
 ) -> Generator[StreamEvent, None, tuple[SessionTerminal, SessionState]]:
     """Shared sync/stream tool loop with atomic SessionState transitions."""
 
-    state, looked = _look_at_the_house(state, params)
-    for step in looked:
-        yield StreamEvent(type="step", content="", data=step)
+    if look:
+        state, looked = _look_at_the_house(state, params)
+        for step in looked:
+            yield StreamEvent(type="step", content="", data=step)
 
-    for _round_index in range(MAX_TOOL_ROUNDS + 1):
+    max_rounds = params.max_tool_rounds
+    if max_rounds is None:
+        max_rounds = MAX_TOOL_ROUNDS
+    reply_tokens = params.max_reply_tokens
+    for _round_index in range(max_rounds + 1):
         messages_for_provider = list(state.messages)
 
         if not stream:
@@ -577,7 +591,7 @@ def _run_session_loop(
                 messages_for_provider,
                 tools=params.tools,
                 system=params.system,
-                max_tokens=4096,
+                max_tokens=reply_tokens,
             )
             assistant_msg = _assistant_from_llm_response(response)
             state = replace(state, transition=TransitionReason.MODEL_CALL)
@@ -631,7 +645,7 @@ def _run_session_loop(
             messages_for_provider,
             tools=params.tools,
             system=params.system,
-            max_tokens=4096,
+            max_tokens=reply_tokens,
             **extra,
         ):
             if event.type == "text":
@@ -678,6 +692,11 @@ def _run_session_loop(
                 yield StreamEvent(type="cut_off", content="")
             return SessionTerminal.COMPLETED, state
 
+        # LUM-1191: said before the calls run, so a page that is stopped now keeps the turn.
+        with oop_routes_scope(params.oop_routes):
+            may_write = any(tool_step(tc.name, surface=params.surface)[1] for tc in calls)
+        if may_write:
+            yield StreamEvent(type="action_started", content="")
         tool_messages, steps = _dispatch_calls(calls, params, state)
         for step in steps:
             yield StreamEvent(type="step", content="", data=step)
@@ -697,14 +716,14 @@ def _run_session_loop(
         _fire_loop_event(on_loop_event, SessionLoopEvent.SITE_TURN_ADVANCE, state)
         yield StreamEvent(type="text", content="\n\n")
 
-    _log.warning("Tool loop hit MAX_TOOL_ROUNDS=%d, forcing final answer", MAX_TOOL_ROUNDS)
+    _log.warning("Tool loop hit MAX_TOOL_ROUNDS=%d, forcing final answer", max_rounds)
     messages_for_provider = list(state.messages)
 
     if not stream:
-        final = provider.chat(messages_for_provider, system=params.system, max_tokens=4096)
+        final = provider.chat(messages_for_provider, system=params.system, max_tokens=reply_tokens)
         if _said_nothing(final.text, final.stop_reason, params):
             final = provider.chat(
-                messages_for_provider, system=_answer_now(params.system), max_tokens=4096
+                messages_for_provider, system=_answer_now(params.system), max_tokens=reply_tokens
             )
         assistant_msg = _assistant_from_llm_response(final)
         state = replace(state, transition=TransitionReason.MODEL_CALL)
@@ -724,7 +743,7 @@ def _run_session_loop(
         for event in provider.chat_stream(
             messages_for_provider,
             system=system,
-            max_tokens=4096,
+            max_tokens=reply_tokens,
             **({"thinking": True} if params.thinking else {}),
         ):
             if event.type == "text":
@@ -751,6 +770,30 @@ def _run_session_loop(
     if final_end_reason == "length":
         yield StreamEvent(type="cut_off", content="")  # LUM-1015
     return SessionTerminal.MAX_TOOL_ROUNDS, state
+
+
+def run_tool_loop(
+    params: SessionParams,
+    state: SessionState,
+    *,
+    provider,
+    on_loop_event: Callable[[SessionLoopEvent, SessionState], None] | None = None,
+) -> tuple[SessionTerminal, SessionState]:
+    """Run the tool loop without streaming, for a caller that builds its own params.
+
+    :func:`ask` picks the model, the tools and the system prompt itself; an agent run
+    (``services.agent_run``) brings its own and needs the final state and the loop events.
+    """
+    return _finish_session_loop(
+        _run_session_loop(
+            state,
+            params,
+            provider=provider,
+            stream=False,
+            on_loop_event=on_loop_event,
+            look=False,  # Core wrote the task: nobody asked about the house
+        )
+    )
 
 
 def _image_part(image) -> dict:

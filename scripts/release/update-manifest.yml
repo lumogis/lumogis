@@ -42,3 +42,7 @@ manual_steps:
     introduced_in: "0.18.0"
     text: "Take the new docker-compose.yml before you update. It brings a newer Ollama; Lumogis then renews its search index once in the background."
     doc: "https://github.com/lumogis/lumogis/blob/main/docs/deployment/upgrading.md#search-index-renewal"
+  - id: new-compose-install-folder
+    introduced_in: "0.19.0"
+    text: "Take the new docker-compose.yml, then do this one update by hand. After that, Update now works again."
+    doc: "https://github.com/lumogis/lumogis/blob/main/docs/deployment/upgrading.md#when-the-compose-file-changed"

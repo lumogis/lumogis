@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from datetime import time
+from zoneinfo import ZoneInfo
 
 import pytest
 from models.notifications import ChannelDeliveryResult
@@ -380,3 +381,44 @@ def test_other_types_still_use_ntfy(monkeypatch):
         )
     )
     assert chans[ChannelId.NTFY].calls == 1
+
+
+@pytest.mark.parametrize(
+    ("server_zone", "saved_zone", "rings"),
+    [("Europe/Berlin", None, True), ("UTC", None, False), ("UTC", "Europe/Berlin", True)],
+)
+def test_quiet_hours_go_by_the_zone_the_morning_message_uses(
+    monkeypatch, server_zone, saved_zone, rings
+):
+    """7:05 in Berlin is 5:05 or 6:05 UTC: inside 22:00 to 7:00 only when judged in UTC."""
+    monkeypatch.setenv("TZ", server_zone)
+    settings = {
+        "timezone": saved_zone,
+        "quiet_hours_start": time(22, 0),
+        "quiet_hours_end": time(7, 0),
+    }
+    _patch_prefs(monkeypatch, settings=settings)
+    monkeypatch.setattr(
+        "services.notifications.preferences._load_user_settings", lambda _uid: settings
+    )
+
+    class _At705(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 1, 15, 7, 5, tzinfo=ZoneInfo("Europe/Berlin")).astimezone(tz)
+
+    monkeypatch.setattr("services.notifications.dispatcher.datetime", _At705)
+    push = _StubChannel(
+        ChannelId.WEB_PUSH, ChannelDeliveryResult(channel=ChannelId.WEB_PUSH, status="delivered")
+    )
+    monkeypatch.setitem(config._instances, "notification_channels", {ChannelId.WEB_PUSH: push})
+
+    emit(
+        TypedNotification(
+            user_id="u1",
+            notification_type=NotificationType.SIGNAL_MORNING_BRIEF,
+            title="t",
+            body="b",
+        )
+    )
+    assert push.calls == int(rings)

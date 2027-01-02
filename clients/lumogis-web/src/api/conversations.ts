@@ -4,9 +4,10 @@
 // Conversation history API client (LUM-162). Chats are saved on the server (LUM-994):
 // the list, the detail and the rename read and write those saved chats.
 
-import type { ChatMessageDTO, ChatRoute, EntryRef, MessageStep } from "./chat";
+import type { ChatMessageDTO, ChatProposal, ChatRoute, EntryRef, MessageStep } from "./chat";
+import type { UsedFact } from "./facts";
 import type { MessageAttachment } from "./chatAttachments";
-import type { ApiClient } from "./client";
+import { apiErrorFrom, type ApiClient } from "./client";
 
 // LUM-582 Rung 1 — household conversation sharing (synchronous publish).
 export interface ConversationShareFields {
@@ -32,6 +33,8 @@ export interface ConversationSummary extends ConversationShareFields {
   pinned?: boolean;
   /** LUM-1040: the project the caller filed their OWN chat in; null on every other row. */
   project_id?: string | null;
+  /** Off the chat list (owner only). */
+  archived?: boolean;
 }
 
 /**
@@ -56,10 +59,35 @@ export interface ConversationSourceRef {
   whose?: "yours" | "household" | null;
 }
 
+/** A marketplace search of the owner's browser that this answer still waits for (LUM-1211). */
+export interface ActiveSearch {
+  id: string;
+  state: "waiting" | "running";
+  site: "facebook" | "ebay" | "gumtree";
+  /** Offers read, of `total`; both 0 until the browser has the list. */
+  done: number;
+  total: number;
+}
+
+/** A deep research run that this answer still waits for (LUM-48). */
+export interface ActiveResearch {
+  id: string;
+  step: "waiting" | "planning" | "searching" | "reading" | "writing";
+  /** Pages read, of `total`; both 0 until the first page. */
+  done: number;
+  total: number;
+}
+
 export interface ConversationMessage {
   message_id: string;
+  /** LUM-1211: owner only, null or absent once the search has ended. */
+  search?: ActiveSearch | null;
+  /** LUM-48: owner only, null or absent once the run has ended. */
+  research?: ActiveResearch | null;
   /** LUM-1047: the caller's own thumbs on this answer; null when unrated. */
   rating?: "up" | "down" | null;
+  /** LUM-1212: the prepared card under this answer; owner only, null when there is none. */
+  proposal?: ChatProposal | null;
   /** The chat's order, assigned by the database (LUM-994). */
   seq: number;
   role: "user" | "assistant" | "system";
@@ -87,6 +115,8 @@ export interface ConversationMessage {
   route?: ChatRoute | null;
   /** LUM-1037: names of entries in this answer the reader can open; null when none. */
   entity_refs?: EntryRef[] | null;
+  /** LUM-1222: the facts this answer used that the reader may still see. */
+  fact_refs?: UsedFact[] | null;
 }
 
 export interface ConversationDetail extends ConversationShareFields {
@@ -106,6 +136,8 @@ export interface ConversationDetail extends ConversationShareFields {
   pinned?: boolean;
   /** LUM-1040: the project the caller filed their own chat in; null otherwise. */
   project_id?: string | null;
+  /** Off the chat list (owner only). */
+  archived?: boolean;
 }
 
 export interface ConversationListResponse {
@@ -114,6 +146,8 @@ export interface ConversationListResponse {
   next_cursor?: string | null;
   /** LUM-1014: the caller's pinned chats, newest pin first; first page only. */
   pinned?: ConversationSummary[];
+  /** The caller has an archived chat; first page of their own list only. */
+  has_archived?: boolean;
 }
 
 export type ChatSummaryStatus = "queued" | "up_to_date" | "pending" | "empty" | "unavailable";
@@ -142,6 +176,8 @@ export interface ListConversationsParams {
   section?: ConversationSection;
   /** LUM-1040: only the caller's own chats in this project. */
   projectId?: string;
+  /** Only the caller's own archived chats. */
+  archived?: boolean;
 }
 
 export async function listConversations(
@@ -154,6 +190,7 @@ export async function listConversations(
   if (params.cursor) query.set("cursor", params.cursor);
   if (params.section) query.set("section", params.section);
   if (params.projectId) query.set("project_id", params.projectId);
+  if (params.archived) query.set("archived", "true");
   const qs = query.toString();
   return client.getJson<ConversationListResponse>(
     `/api/v1/conversations${qs ? `?${qs}` : ""}`,
@@ -358,6 +395,31 @@ export async function setPinned(
   );
 }
 
+/** Archive a saved chat or bring it back. */
+export async function setArchived(
+  client: ApiClient,
+  conversationId: string,
+  archived: boolean,
+): Promise<ConversationSummary> {
+  return client.putJson<{ archived: boolean }, ConversationSummary>(
+    `/api/v1/conversations/${encodeURIComponent(conversationId)}`,
+    { archived },
+  );
+}
+
+/** LUM-1212: remember what the member did with a prepared card. `declined` removes it. */
+export function setProposalState(
+  client: ApiClient,
+  conversationId: string,
+  messageId: string,
+  state: "done" | "declined",
+): Promise<{ state: string }> {
+  return client.putJson<{ state: string }, { state: string }>(
+    `/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/proposal`,
+    { state },
+  );
+}
+
 /** LUM-1047: rate one of your own saved answers up or down (changes an earlier rating). */
 export async function setMessageRating(
   client: ApiClient,
@@ -392,4 +454,16 @@ export async function moveToProject(
     `/api/v1/conversations/${encodeURIComponent(conversationId)}`,
     { project_id: projectId },
   );
+}
+
+/** LUM-1211: stop a marketplace search. 404: it has ended already, which is as good. */
+export async function stopBrowserSearch(client: ApiClient, searchId: string): Promise<void> {
+  const res = await client.fetch(`/api/v1/browser/searches/${encodeURIComponent(searchId)}/stop`, { method: "POST" });
+  if (!res.ok && res.status !== 404) throw await apiErrorFrom(res);
+}
+
+/** LUM-48: stop a research run. A run that has already ended is not an error. */
+export async function stopResearch(client: ApiClient, runId: string): Promise<void> {
+  const res = await client.fetch(`/api/v1/research/${encodeURIComponent(runId)}/stop`, { method: "POST" });
+  if (!res.ok && res.status !== 404) throw await apiErrorFrom(res);
 }

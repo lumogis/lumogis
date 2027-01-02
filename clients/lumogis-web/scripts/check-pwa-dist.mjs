@@ -82,6 +82,17 @@ for (const rel of ["sw.js", ...bundles].filter((f) => /\.(js|css)$/.test(f))) {
   }
 }
 
+/** LUM-1210: Settings offers the browser extension as a download; it is a file, never precached. */
+const extensionZip = "lumogis-browser-extension.zip";
+if (!existsSync(path.join(distDir, extensionZip))) {
+  console.error(`missing: dist/${extensionZip}`);
+  ok = false;
+}
+if (swJs.includes(extensionZip)) {
+  console.error(`dist/sw.js: must not precache ${extensionZip}`);
+  ok = false;
+}
+
 if (!ok) process.exit(1);
 console.log(
   "PWA dist check OK:",

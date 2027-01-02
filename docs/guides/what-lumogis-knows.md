@@ -2,7 +2,7 @@
 
 The **What Lumogis knows** page lists the entries Lumogis has learned from your documents and chats: people, organisations, projects, concepts and anything else it found. Open it from **Search → Browse what Lumogis knows**.
 
-It works the same whether the knowledge graph is switched on or off.
+It works the same whether the knowledge graph is switched on or off. The same entries are also shown as one picture, [the map](#the-map).
 
 ## What the page shows
 
@@ -14,6 +14,17 @@ It works the same whether the knowledge graph is switched on or off.
 Entries Lumogis is not sure about yet are not listed. A new household has an empty page: *"Lumogis hasn't learned anything yet."* Add documents or chat and entries will appear.
 
 - **Dates are not entries.** Months, weekdays, seasons, school terms, quarters and dates (such as "December", "Autumn term" or "15 May 2026") are not learned as entries. A name like "May" or "June" is kept when Lumogis reads it as a person. A connected AI app can still add any of them, but connected AI apps are switched off unless your household turns them on. Date entries learned before this change, such as "December", stay until you delete them; deleting one also stops Lumogis learning it again.
+
+## New this week
+
+The end of the **Today** page (on a phone under **More**) has a part **New this week**: the entries Lumogis added in the last seven days.
+
+- It says how many there are, by kind.
+- One is highlighted, with where Lumogis first found it and up to three entries it appears with.
+- The others are listed with the document, chat or note each was first found in. **Show more** lists up to twenty entries in all; the rest are on the map.
+- Tap a name to see that entry on [the map](#the-map).
+
+An entry counts as new when both the entry and the first mention of it that you can open are less than seven days old. So splitting an old entry, or another member sharing one, does not make it new when the first mention you can open is older. The dates say when Lumogis read something, not when anything happened. It follows the same rules about who sees what as the map, and the part is not shown when nothing is new.
 
 ## Who sees what
 
@@ -31,7 +42,22 @@ Open an entry to see where it came from. The **Mentioned in** section lists docu
 
 ## Connections
 
-Below an entry's names, **Connections** lists the other entries that appear in the same documents, chats or notes, with the strongest first and up to three of the items they share. Only items you can open count, so a connection that exists only in another member's private document is not shown. On a computer screen, **Show as map** draws the entry in the middle and its connections around it; click one to open it. The map shows up to twelve connections and is available when the knowledge graph is on; when it is off, the page says so and who can turn it on. The list works either way.
+Below an entry's names, **Connections** lists the other entries that appear in the same documents, chats or notes, with the strongest first and up to three of the items they share. Only items you can open count, so a connection that exists only in another member's private document is not shown. On a computer screen, **Show as map** draws the entry in the middle and its connections around it; click one to open it. That small picture shows up to twelve connections and is available when the knowledge graph is on; when it is off, the page says so and who can turn it on. The list works either way.
+
+## The map
+
+**Map** shows everything Lumogis knows that you may see as one picture. Open it from the menu, from **Open the map** on the What Lumogis knows page, or from **Show on the map** on an entry page. It works whether the knowledge graph is switched on or off.
+
+- **What you see.** Each shape is an entry, and each kind has its own shape and colour: a circle for a person, a square for an organisation, a triangle for a project, a diamond for a concept and a six-sided shape for anything else. The small dots around a shape are the documents, chats and notes that mention it. Entries that often appear together form an island.
+- **Moving around.** Drag to move. Pinch, use the mouse wheel or the buttons to zoom. Zoom in to see the titles of single documents, chats and notes. With a keyboard, select the map, move from entry to entry with the arrow keys, press **Enter** for its details, zoom with **+** and **-**, see the whole map with **0** and clear the choice with **Escape**.
+- **Choosing.** Tap an entry to light up what belongs to it. The panel beside the map (below it on a phone) lists what it is connected to, why, and the documents, chats and notes behind it. Tap one to walk on. Your browser's Back button takes you back, and so does the row of places you have been.
+- **The way between two entries.** Choose an entry, press **Show the way to …** and pick another. Lumogis shows the steps between them and what each step rests on, or says that it found no way.
+- **Finding things.** Search for a name or a title, press **Surprise me**, or switch kinds on and off.
+- **List.** The **List** button shows the same entries as a list by kind, with a filter. A browser that cannot draw the map shows the list on its own.
+
+**Things stay where they are.** The first time, Lumogis arranges the map and remembers the places for you. Later, new entries are put near the ones they belong to and nothing else moves. If more than half of the map is new, Lumogis offers to arrange it again. **Arrange again** under **Map options** does the same at any time, after asking: everything moves to a new place.
+
+**Who sees what.** The map follows the same rules as the rest of this page: your own entries and those shared with the household, and only the documents, chats and notes you can open. Entries you hid and entries Lumogis is not sure about yet are left out. Where things are on your map is yours alone. A very large map shows the 3,000 entries mentioned most and the newest 10,000 documents, chats and notes, and says so. Email, calendar and photos are not on the map yet.
 
 ## Names to hide before a question goes online
 
@@ -59,7 +85,7 @@ If you change the name, the **old name is kept as another name**, marked "kept" 
 
 Lumogis sometimes files an entry under the wrong kind: "Meier Pharmacy" as a person, say. If you own the entry, open it, choose **This is wrong…**, then **It's not a person, it's a…**, pick the right kind (person, organisation, project or concept) and press **Change**.
 
-The entry keeps its name, its other names, the documents and chats that mention it and its links. Search and the household's shared copy show the new kind at once. The **map** follows at its next daily tidy-up, the same as after a rename, so it can show the old kind for up to a day.
+The entry keeps its name, its other names, the documents and chats that mention it and its links. Search and the household's shared copy show the new kind at once. The **knowledge graph** follows at its next daily tidy-up, the same as after a rename, so it can show the old kind for up to a day.
 
 ### What Lumogis remembers
 
@@ -99,11 +125,11 @@ Every merge is written down, so you can reverse it. An entry that has been merge
 - **Some things don't come back.** The other entry's summary is not kept on the entry that stays, so it returns with the restored entry only. If a document was deleted since the merge, its mention is not put back ("Some items were deleted since the merge and could not be put back."). If you removed and re-added one of the other names after the merge, undo removes it. The restored entry gets its old name even if an entry with that name has appeared since.
 - **Older merges can't be undone.** Merges made before this feature existed have no record.
 
-The map follows an undo at its next daily tidy-up, like a rename; the entry page, search and chat are right at once. The household's shared map can show stale links for up to a day.
+The knowledge graph follows an undo at its next daily tidy-up, like a rename; the entry page, search and chat are right at once. The household's shared knowledge graph can show stale links for up to a day.
 
-### The map
+### When a rename reaches the knowledge graph
 
-The rename is saved at once. Search, the entry page and the household's shared copy update within seconds. The **map** (the knowledge graph) follows at its next daily tidy-up, so it can show the old name for up to a day.
+The rename is saved at once. Search, the entry page and the household's shared copy update within seconds. The knowledge graph follows at its next daily tidy-up, so it can show the old name for up to a day.
 
 ## Splitting an entry that is really two
 
@@ -120,7 +146,7 @@ What to know:
 - **The old entry's description may still mention both** until it is rewritten.
 - **A document Lumogis is reading at the moment of the split** may put one link back on the old entry. Move it again.
 - **Sharing follows documents.** The new entry is shared with your household only through a moved document that is already shared; then the household also sees the new entry and its names. If you shared the old entry yourself, that share stays with the old entry. If Lumogis stops right after a split, or the new entry's household copy cannot be written, the household may keep seeing the old entry's shared copy until you stop sharing the old entry.
-- **The map follows within a day.** The entry page, search and chat are right at once. The map (the knowledge graph) follows at its next daily tidy-up, so it can show the old links for up to a day.
+- **The knowledge graph follows within a day.** The entry page, search and chat are right at once. The knowledge graph follows at its next daily tidy-up, so it can show the old links for up to a day.
 - **Search by meaning.** If the page says the new entry will be found by meaning only after you next change its names, change them once (for example add another name).
 - **Undoing a split** is not a separate action: merge the two entries again with **It's the same as…**, which has its own undo.
 
@@ -144,12 +170,12 @@ The entry's name and its other names go onto your list of **names Lumogis won't 
 - **Explicit additions win.** An entry or link created on purpose through an AI tool (`add_entity`, `add_relation`) is still created. Later extracted mentions of that name at that kind are dropped until you remove the name from your list. Entries an AI tool picks by itself while saving a memory are checked against your list.
 - **A read that started before the delete** can bring the entry back once. Deleting it again holds.
 - **If Lumogis cannot read your list** while it reads a document, it does not guess: it keeps no entries from that document yet and reads the file again at the next rescan (the start-up scan, an admin **Rescan**, or, for the inbox, the next time Lumogis looks through it, within a few minutes). Chat summaries that fail the same way are retried and, after enough failures, skipped. Email attachments and external documents are read again only when they next change.
-- **A hidden name can still appear in a chain.** With the map on, a name you hid is never the starting point of a chat answer, and chat leaves it out of what it lists about other entries. When you ask how two entries are connected, the chain between them can still pass through it.
+- **A hidden name can still appear in a chain.** With the knowledge graph on, a name you hid is never the starting point of a chat answer, and chat leaves it out of what it lists about other entries. When you ask how two entries are connected, the chain between them can still pass through it.
 - **A merge lifts a block only through the merged entry's own name.** Names the survivor gains from the loser's other names are not lifted; remove them from your list if needed.
 - **Hide goes with a merge.** If the owner merges a shared entry you hid into another, the survivor shows for you again. Hide it again.
 - **Deleting over a kind correction.** If you delete an entry whose name already carried a kind correction from a different kind's delete, that correction becomes a plain block; removing the other block no longer brings it back.
 - **Decomposed accents.** Names are compared in a normalised form; two spellings that differ only in how an accent is stored may be treated as different.
-- **The map** removes the entry's node within seconds and retries for a while if the graph service is down; the daily tidy-up is the backstop.
+- **The knowledge graph** removes the entry within seconds and retries for a while if the graph service is down; the daily tidy-up is the backstop.
 
 ## Hiding someone else's entry
 
@@ -164,10 +190,23 @@ An entry another household member shared is not yours to delete, so the entry pa
 - **Switching off and deleting.** The switch keeps what you wrote but stops using it. Emptying both boxes and saving removes the text, and deleting your account deletes it. A line by the chat box tells you while they are on, with a link to change them.
 - **What they cannot do.** They do not change what Lumogis may do for you (Ask and Do), your privacy setting, or which documents you can reach.
 
+## What Lumogis knows about you
+
+Besides the two boxes, Lumogis keeps single facts about you: short sentences such as your shoe size, what you can't eat or when the bins go out.
+
+- **How a fact gets there.** You write "Remember that …" (German: "Merk dir, dass …", "Vergiss nicht: …") in a chat, you add it on the page **What Lumogis knows about you**, or you say yes to one Lumogis offers. Offers come from your own messages only, never from answers, files or a chat you continued from someone else's, and are read by the model on this computer. They need the standard model, Gemma 4 12B. Only you see an offer, and nothing is kept before you press yes. Offers you leave alone are dropped after 30 days, at the next time Lumogis looks for facts.
+- **How it is used.** Your facts go along with your chats in Lumogis Web, as many as fit; with many facts, the ones closest to your question. Under an answer Lumogis names the facts the answer seems to have used. This is matched by words and can be wrong.
+- **Where they go.** Like your instructions, facts travel with your message to whichever AI answers, also an online one. Don't keep passwords, PINs or card numbers as facts.
+- **Sharing.** A fact is yours alone until you share it. A shared fact goes along with the chats of household members who can see shared things, under your name. Only you can change or delete it.
+- **Changing and forgetting.** A changed or deleted fact is not used again. Lumogis also leaves its sentences out of what it recalls from the summaries of your earlier chats. It finds them by their words, so a summary that says the same in other words is not caught. The chats themselves stay as you wrote them. Deleting a chat removes its open offers; facts you kept stay.
+- **Switching off.** One switch stops facts going along with your chats, another stops Lumogis noticing new ones. Your facts stay on the page. Deleting your account deletes them, shared ones included.
+- **Not included.** Temporary chats save nothing. Speakers, connected AI apps and the older chat address for other programs don't get your facts.
+
 ## Your chats
 
 - **Saved as you go.** Lumogis Web saves your chats on your own Lumogis, on your household's hardware. There is no switch to turn this on. If an online AI service answers (see **Settings → AI models**), your messages are also sent to that service.
 - **What is not saved.** A **Temporary chat** is not saved. A chat that another app sends through the chat API without a chat id is not saved either.
+- **Archiving a chat.** **Archive** only takes a chat off your chat list. Lumogis still knows what was in it, uses it for answers and finds it in chat search. **Archived**, at the top of the chat list, brings it back, and so does writing in it. To make Lumogis forget a chat, delete it.
 - **Documents an answer cites.** A saved answer keeps the list of documents it cited. Deleting or un-sharing a document later does not change answers already saved, nor the text they quoted from it. Deleting the chat removes both.
 - **Edited and regenerated messages.** Every earlier version of a message is kept, behind the version switcher and in your data download, until you delete the whole chat.
 - **Deleting a chat.** **Delete chat** removes its messages, its summary, and its search and knowledge graph entries, everywhere. The people and things Lumogis learned only from this chat go too. An entry stays when another document, chat, note or memory mentions it, or when you shared, edited, merged, split or linked it or chose **Keep** for it; a nickname or tag the chat added to such an entry stays with it. A copy you made with **Fork from here** keeps its messages, and Lumogis learns from it again.
@@ -175,7 +214,7 @@ An entry another household member shared is not yours to delete, so the entry pa
 
 ### Auto and where answers are made
 
-**Auto** is the first choice in the chat's model picker. It answers on this computer first, and goes online only when the chat has grown too long for the model here (and only when your household and your own settings allow online AI). Some things always stay on this computer under Auto: email (mail filed in your Library, and mailbox messages), photos, what Lumogis remembers from earlier chats and the knowledge graph, and anything Lumogis cannot say where it came from. When one of these is part of a question, Auto answers here even if the chat is long; the answer may then see less of the earlier chat.
+**Auto** is the first choice in the chat's model picker. It answers on this computer first, and goes online only when the chat has grown too long for the model here, or when there is no model here (and only when your household and your own settings allow online AI). Some things always stay on this computer under Auto: email (mail filed in your Library, and mailbox messages), photos, what Lumogis remembers from earlier chats and the knowledge graph, and anything Lumogis cannot say where it came from. When one of these is part of a question, Auto answers here even if the chat is long; the answer may then see less of the earlier chat.
 
 - **Every answer says where it was made and whose things it used:** one line under the answer reads, for example, "At home · used 2 household items and 1 of yours" or "Claude, online". Tap it to see the documents it used, grouped under **Yours** and **Household**; documents you can no longer open are not counted. **More actions** under the answer names the model and says why. An answer that failed still shows where it was being made.
 - **Names link to their page.** When an answer names something Lumogis knows and you can see (a person, an organisation, a project, or another entry by its full name), its first mention links to its page in **What Lumogis knows**. An entry you hid is never linked. Answers saved before this was added have no name links.
@@ -190,12 +229,12 @@ An entry another household member shared is not yours to delete, so the entry pa
 
 - **What it counts.** Every chat question Lumogis started sending to an online model, from Lumogis Web and from other apps that chat through Lumogis, also from temporary chats and from chats you have since deleted. A question counts when Lumogis starts sending it, so one the online model then failed to answer (a missing key, the provider down) is counted too. The page also shows how many went to each model, what was sent *with* the questions (parts of your documents, an email, a photo, earlier messages of the chat, and so on), and which of your chats they were in. Questions the page cannot place in a listed chat are counted in a separate line. Another line says how many went as text you had checked, [with names and numbers hidden](online-ai-cleaned.md).
 - **What it cannot show.** Mail Lumogis sends, feeds and pages it follows, update checks and model downloads are not chat questions and are not counted. It does not show what a connected AI app sends online, only when one last used your Lumogis (connected AI apps are off unless your household turns them on). It does not show what an online model looks up in your Lumogis *while* answering: models that can use tools (the page names them) may read your documents or what Lumogis remembers during an answer, and that is not recorded. So the page never says your documents stayed at home in a week with an online question. The extra call that suggests follow-up questions goes to the model the app names, which Lumogis Web sets to the answer's model. A record Lumogis could not write at the time (its database was down) is not counted.
-- **The weeks and your time zone.** A week runs Monday 00:00 to the next Monday in your time zone: the one saved in **Settings → Notifications** when there is one, otherwise your browser's, otherwise UTC. The Monday notification has no browser, so it uses the saved zone or UTC; the page says which, and links to the setting. Only this week and last week are shown. The record starts when Lumogis began keeping it: a week that began before that says so and is not counted for the missing days.
+- **The weeks and your time zone.** A week runs Monday 00:00 to the next Monday in your time zone: the one saved in **Settings → Notifications** when there is one, otherwise your browser's, otherwise the server's (`TZ`), otherwise UTC. The Monday notification has no browser, so it uses the saved zone, else the server's (`TZ`), else UTC; the page says which, and links to the setting. Only this week and last week are shown. The record starts when Lumogis began keeping it: a week that began before that says so and is not counted for the missing days.
 - **The Monday notification.** On Monday around 09:00 in your zone Lumogis sends one browser notification with two counts, for example "2 of your 5 chat questions went to an online AI model." If some went with names and numbers hidden, it says how many. It carries no question, model, chat name or time. It goes to every browser where you turned push on, never through ntfy, and like every browser notification it travels encrypted through the browser maker's push service. Switch it off in **Settings → Notifications**. A Monday on which Lumogis was off at 09:00, or you were in quiet hours, is not sent later. The first chat screen of the week also shows the same line once; close it and it stays away until next week.
 - **What the admin sees.** In the household view an admin sees **how many of each member's questions went online, how many of those with names and numbers hidden, and to which models**, not the questions, chat names or times, and the Activity list of another member no longer includes where their chat answers were made. An admin can still download a member's data, and that download includes these records. Your own page says so.
 
 ## For operators
 
-The page uses these routes under `/api/v1/kg`: `GET /entities`, `GET /entities/{id}/mentions` and `PATCH /entities/{id}`, plus, for merging, `POST /entities/{id}/merge`, `GET /entities/{id}/history`, `POST /merges/{id}/undo` and `POST /entities/{id}/mentions/move`. For splitting an entry: `GET /entities/{id}/split-suggestions` and `POST /entities/{id}/split`. For delete and Hide: `DELETE /entities/{id}?version=N`, `POST` and `DELETE /entities/{id}/hide`, `GET /name-rules` and `POST /name-rules/remove`. The won't-learn list lives in `entity_name_rules` (action `block`; migration 084 also adds `entity_hidden` and `entity_deletions`, retry records of ids only). A delete clears the search points and the graph node in the background and retries every 5 minutes. Undo records live in the `entity_merges` table (migration 083). They are not part of the per-user export or the admin JSON backup; `make backup` includes them. They read Postgres only, identical with `GRAPH_MODE` set to `disabled`, `inprocess` or `service`. See the [reference manual](../LUMOGIS_REFERENCE_MANUAL.md) §8.
+The page uses these routes under `/api/v1/kg`: `GET /entities`, `GET /entities/{id}/mentions` and `PATCH /entities/{id}`, plus, for merging, `POST /entities/{id}/merge`, `GET /entities/{id}/history`, `POST /merges/{id}/undo` and `POST /entities/{id}/mentions/move`. For splitting an entry: `GET /entities/{id}/split-suggestions` and `POST /entities/{id}/split`. For delete and Hide: `DELETE /entities/{id}?version=N`, `POST` and `DELETE /entities/{id}/hide`, `GET /name-rules` and `POST /name-rules/remove`. The map page uses `GET /map` and `PUT /map/places`. **New this week** uses `GET /new`. The won't-learn list lives in `entity_name_rules` (action `block`; migration 084 also adds `entity_hidden` and `entity_deletions`, retry records of ids only). A delete clears the search points and the graph node in the background and retries every 5 minutes. Undo records live in the `entity_merges` table (migration 083). They are not part of the per-user export or the admin JSON backup; `make backup` includes them. They read Postgres only, identical with `GRAPH_MODE` set to `disabled`, `inprocess` or `service`. See the [reference manual](../LUMOGIS_REFERENCE_MANUAL.md) §8.
 
 Chats are stored in the Postgres tables `web_conversations` and `web_messages`, including every earlier version of an edited or regenerated message; a saved answer's cited documents are kept with it as file path, chunk number and score. `DELETE /api/v1/conversations/{id}` hard-deletes a chat and also works for a chat that has no summary yet. A chat request with no `conversation_id` is not saved. Each saved answer also has `route_path` (`local`, `cloud`, or `cleaned` for a question sent with names and numbers hidden), `route_auto`, `route_kept_local_sent` and `route_kept_local_seen` (migration 099); the `chat_route` audit rows hold no text, paths or chat ids. **What went online** reads those rows and the saved answers' route columns and stores nothing of its own: `GET /api/v1/me/online-activity?week=0|1&tz=` for the member, `GET /api/v1/admin/online-activity` for an admin (online counts per member and per model only). The Monday notification is the `privacy_weekly` type: browser push only, never ntfy.

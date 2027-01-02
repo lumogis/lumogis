@@ -145,6 +145,7 @@ class TurnEnv:
         replaces: str | None = None,
         user_message_id: str | None = None,
         history: list[dict] | None = None,
+        **extra,
     ):
         body: dict = {
             "model": model,
@@ -152,6 +153,7 @@ class TurnEnv:
             "messages": [*(history or []), {"role": "user", "content": text}],
             "conversation_id": chat,
             "user_message_id": user_message_id or str(uuid.uuid4()),
+            **extra,
         }
         if after:
             body["after_message_id"] = after

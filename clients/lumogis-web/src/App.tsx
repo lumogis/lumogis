@@ -7,7 +7,7 @@
 // Pass 1.3 added SearchPage; Pass 1.4 ApprovalsPage; Pass 1.5 URL routes + Caddy.
 // Admin + Me shells (`lumogis_web_admin_shell` plan): `/me/*`, `/admin/*`.
 
-import { useCallback, useEffect, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import {
   BrowserRouter,
   Navigate,
@@ -31,11 +31,14 @@ import { buildShellNav, pathToNavKey } from "./components/shell/navItems";
 import { pathToPageWidth } from "./components/shell/pageWidth";
 import { useAdminUpdateStatus } from "./api/adminUpdateStatus";
 import { useShellState } from "./api/meShell";
+import { ListsPage } from "./features/lists/ListsPage";
 import { ProjectPage } from "./features/projects/ProjectPage";
 import { ChatPage } from "./features/chat/ChatPage";
 import { SearchPage } from "./features/memory/SearchPage";
 import { ApprovalsPage } from "./features/approvals/ApprovalsPage";
 import { CapturePage } from "./features/capture/CapturePage";
+import { RemindersPage } from "./features/reminders/RemindersPage";
+import { TodayPage } from "./features/today/TodayPage";
 import { NoteEditorPage } from "./features/capture/NoteEditorPage";
 import { useReceiveShares } from "./pwa/receiveShares";
 import { useCaptureOutboxAutoSync } from "./pwa/useCaptureOutboxAutoSync";
@@ -44,7 +47,10 @@ import { DocumentsPage } from "./features/documents/DocumentsPage";
 import { DocumentDetailView } from "./features/documents/DocumentDetailView";
 import { EntityDetailPage } from "./features/entities/EntityDetailPage";
 import { EntityListPage } from "./features/entities/EntityListPage";
+import { MapPage } from "./features/map/MapPage";
 import { SignOutGuard } from "./features/auth/SignOutGuard";
+import { useConfirm } from "./components/page/ConfirmDialog";
+import { LEAVE_UNSAVED, hasMemoryOnly, isStoring, mayLoseMedia, settleStoring } from "./features/capture/memoryOnlyNotes";
 import { InviteRedemptionPage } from "./features/invite/InviteRedemptionPage";
 import { ForgotPasswordPage } from "./features/auth/ForgotPasswordPage";
 import { ResetPasswordPage } from "./features/auth/ResetPasswordPage";
@@ -93,7 +99,7 @@ export function App(): JSX.Element {
   );
 }
 
-function ShellRoutes(): JSX.Element {
+export function ShellRoutes(): JSX.Element {
   const navigate = useNavigate();
   const location = useLocation();
   const user = useUser();
@@ -126,14 +132,39 @@ function ShellRoutes(): JSX.Element {
   const updateStatus = useAdminUpdateStatus();
   const canAct = shell?.can_act === true;
   const pendingApprovals = shell?.pending_approvals;
+  const listsAvailable = shell?.lists_available === true;
 
   const nav = useMemo(
     (): ShellNav =>
-      buildShellNav({ emailActive, canAct, isAdmin: user?.role === "admin", pendingApprovals }),
-    [user?.role, emailActive, canAct, pendingApprovals],
+      buildShellNav({ listsAvailable, emailActive, canAct, isAdmin: user?.role === "admin", pendingApprovals }),
+    [user?.role, listsAvailable, emailActive, canAct, pendingApprovals],
   );
 
-  const handleNavigate = useCallback((href: string) => navigate(href), [navigate]);
+  // LUM-1191: the sidebar, the tab bar, the account menu and the version corner ask, like Back,
+  // before they close a note that holds the only copy of a photo or recording.
+  const { confirm, dialog } = useConfirm();
+  const leaving = useRef(false);
+  const handleNavigate = useCallback(
+    (href: string): void => {
+      // With nothing at risk, the page changes in the same call.
+      if (!mayLoseMedia()) {
+        void navigate(href);
+        return;
+      }
+      if (leaving.current) return;
+      leaving.current = true;
+      void (async () => {
+        try {
+          await settleStoring();
+          if ((hasMemoryOnly() || isStoring()) && !(await confirm({ ...LEAVE_UNSAVED }))) return;
+          void navigate(href);
+        } finally {
+          leaving.current = false;
+        }
+      })();
+    },
+    [confirm, navigate],
+  );
 
   // LUM-977: waiting notes upload while Lumogis is open, on any page of the signed-in shell.
   useCaptureOutboxAutoSync();
@@ -147,6 +178,7 @@ function ShellRoutes(): JSX.Element {
       <OnboardingGate />
       <RouteFlash />
       <Toaster position="top-center" />
+      {dialog}
       <AppShell activeKey={activeKey} onNavigate={handleNavigate} nav={nav} accountLabel={shell?.account_label} pageWidth={pageWidth} updateStatus={updateStatus.data}>
         <AppErrorBoundary>
         <Routes>
@@ -175,7 +207,12 @@ function ShellRoutes(): JSX.Element {
           <Route path="/capture/new" element={<NoteEditorPage />} />
           <Route path="/capture/device/:localId" element={<NoteEditorPage />} />
           <Route path="/capture/:captureId" element={<NoteEditorPage />} />
+          <Route path="/reminders" element={<RemindersPage />} />
+          {/* LUM-950: what the morning message names, in full. */}
+          <Route path="/today" element={<TodayPage />} />
           <Route path="/approvals" element={<ApprovalsPage />} />
+          {/* LUM-1198: the household's Home Assistant to-do lists. */}
+          <Route path="/lists" element={<ListsPage />} />
           {/* LUM-907: what a Home Assistant speaker handed to this member's phone. */}
           <Route path="/speaker/:requestId" element={<SpeakerRequestPage />} />
           <Route path="/documents" element={<DocumentsPage />} />
@@ -184,6 +221,8 @@ function ShellRoutes(): JSX.Element {
               item is needed — `pathToNavKey` maps /entities* to "search". */}
           <Route path="/entities" element={<EntityListPage />} />
           <Route path="/entities/:entityId" element={<EntityDetailPage />} />
+          {/* LUM-1184: everything Lumogis knows as one picture. */}
+          <Route path="/map" element={<MapPage />} />
           {/* LUM-993 Pass 3: one Settings. Every page comes from settingsNav. */}
           <Route path="/settings" element={<SettingsLayout />}>
             <Route index element={<SettingsIndex />} />

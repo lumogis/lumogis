@@ -2,14 +2,15 @@
 # Copyright (C) 2026 Proptagon Pty Ltd
 """Test-only Home Assistant component for the Lumogis test house (LUM-1100).
 
-Two jobs, both for tests and nothing else:
+Three jobs, all for tests and nothing else:
 
 1. Replay last night into the state machine and the event bus with past
    timestamps once Home Assistant has started, then report ``ready`` on
    ``sensor.lumogis_test_night``. Home Assistant has no supported API for
    backdated history, so this uses the ``timestamp`` / ``time_fired`` keywords
    of ``async_set`` / ``async_fire``.
-2. Record every service call that could operate an off-limits device (lock,
+2. Let a test read ``automations.yaml``, or empty it to ``[]``, as the owner (ADR 454).
+3. Record every service call that could operate an off-limits device (lock,
    alarm, garage, the script that reaches them). Most such calls change no
    state (``lock.lock`` on a locked lock), so "state unchanged" cannot prove
    that none happened; this record can.
@@ -30,6 +31,7 @@ from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
 from homeassistant.core import Event
 from homeassistant.core import HomeAssistant
 from homeassistant.core import ServiceCall
+from homeassistant.core import SupportsResponse
 from homeassistant.exceptions import Unauthorized
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.util import dt as dt_util
@@ -41,6 +43,8 @@ READY_ENTITY = "sensor.lumogis_test_night"
 CALLS_ENTITY = "sensor.lumogis_test_off_limits_calls"
 MAX_CALLS = 50
 RESET_SERVICE = "reset_off_limits_calls"
+READ_AUTOMATIONS = "read_automations"
+EMPTY_AUTOMATIONS = "empty_automations"
 TARGET_KEYS = ("area_id", "device_id", "floor_id", "label_id")
 
 
@@ -91,6 +95,13 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         if is_reset and (user is None or user.is_admin):
             return  # the owner clearing the record is not an off-limits call
         data = event.data.get("service_data") or {}
+        # ADR 454: loading automations operates nothing: the one Lumogis's component just
+        # added (no user, one ``lumogis_`` id), or the owner's reload. Any other use of the
+        # automation domain is recorded.
+        if (domain, service) == ("automation", "reload") and (
+            user.is_admin if user else str(data.get("id", "")).startswith("lumogis_")
+        ):
+            return
         # The event carries the data as sent, before schema validation: an id
         # may be a comma-separated string or in any case.
         raw = data.get("entity_id")
@@ -147,6 +158,23 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         total = 0
         _publish()
 
+    async def _owner_only(call: ServiceCall) -> None:
+        if call.context.user_id:
+            user = await hass.auth.async_get_user(call.context.user_id)
+            if user is None or not user.is_admin:
+                raise Unauthorized(context=call.context)
+
+    async def _read_automations(call: ServiceCall) -> dict:
+        await _owner_only(call)
+        path = Path(hass.config.path("automations.yaml"))
+        return {"text": await hass.async_add_executor_job(path.read_text, "utf-8")}
+
+    async def _empty_automations(call: ServiceCall) -> None:
+        await _owner_only(call)
+        path = Path(hass.config.path("automations.yaml"))
+        await hass.async_add_executor_job(path.write_text, call.data["text"], "utf-8")
+        await hass.services.async_call("automation", "reload", blocking=True, context=call.context)
+
     async def _replay(_event: Event) -> None:
         try:
             tz_name = hass.config.time_zone
@@ -197,5 +225,9 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     _publish()
     hass.bus.async_listen(EVENT_CALL_SERVICE, _record_call)
     hass.services.async_register(DOMAIN, RESET_SERVICE, _reset)
+    hass.services.async_register(
+        DOMAIN, READ_AUTOMATIONS, _read_automations, supports_response=SupportsResponse.ONLY
+    )
+    hass.services.async_register(DOMAIN, EMPTY_AUTOMATIONS, _empty_automations)
     hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _replay)
     return True

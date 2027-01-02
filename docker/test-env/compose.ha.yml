@@ -79,3 +79,19 @@ services:
       timeout: 3s
       retries: 30
     networks: [testnet]
+
+  # LUM-1218: a Wyoming voice at home (as Piper is), which answers a tone of its own.
+  wyoming-stub:
+    image: ${LUMOGIS_TEST_ENV_RUNNER_IMAGE:?set by scripts/test-env.sh}
+    <<: *fixture_labels
+    init: true
+    command: ["python3", "/house/wyoming_stub.py", "--port", "10200"]
+    volumes:
+      - ./house:/house:ro
+    read_only: true
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import socket; socket.create_connection(('127.0.0.1', 10200), timeout=3).close()"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    networks: [testnet]

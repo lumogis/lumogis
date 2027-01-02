@@ -45,14 +45,19 @@ _CATALOG_URL = "https://ollama.com/api/tags"
 # ---------------------------------------------------------------------------
 
 
+def installed_models(timeout: float = 5.0) -> list[dict]:
+    """``/api/tags`` as Ollama lists it. Raises when Ollama does not answer."""
+    r = httpx.get(f"{_OLLAMA_URL}/api/tags", timeout=timeout)
+    r.raise_for_status()
+    return r.json()["models"] or []
+
+
 def list_local_models(timeout: float = 5.0) -> list[dict]:
     """Return models currently pulled in Ollama as a list of dicts with keys:
     name, size, parameter_size, quantization_level, modified_at.
     """
     try:
-        r = httpx.get(f"{_OLLAMA_URL}/api/tags", timeout=timeout)
-        r.raise_for_status()
-        return r.json().get("models", [])
+        return installed_models(timeout)
     except Exception as exc:
         _log.warning("Could not reach Ollama: %s", exc)
         return []
@@ -70,6 +75,36 @@ def loaded_vram_bytes(name: str, timeout: float = 2.0) -> int | None:
     except Exception as exc:  # noqa: BLE001 - a figure for one admin page
         _log.debug("could not read loaded models: %s", type(exc).__name__)
     return None
+
+
+def _tagged(name: str) -> str:
+    return name if ":" in name.rsplit("/", 1)[-1] else f"{name}:latest"
+
+
+def loaded_entry(name: str, base_url: str = "", timeout: float = 2.0) -> dict | None:
+    """``/api/ps``'s entry for a loaded model; ``None`` when not loaded or Ollama is away.
+
+    ``base_url`` is the model's own (with or without ``/v1``), else ``OLLAMA_URL``.
+    """
+    url = str(base_url or "").rstrip("/").removesuffix("/v1")
+    url = url or os.environ.get("OLLAMA_URL", "http://ollama:11434").rstrip("/")
+    want = _tagged(name)
+    try:
+        r = httpx.get(f"{url}/api/ps", timeout=timeout)
+        if not r.is_success:
+            return None
+        for entry in r.json().get("models") or []:
+            if isinstance(entry, dict) and want in {
+                _tagged(str(entry.get(k) or "")) for k in ("name", "model")
+            }:
+                return entry
+    except Exception as exc:  # noqa: BLE001 - unreachable or an odd body
+        _log.debug("could not read loaded models: %s", type(exc).__name__)
+    return None
+
+
+def is_loaded(name: str, base_url: str = "") -> bool:
+    return loaded_entry(name, base_url) is not None
 
 
 # LUM-1017: what a pulled model can do, read from ``POST /api/show`` (``capabilities`` is a
@@ -180,13 +215,14 @@ def model_present(name: str, timeout: float = 5.0) -> bool:
     raise OllamaUnavailable(r.status_code)
 
 
-def warm_up(name: str, timeout: float = 300.0) -> None:
+def warm_up(name: str, base_url: str = "", timeout: float = 300.0) -> None:
     """Load ``name`` and let it say a few words, so the next question doesn't wait for that.
 
     One token is not enough: the first ones after loading are the slow ones.
     """
+    url = str(base_url or "").rstrip("/").removesuffix("/v1") or _OLLAMA_URL
     r = httpx.post(
-        f"{_OLLAMA_URL}/api/chat",
+        f"{url}/api/chat",
         json={
             "model": name,
             "messages": [{"role": "user", "content": "Hi"}],

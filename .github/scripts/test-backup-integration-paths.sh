@@ -50,6 +50,9 @@ run_pr_case() {
 echo "test-backup-integration-paths: scripts/backup/verify.sh -> true"
 run_pr_case true scripts/backup/verify.sh
 
+echo "test-backup-integration-paths: tests/unit/test_backup_schedule.sh -> true"
+run_pr_case true tests/unit/test_backup_schedule.sh
+
 echo "test-backup-integration-paths: docs/foo.md -> false"
 run_pr_case false docs/foo.md
 

@@ -15,6 +15,7 @@ from models.signals import SourceConfig
 from services.caldav_credentials import CaldavConnection
 from services.point_ids import caldav_signal_id
 
+from services import ical_events
 from services import online_activity
 from tests import _caldav_server
 
@@ -266,7 +267,7 @@ EVERY_HOUR = "RRULE:FREQ=DAILY;BYHOUR=" + ",".join(map(str, range(24)))
 
 
 def test_a_flood_of_events_is_capped(server, adapter, monkeypatch):
-    monkeypatch.setattr(calendar_adapter, "_MAX_OCCURRENCES", 3)
+    monkeypatch.setattr(ical_events, "MAX_OCCURRENCES", 3)
     server.put("often", "UID:o\nSUMMARY:Often\nDTSTART:20260301T000000Z\n" + EVERY_HOUR)
     found = adapter.read(START, END).occurrences
     assert [_local(o) for o in found] == ["02 00:00", "02 01:00", "02 02:00"]

@@ -33,8 +33,8 @@
 # conditions are recorded here). Each is a scoped caret range; never add a top-level "glob" or
 # "minimatch" override (it breaks filelist / glob@7 and empties the PWA precache, workbox#3594).
 # When removing one, also drop its stale nested package-lock.json entries and re-check the precache.
-#   js-yaml            — keep >= 4.3.2 (fix for GHSA-2883-xcg3-v3hh); remove when no dependency pins older.
-#   workbox-build>glob — remove when workbox-build ships with glob >= 14 (workbox #3599).
+#   js-yaml            — keep >= 4.3.3 (fix for GHSA-2xrw-5p2q-h55j); remove when no dependency pins older.
+#   workbox-build>glob — keep >= 15.0.14; remove when workbox-build ships with glob >= 15.0.14 (workbox #3599).
 #   typescript-estree>minimatch — remove when typescript-estree declares minimatch ^11
 #     (typescript-eslint #13145).
 #   eslint>minimatch, @eslint/config-array>minimatch — remove when they declare minimatch ^11

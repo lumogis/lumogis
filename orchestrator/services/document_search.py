@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import unicodedata
+from collections.abc import Iterable
 from dataclasses import replace
 
 from auth import UserContext
@@ -25,6 +26,7 @@ from services.chat_search import passage_excerpt
 from services.document_names import find_by_name
 from services.document_names import name_spans
 from services.document_names import name_words
+from services.document_scope import CitationKey
 from services.document_scope import VisibleDocument
 from services.document_scope import resolve_citation_documents
 from services.document_scope import visible_documents
@@ -53,11 +55,14 @@ def search_documents(
     limit: int,
     project_id: str | None = None,
     embedder_ready: bool = True,
+    passages: int = _CHUNKS,
 ) -> DocumentSearchResponse:
     """The documents this caller can see that match ``q``, optionally within a project.
 
     Order: names with every word, then up to two names with some words whole, then content
-    matches in the search's order. Raises ``projects.ProjectNotFound`` and
+    matches in the search's order. Content matches come from the best ``passages`` chunks,
+    so a higher number reaches further than a higher ``limit`` alone.
+    Raises ``projects.ProjectNotFound`` and
     :class:`DocumentSearchUnavailable`.
     """
     words = name_words(q)
@@ -80,8 +85,8 @@ def search_documents(
             try:
                 chunks = semantic_search(
                     q,
-                    limit=_CHUNKS,
-                    candidates=_CHUNKS,
+                    limit=passages,
+                    candidates=passages,
                     user_id=user.user_id,
                     file_paths=paths,
                     name_fallback=False,
@@ -149,6 +154,26 @@ def search_documents(
     )
 
 
+def documents_of(
+    user: UserContext, keys: Iterable[CitationKey]
+) -> tuple[dict[CitationKey, VisibleDocument], dict[int, VisibleDocument]]:
+    """``(chunk key -> the document this caller sees it as; id -> row)``.
+
+    A key is a chunk's ``(file_path, scope, owner)``. Keys with no visible row are absent.
+    """
+    keys = list(keys)
+    found = resolve_citation_documents(user, keys)
+    rows = visible_rows(user, found.values())
+    out = {}
+    for key, document_id in found.items():
+        doc = rows.get(document_id)
+        if doc is not None and doc.published_from and doc.owner_user_id == user.user_id:
+            doc = rows.get(doc.published_from)  # their own shared copy is their document
+        if doc is not None:
+            out[key] = doc
+    return out, rows
+
+
 def _content_matches(
     user: UserContext, chunks: list, ids: set[int] | None
 ) -> tuple[dict[int, str], dict[int, VisibleDocument]]:
@@ -161,13 +186,10 @@ def _content_matches(
         )
         for c in chunks
     ]
-    found = resolve_citation_documents(user, keys)
-    rows = visible_rows(user, found.values())
+    docs, rows = documents_of(user, keys)
     best: dict[int, str] = {}
     for key, chunk in zip(keys, chunks):
-        doc = rows.get(found.get(key, 0))
-        if doc is not None and doc.published_from and doc.owner_user_id == user.user_id:
-            doc = rows.get(doc.published_from)  # their own shared copy is their document
+        doc = docs.get(key)
         # ``ids`` again: another member's row can sit at the same path as a project file.
         if doc is None or (ids is not None and doc.id not in ids):
             continue

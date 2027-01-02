@@ -61,7 +61,8 @@ function aliasOf(name: string, disc: OllamaDiscoveryResponse): string | undefine
 
 /** Background work runs on this model, so the server refuses to remove it. */
 function isStandardModel(name: string, disc: OllamaDiscoveryResponse | undefined): boolean {
-  return disc?.standard !== undefined && aliasOf(name, disc) === disc.standard.model_id;
+  const standard = disc?.standard?.model_id;
+  return disc !== undefined && Boolean(standard) && aliasOf(name, disc) === standard;
 }
 
 /**
@@ -199,7 +200,10 @@ function AdminLocalModels({ pull }: { pull: ModelPull }): JSX.Element {
             </LoadingPlaceholder>
           ) : rows.length === 0 && !discoveryError ? (
             <p className="m-0 text-sm text-muted-foreground">
-              No models found on this computer. Lumogis's local AI may not be running.
+              {/* Core says whether the standard model is installed only when Ollama answers. */}
+              {disc?.standard?.gemma_installed == null
+                ? "No models found on this computer. Lumogis's local AI may not be running."
+                : "No chat models on this computer."}
             </p>
           ) : (
             <ul role="list" aria-label="Models on this computer" className="m-0 flex list-none flex-col divide-y divide-border p-0">

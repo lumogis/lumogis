@@ -7,8 +7,8 @@
 //
 // Lifecycle (matches the plan): "Review" creates the send proposal (the Ask, which
 // carries first_contact); [Send] approves+executes it; [Save to Drafts] creates its
-// own email_save_draft proposal. A failed proposal is dead-lettered, so [Retry] and
-// the Save-to-Drafts fallback build a FRESH proposal — never re-execute a dead row.
+// own email_save_draft proposal. A failed proposal is dead-lettered, so [Send]/[Retry]
+// and the Save-to-Drafts fallback build a FRESH proposal — never re-execute a dead row.
 // A draft populated asynchronously never overwrites text the user already typed.
 //
 // The proposal/draft API calls are injected (ComposerApi) so the flow is unit-
@@ -16,6 +16,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
+import { Alert } from "@/components/ui/alert";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -37,7 +38,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { VoiceDictationButton } from "../../components/VoiceDictationButton";
 import { AttachmentPicker } from "./AttachmentPicker";
 import { RecipientInput } from "./RecipientInput";
-import { SendConfirmCard, type SendStatus } from "./SendConfirmCard";
+import { SendConfirmCard, type SendConfirmCardProps, type SendStatus } from "./SendConfirmCard";
 import { ApiError } from "../../api/client";
 import { formatBytes } from "../../api/emailAttachments";
 import type { AttachmentRow, StagedAttachment } from "../../api/emailAttachments";
@@ -160,7 +161,18 @@ export interface EmailComposerProps {
   onClose: () => void;
 }
 
-type Phase = "compose" | "confirm";
+type ProposalRequest = { name: string; payload: Record<string, unknown> };
+
+/** One message, frozen when Review is pressed. The card shows it and every button on
+ *  the card uses it, so the two can't differ. */
+interface ReviewedMail {
+  send: ProposalRequest;
+  draft: ProposalRequest;
+  card: Pick<
+    SendConfirmCardProps,
+    "to" | "cc" | "bcc" | "fromAddress" | "subject" | "body" | "attachmentCount" | "attachmentBytes"
+  >;
+}
 
 /** LUM-831: `Name — address`, falling back to the bare name.
  *
@@ -222,7 +234,6 @@ export function EmailComposer(props: EmailComposerProps): JSX.Element | null {
   // so the last screen before an irreversible send names the account.
   const chosen = mailboxes.find((m) => m.id === activeSourceId);
   const chosenMailboxName = chosen ? mailboxLabel(chosen) : "";
-  const [phase, setPhase] = useState<Phase>("compose");
   const [body, setBody] = useState("");
   const [bodyTouched, setBodyTouched] = useState(false);
   // LUM-817. Seeded into the VISIBLE body rather than appended at send time, so
@@ -278,7 +289,10 @@ export function EmailComposer(props: EmailComposerProps): JSX.Element | null {
   const [forwardPartIndexes, setForwardPartIndexes] = useState<number[]>([]);
 
   const [sendStatus, setSendStatus] = useState<SendStatus>("idle");
-  const [successKind, setSuccessKind] = useState<"sent" | "saved" | null>(null);
+  const [lastAction, setLastAction] = useState<"sent" | "saved" | null>(null);
+  const [reviewed, setReviewed] = useState<ReviewedMail | null>(null);
+  const [preparing, setPreparing] = useState(false);
+  const [prepareFailed, setPrepareFailed] = useState(false);
   const [firstContact, setFirstContact] = useState(false);
   const [sendProposalId, setSendProposalId] = useState<number | null>(null);
   const [failureCode, setFailureCode] = useState<string | null>(null);
@@ -446,8 +460,7 @@ export function EmailComposer(props: EmailComposerProps): JSX.Element | null {
 
   // What actually gets SENT: the user's note plus the (possibly trimmed) quoted
   // original. Joins only non-empty parts so a note-less forward has no leading
-  // blank line. Used by BOTH send and draft payloads, and passed to the confirm
-  // card, so the preview can never drift from the payload.
+  // blank line. Used by BOTH send and draft payloads and the confirm card.
   const composedBody = (): string =>
     [body.trim() ? body : "", quote.trim() ? quote : ""].filter(Boolean).join("\n\n");
 
@@ -474,7 +487,7 @@ export function EmailComposer(props: EmailComposerProps): JSX.Element | null {
     return out;
   };
 
-  const sendPayload = (): { name: string; payload: Record<string, unknown> } => {
+  const sendPayload = (): ProposalRequest => {
     const extras = { ...recipientExtras(), ...attachmentExtras() };
     if (mode === "reply") {
       return {
@@ -506,35 +519,45 @@ export function EmailComposer(props: EmailComposerProps): JSX.Element | null {
     };
   };
 
-  const draftPayload = (): { name: string; payload: Record<string, unknown> } => {
-    const extras = { ...recipientExtras(), ...attachmentExtras() };
-    if (mode === "reply") {
-      return {
-        name: "email_save_draft",
-        payload: { signal_id: signalId, body: composedBody(), subject, ...extras },
-      };
-    }
-    if (mode === "forward") {
-      // The forward-draft shape (LUM-698): signal_id + non-empty `to`.
-      return {
-        name: "email_save_draft",
-        payload: {
-          signal_id: signalId,
-          to: splitAddrs(to),
-          subject,
-          body: composedBody(),
-          ...extras,
-        },
-      };
-    }
+  const reviewMail = (): ReviewedMail => {
+    const send = sendPayload();
     return {
-      name: "email_save_draft",
-      payload: {
-        source_id: activeSourceId,
-        to: splitAddrs(to),
+      send,
+      // A draft takes the same payload. For a forward that is the forward-draft
+      // shape (LUM-698): signal_id + non-empty `to`.
+      draft: { name: "email_save_draft", payload: send.payload },
+      card: {
+        to: mode === "reply" ? (replyRecipient ?? to) : splitAddrs(to).join(", "),
+        cc: splitAddrs(cc),
+        bcc: splitAddrs(bcc),
+        // LUM-830: name the chosen mailbox rather than falling through to
+        // "your address". The host passes no address — `SourceRow` carries
+        // none — so this is the mailbox NAME, the same string the settings
+        // page and the lane cards use. An explicit `fromAddress` still wins.
+        // LUM-831: the non-compose branch used to be a hardcoded `null`, so
+        // every reply and forward reached SendConfirmCard's "your address"
+        // placeholder no matter what. `chosenMailboxName` cannot serve here —
+        // it derives from `mailboxes`, which the reply/forward mounts do not
+        // receive — so the host passes the name explicitly as `fromName`.
+        // Reply and forward get the SAME `Name — address` treatment compose
+        // does. Feeding the address alone here would have made the confirm
+        // card read differently depending on which button opened it, for no
+        // reason the user could see.
+        fromAddress:
+          props.fromAddress || props.fromName
+            ? mailboxLabel({ name: props.fromName, address: props.fromAddress })
+            : mode === "compose"
+              ? chosenMailboxName || null
+              : null,
         subject,
+        // The COMPOSED body — the preview must be what is actually sent.
         body: composedBody(),
-        ...extras,
+        attachmentCount: staged.length + forwardPartIndexes.length,
+        attachmentBytes:
+          staged.reduce((sum, a) => sum + (a.size_bytes || 0), 0) +
+          originalAttachments
+            .filter((r) => forwardPartIndexes.includes(r.part_index))
+            .reduce((sum, r) => sum + (r.size_bytes || 0), 0),
       },
     };
   };
@@ -608,30 +631,35 @@ export function EmailComposer(props: EmailComposerProps): JSX.Element | null {
   }
 
   async function goToConfirm() {
+    if (preparing) return;
     cancelPendingSend(); // re-Review after Back abandons the previous proposal
-    const { name, payload } = sendPayload();
+    const mail = reviewMail();
+    setPrepareFailed(false);
+    setPreparing(true);
     try {
-      const created = await api.createProposal(name, payload);
+      const created = await api.createProposal(mail.send.name, mail.send.payload);
       setSendProposalId(created.proposal_id);
       setFirstContact(created.first_contact);
       setSendStatus("idle");
+      setLastAction(null);
       setFailureCode(null);
       setFailureMessage(null);
-      setPhase("confirm");
+      setReviewed(mail);
     } catch {
-      // Surface as a failed confirm so the text is preserved and Retry is offered.
-      setFirstContact(false);
+      // "failed" makes closing ask first, so the text isn't lost by accident.
       setSendStatus("failed");
-      setFailureMessage("Couldn’t prepare the message.");
-      setPhase("confirm");
+      setPrepareFailed(true);
+    } finally {
+      setPreparing(false);
     }
   }
 
   async function runProposal(
-    build: () => { name: string; payload: Record<string, unknown> },
+    mail: ProposalRequest,
     reuseId: number | null,
     kind: "sent" | "saved",
   ): Promise<void> {
+    setLastAction(kind);
     setSendStatus("sending");
     setFailureCode(null);
     setFailureMessage(null);
@@ -639,7 +667,7 @@ export function EmailComposer(props: EmailComposerProps): JSX.Element | null {
     try {
       let id = reuseId;
       if (id == null) {
-        const created = await api.createProposal(build().name, build().payload);
+        const created = await api.createProposal(mail.name, mail.payload);
         id = created.proposal_id;
       }
       await api.approveProposal(id);
@@ -649,7 +677,6 @@ export function EmailComposer(props: EmailComposerProps): JSX.Element | null {
         // Save-to-Drafts consumed its own proposal; abandon the review-created send
         // proposal so it doesn't linger as pending (LUM-682).
         if (kind === "saved") cancelPendingSend();
-        setSuccessKind(kind);
         setSendStatus("sent");
         window.setTimeout(() => props.onClose(), 900);
       } else {
@@ -672,7 +699,9 @@ export function EmailComposer(props: EmailComposerProps): JSX.Element | null {
       setFailureMessage(
         unknown
           ? MAY_HAVE_BEEN_SENT
-          : "Send failed. Please try again.",
+          : kind === "sent"
+            ? "Send failed. Please try again."
+            : "Please try again.",
       );
       forgetProposal(kind);
     }
@@ -685,11 +714,11 @@ export function EmailComposer(props: EmailComposerProps): JSX.Element | null {
     else setSendProposalId(null);
   }
 
-  // Send: on first attempt reuse the review-created proposal; on Retry (previous
-  // failure cleared sendProposalId) build a fresh one.
-  const onSend = () => void runProposal(sendPayload, sendProposalId, "sent");
+  // Send: on first attempt reuse the review-created proposal; after a failure
+  // (which cleared sendProposalId) build a fresh one.
+  const onSend = () => reviewed && void runProposal(reviewed.send, sendProposalId, "sent");
   // Save-to-Drafts is always its own fresh proposal, and reports as "saved".
-  const onSaveDraft = () => void runProposal(draftPayload, null, "saved");
+  const onSaveDraft = () => reviewed && void runProposal(reviewed.draft, null, "saved");
 
   const dialogLabel =
     mode === "reply" ? "Reply to email" : mode === "forward" ? "Forward email" : "Compose email";
@@ -706,13 +735,12 @@ export function EmailComposer(props: EmailComposerProps): JSX.Element | null {
           return;
         }
         // Escape / the close button: abandon any pending send proposal, then let the
-        // parent close. LUM-793: but NOT silently after a failed send. The composed
+        // parent close. LUM-793: but NOT silently after a failure. The composed
         // text lives only in React state — there is no draft autosave — so one
         // reflexive Escape on a failure screen loses the message. It is still in
         // `action_proposals.payload` server-side, but no surface shows it (that is
         // LUM-793's other half), so from the user's side it is simply gone. Confirm
-        // first; Save to Drafts and Retry are both one click away on the card behind
-        // this dialog.
+        // first.
         requestClose();
       }}
     >
@@ -745,282 +773,299 @@ export function EmailComposer(props: EmailComposerProps): JSX.Element | null {
           </DialogDescription>
         ) : null}
         {props.notice}
-      {phase === "compose" ? (
+      {!reviewed ? (
         <div className="flex flex-col gap-3">
-          {/* LUM-830 — which mailbox this leaves from, named before it is sent.
-              ADR-213 asks for the choice to be VISIBLE, not merely correct, so
-              the row renders with one mailbox too: a plain statement then, a
-              real choice when there is one to make. Only compose mode — a reply
-              and a forward inherit their mailbox from the message they answer,
-              and offering a choice there would invite changing it, which the
-              threading headers make wrong. */}
-          {mode === "compose" && mailboxes.length > 0 ? (
-            <div className="flex flex-col gap-1">
-              {mailboxes.length === 1 ? (
-                <p className="text-sm">
-                  From <strong>{mailboxLabel(mailboxes[0])}</strong>
-                </p>
-              ) : (
-                <div className="flex flex-col gap-1.5">
-                  <Label id="composer-from-label">From</Label>
-                  <Select
-                    value={activeSourceId ?? ""}
-                    onValueChange={(v) => setChosenSource(String(v ?? ""))}
-                  >
-                    <SelectTrigger aria-label="From" className="w-full">
-                      <SelectValue>
-                        {(v: string | null) => {
-                          const m = mailboxes.find((x) => x.id === v);
-                          return m ? mailboxLabel(m) : "";
-                        }}
-                      </SelectValue>
-                    </SelectTrigger>
-                    <SelectContent>
-                      {mailboxes.map((m) => (
-                        <SelectItem key={m.id} value={m.id}>
-                          {mailboxLabel(m)}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-              )}
-              {addressesDegraded ? (
-                <p className="text-sm text-muted-foreground" role="status">
-                  Couldn't load sending addresses — showing mailbox names.
-                </p>
-              ) : null}
-            </div>
-          ) : null}
-          {mode !== "reply" ? (
-            <RecipientInput
-              suggest={api.suggestRecipients ?? _noSuggestions}
-              label="To"
-              placeholder="To"
-              value={to}
-              onChange={setTo}
-            />
-          ) : null}
-          <Input
-            aria-label="Subject"
-            placeholder="Subject"
-            value={subject}
-            onChange={(e) => setSubject(e.target.value)}
-          />
-          {/* LUM-698: collapsed by default, reusing the native <details>
-              disclosure convention already used in this folder (the Snooze menu
-              on EmailSignalCard and the "Snoozed (N)" section on
-              EmailInboxView) rather than inventing a toggle. */}
-          {/* LUM-705: `open` is MOUNT-CONSTANT — evaluated from the initial prop,
-              never from live `cc` state. A live-bound `open` would re-open the
-              disclosure every time the user edits a recipient, so someone who
-              collapses it and then fixes a typo watches it spring back. Same
-              shape as the quote disclosure below. A pre-filled Cc hidden behind
-              a collapsed disclosure is the version of this feature that mails
-              four people by surprise, so it opens when there is something in it. */}
-          <details
-            className="rounded-lg border px-3 py-2 text-sm"
-            data-testid="cc-bcc-disclosure"
-            open={(initialCc ?? []).length > 0}
+          <fieldset
+            disabled={preparing}
+            aria-busy={preparing}
+            className="m-0 flex min-w-0 flex-col gap-3 border-0 p-0"
           >
-            <summary className="cursor-pointer font-medium">Cc / Bcc</summary>
-            <div className="mt-2 flex flex-col gap-2">
-            <RecipientInput
-              suggest={api.suggestRecipients ?? _noSuggestions}
-              label="Cc"
-              placeholder="Cc (comma-separated)"
-              value={cc}
-              onChange={setCc}
+            {/* LUM-830 — which mailbox this leaves from, named before it is sent.
+                ADR-213 asks for the choice to be VISIBLE, not merely correct, so
+                the row renders with one mailbox too: a plain statement then, a
+                real choice when there is one to make. Only compose mode — a reply
+                and a forward inherit their mailbox from the message they answer,
+                and offering a choice there would invite changing it, which the
+                threading headers make wrong. */}
+            {mode === "compose" && mailboxes.length > 0 ? (
+              <div className="flex flex-col gap-1">
+                {mailboxes.length === 1 ? (
+                  <p className="text-sm">
+                    From <strong>{mailboxLabel(mailboxes[0])}</strong>
+                  </p>
+                ) : (
+                  <div className="flex flex-col gap-1.5">
+                    <Label id="composer-from-label">From</Label>
+                    <Select
+                      disabled={preparing}
+                      value={activeSourceId ?? ""}
+                      onValueChange={(v) => setChosenSource(String(v ?? ""))}
+                    >
+                      <SelectTrigger aria-label="From" className="w-full">
+                        <SelectValue>
+                          {(v: string | null) => {
+                            const m = mailboxes.find((x) => x.id === v);
+                            return m ? mailboxLabel(m) : "";
+                          }}
+                        </SelectValue>
+                      </SelectTrigger>
+                      <SelectContent>
+                        {mailboxes.map((m) => (
+                          <SelectItem key={m.id} value={m.id}>
+                            {mailboxLabel(m)}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )}
+                {addressesDegraded ? (
+                  <p className="text-sm text-muted-foreground" role="status">
+                    Couldn't load sending addresses — showing mailbox names.
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+            {mode !== "reply" ? (
+              <RecipientInput
+                disabled={preparing}
+                suggest={api.suggestRecipients ?? _noSuggestions}
+                label="To"
+                placeholder="To"
+                value={to}
+                onChange={setTo}
+              />
+            ) : null}
+            <Input
+              aria-label="Subject"
+              placeholder="Subject"
+              value={subject}
+              onChange={(e) => setSubject(e.target.value)}
             />
-            {/* LUM-818: Bcc autocompletes too (owner decision). The corpus
-                EXCLUDES bcc_addrs, so nothing previously blind-copied is ever
-                offered back — suggesting into the field leaks nothing that
-                suggesting into To does not. */}
-            <RecipientInput
-              suggest={api.suggestRecipients ?? _noSuggestions}
-              label="Bcc"
-              placeholder="Bcc (comma-separated)"
-              value={bcc}
-              onChange={setBcc}
-            />
-            </div>
-          </details>
-          <Textarea
-            className="min-h-40"
-            aria-label="Message"
-            placeholder={drafting ? "Drafting…" : "Write your message"}
-            value={body}
-            onChange={(e) => {
-              setBodyTouched(true);
-              setBody(e.target.value);
-            }}
-          />
-          {/* LUM-698: the quoted original — its OWN editable field so the user can
-              SEE and TRIM what they send. Open by default in forward mode (the
-              quoted content is the message); collapsed in reply (context, not the
-              point), which is also what makes the fetch lazy there. */}
-          {mode !== "compose" && api.fetchQuote ? (
+            {/* LUM-698: collapsed by default, reusing the native <details>
+                disclosure convention already used in this folder (the Snooze menu
+                on EmailSignalCard and the "Snoozed (N)" section on
+                EmailInboxView) rather than inventing a toggle. */}
+            {/* LUM-705: `open` is MOUNT-CONSTANT — evaluated from the initial prop,
+                never from live `cc` state. A live-bound `open` would re-open the
+                disclosure every time the user edits a recipient, so someone who
+                collapses it and then fixes a typo watches it spring back. Same
+                shape as the quote disclosure below. A pre-filled Cc hidden behind
+                a collapsed disclosure is the version of this feature that mails
+                four people by surprise, so it opens when there is something in it. */}
             <details
               className="rounded-lg border px-3 py-2 text-sm"
-              data-testid="quote-disclosure"
-              open={mode === "forward"}
-              onToggle={(e) => {
-                if ((e.currentTarget as HTMLDetailsElement).open) setQuoteRequested(true);
-              }}
+              data-testid="cc-bcc-disclosure"
+              open={(initialCc ?? []).length > 0}
             >
-              <summary className="cursor-pointer font-medium">Quoted original</summary>
-              <Textarea
-                className="mt-2 min-h-32"
-                aria-label="Quoted original"
-                placeholder="The original message will appear here"
-                value={quote}
-                onChange={(e) => setQuote(e.target.value)}
+              <summary className="cursor-pointer font-medium">Cc / Bcc</summary>
+              <div className="mt-2 flex flex-col gap-2">
+              <RecipientInput
+                disabled={preparing}
+                suggest={api.suggestRecipients ?? _noSuggestions}
+                label="Cc"
+                placeholder="Cc (comma-separated)"
+                value={cc}
+                onChange={setCc}
               />
-              {mode === "forward" ? (
-                <p className="mt-1 text-xs text-muted-foreground">
-                  Attachments on the original are not forwarded.
-                </p>
-              ) : null}
+              {/* LUM-818: Bcc autocompletes too (owner decision). The corpus
+                  EXCLUDES bcc_addrs, so nothing previously blind-copied is ever
+                  offered back — suggesting into the field leaks nothing that
+                  suggesting into To does not. */}
+              <RecipientInput
+                disabled={preparing}
+                suggest={api.suggestRecipients ?? _noSuggestions}
+                label="Bcc"
+                placeholder="Bcc (comma-separated)"
+                value={bcc}
+                onChange={setBcc}
+              />
+              </div>
             </details>
-          ) : null}
-          {drafting ? (
-            <p className="text-sm text-muted-foreground" role="status">
-              ✨ Drafting…
-            </p>
-          ) : body ? (
-            <p className="text-sm text-muted-foreground">
-              ✨ Drafted by Lumogis — edit before sending
-            </p>
-          ) : null}
-          {api.refine ? (
-            <div className="flex flex-col gap-2">
-              {refinePreview != null ? (
-                <div
-                  className="flex flex-col gap-2 rounded-lg border bg-muted/40 p-3"
-                  role="group"
-                  aria-label="Refined preview"
-                >
-                  <p className="text-sm font-medium">Refined preview</p>
-                  <p className="text-sm whitespace-pre-wrap">{refinePreview}</p>
-                  <div className="flex gap-2">
-                    <Button type="button" size="sm" onClick={applyRefine}>
-                      Apply
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={() => setRefinePreview(null)}
-                    >
-                      Discard
-                    </Button>
-                  </div>
-                </div>
-              ) : (
-                <>
-                  <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Refine">
-                    {REFINE_PRESETS.map((p) => (
-                      <Button
-                        key={p.key}
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        disabled={refineUnavailable || refining || !body.trim()}
-                        title={
-                          refineUnavailable ? "Configure a local model to use Refine" : undefined
-                        }
-                        onClick={() => void runRefine({ preset: p.key })}
-                      >
-                        {p.label}
-                      </Button>
-                    ))}
-                    <Input
-                      className="min-w-40 flex-1"
-                      aria-label="Custom refine instruction"
-                      placeholder="or describe a change…"
-                      value={customInstruction}
-                      maxLength={400}
-                      disabled={refineUnavailable || refining || !body.trim()}
-                      onChange={(e) => setCustomInstruction(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" && customInstruction.trim()) {
-                          e.preventDefault();
-                          void runRefine({ instruction: customInstruction.trim() });
-                        }
-                      }}
-                    />
-                    {preRefineBody != null ? (
-                      <Button type="button" size="sm" variant="ghost" onClick={undoRefine}>
-                        Undo
-                      </Button>
-                    ) : null}
-                  </div>
-                  {refining ? (
-                    <p className="text-sm text-muted-foreground" role="status">
-                      ✨ Refining…
-                    </p>
-                  ) : null}
-                  {refineUnavailable ? (
-                    <p className="text-sm text-muted-foreground">
-                      Configure a local model to use Refine.
-                    </p>
-                  ) : null}
-                  {refineError ? (
-                    <p className="text-sm text-destructive" role="alert">
-                      {refineError}
-                    </p>
-                  ) : null}
-                </>
-              )}
-            </div>
-          ) : null}
-          {/* LUM-695: staging happens here, so by Review the payload already
-              carries references and the approval card can show "3 files, 1.2 MB".
-              Hidden entirely when no client is wired, leaving the composer
-              exactly as it was. */}
-          {/* LUM-712: the original's own attachments, opt-in per file. Shown only
-              when the original actually has some, so an ordinary forward is
-              visually unchanged. */}
-          {mode === "forward" && originalAttachments.length > 0 ? (
-            <fieldset
-              className="flex flex-col gap-2 rounded-lg border px-3 py-2"
-              data-testid="forward-attachments"
-            >
-              <legend className="px-1 text-sm font-medium">Attachments on the original</legend>
-              {originalAttachments.map((row) => (
-                <Label key={row.part_index} className="gap-2 font-normal">
-                  <Checkbox
-                    checked={forwardPartIndexes.includes(row.part_index)}
-                    onCheckedChange={(checked) =>
-                      setForwardPartIndexes((current) =>
-                        checked
-                          ? [...current, row.part_index]
-                          : current.filter((i) => i !== row.part_index),
-                      )
-                    }
-                  />
-                  <span>{row.filename}</span>
-                  <span className="text-xs text-muted-foreground">
-                    {formatBytes(row.size_bytes)}
-                  </span>
-                </Label>
-              ))}
-            </fieldset>
-          ) : null}
-
-          {api.attachmentClient ? (
-            <AttachmentPicker
-              client={api.attachmentClient as never}
-              staged={staged}
-              onStaged={(a) => setStaged((current) => [...current, a])}
-              onRemoved={(id) => setStaged((current) => current.filter((a) => a.id !== id))}
-              disabled={dictating || refining}
+            <Textarea
+              className="min-h-40"
+              aria-label="Message"
+              placeholder={drafting ? "Drafting…" : "Write your message"}
+              value={body}
+              onChange={(e) => {
+                setBodyTouched(true);
+                setBody(e.target.value);
+              }}
             />
+            {/* LUM-698: the quoted original — its OWN editable field so the user can
+                SEE and TRIM what they send. Open by default in forward mode (the
+                quoted content is the message); collapsed in reply (context, not the
+                point), which is also what makes the fetch lazy there. */}
+            {mode !== "compose" && api.fetchQuote ? (
+              <details
+                className="rounded-lg border px-3 py-2 text-sm"
+                data-testid="quote-disclosure"
+                open={mode === "forward"}
+                onToggle={(e) => {
+                  if ((e.currentTarget as HTMLDetailsElement).open) setQuoteRequested(true);
+                }}
+              >
+                <summary className="cursor-pointer font-medium">Quoted original</summary>
+                <Textarea
+                  className="mt-2 min-h-32"
+                  aria-label="Quoted original"
+                  placeholder="The original message will appear here"
+                  value={quote}
+                  onChange={(e) => setQuote(e.target.value)}
+                />
+                {mode === "forward" ? (
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Attachments on the original are not forwarded.
+                  </p>
+                ) : null}
+              </details>
+            ) : null}
+            {drafting ? (
+              <p className="text-sm text-muted-foreground" role="status">
+                ✨ Drafting…
+              </p>
+            ) : body ? (
+              <p className="text-sm text-muted-foreground">
+                ✨ Drafted by Lumogis — edit before sending
+              </p>
+            ) : null}
+            {api.refine ? (
+              <div className="flex flex-col gap-2">
+                {refinePreview != null ? (
+                  <div
+                    className="flex flex-col gap-2 rounded-lg border bg-muted/40 p-3"
+                    role="group"
+                    aria-label="Refined preview"
+                  >
+                    <p className="text-sm font-medium">Refined preview</p>
+                    <p className="text-sm whitespace-pre-wrap">{refinePreview}</p>
+                    <div className="flex gap-2">
+                      <Button type="button" size="sm" onClick={applyRefine}>
+                        Apply
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setRefinePreview(null)}
+                      >
+                        Discard
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Refine">
+                      {REFINE_PRESETS.map((p) => (
+                        <Button
+                          key={p.key}
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={refineUnavailable || refining || !body.trim()}
+                          title={
+                            refineUnavailable ? "Configure a local model to use Refine" : undefined
+                          }
+                          onClick={() => void runRefine({ preset: p.key })}
+                        >
+                          {p.label}
+                        </Button>
+                      ))}
+                      <Input
+                        className="min-w-40 flex-1"
+                        aria-label="Custom refine instruction"
+                        placeholder="or describe a change…"
+                        value={customInstruction}
+                        maxLength={400}
+                        disabled={refineUnavailable || refining || !body.trim()}
+                        onChange={(e) => setCustomInstruction(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && customInstruction.trim()) {
+                            e.preventDefault();
+                            void runRefine({ instruction: customInstruction.trim() });
+                          }
+                        }}
+                      />
+                      {preRefineBody != null ? (
+                        <Button type="button" size="sm" variant="ghost" onClick={undoRefine}>
+                          Undo
+                        </Button>
+                      ) : null}
+                    </div>
+                    {refining ? (
+                      <p className="text-sm text-muted-foreground" role="status">
+                        ✨ Refining…
+                      </p>
+                    ) : null}
+                    {refineUnavailable ? (
+                      <p className="text-sm text-muted-foreground">
+                        Configure a local model to use Refine.
+                      </p>
+                    ) : null}
+                    {refineError ? (
+                      <p className="text-sm text-destructive" role="alert">
+                        {refineError}
+                      </p>
+                    ) : null}
+                  </>
+                )}
+              </div>
+            ) : null}
+            {/* LUM-695: staging happens here, so by Review the payload already
+                carries references and the approval card can show "3 files, 1.2 MB".
+                Hidden entirely when no client is wired, leaving the composer
+                exactly as it was. */}
+            {/* LUM-712: the original's own attachments, opt-in per file. Shown only
+                when the original actually has some, so an ordinary forward is
+                visually unchanged. */}
+            {mode === "forward" && originalAttachments.length > 0 ? (
+              <fieldset
+                className="flex flex-col gap-2 rounded-lg border px-3 py-2"
+                data-testid="forward-attachments"
+              >
+                <legend className="px-1 text-sm font-medium">Attachments on the original</legend>
+                {originalAttachments.map((row) => (
+                  <Label key={row.part_index} className="gap-2 font-normal">
+                    <Checkbox
+                      disabled={preparing}
+                      checked={forwardPartIndexes.includes(row.part_index)}
+                      onCheckedChange={(checked) =>
+                        setForwardPartIndexes((current) =>
+                          checked
+                            ? [...current, row.part_index]
+                            : current.filter((i) => i !== row.part_index),
+                        )
+                      }
+                    />
+                    <span>{row.filename}</span>
+                    <span className="text-xs text-muted-foreground">
+                      {formatBytes(row.size_bytes)}
+                    </span>
+                  </Label>
+                ))}
+              </fieldset>
+            ) : null}
+
+            {api.attachmentClient ? (
+              <AttachmentPicker
+                client={api.attachmentClient as never}
+                staged={staged}
+                onStaged={(a) => setStaged((current) => [...current, a])}
+                onRemoved={(id) => setStaged((current) => current.filter((a) => a.id !== id))}
+                disabled={dictating || refining || preparing}
+              />
+            ) : null}
+          </fieldset>
+          {prepareFailed ? (
+            <Alert variant="destructive">
+              Couldn’t prepare the message. Check the addresses and try again.
+            </Alert>
           ) : null}
           <div className="flex flex-wrap items-center gap-2">
             {api.transcribeVoice ? (
               <VoiceDictationButton
                 transcribe={api.transcribeVoice}
+                disabled={preparing}
                 onBusyChange={setDictating}
                 onTranscript={(text) => {
                   setBodyTouched(true);
@@ -1038,17 +1083,18 @@ export function EmailComposer(props: EmailComposerProps): JSX.Element | null {
                 (mode === "forward" ? !body.trim() && !quote.trim() : !body.trim()) ||
                 (mode !== "reply" && !to.trim()) ||
                 dictating ||
-                refining
+                refining ||
+                preparing
               }
               onClick={() => void goToConfirm()}
             >
-              Review
+              {preparing ? "Preparing…" : "Review"}
             </Button>
             <Button
               type="button"
               variant="ghost"
               onClick={() => {
-                // LUM-793: reachable after Back from a failed send, where the text is
+                // LUM-793: reachable after a failed Review or Back from a failed send, where the text is
                 // just as unrecoverable as it is on Escape. Less reflexive than Escape,
                 // but the acceptance criterion is "Escape/close", and a confirm the user
                 // only ever sees after a real failure is cheap.
@@ -1061,41 +1107,12 @@ export function EmailComposer(props: EmailComposerProps): JSX.Element | null {
         </div>
       ) : (
         <SendConfirmCard
-          to={mode === "reply" ? (replyRecipient ?? to) : to}
-          cc={splitAddrs(cc)}
-          bcc={splitAddrs(bcc)}
+          {...reviewed.card}
           mode={mode}
-          // LUM-830: name the chosen mailbox rather than falling through to
-          // "your address". The host passes no address — `SourceRow` carries
-          // none — so this is the mailbox NAME, the same string the settings
-          // page and the lane cards use. An explicit `fromAddress` still wins.
-          // LUM-831: the non-compose branch used to be a hardcoded `null`, so
-          // every reply and forward reached SendConfirmCard's "your address"
-          // placeholder no matter what. `chosenMailboxName` cannot serve here —
-          // it derives from `mailboxes`, which the reply/forward mounts do not
-          // receive — so the host passes the name explicitly as `fromName`.
-          // Reply and forward get the SAME `Name — address` treatment compose
-          // does. Feeding the address alone here would have made the confirm
-          // card read differently depending on which button opened it, for no
-          // reason the user could see.
-          fromAddress={
-            props.fromAddress || props.fromName
-              ? mailboxLabel({ name: props.fromName, address: props.fromAddress })
-              : (mode === "compose" ? chosenMailboxName || null : null)
-          }
-          subject={subject}
-          // The COMPOSED body — the preview must be what is actually sent.
-          body={composedBody()}
           firstContact={firstContact}
-          attachmentCount={staged.length + forwardPartIndexes.length}
-          attachmentBytes={
-            staged.reduce((sum, a) => sum + (a.size_bytes || 0), 0) +
-            originalAttachments
-              .filter((r) => forwardPartIndexes.includes(r.part_index))
-              .reduce((sum, r) => sum + (r.size_bytes || 0), 0)
-          }
           status={sendStatus}
-          savedDraft={successKind === "saved"}
+          savedDraft={lastAction === "saved"}
+          failedAction={sendStatus === "failed" ? lastAction : null}
           failureCode={failureCode}
           failureMessage={failureMessage}
           earlierWarning={
@@ -1106,11 +1123,11 @@ export function EmailComposer(props: EmailComposerProps): JSX.Element | null {
           onClose={requestClose}
           onBack={() => {
             cancelPendingSend(); // returning to compose abandons the Ask
-            setPhase("compose");
+            setReviewed(null);
           }}
         />
       )}
-        {/* LUM-793: shown only after a failed send (see requestClose). */}
+        {/* LUM-793: shown only after a failure (see requestClose). */}
         <AlertDialog open={discardOpen} onOpenChange={setDiscardOpen}>
           <AlertDialogContent>
             <AlertDialogHeader>

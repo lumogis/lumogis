@@ -34,6 +34,8 @@ export interface ModelDescriptor {
    * adds text of its own. It never changes availability. Optional: older servers and mocks omit it.
    */
   subscription?: boolean;
+  /** A downloaded copy of the former small model: a person may pick it, the page never does. */
+  retired?: boolean;
 }
 
 export interface ModelsResponse {
@@ -54,11 +56,13 @@ export interface ModelsResponse {
    * text. Optional: older servers and test mocks omit it.
    */
   cleaned_models?: string[];
+  /** Auto works, but only online: this home has no local model. */
+  auto_online_only?: boolean;
   /**
-   * LUM-1085: "small" (everyone): the home runs on the small model. "slow" (admins only): this
-   * computer no longer has what the standard model needs. Optional: older servers omit it.
+   * "none": this person has no chat model at all. "slow" (admins only): this computer no
+   * longer has what the standard model needs.
    */
-  model_notice?: "small" | "slow" | null;
+  model_notice?: "none" | "slow" | null;
 }
 
 /** LUM-878: the id of chat "Auto" (Core picks the path and the model per question). */

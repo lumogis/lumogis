@@ -166,9 +166,20 @@ describe("LocalModelsBlock (admin)", () => {
     renderInApp(<AdminBlock />, fetchImpl);
     const list = await screen.findByRole("list", { name: "Models on this computer" });
     const rows = within(list).getAllByRole("listitem");
-    expect(rows[0]).toHaveTextContent("This is the standard model. To remove it, choose the other one first.");
+    expect(rows[0]).toHaveTextContent("This is the standard model. To remove it, stop using it as the standard model first.");
     expect(within(rows[0]).queryByRole("button")).toBeNull();
     expect(within(rows[1]).getByRole("button", { name: "Remove Llama 3.1 · 8B" })).toBeInTheDocument();
+  });
+
+  it("without a standard model no download counts as the standard", async () => {
+    const { fetchImpl } = makeWorld("admin", (u) =>
+      u.includes("/ollama/discovery") ? jsonResponse(200, discovery({ standard: { notice: "none" } })) : null,
+    );
+    renderInApp(<AdminBlock />, fetchImpl);
+    // Neither has a name in alias_map.
+    expect(await screen.findByRole("button", { name: "Remove Llama 3.1 · 8B" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Remove Qwen 3 · 4B" })).toBeInTheDocument();
+    expect(screen.queryByText(/This is the standard model/)).toBeNull();
   });
 
   it("says why when the server refuses to remove the standard model (409)", async () => {
@@ -200,5 +211,31 @@ describe("LocalModelsBlock (member)", () => {
     expect(screen.queryByText(/GB|Fits|Tight/)).toBeNull();
     expect(screen.queryByRole("button")).toBeNull();
     expect(calls.some((c) => c.url.includes("/admin/"))).toBe(false);
+  });
+});
+
+describe("LocalModelsBlock (admin), nothing to list (LUM-1224)", () => {
+  const empty = (gemmaInstalled: boolean | null) =>
+    makeWorld("admin", (u) =>
+      u.includes("/ollama/discovery")
+        ? jsonResponse(200, discovery({
+            local: [],
+            standard: {
+              source: "existing", reason: "existing", check_reason: "no_card", card_too_small: false,
+              ...(gemmaInstalled === null ? {} : { gemma_installed: gemmaInstalled }),
+            },
+          }))
+        : null,
+    );
+
+  it("says there are no chat models when Ollama answers", async () => {
+    renderInApp(<AdminBlock />, empty(false).fetchImpl);
+    expect(await screen.findByText("No chat models on this computer.")).toBeInTheDocument();
+    expect(screen.queryByText(/may not be running/)).toBeNull();
+  });
+
+  it("says the local AI may not be running when Ollama does not answer", async () => {
+    renderInApp(<AdminBlock />, empty(null).fetchImpl);
+    expect(await screen.findByText(/may not be running/)).toBeInTheDocument();
   });
 });

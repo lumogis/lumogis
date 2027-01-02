@@ -15,27 +15,31 @@ import { useAuth } from "../../auth/AuthProvider";
 const HINT_TEXT = "Your personal instructions are on.";
 const HINT_LINK = "Change";
 
-/** True only when a successful read says the instructions are on and not empty. */
-function useMemberInstructionsActive(): boolean {
+/**
+ * Where to change them, or null unless a successful read says something is sent. The answer
+ * style lives on its own page; About you and facts on the other (LUM-1222).
+ */
+function useMemberInstructionsPage(): string | null {
   const { client } = useAuth();
   const q = useQuery({
     queryKey: MEMBER_INSTRUCTIONS_QUERY_KEY,
     queryFn: () => fetchMemberInstructions(client),
     staleTime: 5 * 60_000,
   });
-  return q.isSuccess && q.data.active;
+  if (!q.isSuccess || !q.data.active) return null;
+  return q.data.enabled && q.data.answer_style.trim() !== "" ? "/settings/instructions" : "/settings/facts";
 }
 
 export function PersonalInstructionsHint(): JSX.Element | null {
-  const active = useMemberInstructionsActive();
-  if (!active) return null;
+  const page = useMemberInstructionsPage();
+  if (page === null) return null;
   return (
     <p
       className="m-0 text-center text-xs text-muted-foreground"
       data-testid="personal-instructions-hint"
     >
       {HINT_TEXT}{" "}
-      <Link to="/settings/instructions" className="text-accent-text underline underline-offset-2">
+      <Link to={page} className="text-accent-text underline underline-offset-2">
         {HINT_LINK}
       </Link>
     </p>

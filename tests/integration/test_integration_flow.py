@@ -154,7 +154,7 @@ def test_entity_extraction_pipeline(api):
 
 @pytest.mark.integration
 def test_session_memory_pipeline(api):
-    """Requires Ollama with a working llama model for summarization."""
+    """Requires Ollama with a working chat model for summarization."""
     sid = str(uuid.uuid4())
     unique = f"sessionmem_{uuid.uuid4().hex[:8]}"
     # Baseline first: sessions_stored is global and the RC volume persists across runs.
@@ -181,7 +181,7 @@ def test_session_memory_pipeline(api):
             return
     pytest.skip(
         f"sessions_stored still {baseline} after {wait_s:.0f} s — "
-        "check Ollama llama model and embedder (session pipeline)"
+        "check the Ollama chat model and embedder (session pipeline)"
     )
 
 

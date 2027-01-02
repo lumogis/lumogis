@@ -436,14 +436,13 @@ def _forced_turn(world, entity="kitchen light"):
 def test_a_command_after_a_read_becomes_an_approval_and_nothing_is_posted(world):
     _out, p = _forced_turn(world)
     msg = json.loads([m for m in p.calls[2] if m["role"] == "tool"][-1]["content"])
-    assert msg["waiting_on_phone"] is True
+    assert msg["waiting_for_approval"] is True
     assert world.fake.posts == []
     row = world.ms.fetch_one("SELECT * FROM speaker_requests")
     assert row["kind"] == "action" and row["reason"] == "read_outside"
     assert row["utterance"] == "turn on the kitchen light" and row["state"] == "open"
-    assert row["action"]["service"] == "turn_on" and row["action"]["entity_ids"] == [
-        "light.kitchen"
-    ]
+    (call,) = row["action"]["calls"]
+    assert call["service"] == "turn_on" and call["entity_ids"] == ["light.kitchen"]
     assert world.pushes == [world.anna]  # an action never goes to a member by name
 
 
@@ -462,7 +461,7 @@ def test_a_stored_action_that_was_edited_is_refused_and_posts_nothing(world):
     _forced_turn(world)
     world.ms.execute(
         "UPDATE speaker_requests SET action = "
-        "jsonb_set(action, '{entity_ids}', '[\"light.hallway\"]')"
+        "jsonb_set(action, '{calls,0,entity_ids}', '[\"light.hallway\"]')"
     )
     rid = str(world.ms.fetch_one("SELECT id FROM speaker_requests")["id"])
     assert req_mod.approve(rid, world.anna).body == {"error": "tampered"}
@@ -486,19 +485,19 @@ def test_an_entity_that_became_off_limits_since_is_refused_at_approval(world):
 def test_a_failed_post_puts_the_request_back_so_it_can_be_tapped_again(world):
     _forced_turn(world)
     rid = str(world.ms.fetch_one("SELECT id FROM speaker_requests")["id"])
-    orig = ha_write.post_service
+    orig = HAWriter.post_service
 
     def boom(*a, **k):
         raise ha_write.HouseWriteError("unreachable")
 
-    world.monkeypatch.setattr(ha_write, "post_service", boom)
+    world.monkeypatch.setattr(HAWriter, "post_service", boom)
     out = req_mod.approve(rid, world.anna)
     assert out.status == 502 and out.body == {"error": "house_write_failed"}
     assert world.ms.fetch_one("SELECT state, claimed_by FROM speaker_requests") == {
         "state": "open",
         "claimed_by": None,
     }
-    world.monkeypatch.setattr(ha_write, "post_service", orig)
+    world.monkeypatch.setattr(HAWriter, "post_service", orig)
     assert req_mod.approve(rid, world.anna).status == 200
 
 
@@ -513,7 +512,9 @@ def test_only_one_forced_request_per_turn(world):
         "ok",
     )
     msgs = [json.loads(m["content"]) for m in p.calls[2] if m["role"] == "tool"][-2:]
-    assert msgs[0].get("waiting_on_phone") is True and msgs[1]["reason"] == "one_request_per_turn"
+    assert (
+        msgs[0].get("waiting_for_approval") is True and msgs[1]["reason"] == "one_request_per_turn"
+    )
     assert world.ms.fetch_one("SELECT count(*) AS n FROM speaker_requests")["n"] == 1
 
 
@@ -618,7 +619,7 @@ def test_a_write_that_timed_out_is_not_retried(world):
     def timed_out(*_a, **_k):
         raise ha_write.HouseWriteError("timeout")
 
-    world.monkeypatch.setattr(ha_write, "post_service", timed_out)
+    world.monkeypatch.setattr(HAWriter, "post_service", timed_out)
     out = req_mod.approve(rid, world.anna)
     assert out.status == 502 and out.body == {"error": "house_write_unknown"}
     assert world.ms.fetch_one("SELECT state FROM speaker_requests")["state"] == "failed"
@@ -639,3 +640,101 @@ def test_a_failure_saving_the_answer_does_not_hide_that_a_device_was_operated(wo
     world.monkeypatch.setattr(store, "append", append)
     out, _p = world.go("turn on the kitchen light", [LLMToolCall("c1", "house_act", ACT)], "Done.")
     assert out.speech == "Done: turned on kitchen." and len(world.fake.posts) == 1
+
+
+# -- one request for several devices (LUM-1214) -----------------------------------------------
+
+BOTH = {"entity": "kitchen light and hallway light", "action": "dimmer"}
+
+
+def _two_calls(world):
+    """Both lamps on at different levels, then a forced "dimmer": one request, two calls."""
+    world.fake.states[:] = [
+        state("light.kitchen", "on", "Kitchen light", brightness=204),
+        state("light.hallway", "on", "Hallway light", brightness=153),
+        *[s for s in STATES if not s["entity_id"].startswith("light.")],
+    ]
+    world.go(
+        "make the kitchen light and the hallway light darker",
+        [LLMToolCall("c1", "house_state", {"things": ["kitchen light"]})],
+        [LLMToolCall("c2", "house_act", BOTH)],
+        "I've asked.",
+    )
+    (row,) = world.ms.fetch_all("SELECT * FROM speaker_requests")
+    return str(row["id"]), row
+
+
+def _activity(world, since):
+    return world.ms.fetch_all(
+        "SELECT * FROM audit_log WHERE id > %s AND action_name = 'speaker_device_switched'",
+        (since,),
+    )
+
+
+def _last_audit_id(world):
+    return world.ms.fetch_one("SELECT COALESCE(MAX(id), 0) AS id FROM audit_log")["id"]
+
+
+def test_one_request_for_two_calls_is_shown_approved_once_and_recorded(world):
+    since = _last_audit_id(world)
+    rid, row = _two_calls(world)
+    assert [c["data"] for c in row["action"]["calls"]] == [
+        {"brightness_pct": 55},
+        {"brightness_pct": 35},
+    ]
+    assert world.fake.posts == [] and _activity(world, since) == []
+    view = req_mod.get_for_member(rid, world.anna)
+    assert [(d.name, d.change) for d in view.devices] == [
+        ("Kitchen light (light.kitchen)", "brightness to 55 percent"),
+        ("Hallway light (light.hallway)", "brightness to 35 percent"),
+    ]
+
+    out = req_mod.approve(rid, world.anna)
+    assert out.status == 200 and "partial" not in out.body
+    assert len(world.fake.posts) == 2
+    assert req_mod.approve(rid, world.anna).status == 409 and len(world.fake.posts) == 2
+    assert req_mod.get_for_member(rid, world.anna).devices == []
+    (audit,) = _activity(world, since)
+    result = json.loads(audit["result_summary"])
+    assert result["approved"] is True
+    assert [d["result"] for d in result["devices"]] == ["done", "done"]
+    assert json.loads(audit["input_summary"])["action"] == "dimmer"
+
+
+def test_one_device_off_limits_since_means_nothing_is_posted(world):
+    rid, _row = _two_calls(world)
+    world.monkeypatch.setattr(
+        ha_write, "admin_off_limits_ids", lambda: frozenset({"light.hallway"})
+    )
+    out = req_mod.approve(rid, world.anna)
+    assert out.status == 409 and out.body["error"] == "off_limits"
+    assert world.fake.posts == []
+    assert world.ms.fetch_one("SELECT state FROM speaker_requests")["state"] == "failed"
+
+
+def test_an_approval_done_in_part_says_what_was_not(world):
+    since = _last_audit_id(world)
+    rid, _row = _two_calls(world)
+    world.fake.post_fail["light.hallway"] = 400
+    out = req_mod.approve(rid, world.anna)
+    assert out.status == 200 and out.body["partial"] is True
+    assert out.body["words"] == (
+        "Done: set the brightness of light.kitchen to 55 percent. light.hallway didn't work."
+    )
+    (audit,) = _activity(world, since)
+    devices = json.loads(audit["result_summary"])["devices"]
+    assert [(d["id"], d["result"]) for d in devices] == [
+        ("light.kitchen", "done"),
+        ("light.hallway", "failed"),
+    ]
+
+
+def test_a_request_in_the_old_shape_runs_nothing(world):
+    rid, _row = _two_calls(world)
+    world.ms.execute(
+        "UPDATE speaker_requests SET action = "
+        '\'{"domain": "light", "service": "turn_on", '
+        '"entity_ids": ["light.kitchen"], "data": {}}\'::jsonb'
+    )
+    assert req_mod.approve(rid, world.anna).body == {"error": "tampered"}
+    assert world.fake.posts == []

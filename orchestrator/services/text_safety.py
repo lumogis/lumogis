@@ -26,6 +26,10 @@ _MAX_RUN = 10_000
 _DECODE_ROUNDS = 3
 # Characters that turn the reading direction, so a name can read as something else.
 _DIRECTION = re.compile("[\u202a-\u202e\u2066-\u2069]")
+# How much of a text file is read at once to tell its encoding.
+_PIECE = 1024 * 1024
+_BROKEN = re.compile("[\udc80-\udcff]")
+_WHOLE = re.compile("[^\x00-\x7f\udc80-\udcff]")
 
 
 def decode_words(text: str) -> str:
@@ -121,13 +125,47 @@ def storable(value: Any) -> Any:
     return value
 
 
-def open_text(path) -> TextIO:
-    """Open a text file for reading, choosing the encoding by its byte order mark.
+def open_text(path, look: int | None = None) -> TextIO:
+    """Open a text file for reading, choosing UTF-16, Windows-1252 or UTF-8.
 
     Windows saves "Unicode" text as UTF-16, which read as UTF-8 gives a zero character
-    between all letters.
+    between all letters; its mark says so. Older Windows programs save Windows-1252,
+    which read as UTF-8 loses every umlaut and quote. See ``_is_windows_1252``.
+    ``look`` bounds how many bytes are judged, for a reader of the start of a file only.
     """
     with open(path, "rb") as f:
-        start = f.read(2)
-    utf16 = start in (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)
-    return open(path, "r", encoding="utf-16" if utf16 else "utf-8-sig", errors="ignore")
+        start = f.read(3)
+    if start.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        encoding = "utf-16"
+    elif start != codecs.BOM_UTF8 and _is_windows_1252(path, look):
+        encoding = "cp1252"
+    else:
+        encoding = "utf-8-sig"
+    return open(path, "r", encoding=encoding, errors="ignore")
+
+
+def _is_windows_1252(path, look: int | None = None) -> bool:
+    """True when the file has more bytes that break UTF-8 than whole non-ASCII characters.
+
+    Not "any broken byte": one bad byte would turn a good UTF-8 file into garbage. Not
+    "any good character means UTF-8": "ß“" in Windows-1252 is also a valid UTF-8 pair.
+    """
+    # "surrogateescape" keeps each broken byte as one of U+DC80 to U+DCFF, to be counted.
+    decoder = codecs.getincrementaldecoder("utf-8")("surrogateescape")
+    broken = whole = 0
+    with open(path, "rb") as f:
+        left = look
+        while True:
+            piece = f.read(_PIECE if left is None else min(_PIECE, left))
+            if left is not None:
+                left -= len(piece)
+            # A character cut off where the look ends is left undecoded, not counted as broken.
+            end = not piece and left != 0
+            # Plain ASCII counts for neither, unless a character is half read.
+            if piece and piece.isascii() and not decoder.getstate()[0]:
+                continue
+            text = decoder.decode(piece, final=end)
+            broken += len(_BROKEN.findall(text))
+            whole += len(_WHOLE.findall(text))
+            if not piece:
+                return broken > whole

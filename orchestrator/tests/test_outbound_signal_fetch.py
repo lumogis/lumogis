@@ -28,7 +28,6 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from services.outbound_signal_fetch import OutboundURLBlocked
-from services.outbound_signal_fetch import fetch_text
 from tests._httpx_streams import streamed_response
 
 from services import outbound_http_url
@@ -36,6 +35,11 @@ from services import outbound_signal_fetch
 
 _NAS = "192.168.1.20"
 _PUBLIC = "93.184.216.34"
+
+
+def fetch_text(url: str, **kwargs) -> str | None:
+    """The body of an address saved from home, or from before the note."""
+    return outbound_signal_fetch.fetch_from(url, allow_home=True, **kwargs).text
 
 
 class _Resp:
@@ -293,7 +297,7 @@ def test_a_home_page_may_redirect_and_link_within_the_home(net):
         }
     )
     assert "alternate" in fetch_text("http://wiki.lan/", timeout=5)
-    feed_url, items, _ok = RSSSource.detect("http://wiki.lan/")
+    feed_url, items, _ok, _home = RSSSource.detect("http://wiki.lan/")
     assert feed_url == "http://feeds.lan/news" and len(items) == 1
 
 
@@ -326,9 +330,23 @@ def test_a_site_outside_cannot_redirect_to_a_name_with_both_addresses(net, monke
         "_resolved_ips",
         lambda h: [_NAS, _PUBLIC] if h == "mixed.example" else [_PUBLIC],
     )
-    net({"https://harmless.example/r": _Resp(302, location="http://mixed.example/")})
-    with pytest.raises(OutboundURLBlocked, match="home network"):
-        fetch_text("https://harmless.example/r", timeout=5)
+    seen = net({"https://harmless.example/r": _Resp(302, location="http://mixed.example/")})
+    tried: list[str] = []
+    transport = outbound_signal_fetch._feed_transport
+
+    def _tracking():
+        inner = transport()
+
+        def _handle(request):
+            tried.append(request.url.host)
+            return inner.handle_request(request)
+
+        return httpx.MockTransport(_handle)
+
+    monkeypatch.setattr(outbound_signal_fetch, "_feed_transport", _tracking)
+    assert fetch_text("https://harmless.example/r", timeout=5) is None
+    assert seen == ["https://harmless.example/r", "http://mixed.example/"]
+    assert _NAS not in tried  # followed at the public address only
 
 
 def test_a_home_feed_that_redirects_outside_keeps_working(net):
@@ -342,7 +360,7 @@ def test_a_home_feed_that_redirects_outside_keeps_working(net):
             "https://example.com/feed": _Resp(text=_FEED),
         }
     )
-    _feed_url, items, _ok = RSSSource.detect("http://nas.lan/feed")
+    _feed_url, items, _ok, _home = RSSSource.detect("http://nas.lan/feed")
     assert len(items) == 1
 
 
@@ -358,7 +376,7 @@ def test_a_guessed_path_that_leaves_the_home_does_not_stop_the_next_guess(net):
             "http://nas.lan/rss": _Resp(text=_FEED),
         }
     )
-    feed_url, items, _ok = RSSSource.detect("http://nas.lan/")
+    feed_url, items, _ok, _home = RSSSource.detect("http://nas.lan/")
     assert feed_url == "http://nas.lan/rss" and len(items) == 1
 
 
@@ -520,7 +538,7 @@ def test_a_feed_body_that_is_a_path_or_address_is_not_opened(net, tmp_path, monk
     secret.write_text(_FEED, encoding="iso-8859-1")
     for body in (str(secret), secret.as_uri()):
         net({"https://evil.example/feed": _Resp(text=body)})
-        _config, items, _ok = RSSSource.detect("https://evil.example/feed")
+        _config, items, _ok, _home = RSSSource.detect("https://evil.example/feed")
         assert items == []
 
 
@@ -535,7 +553,7 @@ def test_a_malformed_address_from_a_server_is_not_an_error(net, monkeypatch):
         }
     )
     assert fetch_text("https://ok.example/moved", timeout=5) is None
-    _config, items, _ok = RSSSource.detect("https://ok.example/page")
+    _config, items, _ok, _home = RSSSource.detect("https://ok.example/page")
     assert items == []
     page = outbound_signal_fetch.fetch_page(
         "https://ok.example/moved",
@@ -554,7 +572,7 @@ def test_a_feed_is_read_in_the_encoding_it_was_decoded_with(net, monkeypatch):
     from adapters.rss_source import RSSSource
 
     net({"https://ok.example/feed": _Resp(text=_FEED)})
-    _config, items, _ok = RSSSource.detect("https://ok.example/feed")
+    _config, items, _ok, _home = RSSSource.detect("https://ok.example/feed")
     assert [i["title"] for i in items] == ["Zoë"]
 
 
@@ -571,7 +589,7 @@ def test_a_guessed_feed_path_that_is_refused_does_not_refuse_the_source(net):
             "https://blog.example/feed": _Resp(302, location="http://169.254.169.254/"),
         }
     )
-    feed_url, items, reachable = RSSSource.detect("https://blog.example/")
+    feed_url, items, reachable, _home = RSSSource.detect("https://blog.example/")
     assert (feed_url, items, reachable) == (None, [], True)
 
 
@@ -599,7 +617,7 @@ def test_one_refused_page_does_not_stop_the_pages_after_it(monkeypatch):
         {"id": i, "name": i, "source_type": "page", "url": "http://x.example", "active": True}
         for i in ("first", "second")
     ]
-    store = SimpleNamespace(fetch_all=lambda q: rows)
+    store = SimpleNamespace(fetch_all=lambda q: rows, fetch_one=lambda q, p: {"at_home": None})
     monkeypatch.setitem(_config._instances, "metadata_store", store)
     checked: list[str] = []
 

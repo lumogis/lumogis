@@ -8,6 +8,7 @@
 **Linear:** LUM-1085
 **Supersedes:** ADR 286 (default local chat model)
 **Amends:** ADR 241 (the default model of background tasks), ADR 292 (which models a first start downloads)
+**Amended by:** ADR 459 (the small model is gone; a computer that cannot run Gemma has no local model)
 **Builds on:** ADR 151 (the temporal judge stays on `llama3.2:3b`), ADR 426 (the bundled Ollama version and its limit on earlier chats)
 
 ## Context

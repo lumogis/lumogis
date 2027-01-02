@@ -7,10 +7,16 @@
 import { useEffect, useState, type FormEvent, type JSX } from "react";
 import { Navigate, useNavigate } from "react-router-dom";
 
-import { SetupClaimError, claimSetup, getSmallModel } from "../../api/setup";
+import { SetupClaimError, claimSetup, getNoLocalModel, type NoLocalModelReason } from "../../api/setup";
 import { useAuth } from "../../auth/AuthProvider";
 import { GPU_SETUP_DOCS_URL, SIGN_IN_DOC_URL, docUrl } from "../../copy/docLinks";
-import { SETUP_GUIDE_LINK, SETUP_QUESTION, SMALL_TEXT, SMALL_TITLE } from "../../copy/standardModel";
+import {
+  NO_MODEL_TITLE,
+  SETUP_GUIDE_LINK,
+  SETUP_ONLINE_LINE,
+  SETUP_OPERATOR_LINE,
+  checkReasonLine,
+} from "../../copy/standardModel";
 import { AUTH_LINK_CLASS, AuthCard } from "../auth/AuthCard";
 import { LoadingPlaceholder, SkeletonText } from "@/components/page/LoadingState";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -114,13 +120,13 @@ export function SetupPage(): JSX.Element {
   const [done, setDone] = useState(false);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [mismatch, setMismatch] = useState(false);
-  // LUM-1085: this home will start on the small model.
-  const [smallModel, setSmallModel] = useState(false);
+  // LUM-1085: why this home will have no AI model on this computer.
+  const [noModel, setNoModel] = useState<NoLocalModelReason | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    void getSmallModel().then((small) => {
-      if (!cancelled) setSmallModel(small);
+    void getNoLocalModel().then((reason) => {
+      if (!cancelled) setNoModel(reason);
     });
     return () => {
       cancelled = true;
@@ -174,17 +180,17 @@ export function SetupPage(): JSX.Element {
       <div className="mb-4 empty:hidden">
         <ModelDownloadStatus variant="card" />
       </div>
-      {smallModel ? (
-        <Alert role={undefined} data-testid="setup-small-model" className="mb-4">
+      {noModel !== null ? (
+        <Alert role={undefined} data-testid="setup-no-model" className="mb-4">
           <AlertDescription className="text-foreground">
-            <h2 className="m-0 text-sm font-semibold">{SMALL_TITLE}</h2>
-            <p className="m-0 mt-1">{SMALL_TEXT}</p>
+            <h2 className="m-0 text-sm font-semibold">{NO_MODEL_TITLE}</h2>
             <p className="m-0 mt-1">
-              {SETUP_QUESTION}{" "}
+              {noModel === "operator" ? SETUP_OPERATOR_LINE : checkReasonLine(noModel, null)}{" "}
               <a href={GPU_SETUP_DOCS_URL} target="_blank" rel="noopener noreferrer" className={AUTH_LINK_CLASS}>
                 {SETUP_GUIDE_LINK}
               </a>
             </p>
+            <p className="m-0 mt-1">{SETUP_ONLINE_LINE}</p>
           </AlertDescription>
         </Alert>
       ) : null}

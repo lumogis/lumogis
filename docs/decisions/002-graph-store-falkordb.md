@@ -32,8 +32,9 @@ backing services only when operators merge them deliberately.
 ### Why FalkorDB as a reference backing technology
 
 Where the premium Falkor reference is used, FalkorDB offers a pragmatic default:
-MIT-licensed Redis-protocol deployment, widely known **Cypher** queries, and a
-compact single-container footprint. **Other Cypher-compatible or bespoke
+a source-available (Server Side Public License v1, so not open source) deployment
+over the Redis protocol, widely known **Cypher** queries, and a compact
+single-container footprint. **Other Cypher-compatible or bespoke
 implementations remain valid**: the Protocol boundary is intentional so backends
 stay swappable without forking Core.
 

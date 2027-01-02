@@ -40,6 +40,7 @@ from pydantic import BaseModel
 from pydantic import ValidationError
 from services.llm_json import json_values
 from services.llm_json import strip_code_fence
+from services.model_errors import is_model_gone
 
 from services import llm_truncation
 
@@ -80,6 +81,7 @@ class StructuredResult(Generic[M]):
     # for the all-optional schemas): today's code returns the same thing, now visible.
     empty: bool = False
     error_type: str | None = None  # a class name, never content
+    model_gone: bool = False  # the provider said the model is not offered (``reason`` "error")
 
 
 # -- Grammar-safe schemas ----------------------------------------------------------------------
@@ -407,7 +409,7 @@ _UNAVAILABLE_NAMES = {
 }
 
 
-def _classify(exc: BaseException) -> tuple[Outcome, bool]:
+def classify_failure(exc: BaseException) -> tuple[Outcome, bool]:
     """(outcome, from_a_provider). By class name over the MRO, timeout first.
 
     The OpenAI and Anthropic SDKs both make ``APITimeoutError`` a subclass of
@@ -508,6 +510,7 @@ def structured_call(
             empty=False,
             error_type=None,
             level=logging.WARNING,
+            model_gone=False,
         ) -> StructuredResult[M]:
             result: StructuredResult[M] = StructuredResult(
                 ok=reason == "ok",
@@ -520,6 +523,7 @@ def structured_call(
                 constrained=constrained,
                 empty=empty,
                 error_type=error_type,
+                model_gone=model_gone,
             )
             _record(task, model, result, retried=retried)
             if not result.ok:
@@ -541,7 +545,7 @@ def structured_call(
             if isinstance(exc, PrivacyModeBlocked):
                 # The privacy level refused the call; nothing was sent (LUM-1125).
                 return finish("error", error_type=type(exc).__name__)
-            reason, from_provider = _classify(exc)
+            reason, from_provider = classify_failure(exc)
             if reason == "error" and not from_provider:
                 # A programming error (say a wrapper that does not take a keyword): counted,
                 # but loud. The message is logged; it carries no reply text.
@@ -554,7 +558,7 @@ def structured_call(
                     str(exc)[:200],
                 )
                 return finish("error", error_type=type(exc).__name__, level=logging.DEBUG)
-            return finish(reason, error_type=type(exc).__name__)
+            return finish(reason, error_type=type(exc).__name__, model_gone=is_model_gone(exc))
 
         schema_rejected = schema_rejected or getattr(response, "schema_rejected", False) is True
         text = getattr(response, "text", "") or ""

@@ -13,6 +13,7 @@ import type {
   OnlineActivityResponse,
 } from "../../api/onlineActivity";
 import type { ModelDescriptor } from "../../api/models";
+import { namesList } from "../../util/namesList";
 
 /** What a piece of a question was, in words (`DataClass` in orchestrator/services/routing.py). */
 export const KIND_WORDS: Record<string, string> = {
@@ -34,11 +35,6 @@ export const KIND_WORDS: Record<string, string> = {
 /** The friendly model name, or the raw id when the catalog does not list it. */
 function nameOf(id: string, catalog: readonly ModelDescriptor[]): string {
   return catalog.find((m) => m.id === id)?.label ?? id;
-}
-
-function joinAnd(items: string[]): string {
-  if (items.length <= 1) return items.join("");
-  return `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
 }
 
 /** "Mon 14 Dec", in the zone the weeks were counted in. */
@@ -101,7 +97,7 @@ export function sentWithLine(resp: OnlineActivityResponse): string | null {
 
 export function lookupLine(resp: OnlineActivityResponse, catalog: readonly ModelDescriptor[]): string | null {
   if (resp.lookup_models.length === 0) return null;
-  const names = joinAnd(resp.lookup_models.map((m) => nameOf(m, catalog)));
+  const names = namesList(resp.lookup_models.map((m) => nameOf(m, catalog)));
   return `${names} can also look things up in your Lumogis while answering, such as your documents. What they look up is not counted here.`;
 }
 
@@ -152,10 +148,10 @@ export function zoneLine(resp: Pick<OnlineActivityResponse, "timezone">): string
 }
 
 /** Shown (with a link to Settings → Notifications) until the member has saved a zone. */
-export const UTC_WEEKS_NOTE = "The Monday notification uses UTC weeks until you set your time zone.";
+export const SERVER_WEEKS_NOTE = "The Monday notification goes by the server's clock until you set your time zone.";
 
 export function zoneNote(resp: Pick<OnlineActivityResponse, "timezone_source">): string | null {
-  return resp.timezone_source === "saved" ? null : UTC_WEEKS_NOTE;
+  return resp.timezone_source === "saved" ? null : SERVER_WEEKS_NOTE;
 }
 
 export function adminSeesLine(): string {

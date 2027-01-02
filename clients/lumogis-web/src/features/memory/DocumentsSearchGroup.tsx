@@ -34,7 +34,7 @@ export interface DocumentsSearchGroupProps {
 
 function HitRow({ hit }: { hit: DocumentSearchHit }): JSX.Element {
   const origin = originLabel(hit.file_path);
-  const who = hit.scope === "shared" ? "Shared with the household" : hit.scope === "system" ? "Built in" : null;
+  const who = hit.scope === "shared" ? "Family" : hit.scope === "system" ? "Built in" : null;
   const inProjects = hit.projects.length > 0 ? `In project: ${hit.projects.map((p) => p.name).join(", ")}` : null;
   const facts = [who, inProjects].filter(Boolean).join(" · ");
   return (

@@ -8,11 +8,13 @@ Lumogis runs on a computer in your home. It reads the documents and email you gi
 
 **Lumogis is young.** It changes often and you will find rough edges. Our releases are installed and tested automatically on Linux before they are published. You need to be comfortable typing a few commands into a terminal.
 
-![A question about when the home insurance runs out, answered by Lumogis with the document the answer came from](branding/screenshots/chat.png)
+![Ask the letter from school. Asked what is left to do for Mia's school camp, Lumogis lists the permission form and the payment with their dates, the medicine and the packing](branding/screenshots/ask.webp)
 
-![The Lumogis Library, listing the household's documents](branding/screenshots/library.png)
+![Say it once, it remembers. Lumogis finds the payment date in the camp letter, shows the sentence it comes from and offers a reminder two days earlier](branding/screenshots/remind.webp)
 
-<img src="branding/screenshots/phone.png" alt="The same question and answer in Lumogis on a phone" width="300">
+![Your day on one page. The Today page on two phones, with appointments, a reminder, three emails that need an answer and an open garage door](branding/screenshots/today.webp)
+
+![See how it all connects. The map around Mia, with lines to her family, her school and an address, and the documents that mention them](branding/screenshots/map.webp)
 
 *The pictures show a made-up household.*
 
@@ -37,7 +39,7 @@ The [full list of what Lumogis can do](docs/capabilities.md) has more detail.
 
 - A computer that runs Linux, macOS or Windows 10 or 11, with [Docker](https://docs.docker.com/get-docker/): Docker Desktop on Mac and Windows, Docker Engine on Linux. Our release checks test Linux only.
 - **Recommended:** 32 GB of memory and an NVIDIA graphics card with 12 GB, [switched on for Lumogis](docs/guides/gpu-setup.md) before the first start; on Windows, also [give Docker enough memory](docs/guides/gpu-setup.md#docker-desktop-memory). Lumogis then uses Gemma 4 12B, its standard model. Have 35 GB of free disk space; the first download is about 14 GB. A card with 8 GB should be enough, but we have only calculated that, not tested it.
-- **All other computers:** Lumogis also installs from 8 GB of memory, with or without a graphics card. Without 32 GB and an NVIDIA card (so on Macs too) it uses a small model whose answers will often be wrong, and speakers and multi-step tasks stay off. Have 30 GB of free disk space; the first download is about 9 GB.
+- **All other computers:** Lumogis also installs from 8 GB of memory, with or without a graphics card. Without 32 GB and an NVIDIA card (so on Macs too, which we have not tested) it has no local AI model: your documents and search work, and chat needs an online AI key that you add, with online AI allowed in the privacy settings. Have 30 GB of free disk space; the first download is about 7 GB.
 
 The [quick start](docs/deployment/quickstart.md#prerequisites) has the details for each system.
 
@@ -58,7 +60,7 @@ docker compose up -d
 
 Then open **http://localhost/** straight away and **create the admin account** with your email and a password of at least 12 characters. Until you do, anyone who can reach this computer can create it. Lumogis creates its own secret keys on the first start and saves them in the file `.env`, so keep a copy of that file.
 
-**To update**, run this in the same folder. Back up first ([how to back up and update](docs/deployment/upgrading.md)).
+**To update**, back up first ([how to back up and update](docs/deployment/upgrading.md)). Then use **Update now** under **Settings → Health and backups**, or run this in the same folder.
 
 ```bash
 docker compose pull && docker compose up -d

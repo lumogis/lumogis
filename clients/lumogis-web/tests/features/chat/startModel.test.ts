@@ -63,3 +63,51 @@ describe("pickAfterMissingModel", () => {
     expect(pickAfterMissingModel([online("claude"), auto(false), m("a", false)], "claude")).toBeUndefined();
   });
 });
+
+describe("the page never picks an online model by name (LUM-1224)", () => {
+  const online = (id: string): ModelDescriptor => ({ ...m(id, true), is_local: false });
+  const auto = (enabled: boolean): ModelDescriptor => ({ ...m("auto", enabled), is_local: false, provider: "lumogis" });
+
+  it("takes Auto that is off before an online model that is on", () => {
+    expect(pickStartModel([auto(false), online("claude")], null)).toBe("auto");
+  });
+
+  it("takes a local model that is on before Auto that is off", () => {
+    expect(pickStartModel([auto(false), online("claude"), m("a", true)], null)).toBe("a");
+  });
+
+  it("takes nothing when only online models are listed", () => {
+    expect(pickStartModel([online("claude")], null)).toBeUndefined();
+  });
+
+  it("still takes the household default, which a person chose", () => {
+    expect(pickStartModel([auto(false), online("claude")], "claude")).toBe("claude");
+  });
+
+  it("does not take Auto for a saved chat when Auto answers online only", () => {
+    expect(pickAfterMissingModel([auto(true), online("claude")], null, true)).toBeUndefined();
+    expect(pickAfterMissingModel([auto(true), m("a", true)], null, true)).toBe("a");
+  });
+});
+
+describe("a downloaded copy of the former small model (LUM-1224)", () => {
+  const old = { ...m("llama3.2", true), retired: true };
+  const online = { ...m("claude", true), is_local: false };
+  const auto = (enabled: boolean): ModelDescriptor => ({ ...m("auto", enabled), provider: "lumogis" });
+
+  it("is never taken for a new chat", () => {
+    expect(pickStartModel([auto(false), old, online], null)).toBe("auto");
+    expect(pickStartModel([old], null)).toBeUndefined();
+    expect(pickStartModel([old, m("qwen", true)], null)).toBe("qwen");
+  });
+
+  it("is never where a chat moves to", () => {
+    expect(pickAfterMissingModel([auto(true), old], null)).toBe("auto");
+    expect(pickAfterMissingModel([auto(true), old], null, true)).toBeUndefined();
+  });
+
+  it("is used when the household made it its default", () => {
+    expect(pickStartModel([auto(false), old], "llama3.2")).toBe("llama3.2");
+    expect(pickAfterMissingModel([auto(true), old], "llama3.2")).toBe("llama3.2");
+  });
+});

@@ -8,7 +8,7 @@
 // first play. Transcript state follows what the server writes: `complete`, `failed`, or no row.
 
 import { ImageOff, Play } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 
 import {
   fetchCaptureAttachmentBlob,
@@ -17,6 +17,7 @@ import {
 } from "../../api/captures";
 import type { ApiClient } from "../../api/client";
 import { Button } from "../../components/ui/button";
+import { useBlobUrl } from "../../lib/useBlobUrl";
 import { getDeviceAttachmentBlob, type DeviceAttachment } from "../../pwa/captureOutbox";
 import { mergeAttachmentItems, type AttachmentItem, type MemoryItem } from "./noteAttachmentItems";
 
@@ -24,46 +25,6 @@ function newestTranscript(all: CaptureTranscriptSummary[], attachmentId: string)
   return all
     .filter((t) => t.attachment_id === attachmentId)
     .sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
-}
-
-function useBlobUrl(load: () => Promise<Blob | null>, enabled: boolean, key: string): { url: string | null; failed: boolean } {
-  const [state, setState] = useState<{ url: string | null; failed: boolean }>({ url: null, failed: false });
-  const loadRef = useRef(load);
-  loadRef.current = load;
-  const current = useRef<string | null>(null);
-  useEffect(() => {
-    if (!enabled) return;
-    let alive = true;
-    void (async () => {
-      try {
-        const blob = await loadRef.current();
-        if (!alive) return;
-        if (!blob) {
-          setState((s) => ({ url: s.url, failed: s.url === null }));
-          return;
-        }
-        const next = URL.createObjectURL(blob);
-        // The new URL is in place before the old one is revoked, so a photo never flashes broken.
-        const old = current.current;
-        current.current = next;
-        setState({ url: next, failed: false });
-        if (old) URL.revokeObjectURL(old);
-      } catch {
-        if (alive) setState((s) => ({ url: s.url, failed: s.url === null }));
-      }
-    })();
-    return () => {
-      alive = false;
-    };
-  }, [enabled, key]);
-  useEffect(
-    () => () => {
-      if (current.current) URL.revokeObjectURL(current.current);
-      current.current = null;
-    },
-    [],
-  );
-  return state;
 }
 
 interface ItemProps {

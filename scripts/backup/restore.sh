@@ -73,8 +73,13 @@ log_info "restoring $(basename "$snapshot_dir") (taken by Lumogis ${snap_version
 # half-restored database, and a prune cannot delete the snapshot between its checks
 # and the restore.
 # Not skipped by RESTORE_SKIP_QUIESCE.
-if ! acquire_backup_lock; then
+lock_rc=0
+acquire_backup_lock || lock_rc=$?
+if (( lock_rc == 1 )); then
   log_error "a backup is running; wait for it to finish, then run the restore again — nothing was changed"
+  exit 2
+elif (( lock_rc != 0 )); then
+  log_error "the backup lock cannot be taken (see above); nothing was changed"
   exit 2
 fi
 

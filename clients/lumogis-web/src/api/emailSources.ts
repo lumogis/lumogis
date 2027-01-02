@@ -475,6 +475,8 @@ export interface EmailOrganizeChoices {
   /** Mails still in the folders of earlier versions, and whether they are being moved. */
   old_folder_mails?: number;
   old_folder_moving?: boolean;
+  /** No model on this computer can sort this mailbox. */
+  no_model?: boolean;
 }
 
 /** Categories filed as soon as the mail arrives; the others wait until it is marked Done. */

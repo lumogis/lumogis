@@ -42,12 +42,12 @@ def _named(section: str) -> set[str]:
 
 def test_telemetry_names_exactly_the_configured_engines():
     section = _section("TELEMETRY.md", "When web search is on")
-    assert _named(section) == _engines()
+    assert _named(section) == _engines() | {"Wikipedia"}  # deep research asks it directly
 
 
 def test_quickstart_names_exactly_the_configured_engines():
     section = _section("docs/deployment/quickstart.md", "## Turn on web search")
-    assert _named(section) == _engines()
+    assert _named(section) == _engines() | {"Wikipedia"}  # deep research asks it directly
 
 
 def test_every_configured_engine_is_known_to_the_display_table():

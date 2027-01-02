@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Proptagon Pty Ltd
 //
 // Settings → AI models, admins (LUM-1085): the home's standard local model, what this computer
-// can run, and the way from one model to the other. Nothing is downloaded or switched by itself.
+// can run, and the way to start or stop using it. Nothing is downloaded or switched by itself.
 // Words: copy/standardModel.ts.
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -17,6 +17,16 @@ import { setHouseholdDefaultModel } from "../../api/models";
 import { useAuth } from "../../auth/AuthProvider";
 import { ErrorAlert } from "../../components/page/ErrorAlert";
 import { PageSection } from "../../components/page/PageSection";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "../../components/ui/alert-dialog";
 import { Button } from "../../components/ui/button";
 import { describeError, type DescribedError } from "../../copy/errors";
 import * as copy from "../../copy/standardModel";
@@ -28,6 +38,7 @@ export function StandardModelBlock({ pull }: { pull: ModelPull }): JSX.Element |
   const queryClient = useQueryClient();
   const [actionError, setActionError] = useState<DescribedError | null>(null);
   const [switchedToGemma, setSwitchedToGemma] = useState(false);
+  const [confirmStop, setConfirmStop] = useState(false);
   const discovery = useQuery({
     queryKey: DISCOVERY_QUERY_KEY,
     queryFn: () => fetchOllamaDiscovery(client),
@@ -35,7 +46,7 @@ export function StandardModelBlock({ pull }: { pull: ModelPull }): JSX.Element |
   });
 
   const useM = useMutation({
-    mutationFn: (model: copy.StandardModelId) => setStandardModel(client, model),
+    mutationFn: (model: copy.StandardModelId | null) => setStandardModel(client, model),
     onMutate: () => {
       setActionError(null);
       pull.clear();
@@ -72,28 +83,34 @@ export function StandardModelBlock({ pull }: { pull: ModelPull }): JSX.Element |
   if (!standard) return null;
   const view = copy.describeStandardModel(standard);
   // Discovery maps each Ollama tag to the name Lumogis gives it.
-  const targetTag = Object.entries(discovery.data?.alias_map ?? {}).find(([, name]) => name === view.target)?.[0];
+  const gemmaTag = Object.entries(discovery.data?.alias_map ?? {}).find(([, name]) => name === copy.GEMMA_MODEL_ID)?.[0];
   const mine = pull.owner === "standard";
   const busy = pull.busy || useM.isPending || defaultM.isPending;
-  const smallTarget = view.target === copy.SMALL_MODEL_ID;
 
   let action: JSX.Element | null = null;
-  if (view.targetInstalled === true) {
+  if (view.isGemma) {
     action = (
-      <Button type="button" variant={smallTarget ? "outline" : "default"} disabled={busy} onClick={() => useM.mutate(view.target)}>
-        {smallTarget ? copy.USE_SMALL_BUTTON : copy.USE_STANDARD_BUTTON}
+      <Button type="button" variant="outline" disabled={busy} onClick={() => setConfirmStop(true)}>
+        {copy.STOP_BUTTON}
       </Button>
     );
-  } else if (view.targetInstalled === false && targetTag) {
+  } else if (view.gemmaInstalled === null) {
+    action = <p>{copy.UNREACHABLE_ERROR}</p>;
+  } else if (view.gemmaInstalled) {
+    action = (
+      <Button type="button" disabled={busy} onClick={() => useM.mutate(copy.GEMMA_MODEL_ID)}>
+        {copy.USE_STANDARD_BUTTON}
+      </Button>
+    );
+  } else if (gemmaTag) {
     action = (
       <Button
         type="button"
-        variant={smallTarget ? "outline" : "default"}
-        aria-label={smallTarget ? "Download the small model" : "Download Gemma 4 12B"}
+        aria-label="Download Gemma 4 12B"
         disabled={busy}
         onClick={() => {
           setActionError(null);
-          pull.start(targetTag, "standard");
+          pull.start(gemmaTag, "standard");
         }}
       >
         {copy.DOWNLOAD_BUTTON}
@@ -101,15 +118,19 @@ export function StandardModelBlock({ pull }: { pull: ModelPull }): JSX.Element |
     );
   }
 
+  const needsList = (
+    <ul className="m-0 list-disc pl-5">
+      {copy.NEEDS_STANDARD.map((item) => (
+        <li key={item}>{item}</li>
+      ))}
+    </ul>
+  );
+
   return (
     <PageSection title="Standard model">
       <div className="flex flex-col items-start gap-2 text-sm [&_p]:m-0">
         <p>{view.currentLine}</p>
-        {view.showSmallLine ? (
-          <p>
-            <strong>{copy.SMALL_TITLE}.</strong> {copy.SMALL_TEXT}
-          </p>
-        ) : null}
+        {view.chatLocalLine ? <p>{view.chatLocalLine}</p> : null}
         {view.slowLines.map((line) => (
           <p key={line} className="text-destructive">
             {line}
@@ -134,12 +155,16 @@ export function StandardModelBlock({ pull }: { pull: ModelPull }): JSX.Element |
           </>
         ) : null}
 
-        {view.isGemma ? <p>{copy.BACK_TEXT}</p> : <p>{copy.OFFER_TEXT}</p>}
+        {view.isGemma ? null : <p>{copy.OFFER_TEXT}</p>}
         {view.checkLines.map((line) => (
           <p key={line} className="text-muted-foreground">
             {line}
           </p>
         ))}
+        <p>
+          {view.isGemma ? copy.STOP_TEXT : view.chatLocalLine ? copy.MAYBE_OFF_LINE : copy.OFF_WITHOUT_LINE}
+        </p>
+        {needsList}
 
         <ErrorAlert error={actionError ?? (mine ? pull.error : null)} />
         {mine && pull.warning ? (
@@ -152,11 +177,27 @@ export function StandardModelBlock({ pull }: { pull: ModelPull }): JSX.Element |
             <PullProgress job={pull.job} />
           </div>
         ) : null}
-        {view.targetInstalled === null ? <p>{copy.UNREACHABLE_ERROR}</p> : action}
-        {smallTarget && view.targetInstalled === false ? (
-          <p className="text-muted-foreground">{copy.SMALL_SIZE_LINE}</p>
-        ) : null}
+        {action}
       </div>
+      <AlertDialog open={confirmStop} onOpenChange={(open) => !open && setConfirmStop(false)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{copy.STOP_TITLE}</AlertDialogTitle>
+            <AlertDialogDescription>{copy.STOP_CONFIRM}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                setConfirmStop(false);
+                useM.mutate(null);
+              }}
+            >
+              {copy.STOP_BUTTON}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </PageSection>
   );
 }

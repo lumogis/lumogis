@@ -67,6 +67,11 @@ describe("one page column", () => {
     ).toEqual(["components/page/D.tsx", "features/x/A.tsx", "features/x/B.tsx", "features/x/C.tsx"]);
   });
 
+  it("column pages keep the scrollbar's space, so they do not shift sideways", () => {
+    const css = stripComments(readFileSync(join(SRC, "design/tokens.css"), "utf8"));
+    expect(css).toMatch(/\.lumogis-shell__main:has\(> \.lumogis-shell__page\)\s*\{\s*scrollbar-gutter:\s*stable;/);
+  });
+
   it("chat pages are full width, Settings wide, every other page the column", () => {
     expect(pathToPageWidth("/chat")).toBe("full");
     expect(pathToPageWidth("/chat/temporary")).toBe("full");

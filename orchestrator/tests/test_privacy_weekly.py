@@ -36,6 +36,7 @@ def _user(uid, disabled=False):
 
 @pytest.fixture
 def env(monkeypatch):
+    monkeypatch.delenv("TZ", raising=False)
     e = SimpleNamespace(
         users=[_user("alice")],
         zones={"alice": "Europe/Berlin"},
@@ -92,6 +93,17 @@ def test_weekly_user_without_zone_uses_utc_quietly_and_links_utc_weeks(env, capl
     assert not [r for r in caplog.records if "notification_timezone_fallback" in r.getMessage()]
 
 
+def test_weekly_user_without_zone_goes_by_the_servers_as_quiet_hours_do(env, monkeypatch):
+    monkeypatch.setenv("TZ", "Europe/Berlin")
+    env.zones = {}
+    pw._run_weekly(MON_UTC)
+    assert env.emit.call_count == 0  # 10:05 in Berlin
+    pw._run_weekly(MON_BERLIN)
+    (note,) = _emitted(env)
+    assert env.counted_with[0][2] == ZoneInfo("Europe/Berlin")
+    assert note.metadata["target_path"] == "/settings/online?week=1&tz=Europe/Berlin"
+
+
 def test_weekly_invalid_saved_zone_is_treated_as_unset(env):
     env.zones = {"alice": "Mars/Base"}
     pw._run_weekly(MON_UTC)
@@ -146,7 +158,7 @@ def test_weekly_lock_not_acquired_is_noop(env, monkeypatch):
         seen["key2"] = key2
         yield False
 
-    monkeypatch.setattr(pw, "_sweep_lock", no_lock)
+    monkeypatch.setattr(pw, "sweep_lock", no_lock)
     pw._send_weekly()
     assert seen["key2"] == 42
     assert env.counted_with == [] and env.emit.call_count == 0
@@ -157,16 +169,16 @@ def test_weekly_holds_the_lock_while_it_runs(env, monkeypatch):
     def lock(key2):
         yield True
 
-    monkeypatch.setattr(pw, "_sweep_lock", lock)
+    monkeypatch.setattr(pw, "sweep_lock", lock)
     monkeypatch.setattr(pw, "_run_weekly", MagicMock())
     pw._send_weekly()
     pw._run_weekly.assert_called_once()
 
 
 def test_weekly_imports_the_shared_lock_helper():
-    from signals import triage_reminders
+    from signals import sweep_lock
 
-    assert pw._sweep_lock is triage_reminders._sweep_lock
+    assert pw.sweep_lock is sweep_lock.sweep_lock
 
 
 def test_weekly_never_calls_member_week(env, monkeypatch):

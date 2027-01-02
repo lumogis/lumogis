@@ -136,21 +136,11 @@ for (const vp of VIEWPORTS) {
         expect(await help.getAttribute("href")).toBe(HELP_START);
         expect(await help.getAttribute("target")).toBe("_blank");
       } else {
-        // The More sheet exists when Email, Approvals or both apply. On a bare install
-        // Settings is the fifth tab and there is no More; the (i) above is the way to Help.
-        const moreTab = page.getByRole("button", { name: /^More/ });
-        if ((await moreTab.count()) > 0) {
-          await moreTab.click();
-          const help = page.getByRole("dialog", { name: "More" }).getByRole("link", { name: /^Help/ });
-          await expect(help).toBeVisible();
-          expect(await help.getAttribute("href")).toBe(HELP_START);
-          expect(await help.getAttribute("target")).toBe("_blank");
-        } else {
-          test.info().annotations.push({
-            type: "note",
-            description: "no More sheet on this install (Settings is the fifth tab)",
-          });
-        }
+        await page.getByRole("button", { name: /^More/ }).click();
+        const help = page.getByRole("dialog", { name: "More" }).getByRole("link", { name: /^Help/ });
+        await expect(help).toBeVisible();
+        expect(await help.getAttribute("href")).toBe(HELP_START);
+        expect(await help.getAttribute("target")).toBe("_blank");
       }
     });
   });

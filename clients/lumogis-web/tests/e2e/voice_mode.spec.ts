@@ -98,6 +98,7 @@ async function mock(
     await route.fulfill(
       ok({
         email_connected: false,
+        calendar_on: false,
         feeds_on: false,
         paperless_on: false,
         can_act: false,

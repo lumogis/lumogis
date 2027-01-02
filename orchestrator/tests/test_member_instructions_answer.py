@@ -39,11 +39,11 @@ class _Store(_IsolationStore):
     def execute(self, query, params=None):
         q = " ".join(query.split()).lower()
         if q.startswith("insert into member_instructions"):
-            uid, about, style, enabled = params
+            uid, about, style, enabled = params[:4]
             self.member_rows[uid] = {
-                "about_you": about,
-                "answer_style": style,
-                "enabled": enabled,
+                "about_you": about or "",
+                "answer_style": style or "",
+                "enabled": enabled is not False,
                 "updated_at": None,
             }
             return

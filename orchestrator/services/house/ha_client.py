@@ -15,9 +15,13 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import threading
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
+from dataclasses import field
+from datetime import date
 from datetime import datetime
 from datetime import timezone
 from email.utils import parsedate_to_datetime
@@ -41,12 +45,15 @@ MAX_LOGBOOK_BODY = 16 * 1024 * 1024
 INDEX_TTL_SEC = 60.0
 CONFIG_TTL_SEC = 600.0
 MAX_HISTORY_ENTITIES = 5
+MAX_CALENDAR_ROWS = 50
+MAX_SERVICES_BODY = 4 * 1024 * 1024
 _READ_SEC = 8.0
 
 _cache_lock = threading.Lock()
 _index_cache: dict[tuple, tuple[float, dict[str, names.EntityRef]]] = {}
 _config_cache: dict[str, tuple[float, dict]] = {}
 _unit_cache: dict[tuple, tuple[float, str | None]] = {}
+_service_cache: dict[tuple, float] = {}  # only services that were there
 
 
 def _clear() -> None:
@@ -54,6 +61,7 @@ def _clear() -> None:
         _index_cache.clear()
         _config_cache.clear()
         _unit_cache.clear()
+        _service_cache.clear()
 
 
 connection.register_cache_clearer(_clear)
@@ -61,9 +69,11 @@ connection.register_cache_clearer(_clear)
 
 @dataclass(frozen=True)
 class EntityDetail:
-    """What the off-limits check needs of one entity, each value type-checked.
+    """What a command needs of one entity, each value type-checked.
 
     ``members`` is the ``entity_id`` list attribute of a group (``None`` for any other entity).
+    ``levels`` holds the present settings: ``brightness``, ``volume_level`` (both in percent),
+    ``percentage``, ``temperature`` and the limits ``min_temp``, ``max_temp``, ``percentage_step``.
     """
 
     entity_id: str
@@ -71,6 +81,7 @@ class EntityDetail:
     friendly_name: str
     device_class: str | None
     members: tuple[str, ...] | None
+    levels: Mapping[str, float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -80,6 +91,31 @@ class StateRead:
     last_changed: str | None
     unit: str | None
     name: str | None = None
+    current_temperature: float | None = None  # a thermostat's measured temperature
+    restored: bool = False  # Home Assistant only remembers it; no integration provides it now
+
+
+def _measured(attrs: dict) -> float | None:
+    value = attrs.get("current_temperature")
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+_LEVELS = ("percentage", "temperature", "min_temp", "max_temp", "percentage_step")
+#: attribute -> the value that means 100 percent
+_AS_PERCENT = {"brightness": 255, "volume_level": 1}
+
+
+def _levels(attrs: dict) -> dict[str, float]:
+    """The present settings that are plain finite numbers."""
+    numbers = {
+        k: v
+        for k in (*_LEVELS, *_AS_PERCENT)
+        if type(v := attrs.get(k)) in (int, float) and -1e9 < v < 1e9 and math.isfinite(v)
+    }
+    return {
+        k: float(round(v * 100 / _AS_PERCENT[k])) if k in _AS_PERCENT else float(v)
+        for k, v in numbers.items()
+    }
 
 
 def utc_path_stamp(moment: datetime) -> str:
@@ -94,6 +130,22 @@ def utc_path_stamp(moment: datetime) -> str:
 
 def _query_stamp(moment: datetime) -> str:
     return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S+00:00")
+
+
+def _event_day(row: object, start: datetime) -> date | None:
+    """The day a calendar event starts, in ``start``'s zone; ``None`` for another shape."""
+    when = row.get("start") if isinstance(row, dict) else None
+    if not isinstance(when, dict):
+        return None
+    try:
+        if isinstance(when.get("date"), str):
+            return date.fromisoformat(when["date"])
+        if isinstance(when.get("dateTime"), str):
+            at = datetime.fromisoformat(when["dateTime"])
+            return (at if at.tzinfo is None else at.astimezone(start.tzinfo)).date()
+    except (ValueError, OverflowError):
+        return None
+    return None
 
 
 class HAClient:
@@ -169,8 +221,9 @@ class HAClient:
         return True
 
     def config(self, *, deadline: float | None = None, fresh: bool = False) -> dict:
-        """``{"time_zone", "version"}``, cached 10 minutes per address (``fresh`` skips the cache,
-        so Test never reports "connected" from an answer read before the token was revoked)."""
+        """``{"time_zone", "version", "temperature_unit"}``, cached 10 minutes per address
+        (``fresh`` skips the cache, so Test never reports "connected" from an answer read before
+        the token was revoked)."""
         now = time.monotonic()
         with _cache_lock:
             hit = None if fresh else _config_cache.get(self._conn.base_url)
@@ -179,7 +232,13 @@ class HAClient:
         data = self._get("/api/config", deadline=deadline)
         if not isinstance(data, dict):
             raise HouseReadError("bad_response")
-        out = {"time_zone": data.get("time_zone"), "version": data.get("version")}
+        units = data.get("unit_system")
+        unit = units.get("temperature") if isinstance(units, dict) else None
+        out = {
+            "time_zone": data.get("time_zone"),
+            "version": data.get("version"),
+            "temperature_unit": unit if unit in ("°C", "°F") else None,
+        }
         with _cache_lock:
             _config_cache[self._conn.base_url] = (now, out)
         return out
@@ -203,6 +262,30 @@ class HAClient:
         with _cache_lock:
             _unit_cache[key] = (now, unit)
         return unit
+
+    def has_service(self, domain: str, service: str, *, deadline: float | None = None) -> bool:
+        """``GET /api/services``: is this service there? Kept 60 s when it is, never when it is
+        not, so a component just updated is seen at once."""
+        key = (*self._index_key(()), domain, service)
+        now = time.monotonic()
+        with _cache_lock:
+            hit = _service_cache.get(key)
+        if hit is not None and now - hit < INDEX_TTL_SEC:
+            return True
+        data = self._get("/api/services", deadline=deadline, max_bytes=MAX_SERVICES_BODY)
+        if not isinstance(data, list):
+            raise HouseReadError("bad_response")
+        found = any(
+            isinstance(d, dict)
+            and d.get("domain") == domain
+            and isinstance(d.get("services"), dict)
+            and service in d["services"]
+            for d in data
+        )
+        if found:
+            with _cache_lock:
+                _service_cache[key] = now
+        return found
 
     def entity_detail(self, entity_id: str, *, deadline: float | None = None) -> EntityDetail:
         """``GET /api/states/<id>``, fresh: name, device class and a group's member list.
@@ -231,6 +314,7 @@ class HAClient:
             friendly if isinstance(friendly, str) and friendly.strip() else "",
             dc if isinstance(dc, str) else None,
             members,
+            _levels(attrs),
         )
 
     def _index_key(self, excluded: tuple[str, ...]) -> tuple:
@@ -262,6 +346,8 @@ class HAClient:
                     str(s.get("state", "")),
                     s.get("last_changed") if isinstance(s.get("last_changed"), str) else None,
                     unit if isinstance(unit, str) else None,
+                    current_temperature=_measured(attrs),
+                    restored=attrs.get("restored") is True,
                 )
         with _cache_lock:
             _index_cache[self._index_key(excluded)] = (time.monotonic(), index)
@@ -292,6 +378,19 @@ class HAClient:
             clock = None
         return found, clock if clock is not None and clock.tzinfo is not None else None
 
+    def todo_states(self, *, deadline: float | None = None) -> list[dict]:
+        """Every ``todo.*`` entity of one fresh ``GET /api/states`` (LUM-1198). Not cached."""
+        data = self._get("/api/states", deadline=deadline, max_bytes=MAX_STATES_BODY)
+        if not isinstance(data, list):
+            raise HouseReadError("bad_response")
+        return [
+            s
+            for s in data
+            if isinstance(s, dict)
+            and isinstance(s.get("entity_id"), str)
+            and s["entity_id"].startswith("todo.")
+        ]
+
     def states_index(
         self, excluded: tuple[str, ...] = (), *, deadline: float | None = None
     ) -> dict[str, names.EntityRef]:
@@ -320,6 +419,7 @@ class HAClient:
             changed if isinstance(changed, str) else None,
             unit if isinstance(unit, str) else None,
             friendly if isinstance(friendly, str) and friendly.strip() else None,
+            _measured(attrs),
         )
 
     def logbook(
@@ -368,6 +468,30 @@ class HAClient:
         if not isinstance(data, list):
             raise HouseReadError("bad_response")
         return [s for s in data if isinstance(s, list)]
+
+    def calendar_events(
+        self, entity_id: str, start: datetime, end: datetime, *, deadline: float | None = None
+    ) -> list[tuple[str, date]]:
+        """``(summary, start day)`` of the events that start on a day in ``[start, end)``.
+
+        ``start`` and ``end`` are local midnights. Rows of another shape or of another day
+        are skipped, then at most :data:`MAX_CALENDAR_ROWS` are kept.
+        """
+        data = self._get(
+            f"/api/calendars/{quote(entity_id, safe='._')}",
+            {"start": _query_stamp(start), "end": _query_stamp(end)},
+            deadline=deadline,
+        )
+        if not isinstance(data, list):
+            raise HouseReadError("bad_response")
+        out = []
+        for row in data:
+            day = _event_day(row, start)
+            if day is None or not start.date() <= day < end.date():
+                continue
+            summary = row.get("summary")
+            out.append((summary if isinstance(summary, str) else "", day))
+        return out[:MAX_CALENDAR_ROWS]
 
     def _status(self, path: str) -> int | None:
         """Status of a ``GET`` (headers only, no body read); ``None`` on a network error."""

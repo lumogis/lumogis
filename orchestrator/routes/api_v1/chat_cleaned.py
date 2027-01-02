@@ -56,6 +56,7 @@ from services.privacy_mode import PrivacyModeBlocked
 from services import chat_attachments
 from services import cleaned_question
 from services import entity_links
+from services import market_chat
 from services import routing
 
 _log = logging.getLogger(__name__)
@@ -134,6 +135,16 @@ def _stays_home(exc: cleaned_question.StaysHome) -> CleanedQuestionResponse:
 @router.post("", response_model=CleanedQuestionResponse)
 def prepare_cleaned_question(body: CleanedQuestionRequest, request: Request) -> Any:
     user = get_user(request)
+    # LUM-1211: a price check is Core's own answer, so nothing goes online.
+    ours = body.question and market_chat.answer(
+        user.user_id,
+        body.question,
+        saved=body.conversation_id is not None,
+        web_search=False,
+        has_files=bool(body.attachment_ids),
+    )
+    if ours:
+        return CleanedQuestionResponse(state="core_command")
     if (body.question is None) == (body.question_message_id is None):
         raise _refuse(422, "one_question_needed")
     if body.conversation_id is None and (body.question_message_id or body.attachment_ids):

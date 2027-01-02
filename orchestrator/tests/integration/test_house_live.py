@@ -17,12 +17,14 @@ from __future__ import annotations
 import json
 from datetime import datetime
 from datetime import timedelta
+from pathlib import Path
 
 import httpx
 import pytest
 import services.house as house
 from services.house import connection
 from services.house import ha_client
+from services.house import pictures
 from tests.integration._ha_fixtures import CALLS
 from tests.integration._ha_fixtures import _utc_z
 
@@ -133,6 +135,19 @@ def test_l6_frigate_stub_without_auth(after_night):
     assert any("person" in line for line in body["lines"]), body
 
 
+def test_l9_overnight_offers_the_person_s_own_picture(after_night):
+    with pictures.collecting() as found:
+        assert pictures.offer(house.timeline("overnight", now=after_night))
+    person = [r for r in found if r["event_id"].endswith("-per03c")]
+    assert person == found, "people only when there is a person"
+    assert "Front door camera: person" in person[0]["caption"]
+    drawings = Path(__file__).resolve().parents[3] / "docker" / "test-env" / "house" / "pictures"
+    got, media_type = pictures.picture(person[0]["event_id"])
+    assert media_type == "image/jpeg"
+    assert got == (drawings / "per03c.jpg").read_bytes()
+    assert got != (drawings / "car01a.jpg").read_bytes()
+
+
 def test_l7_measure_sizes(ha_user, night, after_night):
     """Pass 0.5: raw upstream bytes against the compact result a model reads."""
     start, end = _utc_z(night.window_start), _utc_z(night.window_end)
@@ -153,6 +168,42 @@ def test_l7_measure_sizes(ha_user, night, after_night):
     )
     # The recorded night is tiny, so the fixed header weighs more than it will on a real night.
     assert len(compact) < raw / 3
+
+
+def rendered_room(things, room=None, **kw):
+    return json.loads(house.render_state(house.read_state(things, room=room, **kw)))
+
+
+def test_l9_a_window_question_lists_the_windows_of_the_room():
+    # Asked with the room, and as one thing with the room inside its words.
+    for body in (rendered_room(["window"], "living room"), rendered_room(["living room window"])):
+        things = body["things"]
+        assert len(things) == 2, things
+        assert things[0].startswith("Right sash (window, Living Room): open since"), things
+        assert things[1].startswith("Left sash (window, Living Room): closed since"), things
+
+
+def test_l10_an_excluded_camera_is_never_in_a_room_answer(monkeypatch, after_night):
+    assert "Bedcam" in json.dumps(rendered_room([], "living room"))  # there until excluded
+    monkeypatch.setattr(connection, "load_excluded_cameras", lambda: ("bedcam",))
+    for things in ([], ["motion"]):
+        assert "Bedcam" not in json.dumps(rendered_room(things, "living room"))
+    body = rendered_timeline(after_night, room="living room")
+    assert "Bedcam" not in json.dumps(body)
+
+
+def test_l11_an_unknown_room():
+    body = rendered_room(["window"], "attic")
+    assert body["things"] == [] and body["not_found"] == ["attic"], body
+    assert "no room with that name" in body["note"]
+
+
+def test_l12_the_speakers_room(ha):
+    area = ha.post(
+        "/api/template", json={"template": "{{ area_id('assist_satellite.test_kitchen') }}"}
+    ).text
+    things = rendered_room(["window"], room_hint=area)["things"]
+    assert len(things) == 1 and things[0].startswith("Kitchen pane (window, Kitchen)"), things
 
 
 def test_l8_window_names_match_the_clock(after_night):

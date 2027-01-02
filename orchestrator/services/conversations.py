@@ -34,7 +34,11 @@ from models.api_v1 import ConversationDetail
 from models.api_v1 import ConversationMessage
 from models.api_v1 import ConversationSummary
 from models.api_v1 import EntryRefDTO
+from models.api_v1 import FactRefDTO
 from models.api_v1 import MessageStep
+from models.browser import ActiveSearch
+from models.chat_actions import PROPOSAL
+from models.research import ActiveResearch
 from services.context_budget import truncate_text
 from services.house import now as house_now
 from services.memory_purge import conversation_purge_target_exists
@@ -46,6 +50,7 @@ from visibility import visible_filter
 
 import config
 from services import entity_links
+from services import facts
 
 _log = logging.getLogger(__name__)
 
@@ -99,6 +104,14 @@ class ForkNeedsAnswerError(ValueError):
 
 class NotAnAnswerError(ValueError):
     """A rating was asked for a question or context row; only an answer can be rated (LUM-1047)."""
+
+
+class NoProposalError(LookupError):
+    """The answer has no card (LUM-1212)."""
+
+
+class ProposalDoneError(RuntimeError):
+    """The card was carried out; it cannot be declined any more."""
 
 
 class TooManyPinnedError(RuntimeError):
@@ -167,6 +180,8 @@ class ChatTranscript:
     # are the shown-path rows above ``summarised_through_seq``; this is what a finished run
     # records so the next run starts after it.
     settled_through_seq: int = 0
+    # LUM-1222: ``summarised_through_seq`` as this run read it: where noticing starts.
+    through_seq: int = 0
 
 
 class ActionProposalNotFoundError(Exception):
@@ -607,6 +622,19 @@ def _without_whose(refs: list[dict[str, Any]] | None) -> list[dict[str, Any]] | 
     ]
 
 
+def _proposal_from_row(row: dict[str, Any]) -> Any:
+    """The saved card, or ``None``. One this Core can't read is dropped, never fatal."""
+    raw = row.get("proposal")
+    if raw is None:
+        return None
+    try:
+        return PROPOSAL.validate_python(json.loads(raw) if isinstance(raw, str) else raw)
+    except ValueError:
+        kind = raw.get("kind") if isinstance(raw, dict) else None
+        _log.warning("conversations: dropped a saved card kind=%s", str(kind)[:20])
+        return None
+
+
 def _message_from_row(row: dict[str, Any]) -> ConversationMessage:
     return ConversationMessage(
         message_id=str(row["message_id"]),
@@ -623,6 +651,7 @@ def _message_from_row(row: dict[str, Any]) -> ConversationMessage:
         steps=_parse_steps(row.get("steps")),
         route=_route_from_row(row),
         entity_refs=_entry_refs_from_row(row),
+        proposal=_proposal_from_row(row),
     )
 
 
@@ -732,6 +761,27 @@ def _recheck_entry_refs(user: UserContext, messages: list[ConversationMessage]) 
         m.entity_refs = kept or None
 
 
+def _attach_fact_refs(
+    user: UserContext, messages: list[ConversationMessage], saved: dict[str, Any]
+) -> None:
+    """The saved fact ids of each answer as the facts this reader may see now (LUM-1222).
+
+    A deleted or no longer shared fact drops out. On any failure every message reads
+    ``None`` and the chat still loads.
+    """
+    by_message = {mid: facts.valid_ids(value) for mid, value in saved.items() if value}
+    if not by_message:
+        return
+    try:
+        refs = facts.visible_refs(user, sorted({i for ids in by_message.values() for i in ids}))
+    except Exception as exc:  # noqa: BLE001 — a lookup failure must not fail the chat read
+        _log.warning("get_conversation: fact check failed (%s)", type(exc).__name__)
+        return
+    for m in messages:
+        found = [FactRefDTO(**refs[i]) for i in by_message.get(m.message_id, []) if i in refs]
+        m.fact_refs = found or None
+
+
 def _attach_message_attachments(
     user: UserContext, conversation_id: str, messages: list[ConversationMessage]
 ) -> None:
@@ -754,6 +804,29 @@ def _attach_message_attachments(
     for m in messages:
         if m.message_id in found:
             m.attachments = found[m.message_id]
+
+
+def _active_searches(user_id: str, conversation_id: str) -> dict[str, dict[str, Any]]:
+    """The chat's unfinished search by answer id (LUM-1211); never fails the chat read."""
+    try:
+        from services import market_searches
+
+        market_searches.settle(user_id)  # an overdue one ends before the chat is read
+        return market_searches.active_in_chat(user_id, conversation_id)
+    except Exception as exc:  # noqa: BLE001 — a lookup failure must not fail the chat read
+        _log.warning("get_conversation: search lookup failed (%s)", type(exc).__name__)
+        return {}
+
+
+def _active_research(user_id: str, conversation_id: str) -> dict[str, dict[str, Any]]:
+    """The chat's unfinished research run by answer id (LUM-48); never fails the chat read."""
+    try:
+        from services import research_runs
+
+        return research_runs.active_in_chat(user_id, conversation_id)
+    except Exception as exc:  # noqa: BLE001 — a lookup failure must not fail the chat read
+        _log.warning("get_conversation: research lookup failed (%s)", type(exc).__name__)
+        return {}
 
 
 def _derive_share_fields(
@@ -827,6 +900,7 @@ def _row_to_summary(
         can_share=bool(row.get("has_session", True)) and is_owner,
         shared_summary=None,  # attribution text is a detail-view affordance
         pinned=bool(row.get("pinned_at")) and is_owner,
+        archived=bool(row.get("archived_at")) and is_owner,
     )
 
 
@@ -934,12 +1008,16 @@ def list_conversations(
     cursor: str | None = None,
     scope_filter: str | None = None,
     project_id: str | None = None,
+    archived: bool = False,
 ) -> tuple[list[ConversationSummary], str | None]:
     """List the caller's chats, newest first, with keyset paging (LUM-994).
 
     ``project_id`` (LUM-1040) lists only the caller's own saved chats in that project
     (arm A without the pinned exclusion; no arms B or C). The route checks the project is
     visible first.
+
+    Archived chats are in no list. ``archived=True`` lists only those (arm A, pinned or
+    not; no arms B or C).
 
     A union of three arms, each read ``limit + 1`` deep below the cursor and merged in
     Python by ``(activity DESC, id DESC)`` (Postgres orders UUIDs like their lowercase
@@ -977,7 +1055,9 @@ def list_conversations(
     fetch = limit + 1
     rows: list[dict[str, Any]] = []
     in_project = project_id is not None
-    pinned_sql = "" if in_project else "AND wc.pinned_at IS NULL"
+    pinned_sql = "" if in_project or archived else "AND wc.pinned_at IS NULL"
+    archived_sql = "AND wc.archived_at IS NOT NULL" if archived else "AND wc.archived_at IS NULL"
+    saved_only = in_project or archived
     project_sql = "AND wc.project_id = %s::uuid" if in_project else ""
     project_params: tuple = (project_id,) if in_project else ()
     try:
@@ -988,7 +1068,7 @@ def list_conversations(
                     # web_conversations has a scope column but chats are personal.
                     f"""
                     SELECT wc.conversation_id AS session_id, wc.title AS wc_title,
-                           wc.message_count, wc.updated_at, wc.pinned_at,
+                           wc.message_count, wc.updated_at, wc.pinned_at, wc.archived_at,
                            COALESCE(wc.last_message_at, wc.updated_at) AS activity,
                            'personal' AS scope, wc.user_id,
                            COALESCE(s.summary, '') AS summary,
@@ -997,7 +1077,8 @@ def list_conversations(
                     LEFT JOIN sessions s
                       ON s.session_id = wc.conversation_id AND s.user_id = wc.user_id
                      AND s.scope = 'personal'
-                    WHERE wc.user_id = %s AND wc.message_count > 0 {pinned_sql} {project_sql}
+                    WHERE wc.user_id = %s AND wc.message_count > 0 {archived_sql}
+                      {pinned_sql} {project_sql}
                       AND (COALESCE(wc.last_message_at, wc.updated_at), wc.conversation_id)
                           < (%s, %s::uuid)
                     ORDER BY COALESCE(wc.last_message_at, wc.updated_at) DESC,
@@ -1009,7 +1090,7 @@ def list_conversations(
             )
             rows.extend(
                 []
-                if in_project
+                if saved_only
                 else ms.fetch_all(
                     """
                     SELECT s.session_id, s.summary, s.scope, s.updated_at,
@@ -1033,7 +1114,7 @@ def list_conversations(
                     (caller, bound_ts, bound_id, fetch),
                 )
             )
-        if scope_filter in (None, "shared", "system", "household") and not in_project:
+        if scope_filter in (None, "shared", "system", "household") and not saved_only:
             vis_clause, vis_params = visible_filter(
                 user, scope_filter if scope_filter in ("shared", "system") else None
             )
@@ -1106,6 +1187,7 @@ def list_pinned_conversations(user: UserContext) -> list[ConversationSummary]:
               ON s.session_id = wc.conversation_id AND s.user_id = wc.user_id
              AND s.scope = 'personal'
             WHERE wc.user_id = %s AND wc.message_count > 0 AND wc.pinned_at IS NOT NULL
+              AND wc.archived_at IS NULL
             ORDER BY wc.pinned_at DESC, wc.conversation_id DESC
             LIMIT %s
             """,
@@ -1120,6 +1202,21 @@ def list_pinned_conversations(user: UserContext) -> list[ConversationSummary]:
     ]
     _attach_project_ids(pinned, caller)
     return pinned
+
+
+def has_archived_conversations(user: UserContext) -> bool:
+    """True when the caller has an archived saved chat; a failure answers False."""
+    try:
+        row = config.get_metadata_store().fetch_one(
+            # SCOPE-EXEMPT: the caller's own saved chats by owner; chats are personal.
+            "SELECT EXISTS (SELECT 1 FROM web_conversations WHERE user_id = %s "
+            "AND message_count > 0 AND archived_at IS NOT NULL) AS found",
+            (user.user_id,),
+        )
+    except Exception as exc:  # noqa: BLE001 - the list still loads
+        _log.warning("has_archived_conversations_failed exc=%s", type(exc).__name__)
+        return False
+    return bool(row and row.get("found"))
 
 
 def get_conversation(user: UserContext, conversation_id: str) -> ConversationDetail:
@@ -1142,6 +1239,7 @@ def get_conversation(user: UserContext, conversation_id: str) -> ConversationDet
         SELECT s.session_id, s.summary, s.topics, s.entities, s.scope, s.updated_at,
                s.user_id, s.published_from, wc.title AS wc_title, wc.message_count,
                wc.last_message_at, wc.model AS wc_model, wc.current_leaf_id, wc.pinned_at,
+               wc.archived_at,
                (SELECT p.summary FROM sessions p
                  WHERE p.published_from = s.session_id AND p.scope = 'shared'
                  LIMIT 1) AS proj_summary
@@ -1163,7 +1261,7 @@ def get_conversation(user: UserContext, conversation_id: str) -> ConversationDet
         wc = ms.fetch_one(
             """
             SELECT conversation_id, title, model, message_count, updated_at, scope,
-                   last_message_at, current_leaf_id, pinned_at
+                   last_message_at, current_leaf_id, pinned_at, archived_at
             FROM web_conversations
             WHERE conversation_id = %s::uuid AND user_id = %s
             """,
@@ -1187,10 +1285,17 @@ def get_conversation(user: UserContext, conversation_id: str) -> ConversationDet
             "wc_model": wc.get("model"),
             "current_leaf_id": wc.get("current_leaf_id"),
             "pinned_at": wc.get("pinned_at"),
+            "archived_at": wc.get("archived_at"),
             "proj_summary": None,
         }
 
+    # Before the messages are read, so a search or a research run that ends meanwhile is
+    # asked about again.
+    mine = str(row["user_id"]) == caller
+    searches = _active_searches(caller, conversation_id) if mine else {}
+    research = _active_research(caller, conversation_id) if mine else {}
     messages: list[ConversationMessage] = []
+    saved_fact_refs: dict[str, Any] = {}
     try:
         from psycopg2 import errors as pg_errors
 
@@ -1210,8 +1315,8 @@ def get_conversation(user: UserContext, conversation_id: str) -> ConversationDet
                 """
                 SELECT message_id, seq, status, cut_off, role, content, model, created_at,
                        source_refs, action_proposal_id, thinking, steps,
-                       route_path, route_auto, route_kept_local_sent, entity_refs,
-                       cleaned->'hidden' AS hidden_items
+                       route_path, route_auto, route_kept_local_sent, entity_refs, proposal,
+                       fact_refs, cleaned->'hidden' AS hidden_items
                 FROM web_messages
                 WHERE conversation_id = %s::uuid AND user_id = %s
                   AND message_id = ANY(%s::uuid[])
@@ -1221,9 +1326,15 @@ def get_conversation(user: UserContext, conversation_id: str) -> ConversationDet
             )
             for m in msg_rows:
                 msg = _message_from_row(m)
+                if msg.role == "assistant":
+                    saved_fact_refs[msg.message_id] = m.get("fact_refs")
                 found = versions.get(msg.message_id)
                 if found is not None:
                     msg.siblings, msg.siblings_differ = found
+                if msg.message_id in searches:
+                    msg.search = ActiveSearch(**searches[msg.message_id])
+                if msg.message_id in research:
+                    msg.research = ActiveResearch(**research[msg.message_id])
                 messages.append(msg)
     except pg_errors.UndefinedTable:
         pass
@@ -1238,6 +1349,7 @@ def get_conversation(user: UserContext, conversation_id: str) -> ConversationDet
             pass
     _recheck_source_documents(user, messages)
     _recheck_entry_refs(user, messages)
+    _attach_fact_refs(user, messages, saved_fact_refs)
     _attach_message_attachments(user, conversation_id, messages)
 
     # The detail query already resolved whether a shared projection exists
@@ -1285,6 +1397,7 @@ def get_conversation(user: UserContext, conversation_id: str) -> ConversationDet
         model=renamed.get(model, model),
         read_only=not summary.is_owner,
         pinned=bool(row.get("pinned_at")) and summary.is_owner,
+        archived=bool(row.get("archived_at")) and summary.is_owner,
     )
 
 
@@ -1299,7 +1412,7 @@ def delete_conversation(user_id: str, conversation_id: str):
 
 
 def build_continue_seed(
-    detail: ConversationDetail, *, summary_only: bool = False
+    detail: ConversationDetail, *, summary_only: bool = False, user_id: str | None = None
 ) -> list[ChatMessageDTO]:
     """Slice 1: summary context message; slice 2: verbatim transcript when present.
 
@@ -1310,7 +1423,7 @@ def build_continue_seed(
     if summary_only:
         if not (detail.summary or "").strip():
             raise SummaryNotReadyError(detail.conversation_id)
-        return _summary_seed(detail)
+        return _summary_seed(detail, user_id)
     verbatim = [
         ChatMessageDTO(role=m.role, content=m.content)
         for m in detail.messages
@@ -1321,7 +1434,7 @@ def build_continue_seed(
     if verbatim and any(m.role == "user" for m in verbatim):
         return verbatim
 
-    return _summary_seed(detail)
+    return _summary_seed(detail, user_id)
 
 
 # LUM-976: the seed is a model-written summary that arrives with the member's role; the
@@ -1329,12 +1442,26 @@ def build_continue_seed(
 CONTINUE_SUMMARY_PREFIX = "[Prior conversation context]"
 
 
-def _summary_seed(detail: ConversationDetail) -> list[ChatMessageDTO]:
+def _own_summary(detail: ConversationDetail, user_id: str | None) -> str:
+    """The summary without what the member deleted or corrected (LUM-1222), when it is of
+    their own chat; nothing of it when their marks can't be read."""
+    summary = detail.summary or ""
+    if user_id is None or not detail.is_owner:
+        return summary
+    try:
+        return facts.without_forgotten(user_id, summary)
+    except Exception as exc:  # noqa: BLE001 - fail closed
+        _log.warning("continue: summary left out (%s)", type(exc).__name__)
+        return ""
+
+
+def _summary_seed(detail: ConversationDetail, user_id: str | None = None) -> list[ChatMessageDTO]:
     from services.memory import without_home_states
 
     topics_joined = ", ".join(detail.topics) if detail.topics else "(none)"
     # How the house was then must not answer a question about now (LUM-908).
-    raw_summary = without_home_states(detail.summary or "")[:_CONTINUE_SUMMARY_MAX_CHARS]
+    own = _own_summary(detail, user_id)
+    raw_summary = without_home_states(own)[:_CONTINUE_SUMMARY_MAX_CHARS]
     summary_text = truncate_text(raw_summary, max_tokens=1024)
     body = f"{CONTINUE_SUMMARY_PREFIX}\nSummary: {summary_text}\nTopics: {topics_joined}"
     return [ChatMessageDTO(role="user", content=body)]
@@ -1346,7 +1473,7 @@ def _web_conversation_summary(user_id: str, conversation_id: str) -> Conversatio
     wc = ms.fetch_one(
         """
         SELECT conversation_id, title, model, message_count, updated_at, scope,
-               last_message_at, pinned_at, project_id::text AS project_id
+               last_message_at, pinned_at, archived_at, project_id::text AS project_id
         FROM web_conversations
         WHERE conversation_id = %s::uuid AND user_id = %s
         """,
@@ -1370,6 +1497,7 @@ def _web_conversation_summary(user_id: str, conversation_id: str) -> Conversatio
         message_count=wc.get("message_count"),
         can_share=sess is not None,
         pinned=wc.get("pinned_at") is not None,
+        archived=wc.get("archived_at") is not None,
         project_id=wc.get("project_id"),
     )
 
@@ -1473,6 +1601,7 @@ def append_web_message(
             ms.execute(
                 # SCOPE-EXEMPT: owner-keyed bookkeeping on the caller's own chat row.
                 "UPDATE web_conversations SET summarised_message_count = message_count, "
+                "archived_at = NULL, "
                 "summarised_through_seq = (SELECT COALESCE(MAX(seq), 0) FROM web_messages "
                 "WHERE conversation_id = %s::uuid) "
                 "WHERE conversation_id = %s::uuid AND user_id = %s",
@@ -1504,6 +1633,7 @@ def update_web_conversation(
     model: str | None = None,
     pinned: bool | None = None,
     project_id: str | None = _UNSET,
+    archived: bool | None = None,
 ) -> ConversationSummary:
     """Upsert slice-2 header metadata (client-minted ``conversation_id``) and pin state.
 
@@ -1513,7 +1643,9 @@ def update_web_conversation(
 
     ``pinned`` (LUM-1014) runs **first**, so a refused pin (404 on a chat with no messages
     or no row, ``TooManyPinnedError`` at the cap) never leaves a header row created or
-    renamed by the same request. A request that carries only ``pinned`` upserts nothing.
+    renamed by the same request. ``archived`` runs next, also before the upsert, for the
+    same reason; after ``pinned``, so archived wins when both are true. A request that
+    carries only ``pinned`` and/or ``archived`` upserts nothing.
 
     ``project_id`` (LUM-1040) is tri-state: a UUID moves the chat into a project the caller
     can see (``ProjectNotFound`` otherwise, checked before anything is written), ``None``
@@ -1527,7 +1659,10 @@ def update_web_conversation(
         project_id = projects.canonical_id(project_id)
     if pinned is not None:
         set_pinned(user_id, conversation_id, pinned)
-    if pinned is None or title is not None or model is not None or project_id is not _UNSET:
+    if archived is not None:
+        set_archived(user_id, conversation_id, archived)
+    flags_only = pinned is not None or archived is not None
+    if not flags_only or title is not None or model is not None or project_id is not _UNSET:
         upsert_web_conversation(
             user_id=user_id,
             conversation_id=conversation_id,
@@ -1714,10 +1849,13 @@ def begin_turn(
     6a. (LUM-1017) Bind ``attachment_ids`` to the question and enqueue the Library filing job
        for each not yet filed. Any refusal raises, which rolls the question back too.
     7. Insert the empty assistant row (``status 'streaming'``).
-    8. Set the model and, for an untitled chat, the auto title.
+    8. Set the model and, for an untitled chat, the auto title. Writing in an archived
+       chat brings it back to the list.
 
     ``route`` (LUM-878) is the chat router's decision, saved on the assistant row (its
-    path, Auto, raw kept-local content sent, kept-local content seen). The chat's own
+    path, Auto, raw kept-local content sent, kept-local content seen). A question asked
+    again keeps "kept-local content seen" from any answer of the one it replaces, unless
+    Auto goes online for want of a local model. The chat's own
     model is ``conversation_model`` when given (``"auto"`` for an Auto turn, so a reopened
     chat stays on Auto); ``model``, the model that answers, is saved on the rows.
 
@@ -1730,6 +1868,8 @@ def begin_turn(
     ms = config.get_metadata_store()
     assistant_message_id = str(uuid.uuid4())
     replaced_root = False
+    asked_again_seeded = None
+    kept_home_before = None
     # Before the transaction, so the title is derived from the question as it is saved.
     question, cleaned = storable(question), storable(cleaned)
     with ms.transaction():
@@ -1785,6 +1925,23 @@ def begin_turn(
                     else None
                 )
                 replaced_root = target_parent is None
+                # LUM-1222: asking a copied question again does not make it the member's.
+                asked_again_seeded = ms.fetch_one(
+                    # SCOPE-EXEMPT: owner-keyed read of the caller's own message.
+                    "SELECT 1 AS x FROM web_messages WHERE message_id = %s::uuid "
+                    "AND conversation_id = %s::uuid AND user_id = %s AND seeded "
+                    "AND content = %s",
+                    (replaces_message_id, conversation_id, user_id, question),
+                )
+                # LUM-1229: asking again does not let the chat leave home. Read before
+                # the old version may be deleted.
+                kept_home_before = ms.fetch_one(
+                    # SCOPE-EXEMPT: owner-keyed read of the caller's own answers.
+                    "SELECT 1 AS x FROM web_messages WHERE parent_message_id = %s::uuid "
+                    "AND conversation_id = %s::uuid AND user_id = %s AND role = 'assistant' "
+                    "AND route_kept_local_seen LIMIT 1",
+                    (replaces_message_id, conversation_id, user_id),
+                )
                 if _is_empty_failed_answer(ms, conversation_id, user_id, target, rows):
                     ms.execute(
                         "DELETE FROM web_messages WHERE message_id = %s::uuid "
@@ -1810,6 +1967,14 @@ def begin_turn(
             for seed_message in _seed_to_save(int(wc["message_count"] or 0), seed):
                 content = storable(seed_message.content)
                 _insert(str(uuid.uuid4()), seed_message.role, content, "complete")
+            if _seed_to_save(int(wc["message_count"] or 0), seed):
+                # LUM-1222: everything saved so far is a copy; noticing skips it.
+                ms.execute(
+                    # SCOPE-EXEMPT: the caller's own chat, locked above.
+                    "UPDATE web_messages SET seeded = TRUE "
+                    "WHERE conversation_id = %s::uuid AND user_id = %s",
+                    (conversation_id, user_id),
+                )
         try:  # 6
             _insert(user_message_id, "user", question, "complete")
         except Exception as exc:
@@ -1827,6 +1992,13 @@ def begin_turn(
                 user_message_id=user_message_id,
                 replaces_message_id=replaces_message_id,
             )
+        if asked_again_seeded is not None:
+            ms.execute(
+                # SCOPE-EXEMPT: owner-keyed write of the question this call just inserted.
+                "UPDATE web_messages SET seeded = TRUE WHERE message_id = %s::uuid "
+                "AND conversation_id = %s::uuid AND user_id = %s",
+                (user_message_id, conversation_id, user_id),
+            )
         _insert(assistant_message_id, "assistant", "", "streaming")  # 7
         if route is not None:
             ms.execute(
@@ -1838,7 +2010,7 @@ def begin_turn(
                     route.path,
                     route.auto,
                     route.kept_local_sent,
-                    route.kept_local_seen,
+                    route.kept_local_seen or (kept_home_before is not None and not route.no_local),
                     assistant_message_id,
                     conversation_id,
                     user_id,
@@ -1871,13 +2043,19 @@ def begin_turn(
         ms.execute(
             "UPDATE web_conversations "
             "SET model = CASE WHEN %s <> '' THEN %s ELSE model END, "
-            "    title = COALESCE(%s, title) "
+            "    title = COALESCE(%s, title), archived_at = NULL "
             "WHERE conversation_id = %s::uuid",
             (chat_model or "", chat_model or "", title, conversation_id),
         )
     with _LIVE_ANSWERS_LOCK:
         _LIVE_ANSWERS.add(assistant_message_id)
     return TurnIds(user_message_id=user_message_id, assistant_message_id=assistant_message_id)
+
+
+# Saved in ``steps`` on an answer under Core's name whose words a model at home wrote or read
+# (a card, a report, offers). Not a ``MessageStep``, so every reader drops it; only
+# ``routing.answered_here`` looks for it. It says nothing about private content.
+HOME_MODEL_STEP = {"kind": "home_model"}
 
 
 def finish_turn(
@@ -1895,6 +2073,9 @@ def finish_turn(
     kept_local_seen: bool = False,
     kept_local_sent: bool = False,
     entity_refs: list[dict[str, Any]] | None = None,
+    proposal: dict[str, Any] | None = None,
+    home_model: bool = False,
+    fact_refs: list[str] | None = None,
 ) -> None:
     """Write the end of an answer: its text, status and sources. Never raises.
 
@@ -1902,10 +2083,16 @@ def finish_turn(
     hints beside it (a hint, never a grant: every read rechecks them per reader). Like the
     display columns, they can never cost the answer: the second attempt runs without them.
 
+    ``proposal`` (LUM-1212) is the card of a prepared action. The second attempt runs without
+    it, so the text is saved even where the card can't be.
+
+    ``fact_refs`` (LUM-1222) are the ids of the facts the answer used, rechecked per reader
+    on every read and dropped with the other hints in the second attempt.
+
     ``kept_local_seen`` (LUM-878) marks the answer as having held a piece Auto keeps on
     this computer (a tool returned a filed email during the answer); ``kept_local_sent``
     that such a piece went online raw (a tool result on an online answer the member chose).
-    Neither clears a flag ``begin_turn`` set.
+    Neither clears a flag ``begin_turn`` set. ``home_model`` saves ``HOME_MODEL_STEP``.
 
     ``thinking`` and ``steps`` (LUM-1013) are display data in their own columns, never in
     ``content``. They are cleaned first, and when the first attempt fails the second
@@ -1935,10 +2122,92 @@ def finish_turn(
             kept_local_seen=kept_local_seen,
             kept_local_sent=kept_local_sent,
             entity_refs=entity_refs,
+            proposal=proposal,
+            home_model=home_model,
+            fact_refs=fact_refs,
         )
     finally:
         with _LIVE_ANSWERS_LOCK:
             _LIVE_ANSWERS.discard(assistant_message_id)
+
+
+def replace_core_answer(
+    cur_or_ms: Any, *, user_id: str, message_id: str, content: str, home_model: bool
+) -> bool:
+    """Write new text into a finished answer of Core's own (LUM-1211: a search's result).
+
+    ``home_model``: a model at home wrote or read what is in the text (a report, offers);
+    a fixed sentence is nobody's.
+    ``False`` when there is no such answer of this member: nothing is written.
+    """
+    row = cur_or_ms.fetch_one(
+        # SCOPE-EXEMPT: owner-keyed write of the caller's own answer row.
+        "UPDATE web_messages SET content = %s, "
+        "steps = CASE WHEN %s THEN COALESCE(steps, '[]'::jsonb) || %s::jsonb ELSE steps END "
+        "WHERE message_id = %s::uuid AND user_id = %s "
+        "AND role = 'assistant' AND model = 'Lumogis' AND status = 'complete' "
+        "RETURNING conversation_id",
+        (storable(content), home_model, json.dumps([HOME_MODEL_STEP]), message_id, user_id),
+    )
+    if row is None:
+        _log.info("replace_core_answer: no answer to write message_id=%s", message_id)
+        return False
+    cur_or_ms.execute(
+        # SCOPE-EXEMPT: owner-keyed bookkeeping on the caller's own chat row.
+        "UPDATE web_conversations SET updated_at = NOW() "
+        "WHERE conversation_id = %s::uuid AND user_id = %s",
+        (str(row["conversation_id"]), user_id),
+    )
+    return True
+
+
+def answer_is_streaming(cur_or_ms: Any, *, user_id: str, message_id: str) -> bool:
+    """Whether one of the member's answers is still being written (LUM-1211).
+
+    A row left ``streaming`` by a crash reads as ``stopped`` after a while and is not.
+    """
+    row = cur_or_ms.fetch_one(
+        # SCOPE-EXEMPT: owner-keyed read of the caller's own answer row.
+        "SELECT message_id, status, created_at FROM web_messages "
+        "WHERE message_id = %s::uuid AND user_id = %s AND role = 'assistant'",
+        (message_id, user_id),
+    )
+    return row is not None and _effective_status(row) == "streaming"
+
+
+def core_answer_chat(cur_or_ms: Any, *, user_id: str, message_id: str) -> str | None:
+    """The chat of one of the member's answers, or ``None`` when the answer is gone."""
+    row = cur_or_ms.fetch_one(
+        # SCOPE-EXEMPT: owner-keyed read of the caller's own answer row.
+        "SELECT conversation_id FROM web_messages "
+        "WHERE message_id = %s::uuid AND user_id = %s AND role = 'assistant'",
+        (message_id, user_id),
+    )
+    return None if row is None else str(row["conversation_id"])
+
+
+def end_left_over(started: str, text: str) -> None:
+    """At start-up: an answer of Core's that still says a run has started gets ``text``.
+
+    Core is one process, so nothing can be running then. Never raises.
+    """
+    try:
+        config.get_metadata_store().execute(
+            # SCOPE-EXEMPT: start-up repair over every member's answers, exact text only.
+            "UPDATE web_messages SET content = %s "
+            "WHERE role = 'assistant' AND model = 'Lumogis' AND content = %s",
+            (text, started),
+        )
+    except Exception as exc:  # noqa: BLE001 - Core starts anyway
+        _log.warning("end_left_over: failed (%s)", type(exc).__name__)
+
+
+def is_on_path(
+    ms: Any, *, user_id: str, conversation_id: str, leaf_id: str, message_id: str
+) -> bool:
+    """Whether ``message_id`` is on the chat's path from the root down to ``leaf_id``."""
+    path = shown_path(_chat_rows(ms, conversation_id, user_id), leaf_id)
+    return any(str(r["message_id"]) == message_id for r in path)
 
 
 def _clean_display(
@@ -1986,17 +2255,27 @@ def _finish_turn(
     kept_local_seen: bool = False,
     kept_local_sent: bool = False,
     entity_refs: list[dict[str, Any]] | None = None,
+    proposal: dict[str, Any] | None = None,
+    home_model: bool = False,
+    fact_refs: list[str] | None = None,
 ) -> None:
     # Cleaned before the first attempt: one refused character would fail both (LUM-1188).
     content, model = storable(content), storable(model)
     refs = json.dumps(storable(source_refs)) if source_refs else None
     thinking_clean, steps_json = _clean_display(thinking, steps)
+    if home_model:
+        kept = json.loads(steps_json or "[]")[: STEPS_MAX - 1]
+        steps_json = json.dumps([*kept, HOME_MODEL_STEP])
     entity_refs_json = _entity_refs_json(entity_refs)
+    proposal_json = json.dumps(storable(proposal)) if proposal else None
+    fact_refs_json = json.dumps(fact_refs) if fact_refs else None
     for attempt in (1, 2):
         if attempt == 2:
             # Without its steps an answer made with a tool looks plain: keep it at home.
             kept_local_seen = kept_local_seen or steps_json is not None
             thinking_clean, steps_json, entity_refs_json = None, None, None
+            proposal_json = None
+            fact_refs_json = None
         try:
             ms = config.get_metadata_store()
             with ms.transaction():
@@ -2010,6 +2289,8 @@ def _finish_turn(
                     # chat read and fork still name it: the boot-time migration runner is
                     # their guard, as for the 099 route columns.
                     + ("entity_refs = %s::jsonb, " if entity_refs_json is not None else "")
+                    + ("proposal = %s::jsonb, " if proposal_json is not None else "")
+                    + ("fact_refs = %s::jsonb, " if fact_refs_json is not None else "")
                     + "route_kept_local_seen = route_kept_local_seen OR %s, "
                     "route_kept_local_sent = route_kept_local_sent OR %s "
                     "WHERE message_id = %s::uuid AND conversation_id = %s::uuid "
@@ -2023,6 +2304,8 @@ def _finish_turn(
                         model,
                         refs,
                         *((entity_refs_json,) if entity_refs_json is not None else ()),
+                        *((proposal_json,) if proposal_json is not None else ()),
+                        *((fact_refs_json,) if fact_refs_json is not None else ()),
                         bool(kept_local_seen),
                         bool(kept_local_sent),
                         assistant_message_id,
@@ -2076,9 +2359,11 @@ def queue_chat_summary(
     from models.sessions import ChatSummaryPayload
 
     from services import batch_queue
+    from services import market_searches
     from services import memory
 
     ms = config.get_metadata_store()
+    market_searches.settle(user_id)  # an overdue search must not hold the summary back
     with ms.transaction():
         row = ms.fetch_one(
             # SCOPE-EXEMPT: owner-keyed read of the caller's own chat row, locked.
@@ -2101,6 +2386,9 @@ def queue_chat_summary(
             (conversation_id,),
         )
         if any(_effective_status(r) == "streaming" for r in streaming):
+            return "pending"
+        # The answer still says that a search or a research run is on: summarise its result.
+        if _answers_still_worked_on(user_id, conversation_id):
             return "pending"
         if ms.fetch_one(
             # SCOPE-EXEMPT: user_batch_jobs is queue state, matched by the chat's id.
@@ -2211,6 +2499,21 @@ def _read_the_house(steps: Any) -> bool:
     return any(st.ran and st.tool in house_now.READS for st in (_parse_steps(steps) or []))
 
 
+def _answers_still_worked_on(user_id: str, conversation_id: str) -> set[str]:
+    """The answers of a chat that a price search or a research run is still working on: they
+    still say that it is on. A lookup that fails counts as none."""
+    from services import market_searches
+    from services import research_runs
+
+    ids: set[str] = set()
+    for source in (market_searches, research_runs):
+        try:
+            ids.update(source.active_in_chat(user_id, conversation_id))
+        except Exception as exc:  # noqa: BLE001 - never fails the summary
+            _log.warning("conversations: unfinished answers not read (%s)", type(exc).__name__)
+    return ids
+
+
 def load_transcript_for_summary(user_id: str, conversation_id: str) -> ChatTranscript:
     """Read a chat's settled transcript for a summary run (see ``ChatTranscript``).
 
@@ -2228,10 +2531,12 @@ def load_transcript_for_summary(user_id: str, conversation_id: str) -> ChatTrans
         (conversation_id, user_id),
     )
     through = int((head or {}).get("summarised_through_seq") or 0)
+    # Before the rows: a result that lands in between is then read by the next run.
+    unfinished = _answers_still_worked_on(user_id, conversation_id)
     rows = _chat_rows(ms, conversation_id, user_id)
     settled: list[dict[str, Any]] = []
     for r in rows:
-        if _effective_status(r) == "streaming":
+        if _effective_status(r) == "streaming" or str(r["message_id"]) in unfinished:
             break
         settled.append(r)
     settled_ids = {str(r["message_id"]) for r in settled}
@@ -2275,7 +2580,38 @@ def load_transcript_for_summary(user_id: str, conversation_id: str) -> ChatTrans
         new_messages=_keep([r for r in path if int(r["seq"]) > through]),
         settled_count=len(settled),
         settled_through_seq=max((int(r["seq"]) for r in settled), default=0),
+        through_seq=through,
     )
+
+
+def member_messages_since(user_id: str, conversation_id: str, after_seq: int) -> list[str]:
+    """What the member typed on the shown path above ``after_seq`` (LUM-1222).
+
+    Never answers, attachments, or ``seeded`` rows: a continued chat starts with copied
+    rows that can be another member's questions or a model's summary.
+    """
+    ms = config.get_metadata_store()
+    head = ms.fetch_one(
+        # SCOPE-EXEMPT: owner-keyed read of the caller's own chat row.
+        "SELECT current_leaf_id FROM web_conversations "
+        "WHERE conversation_id = %s::uuid AND user_id = %s",
+        (conversation_id, user_id),
+    )
+    rows = _chat_rows(ms, conversation_id, user_id)
+    ids = [
+        str(r["message_id"])
+        for r in shown_path(rows, (head or {}).get("current_leaf_id"))
+        if r["role"] == "user" and int(r["seq"]) > after_seq
+    ]
+    if not ids:
+        return []
+    found = ms.fetch_all(
+        # SCOPE-EXEMPT: owner-keyed read of the caller's own messages.
+        "SELECT content FROM web_messages WHERE conversation_id = %s::uuid AND user_id = %s "
+        "AND message_id = ANY(%s::uuid[]) AND NOT seeded ORDER BY seq",
+        (conversation_id, user_id, ids),
+    )
+    return [r["content"] for r in found if (r["content"] or "").strip()]
 
 
 def mark_summarised(
@@ -2408,7 +2744,7 @@ def fork_conversation(
                 # SCOPE-EXEMPT: owner-keyed read of the caller's own path rows.
                 "SELECT message_id, content, model, cut_off, source_refs, thinking, steps, "
                 "route_path, route_auto, route_kept_local_sent, route_kept_local_seen, "
-                "entity_refs, cleaned "
+                "entity_refs, cleaned, fact_refs, seeded "
                 "FROM web_messages WHERE conversation_id = %s::uuid AND user_id = %s "
                 "AND message_id = ANY(%s::uuid[])",
                 (conversation_id, user_id, [str(r["message_id"]) for r in chain]),
@@ -2447,9 +2783,9 @@ def fork_conversation(
                 "INSERT INTO web_messages (message_id, conversation_id, user_id, "
                 "parent_message_id, role, content, model, status, cut_off, source_refs, "
                 "thinking, steps, created_at, route_path, route_auto, route_kept_local_sent, "
-                "route_kept_local_seen, entity_refs, cleaned) "
+                "route_kept_local_seen, entity_refs, cleaned, fact_refs, seeded) "
                 "VALUES (%s::uuid, %s::uuid, %s, %s::uuid, %s, %s, %s, %s, %s, %s::jsonb, "
-                "%s, %s::jsonb, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb)",
+                "%s, %s::jsonb, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s::jsonb, %s)",
                 (
                     copy_id,
                     new_id,
@@ -2476,6 +2812,9 @@ def fork_conversation(
                     else None,
                     # LUM-1126: the fork goes on with the same labels.
                     json.dumps(full["cleaned"]) if full.get("cleaned") is not None else None,
+                    # LUM-1222: rechecked per reader on read; a copied copy stays a copy.
+                    json.dumps(full["fact_refs"]) if full.get("fact_refs") is not None else None,
+                    bool(full.get("seeded")),
                 ),
             )
             message_map[old_id] = copy_id
@@ -2502,6 +2841,7 @@ def set_pinned(user_id: str, conversation_id: str, pinned: bool) -> None:
 
     Only a saved chat (``message_count > 0``) can be pinned; anything else is
     ``ConversationNotFoundError``. Pinning an already pinned chat keeps its ``pinned_at``.
+    Pinning an archived chat brings it back.
     A new pin takes a member-level advisory lock before it counts, so two devices pinning
     two different chats cannot both pass the cap (``TooManyPinnedError``).
     """
@@ -2537,7 +2877,30 @@ def set_pinned(user_id: str, conversation_id: str, pinned: bool) -> None:
             raise TooManyPinnedError(conversation_id)
         ms.execute(
             # SCOPE-EXEMPT: owner-keyed header update on the caller's own locked chat row.
-            "UPDATE web_conversations SET pinned_at = NOW() "
+            "UPDATE web_conversations SET pinned_at = NOW(), archived_at = NULL "
+            "WHERE conversation_id = %s::uuid AND user_id = %s",
+            (conversation_id, user_id),
+        )
+
+
+def set_archived(user_id: str, conversation_id: str, archived: bool) -> None:
+    """Archive one of the caller's saved chats, or bring it back.
+
+    Only the chat list changes: messages, summary and search entries stay. A chat is never
+    pinned and archived, so archiving clears the pin. Archiving an archived chat keeps its
+    date. Anything but the caller's own saved chat is ``ConversationNotFoundError``.
+    """
+    ms = config.get_metadata_store()
+    with ms.transaction():
+        head = _lock_own_chat(ms, user_id, conversation_id)
+        if int(head.get("message_count") or 0) == 0:
+            raise ConversationNotFoundError(conversation_id)
+        ms.execute(
+            # SCOPE-EXEMPT: owner-keyed header update on the caller's own locked chat row.
+            "UPDATE web_conversations SET archived_at = COALESCE(archived_at, NOW()), "
+            "pinned_at = NULL WHERE conversation_id = %s::uuid AND user_id = %s"
+            if archived
+            else "UPDATE web_conversations SET archived_at = NULL "
             "WHERE conversation_id = %s::uuid AND user_id = %s",
             (conversation_id, user_id),
         )
@@ -2599,6 +2962,39 @@ def clear_message_rating(user_id: str, conversation_id: str, message_id: str) ->
             "DELETE FROM web_message_ratings WHERE user_id = %s AND message_id = %s::uuid",
             (user_id, message_id),
         )
+
+
+def set_proposal_state(
+    user_id: str, conversation_id: str, message_id: str, state: Literal["done", "declined"]
+) -> None:
+    """Remember what the member did with an answer's card, so it isn't offered again.
+
+    ``declined`` removes the card; ``done`` never goes back. Only the chat's owner reaches it.
+    """
+    ms = config.get_metadata_store()
+    with ms.transaction():
+        _lock_own_chat(ms, user_id, conversation_id)
+        where = "WHERE conversation_id = %s::uuid AND message_id = %s::uuid AND user_id = %s"
+        keys = (conversation_id, message_id, user_id)
+        row = ms.fetch_one(
+            # SCOPE-EXEMPT: owner-keyed read of one answer of the caller's own locked chat.
+            f"SELECT proposal->>'state' AS state FROM web_messages {where}",
+            keys,
+        )
+        if row is None or row["state"] is None:
+            raise NoProposalError(message_id)
+        if state == "declined":
+            if row["state"] == "done":
+                raise ProposalDoneError(message_id)
+            # SCOPE-EXEMPT: owner-keyed write of the caller's own answer.
+            ms.execute(f"UPDATE web_messages SET proposal = NULL {where}", keys)
+        else:
+            ms.execute(
+                # SCOPE-EXEMPT: owner-keyed write of the caller's own answer.
+                "UPDATE web_messages SET proposal = jsonb_set(proposal, '{state}', '\"done\"') "
+                + where,
+                keys,
+            )
 
 
 def _ratings_for(ms: Any, user_id: str, message_ids: Sequence[str]) -> dict[str, str]:

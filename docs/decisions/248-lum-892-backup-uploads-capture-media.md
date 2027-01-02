@@ -38,8 +38,8 @@ The LUM-185 DR backup (ADR 098) snapshots Postgres, Qdrant and FalkorDB, but not
   - Hard-linked snapshots are one physical copy of each unchanged file: they protect against deletion, not media failure (LUM-489). Reused hashes are not re-read, so bit rot is found only by `make backup-verify ARGS="<snapshot> --deep"`, which the backup guide advises monthly.
   - Snapshot size grows by the library plus changes, and the disk preflight sizes the delta (`files_estimate_bytes`).
   - Copying snapshots offsite with a tool that ignores hard links costs full size.
-  - A database-only snapshot (failed file copy) still counts for retention, so a file copy that keeps failing past the keep window prunes the last file-bearing snapshot. The backup card warns on every such run (note at `scripts/backup/backup.sh`).
-  - The scheduled job is `backup.sh run; backup.sh prune`, so retention also runs after a database-only snapshot.
+  - A database-only snapshot (failed file copy) still counts for retention, but the newest good snapshot that holds the files is never pruned (amended 2026-12-29; before, a file copy that kept failing past the keep window pruned it). The backup card warns on every such run.
+  - The scheduled job is `backup.sh scheduled` (a `run`, then always a `prune`; amended 2026-12-29), so retention also runs after a database-only snapshot.
   - Rolling the backup image back to a version before this change cannot verify or restore schema-2 snapshots.
 - **Future chunks must know:**
   - Any new place Lumogis writes user files must be under `WORKSPACE_PATH`, or it is neither backed up nor listed as covered.
@@ -61,3 +61,4 @@ The LUM-185 DR backup (ADR 098) snapshots Postgres, Qdrant and FalkorDB, but not
 - 2026-11-09: Finalised by verification — implementation confirmed the decision, with deviations recorded: `--link-dest` and hash reuse only from a snapshot that passed verify; snapshot directories lose group/other write and files lose setuid/setgid; restore refuses a symlinked `restore-displaced`; `manifest.json` is `0644`; the cron line prunes after a failed run. Live proof: `make compose-test-backup` (foreign-uid restore, root-owned read-only snapshots, rescue of a stopped container), the I-3 rescue run, and 50 000 files measured at 13.4 s for an unchanged second backup and 0.6 s for the missing-file count.
 - 2026-12-07: public-boundary wording (LUM-1065)
 - 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-29: Amended (LUM-1226): scheduled backups had never run (see ADR 098), so the retention limit named above was theory; now that they do, the clean-up always keeps the newest good snapshot with a complete file copy.

@@ -78,6 +78,10 @@ class SessionParams:
     # LUM-1120: a speaker turn that will speak a fixed sentence ends the loop after a tool round
     # instead of asking the model for text that is thrown away. None for Lumogis Web.
     stop_when: Callable[[], bool] | None = None
+    # LUM-1201: an agent run reads for more rounds and writes shorter replies than chat.
+    # None means ``loop.MAX_TOOL_ROUNDS``, read when the loop runs.
+    max_tool_rounds: int | None = None
+    max_reply_tokens: int = 4096
 
 
 @dataclass(frozen=True)

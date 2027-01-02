@@ -118,10 +118,29 @@ def test_ordinary_answers_are_not_claims(text, read):
         "Jetzt habe ich eine Nachricht an ein Handy geschickt.",
         "I'm sending a request to your phone.",
         "I've gone ahead and sent a request to your phone.",
+        "I've asked for approval. An admin can say yes in Lumogis.",
+        "I've asked for approval.",
+        "Ich habe um Bestätigung gebeten. Ein Admin kann in Lumogis zustimmen.",
+        "Ich habe um Bestätigung gebeten.",
+        "Jetzt habe ich um Erlaubnis gefragt.",
+        "Ich habe gerade eben einen Admin um Bestätigung gebeten.",
+        "Ich habe um Erlaubnis für das Licht in der Küche gebeten.",
+        "Ich habe für das Licht im Flur um Bestätigung gebeten",
+        "I requested approval.",
+        "I've requested approval.",
     ],
 )
 def test_a_sent_claim_counts_even_after_a_read(text):
     assert said.claims_sent(text, read=True) is True
+
+
+@pytest.mark.parametrize("read", [True, False])
+@pytest.mark.parametrize(
+    "text",
+    ["An admin can say yes in Lumogis.", "Ein Admin kann in Lumogis zustimmen."],
+)
+def test_the_second_half_of_cores_own_sentence_is_a_sent_claim(text, read):
+    assert said.claims_sent(to_speech(text), read=read) is True
 
 
 @pytest.mark.parametrize(
@@ -143,7 +162,7 @@ def test_core_sentence_is_german_from_the_flags_and_english_from_the_act_words()
     ctx.act_words = ["Done: turned on light.kitchen.", "I'm not allowed to operate that."]
     ctx.acted = ctx.asked_phone = ctx.refused = True
     assert said.core_sentence(ctx, "de-DE") == (
-        "Erledigt. Ich habe eine Nachricht an ein Handy geschickt, damit das jemand bestätigt. "
+        "Erledigt. Ich habe um Bestätigung gebeten. Ein Admin kann in Lumogis zustimmen. "
         "Einen Teil davon konnte ich nicht machen."
     )
     assert said.core_sentence(ctx, "en") == (
@@ -274,6 +293,16 @@ def test_further_sent_claims_are_caught(text):
         "Switching off the heating helps.",
         "Turning on the fan uses little power.",
         "I did it my way.",
+        "An admin can approve that in Lumogis.",
+        "An admin can change that in Home Assistant.",
+        "Ein Admin kann das in Lumogis ändern.",
+        "Er hat um Erlaubnis gebeten.",
+        "Ich habe gelesen dass Anna um Erlaubnis gefragt hat.",
+        "Ich habe in der Zeitung von einem gelesen, der um Erlaubnis gefragt hat.",
+        "Ich habe in der Zeitung gelesen wie Anna um Erlaubnis gefragt hat.",
+        "Habe ich dir erzählt dass er um Zustimmung gebeten hat?",
+        "Ich habe um ein Glas Wasser gebeten und Anna hat nach der Erlaubnis gefragt.",
+        "I have requested a song.",
     ],
 )
 def test_more_ordinary_answers_are_not_claims(text):
@@ -307,3 +336,11 @@ def test_a_denial_about_operating_counts(text):
 )
 def test_other_denials_do_not_count(text):
     assert said.denies(text) is False
+
+
+def test_a_german_answer_names_four_left_out_devices_and_counts_the_rest():
+    ctx = SpeakerTurnContext("t", "c", "u", None, None, 0.0, refused=True)
+    ctx.left_out = [(f"Lampe {i}", "off_limits") for i in range(7)] + [(None, "unknown_entity")]
+    heard = said.core_sentence(ctx, "de")
+    assert "Lampe 3 darf ich nicht bedienen. Und 3 weitere. Eins davon" in heard
+    assert "Lampe 4" not in heard

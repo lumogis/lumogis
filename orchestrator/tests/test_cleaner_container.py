@@ -47,7 +47,12 @@ import json, socket
 out = {}
 for name, target in {"address": ("1.1.1.1", 443), "name": ("github.com", 443)}.items():
     try:
-        socket.create_connection(target, 5).close(); out[name] = True
+        # A name that resolves is a way out already; an IP address has to connect.
+        if name == "name":
+            socket.getaddrinfo(*target)
+        else:
+            socket.create_connection(target, 5).close()
+        out[name] = True
     except OSError:
         out[name] = False
 print(json.dumps(out))

@@ -58,7 +58,7 @@ function taskRules(t: AdminDiagnosticsTask): string[] {
 }
 
 function usesNow(t: AdminDiagnosticsTask): string {
-  if (t.resolved_model === null) return "Skipped (no on-box model)";
+  if (t.resolved_model === null) return "No model on this computer";
   // chat_cloud's empty code default: the chat router picks the first usable online model.
   if (t.resolved_model === "" && t.resolved_from === "default") return "First online model (default)";
   let text = t.resolved_model;

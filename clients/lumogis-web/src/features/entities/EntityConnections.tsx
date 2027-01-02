@@ -17,7 +17,6 @@ import { useShellState } from "../../api/meShell";
 import {
   getEntityConnections,
   type EntityConnection,
-  type EntityConnectionExample,
 } from "../../api/search";
 import { GraphOffHint } from "../../components/GraphOffHint";
 import { ErrorState } from "../../components/page/ErrorState";
@@ -26,6 +25,7 @@ import { PageSection } from "../../components/page/PageSection";
 import { Button } from "../../components/ui/button";
 import { connectionWhyLine } from "./connectionText";
 import { ConnectionsMap } from "./ConnectionsMap";
+import { itemHref } from "./itemHref";
 import { KIND_LABELS, KIND_ORDER } from "./kindLabels";
 
 export { connectionWhyLine };
@@ -39,13 +39,6 @@ export const MAP_NEEDS_GRAPH = true;
 
 const CONNECTIONS_LIMIT = 25;
 const LINK_CLASS = "text-accent-text underline underline-offset-2";
-
-function exampleHref(e: EntityConnectionExample): string {
-  const id = encodeURIComponent(e.ref_id);
-  if (e.kind === "document") return `/documents/${id}`;
-  if (e.kind === "note") return `/capture/${id}`;
-  return `/chat/${id}`;
-}
 
 export interface EntityConnectionsProps {
   entityId: string;
@@ -67,7 +60,7 @@ function ConnectionRow({ c }: { c: EntityConnection }): JSX.Element {
           {c.examples.map((e, i) => (
             <span key={`${e.kind}:${e.ref_id}`}>
               {i > 0 && <span className="text-muted-foreground"> · </span>}
-              <Link to={exampleHref(e)} className={LINK_CLASS}>
+              <Link to={itemHref(e)} className={LINK_CLASS}>
                 {e.title}
               </Link>
             </span>

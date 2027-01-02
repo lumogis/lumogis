@@ -1,2 +1,8 @@
 # Shell scripts must use LF so Linux containers execute shebangs correctly on Windows checkouts.
 *.sh text eol=lf
+
+# The Windows setup is published byte for byte; keep LF on a Windows checkout too.
+*.ps1 text eol=lf
+
+# Settings file of a release: the same bytes wherever the checkout was made.
+docker/release/example.env text eol=lf

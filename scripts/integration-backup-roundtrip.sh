@@ -140,6 +140,38 @@ orchestrator_py() {
 }
 SEED_MOUNT=()
 
+# Both folder checks run before the EXIT trap, whose cleanup empties the mounted
+# workspace (LUM-1226). Compose gets the value as it is, so the value itself is
+# resolved: symlinks and absolute paths included.
+require_test_folder() {
+  local name="$1" want got
+  want="$(realpath -m -- "$ROOT")/ai-workspace/$2"
+  got="$(cd "$ROOT" && realpath -m -- "${!name}")"
+  if [[ "$got" != "$want" ]]; then
+    log "refusing: ${name} must resolve to ${want} (got ${got})"
+    exit 2
+  fi
+}
+
+# LUM-892: a disposable workspace. Refuse anything but the test folder: this run
+# wipes it, and the default ./ai-workspace holds the developer's real documents.
+export WORKSPACE_HOST_DIR="${WORKSPACE_HOST_DIR:-./ai-workspace/workspace-test}"
+require_test_folder WORKSPACE_HOST_DIR workspace-test
+WORKSPACE_DIR="$ROOT/ai-workspace/workspace-test"
+mkdir -p "$WORKSPACE_DIR"
+
+# LUM-1226: the same for the backups folder. This run prunes, and a BACKUP_HOST_DIR
+# from the shell wins over the env file.
+export BACKUP_HOST_DIR="${BACKUP_HOST_DIR:-./ai-workspace/backups-test}"
+require_test_folder BACKUP_HOST_DIR backups-test
+
+ENV_ASIDE="$ROOT/.env.roundtrip.local"
+# Left by a killed run, and .env was written anew since: two files, don't choose.
+if [[ -e "$ENV_ASIDE" && -e "$ROOT/.env" ]] && ! cmp -s "$ROOT/.env" "$ROOT/$ENV_FILE"; then
+  log "refusing: an earlier run left your .env as ${ENV_ASIDE}, and .env has changed since; keep one of them"
+  exit 2
+fi
+
 cleanup() {
   local rc=$?
   trap - EXIT
@@ -151,23 +183,16 @@ cleanup() {
       --label org.lumogis.backup-roundtrip=ci >/dev/null 2>&1 || true
   fi
   [[ -n "${SEED_TMP:-}" ]] && rm -rf "$SEED_TMP"
+  # The developer's own .env, moved aside below.
+  if [[ -e "$ENV_ASIDE" ]]; then mv -f "$ENV_ASIDE" "$ROOT/.env"; fi
   exit "$rc"
 }
 trap cleanup EXIT
 
 # docker-compose.yml services declare env_file: .env (same as compose-test-doctor).
+# A .env already moved aside belongs to a run that was killed: keep that one.
+if [[ -e "$ROOT/.env" && ! -e "$ENV_ASIDE" ]]; then mv "$ROOT/.env" "$ENV_ASIDE"; fi
 cp -f "$ROOT/$ENV_FILE" "$ROOT/.env"
-
-# LUM-892: a disposable workspace. Refuse anything but the test folder: this run
-# wipes it, and the default ./ai-workspace holds the developer's real documents.
-export WORKSPACE_HOST_DIR="${WORKSPACE_HOST_DIR:-./ai-workspace/workspace-test}"
-mkdir -p "$ROOT/$WORKSPACE_HOST_DIR"
-ws_resolved="$(cd "$ROOT/$WORKSPACE_HOST_DIR" && pwd)"
-if [[ "$ws_resolved" != "$ROOT/ai-workspace/workspace-test" ]]; then
-  log "refusing: WORKSPACE_HOST_DIR must resolve to $ROOT/ai-workspace/workspace-test (got $ws_resolved)"
-  exit 2
-fi
-WORKSPACE_DIR="$ws_resolved"
 
 log "removing leftovers of ${COMPOSE_PROJECT_NAME}, if any"
 compose down -v --remove-orphans --timeout 5 >/dev/null || { log "could not remove leftovers of ${COMPOSE_PROJECT_NAME}"; exit 1; }
@@ -308,16 +333,81 @@ if [[ "$INCLUDE_FALKORDB" == "true" ]] && ! grep -Fq "$ENTITY_NAME" <<<"$graph_b
   exit 1
 fi
 
-log "running backup"
-compose run --rm -e "BACKUP_INCLUDE_FALKORDB=${BACKUP_INCLUDE_FALKORDB}" backup /scripts/backup/backup.sh run
+# The scheduled backup, as a household gets it: the service itself with a schedule of
+# every minute, and nobody calls backup.sh. The snapshot it makes is the one the rest
+# of this script checks and restores.
+SNAPSHOTS_DIR="$ROOT/ai-workspace/backups-test/snapshots"
+SCHEDULE_TIMEOUT=180
 
-# shellcheck disable=SC2010  # snapshot dirs are YYYYMMDD-HHMMSS stamps
-latest="$(ls -1t "$ROOT/ai-workspace/backups-test/snapshots" 2>/dev/null | grep -v '^\.tmp$' | head -1 || true)"
+snapshot_names() {
+  find "$SNAPSHOTS_DIR" -mindepth 1 -maxdepth 1 -type d ! -name .tmp -printf '%f\n' 2>/dev/null | LC_ALL=C sort || true
+}
+
+start_scheduled_backup() {
+  BACKUP_SCHEDULE_CRON='* * * * *' compose up -d --no-deps backup
+}
+
+backup_log() {
+  compose logs --no-color backup 2>&1
+}
+
+log "waiting for a scheduled backup (up to ${SCHEDULE_TIMEOUT}s)"
+snapshots_before="$(snapshot_names)"
+start_scheduled_backup
+latest=""
+deadline=$((SECONDS + SCHEDULE_TIMEOUT))
+while (( SECONDS < deadline )); do
+  service_log="$(backup_log)" || service_log=""
+  if grep -q 'job succeeded' <<<"$service_log"; then
+    for snap in $(comm -13 <(printf '%s\n' "$snapshots_before") <(snapshot_names)); do
+      if [[ "$(jq -r '.verify_status' "$SNAPSHOTS_DIR/$snap/manifest.json" 2>/dev/null)" == "ok" ]]; then
+        latest="$snap"
+      fi
+    done
+    [[ -n "$latest" ]] && break
+  fi
+  sleep 5
+done
 if [[ -z "$latest" ]]; then
-  log "no snapshot directory under ai-workspace/backups-test/snapshots"
+  log "no scheduled backup within ${SCHEDULE_TIMEOUT}s; log of the backup service:"
+  backup_log >&2 || true
   exit 1
 fi
+backup_log | grep -E 'nightly backup scheduled|backup complete|job succeeded' >&2 || true
+compose rm -sf backup >/dev/null
 log "snapshot=${latest}"
+
+# A scheduled backup that fails is a failed job. A new container, so its log holds
+# only this run.
+log "scheduled backup with qdrant down must fail"
+snapshots_noted="$(snapshot_names)"
+compose kill qdrant >/dev/null
+start_scheduled_backup
+failed_seen=false
+deadline=$((SECONDS + SCHEDULE_TIMEOUT))
+while (( SECONDS < deadline )); do
+  service_log="$(backup_log)" || service_log=""
+  if grep -q 'nightly backup FAILED' <<<"$service_log" && grep -q 'error running command' <<<"$service_log"; then
+    failed_seen=true
+    break
+  fi
+  sleep 5
+done
+service_log="$(backup_log)" || service_log=""
+if [[ "$failed_seen" != "true" ]]; then
+  log "no failed job within ${SCHEDULE_TIMEOUT}s; log of the backup service:"
+  printf '%s\n' "$service_log" >&2
+  exit 1
+fi
+compose rm -sf backup >/dev/null
+up_wait qdrant
+if [[ "$(snapshot_names)" != "$snapshots_noted" ]] || grep -q 'job succeeded' <<<"$service_log"; then
+  log "the failed scheduled backup changed the snapshots or was logged as succeeded; log of the backup service:"
+  printf '%s\n' "$service_log" >&2
+  exit 1
+fi
+grep -E 'nightly backup FAILED|error running command|qdrant' <<<"$service_log" >&2 || true
+log "ok — the failed scheduled backup is a failed job and left no snapshot"
 
 # LUM-892 — the snapshot's files: counted, root-owned, read-only, and not writable
 # by the runtime uid even though the orchestrator mounts the backup dir read-write.

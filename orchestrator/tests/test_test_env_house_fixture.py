@@ -309,6 +309,26 @@ def test_u9_u10_the_stub_answers_over_http_and_refuses_what_frigate_refuses(hn, 
         server.server_close()
 
 
+def test_the_stub_serves_each_event_its_own_drawn_picture(stub, events):
+    night, evs = events
+    server = ThreadingHTTPServer(("127.0.0.1", 0), stub.make_handler(night, evs))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}/api/events"
+    try:
+        for ev in evs:
+            suffix = ev["id"].rsplit("-", 1)[1]
+            drawn = HOUSE / "pictures" / f"{suffix}.jpg"
+            expected = drawn.read_bytes() if drawn.exists() else stub._PLACEHOLDER_JPEG
+            with urllib.request.urlopen(f"{base}/{ev['id']}/snapshot.jpg", timeout=5) as resp:
+                assert resp.read() == expected, suffix
+    finally:
+        server.shutdown()
+        server.server_close()
+    drawn = sorted(p.name for p in (HOUSE / "pictures").iterdir())
+    assert drawn == ["car01a.jpg", "per03c.jpg"]
+    assert all((HOUSE / "pictures" / name).stat().st_size < 40_000 for name in drawn)
+
+
 def test_u10_the_stub_refuses_to_start_without_a_known_zone(stub, monkeypatch):
     monkeypatch.delenv("LUMOGIS_TEST_HA_TZ", raising=False)
     assert stub.main(["--night", str(HOUSE / "house-night.json"), "--port", "0"]) == 2
@@ -347,8 +367,15 @@ def test_u11_the_configuration_declares_the_contract(hn, night_json):
         "light.porch",
         "light.hallway",
         "light.kitchen",
+        "light.floor_lamp",  # LUM-1214: two dimmable lights in one room
+        "light.ceiling_spots",
         "lock.front_door",
         "switch.garage_door_opener",
+        # LUM-1115: the windows and the occupancy sensor for the questions by room
+        "binary_sensor.left_sash",
+        "binary_sensor.right_sash",
+        "binary_sensor.kitchen_pane",
+        "binary_sensor.bedcam_person_occupancy",
     }
     assert set(night_json["entities"]) <= declared
     alarm = config["alarm_control_panel"][0]
@@ -372,7 +399,7 @@ def test_u11_the_configuration_declares_the_contract(hn, night_json):
 def test_u12_the_compose_file_publishes_nothing_and_stays_offline():
     compose = _load_yaml(TEST_ENV / "compose.ha.yml")
     services = compose["services"]
-    assert set(services) == {"homeassistant", "frigate-stub", "lumogis-stub"}
+    assert set(services) == {"homeassistant", "frigate-stub", "lumogis-stub", "wyoming-stub"}
     for name, svc in services.items():
         assert "ports" not in svc, name
         assert svc["networks"] == ["testnet"], name
@@ -384,7 +411,7 @@ def test_u12_the_compose_file_publishes_nothing_and_stays_offline():
     assert {"./ha:/fixture:ro", "./house:/house:ro"} <= set(ha["volumes"])
     # LUM-907: Lumogis's own component is mounted read-only, and the Core stand-in is offline too
     assert any(v.endswith("/lumogis-component:ro") for v in ha["volumes"])
-    for stub in ("frigate-stub", "lumogis-stub"):
+    for stub in ("frigate-stub", "lumogis-stub", "wyoming-stub"):
         assert services[stub]["init"] is True
         assert services[stub]["volumes"] == ["./house:/house:ro"]
         assert services[stub]["read_only"] is True

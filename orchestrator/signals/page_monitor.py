@@ -23,6 +23,10 @@ from adapters.page_scraper import PageScraper
 from models.signals import Signal
 from models.signals import SourceConfig
 from services.signal_processor import process_signal
+from signals.feed_monitor import _SOURCE_POLL_COLUMNS
+from signals.feed_monitor import _note_place
+from signals.feed_monitor import _row_to_source
+from signals.feed_monitor import _with_place
 
 import config
 
@@ -70,9 +74,8 @@ def _poll_all_pages() -> None:
     try:
         ms = config.get_metadata_store()
         rows = ms.fetch_all(
-            "SELECT id, name, source_type, url, category, active, poll_interval, "
-            "extraction_method, css_selector_override, last_polled_at, last_signal_at, "
-            "user_id FROM sources WHERE active = TRUE AND source_type IN ('page', 'playwright')"
+            f"SELECT {_SOURCE_POLL_COLUMNS} FROM sources "
+            "WHERE active = TRUE AND source_type IN ('page', 'playwright')"
         )
     except Exception as exc:
         _log.warning("page_monitor: DB error loading sources: %s", exc)
@@ -81,7 +84,10 @@ def _poll_all_pages() -> None:
     for row in rows:
         source = _row_to_source(row)
         try:
-            _check_page(source)
+            # Read again: the rows are from before the pages ahead of this one were read.
+            placed = _with_place(source)
+            if placed is not None:
+                _check_page(placed)
         except Exception as exc:
             # One refused or broken page must not stop the pages after it (LUM-914).
             # The feed poller records the source's health.
@@ -94,6 +100,8 @@ def _check_page(source: SourceConfig) -> None:
     """Compare current content hash against stored; emit Signal on change."""
     scraper = PageScraper(source)
     signals = scraper.poll()
+    if scraper.last_fetch_ok:
+        _note_place(source, scraper)
     if not signals:
         return
 
@@ -134,26 +142,3 @@ def _check_page(source: SourceConfig) -> None:
         process_signal(change_signal, user_id=source.user_id)
     except Exception as exc:
         _log.error("page_monitor: signal_processor error for %s: %s", source.url, exc)
-
-
-def _row_to_source(row: dict) -> SourceConfig:
-    pc = row.get("poll_cursor")
-    if pc == "":
-        pc = None
-    from db_default_user_remap import real_address
-
-    return SourceConfig(
-        id=str(row["id"]),
-        name=row["name"],
-        source_type=row["source_type"],
-        url=real_address(row["url"]),
-        category=row.get("category", ""),
-        active=row["active"],
-        poll_interval=row.get("poll_interval", _DEFAULT_INTERVAL),
-        extraction_method=row.get("extraction_method", "trafilatura"),
-        css_selector_override=row.get("css_selector_override"),
-        last_polled_at=row.get("last_polled_at"),
-        last_signal_at=row.get("last_signal_at"),
-        poll_cursor=pc,
-        user_id=row.get("user_id", "default"),
-    )

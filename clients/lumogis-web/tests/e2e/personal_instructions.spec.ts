@@ -43,7 +43,7 @@ async function resetRow(request: APIRequestContext): Promise<void> {
   const token = ((await login.json()) as { access_token: string }).access_token;
   const put = await request.put("/api/v1/me/instructions", {
     headers: { Authorization: `Bearer ${token}` },
-    data: { about_you: "", answer_style: "", enabled: true },
+    data: { about_you: "", answer_style: "", enabled: true, use_facts: true },
   });
   expect(put.ok(), `reset failed: ${put.status()}`).toBeTruthy();
 }
@@ -53,7 +53,16 @@ async function openPage(page: Page): Promise<void> {
   await expect(page.getByRole("heading", { level: 1, name: "How Lumogis answers you" })).toBeVisible({
     timeout: 30_000,
   });
-  await expect(page.getByLabel("About you")).toBeVisible();
+  await expect(page.getByLabel("How Lumogis should answer")).toBeVisible();
+}
+
+/** LUM-1222: "About you" is on What Lumogis knows about you. */
+async function openAboutYou(page: Page): Promise<void> {
+  await page.goto("/settings/facts");
+  await expect(page.getByRole("heading", { level: 1, name: "What Lumogis knows about you" })).toBeVisible({
+    timeout: 30_000,
+  });
+  await expect(page.getByLabel("About you", { exact: true })).toBeVisible();
 }
 
 async function noHorizontalScroll(page: Page): Promise<void> {
@@ -98,17 +107,19 @@ test.describe("LUM-1018 personal instructions (live)", () => {
 
     test("P1 fill both boxes, Save, reload: the values persist; axe is clean", async ({ page }) => {
       await loginWithSmokeCredentials(page);
+      await openAboutYou(page);
+      await page.getByLabel("About you", { exact: true }).fill(ABOUT);
+      await page.getByRole("button", { name: "Save", exact: true }).click();
+      await expect(page.getByText("Saved.", { exact: true })).toBeVisible();
       await openPage(page);
 
-      await page.getByLabel("About you").fill(ABOUT);
       await page.getByLabel("How Lumogis should answer").fill(STYLE);
       await expect(page.getByRole("switch", { name: "Use these in my chats" })).toBeChecked();
       await page.getByRole("button", { name: "Save" }).click();
       await expect(page.getByText("Saved.", { exact: true })).toBeVisible();
 
       await page.reload();
-      await expect(page.getByLabel("About you")).toHaveValue(ABOUT, { timeout: 30_000 });
-      await expect(page.getByLabel("How Lumogis should answer")).toHaveValue(STYLE);
+      await expect(page.getByLabel("How Lumogis should answer")).toHaveValue(STYLE, { timeout: 30_000 });
       await expect(page.getByRole("switch", { name: "Use these in my chats" })).toBeChecked();
 
       const axe = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
@@ -120,20 +131,22 @@ test.describe("LUM-1018 personal instructions (live)", () => {
       await expect(page.getByTestId("personal-instructions-hint")).toBeVisible({ timeout: 30_000 });
       await page.getByTestId("personal-instructions-hint").getByRole("link", { name: "Change" }).click();
       await expect(page).toHaveURL(/\/settings\/instructions$/);
-      await expect(page.getByLabel("About you")).toHaveValue(ABOUT, { timeout: 30_000 });
+      await expect(page.getByLabel("How Lumogis should answer")).toHaveValue(STYLE, { timeout: 30_000 });
     });
 
-    test("P3 switch off and Save: the chat hint is gone, the text is kept", async ({ page }) => {
+    test("P3 switch off and Save: the answer style stops; About you keeps the hint", async ({ page }) => {
       await loginWithSmokeCredentials(page);
       await openPage(page);
       await page.getByRole("switch", { name: "Use these in my chats" }).click();
       await page.getByRole("button", { name: "Save" }).click();
       await expect(page.getByText("Saved.", { exact: true })).toBeVisible();
-      await expect(page.getByLabel("About you")).toHaveValue(ABOUT);
+      await expect(page.getByLabel("How Lumogis should answer")).toHaveValue(STYLE);
 
       await page.goto("/chat");
       await expect(page.getByTestId("lumogis-shell")).toBeVisible({ timeout: 30_000 });
-      await expect(page.getByTestId("personal-instructions-hint")).toHaveCount(0);
+      await expect(
+        page.getByTestId("personal-instructions-hint").getByRole("link", { name: "Change" }),
+      ).toHaveAttribute("href", "/settings/facts");
 
       // Turn it back on for the phone-size test.
       await openPage(page);
@@ -150,11 +163,13 @@ test.describe("LUM-1018 personal instructions (live)", () => {
       await loginWithSmokeCredentials(page);
       await openPage(page);
       await noHorizontalScroll(page);
-      await page.getByLabel("About you").fill(`${ABOUT} Night shifts.`);
+      await openAboutYou(page);
+      await noHorizontalScroll(page);
+      await page.getByLabel("About you", { exact: true }).fill(`${ABOUT} Night shifts.`);
       // The tab bar steps aside while you type (tokens.css). The Save press below, with the
       // field still focused, is the regression test for the tap its return used to eat (LUM-1048).
       await expect(page.locator(".lumogis-shell__bottom")).toBeHidden();
-      const save = page.getByRole("button", { name: "Save" });
+      const save = page.getByRole("button", { name: "Save", exact: true });
       await save.scrollIntoViewIfNeeded();
       await expect(save).toBeVisible();
       await expect(save).toBeEnabled();

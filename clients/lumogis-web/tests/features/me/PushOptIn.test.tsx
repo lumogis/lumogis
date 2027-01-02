@@ -93,6 +93,7 @@ describe("PushOptIn", () => {
     await waitFor(() => expect(fetchMock.mock.calls.some((c) => String(c[0]).includes("vapid"))).toBe(true));
 
     await waitFor(() => expect(screen.getByRole("button", { name: /enable browser push/i })).toBeVisible());
+    expect(await screen.findByText(/use the button above/i)).toBeVisible();
     expect(requestPermission).not.toHaveBeenCalled();
   });
 
@@ -108,6 +109,13 @@ describe("PushOptIn", () => {
     await waitFor(() =>
       expect(screen.getByText(/browser notifications are not set up on this lumogis/i)).toBeVisible(),
     );
+    expect(screen.getByRole("link", { name: "how to set them up" })).toHaveAttribute(
+      "href",
+      expect.stringMatching(/docs\/guides\/reminders\.md#set-up-your-phone$/),
+    );
+    // No button here, so nothing may point at one.
+    expect(await screen.findByText(/no browser is signed up/i)).toBeVisible();
+    expect(screen.queryByText(/use the button above/i)).toBeNull();
   });
 
   it("when granted permission, invokes PushManager.subscribe and POST /subscribe without surfacing leaked path", async () => {

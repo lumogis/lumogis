@@ -5,12 +5,13 @@
 // onAuthExpired wiring. Parent plan §"Phase 1 Pass 1.1 item 4".
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 
 import { AUTH_ERROR_LITERALS } from "../../src/api/auth";
 import { ApiClient } from "../../src/api/client";
+import { clearPendingSignOut, isSignOutPending } from "../../src/api/pendingSignOut";
 import { AccessTokenStore } from "../../src/api/tokens";
 import {
   AuthProvider,
@@ -193,6 +194,92 @@ describe("AuthProvider — login flow", () => {
       expect(screen.getByRole("alert")).toHaveTextContent(/email or password is incorrect/i);
     });
     expect(tokens.get()).toBeNull();
+  });
+});
+
+describe("AuthProvider — a sign-in that cannot finish (LUM-1191)", () => {
+  const FAILED = "Lumogis couldn't sign you in. Check your connection and try again.";
+
+  async function signIn(login: (init?: RequestInit) => Promise<Response>) {
+    const tokens = new AccessTokenStore();
+    const client = new ApiClient({
+      tokens,
+      fetchImpl: vi.fn(async () => jsonResponse(401, { detail: "missing refresh cookie" })) as unknown as typeof fetch,
+    });
+    let attempts = 0;
+    globalThis.fetch = withSetupStatus(
+      vi.fn(async (_input: RequestInfo, init?: RequestInit) => (++attempts === 1 ? login(init) : loginResponse())),
+    );
+    render(
+      <AuthProvider client={client} tokens={tokens}>
+        <RequireAuth>
+          <MeProbe />
+        </RequireAuth>
+      </AuthProvider>,
+    );
+    await waitFor(() => screen.getByLabelText(/email/i));
+    const user = userEvent.setup({
+      advanceTimers: (ms) => (vi.isFakeTimers() ? vi.advanceTimersByTime(ms) : undefined),
+    });
+    await user.type(screen.getByLabelText(/email/i), "alice@home.lan");
+    await user.type(screen.getByLabelText(/password/i), "correct-horse-battery");
+    await user.click(screen.getByRole("button", { name: /sign in/i }));
+    return { user, tokens };
+  }
+
+  async function expectUsableFormThatCanSignIn(user: ReturnType<typeof userEvent.setup>, tokens: AccessTokenStore) {
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(FAILED));
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeEnabled();
+    expect(screen.getByLabelText(/password/i)).toBeEnabled();
+    expect(tokens.get()).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    await waitFor(() => expect(screen.getByTestId("me").textContent).toBe("alice@home.lan|user"));
+  }
+
+  beforeEach(() => clearPendingSignOut());
+  afterEach(() => vi.useRealTimers());
+
+  it("a lost connection says so and leaves the form usable", async () => {
+    const { user, tokens } = await signIn(async () => {
+      throw new TypeError("Failed to fetch");
+    });
+    await expectUsableFormThatCanSignIn(user, tokens);
+  });
+
+  it("an answer whose body cannot be read does the same", async () => {
+    const { user, tokens } = await signIn(async () => new Response("<html>", { status: 200 }));
+    await expectUsableFormThatCanSignIn(user, tokens);
+  });
+
+  // Core said yes, so the cookie may be set although the page says it failed.
+  it("an unreadable yes marks a sign-out as pending, and the next good sign-in drops the mark", async () => {
+    const { user, tokens } = await signIn(async () => new Response("<html>", { status: 200 }));
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(FAILED));
+    expect(isSignOutPending()).toBe(true);
+    await expectUsableFormThatCanSignIn(user, tokens);
+    expect(isSignOutPending()).toBe(false);
+  });
+
+  it("a sign-in Core never answered marks nothing", async () => {
+    await signIn(async () => {
+      throw new TypeError("Failed to fetch");
+    });
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(FAILED));
+    expect(isSignOutPending()).toBe(false);
+  });
+
+  it("no answer for 30 seconds does the same", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { user, tokens } = await signIn(
+      (init) =>
+        new Promise<Response>((_, reject) =>
+          init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))),
+        ),
+    );
+    await act(() => vi.advanceTimersByTimeAsync(29_000));
+    expect(screen.queryByRole("alert")).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    await expectUsableFormThatCanSignIn(user, tokens);
   });
 });
 

@@ -72,11 +72,14 @@ _ALREADY_THERE = re.compile(
 # Words of a person's name that say nothing on their own.
 _TITLES = frozenset(
     (
-        "mr mrs ms miss dr prof sir herr frau hr fr von van der den de la le di da del "
+        "mr mrs ms miss dr prof sir herr herrn frau hr fr von van der den de la le di da del "
         "zu zur und and the"
     ).split()
 )
 _WORD = re.compile(r"[^\W_]+(?:['’\-][^\W_]+)*")
+# Titles that say who is meant: a "Herr" and a "Frau" of one surname are two people.
+_MALE = frozenset(("mr", "herr", "hr", "herrn"))
+_FEMALE = frozenset(("mrs", "ms", "miss", "frau", "fr"))
 
 
 def kind_of(item_type: str) -> str:
@@ -108,6 +111,24 @@ def fold(value: str) -> str:
 
 def _name_words(value: str) -> frozenset[str]:
     return frozenset(w for w in _WORD.findall(fold(value)) if w not in _TITLES)
+
+
+def _sexes(value: str) -> set[str]:
+    """``male`` and ``female`` from every title in front of the name (both for a couple)."""
+    sexes = set()
+    for word in _WORD.findall(fold(value))[:-1]:  # the last word is the name, also "Herr"
+        if word not in _TITLES:
+            break
+        if word in _MALE:
+            sexes.add("male")
+        if word in _FEMALE:
+            sexes.add("female")
+    return sexes
+
+
+def _clash(a: set[str], b: set[str]) -> bool:
+    # The same couple written twice is no clash; a couple and one of the two is.
+    return a != b and (("male" in a and "female" in b) or ("female" in a and "male" in b))
 
 
 @dataclass
@@ -174,38 +195,65 @@ class LabelBook:
         ``groups`` are the household's people, each with every name they go by. A shorter or
         longer spelling joins a person only when **exactly one** known person fits: a surname
         that two of them share gets a label of its own, because putting back the wrong first
-        name is worse than one label too many.
+        name is worse than one label too many. A "Mrs" never joins a person who has a "Mr",
+        nor the other way round, nor a full name without a title when someone of that surname
+        has the other title. A form that already has a label keeps it.
         """
         people: list[dict] = [
-            {"words": {_name_words(f) for f in e.forms}, "label": e.label}
+            {
+                "words": {_name_words(f) for f in e.forms},
+                "sexes": set().union(*map(_sexes, e.forms)),
+                "label": e.label,
+            }
             for e in self.entries.values()
             if e.is_person
         ]
+        by_label = {p["label"]: p for p in people}
         for group in groups:
             words = {w for w in map(_name_words, group) if w}
             if not words:
                 continue
-            same = [p for p in people if p["words"] & words]
+            sexes = set().union(*map(_sexes, group))
+            same = [p for p in people if p["words"] & words and not _clash(sexes, p["sexes"])]
             if len(same) == 1:
                 same[0]["words"] |= words
+                same[0]["sexes"] |= sexes
             elif not same:
-                people.append({"words": words, "label": None})
+                people.append({"words": words, "sexes": sexes, "label": None})
         wanted = list(dict.fromkeys(t for t in texts if t.strip()))
         whose: dict[str, dict] = {}
-        for text in sorted(wanted, key=lambda t: -len(_name_words(t))):
-            words = _name_words(text)
-            fits = [p for p in people if words in p["words"]]
+        for text in wanted:
+            known = self.label_of_person(text)
+            if known in by_label:
+                whose[text] = by_label[known]
+        # Longer names first, then those with a title, so that a bare surname is read last.
+        rest = [t for t in wanted if t not in whose]
+        for text in sorted(rest, key=lambda t: (-len(_name_words(t)), not _sexes(t))):
+            words, sexes = _name_words(text), _sexes(text)
+            free = [p for p in people if not _clash(sexes, p["sexes"])]
+            fits = [p for p in free if words in p["words"]]
             if not fits and words:
                 fits = [
                     p
-                    for p in people
+                    for p in free
                     if any(words < w or (len(w) > 1 and w < words) for w in p["words"])
                 ]
+            # "Herr Meier" next to "Frau Anna Meier" need not be the "Lisa Meier" who is left.
+            if (
+                len(fits) == 1
+                and not fits[0]["sexes"]
+                and any(
+                    _clash(sexes, p["sexes"]) and any(words <= w for w in p["words"])
+                    for p in people
+                )
+            ):
+                fits = []
             if len(fits) == 1:
                 whose[text] = fits[0]
                 fits[0]["words"].add(words)
+                fits[0]["sexes"] |= sexes
             else:
-                whose[text] = {"words": {words}, "label": None}
+                whose[text] = {"words": {words}, "sexes": sexes, "label": None}
                 people.append(whose[text])
         for text in wanted:
             person = whose[text]
@@ -232,7 +280,9 @@ def _ends_in_initial(form: str) -> bool:
 
 
 @lru_cache(maxsize=4096)
-def _pattern(form: str, person: bool, any_size: bool) -> re.Pattern[str] | None:
+def _pattern(
+    form: str, person: bool, any_size: bool, chosen: bool = False
+) -> re.Pattern[str] | None:
     form = unicodedata.normalize("NFC", form).strip()
     size = len(_letters(form))
     if size == 0 or (size < 3 and not person and not any_size):
@@ -246,7 +296,9 @@ def _pattern(form: str, person: bool, any_size: bool) -> re.Pattern[str] | None:
     start = _B if form[0].isalnum() else ""
     end = ""
     if form[-1].isalnum():
-        end = r"(?=s?(?![^\W_]))" if person and not initial else _E
+        # With an added "s" too: "Annas" for a person, "Oslos" for a word the member chose.
+        plural = (person and not initial) or (chosen and size >= 3)
+        end = r"(?=s?(?![^\W_]))" if plural else _E
     return re.compile(start + r"\s+".join(words) + end, re.IGNORECASE)
 
 
@@ -263,7 +315,8 @@ def find_mentions(text: str, entry: Entry, *, short_words: bool = False) -> list
     """
     found: list[tuple[int, int]] = []
     for form in entry.forms:
-        pattern = _pattern(form, entry.is_person, entry.type == "CHOSEN")
+        chosen = entry.type == "CHOSEN"
+        pattern = _pattern(form, entry.is_person, chosen, chosen)
         if pattern:
             found += [m.span() for m in pattern.finditer(text)]
         if not (entry.is_person and _ends_in_initial(form)):

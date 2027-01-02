@@ -46,18 +46,45 @@ describe("SendConfirmCard", () => {
 
   it("hides Save-to-Drafts and shows a message on no_drafts_folder", () => {
     render(
-      <SendConfirmCard {...baseProps()} status="failed" failureCode="no_drafts_folder" />,
+      <SendConfirmCard
+        {...baseProps()}
+        status="failed"
+        failedAction="saved"
+        failureCode="no_drafts_folder"
+      />,
     );
     expect(screen.queryByRole("button", { name: /save to drafts/i })).toBeNull();
     expect(screen.getByText(/no Drafts folder/i)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /retry/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Send" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /retry/i })).toBeNull();
   });
 
-  it("labels the primary button Retry after a failure", () => {
-    render(<SendConfirmCard {...baseProps()} status="failed" failureMessage="boom" />);
-    expect(screen.getByRole("button", { name: /retry/i })).toBeInTheDocument();
+  it("labels the primary button Retry after a failed send", () => {
+    render(
+      <SendConfirmCard {...baseProps()} status="failed" failedAction="sent" failureMessage="boom" />,
+    );
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent("Couldn’t send: boom");
     // Save-to-Drafts fallback is still offered when the folder exists.
     expect(screen.getByRole("button", { name: /save to drafts/i })).toBeInTheDocument();
+  });
+
+  it("keeps Send and says saving failed after a failed save", () => {
+    const failed = { status: "failed", failedAction: "saved" } as const;
+    const { rerender } = render(
+      <SendConfirmCard {...baseProps()} {...failed} failureMessage="boom" />,
+    );
+    expect(screen.getByRole("button", { name: "Send" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(screen.getByRole("alert")).toHaveTextContent("Couldn’t save to Drafts: boom");
+    rerender(<SendConfirmCard {...baseProps()} {...failed} />);
+    expect(screen.getByRole("alert")).toHaveTextContent("Couldn’t save to Drafts.");
+  });
+
+  it("says Send when nothing says which action failed", () => {
+    render(<SendConfirmCard {...baseProps()} status="failed" failureMessage="boom" />);
+    expect(screen.getByRole("button", { name: "Send" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
   it("shows Sent ✓ and no action buttons on a real send", () => {

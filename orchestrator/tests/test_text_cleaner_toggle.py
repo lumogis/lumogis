@@ -48,6 +48,7 @@ class CleanerInstall(Install):
 
 @pytest.fixture
 def install(tmp_path, monkeypatch) -> CleanerInstall:
+    monkeypatch.delenv("TEXT_CLEANER_URL", raising=False)
     return CleanerInstall(tmp_path, monkeypatch)
 
 
@@ -114,6 +115,15 @@ def test_already_on_and_off(install):
     assert _blocked(tct.disable) == "already_off"
     install.cleaner = FakeCleaner()
     assert _blocked(tct.enable) == "already_on"
+
+
+def test_a_rejected_address_needs_attention_and_can_be_turned_off(install, monkeypatch):
+    # Core builds no cleaner for an address it may not call (config.get_text_cleaner).
+    monkeypatch.setenv("TEXT_CLEANER_URL", "http://lumogis-cleaner:8002")
+    st = tct.status(NOW)
+    assert st["state"] == "unreachable"
+    assert st["turn_off"]["available"] is True
+    assert tct.readiness() == "off"
 
 
 def test_busy_with_every_other_part(install, monkeypatch):

@@ -11,7 +11,9 @@ it was about.
 Rules (agreed for slice 1):
 
 0. Local only beats everything. If the household or the member is local only, everything
-   is local: Auto, named models and "Ask online".
+   is local: Auto, named models and "Ask online". "Answer at home" is local for that turn,
+   and marks the answer so that Auto keeps the chat here afterwards; "Ask online" and a
+   model picked by name in a later turn stay the member's choice.
 1. Auto, with cloud allowed: pick a candidate before gathering context, local first;
    gather the context; label each piece; if the candidate is online and any piece is kept
    local under Auto, switch to the local model and gather the context again with its
@@ -31,6 +33,9 @@ Rules (agreed for slice 1):
 4. "Ask online" regenerates a local Auto answer through ``chat_cloud``; it counts as a
    named pick (rule 3).
 5. Every answer shows its path.
+6. A home without a local model: Auto answers online, without the looked-up pieces rule 2
+   keeps here. It refuses rather than sending a chat that already holds something of that
+   kind, and it never goes online while it cannot tell whether there is a local model.
 
 Known slice-1 limit: a Library document whose *content* is sensitive (a scanned bank
 statement uploaded by hand) is ``library`` and can go online under Auto. A content check
@@ -48,16 +53,21 @@ from dataclasses import dataclass
 from dataclasses import field
 from dataclasses import replace
 from enum import Enum
+from pathlib import Path as FilePath
+from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 from typing import Iterable
 from typing import Literal
 from typing import Mapping
 
+import ollama_client
 from services.external_document_index import EMAIL_ATTACHMENT_SCHEME
+from services.external_document_index import IMPORTED_SCHEME
 from services.external_document_index import PAPERLESS_SCHEME
 
 import config
 from services import context_budget
+from services import standard_model
 
 if TYPE_CHECKING:
     from services.llm_connector_map import CredentialSnapshot
@@ -71,7 +81,26 @@ Path = Literal["local", "cloud", "cleaned"]
 
 
 class NoLocalModel(Exception):
-    """Auto has no on-box model to answer with (the route answers 503 ``no_local_model``)."""
+    """Auto has no on-box model to answer with (the route answers 503 ``code``)."""
+
+    code = "no_local_model"
+
+
+class KeptLocalNeedsModel(Exception):
+    """Something here stays on this computer, and there is no model here to read it."""
+
+    code = "kept_local_needs_local_model"
+
+
+class LocalAiUnreachable(Exception):
+    """Whether this home has a local model can't be told now, so nothing goes online."""
+
+    code = "local_ai_unreachable"
+
+
+NO_ANSWER = (NoLocalModel, KeptLocalNeedsModel, LocalAiUnreachable)
+# The model name of an answer Core wrote itself (LUM-1198, LUM-1143).
+CORE_MODEL = "Lumogis"
 
 
 class DataClass(str, Enum):
@@ -115,6 +144,7 @@ REASON_CODES: tuple[str, ...] = (
     "no_cloud_model",
     "privacy_fallback",
     "approved_cleaned",
+    "no_local_model",
 )
 
 _WITHHELD = "stays_on_this_computer"
@@ -138,6 +168,10 @@ class Candidate:
     path: Path
     reasons: tuple[str, ...]
     member_choice: bool
+    # Auto went online because this home has no local model.
+    no_local: bool = False
+    # The member pressed "Answer at home": Auto keeps the whole chat here from now on.
+    stay_home: bool = False
 
 
 @dataclass(frozen=True)
@@ -155,6 +189,7 @@ class RouteDecision:
     switched: bool = False
     # How many names and numbers were hidden (``cleaned`` only); never which.
     hidden_items: int = 0
+    no_local: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -169,6 +204,7 @@ def _store():
 def classify_paths(paths: Iterable[str], *, user_id: str) -> dict[str, DataClass]:
     """Label each document path (one batched lookup per kind). Never raises.
 
+    ``imported://`` with a picture's suffix → ``photo`` (no attachment row came with it).
     ``email-attachment://`` → ``email``. ``paperless://`` → ``email`` when its
     ``external_documents`` row is a mailbox body (``external_kind = 'email'``), ``library``
     for another kind, ``unlabelled`` when there is no row of the caller's or the lookup
@@ -176,6 +212,8 @@ def classify_paths(paths: Iterable[str], *, user_id: str) -> dict[str, DataClass
     'image'``, names the path) → ``photo``. Anything else → ``library``; a failed photo
     lookup makes those ``unlabelled``.
     """
+    from services.chat_attachments import _IMAGE_SUFFIXES
+
     unique = [p for p in dict.fromkeys(paths) if isinstance(p, str)]
     out: dict[str, DataClass] = {}
     paperless: list[str] = []
@@ -185,6 +223,8 @@ def classify_paths(paths: Iterable[str], *, user_id: str) -> dict[str, DataClass
             out[p] = DataClass.email
         elif p.startswith(PAPERLESS_SCHEME):
             paperless.append(p)
+        elif p.startswith(IMPORTED_SCHEME) and PurePosixPath(p).suffix.lower() in _IMAGE_SUFFIXES:
+            out[p] = DataClass.photo
         else:
             plain.append(p)
     if paperless:
@@ -270,8 +310,8 @@ def history_label(user_id: str, conversation_id: str | None, history: list[dict]
 def path_of(model: str, *, cache: dict[str, str]) -> Path:
     """``"local"`` only for an on-box model (``is_on_box_local``), memoised per request.
 
-    Stricter than privacy mode's ``is_local_model`` on purpose: a hosted Ollama is
-    ``"cloud"``. The difference only ever fails toward "cloud".
+    Stricter than privacy mode's ``is_local_model`` on purpose: an ``OLLAMA_URL`` outside
+    the house is ``"cloud"`` here. The difference only ever fails toward "cloud".
     """
     if model not in cache:
         from services.task_models import is_on_box_local
@@ -297,12 +337,12 @@ def _enabled(
         return False
 
 
-def _all_model_names() -> list[str]:
+def _all_models() -> dict:
     try:
-        return list(config.get_all_models_config())
+        return config.get_all_models_config()
     except Exception as exc:  # noqa: BLE001
         _log.warning("routing: model list unavailable (%s)", type(exc).__name__)
-        return []
+        return {}
 
 
 def _household_default() -> str | None:
@@ -341,6 +381,7 @@ def resolve_chat_local(user_id: str, *, cache: dict[str, str]) -> str | None:
         return bool(
             name
             and name != AUTO_MODEL_ID
+            and not standard_model.is_unchosen(name)
             and path_of(name, cache=cache) == "local"
             and _enabled(name, user_id)
         )
@@ -351,8 +392,8 @@ def resolve_chat_local(user_id: str, *, cache: dict[str, str]) -> str | None:
     default = _household_default()
     if usable(default):
         return default
-    for name in _all_model_names():
-        if usable(name):
+    for name, cfg in _all_models().items():
+        if not standard_model.is_retired(cfg) and usable(name):
             return name
     return None
 
@@ -372,7 +413,7 @@ def resolve_chat_cloud(
 
     if _blocks_remote(user_id, blocks_remote):
         return None
-    for name in (*configured_list("chat_cloud"), *_all_model_names()):
+    for name in (*configured_list("chat_cloud"), *_all_models()):
         if name != AUTO_MODEL_ID and path_of(name, cache=cache) == "cloud":
             if _enabled(name, user_id, credentials_present=credentials_present):
                 return name
@@ -399,6 +440,118 @@ def auto_can_go_online(
 
 
 # ---------------------------------------------------------------------------
+# No local model
+# ---------------------------------------------------------------------------
+
+
+def local_ai_absent() -> bool:
+    """True only when it is certain that there is no model here for Auto.
+
+    The stored choice says there is no standard, Ollama answers now with no chat model
+    Auto could use, and none is expected: no other Ollama entry in ``models.yaml``, no
+    download still missing, no household default that can't be seen. Anything else (a
+    failed store, Ollama away, a model that a failed listing hid) is ``False``.
+    """
+    from services.default_model import read_stored_default
+    from services.default_model import same_tag
+    from services.task_models import is_house_address
+
+    if not standard_model.known_absent():
+        return False
+    try:
+        installed = ollama_client.installed_models()
+        listed = config._dynamic_ollama_models(installed)
+        if any(
+            not standard_model.is_retired(cfg)
+            and not config.is_ollama_online(cfg)
+            and is_house_address(cfg.get("base_url"))
+            for cfg in listed.values()
+        ):
+            return False
+        models = config._load_models_yaml()
+        # An operator's entry may only fail to resolve now.
+        if any(
+            name != standard_model.GEMMA
+            and config.is_ollama_config(cfg)
+            and not standard_model.is_retired(cfg)
+            and not config.is_ollama_online(cfg)
+            for name, cfg in models.items()
+        ):
+            return False
+        tags = [str(m.get("name") or "").lower() for m in installed]
+        for role, wanted in config.get_ollama_startup_models():
+            wanted = wanted.lower()
+            if role != "chat" or same_tag(wanted, standard_model.RETIRED_TAG):
+                continue
+            if not any(same_tag(wanted, tag) for tag in tags):
+                return False
+        default = read_stored_default()
+        if not default or default == AUTO_MODEL_ID or default in standard_model.FORMER_NAMES:
+            return True
+        return (
+            default in models
+            or default in listed
+            or config.listed_model_name(default) in models
+            or config.is_ollama_online({"model": default})
+        )
+    except Exception as exc:  # noqa: BLE001 - unknown: nothing goes online
+        _log.warning("routing: local models unknown (%s)", type(exc).__name__)
+        return False
+
+
+def refused_model_name(name: str) -> bool:
+    """A named model no chat runs: nobody knows it, or the unchosen standard Gemma.
+
+    "Nobody knows" needs Ollama's answer. While it is away a pulled model cannot be told
+    from a wrong name, so the name takes the usual path, which never sends it online.
+    """
+    if name == AUTO_MODEL_ID:
+        return False
+    try:
+        config.get_model_config(name)
+    except config.UnknownModelError:
+        try:
+            listed = config._dynamic_ollama_models(ollama_client.installed_models())
+        except Exception:  # noqa: BLE001 - Ollama away
+            return False
+        known = config._load_models_yaml()
+        return name not in listed and config.listed_model_name(name) not in known
+    # After the lookup: it lists Ollama's models, which gives Gemma its old names.
+    return standard_model.is_unchosen(name)
+
+
+def has_chat_model(local: str | None, usable: Iterable[dict], cleaned: list[str]) -> bool:
+    """Has the member a chat model? ``usable`` holds the configs of those they can pick,
+    ``cleaned`` those only asked with a preview. A leftover of the small model is none."""
+    return (
+        local is not None
+        or bool(cleaned)
+        or any(not standard_model.is_retired(cfg) for cfg in usable)
+    )
+
+
+def answered_here(user_id: str, conversation_id: str) -> bool:
+    """True when a model on this computer wrote an answer in this saved chat.
+
+    Under Core's name that is one with a card, or one saved with ``HOME_MODEL_STEP``."""
+    from services.conversations import HOME_MODEL_STEP
+
+    try:
+        row = _store().fetch_one(
+            # SCOPE-EXEMPT: owner-keyed read of the caller's own answers' route.
+            "SELECT 1 AS here FROM web_messages "
+            "WHERE user_id = %s AND conversation_id = %s::uuid AND role = 'assistant' "
+            "AND route_path = 'local' AND (model IS DISTINCT FROM %s OR steps @> %s::jsonb "
+            "OR proposal IS NOT NULL) LIMIT 1",
+            (user_id, conversation_id, CORE_MODEL, json.dumps([HOME_MODEL_STEP])),
+        )
+    except Exception as exc:  # noqa: BLE001 - fail closed: kept local
+        _log.warning("routing: chat lookup failed (%s)", type(exc).__name__)
+        return True
+    return row is not None
+
+
+# ---------------------------------------------------------------------------
 # Decisions
 # ---------------------------------------------------------------------------
 
@@ -419,6 +572,10 @@ def choose_candidate(
     history_class: DataClass,
     route_hint: Literal["cloud"] | None,
     cache: dict[str, str],
+    conversation_id: str | None = None,
+    history_seeded: bool = False,
+    history_from_home: bool = False,
+    stay_home: bool = False,
 ) -> Candidate:
     """Pick the candidate before the context is gathered (rules 0, 1, 3 and 4).
 
@@ -426,19 +583,30 @@ def choose_candidate(
     history share (:func:`services.context_budget.history_budget`), the same number the
     context builder trims to. Raises :class:`NoLocalModel` when Auto needs a local model
     and there is none.
+
+    Without a local model (rule 6) Auto may go online. ``conversation_id`` is the saved
+    chat (``None``: unsaved), ``history_seeded`` that its history holds a summary of
+    another chat, ``history_from_home`` the client's word that an unsaved chat holds an
+    answer written here, ``stay_home`` that the member pressed "Answer at home": never
+    online then, however long the history, whatever model is named and whatever
+    ``route_hint`` says. Also raises :class:`KeptLocalNeedsModel` and
+    :class:`LocalAiUnreachable`.
     """
     from services.privacy_mode import blocks_remote_models
 
     if requested != AUTO_MODEL_ID:
         path = path_of(requested, cache=cache)
-        return Candidate(
-            requested=requested,
-            auto=False,
-            model=requested,
-            path=path,
-            reasons=("named_model",),
-            member_choice=path == "cloud",
-        )
+        # An online model picked by name gives way to "Answer at home": answered as Auto.
+        if not (stay_home and path == "cloud"):
+            return Candidate(
+                requested=requested,
+                auto=False,
+                model=requested,
+                path=path,
+                reasons=("named_model",),
+                member_choice=path == "cloud",
+                stay_home=stay_home,
+            )
 
     def local(*reasons: str) -> Candidate:
         return Candidate(
@@ -448,6 +616,7 @@ def choose_candidate(
             path="local",
             reasons=reasons,
             member_choice=False,
+            stay_home=stay_home,
         )
 
     def cloud(model: str, reason: str, *, member_choice: bool) -> Candidate:
@@ -462,12 +631,30 @@ def choose_candidate(
 
     if blocks_remote_models(user_id):
         return local("local_only_policy")
+    if stay_home:  # before every way online, "Ask online" included
+        return local("local_first")
+    local_model = resolve_chat_local(user_id, cache=cache)
+    if local_model is None:
+        # The order of these checks matters: each one is a reason to send nothing.
+        online = resolve_chat_cloud(user_id, cache=cache)
+        if online is None:
+            raise NoLocalModel()
+        if route_hint == "cloud":  # "Ask online" is the member's own choice
+            return cloud(online, "ask_online", member_choice=True)
+        if not local_ai_absent():
+            raise LocalAiUnreachable()
+        if history_seeded or (
+            history_from_home
+            if conversation_id is None
+            else history_class in KEPT_LOCAL_UNDER_AUTO or answered_here(user_id, conversation_id)
+        ):
+            raise KeptLocalNeedsModel()
+        return replace(cloud(online, "no_local_model", member_choice=False), no_local=True)
     if route_hint == "cloud":
         online = resolve_chat_cloud(user_id, cache=cache)
         if online is None:
             return local("no_cloud_model")
         return cloud(online, "ask_online", member_choice=True)
-    local_model = _local_or_raise(user_id, cache)
     budget = context_budget.history_budget(local_model, member_tokens=member_tokens)
     too_long = history_tokens > budget
     if too_long and history_class not in KEPT_LOCAL_UNDER_AUTO:
@@ -522,8 +709,11 @@ def finalise(
         reasons=candidate.reasons,
         member_choice=candidate.member_choice,
         counts=counts,
-        kept_local_seen=first is not None,
+        kept_local_seen=first is not None or candidate.stay_home,
+        no_local=candidate.no_local,
     )
+    if candidate.no_local and first:  # nowhere to switch to
+        raise KeptLocalNeedsModel()
     if candidate.auto and not candidate.member_choice and candidate.path == "cloud" and first:
         return replace(
             decision,
@@ -576,26 +766,59 @@ class ToolRouteGuard:
     (saved on the answer, so a later turn's history carries it).
     """
 
-    def __init__(self, *, withhold: bool) -> None:
+    def __init__(self, *, withhold: bool, no_local: bool = False) -> None:
         self.withhold = withhold
+        # Auto is online for want of a local model: a withheld result never reached one,
+        # so it does not mark the chat, or its second question would always be refused.
+        self.no_local = no_local
         self.seen_kept_local = False
 
     @classmethod
     def for_decision(cls, decision: RouteDecision) -> "ToolRouteGuard":
         return cls(
-            withhold=decision.auto and not decision.member_choice and decision.path == "cloud"
+            withhold=decision.auto and not decision.member_choice and decision.path == "cloud",
+            no_local=decision.no_local,
         )
+
+    def _saw_kept_local(self) -> None:
+        if not (self.no_local and self.withhold):
+            self.seen_kept_local = True
 
     def apply(self, tool_name: str, raw: str, *, user_id: str) -> str:
         if tool_name == "search_files":
             return self._search_files(raw, user_id=user_id)
         if tool_name == "read_file":
-            return raw
+            return self._read_file(raw, user_id=user_id) if self.no_local else raw
         label = _BUILTIN_TOOL_LABELS.get(tool_name) or DataClass.unlabelled
         if label in KEPT_LOCAL_UNDER_AUTO:
-            self.seen_kept_local = True
+            self._saw_kept_local()
             if self.withhold:
                 return json.dumps({"withheld": _WITHHELD})
+        return raw
+
+    def _read_file(self, raw: str, *, user_id: str) -> str:
+        withheld = json.dumps({"withheld": _WITHHELD})
+        try:
+            body = json.loads(raw)
+        except (TypeError, ValueError):
+            return withheld
+        if not isinstance(body, dict):
+            return withheld
+        if "error" in body:
+            return raw
+        path = body.get("path")
+        if not isinstance(path, str) or not path:
+            return withheld
+        try:
+            resolved = str(FilePath(path).resolve())  # as ``read_file`` reads it
+            # Both: a ``..`` or a link hides the file, resolving hides an email scheme.
+            labels = classify_paths([path, resolved], user_id=user_id)
+        except (OSError, ValueError, RuntimeError):
+            return withheld
+        if any(
+            labels.get(p, DataClass.unlabelled) in KEPT_LOCAL_UNDER_AUTO for p in (path, resolved)
+        ):
+            return withheld
         return raw
 
     def _search_files(self, raw: str, *, user_id: str) -> str:
@@ -619,7 +842,7 @@ class ToolRouteGuard:
             path = r.get("path") if isinstance(r, dict) else None
             label = labels.get(path, DataClass.unlabelled) if isinstance(path, str) else None
             if label is None or label in KEPT_LOCAL_UNDER_AUTO:
-                self.seen_kept_local = True
+                self._saw_kept_local()
                 if self.withhold:
                     kept.append({"path": "", "withheld": _WITHHELD})
                     changed = True

@@ -8,6 +8,7 @@ import type { CleanedItem } from "../../../src/api/cleanedChat";
 import { hiddenCount, leftOutLines, sendRefusedCopy, staysHomeSentence } from "../../../src/features/chat/cleaned/cleanedWords";
 import {
   NO_CHOICE,
+  addWord,
   hideItem,
   hideWord,
   isShownWord,
@@ -16,6 +17,7 @@ import {
   putBack,
   showItem,
   shownWords,
+  standsIn,
 } from "../../../src/features/chat/cleaned/previewText";
 
 const item = (over: Partial<CleanedItem> = {}): CleanedItem => ({
@@ -65,6 +67,18 @@ describe("what a tap means", () => {
     expect(showItem(own, item({ label: "[HIDDEN_1]", value: "oslo", type: "CHOSEN" }))).toEqual(NO_CHOICE);
   });
 
+  it("a word hidden in an earlier turn is shown by its label", () => {
+    const earlier = item({ label: "[HIDDEN_1]", value: "Oslo", type: "CHOSEN" });
+    expect(showItem(NO_CHOICE, earlier)).toEqual({ show: ["[HIDDEN_1]"], hide: [], remove: [] });
+  });
+
+  it("typing a word hidden in an earlier turn again adds nothing, so one press shows it", () => {
+    const earlier = item({ label: "[HIDDEN_1]", value: "Oslo", type: "CHOSEN" });
+    const again = hideWord(NO_CHOICE, " oslo ", [earlier]);
+    expect(again).toBe(NO_CHOICE);
+    expect(showItem(again, earlier)).toEqual({ show: ["[HIDDEN_1]"], hide: [], remove: [] });
+  });
+
   it("a value that was hidden twice is shown with one press", () => {
     const twice = hideWord(NO_CHOICE, "Mia Kohl", [item()]);
     expect(showItem(twice, item())).toEqual({ show: ["[PERSON_1]"], hide: [], remove: [] });
@@ -75,6 +89,49 @@ describe("what a tap means", () => {
     const items = [item({ shown: true })];
     expect(hideWord(shown, "Kohl", items)).toEqual(NO_CHOICE);
     expect(hideWord(shown, "Koh", items)).toEqual({ ...shown, hide: ["Koh"] });
+  });
+
+  it("a number that also stands beside the shown value: the value first, the word added after", () => {
+    const amount = item({ label: "[AMOUNT_1]", value: "$500", type: "AMOUNT", shown: true });
+    const hidden = hideWord(showItem(NO_CHOICE, amount), "500", [amount]);
+    expect(hidden).toEqual(NO_CHOICE);
+    expect(standsIn("500", ["Pay [AMOUNT_1]", "and 500 kWh"])).toBe(true);
+    expect(standsIn("500", ["Pay [AMOUNT_1] and 1500 more"])).toBe(false);
+    const both = addWord(hidden, " 500 ");
+    expect(both).toEqual({ show: [], hide: ["500"], remove: [] });
+    expect(addWord(both, "500")).toBe(both);
+  });
+
+  it("the number and letters of a label are not a word of the text", () => {
+    for (const word of ["1", "amount"]) expect(standsIn(word, ["Pay [AMOUNT_1]."])).toBe(false);
+  });
+
+  it("several words stand only as a run on one side of a label; signs never stand", () => {
+    expect(standsIn("Mia Kohl", ["Is mia  Kohl home?"])).toBe(true);
+    expect(standsIn("Mia Kohl", ["Mia [PERSON_2] Kohl"])).toBe(false);
+    expect(standsIn("?!", ["?!"])).toBe(false);
+  });
+
+  it("a word stands as Core matches it: with its signs, as a whole word, in any case", () => {
+    expect(standsIn("10:30", ["Come at 10.30."])).toBe(false);
+    expect(standsIn("10:30", ["Come at 10:30."])).toBe(true);
+    expect(standsIn("$500", ["It used 500 kWh"])).toBe(false);
+    expect(standsIn("500", ["It cost $500"])).toBe(true);
+    expect(standsIn("Oslo", ["the OsloMarathon"])).toBe(false);
+    expect(standsIn("oslo", ["two Oslos"])).toBe(true);
+    expect(standsIn("Bo", ["Bos"])).toBe(false);
+    // Six letters or more, Core also finds run together with others.
+    expect(standsIn("Margaret", ["margaretoyelaran@example.org"])).toBe(true);
+  });
+
+  it("the other apostrophe is the same word, so a spelling Core leaves is reported", () => {
+    expect(standsIn("O'Neil", ["Ask o’neil"])).toBe(true);
+    expect(standsIn("O’Neil", ["Ask O'Neil"])).toBe(true);
+  });
+
+  it("only a label Core can have made is left out of the look", () => {
+    expect(standsIn("500", ["See [REF_500]."])).toBe(true);
+    for (const label of ["[ID_NUMBER_5]", "[BIRTH_DATE_5]", "[HIDDEN_5]", "[NAME_5]"]) expect(standsIn("5", [`x ${label}`])).toBe(false);
   });
 
   it("hides a word once, and nothing for signs only", () => {

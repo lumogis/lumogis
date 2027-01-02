@@ -69,7 +69,7 @@ def h(live_stores, monkeypatch, tmp_path):
     monkeypatch.setenv("GRAPH_MODE", "disabled")
     monkeypatch.setattr(media_storage, "_CAPTURE_MEDIA_ROOT", tmp_path.resolve())
     model = _Model()
-    monkeypatch.setattr(entities, "entity_extraction_model", lambda user_id: "llama")
+    monkeypatch.setattr(entities, "entity_extraction_model", lambda user_id: "gemma-standard")
     monkeypatch.setattr(config, "get_llm_provider", lambda *a, **k: model)
     suffix = uuid.uuid4().hex[:8]
     alice, bob = f"lum977l-alice-{suffix}", f"lum977l-bob-{suffix}"

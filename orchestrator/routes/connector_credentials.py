@@ -604,8 +604,8 @@ def patch_my_credential(
     * ``404`` when there is no row — nothing saved yet to enable or disable.
     * ``422`` for a multi-instance connector. There is no ``instance``
       parameter here, so a PATCH could only ever address the legacy
-      ``instance=""`` row of a per-mailbox connector; disabling one of those
-      would raise inside mail polling with nothing to explain it. Refused
+      ``instance=""`` row of a connector with one row per mailbox or calendar;
+      disabling one of those would raise inside polling with nothing to explain it. Refused
       explicitly rather than half-supported.
     * ``422`` for ``system_smtp``, like every sibling verb.
     """
@@ -618,8 +618,8 @@ def patch_my_credential(
                 detail={
                     "code": "instance_required",
                     "message": (
-                        f"{connector!r} is configured per mailbox; enable or disable it "
-                        "from the Email signals page."
+                        f"{connector!r} has one entry for each mailbox or calendar; "
+                        "manage it on its own Settings page."
                     ),
                 },
             )

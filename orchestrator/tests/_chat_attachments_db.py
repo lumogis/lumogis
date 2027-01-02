@@ -48,6 +48,11 @@ _SCHEMA_FILES = [
     "104-projects.sql",
     # LUM-1126: what an answer sent online (begin_turn writes it).
     "117-cleaned-answers.sql",
+    # Archived chats (begin_turn and the chat list read the column).
+    "138-chat-archive.sql",
+    "139-browser-searches.sql",  # queue_chat_summary waits for a search (LUM-1211)
+    "140-chat-proposals.sql",  # web_messages.proposal (LUM-1212)
+    "148-facts.sql",  # facts, web_messages.fact_refs and .seeded (LUM-1222)
 ]
 _STUBS = """
 CREATE FUNCTION update_updated_at_column() RETURNS TRIGGER AS $$

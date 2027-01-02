@@ -109,6 +109,7 @@ def _derive_stage(row: dict[str, Any]) -> IngestProgressStage:
 
 WAITING_FOR_MODEL_MESSAGE = "Waiting for the AI model to finish downloading"
 NO_TEXT_MESSAGE = "No text could be read, so it isn't in your Library"
+HELD_BACK_MESSAGE = "Lumogis held this file back, so it isn't in your Library"
 TOO_LARGE_MESSAGE = "This file is too large to read."
 
 
@@ -263,4 +264,24 @@ def maybe_handle_ingest_job_failure(
     if new_attempt < max_attempts:
         reset_ingest_job_progress_for_retry(job_id=job_id, user_id=user_id)
     else:
+        # The note first: the failed status makes the Web read the list again.
+        if kind == "ingest_upload":
+            _note_unread_upload(job_id, user_id)
         mark_ingest_job_failed(job_id=job_id, user_id=user_id, error=error)
+
+
+def _note_unread_upload(job_id: int, user_id: str) -> None:
+    """The upload is not tried again: list its file with the files Lumogis couldn't read."""
+    from services import unread_files
+
+    try:
+        row = config.get_metadata_store().fetch_one(
+            "SELECT payload->>'stored_path' AS path FROM user_batch_jobs "
+            "WHERE id = %s AND user_id = %s",
+            (job_id, user_id),
+        )
+    except Exception as exc:  # noqa: BLE001 - a note must not fail the queue
+        _log.warning("unread_files: failed upload not noted (%s)", type(exc).__name__)
+        return
+    if row and row.get("path"):
+        unread_files.note(user_id, row["path"], "unreadable")

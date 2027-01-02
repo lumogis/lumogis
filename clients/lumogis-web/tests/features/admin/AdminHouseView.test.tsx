@@ -8,7 +8,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { FrigatePublic, HomeAssistantPublic, HousePublic, HouseTestResult } from "../../../src/api/house";
+import type { FrigatePublic, HomeAssistantPublic, HomeAssistantSpeech, HousePublic, HouseTestResult } from "../../../src/api/house";
 import { ApiClient } from "../../../src/api/client";
 import { AccessTokenStore } from "../../../src/api/tokens";
 import { AuthProvider } from "../../../src/auth/AuthProvider";
@@ -32,7 +32,11 @@ const FR_OFF: FrigatePublic = {
   updated_at: null,
 };
 
-function house(over: { ha?: Partial<HomeAssistantPublic>; fr?: Partial<FrigatePublic> } = {}): HousePublic {
+const NO_SPEECH: HomeAssistantSpeech = { enabled: false, state: null, assistant: null, language: null };
+
+function house(
+  over: { ha?: Partial<HomeAssistantPublic>; fr?: Partial<FrigatePublic>; speech?: Partial<HomeAssistantSpeech> } = {},
+): HousePublic {
   return {
     home_assistant: { ...HA_OFF, ...over.ha },
     frigate: { ...FR_OFF, ...over.fr },
@@ -40,6 +44,7 @@ function house(over: { ha?: Partial<HomeAssistantPublic>; fr?: Partial<FrigatePu
     speakers_model_reason: null,
     speakers_need_sign_in: false,
     rooms_level: null,
+    speech: { ...NO_SPEECH, ...over.speech },
   };
 }
 
@@ -227,5 +232,127 @@ describe("AdminHouseView (LUM-908)", () => {
     serve(() => house({ fr: { configured: true, enabled: true, base_url: "https://10.0.0.6:8971", signs_in: true, certificate_pinned: true, needs_attention: true } }));
     renderView();
     expect(await screen.findByTestId("house-cert-attention")).toHaveTextContent("no longer matches");
+  });
+
+  const oldFp = "ab".repeat(32);
+  const newFp = "cd".repeat(32);
+  const pinnedHouse = () =>
+    house({
+      fr: { configured: true, enabled: true, base_url: "https://10.0.0.6:8971", signs_in: true, certificate_pinned: true, fingerprint_sha256: oldFp, needs_attention: true },
+    });
+  const changed = (fp: string | null) =>
+    jsonResponse(200, verdict({ ok: false, code: "certificate_changed", detail: "The certificate has changed.", fingerprint_sha256: fp }));
+  const confirms = (calls: Call[]) => calls.filter((c) => c.path.endsWith("/frigate/certificate"));
+
+  it("offers a changed certificate with both fingerprints, and confirms only the new one", async () => {
+    const { calls } = serve(pinnedHouse, {
+      "POST /api/v1/admin/house/frigate/test": () => changed(newFp),
+      "POST /api/v1/admin/house/frigate/certificate": () => jsonResponse(200, house()),
+    });
+    renderView();
+    fireEvent.click(await screen.findByTestId("house-fr-test"));
+    const dialog = await screen.findByRole("alertdialog", { name: "Trust the new certificate?" });
+    expect(dialog).toHaveTextContent("different from the one you confirmed before");
+    expect(dialog).toHaveTextContent("Another device could be answering in its place");
+    expect(within(dialog).getByLabelText("Confirmed before")).toHaveTextContent(oldFp);
+    expect(within(dialog).getByLabelText("New certificate")).toHaveTextContent(newFp);
+    expect(confirms(calls)).toHaveLength(0);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Confirm this certificate" }));
+    await waitFor(() => expect(confirms(calls)).toHaveLength(1));
+    expect(confirms(calls)[0].body).toEqual({ fingerprint_sha256: newFp });
+  });
+
+  it("posts nothing on cancel, and the button opens the changed certificate again", async () => {
+    const { calls } = serve(pinnedHouse, { "POST /api/v1/admin/house/frigate/test": () => changed(newFp) });
+    renderView();
+    fireEvent.click(await screen.findByTestId("house-fr-test"));
+    fireEvent.click(within(await screen.findByTestId("house-cert-dialog")).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByTestId("house-cert-dialog")).toBeNull());
+    fireEvent.click(screen.getByTestId("house-cert-review"));
+    expect(await screen.findByTestId("house-cert-dialog")).toHaveTextContent(newFp);
+    expect(confirms(calls)).toHaveLength(0);
+  });
+
+  it("after a refused confirm, Test again offers the certificate the server shows now", async () => {
+    let shown = newFp;
+    const later = "ef".repeat(32);
+    serve(pinnedHouse, {
+      "POST /api/v1/admin/house/frigate/test": () => changed(shown),
+      "POST /api/v1/admin/house/frigate/certificate": () => jsonResponse(409, { detail: { code: "certificate_changed" } }),
+    });
+    renderView();
+    fireEvent.click(await screen.findByTestId("house-fr-test"));
+    fireEvent.click(within(await screen.findByTestId("house-cert-dialog")).getByRole("button", { name: "Confirm this certificate" }));
+    expect(await screen.findByText(/The server now shows a different certificate/)).toBeInTheDocument();
+    shown = later;
+    fireEvent.click(screen.getByTestId("house-fr-test"));
+    expect(await screen.findByTestId("house-cert-dialog")).toHaveTextContent(later);
+    expect(screen.queryByText(/The server now shows a different certificate/)).toBeNull();
+  });
+
+  it("offers no review for a changed certificate without a fingerprint", async () => {
+    serve(pinnedHouse, { "POST /api/v1/admin/house/frigate/test": () => changed(null) });
+    renderView();
+    fireEvent.click(await screen.findByTestId("house-fr-test"));
+    expect(await screen.findByTestId("house-verdict")).toHaveTextContent("The certificate has changed.");
+    expect(screen.queryByTestId("house-cert-review")).toBeNull();
+    expect(screen.queryByTestId("house-cert-dialog")).toBeNull();
+  });
+});
+
+describe("AdminHouseView Talk section (LUM-1216)", () => {
+  const CONNECTED = { configured: true, enabled: true, base_url: "http://10.0.0.5:8123" };
+  const SWITCH = "Talk uses Home Assistant's speech recognition";
+
+  it("is hidden until Home Assistant is connected", async () => {
+    serve(() => house());
+    renderView();
+    await screen.findByTestId("house-ha-card");
+    expect(screen.queryByRole("heading", { name: "Talk" })).toBeNull();
+    expect(screen.queryByRole("switch", { name: SWITCH })).toBeNull();
+  });
+
+  it.each([
+    [{ state: "ready", enabled: true, assistant: "Helper", language: "de" }, "Uses the recognition of your assistant “Helper”, in German."],
+    [{ state: "ready", enabled: true, assistant: "Helper", language: "en_US" }, "in en_US."],
+    [{ state: "ready", enabled: false, assistant: "Helper", language: "de" }, "Available: the recognition of your assistant “Helper”."],
+    [{ state: "none" }, "None of your Home Assistant assistants has speech recognition Lumogis can use."],
+    [{ state: "online_only" }, "Your assistants use an online service, so Lumogis doesn't send recordings there."],
+    [{ state: "remote" }, "Your Home Assistant address isn't on your home network, so Lumogis doesn't send recordings there."],
+    [{ state: "other_language", enabled: true, assistant: "Helper", language: "de" }, "Your assistant “Helper” listens in German, but speech-to-text on this Lumogis server is set to another language. Lumogis's own model is used."],
+    [{ state: "stt_off" }, "Speech-to-text is off on this Lumogis server."],
+    [{ state: "unreadable" }, "Lumogis couldn't read your Home Assistant assistants."],
+    [{ state: "paused" }, "Home Assistant didn't answer just now. Lumogis's own model is used."],
+  ] as [Partial<HomeAssistantSpeech>, string][])("says what is used for %o", async (speech, line) => {
+    serve(() => house({ ha: CONNECTED, speech }));
+    renderView();
+    expect(await screen.findByTestId("house-speech-status")).toHaveTextContent(line);
+  });
+
+  it("has no status line while Home Assistant is off", async () => {
+    serve(() => house({ ha: { ...CONNECTED, enabled: false } }));
+    renderView();
+    expect(await screen.findByRole("switch", { name: SWITCH })).not.toBeChecked();
+    expect(screen.queryByTestId("house-speech-status")).toBeNull();
+  });
+
+  it("switching it on sends the PUT and shows the answer", async () => {
+    const { calls } = serve(() => house({ ha: CONNECTED, speech: { state: "ready", assistant: "Helper", language: "en" } }), {
+      "PUT /api/v1/admin/house/home-assistant/speech": () =>
+        jsonResponse(200, house({ ha: CONNECTED, speech: { enabled: true, state: "ready", assistant: "Helper", language: "en" } })),
+    });
+    renderView();
+    fireEvent.click(await screen.findByRole("switch", { name: SWITCH }));
+    expect(await screen.findByText(/Uses the recognition of your assistant/)).toHaveTextContent("in English.");
+    expect(calls.find((c) => c.path.endsWith("/home-assistant/speech"))?.body).toEqual({ enabled: true });
+  });
+
+  it("shows an error when the switch is refused", async () => {
+    serve(() => house({ ha: CONNECTED }), {
+      "PUT /api/v1/admin/house/home-assistant/speech": () => jsonResponse(404, { detail: { code: "not_configured" } }),
+    });
+    renderView();
+    fireEvent.click(await screen.findByRole("switch", { name: SWITCH }));
+    expect(await screen.findByText(/Save the address first/)).toBeInTheDocument();
   });
 });

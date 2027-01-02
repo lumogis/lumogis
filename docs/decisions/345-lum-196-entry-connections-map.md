@@ -24,7 +24,7 @@ An entry's connections are computed on request from `entity_relations`: two entr
 - **Order by graph-side PPMI scores when present:** the order would change with the graph mode and the week; deferred until hub entries are a real problem.
 - **Cytoscape.js for the map:** 139 KB gzipped, and a canvas renderer without focusable links or theme colours, for a drawing of at most 13 points.
 - **A force layout (d3-force, force-graph):** needed only to draw links between neighbours or a second ring of depth. Kept as the upgrade path.
-- **A whole-graph explorer page:** ruled out for members by the theme's exploration (noise, no explanation).
+- **A whole-graph explorer page:** ruled out for members by the theme's exploration (noise, no explanation). *Superseded by [ADR 443](443-lum-1184-map-of-memories.md): a map that draws links only for what is chosen.*
 - **Two rings of up to 25 points on the map:** labels of the inner ring crossed the outer ring and outer labels overlapped; the map draws twelve and says the rest are in the list.
 
 ## Consequences
@@ -47,3 +47,4 @@ An entry's connections are computed on request from `entity_relations`: two entr
 - 2026-12-14: Draft created in exploration
 - 2026-12-14: Revised during plan review, round 1 — the map draws at most twelve connections on one ring, because a second ring of up to 25 points put labels across each other; the list stays complete.
 - 2026-12-14: Finalised by verification — implementation confirmed the decision. Added from the implementation: the effect of per-member scoring on chat context and the partial reach of Hide in graph output (Consequences), and the query timings on a seeded household.
+- 2026-12-27: The line that rules out a whole-graph page is superseded by ADR 443.

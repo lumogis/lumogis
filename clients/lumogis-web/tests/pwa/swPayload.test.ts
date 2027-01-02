@@ -21,6 +21,8 @@ describe("sanitizeNotificationClickUrl", () => {
     }
     expect(sanitizeNotificationClickUrl("/chat/")).toBe("/chat");
     expect(sanitizeNotificationClickUrl("/approvals")).toBe("/approvals");
+    // LUM-1143: a reminder that rang opens the page, without a query.
+    expect(sanitizeNotificationClickUrl("/reminders?id=1")).toBe("/reminders");
   });
 
   it("falls back to / for external, scheme, protocol-relative, or non-root-relative values", () => {
@@ -140,6 +142,10 @@ describe("LUM-648 needs-you / morning-brief push — serializer↔SW wire contra
     expect(o.title).toBe("Landlord needs you");
     expect(o.body).toBe("Rent due");
     expect(o.targetPath).toBe("/email");
+  });
+
+  it("clicking the morning message resolves to /today", () => {
+    expect(sanitizeNotificationClickUrl("/today")).toBe("/today");
   });
 
   it("clicking a needs-you push resolves to /email", () => {

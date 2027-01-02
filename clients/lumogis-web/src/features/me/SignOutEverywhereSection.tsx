@@ -23,7 +23,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { help } from "@/copy/help";
-import { isPhoneKey, signOutEverywhereConsequence } from "./mcpTokenDisplay";
+import { isBrowserKey, isDeviceKey, isPhoneKey, signOutEverywhereConsequence } from "./mcpTokenDisplay";
 
 const FLASH = "Signed out on every device. Sign in again to continue.";
 const ERR_FAILED = "Could not sign out everywhere. Nothing was changed. Try again.";
@@ -44,8 +44,9 @@ export function SignOutEverywhereSection(): JSX.Element {
     queryFn: () => client.getJson<McpTokenRow[]>("/api/v1/me/mcp-tokens"),
     enabled: open,
   });
-  const activeTokens = tokensQ.isSuccess ? tokensQ.data.filter((t) => !isPhoneKey(t)).length : null;
+  const activeTokens = tokensQ.isSuccess ? tokensQ.data.filter((t) => !isDeviceKey(t)).length : null;
   const phoneKeys = tokensQ.data?.filter(isPhoneKey).length ?? 0;
+  const browserKeys = tokensQ.data?.filter(isBrowserKey).length ?? 0;
 
   const mut = useMutation({
     mutationFn: () => signOutEverywhere(client),
@@ -100,7 +101,7 @@ export function SignOutEverywhereSection(): JSX.Element {
             <AlertDialogTitle>Sign out on every device?</AlertDialogTitle>
             <AlertDialogDescription render={<div />}>
               <p className="m-0" data-testid="sign-out-everywhere-consequence">
-                {signOutEverywhereConsequence(activeTokens, phoneKeys)}
+                {signOutEverywhereConsequence(activeTokens, phoneKeys, browserKeys)}
               </p>
             </AlertDialogDescription>
           </AlertDialogHeader>

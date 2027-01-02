@@ -35,7 +35,7 @@ import { RadioGroup, RadioGroupItem } from "../../components/ui/radio-group";
 import { describeError, type DescribedError } from "../../copy/errors";
 import { formatDateTime } from "../../util/formatTimestamp";
 import { CopyOnceModal } from "../_shared/CopyOnceModal";
-import { accessLabel, CONNECTED_APPS_OFF, isPhoneKey } from "./mcpTokenDisplay";
+import { accessLabel, CONNECTED_APPS_OFF, isDeviceKey } from "./mcpTokenDisplay";
 
 interface MintRes {
   plaintext: string;
@@ -114,7 +114,7 @@ export function MeMcpTokensView(): JSX.Element {
   }
 
   // Phone keys are listed on the Phone app page.
-  const keys = (listQ.data ?? []).filter((t) => !isPhoneKey(t));
+  const keys = (listQ.data ?? []).filter((t) => !isDeviceKey(t));
 
   const create = (e: FormEvent) => {
     e.preventDefault();

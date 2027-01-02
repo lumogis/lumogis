@@ -105,7 +105,7 @@ def test_dynamic_body_wire_contract_is_title_body_url(vp_env, fake_store, monkey
 
     payload = json.loads(captured[0])
     assert payload == {"title": "Landlord needs you", "body": "Rent due", "url": "/email"}
-    # No tag / targetPath / extras on the wire.
+    # No tag unless one is given; no targetPath or extras on the wire.
     assert set(payload.keys()) == {"title", "body", "url"}
 
 
@@ -130,8 +130,14 @@ def test_dynamic_body_skipped_when_opt_out(vp_env, fake_store, monkeypatch):
 def test_dynamic_body_rejects_extra_keys():
     import services.webpush as w
 
+    base = {"title": "t", "body": "b", "url": "/email"}
     with pytest.raises(ValueError):
-        w.build_safe_push_json_from_dict({"title": "t", "body": "b", "url": "/email", "tag": "x"})
+        w.build_safe_push_json_from_dict({**base, "targetPath": "x"})
+    with pytest.raises(ValueError):
+        w.build_safe_push_json_from_dict({**base, "tag": "x" * 65})
+    with pytest.raises(ValueError):
+        w.build_safe_push_json_from_dict({**base, "tag": 7})
+    assert json.loads(w.build_safe_push_json_from_dict({**base, "tag": "x"}))["tag"] == "x"
 
 
 def test_channel_dynamic_branch_routes_needs_you(vp_env, fake_store, monkeypatch):
@@ -317,7 +323,7 @@ def test_privacy_weekly_reaches_browser_without_signals_opt_in(vp_env, fake_stor
         notification_type=NotificationType.SIGNAL_MORNING_BRIEF,
         title="t",
         body="b",
-        metadata={"target_path": "/email"},
+        metadata={"target_path": "/email", "needs_email_consent": True},
     )
     assert WebPushChannel().deliver(brief).status == "skipped"  # the email opt-in still holds
     assert sent == []
@@ -336,10 +342,12 @@ def test_dynamic_types_are_gated_unless_named(vp_env, monkeypatch):
             NotificationType.SPEAKER_ANSWERED_YOU,
             NotificationType.SPEAKER_WRONG_PERSON,
             NotificationType.SPEAKER_TOKEN_ENDED,
+            NotificationType.REMINDER_DUE,
+            NotificationType.SIGNAL_MORNING_BRIEF,
         }
     )
     gated = ch._DYNAMIC_BODY_TYPES - ch._UNGATED_DYNAMIC_TYPES
-    assert gated >= {NotificationType.SIGNAL_NEEDS_YOU, NotificationType.SIGNAL_MORNING_BRIEF}
+    assert gated >= {NotificationType.SIGNAL_NEEDS_YOU}
     for ntype in gated:
         seen: list[dict] = []
         monkeypatch.setattr(
@@ -378,3 +386,36 @@ def test_speaker_token_ended_reaches_the_browser_without_the_signals_opt_in(vp_e
     ((args, kwargs),) = calls
     assert args[3] == "/settings/home-assistant"
     assert kwargs["require_notify_on_signals"] is False
+
+
+@pytest.mark.parametrize(
+    "metadata,asked",
+    [
+        ({"needs_email_consent": False}, False),
+        ({"needs_email_consent": True}, True),
+        ({"needs_email_consent": 0}, True),
+        ({}, True),
+    ],
+)
+def test_the_morning_message_asks_for_email_consent_unless_told_not_to(
+    vp_env, monkeypatch, metadata, asked
+):
+    import services.webpush as w
+    from models.notifications import NotificationType
+    from models.notifications import TypedNotification
+    from services.notifications.channels.web_push_channel import WebPushChannel
+
+    seen: list[dict] = []
+    monkeypatch.setattr(
+        w, "send_dynamic_to_user", lambda *a, **k: seen.append(k) or w.WebPushSendResult()
+    )
+    WebPushChannel().deliver(
+        TypedNotification(
+            user_id="alice",
+            notification_type=NotificationType.SIGNAL_MORNING_BRIEF,
+            title="Today",
+            body="b",
+            metadata=metadata,
+        )
+    )
+    assert seen[0]["require_notify_on_signals"] is asked

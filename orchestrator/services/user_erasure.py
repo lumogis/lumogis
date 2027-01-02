@@ -407,8 +407,9 @@ def _files_before_sign_in(ms, user_id: str) -> list[str]:
         # SCOPE-EXEMPT: the erased member's own rows; these tables' files, not their content.
         "SELECT file_path AS path, NULL AS key FROM file_index WHERE user_id = %s "
         "UNION SELECT stored_path, NULL FROM chat_attachments WHERE user_id = %s "
+        "UNION SELECT file_path, NULL FROM unread_files WHERE user_id = %s "
         "UNION SELECT NULL, storage_key FROM capture_attachments WHERE user_id = %s",
-        (user_id, user_id, user_id),
+        (user_id, user_id, user_id, user_id),
     )
     uploads = (config.resolve_uploads_path() / folder).resolve()
     captures = Path(media_storage.capture_media_root())

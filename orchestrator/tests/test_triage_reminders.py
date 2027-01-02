@@ -2,9 +2,9 @@
 # Copyright (C) 2026 Proptagon Pty Ltd
 """Unit tests for signals/triage_reminders.py (LUM-648).
 
-Wiring + control flow of the snooze scan and morning brief against a fake store
+Wiring + control flow of the snooze scan and morning message against a fake store
 (string-matched SQL + a fake checkout connection for the advisory lock). The real
-flip / dedup / enumeration SQL semantics are proven against Postgres in
+flip / dedup / member-list SQL semantics are proven against Postgres in
 ``tests/integration/test_triage_reminders_live.py``.
 """
 
@@ -14,6 +14,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from datetime import timezone
 from unittest.mock import MagicMock
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -56,15 +57,13 @@ class _FakeConn:
 
 
 class _ReminderStore:
-    """Covers the scan UPDATE…RETURNING, brief enumeration, settings, and count."""
+    """Covers the scan UPDATE…RETURNING and the member list."""
 
     def __init__(self):
         self.lock_ok = True
         self.unlocked = False
         self.worklist: list[dict] = []
-        self.brief_users: list[str] = []
-        self.settings: dict[str, dict] = {}
-        self.counts: dict[str, int] = {}
+        self.members: list[str] = []
 
     @contextmanager
     def checkout_connection(self):
@@ -79,17 +78,11 @@ class _ReminderStore:
         # LUM-664: the flip is now UPDATE signal_triage st ... RETURNING copy fields.
         if q.startswith("update signal_triage st"):
             return list(self.worklist)
-        if "union" in q and "from signals" in q and "from signal_triage" in q:
-            return [{"user_id": u} for u in self.brief_users]
-        # LUM-665: batched timezone read for the brief.
-        if "from notification_user_settings" in q:
-            return [{"user_id": u, "timezone": s.get("timezone")} for u, s in self.settings.items()]
+        if q == "select id from users where not disabled order by id":
+            return [{"id": u} for u in self.members]
         return []
 
     def fetch_one(self, query, params=None):
-        q = " ".join(query.split()).lower()
-        if "count(distinct coalesce" in q:
-            return {"n": self.counts.get(params[0], 0)}
         return None
 
 
@@ -222,68 +215,91 @@ def test_scan_skipped_when_lock_not_acquired(store, emit_mock):
     emit_mock.assert_not_called()
 
 
-# ─── morning brief ───────────────────────────────────────────────────────────
+# ─── morning message ─────────────────────────────────────────────────────────
+# What the message says is tested in ``test_today_service.py``; here: who gets it and when.
 
 
-def _set_brief_hour_now(monkeypatch, *, match: bool):
-    """Point _BRIEF_HOUR at (or away from) the current UTC hour (UTC-tz users)."""
-    hour = datetime.now(timezone.utc).hour
-    monkeypatch.setattr("signals.triage_reminders._BRIEF_HOUR", hour if match else (hour + 1) % 24)
+@pytest.fixture
+def brief(store, emit_mock, monkeypatch):
+    """A member list and one email each; no calendar, no reminders, no Home Assistant."""
+    from services import day_facts
+    from services import online_activity
+    from services import reminders
+    from services import today
+    from services import triage_surfacing
+
+    saved: dict[str, str] = {}
+    reads: list[str] = []
+
+    def house(_now, zone):
+        reads.append(zone.key)
+
+    monkeypatch.delenv("TZ", raising=False)
+    monkeypatch.setattr(
+        online_activity,
+        "_saved_zone",
+        lambda uid: ZoneInfo(saved[uid]) if uid in saved else None,
+    )
+    monkeypatch.setattr(today, "house_needs", house)
+    monkeypatch.setattr(day_facts, "occurrences", lambda _u, **_k: None)
+    monkeypatch.setattr(reminders, "list_for", lambda _u: MagicMock(due=[], coming_up=[]))
+    monkeypatch.setattr(triage_surfacing, "count_needs_you_email", lambda _u: 2)
+    monkeypatch.setattr("signals.triage_reminders._BRIEF_HOUR", datetime.now(timezone.utc).hour)
+    return MagicMock(store=store, emit=emit_mock, saved=saved, reads=reads)
 
 
-def test_brief_emits_at_local_hour_when_count_positive(store, emit_mock, monkeypatch):
-    _set_brief_hour_now(monkeypatch, match=True)
-    store.brief_users = ["alice"]
-    store.settings = {"alice": {"timezone": "UTC"}}
-    store.counts = {"alice": 2}
+def _briefed(brief):
+    return [c.args[0].user_id for c in brief.emit.call_args_list]
 
+
+def _run():
     from signals import triage_reminders
 
     triage_reminders._send_morning_briefs()
 
-    assert emit_mock.call_count == 1
-    n = emit_mock.call_args.args[0]
-    from models.notifications import NotificationType
 
-    assert n.notification_type == NotificationType.SIGNAL_MORNING_BRIEF
-    assert n.metadata["count"] == 2
-    assert "2 emails need you today" == n.body
-
-
-def test_brief_silent_when_zero(store, emit_mock, monkeypatch):
-    _set_brief_hour_now(monkeypatch, match=True)
-    store.brief_users = ["alice"]
-    store.settings = {"alice": {"timezone": "UTC"}}
-    store.counts = {"alice": 0}
-
-    from signals import triage_reminders
-
-    triage_reminders._send_morning_briefs()
-    emit_mock.assert_not_called()
+def test_brief_goes_to_each_active_member_at_their_hour(brief):
+    brief.store.members = ["alice", "bob"]
+    brief.saved["bob"] = "Asia/Kolkata"  # never the same hour as UTC
+    _run()
+    assert _briefed(brief) == ["alice"]
 
 
-def test_brief_skips_users_outside_local_hour(store, emit_mock, monkeypatch):
-    _set_brief_hour_now(monkeypatch, match=False)
-    store.brief_users = ["alice"]
-    store.settings = {"alice": {"timezone": "UTC"}}
-    store.counts = {"alice": 5}
-
-    from signals import triage_reminders
-
-    triage_reminders._send_morning_briefs()
-    emit_mock.assert_not_called()
+def test_brief_reads_the_house_once_for_members_of_one_zone(brief):
+    brief.store.members = ["alice", "bob"]
+    _run()
+    assert _briefed(brief) == ["alice", "bob"]
+    assert brief.reads == ["UTC"]
 
 
-def test_brief_enumeration_unions_signal_and_triage_owners(store, emit_mock, monkeypatch):
-    # A triage-only member (owns no signals) must be enumerated (Fable R3 D1.1).
-    _set_brief_hour_now(monkeypatch, match=True)
-    store.brief_users = ["owner", "triage_only"]
-    store.settings = {"owner": {"timezone": "UTC"}, "triage_only": {"timezone": "UTC"}}
-    store.counts = {"owner": 1, "triage_only": 1}
+def test_brief_without_a_saved_zone_uses_the_servers(brief, monkeypatch):
+    monkeypatch.setenv("TZ", "Asia/Kolkata")
+    brief.store.members = ["alice"]
+    hour = datetime.now(ZoneInfo("Asia/Kolkata")).hour
+    monkeypatch.setattr("signals.triage_reminders._BRIEF_HOUR", hour)
+    _run()
+    assert _briefed(brief) == ["alice"]
+    assert brief.reads == ["Asia/Kolkata"]
 
-    from signals import triage_reminders
 
-    triage_reminders._send_morning_briefs()
+def test_one_members_failure_never_stops_the_others(brief, monkeypatch):
+    from services import today
 
-    briefed = {c.args[0].user_id for c in emit_mock.call_args_list}
-    assert briefed == {"owner", "triage_only"}
+    real = today.send
+
+    def send(user_id, *args):
+        if user_id == "alice":
+            raise RuntimeError("boom")
+        return real(user_id, *args)
+
+    monkeypatch.setattr(today, "send", send)
+    brief.store.members = ["alice", "bob"]
+    _run()
+    assert _briefed(brief) == ["bob"]
+
+
+def test_brief_skipped_when_lock_not_acquired(brief):
+    brief.store.lock_ok = False
+    brief.store.members = ["alice"]
+    _run()
+    brief.emit.assert_not_called()

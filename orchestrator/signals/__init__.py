@@ -18,6 +18,7 @@ def start_all() -> None:
     from signals.feed_monitor import start as start_feeds
     from signals.page_monitor import start as start_pages
     from signals.privacy_weekly import start as start_privacy_weekly
+    from signals.reminder_sweep import start as start_reminder_sweep
     from signals.system_monitor import start as start_system
     from signals.triage_reminders import start as start_triage_reminders
 
@@ -28,6 +29,7 @@ def start_all() -> None:
     start_digest()
     start_triage_reminders()
     start_privacy_weekly()
+    start_reminder_sweep()
     _log.info("Signal monitors started")
 
 
@@ -38,6 +40,7 @@ def stop_all() -> None:
     from signals.feed_monitor import stop as stop_feeds
     from signals.page_monitor import stop as stop_pages
     from signals.privacy_weekly import stop as stop_privacy_weekly
+    from signals.reminder_sweep import stop as stop_reminder_sweep
     from signals.system_monitor import stop as stop_system
     from signals.triage_reminders import stop as stop_triage_reminders
 
@@ -48,4 +51,5 @@ def stop_all() -> None:
     stop_digest()
     stop_triage_reminders()
     stop_privacy_weekly()
+    stop_reminder_sweep()
     _log.info("Signal monitors stopped")

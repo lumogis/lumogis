@@ -70,6 +70,7 @@ class FamilyFolderStatus(BaseModel):
         "folder_missing",
         "only_me_missing",
         "removals_held",
+        "folder_empty",
         "scanning",
         "off",
         "ok",

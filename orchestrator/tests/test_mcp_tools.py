@@ -50,7 +50,7 @@ def test_recent_sessions_maps_rows_to_session_summary(monkeypatch):
         },
     ]
     ms = _config.get_metadata_store()
-    monkeypatch.setattr(ms, "fetch_all", lambda q, p=None: rows)
+    monkeypatch.setattr(ms, "fetch_all", lambda q, p=None: [] if "fact_marks" in q else rows)
 
     out = recent_sessions(limit=2, user_id="default")
     assert len(out) == 2
@@ -82,6 +82,8 @@ def test_recent_sessions_maps_updated_at_from_row(monkeypatch):
     captured = {}
 
     def _capture_fetch_all(q, p=None):
+        if "fact_marks" in q:
+            return []
         captured["query"] = q
         return rows
 
@@ -121,7 +123,7 @@ def test_recent_sessions_tolerates_null_topics_and_entities(monkeypatch):
         }
     ]
     ms = _config.get_metadata_store()
-    monkeypatch.setattr(ms, "fetch_all", lambda q, p=None: rows)
+    monkeypatch.setattr(ms, "fetch_all", lambda q, p=None: [] if "fact_marks" in q else rows)
     out = recent_sessions()
     assert out[0].topics == []
     assert out[0].entities == []
@@ -235,7 +237,7 @@ def test_search_by_name_returns_mapped_rows(monkeypatch):
         },
     ]
     ms = _config.get_metadata_store()
-    monkeypatch.setattr(ms, "fetch_all", lambda q, p=None: rows)
+    monkeypatch.setattr(ms, "fetch_all", lambda q, p=None: [] if "fact_marks" in q else rows)
     out = search_by_name("lum", limit=5)
     assert len(out) == 2
     assert out[0]["name"] == "Lumogis"

@@ -9,8 +9,8 @@ NOTE: the ``garage`` / ``gate`` / ``door`` word rule is English. Devices found b
 type (lock, cover, door-class sensor) work in any language; a switch named in another
 language is found only by asking for it by name.
 
-NOTE: names resolve by ``friendly_name`` and entity id only. Home Assistant areas and
-aliases need the websocket or the template API and are not read.
+NOTE: names resolve by ``friendly_name`` and entity id only. Rooms (areas and their
+aliases) are read by ``registry`` and matched in ``rooms``; entity aliases are not read.
 """
 
 from __future__ import annotations
@@ -44,9 +44,10 @@ _ACTIVE_STATES = frozenset(
 ).union(_OPEN_WORDS, _TILTED)
 _SWITCHES = frozenset(("switch", "input_boolean"))
 _UNCERTAIN_STATES = frozenset(("unavailable", "unknown", ""))
-_LOCK_WORDS = frozenset(("lock", "locks"))
-_DOOR_WORDS = frozenset(("door", "doors"))
-_WINDOW_WORDS = frozenset(("window", "windows"))
+_OPENING_WORDS = frozenset(
+    ("door", "doors", "window", "windows", "garage", "garages", "gate", "gates")
+)
+_DOOR_OR_GATE = frozenset(("door", "doors", "garage", "garages", "gate", "gates"))
 #: A window by its name, also inside a German compound; used only to doubt "all are closed".
 _WINDOW_IN_NAME = re.compile(r"window|fenster|skylight|velux|dachluke", re.IGNORECASE)
 _DOOR_IN_NAME = re.compile(r"(?<!in)(?<!out)door|(?<![ak])t(?:ü|ue)r", re.IGNORECASE)
@@ -87,12 +88,6 @@ _MACHINE_IN_NAME = re.compile(
     r"|kühlschrank|gefrier|letzte|doorbell|klingel",
     re.IGNORECASE,
 )
-_GARAGE_WORDS = frozenset(("garage", "garages", "gate", "gates"))
-_KIND_WORDS = _LOCK_WORDS | _DOOR_WORDS | _WINDOW_WORDS
-#: What a model asks for when the question is "did I lock up?".
-_HOUSE_WORDS = frozenset(("alarm", "security", "house", "home", "entrance", "entry"))
-_OPENING_WORDS = _DOOR_WORDS | _WINDOW_WORDS | _GARAGE_WORDS
-_SINGULAR = {f"{w}s": w for w in ("lock", "door", "window", "garage", "gate")}
 #: Covers that are no door: an open blind must not stand before an open door.
 _SHADES = frozenset(("blind", "curtain", "shade", "awning", "damper"))
 #: The switches Frigate's integration makes of every camera ("Side Gate detect").
@@ -108,16 +103,26 @@ _CAMERA_SWITCHES = frozenset(
         "detection",
         "detections",
         "alerts",
+        "descriptions",
+        "enabled",
+        "notifications",
     )
 )
-#: Words of a question that say nothing about which thing is meant.
-_QUESTION_FILLER = frozenset(
-    ("the", "my", "our", "all", "any", "every", "and", "of", "open", "closed", "locked", "unlocked")
-)
+#: What only a sensor's own word can tell beside a camera called "Front Door".
+_CONTACT_WORDS = _OPENING_WORDS | {"contact", "kontakt", "lock", "opener", "reed", "sensor"}
+#: German compounds count by their ending ("Haustür"), but not "Temperatur" or "Architektur".
+_GERMAN_OPENING = re.compile(r"(fenster|(?<![ak])tue?r|schloss|garagentor|hoftor)$")
+_SEEN_WORDS = frozenset((*FRIGATE_LABELS, "animal", "motion", "movement", "occupancy", "presence"))
 
 #: How long after its start Home Assistant's devices still report in.
 RESTART_SETTLES = timedelta(minutes=5)
 MANY_AT_ONCE = 20
+
+_CAMERA_MAKES = (
+    _CAMERA_SWITCHES
+    | _SEEN_WORDS
+    | {"visitor", "doorbell", "privacy", "transcription", "status", "siren", "recording", "record"}
+)
 
 MAX_PER_NAME = 5
 MAX_SUMMARY_LINES = 25
@@ -155,8 +160,8 @@ class EntityRef:
 
 
 class Index(dict[str, EntityRef]):
-    """Every entity by its id. ``hidden``: what tells of a door, a lock or the alarm and is missing
-    here only because their name begins like an excluded camera's."""
+    """Every entity by its id. ``hidden``: the doors, windows and locks missing here, because
+    exactly their name is excluded or nothing tells them from an excluded camera's things."""
 
     hidden: tuple[EntityRef, ...] = ()
     #: About when Home Assistant started: nothing in it has changed before.
@@ -198,25 +203,60 @@ def _slug(text: str) -> str:
     return "_".join(normalise(text))
 
 
+def _starts_with_camera(text: str, excluded: list[str] | tuple[str, ...]) -> bool:
+    """Is *text*, in entity-id form, or does it start with, an excluded camera's name?"""
+    said = _slug(text)
+    return any((c := _slug(cam)) and (said == c or said.startswith(c + "_")) for cam in excluded)
+
+
 def excluded_by_camera(entity_id: str, excluded: list[str] | tuple[str, ...]) -> bool:
     """D19: an entity whose object id is, or starts with, an excluded camera's name.
 
     Both sides are slugified: Frigate allows ``-`` in a camera name and Home Assistant turns
     it into ``_`` in the entity id (``front-door`` makes ``camera.front_door``).
     """
-    obj = _slug(_object_id(entity_id))
-    for cam in excluded:
-        c = _slug(cam)
-        if c and (obj == c or obj.startswith(c + "_")):
-            return True
-    return False
+    return _starts_with_camera(_object_id(entity_id), excluded)
 
 
-def _has_run(hay: list[str], needle: list[str]) -> bool:
-    n = len(needle)
-    if n == 0 or n > len(hay):
+def door_beside_camera(
+    ref: EntityRef, excluded: list[str] | tuple[str, ...], cameras: set[str]
+) -> bool:
+    """Does a door, window or lock stay visible although an excluded camera's name begins its own?
+
+    "Front Door Lock" is not the camera "Front Door", and hiding it would make an open door go
+    unsaid. *cameras* are Home Assistant's own (``camera.<name>``): a thing called exactly like
+    an exclusion that is none of them was excluded by its own name and stays hidden. A contact
+    without a type or a switch needs a word of its own, as a camera's things carry "door" too.
+    """
+    obj = _slug(_object_id(ref.entity_id))
+    fits = [c for cam in excluded if (c := _slug(cam)) and (obj == c or obj.startswith(c + "_"))]
+    if is_shade(ref) or (obj in fits and obj not in cameras):
         return False
-    return any(hay[i : i + n] == needle for i in range(len(hay) - n + 1))
+    if is_position_entity(ref):
+        return True
+    if not (is_opener_switch(ref) or _untyped_contact(ref.domain, ref.device_class)):
+        return False
+    camera = max(fits, key=len, default="")
+    own = set(obj[len(camera) :].split("_")) | (
+        set(normalise(fold(ref.name))) - set(camera.split("_"))
+    )
+    says = bool(own & _CONTACT_WORDS) or any(map(_GERMAN_OPENING.search, own))
+    return says and not own & _SEEN_WORDS
+
+
+def _made_by_a_camera(ref: EntityRef) -> bool:
+    """A "Front Door visitor" or "Front Door privacy mode": no door is lost with it."""
+    if is_position_entity(ref):
+        return False
+    return bool(set(_slug(_object_id(ref.entity_id)).split("_")) & _CAMERA_MAKES)
+
+
+def for_commands(
+    index: dict[str, EntityRef], excluded: list[str] | tuple[str, ...]
+) -> dict[str, EntityRef]:
+    """What a command may mean: the doors that stay visible beside an excluded camera are for
+    answers only."""
+    return {eid: ref for eid, ref in index.items() if not excluded_by_camera(eid, excluded)}
 
 
 def positions(words: list[str], run: list[str]) -> set[int]:
@@ -230,17 +270,29 @@ def positions(words: list[str], run: list[str]) -> set[int]:
     }
 
 
-def row_hidden(row: dict, excluded: list[str] | tuple[str, ...]) -> bool:
-    """D19: does a logbook/history row name an excluded camera in any field?"""
+def row_hidden(
+    row: dict, excluded: list[str] | tuple[str, ...], index: dict[str, EntityRef] | None = None
+) -> bool:
+    """D19: does a logbook/history row name an excluded camera in any field?
+
+    A door, window or lock of *index* keeps every change of its state: that says nothing of a
+    camera, and one missing change would leave a wrong last state. Its messages are checked.
+    """
     if not excluded:
         return False
-    for key in ("entity_id", "context_entity_id"):
+    eid = row.get("entity_id")
+    ref = (index or {}).get(eid) if isinstance(eid, str) else None
+    door = ref is not None and tells_of_a_door(ref) and not is_shade(ref)
+    if door and isinstance(row.get("state"), str):
+        return False
+    for key in ("context_entity_id",) if door else ("entity_id", "context_entity_id"):
         v = row.get(key)
         if isinstance(v, str) and excluded_by_camera(v, excluded):
             return True
-    keys = ("name", "message", "context_entity_id_name", "context_message")
+    keys = ("message", "context_entity_id_name", "context_message")
+    keys = keys if door else ("name", *keys)
     said = [normalise(v) for key in keys if isinstance(v := row.get(key), str)]
-    return any(_has_run(words, needle) for needle in map(normalise, excluded) for words in said)
+    return any(positions(words, cam) for cam in map(normalise, excluded) for words in said)
 
 
 def _started(states: list) -> datetime | None:
@@ -329,27 +381,39 @@ def build_index(states: list, excluded: list[str] | tuple[str, ...] = ()) -> Ind
     nothing needs them in memory.
     """
     raw: dict[str, tuple[str, str | None, frozenset[str]]] = {}
+    cameras: set[str] = set()
     for s in states:
         if not isinstance(s, dict):
             continue
         eid = s.get("entity_id")
         if not isinstance(eid, str) or "." not in eid:
             continue
+        if eid.startswith("camera."):
+            cameras.add(_slug(_object_id(eid)))
         attrs = s.get("attributes") if isinstance(s.get("attributes"), dict) else {}
         name = attrs.get("friendly_name")
         dc = attrs.get("device_class")
+        # An entity id renamed in Home Assistant: what a camera sees still carries its name.
+        # Only for what a camera makes, never a door, lock or window.
+        seen = eid.startswith("camera.") or (
+            eid.startswith("binary_sensor.") and dc in ("motion", "occupancy", "presence")
+        )
+        if seen and isinstance(name, str) and _starts_with_camera(name, excluded):
+            continue
         name = name if isinstance(name, str) and name.strip() else _object_id(eid).replace("_", " ")
         dc = dc if isinstance(dc, str) else None
         handle = _handle_class(eid, name, dc, s.get("state"), attrs)
         raw[eid] = (name, handle or dc, _options(attrs) if handle else frozenset())
     index = Index()
+    by_name = {_slug(c) for c in excluded} - cameras  # excluded, but no camera's name
     hidden: list[EntityRef] = []
     for eid, (name, dc, options) in raw.items():
         ref = EntityRef(eid, name, _domain(eid), dc, _rank(eid, name, _domain(eid), dc), options)
-        if not excluded_by_camera(eid, excluded):
+        if not excluded_by_camera(eid, excluded) or door_beside_camera(ref, excluded, cameras):
             index[eid] = ref
-        elif tells_of_a_door(ref):
-            hidden.append(ref)
+        elif tells_of_a_door(ref) and not is_shade(ref):
+            if _slug(_object_id(eid)) in by_name or not _made_by_a_camera(ref):
+                hidden.append(ref)
     index.hidden = tuple(hidden)
     index.started = _started(states)
     return index
@@ -361,7 +425,10 @@ def _untyped_contact(domain: str, dc: str | None) -> bool:
 
 def _named_contact(name: str, entity_id: str, domain: str, dc: str | None) -> bool:
     """A sensor without a type whose name says door, window, garage or gate."""
-    return _untyped_contact(domain, dc) and has_any_word(name, entity_id, _OPENING_WORDS)
+    return _untyped_contact(domain, dc) and (
+        has_any_word(name, entity_id, _OPENING_WORDS)
+        or any(map(_GERMAN_OPENING.search, _tokens(fold(name), fold(entity_id))))
+    )
 
 
 def _rank(entity_id: str, name: str, domain: str, dc: str | None) -> int:
@@ -394,7 +461,7 @@ def is_position_entity(ref: EntityRef) -> bool:
     return (
         ref.domain in ("lock", "alarm_control_panel", "cover")
         or (ref.domain == "binary_sensor" and ref.device_class in _POSITION_CLASSES)
-        or _is_handle(ref)
+        or is_handle(ref)
     )
 
 
@@ -418,12 +485,12 @@ def is_active(state: str) -> bool:
 def is_open(ref: EntityRef, state: str) -> bool:
     """:func:`is_active` for one thing. A window handle is open unless it says that it is closed:
     each maker has its own words for the rest."""
-    if _is_handle(ref):
+    if is_handle(ref):
         return _word(state) not in _CLOSED_WORDS | _LOCKED_WORDS and not is_uncertain(state)
     return is_active(state)
 
 
-def _is_handle(ref: EntityRef) -> bool:
+def is_handle(ref: EntityRef) -> bool:
     return ref.domain == "sensor" and ref.device_class in _HANDLE_CLASSES
 
 
@@ -431,7 +498,7 @@ def is_free_text(ref: EntityRef, state: object) -> bool:
     """A sensor taken for a handle by what it said once says something else at another time. That
     could be anything, also the title of a program, so it is not told."""
     known = _POSITION_WORDS | _LOCKED_WORDS | _TILTED | _UNCERTAIN_STATES | ref.options
-    return _is_handle(ref) and (not isinstance(state, str) or _word(state) not in known)
+    return is_handle(ref) and (not isinstance(state, str) or _word(state) not in known)
 
 
 def is_uncertain(state: str) -> bool:
@@ -447,28 +514,8 @@ def is_lock(ref: EntityRef) -> bool:
     return ref.domain == "lock" or (ref.domain == "binary_sensor" and ref.device_class == "lock")
 
 
-def _is_door(ref: EntityRef) -> bool:
-    """A lock, or something that reports a door, garage or gate by its type or its name.
-
-    A cover without a type counts too: a blind too many is better than a garage door missed.
-    """
-    if is_lock(ref) or (ref.domain == "cover" and ref.device_class is None):
-        return True
-    if ref.device_class in ("door", "garage_door", "opening", "garage", "gate"):
-        return tells_of_a_door(ref)
-    return tells_of_a_door(ref) and has_any_word(
-        ref.name, ref.entity_id, _DOOR_WORDS | _GARAGE_WORDS
-    )
-
-
-def _is_window(ref: EntityRef) -> bool:
-    if ref.device_class == "window":
-        return True
-    return tells_of_a_door(ref) and has_any_word(ref.name, ref.entity_id, _WINDOW_WORDS)
-
-
-def is_window(ref: EntityRef) -> bool:
-    return _is_window(ref) and not is_shade(ref)
+def has_window_word(ref: EntityRef) -> bool:
+    return bool(_WINDOW_IN_NAME.search(f"{ref.name} {ref.entity_id}"))
 
 
 def may_be_a_window(ref: EntityRef) -> bool:
@@ -483,7 +530,7 @@ def may_be_a_window(ref: EntityRef) -> bool:
     text = f"{ref.name} {ref.entity_id}"
     if _is_shutter(ref):
         return False
-    if _WINDOW_IN_NAME.search(text):  # "Garage Fenster", "Dachfenster", "Velux"
+    if has_window_word(ref):  # "Garage Fenster", "Dachfenster", "Velux"
         return tells_of_a_door(ref) or untyped
     if ref.device_class in ("garage_door", "garage", "gate"):
         return False
@@ -491,7 +538,7 @@ def may_be_a_window(ref: EntityRef) -> bool:
     # A letter box or a fridge with one is neither door nor window.
     if ref.device_class == "door" and (_WAY_IN.search(text) or _MACHINE_IN_NAME.search(text)):
         return False
-    if has_any_word(ref.name, ref.entity_id, _DOOR_WORDS | _GARAGE_WORDS):
+    if has_any_word(ref.name, ref.entity_id, _DOOR_OR_GATE):
         return False
     if untyped:
         named = _OPENING_IN_NAME.search(text) or _HANDLE_IN_NAME.search(text)
@@ -518,18 +565,16 @@ def is_open_door(ref: EntityRef, state: str) -> bool:
         return False
     if ref.domain == "cover" and ref.device_class is None and not has_word(ref.name, ref.entity_id):
         return False  # most likely a blind
+    if is_lock(ref) or is_shade(ref) or ref.domain == "alarm_control_panel":
+        return False
     return (
         is_open(ref, state)
-        and _is_door(ref)
-        and not (is_lock(ref) or is_shade(ref) or is_window(ref) or may_be_a_window(ref))
+        and tells_of_a_door(ref)
+        and not (ref.device_class == "window" or has_window_word(ref) or may_be_a_window(ref))
     )
 
 
-def asks_for_windows(asked: list[str]) -> bool:
-    return any(said and said <= _WINDOW_WORDS for said in (set(_said(name)) for name in asked))
-
-
-def _locks_first(ref: EntityRef) -> tuple[bool, str]:
+def locks_first(ref: EntityRef) -> tuple[bool, str]:
     return (not (is_lock(ref) or ref.domain == "alarm_control_panel"), ref.entity_id)
 
 
@@ -571,90 +616,42 @@ def security_set(index: dict[str, EntityRef]) -> list[EntityRef]:
                 openers.append(ref)
         elif _named_contact(ref.name, ref.entity_id, ref.domain, ref.device_class):
             openers.append(ref)
-    pos.sort(key=_locks_first)
+    pos.sort(key=locks_first)
     openers.sort(key=lambda r: r.entity_id)
     return pos + openers
 
 
 def resolve(
-    names: list[str], index: dict[str, EntityRef], *, limit: int | None = MAX_PER_NAME
+    names: list[str],
+    index: dict[str, EntityRef],
+    *,
+    fold_text: bool = False,
+    limit: int | None = MAX_PER_NAME,
 ) -> dict[str, list[EntityRef]]:
     """Match each name to at most five entities (D2), or ``limit``; ``None`` is all of them.
 
     A query matches when every token of it is among the entity's tokens (friendly name
     tokens plus object-id tokens), or when it is exactly the entity id. Order: exact name
     or id first, then rank (0 first), then fewer extra tokens, then entity id.
+    ``fold_text=True`` folds both sides first (:func:`fold`), for questions; commands do not.
     """
+    said = fold if fold_text else str
     out: dict[str, list[EntityRef]] = {}
     for name in names:
-        q = normalise(name)
+        q = normalise(said(name or ""))
         q_id = (name or "").strip().lower()
         hits: list[tuple[tuple, EntityRef]] = []
         if q:
             for ref in index.values():
-                toks = _tokens(ref.name, ref.entity_id)
+                toks = _tokens(said(ref.name), said(ref.entity_id))
                 exact_id = ref.entity_id.lower() == q_id
                 if not exact_id and not set(q) <= toks:
                     continue
-                exact = exact_id or normalise(ref.name) == q
+                exact = exact_id or normalise(said(ref.name)) == q
                 hits.append(((0 if exact else 1, ref.rank, len(toks - set(q)), ref.entity_id), ref))
         hits.sort(key=lambda h: h[0])
         out[name] = [h[1] for h in hits[:limit]]
     return out
-
-
-def _said(name: str) -> list[str]:
-    return [w for w in normalise(name) if w not in _QUESTION_FILLER]
-
-
-def asks_for_all(asked: list[str]) -> bool:
-    """A question about the doors, windows or locks of the house, not about one of them: "doors",
-    "front doors", or several doors at once, as a model asks to find out if all is locked up."""
-    phrases = [set(_said(name)) for name in asked]
-    if any(said and (said <= _KIND_WORDS or said & _SINGULAR.keys()) for said in phrases):
-        return True
-    return sum(bool(said & (_KIND_WORDS | _GARAGE_WORDS)) for said in phrases) > 1
-
-
-def asks_of_an_opening(name: str) -> bool:
-    """Does it name a door, window, lock, garage, gate, the alarm or the whole house?"""
-    return bool(set(_said(name)) & (_KIND_WORDS | _GARAGE_WORDS | _HOUSE_WORDS))
-
-
-def for_question(name: str, index: dict[str, EntityRef]) -> list[EntityRef]:
-    """Everything a *question* about *name* may mean, not capped (commands use ``resolve``).
-
-    What reports a position (lock, door, cover, alarm) comes first, locks before the rest: a
-    camera called "Front Door" brings a dozen entities of that name, and they must not crowd
-    out the lock. "Locks", "doors" and "windows" mean every one of them, whatever it is called.
-    """
-    hits = resolve([name], index, limit=None)[name]
-    said = _said(name)
-    kinds = [
-        kind
-        for words, kind in (
-            (_LOCK_WORDS, is_lock),
-            (_DOOR_WORDS, _is_door),
-            (_WINDOW_WORDS, _is_window),
-        )
-        if words & set(said)
-    ]
-    if said and set(said) <= _KIND_WORDS:
-        hits += [r for r in index.values() if any(kind(r) for kind in kinds)]
-    else:
-        # "the front door", "front doors"
-        query = " ".join(_SINGULAR.get(w, w) for w in said)
-        if query != " ".join(normalise(name)):
-            hits += resolve([query], index, limit=None)[query]
-        # A lock called "Front door" is the "front door lock" too, and a cover called "Garage"
-        # is one of the "garage doors".
-        place = " ".join(_SINGULAR.get(w, w) for w in said if w not in _KIND_WORDS)
-        if kinds and place:
-            of_kind = {k: r for k, r in index.items() if any(kind(r) for kind in kinds)}
-            hits += resolve([place], of_kind, limit=None)[place]
-    hits = list(dict.fromkeys(hits))
-    reporting = sorted((r for r in hits if is_position_entity(r)), key=_locks_first)
-    return reporting + [r for r in hits if not is_position_entity(r)]
 
 
 def kind_of(ref: EntityRef) -> str:
@@ -705,9 +702,9 @@ def phrase(domain: str, device_class: str | None, state: str, *, change: bool = 
                 if change:
                     return "became wet" if on else "dry again"
                 return "wet" if on else "dry"
-        elif dc in ("smoke", "gas"):
+        elif dc in ("smoke", "gas", "carbon_monoxide"):
             if on or off:
-                return f"{dc} detected" if on else "clear"
+                return f"{dc.replace('_', ' ')} detected" if on else "clear"
         elif dc == "safety":
             if on or off:
                 return "unsafe" if on else "safe"

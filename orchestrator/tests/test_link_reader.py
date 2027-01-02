@@ -9,6 +9,7 @@ import logging
 import pathlib
 from datetime import date
 
+import logging_config
 import pytest
 from services.outbound_signal_fetch import OutboundURLBlocked
 from services.outbound_signal_fetch import PageFetch
@@ -151,3 +152,35 @@ def test_page_text_never_logged(monkeypatch, caplog):
     with caplog.at_level(logging.DEBUG):
         link_reader.read("https://example.org/a")
     assert "refrigerant" not in caplog.text and "Heat pumps" not in caplog.text
+
+
+def test_stop_at_reaches_the_fetch_and_private_link_is_the_reason(monkeypatch):
+    got_kwargs: dict = {}
+
+    def fake(url, **kwargs):
+        got_kwargs.update(kwargs)
+        return PageFetch(0, "", {}, b"", "private_link")
+
+    monkeypatch.setattr(link_reader, "fetch_page", fake)
+
+    def stop(url):
+        return True
+
+    got = link_reader.read("https://example.org/a", stop_at=stop)
+    assert (got.state, got.reason) == ("not_read", "private_link")
+    assert got_kwargs["stop_at"] is stop
+
+
+def test_an_empty_page_leaves_no_record_with_its_address(monkeypatch, caplog):
+    logging_config.configure_logging()
+    root = logging.getLogger()
+    root.addHandler(caplog.handler)  # configure_logging() replaced the root's handlers
+    _serve(
+        monkeypatch,
+        fetch=PageFetch(200, "https://secret.example/x", {"content-type": "text/html"}, b""),
+    )
+    with caplog.at_level(logging.DEBUG):
+        got = link_reader.read("https://secret.example/x")
+    assert got.state == "not_read"
+    root.removeHandler(caplog.handler)
+    assert not [r for r in caplog.records if "secret.example" in r.getMessage()]

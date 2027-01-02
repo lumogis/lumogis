@@ -35,9 +35,9 @@ describe("whoSeesIt", () => {
     expect(whoSeesIt(doc())).toBe("Only you");
   });
 
-  it("says Shared with the household for an owner's shared and a member's shared row", () => {
-    expect(whoSeesIt(doc({ share_status: "shared", is_owner: true }))).toBe("Shared with the household");
-    expect(whoSeesIt(doc({ scope: "shared" }))).toBe("Shared with the household");
+  it("says Family for an owner's shared and a member's shared row", () => {
+    expect(whoSeesIt(doc({ share_status: "shared", is_owner: true }))).toBe("Family");
+    expect(whoSeesIt(doc({ scope: "shared" }))).toBe("Family");
   });
 
   it("keeps the in-flight share words", () => {
@@ -79,5 +79,14 @@ describe("docIsShared", () => {
     expect(docIsShared(doc({ share_status: "partial" }))).toBe(true);
     expect(docIsShared(doc({ scope: "shared" }))).toBe(true);
     expect(docIsShared(doc({ share_status: "sharing" }))).toBe(false);
+  });
+});
+
+describe("whoSeesIt for the family folder (LUM-893)", () => {
+  it("says In the family folder for a document the folder shares", () => {
+    expect(whoSeesIt(doc({ share_status: "shared", in_family_folder: true }))).toBe(
+      "In the family folder",
+    );
+    expect(whoSeesIt(doc({ scope: "shared", in_family_folder: true }))).toBe("In the family folder");
   });
 });

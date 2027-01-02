@@ -100,26 +100,28 @@ def _models(monkeypatch, models: dict, tasks: dict):
     monkeypatch.setattr(config, "_dynamic_ollama_models", lambda: {})
 
 
-_LLAMA = {"adapter": "openai", "model": "llama3.2:3b", "base_url": "http://ollama:11434/v1"}
+_GEMMA = {"adapter": "openai", "model": "gemma4:12b-it-qat", "base_url": "http://ollama:11434/v1"}
 
 
 def test_require_local_model_allows_on_box(monkeypatch):
-    _models(monkeypatch, {"llama": _LLAMA}, {"email_classify": ["llama"]})
-    assert ec.require_local_model("u1", task="email_classify") == "llama"
+    _models(monkeypatch, {"gemma-standard": _GEMMA}, {"email_classify": ["gemma-standard"]})
+    assert ec.require_local_model("u1", task="email_classify") == "gemma-standard"
 
 
 def test_require_local_model_blocks_cloud(monkeypatch):
     # A cloud model listed for an email task is skipped (not_on_box); the on-box
     # code default then serves. The cloud model is never returned.
     cloud = {"adapter": "anthropic", "model": "claude", "api_key_env": "ANTHROPIC_API_KEY"}
-    _models(monkeypatch, {"llama": _LLAMA, "claude": cloud}, {"email_classify": ["claude"]})
-    assert ec.require_local_model("u1", task="email_classify") == "llama"
+    _models(
+        monkeypatch, {"gemma-standard": _GEMMA, "claude": cloud}, {"email_classify": ["claude"]}
+    )
+    assert ec.require_local_model("u1", task="email_classify") == "gemma-standard"
 
 
 def test_require_local_model_blocks_cloud_default(monkeypatch):
     # The email boundary also refuses an off-box CODE DEFAULT (today's rule).
     cloud = {"adapter": "anthropic", "model": "claude", "api_key_env": "ANTHROPIC_API_KEY"}
-    _models(monkeypatch, {"llama": cloud}, {})
+    _models(monkeypatch, {"gemma-standard": cloud}, {})
     assert ec.require_local_model("u1", task="email_classify") is None
 
 
@@ -131,14 +133,18 @@ def test_require_local_model_blocks_remote_ollama(monkeypatch):
         "model": "x",
         "base_url": "http://ollama.example.com:11434/v1",
     }
-    _models(monkeypatch, {"llama": remote}, {})
+    _models(monkeypatch, {"gemma-standard": remote}, {})
     monkeypatch.setattr("services.outbound_http_url._resolved_ips", lambda host: ["93.184.216.34"])
     assert ec.require_local_model("u1", task="email_classify") is None
 
 
 def test_require_local_model_allowlist_overrides(monkeypatch):
     lan = {"adapter": "openai", "model": "x", "base_url": "http://gpu.lan:11434/ollama/v1"}
-    _models(monkeypatch, {"llama": _LLAMA, "ollama-lan": lan}, {"email_classify": ["ollama-lan"]})
+    _models(
+        monkeypatch,
+        {"gemma-standard": _GEMMA, "ollama-lan": lan},
+        {"email_classify": ["ollama-lan"]},
+    )
     monkeypatch.setenv("EMAIL_LLM_ALLOWLIST", "gpu.lan")
     assert ec.require_local_model("u1", task="email_classify") == "ollama-lan"
 

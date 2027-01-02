@@ -7,6 +7,7 @@ from __future__ import annotations
 import io
 import wave
 
+from ports.text_to_speech import AudioFormat
 from ports.text_to_speech import SpokenAudio
 
 
@@ -29,7 +30,7 @@ class FakeTextToSpeechAdapter:
     def ping(self) -> bool:
         return True
 
-    def speak(self, text: str, *, user_id: str) -> SpokenAudio:
-        _ = user_id
+    def speak(self, text: str, *, user_id: str, audio_format: AudioFormat = "mp3") -> SpokenAudio:
+        _ = user_id, audio_format  # always a silent WAV
         self.last_text_len = len(text)
         return SpokenAudio(_silent_wav(), "audio/wav")

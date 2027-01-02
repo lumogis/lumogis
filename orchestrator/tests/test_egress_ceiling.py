@@ -245,6 +245,13 @@ def test_ceiling_includes_tts_host(ceiling_env, monkeypatch):
     assert "lumogis-stt" in ceiling and "10.0.0.9" in ceiling
 
 
+def test_ceiling_includes_the_text_cleaner_when_set(ceiling_env, monkeypatch):
+    monkeypatch.delenv("TEXT_CLEANER_URL", raising=False)
+    assert "lumogis-cleaner" not in eg.build_allowlist(user_id=None, for_ceiling=True)
+    monkeypatch.setenv("TEXT_CLEANER_URL", "http://lumogis-cleaner:8002")
+    assert "lumogis-cleaner" in eg.build_allowlist(user_id=None, for_ceiling=True)
+
+
 def test_ceiling_excludes_cloud_when_local_only(ceiling_env):
     ceiling = eg.build_allowlist(user_id=None, for_ceiling=True)
     assert "api.anthropic.com" not in ceiling

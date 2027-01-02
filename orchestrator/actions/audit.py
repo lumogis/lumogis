@@ -17,8 +17,10 @@ from typing import Optional
 
 import structlog
 from models.actions import AuditEntry
+from services.audit_taxonomy import SPEAKER_DEVICE_SWITCHED
 from services.audit_taxonomy import action_names_for_event_type
 from services.audit_taxonomy import apply_predicate_to_sql
+from services.speaker import SPEAKER_USER_ID
 
 import config
 
@@ -111,9 +113,14 @@ def _audit_filter_conditions(
     after: Optional[datetime] = None,
     before: Optional[datetime] = None,
     exclude_actions: tuple[str, ...] = (),
+    household: bool = False,
 ) -> tuple[list[str], list]:
     conditions = ["user_id = %s"]
     params: list = [user_id]
+    if household:
+        # LUM-1214: plus what the speakers switched, which every member sees.
+        conditions = ["(user_id = %s OR (user_id = %s AND action_name = %s))"]
+        params += [SPEAKER_USER_ID, SPEAKER_DEVICE_SWITCHED]
 
     if connector:
         conditions.append("connector = %s")
@@ -151,12 +158,13 @@ def get_audit(
     limit: int = 50,
     offset: int = 0,
     exclude_actions: tuple[str, ...] = (),
+    household: bool = False,
 ) -> list[dict]:
     """Fetch recent audit log entries with optional filters and pagination.
 
     Phase 3: ``user_id`` is keyword-only and required. The audit log is
     a per-user record; never bulk-return everyone's actions because a
-    caller forgot to scope.
+    caller forgot to scope. ``household=True`` adds the speakers' switch rows.
     """
     if not isinstance(user_id, str) or not user_id:
         raise TypeError("get_audit: user_id (keyword-only) is required")
@@ -169,6 +177,7 @@ def get_audit(
         after=after,
         before=before,
         exclude_actions=exclude_actions,
+        household=household,
     )
     if event_type and not conditions:
         return []
@@ -200,6 +209,7 @@ def get_audit_after_id(
     after_id: int = 0,
     limit: int = 50,
     exclude_actions: tuple[str, ...] = (),
+    household: bool = False,
 ) -> list[dict]:
     """Fetch audit rows with ``id > after_id``, ascending, for live-tail polling."""
     if not isinstance(user_id, str) or not user_id:
@@ -213,6 +223,7 @@ def get_audit_after_id(
         after=after,
         before=before,
         exclude_actions=exclude_actions,
+        household=household,
     )
     if event_type and not conditions:
         return []
@@ -244,6 +255,7 @@ def count_audit(
     *,
     user_id: str,
     exclude_actions: tuple[str, ...] = (),
+    household: bool = False,
 ) -> int:
     """Count audit rows matching the same filters as :func:`get_audit`."""
     if not isinstance(user_id, str) or not user_id:
@@ -257,6 +269,7 @@ def count_audit(
         after=after,
         before=before,
         exclude_actions=exclude_actions,
+        household=household,
     )
     if event_type and not conditions:
         return 0

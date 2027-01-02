@@ -8,6 +8,7 @@ pinned on str keys would fail here, mirroring email_imap_source.py:117.
 
 from __future__ import annotations
 
+import logging
 from contextlib import contextmanager
 
 import pytest
@@ -108,3 +109,15 @@ def test_probe_runs_inside_egress_scope_and_logs_out(monkeypatch):
     assert result.ok is True and result.message_count == 42
     assert scoped["entered"] is True  # egress-scoped
     assert client.logged_out is True
+
+
+def test_a_failed_folder_status_leaves_the_server_words_out_of_the_log(caplog):
+    class _Talks(_FakeProbeClient):
+        def folder_status(self, folder, keys):
+            raise RuntimeError("SENTINEL-server-words")
+
+    with caplog.at_level(logging.DEBUG):
+        result = it._probe_client(_Talks())
+    assert result.ok is True and result.message_count is None
+    assert "folder_status_failed type=RuntimeError" in caplog.text
+    assert "SENTINEL" not in caplog.text

@@ -58,6 +58,7 @@ function house(configured: boolean) {
       updated_by: null,
     },
     frigate: FRIGATE_OFF,
+    speech: { enabled: false, state: null, assistant: null, language: null },
   };
 }
 

@@ -263,6 +263,14 @@ run env RESTORE_SKIP_QUIESCE=1 bash "$RESTORE" 20261120-100000 --reset-schema --
 expect_rc 2; expect_err "a backup is running"; no_psql; not_called "pg_restore --clean"
 exec 8>&-
 
+# U16b the lock file cannot be opened: refused too, and not blamed on a running backup
+new_case u16b
+mksnap 20261120-100000
+mkdir "$BACKUP_DIR/.backup.lock"
+restore 20261120-100000 --reset-schema --yes
+expect_rc 2; expect_err "the backup lock cannot be taken"; no_psql; not_called "pg_restore --clean"
+if grep -qF "a backup is running" "$work/err"; then fail "says a backup is running"; fi
+
 # U17 verify.sh keeps its messages (the moved dump check, second caller)
 for variant in empty-dump:"postgres.dump missing or empty" \
   dump_bad:"pg_restore --list failed on postgres.dump" \

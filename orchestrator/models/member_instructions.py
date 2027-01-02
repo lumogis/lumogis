@@ -25,8 +25,10 @@ class MemberInstructionsLimits(BaseModel):
 class MemberInstructionsResponse(BaseModel):
     about_you: str
     answer_style: str
-    enabled: bool
-    active: bool  # enabled and at least one field non-blank
+    enabled: bool  # "Use these in my chats": the answer style
+    use_facts: bool  # "Use this in my chats": About you and the facts (LUM-1222)
+    notice_facts: bool  # offer facts noticed in my chats (LUM-1222)
+    active: bool  # something of the member's own or shared is really sent with a chat
     limits: MemberInstructionsLimits
     updated_at: datetime | None  # None until first save
 
@@ -34,13 +36,19 @@ class MemberInstructionsResponse(BaseModel):
 class MemberInstructionsPut(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    about_you: str = Field(default="", max_length=MAX_CHARS)
-    answer_style: str = Field(default="", max_length=MAX_CHARS)
-    enabled: bool = True
+    # A field left out (or null) keeps the stored value, so the two settings pages can't
+    # overwrite each other (LUM-1222).
+    about_you: str | None = Field(default=None, max_length=MAX_CHARS)
+    answer_style: str | None = Field(default=None, max_length=MAX_CHARS)
+    enabled: bool | None = None
+    use_facts: bool | None = None
+    notice_facts: bool | None = None
 
     @field_validator("about_you", "answer_style")
     @classmethod
-    def _storable_text(cls, v: str) -> str:
+    def _storable_text(cls, v: str | None) -> str | None:
+        if v is None:
+            return v
         if "\x00" in v:
             raise ValueError("text must not contain NUL characters")
         try:

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import uuid
 from pathlib import Path
@@ -21,6 +22,7 @@ from services.document_names import list_name_sql
 from services.document_names import name_words
 from services.document_purge import DocumentNotFoundError
 from services.document_purge import purge_document
+from services.document_scope import visible_documents
 from services.entities import resolve_relation_source_id
 from services.memory_purge import PurgeResult
 from visibility import visible_filter
@@ -33,6 +35,10 @@ from services import users as users_service
 _log = logging.getLogger(__name__)
 
 _PATH_PREFIX_RE = re.compile(r"^(/home/|/data/|/app/)")
+
+
+_NO_TEXT_SENTENCE = "Lumogis found no text in this file."
+_HELD_BACK_SENTENCE = "Held back: it contains text that looks like instructions for an AI."
 
 
 class DocumentListUnavailable(Exception):
@@ -251,6 +257,7 @@ def _derive_status(
     chunk_count: int,
     inflight_paths: set[str],
     dead_by_path: dict[str, dict[str, Any]],
+    unread: dict[str, str] | None = None,
 ) -> tuple[DocumentStatus, str | None]:
     if file_path in inflight_paths:
         return DocumentStatus.indexing, None
@@ -261,8 +268,25 @@ def _derive_status(
         msg = _sanitize_error_message(dead.get("error")) or "Ingest failed"
         return DocumentStatus.failed, msg
     if chunk_count == 0:
-        return DocumentStatus.failed, None
+        # A sentence only where a note says why.
+        reason = (unread or {}).get(file_path)
+        sentences = {"blocked": _HELD_BACK_SENTENCE, "no_text": _NO_TEXT_SENTENCE}
+        return DocumentStatus.failed, sentences.get(reason)
     return DocumentStatus.indexed, None
+
+
+def _unread_reasons(user_id: str, rows: list[dict[str, Any]]) -> dict[str, str]:
+    """Why documents without any pieces have none; empty if that cannot be read."""
+    from services import unread_files
+
+    paths = [r["file_path"] for r in rows if not int(r.get("chunk_count") or 0)]
+    if not paths:
+        return {}
+    try:
+        return unread_files.reason_for(user_id, paths)
+    except Exception as exc:  # noqa: BLE001 - only the wording is lost
+        _log.warning("documents: reasons not read (%s)", type(exc).__name__)
+        return {}
 
 
 def _row_to_summary(
@@ -274,12 +298,14 @@ def _row_to_summary(
     shared_source_ids: set[int],
     inflight_share: dict[int, dict[str, Any]],
     layout: family_folder.Layout | None = None,
+    unread: dict[str, str] | None = None,
 ) -> DocumentSummary:
     status, error_message = _derive_status(
         file_path=row["file_path"],
         chunk_count=int(row.get("chunk_count") or 0),
         inflight_paths=inflight_paths,
         dead_by_path=dead_by_path,
+        unread=unread,
     )
     share_status, in_flight_share_job_id, is_owner = _derive_share_fields(
         row,
@@ -500,6 +526,7 @@ def list_document_page(
     shared_source_ids = _fetch_shared_source_ids(user.user_id)
     inflight_share = _fetch_inflight_share_jobs(user.user_id)
     layout = _family_layout() if rows else None
+    unread = _unread_reasons(user.user_id, rows)
 
     summaries = [
         _row_to_summary(
@@ -510,6 +537,7 @@ def list_document_page(
             shared_source_ids=shared_source_ids,
             inflight_share=inflight_share,
             layout=layout,
+            unread=unread,
         )
         for r in rows
     ]
@@ -617,6 +645,7 @@ def get_document(user: UserContext, document_id: int) -> DocumentDetail:
         chunk_count=int(row.get("chunk_count") or 0),
         inflight_paths=inflight_paths,
         dead_by_path=dead_by_path,
+        unread=_unread_reasons(user.user_id, [row]),
     )
     share_status, in_flight_share_job_id, is_owner = _derive_share_fields(
         row,
@@ -647,13 +676,35 @@ def get_document(user: UserContext, document_id: int) -> DocumentDetail:
         error_message=error_message,
         file_hash=row.get("file_hash"),
         entities=entities,
-        source_available=Path(file_path).is_file(),
+        source_available=_original_there(file_path),
         share_status=share_status,  # type: ignore[arg-type]
         in_flight_share_job_id=in_flight_share_job_id,
         is_owner=is_owner,
         shared_by=shared_by,
         in_family_folder=_in_family_folder(_family_layout(), file_path, share_status),
     )
+
+
+def _original_there(path: str) -> bool:
+    """Whether the document's own file can be read.
+
+    Stored paths hold no links, so a link at the file or at a folder above it was put there
+    later and could lead anywhere.
+    """
+    return os.path.isfile(path) and os.path.realpath(path) == path and os.access(path, os.R_OK)
+
+
+def original_file(user: UserContext, document_id: int) -> tuple[Path, str]:
+    """The file a document was read from, and the name to save it under."""
+    doc = visible_documents(user, [document_id]).get(document_id)
+    if doc is None:
+        raise DocumentNotFoundError(document_id)
+    # The answer starts before the file is opened, so a file that can't be read is refused here.
+    path = doc.file_path
+    if not _original_there(path):
+        raise SourceUnavailableError(path)
+    name = display_name_for({"display_name": doc.display_name, "file_path": path})
+    return Path(path), name
 
 
 def delete_document(user_id: str, document_id: int) -> PurgeResult:
@@ -679,7 +730,7 @@ def reingest_document(
         raise DocumentNotFoundError(document_id)
 
     file_path = row["file_path"]
-    if not Path(file_path).is_file():
+    if not _original_there(file_path):
         raise SourceUnavailableError(file_path)
 
     from services.batch_queue import enqueue

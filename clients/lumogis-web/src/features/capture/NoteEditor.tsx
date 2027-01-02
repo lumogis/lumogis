@@ -49,6 +49,7 @@ import { requestCaptureSync } from "../../pwa/useCaptureOutboxAutoSync";
 import { useOnlineStatus } from "../../pwa/useOnlineStatus";
 import { randomUuid } from "../../util/uuid";
 import { ChecklistEditor } from "./ChecklistEditor";
+import { LEAVE_UNSAVED, setMemoryOnly, trackStoring } from "./memoryOnlyNotes";
 import { checklistToText, isChecklistText, textToChecklist } from "./noteChecklist";
 import { NOTE_SURFACE_CLASS } from "./noteSummary";
 import { useNoteAutosave, type NoteEngine, type NoteEngineState } from "./noteAutosave";
@@ -178,6 +179,22 @@ export function NoteEditor({
   // A new note has no cached detail; asking to learn needs one to follow.
   const [learnAsked, setLearnAsked] = useState(false);
   const [memoryItems, setMemoryItems] = useState<MemoryItem[]>([]);
+  // Beside the state: Back can add one (a recording it keeps) and ask about it in the same call.
+  const memoryRef = useRef<MemoryItem[]>([]);
+  const updateMemory = useCallback((change: (items: MemoryItem[]) => MemoryItem[]): void => {
+    memoryRef.current = change(memoryRef.current);
+    setMemoryItems(memoryRef.current);
+  }, []);
+  // Photos and recordings on their way into storage: each may yet exist only here.
+  const storingRef = useRef(new Set<Promise<void>>());
+  const leavingRef = useRef(false);
+  const mountedRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const [actionError, setActionError] = useState<DescribedError | null>(null);
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [transcribingId, setTranscribingId] = useState<string | null>(null);
@@ -364,6 +381,29 @@ export function NoteEditor({
     return () => window.removeEventListener("beforeunload", warn);
   }, [state?.status, memoryOnly]);
 
+  // LUM-1191: sign-out asks too while such an item exists only here.
+  const holdsMemory = memoryItems.length > 0;
+  useEffect(() => {
+    if (!holdsMemory) return;
+    setMemoryOnly(init.localId, true);
+    return () => setMemoryOnly(init.localId, false);
+  }, [holdsMemory, init.localId]);
+
+  /** True when nothing would be lost, or the member says to lose it. */
+  const mayLoseMemory = async (): Promise<boolean> => {
+    // A second press while waiting here does nothing.
+    if (leavingRef.current) return false;
+    leavingRef.current = true;
+    try {
+      while (storingRef.current.size > 0) await Promise.all(storingRef.current);
+      // Left by another way while waiting: nothing to ask, and nowhere to go from here.
+      if (!mountedRef.current) return false;
+      return memoryRef.current.length === 0 || (await confirm({ ...LEAVE_UNSAVED }));
+    } finally {
+      leavingRef.current = false;
+    }
+  };
+
   // --- edits ----------------------------------------------------------------------------
   const apply = useCallback(
     (patch: Partial<NoteFields>): void => {
@@ -410,14 +450,18 @@ export function NoteEditor({
     const eng = engineRef.current;
     if (!eng) return;
     setMediaError(null);
-    try {
-      await eng.addAttachment(blob, kind, mime);
-    } catch (e) {
-      setMemoryItems((m) => [
+    const storing = eng.addAttachment(blob, kind, mime).catch((e: unknown) => {
+      updateMemory((m) => [
         ...m,
         { id: randomUuid(), blob, kind, mimeType: mime, reason: outboxErrorToMessage(e) },
       ]);
-    }
+      // At once, for a sign-out or navigation that waits for this; the effect above runs later.
+      if (mountedRef.current) setMemoryOnly(init.localId, true);
+    });
+    storingRef.current.add(storing);
+    trackStoring(storing);
+    await storing;
+    storingRef.current.delete(storing);
   };
 
   const onPhotos = (files: File[]): void => {
@@ -503,7 +547,7 @@ export function NoteEditor({
     const ext = m.mimeType.split("/")[1] ?? "bin";
     downloadBlob(m.blob, `${m.kind === "image" ? "photo" : "recording"}.${ext}`);
   };
-  const discardMemory = (m: MemoryItem): void => setMemoryItems((l) => l.filter((x) => x.id !== m.id));
+  const discardMemory = (m: MemoryItem): void => updateMemory((l) => l.filter((x) => x.id !== m.id));
 
   // --- leaving, deleting, discarding ----------------------------------------------------
   const goBack = async (): Promise<void> => {
@@ -516,6 +560,7 @@ export function NoteEditor({
       });
       await barRef.current.finish(keep);
     }
+    if (!(await mayLoseMemory())) return;
     await engineRef.current?.close("back");
     if (hasAppHistory()) navigate(-1);
     else navigate("/capture");
@@ -557,6 +602,8 @@ export function NoteEditor({
   };
 
   const saveAsNew = async (): Promise<void> => {
+    // The editor is replaced by the new note's, as if it were left.
+    if (!(await mayLoseMemory())) return;
     try {
       const id = await engineRef.current?.saveAsNew();
       if (id) cb.current.onForked(id);

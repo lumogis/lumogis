@@ -319,8 +319,14 @@ def test_list_route_pages_and_rejects_a_bad_cursor(client, monkeypatch):
         lambda user, *, limit, cursor=None, scope_filter=None: ([], "next|x"),
     )
     monkeypatch.setattr(conv, "list_pinned_conversations", lambda user: [])
+    monkeypatch.setattr(conv, "has_archived_conversations", lambda user: False)
     body = client.get("/api/v1/conversations?limit=5").json()
-    assert body == {"conversations": [], "next_cursor": "next|x", "pinned": []}
+    assert body == {
+        "conversations": [],
+        "next_cursor": "next|x",
+        "pinned": [],
+        "has_archived": False,
+    }
 
     def bad(user, *, limit, cursor=None, scope_filter=None):
         raise ValueError("invalid cursor")

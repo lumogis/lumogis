@@ -26,6 +26,7 @@ function view(over: Partial<SpeakerRequestView> = {}): SpeakerRequestView {
     kind: "action",
     state: "open",
     action_words: "turn on light.kitchen",
+    devices: [],
     utterance: "turn on the kitchen light",
     reason: "read_outside",
     speaker_label: "Kitchen",
@@ -102,6 +103,36 @@ describe("SpeakerRequestPage", () => {
     expect(calls.filter((c) => c.method === "POST").map((c) => c.path)).toEqual(["/api/v1/speaker-requests/r1/approve"]);
   });
 
+  it("lists every device the request would operate", async () => {
+    mount(() =>
+      jsonResponse(
+        200,
+        view({
+          devices: [
+            { name: "Desk lamp (light.desk)", change: "brightness to 50 percent" },
+            { name: "Ceiling light (light.ceiling)", change: "brightness to 50 percent" },
+          ],
+        }),
+      ),
+    );
+    const rows = await screen.findAllByRole("listitem");
+    expect(rows.map((r) => r.textContent)).toEqual([
+      "Desk lamp (light.desk): brightness to 50 percent",
+      "Ceiling light (light.ceiling): brightness to 50 percent",
+    ]);
+  });
+
+  it("shows the server's words instead of Done when only part was done", async () => {
+    const words = "Done: turned off light.desk. light.ceiling didn't work.";
+    mount((_path, method) => {
+      if (method === "POST") return jsonResponse(200, { done: true, partial: true, words });
+      return jsonResponse(200, view());
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "Do it" }));
+    expect(await screen.findByText(words)).toBeInTheDocument();
+    expect(screen.queryByText("Done.")).toBeNull();
+  });
+
   it("carries no result over to the next request's page", async () => {
     mount((path, method) => {
       if (method === "POST") return jsonResponse(200, { done: true, words: "Done." });
@@ -146,6 +177,24 @@ describe("SpeakerRequestPage", () => {
     });
     await userEvent.click(await screen.findByRole("button", { name: "Do it" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Someone else opened this.");
+  });
+
+  it("says it is off already when a step would have had to switch it on", async () => {
+    mount((_path, method) => {
+      if (method === "POST") return jsonResponse(409, { error: "is_off", words: "That's off already." });
+      return jsonResponse(200, view());
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "Do it" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("That's off already.");
+  });
+
+  it("says that the device went offline before the approval", async () => {
+    mount((_path, method) => {
+      if (method === "POST") return jsonResponse(409, { error: "offline", words: "That device is offline." });
+      return jsonResponse(200, view());
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "Do it" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("That device is offline.");
   });
 
   it("shows what became of a request that is no longer open, without buttons", async () => {

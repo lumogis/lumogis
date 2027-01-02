@@ -42,6 +42,7 @@ from models.context_injection import DocumentCitation
 from models.privacy_mode import OutboundUse
 from models.stream import StreamEvent
 from ports.text_cleaner import TextCleanerError
+from services.external_document_index import is_external_path
 from services.labels import Entry
 from services.labels import LabelBook
 from services.stay_home import is_health
@@ -478,6 +479,7 @@ class _Papers:
     health_allowed: bool
     saw_health: bool = False  # something judged was about health, while health may go
     _seen: dict[tuple, tuple[str | None, str]] = field(default_factory=dict)
+    _names: dict[str, str | None] = field(default_factory=dict)
     _chunks: dict[tuple, dict[int, str]] = field(default_factory=dict)  # passages read
 
     def reason(
@@ -504,7 +506,30 @@ class _Papers:
             if read is None:
                 return "unsure"
             text = read
-        return self.judge(text, name=PurePosixPath(path).name, head=head)
+        return self.judge(text, name=self.name(path) or "", head=head)
+
+    def name(self, path: str) -> str | None:
+        """The name the rules judge and the member is shown, or ``None`` when none is known."""
+        return self._name(path) or None
+
+    def _name(self, path: str) -> str | None:
+        """The document's own name; ``""`` for one without, ``None`` when it cannot be found out.
+
+        The path of a mail attachment or a Paperless document ends in a number; its name is in
+        the Library.
+        """
+        if not is_external_path(path):
+            return PurePosixPath(path).name
+        if path not in self._names:
+            from services.document_scope import visible_documents_by_path
+
+            try:
+                doc = visible_documents_by_path(self.user, [path]).get(path)
+                self._names[path] = doc and (doc.display_name or "").strip()
+            except Exception as exc:  # noqa: BLE001 - what cannot be looked at stays at home
+                _log.warning("cleaned_question: name not readable (%s)", type(exc).__name__)
+                self._names[path] = None
+        return self._names[path]
 
     def judge(self, text: str, *, name: str = "", head: str | None = None) -> str | None:
         """``stay_home_reason``, noting health that goes only because it is allowed now.
@@ -519,7 +544,10 @@ class _Papers:
         return reason
 
     def _look(self, path: str, scope: str, owner: str | None) -> tuple[str | None, str]:
-        if PurePosixPath(path.casefold()).suffix in _IMAGE_SUFFIXES:
+        name = self._name(path)
+        if name is None:
+            return "unsure", ""
+        if PurePosixPath(name.casefold()).suffix in _IMAGE_SUFFIXES:
             return "photo", ""
         try:
             label = routing.classify_paths([path], user_id=self.user.user_id).get(path)
@@ -558,9 +586,10 @@ class _Papers:
             return None
         for i, snippet in wanted:
             text = " ".join(found.get(i, "").split())
-            snippet = storable(snippet or "")
+            start = " ".join(storable(snippet or "").split()).rstrip("…").rstrip()
             # The snippet is the chunk's beginning, cut off with "…" when the chunk is longer.
-            if not text or " ".join(snippet.split()).rstrip("…").rstrip() not in text:
+            # Without one nobody can tell whether the chunk was changed: nothing fits every chunk.
+            if not text or not start or start not in text:
                 return None
         return "\n".join(found[i] for i in sorted({i for i, _snippet in wanted}))
 
@@ -724,7 +753,7 @@ def _extracts(
     room = MAX_EXTRACTS
     attached: set[str] = set()
 
-    def add(text: str, source: str, label: str, citation: DocumentCitation | None) -> None:
+    def add(text: str, source: str | None, label: str, citation: DocumentCitation | None) -> None:
         nonlocal room
         text = _cut(tidy(text), min(MAX_EXTRACT_EACH if citation else room, room))
         if text and len(parts) < MAX_EXTRACT_COUNT:
@@ -774,7 +803,7 @@ def _extracts(
         chunk = storable(hit.chunk_text)
         if hit.file_path in attached or not chunk.strip():
             continue
-        source = PurePosixPath(hit.file_path).name
+        source = papers.name(hit.file_path)
         reason = papers.reason(
             path=hit.file_path, scope=hit.scope, owner=hit.owner_user_id, text=chunk
         )
@@ -1319,6 +1348,7 @@ def prepare(user: UserContext, ask: Ask) -> Preview:
     else:
         if ask.temporary_id:
             with _lock:
+                _sweep()  # a chat past its time gives neither labels nor answers
                 kept = _temporary.get((user_id, ask.temporary_id))
                 for entry in kept.entries if kept else ():
                     book.add(entry)

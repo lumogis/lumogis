@@ -84,6 +84,8 @@ _SCOPED_TABLES: tuple[str, ...] = (
     "projects",  # LUM-1040
     "web_conversations",
     "web_messages",
+    "facts",  # LUM-1222
+    "fact_marks",
     "chat_attachments",  # LUM-1017: files and photos attached in a chat
     "web_message_ratings",  # LUM-1047: per-member answer ratings
     "captures",
@@ -107,6 +109,7 @@ _SCOPED_TABLES: tuple[str, ...] = (
     "entity_merges",  # LUM-965: undo records (user_id column only; JSONB copies re-keyed at undo)
     "entity_hidden",  # LUM-966: a member's Hide of another member's shared entry
     "entity_deletions",  # LUM-966: ids-only delete retry tombstones
+    "entity_map_places",  # where entries stand on the member's map
     # KG quality / review
     "review_queue",
     "review_decisions",
@@ -174,6 +177,8 @@ _SCOPED_TABLES: tuple[str, ...] = (
     "notification_user_settings",
     "privacy_user_settings",
     "member_instructions",
+    "reminders",  # LUM-1143
+    "browser_searches",  # LUM-1211
     # LUM-1111: speakers need sign-in, so a ``default`` row should not exist; listed because
     # every exported table is (a no-op remap costs nothing).
     "speaker_member_identity",
@@ -182,6 +187,8 @@ _SCOPED_TABLES: tuple[str, ...] = (
     # Purge tombstones + audit
     "purged_conversations",
     "purged_documents",
+    # Why a file became no document.
+    "unread_files",
     "action_log",
     "audit_log",
 )
@@ -210,6 +217,7 @@ _CLIENT_ID_COLUMN = {
 # ``test_l20`` checks that every table with such a unique key is covered.
 _ONE_PER_ACCOUNT = frozenset(
     {
+        "browser_searches",
         "connector_permissions",
         "edge_scores",
         "email_bounce",
@@ -217,6 +225,7 @@ _ONE_PER_ACCOUNT = frozenset(
         "email_classification_rule",
         "email_label_turned_down",
         "entity_hidden",
+        "entity_map_places",
         "entity_name_rules",
         "known_distinct_entity_pairs",
         "member_instructions",
@@ -228,6 +237,7 @@ _ONE_PER_ACCOUNT = frozenset(
         "routines",
         "signal_triage",
         "speaker_member_identity",
+        "unread_files",
         "user_connector_credentials",
         "web_message_ratings",
     }

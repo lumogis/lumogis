@@ -124,6 +124,9 @@ export function DeleteAccountSection(): JSX.Element {
                   Lumogis. This cannot be undone. Backups made before today keep a copy until they
                   are replaced.
                 </p>
+                <p className="m-0 mt-2" data-testid="delete-account-facts">
+                  The facts about you are deleted too, also the ones you shared with the household.
+                </p>
                 {user?.role === "admin" && (
                   <p className="m-0 mt-2" data-testid="delete-account-speakers">
                     If you made a speaker token, those speakers stop answering until another admin

@@ -35,7 +35,7 @@ import { SettingsHome } from "../../../src/features/settings/SettingsHome";
 function flags(over: Partial<MeShellState> = {}): MeShellState {
   return {
     email_connected: false, can_act: false, pending_approvals: 0, voice_available: false,
-    online_ai_allowed: false, knowledge_graph_on: false, web_search_available: false, feeds_on: false, paperless_on: false,
+    online_ai_allowed: false, knowledge_graph_on: false, web_search_available: false, calendar_on: false, feeds_on: false, paperless_on: false,
     mailbox_count: 0, account_label: null, ...over,
   };
 }

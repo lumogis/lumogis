@@ -64,10 +64,11 @@ export interface RecipientInputProps {
   placeholder: string;
   /** Optional extra classes for the wrapper. */
   className?: string;
+  disabled?: boolean;
 }
 
 export function RecipientInput(props: RecipientInputProps): JSX.Element {
-  const { suggest, value, onChange, label, placeholder, className } = props;
+  const { suggest, value, onChange, label, placeholder, className, disabled } = props;
   const listId = useId();
 
   const [suggestions, setSuggestions] = useState<RecipientSuggestion[]>([]);
@@ -78,7 +79,8 @@ export function RecipientInput(props: RecipientInputProps): JSX.Element {
   const abortRef = useRef<AbortController | null>(null);
 
   const segment = activeSegment(value);
-  const open = !dismissed && suggestions.length > 0 && segment.length >= MIN_QUERY_CHARS;
+  // The list items are not form controls, so a disabled fieldset doesn't stop a pick.
+  const open = !disabled && !dismissed && suggestions.length > 0 && segment.length >= MIN_QUERY_CHARS;
 
   useEffect(() => {
     if (segment.length < MIN_QUERY_CHARS || dismissed) {
@@ -150,6 +152,7 @@ export function RecipientInput(props: RecipientInputProps): JSX.Element {
         aria-label={label}
         placeholder={placeholder}
         value={value}
+        disabled={disabled}
         autoComplete="off"
         role="combobox"
         aria-expanded={open}

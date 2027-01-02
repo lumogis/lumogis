@@ -4,16 +4,20 @@
 
 from __future__ import annotations
 
+import logging
+
 from auth import UserContext
 from authz import require_user
 from fastapi import APIRouter
 from fastapi import Body
 from fastapi import Depends
 from fastapi import HTTPException
+from fastapi import Path as PathParam
 from fastapi import Query
 from fastapi import Request
 from fastapi import Response
 from fastapi import status
+from fastapi.responses import FileResponse
 from models.api_v1 import DocumentDeleteResponse
 from models.api_v1 import DocumentDetail
 from models.api_v1 import DocumentListResponse
@@ -21,6 +25,7 @@ from models.api_v1 import DocumentSearchResponse
 from models.api_v1 import ReingestQueuedResponse
 from models.api_v1 import ReingestRequest
 from models.api_v1 import ShareQueuedResponse
+from models.api_v1 import UnreadFileListResponse
 from services.document_purge import DocumentNotFoundError
 from services.document_search import DocumentSearchUnavailable
 from services.documents import DocumentListUnavailable
@@ -30,6 +35,9 @@ from services.projects import ProjectNotFound
 
 from services import document_search
 from services import documents as doc_svc
+from services import unread_files
+
+_log = logging.getLogger(__name__)
 
 router = APIRouter(
     prefix="/api/v1/documents",
@@ -117,6 +125,37 @@ def search_documents(
         raise _search_error(status.HTTP_503_SERVICE_UNAVAILABLE, "search_unavailable") from exc
 
 
+# Also before ``/{document_id}``.
+@router.get("/unread", response_model=UnreadFileListResponse)
+def list_unread_files(
+    response: Response,
+    limit: int = Query(default=200, ge=1, le=10_000),
+    user: UserContext = Depends(require_user),
+) -> UnreadFileListResponse:
+    """The member's files Lumogis has no document for, each with its reason."""
+    response.headers.update(_NO_STORE)
+    try:
+        files, has_more = unread_files.list_page(user.user_id, limit)
+    except Exception as exc:  # noqa: BLE001 - the text may name a file
+        _log.warning("unread files not listed (%s)", type(exc).__name__)
+        raise _search_error(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "unread_files_unavailable"
+        ) from exc
+    return UnreadFileListResponse(files=files, has_more=has_more)
+
+
+@router.delete("/unread/{entry_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_unread_file(
+    entry_id: int = PathParam(ge=1, le=2**63 - 1),
+    user: UserContext = Depends(require_user),
+) -> None:
+    """Delete the member's own upload that gave no document."""
+    try:
+        unread_files.delete_upload(user.user_id, entry_id)
+    except unread_files.UnreadFileError as exc:
+        raise _search_error(exc.status_code, exc.code) from exc
+
+
 @router.get("/{document_id}", response_model=DocumentDetail)
 def get_document(
     document_id: str,
@@ -130,6 +169,25 @@ def get_document(
             status_code=status.HTTP_404_NOT_FOUND,
             detail={"error": "document_not_found"},
         ) from exc
+
+
+@router.get("/{document_id}/download", response_class=FileResponse)
+def download_document(
+    document_id: str,
+    user: UserContext = Depends(require_user),
+) -> FileResponse:
+    """The file the document was read from, unchanged."""
+    doc_id = _parse_document_id(document_id)
+    try:
+        path, name = doc_svc.original_file(user, doc_id)
+    except DocumentNotFoundError as exc:
+        raise _search_error(status.HTTP_404_NOT_FOUND, "document_not_found") from exc
+    except SourceUnavailableError as exc:
+        raise _search_error(status.HTTP_404_NOT_FOUND, "source_unavailable") from exc
+    # Never a type the browser would show: an uploaded web page must not run on this address.
+    return FileResponse(
+        path, filename=name, media_type="application/octet-stream", headers=_NO_STORE
+    )
 
 
 @router.delete("/{document_id}", response_model=DocumentDeleteResponse)

@@ -18,20 +18,30 @@ export function docIsShared(doc: DocumentSummary): boolean {
   return isShared(doc.share_status) || doc.scope === "shared";
 }
 
-/** Who sees the document, in the glossary's words ("Only you", "Shared with the
- *  household", "Built in"); a share still in flight keeps its own words. */
+/** Who sees the document, in the glossary's words ("Only you", "Family", "In the
+ *  family folder", "Built in"); a share still in flight keeps its own words. */
 export function whoSeesIt(doc: DocumentSummary): string {
   if (doc.scope === "system") return "Built in";
   const s = doc.share_status;
   if (s === "sharing" || s === "unsharing" || s === "partial") return shareStatusLabel(s);
-  return docIsShared(doc) ? "Shared with the household" : "Only you";
+  if (doc.in_family_folder) return "In the family folder";
+  return docIsShared(doc) ? "Family" : "Only you";
 }
+
+// Core's reasons for a document without any text. Other error texts are technical.
+const PLAIN_REASONS = new Set([
+  "Lumogis found no text in this file.",
+  "Held back: it contains text that looks like instructions for an AI.",
+]);
 
 /** Nothing for a finished document. An unknown state (a newer Core) reads as
  *  "Reading…", so it never looks ready. */
 export function readingStatus(doc: DocumentSummary): ReadingStatus {
   if (doc.status === "indexed") return null;
-  if (doc.status === "failed") return { text: "Couldn't read this file", tone: "danger" };
+  if (doc.status === "failed") {
+    const reason = doc.error_message && PLAIN_REASONS.has(doc.error_message) ? doc.error_message : null;
+    return { text: reason ?? "Couldn't read this file", tone: "danger" };
+  }
   return { text: "Reading…", tone: "muted" };
 }
 

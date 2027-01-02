@@ -5,6 +5,8 @@
 from __future__ import annotations
 
 import random
+import re
+from itertools import permutations
 
 import pytest
 from services.labels import NAME_MISSING
@@ -202,6 +204,156 @@ def test_a_later_turn_uses_the_same_labels_and_never_reuses_one():
     assert second.entries["[PERSON_1]"].value == "Ines Kohl"
 
 
+@pytest.mark.parametrize("pair", [("Herr Meier", "Frau Meier"), ("Mr Smith", "Mrs Smith")])
+@pytest.mark.parametrize("swapped", [False, True])
+def test_a_mr_and_a_mrs_of_one_surname_are_two_people(pair, swapped):
+    names = list(reversed(pair)) if swapped else list(pair)
+    book = LabelBook()
+    book.label_people(names)
+    a, b = _people(book, *names)
+    assert a != b
+    assert [book.entries[label].value for label in (a, b)] == names
+
+
+@pytest.mark.parametrize("pair", [("Herr Meier", "Frau Meier"), ("Mr Smith", "Ms Smith")])
+@pytest.mark.parametrize("place", [0, 1, 2], ids=["first", "between", "last"])
+def test_the_bare_surname_of_both_gets_its_own_label(pair, place):
+    surname = pair[0].split()[1]
+    names = list(pair)
+    names.insert(place, surname)
+    book = LabelBook()
+    book.label_people(names)
+    assert len(set(_people(book, surname, *pair))) == 3
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        ["Meier", "Frau Meier"],
+        ["Herr Meier", "Meier"],
+        ["Dr Meier", "Frau Meier"],
+        ["Dr Meier", "Herr Meier"],
+        ["Anna Meier", "Frau Meier"],
+        ["Frau Meier", "Anna Meier"],
+        ["Tom Smith", "Mr Smith"],
+    ],
+)
+def test_one_title_or_none_still_joins_the_only_person_who_fits(names):
+    book = LabelBook()
+    book.label_people(names)
+    assert len(set(_people(book, *names))) == 1
+
+
+def test_the_other_title_does_not_join_a_person_who_already_has_one():
+    book = LabelBook()
+    book.label_people(["Anna Meier", "Frau Meier", "Herr Meier"])
+    anna, frau, herr = _people(book, "Anna Meier", "Frau Meier", "Herr Meier")
+    assert anna == frau != herr
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        ["Frau Anna Meier", "Lisa Meier", "Herr Meier"],
+        ["Mrs Anna Smith", "Lisa Smith", "Mr Smith"],
+    ],
+)
+@pytest.mark.parametrize("turns", [1, 2])
+def test_a_title_does_not_join_the_other_persons_namesake(names, turns):
+    book = LabelBook()
+    if turns == 2:
+        book.label_people(names[:2])
+        book = LabelBook(book.entries.values())
+    book.label_people(names)
+    assert len(set(_people(book, *names))) == 3
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        ["Mr and Mrs Smith", "Mr Smith", "Mrs Smith"],
+        ["Herr und Frau Meier", "Herr Meier", "Frau Meier"],
+    ],
+)
+@pytest.mark.parametrize("order", list(permutations(range(3))))
+def test_a_couple_is_neither_of_the_two(names, order):
+    said = [names[i] for i in order]
+    book = LabelBook()
+    book.label_people(said)
+    assert len(set(_people(book, *said))) == 3
+
+
+def test_a_couple_written_twice_keeps_one_label():
+    book = LabelBook()
+    book.label_people(["Mr and Mrs Smith", "MR AND MRS SMITH"])
+    assert len(set(_people(book, "Mr and Mrs Smith", "MR AND MRS SMITH"))) == 1
+
+
+def test_the_title_is_the_one_in_front_of_the_name():
+    book = LabelBook()
+    book.label_people(["Frau Anna Herr", "Frau Anna"])
+    assert len(set(_people(book, "Frau Anna Herr", "Frau Anna"))) == 1
+
+
+@pytest.mark.parametrize(
+    "groups",
+    [
+        [["Anna Meier"], ["Peter Meier"]],
+        [["Frau Meier"], ["Herr Meier"]],
+        [["Herr Meier"], ["Frau Meier"]],
+    ],
+)
+def test_mr_and_mrs_stay_apart_with_the_household_list(groups):
+    book = LabelBook()
+    book.label_people(["Herr Meier", "Frau Meier"], groups)
+    assert len(set(_people(book, "Herr Meier", "Frau Meier"))) == 2
+
+
+def test_a_saved_label_that_holds_both_keeps_both():
+    saved = _e("[PERSON_1]", "Herr Meier", "Frau Meier")
+    book = LabelBook([saved])
+    book.label_people(["Frau Meier", "Herr Meier"])
+    assert _people(book, "Herr Meier", "Frau Meier") == ["[PERSON_1]"] * 2
+    assert list(book.entries) == ["[PERSON_1]"]
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Did Herr Meier call Frau Meier about Meier's roof?",
+        "Did Mrs Smith tell Mr Smith, or did Smith forget?",
+    ],
+)
+def test_mr_and_mrs_come_back_word_for_word(question):
+    from services import cleaned_question as cq
+
+    names = re.findall(r"(?:(?:Herr|Frau|Mrs|Mr) )?(?:Meier|Smith)", question)
+    found, at = [], 0
+    for name in names:
+        at = question.index(name, at)
+        found.append(cq._Found("question", at, at + len(name), "PERSON", False))
+        at += len(name)
+    draft = cq._Draft(
+        id="d",
+        user_id="u",
+        model="m",
+        expires=0.0,
+        question_raw=question,
+        parts=(cq.Part("question", "question", question),),
+        found=tuple(found),
+        base=LabelBook(),
+        groups=(),
+        left_out=(),
+        holds_health=False,
+    )
+    cq._label_everything(draft)
+    view = cq._render(draft)
+    sent = view.parts[0].text
+    assert "Meier" not in sent and "Smith" not in sent
+    assert len(set(re.findall(r"\[PERSON_\d\]", sent))) == 3
+    assert restore(sent, view.entries) == question
+
+
 def test_an_unknown_type_is_hidden_and_a_strange_saved_label_ignored():
     book = LabelBook([_e("PERSON_1", "x"), _e("[EVIL_1]", "y")])
     assert book.entries == {}
@@ -312,3 +464,15 @@ def test_a_name_is_not_moved_into_a_link_definition(answer, shown):
     assert restore(answer, _BOOK) == shown
     pieces = Restorer(_BOOK)
     assert "".join(map(pieces.feed, answer)) + pieces.flush() == shown
+
+
+def test_a_chosen_word_also_hides_its_form_with_an_s():
+    for word, text, want in [
+        ("Oslo", "Two Oslos and Oslo's port", [(4, 8), (14, 18)]),
+        ("Oslo", "OsloMarathon, Oslosh", []),
+        ("Bo", "Bos", []),  # two letters: "as" or "is" would follow
+    ]:
+        entry = Entry("", "CHOSEN", word, [word])
+        assert find_mentions(text, entry) == want
+    # Only what the member chose: a place the cleaner found keeps its exact form.
+    assert find_mentions("Two Oslos", Entry("", "PLACE", "Oslo", ["Oslo"])) == []

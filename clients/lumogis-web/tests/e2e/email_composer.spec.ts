@@ -158,6 +158,14 @@ function installMocks(page: Page): Recorder {
     });
   });
 
+  page.route(/\/api\/v1\/approvals\/proposals\/\d+\/cancel$/, async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ status: "rejected" }),
+    });
+  });
+
   return { created: () => created, quoteCalls: () => quoteCalls };
 }
 
@@ -278,3 +286,82 @@ test.describe("email composer (LUM-706)", () => {
     expect(Object.keys(reply!.payload)).not.toContain("bcc");
   });
 });
+
+// LUM-1231: what the confirm card shows is what is sent, and a failed Save to
+// Drafts never leaves a button that sends under another name.
+const SIZES = [
+  { size: "desktop", viewport: { width: 1280, height: 720 } },
+  { size: "phone", viewport: { width: 390, height: 844 } },
+];
+
+for (const { size, viewport } of SIZES) {
+  test.describe(`email composer card, ${size} (LUM-1231)`, () => {
+    test.skip(!hasSmokeCreds, smokeCredsSkipMessage);
+    test.use({ viewport });
+
+    test.beforeEach(async ({ page }) => {
+      await loginWithSmokeCredentials(page);
+    });
+
+    test("the fields are locked while Review prepares", async ({ page }) => {
+      const rec = installMocks(page);
+      let release: () => void = () => {};
+      const held = new Promise<void>((resolve) => (release = resolve));
+      // Registered last, so it runs first and hands on to the mock once released.
+      await page.route("**/api/v1/approvals/proposals", async (route) => {
+        await held;
+        await route.fallback();
+      });
+      const card = await openCard(page);
+
+      await card.getByRole("button", { name: "Forward" }).click();
+      const dialog = page.getByRole("dialog", { name: "Forward email" });
+      const to = dialog.getByLabel("To", { exact: true });
+      await expect(dialog.getByLabel("Quoted original")).toHaveValue(QUOTE);
+      await to.fill("carol@example.com");
+      await dialog.getByRole("button", { name: "Review" }).click();
+
+      await expect(to).toBeDisabled();
+      release();
+
+      await expect(dialog.getByText(/Forward this to/)).toContainText("carol@example.com");
+      expect(rec.created()[0]?.payload.to).toEqual(["carol@example.com"]);
+    });
+
+    test("a mailbox without a Drafts folder offers Send, not Retry", async ({ page }) => {
+      const rec = installMocks(page);
+      const approved: string[] = [];
+      page.on("request", (request) => {
+        const id = request.url().match(/proposals\/(\d+)\/approve$/)?.[1];
+        if (id) approved.push(id);
+      });
+      await page.route(/\/api\/v1\/approvals\/proposals\/\d+\/execute$/, async (route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            success: false,
+            output: "",
+            error: "mailbox has no Drafts folder",
+            reverse_token: null,
+            code: "no_drafts_folder",
+          }),
+        });
+      });
+      const card = await openCard(page);
+
+      await card.getByRole("button", { name: "Reply", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: "Reply to email" });
+      await dialog.getByLabel("Message").fill("Not ready yet.");
+      await dialog.getByRole("button", { name: "Review" }).click();
+      await dialog.getByRole("button", { name: "Save to Drafts" }).click();
+
+      await expect(dialog.getByText("This mailbox has no Drafts folder.")).toBeVisible();
+      await expect(dialog.getByRole("button", { name: "Send", exact: true })).toBeVisible();
+      await expect(dialog.getByRole("button", { name: "Retry" })).toHaveCount(0);
+      // Only the draft proposal (the second one) was approved.
+      expect(rec.created().map((c) => c.action_name)).toEqual(["email_reply", "email_save_draft"]);
+      expect(approved).toEqual(["201"]);
+    });
+  });
+}

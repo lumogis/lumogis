@@ -11,14 +11,23 @@ from __future__ import annotations
 
 import json
 
+import httpx
 import loop as loop_mod
 import permissions
 import pytest
 from models.llm import LLMResponse
 from models.llm import LLMToolCall
+from services.house import ha_write
+from services.house import registry
+from services.house.errors import HouseBusy
+from services.house.errors import HouseNotConnected
+from services.house.errors import HouseReadError
 from services.speaker import SAY_ASK_IN_LUMOGIS
 from services.speaker import SAY_NOT_DONE
 from services.speaker import SURFACE
+from services.speaker import activity
+from services.speaker import recent
+from services.speaker import settings as speaker_settings
 from services.speaker import tools as speaker_tools
 from services.speaker.tools import CURRENT_TURN
 from services.speaker.tools import SpeakerTurnContext
@@ -28,6 +37,7 @@ from services.turn_taint import TurnProvenance
 import config
 from services import tools as tools_mod
 from services import turn_taint as tt
+from tests import _house_fakes as fakes
 
 ACT = {"entity": "kitchen light", "action": "turn_on"}
 
@@ -52,12 +62,7 @@ def env(monkeypatch):
     monkeypatch.setattr(
         speaker_tools.ha_write,
         "act",
-        lambda *a, **kw: (
-            acted.append((a, kw))
-            or type(
-                "R", (), {"ok": True, "words": "Done: turned on light.kitchen.", "refusal": None}
-            )()
-        ),
+        lambda *a, **kw: acted.append((a, kw)) or _result(True, "Done: turned on light.kitchen."),
     )
     import services.house.connection as conn
 
@@ -79,6 +84,16 @@ def env(monkeypatch):
     token = CURRENT_TURN.set(ctx)
     yield type("Env", (), {"acted": acted, "ctx": ctx})
     CURRENT_TURN.reset(token)
+
+
+def _result(ok, words, refusal=None, **kw):
+    return speaker_tools.ha_write.ActResult(ok, (), words, refusal, **kw)
+
+
+def _prepared(words="turn on"):
+    """One checked call; the request itself is spied, so its content doesn't matter."""
+    work = speaker_tools.ha_write.Work(checked=("call",), words=words)
+    return speaker_tools.ha_write.Prepared(None, words, None, work)
 
 
 def _ask(provider, monkeypatch, *, prov, hook=None, names=None, **kw):
@@ -139,7 +154,7 @@ def test_l4_a_read_taints_the_turn_and_a_later_command_is_forced_to_the_hook(env
 
     def hook(name, args, reason):
         seen.append((name, args, reason))
-        return '{"waiting_on_phone": true}'
+        return '{"waiting_for_approval": true}'
 
     p = _Provider(
         [LLMToolCall("c1", "house_state", {"things": ["kitchen"]})],
@@ -151,7 +166,7 @@ def test_l4_a_read_taints_the_turn_and_a_later_command_is_forced_to_the_hook(env
     assert env.acted == []  # never run
     assert seen == [("house_act", ACT, "untrusted_context")]
     last_tool = [m for m in p.calls[2] if m["role"] == "tool"][-1]["content"]
-    assert json.loads(last_tool)["waiting_on_phone"] is True  # the hook's text replaced it
+    assert json.loads(last_tool)["waiting_for_approval"] is True  # the hook's text replaced it
 
 
 def _swap(spec):
@@ -170,7 +185,7 @@ def test_l5_ask_mode_is_a_permission_denied_result_and_goes_to_the_hook(env, mon
         p,
         monkeypatch,
         prov=prov,
-        hook=lambda n, a, r: seen.append(r) or '{"waiting_on_phone": true}',
+        hook=lambda n, a, r: seen.append(r) or '{"waiting_for_approval": true}',
     )
     assert env.acted == [] and seen == ["ask_mode"]
 
@@ -346,7 +361,7 @@ def turn_env(monkeypatch):
             spies.acted.append(a)
             if raises is not None:
                 raise raises
-            return type("R", (), {"ok": ok, "words": words, "refusal": refusal})()
+            return _result(ok, words, refusal)
 
         monkeypatch.setattr(speaker_tools.ha_write, "act", act)
 
@@ -626,9 +641,7 @@ def test_a_claim_without_a_call_is_replaced_and_not_kept(turn_env, claim, langua
 def test_after_a_request_the_next_turns_model_sees_the_note_and_no_claim(turn_env, monkeypatch):
     monkeypatch.setattr(permissions, "get_connector_mode", lambda **kw: "ASK")
     monkeypatch.setattr(permissions, "check_permission", lambda *a, **kw: False)
-    checked = type("C", (), {"spec": None})()
-    prepared = type("P", (), {"refusal": None, "checked": checked, "words": "turn on"})()
-    monkeypatch.setattr(speaker_tools.ha_write, "prepare", lambda *a, **kw: prepared)
+    monkeypatch.setattr(speaker_tools.ha_write, "prepare", lambda *a, **kw: _prepared())
     out = turn_env.run(_Provider([_act_call()], "The light is on now."), "turn on the light")
     assert out.speech == turn_env.turn.SAY_WAITING
     assert len(turn_env.spies.created) == 1 and turn_env.spies.acted == []
@@ -688,12 +701,8 @@ def test_a_partly_refused_command_is_told_in_cores_words_even_after_a_read(
     refusal = type("Ref", (), {"reason": "off_limits"})()
     results = iter(
         [
-            type("R", (), {"ok": True, "words": "Done: kitchen light on.", "refusal": None})(),
-            type(
-                "R",
-                (),
-                {"ok": False, "words": "I'm not allowed to operate that.", "refusal": refusal},
-            )(),
+            _result(True, "Done: kitchen light on."),
+            _result(False, "I'm not allowed to operate that.", refusal),
         ]
     )
     monkeypatch.setattr(speaker_tools.ha_write, "act", lambda *a, **kw: next(results))
@@ -742,9 +751,7 @@ def read_env(turn_env, monkeypatch):
         [s if s.name != "house_state" else _swap(s) for s in tools_mod.TOOL_SPECS],
     )
     monkeypatch.setattr(loop_mod, "TOOL_SPECS", tools_mod.TOOL_SPECS)
-    checked = type("C", (), {"spec": None})()
-    prepared = type("P", (), {"refusal": None, "checked": checked, "words": "turn on"})()
-    monkeypatch.setattr(speaker_tools.ha_write, "prepare", lambda *a, **kw: prepared)
+    monkeypatch.setattr(speaker_tools.ha_write, "prepare", lambda *a, **kw: _prepared())
     turn_env.stub_act("Done: kitchen light on.")
     return turn_env
 
@@ -765,6 +772,16 @@ def test_after_a_read_a_request_is_told_in_cores_words_alone(read_env, language,
             "de": read_env.turn.said._DE_ASKED,
         }[language]
     )
+    # Core only knows that the push was queued, so it claims nothing about a phone.
+    assert (
+        out.speech
+        == {
+            "en": "I've asked for approval. An admin can say yes in Lumogis.",
+            "de": "Ich habe um Bestätigung gebeten. Ein Admin kann in Lumogis zustimmen.",
+        }[language]
+    )
+    for word in ("phone", "Handy", "message", "Nachricht"):
+        assert word not in out.speech
 
 
 @pytest.mark.parametrize(
@@ -836,11 +853,11 @@ class _FailsSecond(_Provider):
     [
         ("DO", "en", "Done: kitchen light on."),
         ("DO", "de", "Erledigt."),
-        ("ASK", "en", "I've sent a message to a phone to approve that."),
+        ("ASK", "en", "I've asked for approval. An admin can say yes in Lumogis."),
         (
             "ASK",
             "de",
-            "Ich habe eine Nachricht an ein Handy geschickt, damit das jemand bestätigt.",
+            "Ich habe um Bestätigung gebeten. Ein Admin kann in Lumogis zustimmen.",
         ),
     ],
 )
@@ -876,3 +893,435 @@ def test_a_claim_with_a_question_is_never_kept(turn_env):
     turn_env.run(_Provider([_act_call()], "I've turned it on? Anything else."))
     turn_env.run(_Provider([_act_call()], "I've turned on the light. Anything else?"))
     assert turn_env.store.saved[-1][1] == turn_env.turn.said.HISTORY_NOTE
+
+
+# -- several devices, and the ones just talked about (LUM-1214) -------------------------------
+
+
+def _lamp(eid, name, state_="on"):
+    extra = {"brightness": 153} if state_ == "on" else {}
+    return fakes.state(eid, state_, name, **extra)
+
+
+@pytest.fixture
+def house_turn(turn_env, monkeypatch):
+    """A whole turn against the real house code and a fake Home Assistant."""
+    states = [
+        _lamp("light.desk", "Desk lamp"),
+        _lamp("light.ceiling", "Ceiling light"),
+        fakes.state("switch.plug", "off", "Reading plug"),
+        _lamp("light.bed_left", "Left lamp", "off"),
+        _lamp("light.bed_right", "Right lamp", "off"),
+    ]
+    areas = {"o": "Office", "b": "Bedroom"}
+    placed = {s["entity_id"]: "b" if "bed_" in s["entity_id"] else "o" for s in states}
+    ha = fakes.FakeHA(states=states)
+    fakes.connect(monkeypatch, ha=ha, rooms=registry.Registry("full", areas, placed))
+    monkeypatch.setattr(ha_write.HAWriter, "default_transport", httpx.MockTransport(ha))
+    off_limits_ids: set[str] = set()
+    monkeypatch.setattr(ha_write, "admin_off_limits_ids", lambda: frozenset(off_limits_ids))
+    monkeypatch.setattr(speaker_settings, "get_speaker", lambda satellite_id: None)
+    rows: list = []
+    monkeypatch.setattr(activity, "write_audit", rows.append)
+    monkeypatch.setattr(recent, "_entries", {})
+    who = {"member": None}
+    monkeypatch.setattr(turn_env.turn, "_satellite", lambda req: ("assist_satellite.office", "o"))
+    monkeypatch.setattr(
+        turn_env.turn.identify_mod,
+        "identify",
+        lambda *a: type("A", (), {"member_id": who["member"], "notify": False})(),
+    )
+    contexts: list = []
+    real = turn_env.turn.SpeakerTurnContext
+
+    def context(**kw):
+        contexts.append(real(**kw))
+        return contexts[-1]
+
+    monkeypatch.setattr(turn_env.turn, "SpeakerTurnContext", context)
+
+    def say(text, *calls, answer="", language="en"):
+        acts = [
+            LLMToolCall(
+                f"c{i}", "house_act", {"entity": e, "action": a, **({"value": v[0]} if v else {})}
+            )
+            for i, (e, a, *v) in enumerate(calls)
+        ]
+        rounds = (acts, answer) if acts else (answer,)
+        return turn_env.run(_Provider(*rounds), text, language).speech
+
+    def switched():
+        seen = [sorted(c[2]["entity_id"]) for c in ha.calls]
+        ha.calls.clear()
+        return sorted(i for ids in seen for i in ids)
+
+    return type(
+        "HouseTurn",
+        (),
+        {
+            "say": staticmethod(say),
+            "switched": staticmethod(switched),
+            "ha": ha,
+            "rows": rows,
+            "who": who,
+            "off_limits": off_limits_ids,
+            "contexts": contexts,
+            "spies": turn_env.spies,
+        },
+    )
+
+
+OFFICE = ["light.ceiling", "light.desk"]
+
+
+def test_both_after_which_one_switches_exactly_the_offered_two(house_turn):
+    house_turn.say("turn off the light", ("the light", "turn_off"), answer="Which one?")
+    assert house_turn.switched() == [] and house_turn.rows == []
+    house_turn.say("both", ("both", "turn_off"))
+    assert house_turn.switched() == OFFICE
+
+
+def test_them_after_a_command_means_those(house_turn):
+    house_turn.say("turn off the office lights", ("the office lights", "turn_off"))
+    assert house_turn.switched() == OFFICE
+    house_turn.say("turn them on", ("them", "turn_on"))
+    assert house_turn.switched() == OFFICE
+
+
+def test_another_member_has_no_memory(house_turn):
+    house_turn.say("turn off the desk lamp", ("desk lamp", "turn_off"))
+    house_turn.switched()
+    house_turn.who["member"] = "anna"
+    house_turn.say("turn it on", ("it", "turn_on"))
+    assert house_turn.switched() == []
+
+
+def test_a_turn_without_a_tool_keeps_the_memory(house_turn):
+    house_turn.say("turn off the desk lamp", ("desk lamp", "turn_off"))
+    house_turn.switched()
+    house_turn.say("what's the time", answer="Ten.")
+    house_turn.say("turn it on", ("it", "turn_on"))
+    assert house_turn.switched() == ["light.desk"]
+
+
+def test_a_house_question_clears_the_memory(house_turn, monkeypatch):
+    monkeypatch.setattr(
+        tools_mod,
+        "TOOL_SPECS",
+        [s if s.name != "house_state" else _swap(s) for s in tools_mod.TOOL_SPECS],
+    )
+    monkeypatch.setattr(loop_mod, "TOOL_SPECS", tools_mod.TOOL_SPECS)
+    house_turn.say("turn off the desk lamp", ("desk lamp", "turn_off"))
+    house_turn.switched()
+    turn = house_turn.contexts[-1]
+    read = [LLMToolCall("h1", "house_state", {"things": ["kitchen light"]})]
+    monkeypatch.setattr(config, "get_llm_provider", lambda *a, **kw: _Provider(read, "On."))
+    from models.speaker import SpeakerTurnIn
+    from services.speaker import turn as turn_mod
+
+    turn_mod._run(
+        SpeakerTurnIn(text="is the light on", conversation_id="c1", language="en"),
+        type("T", (), {"id": "t1"})(),
+    )
+    assert recent.get((turn.conversation_id, None)) is None
+
+
+@pytest.mark.parametrize(
+    "first,then,expected",
+    [
+        # phrase 26: a command that found nothing must not leave the earlier devices
+        ([("porch light", "turn_on")], ("it", "turn_on"), []),
+        # phrase 27: also those that were off already count
+        ([("the bedroom", "dimmer")], ("them", "turn_on"), ["light.bed_left", "light.bed_right"]),
+        # phrase 28: two commands of one turn add up
+        (
+            [("desk lamp", "turn_off"), ("reading plug", "turn_on")],
+            ("it", "turn_off"),
+            ["light.desk", "switch.plug"],
+        ),
+    ],
+)
+def test_what_a_turn_leaves_behind(house_turn, first, then, expected):
+    house_turn.say("turn off the office lights", ("the office lights", "turn_off"))
+    house_turn.say("one", *first)
+    house_turn.switched()
+    house_turn.say("two", then)
+    assert house_turn.switched() == expected
+
+
+def test_a_partly_done_command_sets_both_flags_and_is_recorded(house_turn):
+    house_turn.off_limits.add("light.desk")
+    speech = house_turn.say("turn off the lights", ("the lights", "turn_off"))
+    assert speech == "Done: turned off ceiling. I'm not allowed to operate desk."
+    ctx = house_turn.contexts[-1]
+    assert ctx.acted and ctx.refused and ctx.left_out == [("Desk lamp", "off_limits")]
+    (row,) = house_turn.rows
+    assert json.loads(row.input_summary) == {"action": "turn_off", "speaker": "O"}
+    assert [(d["id"], d["result"]) for d in json.loads(row.result_summary)["devices"]] == [
+        ("light.ceiling", "done"),
+        ("light.desk", "left_out"),
+    ]
+
+
+def test_a_german_partly_done_turn_names_the_lamp(house_turn):
+    house_turn.off_limits.add("light.desk")
+    speech = house_turn.say(
+        "mach die Lichter aus", ("die Lichter", "turn_off"), answer="Alles aus.", language="de"
+    )
+    assert speech == "Erledigt. Desk lamp darf ich nicht bedienen."
+
+
+@pytest.mark.parametrize(
+    "language,expected",
+    [("en", "I'm not sure about desk."), ("de", "Bei Desk lamp bin ich nicht sicher.")],
+)
+def test_a_timeout_after_sending_is_not_sure(house_turn, language, expected):
+    house_turn.ha.post_fail["light.desk"] = httpx.ReadTimeout("x")
+    speech = house_turn.say(
+        "desk lamp off", ("desk lamp", "turn_off"), answer="", language=language
+    )
+    assert speech == expected
+    assert json.loads(house_turn.rows[0].result_summary)["devices"][0]["result"] == "unsure"
+    ctx = house_turn.contexts[-1]
+    assert ctx.unsure and not ctx.acted
+    assert recent.get((ctx.conversation_id, None)).ids == ("light.desk",)
+
+
+def test_with_ask_on_one_request_names_both_and_nothing_is_posted(house_turn, monkeypatch):
+    monkeypatch.setattr(permissions, "get_connector_mode", lambda **kw: "ASK")
+    monkeypatch.setattr(permissions, "check_permission", lambda *a, **kw: False)
+    speech = house_turn.say("turn off the lights", ("the lights", "turn_off"))
+    assert speech == "I've asked for approval. An admin can say yes in Lumogis."
+    ((work, words, _ctx),) = house_turn.spies.created
+    assert [list(c.entity_ids) for c in work.checked] == [OFFICE]
+    assert house_turn.ha.calls == [] and house_turn.rows == []
+    ctx = house_turn.contexts[-1]
+    assert ctx.asked_phone and not ctx.refused
+
+
+def test_with_ask_on_a_left_out_device_is_said_too(house_turn, monkeypatch):
+    monkeypatch.setattr(permissions, "get_connector_mode", lambda **kw: "ASK")
+    monkeypatch.setattr(permissions, "check_permission", lambda *a, **kw: False)
+    house_turn.off_limits.add("light.desk")
+    speech = house_turn.say("turn off the lights", ("the lights", "turn_off"))
+    assert speech == (
+        "I've asked for approval. An admin can say yes in Lumogis. I'm not allowed to operate desk."
+    )
+    ctx = house_turn.contexts[-1]
+    assert ctx.asked_phone and ctx.refused
+
+
+def test_the_prompts_ask_for_a_step_and_for_them():
+    from services.speaker.turn import IDENTIFIED_SYSTEM_PROMPT
+
+    for prompt in (SPEAKER_SYSTEM_PROMPT, IDENTIFIED_SYSTEM_PROMPT):
+        assert "call house_act with the matching action" in prompt
+        assert "don't ask twice" in prompt
+
+
+@pytest.mark.parametrize(
+    "again", [("all of them", "turn_off"), ("them", "dimmer"), ("those lamps", "turn_off")]
+)
+def test_the_model_cannot_answer_its_own_which_one(house_turn, again):  # C15
+    house_turn.say("turn off the light", ("the light", "turn_off"), again, answer="Which one?")
+    assert house_turn.switched() == []
+    house_turn.say("all of them", ("all of them", "turn_off"))
+    assert house_turn.switched() == OFFICE
+
+
+@pytest.mark.parametrize(
+    "language,expected",
+    [
+        ("en", "desk and ceiling"),
+        ("de", "Ceiling light hat nicht reagiert. Desk lamp hat nicht reagiert."),
+        ("fr", "desk and ceiling"),
+    ],
+)
+def test_a_command_that_failed_is_told_in_cores_words(house_turn, language, expected):  # C16
+    for eid in OFFICE:
+        house_turn.ha.post_fail[eid] = httpx.ConnectError("x")
+    speech = house_turn.say(
+        "lights off", ("the lights", "turn_off"), answer="The lights are off.", language=language
+    )
+    if language == "de":
+        assert speech == expected
+    else:
+        assert speech.endswith("didn't work.") and "are off" not in speech
+    ctx = house_turn.contexts[-1]
+    assert ctx.failed and not (ctx.acted or ctx.unsure)
+
+
+def test_not_sure_is_still_said_when_the_model_then_fails(house_turn, turn_env):
+    house_turn.ha.post_fail["light.desk"] = httpx.ReadTimeout("x")
+    act = LLMToolCall("c1", "house_act", {"entity": "desk lamp", "action": "turn_off"})
+    out = turn_env.run(_FailsSecond([act]), "desk lamp off")
+    assert out.speech == "I'm not sure about desk."
+    ctx = house_turn.contexts[-1]
+    assert ctx.unsure and not (ctx.acted or ctx.failed)
+
+
+def test_a_command_that_raises_replaces_the_memory_too(house_turn, monkeypatch):
+    house_turn.say("turn off the desk lamp", ("desk lamp", "turn_off"))
+    ctx = house_turn.contexts[-1]
+    assert recent.get((ctx.conversation_id, None)).ids == ("light.desk",)
+
+    def boom(*a, **kw):
+        raise RuntimeError("no house")
+
+    monkeypatch.setattr(speaker_tools.ha_write, "act", boom)
+    house_turn.say("turn off the fan", ("the fan", "turn_off"))
+    assert recent.get((ctx.conversation_id, None)) is None
+
+
+# -- changes after the second look at the repairs (C18 to C20) ------------------------------
+
+
+@pytest.mark.parametrize(
+    "text,entity",
+    [
+        ("turn off all lights except the desk lamp", "all the lights"),
+        ("turn off everything apart from the fan", "the lights"),
+        ("mach alle Lichter außer der Schreibtischlampe aus", "die Lichter"),
+        ("alle Lichter bis auf die Schreibtischlampe aus", "die Lichter"),
+    ],
+)
+@pytest.mark.parametrize("mode", ["DO", "ASK"])  # ASK: the approval path, ha_write.prepare
+def test_an_exception_the_model_dropped_switches_nothing(
+    house_turn, monkeypatch, text, entity, mode
+):  # C18
+    monkeypatch.setattr(permissions, "get_connector_mode", lambda **kw: mode)
+    monkeypatch.setattr(permissions, "check_permission", lambda *a, **kw: mode == "DO")
+    speech = house_turn.say(text, (entity, "turn_off"))
+    assert speech == ha_write.REFUSAL_WORDS["say_which"]
+    assert house_turn.switched() == [] and house_turn.spies.created == []
+
+
+@pytest.mark.parametrize(
+    "text,call,switched",
+    [
+        ("it's not bright enough", ("the lights", "brighter"), OFFICE),
+        (
+            "turn off the desk lamp, except if it is already off",
+            ("desk lamp", "turn_off"),
+            ["light.desk"],
+        ),
+    ],
+)
+def test_no_exception_to_keep(house_turn, text, call, switched):  # C18
+    house_turn.say(text, call)
+    assert house_turn.switched() == switched
+
+
+@pytest.mark.parametrize(
+    "text,first,again",
+    [
+        ("turn off the light", "the light", "light.desk"),
+        ("turn off the light", "the light", "the lights"),
+        ("turn off the light", "the light", "light.desk and light.ceiling"),
+        ("turn off the plug", "the plug", "reading plug"),
+    ],
+)
+def test_the_model_cannot_pick_for_the_person(house_turn, text, first, again):  # C19
+    house_turn.say(text, (first, "turn_off"), (again, "turn_off"), answer="Which one?")
+    assert house_turn.switched() == []
+
+
+def test_a_device_the_person_named_is_switched_beside_a_which_one(house_turn):  # C19
+    house_turn.say(
+        "turn off the light and the desk lamp",
+        ("the light", "turn_off"),
+        ("the desk lamp", "turn_off"),
+    )
+    assert house_turn.switched() == ["light.desk"]
+
+
+def test_the_next_turn_takes_the_offered_name(house_turn):  # C19
+    house_turn.say("turn off the light", ("the light", "turn_off"), answer="Which one?")
+    house_turn.say("the desk lamp", ("the desk lamp", "turn_off"))
+    assert house_turn.switched() == ["light.desk"]
+
+
+_CLAIM = {"en": "The lights are off.", "de": "Die Lichter sind aus."}
+_NOT_DONE = {"en": SAY_NOT_DONE, "de": "Das konnte ich gerade nicht machen."}
+
+
+@pytest.mark.parametrize("language", ["en", "de"])
+@pytest.mark.parametrize("error", [HouseBusy(), HouseNotConnected("x"), HouseReadError("x")])
+def test_a_command_that_raises_is_told_by_core(house_turn, monkeypatch, language, error):  # C20
+    def boom(*a, **kw):
+        raise error
+
+    monkeypatch.setattr(speaker_tools.ha_write, "act", boom)
+    speech = house_turn.say(
+        "lights off", ("the lights", "turn_off"), answer=_CLAIM[language], language=language
+    )
+    assert speech == _NOT_DONE[language]
+
+
+@pytest.mark.parametrize(
+    "language,expected",
+    [("en", "I couldn't find that device."), ("de", _NOT_DONE["de"])],
+)
+@pytest.mark.parametrize("answer", ["claim", ""])
+def test_after_a_refusal_core_speaks(house_turn, language, expected, answer):  # C20
+    speech = house_turn.say(
+        "porch off",
+        ("porch light", "turn_off"),
+        answer=_CLAIM[language] if answer else "",
+        language=language,
+    )
+    assert speech == expected
+
+
+@pytest.mark.parametrize(
+    "language,answer", [("en", "It's off already."), ("de", "Das Licht ist schon aus.")]
+)
+def test_off_already_stays_as_the_model_says_it(house_turn, language, answer):  # C20
+    speech = house_turn.say(
+        "dim the left lamp", ("left lamp", "dimmer"), answer=answer, language=language
+    )
+    assert house_turn.contexts[-1].act_words == [ha_write.REFUSAL_WORDS["is_off"]]
+    assert speech == answer
+
+
+def test_a_german_turn_without_words_gets_german_ones(house_turn):  # C20
+    assert house_turn.say("hallo", language="de") == "Das konnte ich gerade nicht beantworten."
+
+
+@pytest.mark.parametrize("language", ["en", "de"])
+def test_an_answer_after_a_read_alone_stays(read_env, language):  # C20
+    out = read_env.run(_Provider([_READ], _CLAIM[language]), "x", language)
+    assert out.speech == _CLAIM[language]
+
+
+# -- changes after the run with the real model (C21, C22) -----------------------------------
+
+
+@pytest.mark.parametrize(
+    "language,text,call,posted",
+    [
+        # the desk lamp is at 80 percent
+        ("en", "make the desk lamp 10 percent darker", ("desk lamp", "set_brightness", 10), 70),
+        (
+            "de",
+            "mach die Schreibtischlampe 10 Prozent dunkler",
+            ("desk lamp", "set_brightness", 10),
+            70,
+        ),
+        ("en", "make the desk lamp 10 percent brighter", ("desk lamp", "set_brightness", 10), 90),
+        ("en", "set the desk lamp to 10 percent", ("desk lamp", "set_brightness", 10), 10),
+        ("de", "dimm die Schreibtischlampe bis auf 30 Prozent", ("desk lamp", "dimmer", 30), 30),
+    ],
+)
+def test_the_posted_brightness(house_turn, language, text, call, posted):  # C21, C22
+    house_turn.ha.states[0] = fakes.state("light.desk", "on", "Desk lamp", brightness=204)
+    house_turn.say(text, call, language=language)
+    ((domain, service, data),) = house_turn.ha.calls
+    assert (domain, service) == ("light", "turn_on")
+    assert data == {"entity_id": ["light.desk"], "brightness_pct": posted}
+
+
+def test_bis_auf_a_number_switches_the_group(house_turn):  # C22
+    call = ("die Lichter", "set_brightness", 80)
+    house_turn.say("alle Lichter bis auf 80 Prozent", call, language="de")
+    assert house_turn.switched() == OFFICE

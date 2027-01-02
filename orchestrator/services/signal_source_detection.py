@@ -23,17 +23,21 @@ def detect_signal_source(url: str) -> dict:
     every caller. The first is a perfectly good page source; the second is a
     typo, and the flow told the user the reassuring one and then polled nothing
     forever. A feed that parsed is reachable by construction.
+
+    ``at_home`` says whether the address that will be stored is on the home network,
+    as the reads made here saw it.
     """
     from adapters.page_scraper import PageScraper
     from adapters.rss_source import RSSSource
 
-    feed_url, preview_items, rss_reachable = RSSSource.detect(url)
+    feed_url, preview_items, rss_reachable, rss_at_home = RSSSource.detect(url)
     if feed_url and preview_items:
         return {
             "source_type": "rss",
             "feed_url": feed_url,
             "preview_items": preview_items,
             "reachable": True,
+            "at_home": bool(rss_at_home),
         }
 
     if not rss_reachable:
@@ -46,12 +50,18 @@ def detect_signal_source(url: str) -> dict:
             "feed_url": None,
             "preview_items": [],
             "reachable": False,
+            "at_home": bool(rss_at_home),
         }
 
-    page_items, reachable = PageScraper.detect(url)
+    # A False here comes from an answered read, so the page is not then read at home.
+    page_items, reachable, page_at_home = PageScraper.detect(
+        url, at_home=False if rss_at_home is False else None
+    )
     return {
         "source_type": "page",
         "feed_url": None,
         "preview_items": page_items,
         "reachable": reachable,
+        # Both reads were of this address; one that saw it outside wins.
+        "at_home": bool(rss_at_home) and bool(page_at_home),
     }

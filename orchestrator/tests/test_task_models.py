@@ -13,7 +13,7 @@ from services.task_models import TASKS
 from services.task_models import code_default
 from tests._task_models_support import BIG
 from tests._task_models_support import CLOUD
-from tests._task_models_support import LLAMA
+from tests._task_models_support import GEMMA
 from tests._task_models_support import grant_key
 from tests._task_models_support import install
 from tests._task_models_support import set_policy
@@ -44,8 +44,12 @@ _EXPECTED = {
     "session_summary": (STANDARD, True, False, True, False, False),
     "routine_weekly_review": (STANDARD, True, False, True, False, False),
     "temporal_extract": (STANDARD, True, False, True, False, False),
-    "temporal_judge": ("llama", True, False, True, True, False),
+    "temporal_judge": ("standard", True, False, True, True, False),
     "web_query": (STANDARD, True, False, True, False, False),
+    "browser_offer": (STANDARD, True, False, True, False, False),
+    "chat_actions": (STANDARD, True, False, True, False, False),
+    "facts_notice": (STANDARD, True, False, True, False, False),
+    "research": (STANDARD, True, False, True, False, False),
     "chat_local": (STANDARD, True, False, True, False, False),
     "chat_cloud": ("", False, False, True, False, False),
 }
@@ -77,7 +81,7 @@ def test_judge_default_is_the_eval_reference():
     import plugins.graph  # noqa: F401  (puts services/lumogis-graph on sys.path)
     from plugins.graph import temporal_pipeline as tp
 
-    assert TASKS["temporal_judge"].default == tp.TEMPORAL_JUDGE_REFERENCE_MODEL
+    assert task_models.code_default(TASKS["temporal_judge"]) == tp.TEMPORAL_JUDGE_REFERENCE_MODEL
     assert not hasattr(tp, "TEMPORAL_EXTRACT_MODEL_DEFAULT")
 
 
@@ -107,7 +111,7 @@ def test_empty_table_returns_code_default_with_no_io(monkeypatch):
 def test_first_usable_entry_wins_and_later_entries_not_evaluated(monkeypatch):
     install(
         monkeypatch,
-        models={"b": dict(LLAMA), "c": dict(LLAMA)},
+        models={"b": dict(GEMMA), "c": dict(GEMMA)},
         tasks={"session_summary": ["a", "b", "c"]},
     )
     seen: list[str] = []
@@ -124,7 +128,7 @@ def test_first_usable_entry_wins_and_later_entries_not_evaluated(monkeypatch):
 
 def test_all_entries_skipped_falls_back_to_default_unconditionally(monkeypatch):
     install(monkeypatch, tasks={"temporal_extract": ["nope"]})
-    assert task_models.resolve_task_model("temporal_extract", user_id="u1") == "llama"
+    assert task_models.resolve_task_model("temporal_extract", user_id="u1") == "gemma-standard"
     # Even when the default itself is unknown.
     install(monkeypatch, tasks={"session_summary": ["nope"]})
     spec = replace(TASKS["session_summary"], default="not-in-catalogue")
@@ -141,17 +145,17 @@ def test_configured_list_normalises(monkeypatch):
     install(
         monkeypatch,
         tasks={
-            "session_summary": ["  llama ", "", "llama", "qwen", "  "],
-            "relation_extraction": "llama",
+            "session_summary": ["  gemma-standard ", "", "gemma-standard", "qwen", "  "],
+            "relation_extraction": "gemma-standard",
             "entity_extraction": {"a": 1},
-            "email_classify": ["llama", 3, None, "qwen", True],
+            "email_classify": ["gemma-standard", 3, None, "qwen", True],
             "temporal_judge": ["a", "b"],
         },
     )
-    assert task_models.configured_list("session_summary") == ("llama", "qwen")
+    assert task_models.configured_list("session_summary") == ("gemma-standard", "qwen")
     assert task_models.configured_list("relation_extraction") == ()
     assert task_models.configured_list("entity_extraction") == ()
-    assert task_models.configured_list("email_classify") == ("llama", "qwen")
+    assert task_models.configured_list("email_classify") == ("gemma-standard", "qwen")
     assert task_models.configured_list("temporal_judge") == ("a",)
     assert task_models.configured_list("temporal_extract") == ()
 
@@ -175,7 +179,7 @@ def test_temporal_extract_off_box_entry_resolves_to_code_default(monkeypatch, mo
     install(monkeypatch, models={"claude": dict(CLOUD)}, tasks={"temporal_extract": ["claude"]})
     grant_key(monkeypatch, present=True)
     set_policy(monkeypatch, mode)
-    assert task_models.resolve_task_model("temporal_extract", user_id="u1") == "llama"
+    assert task_models.resolve_task_model("temporal_extract", user_id="u1") == "gemma-standard"
     exp = task_models.explain_task("temporal_extract", user_id="u1")
     assert [(e.model, e.skip_reason) for e in exp.entries] == [("claude", "not_on_box")]
 
@@ -188,7 +192,7 @@ def test_session_summary_off_box_entry_resolves_to_code_default(monkeypatch, mod
     install(monkeypatch, models={"claude": dict(CLOUD)}, tasks={"session_summary": ["claude"]})
     grant_key(monkeypatch, present=True)
     set_policy(monkeypatch, mode)
-    assert task_models.resolve_task_model("session_summary", user_id=uid) == "llama"
+    assert task_models.resolve_task_model("session_summary", user_id=uid) == "gemma-standard"
     exp = task_models.explain_task("session_summary", user_id=uid)
     assert [(e.model, e.skip_reason) for e in exp.entries] == [("claude", "not_on_box")]
     assert exp.resolved_from == "default"
@@ -223,7 +227,7 @@ def test_entry_check_exception_reads_error_and_continues(monkeypatch, caplog):
     install(
         monkeypatch,
         models={"claude": dict(CLOUD)},
-        tasks={"relation_extraction": ["claude", "llama"]},
+        tasks={"relation_extraction": ["claude", "gemma-standard"]},
     )
     real = config.model_disabled_reason
 
@@ -234,7 +238,9 @@ def test_entry_check_exception_reads_error_and_continues(monkeypatch, caplog):
 
     monkeypatch.setattr(config, "model_disabled_reason", flaky)
     with caplog.at_level(logging.WARNING, logger="services.task_models"):
-        assert task_models.resolve_task_model("relation_extraction", user_id="u1") == "llama"
+        assert (
+            task_models.resolve_task_model("relation_extraction", user_id="u1") == "gemma-standard"
+        )
     text = " ".join(r.getMessage() for r in caplog.records)
     assert "entry check failed" in text and "RuntimeError" in text
     assert "secret-api-value-123" not in text
@@ -251,17 +257,17 @@ def test_explain_evaluates_every_entry(monkeypatch):
     install(
         monkeypatch,
         models={"claude": dict(CLOUD)},
-        tasks={"relation_extraction": ["x-unknown", "llama", "claude"]},
+        tasks={"relation_extraction": ["x-unknown", "gemma-standard", "claude"]},
     )
     monkeypatch.setenv("AUTH_ENABLED", "true")  # user_id=None + keyed => no_credentials
     set_policy(monkeypatch, "allow_cloud")
     exp = task_models.explain_task("relation_extraction", user_id=None)
     assert [(e.model, e.skip_reason) for e in exp.entries] == [
         ("x-unknown", "unknown"),
-        ("llama", None),
+        ("gemma-standard", None),
         ("claude", "no_credentials"),
     ]
-    assert exp.resolved_model == "llama"
+    assert exp.resolved_model == "gemma-standard"
     assert exp.resolved_from == "list"
 
 
@@ -270,12 +276,12 @@ def test_explain_evaluates_every_entry(monkeypatch):
     [
         {},
         {"session_summary": ["ghost"]},
-        {"session_summary": ["ghost", "llama"]},
-        {"temporal_judge": ["ghost", "llama"]},
+        {"session_summary": ["ghost", "gemma-standard"]},
+        {"temporal_judge": ["ghost", "gemma-standard"]},
         {"temporal_judge": ["claude"]},
-        {"temporal_judge": ["claude", "llama"]},
-        {"temporal_judge": ["llama"]},
-        {"email_classify": ["claude", "llama"]},
+        {"temporal_judge": ["claude", "gemma-standard"]},
+        {"temporal_judge": ["gemma-standard"]},
+        {"email_classify": ["claude", "gemma-standard"]},
         {"email_classify": ["claude"]},
     ],
 )
@@ -323,7 +329,7 @@ def test_is_on_box_local_moved_behaviour(monkeypatch):
         return ips[host]
 
     monkeypatch.setattr(outbound_http_url, "_resolved_ips", fake_ips)
-    assert task_models.is_on_box_local("llama")  # ollama host
+    assert task_models.is_on_box_local("gemma-standard")  # ollama host
     assert task_models.is_on_box_local("loop")
     assert task_models.is_on_box_local("lan")  # private IP
     monkeypatch.setenv("EMAIL_LLM_ALLOWLIST", "ts.example")
@@ -350,7 +356,7 @@ def test_is_on_box_local_with_cfg_makes_no_lookup(monkeypatch):
     monkeypatch.setattr(config, "get_model_config", _boom)
     monkeypatch.setattr(config, "is_local_model", _boom)
     monkeypatch.setattr(outbound_http_url, "_resolved_ips", lambda h: ["93.184.216.34"])
-    assert task_models.is_on_box_local("llama", cfg=dict(LLAMA))
+    assert task_models.is_on_box_local("gemma-standard", cfg=dict(GEMMA))
     assert not task_models.is_on_box_local("x", cfg=_ollama("http://ollama.example.com/v1"))
     assert not task_models.is_on_box_local("x", cfg={"adapter": "anthropic", "model": "c"})
 
@@ -363,7 +369,7 @@ def test_is_on_box_local_with_cfg_makes_no_lookup(monkeypatch):
 def test_needs_tools_branch(monkeypatch, caplog):
     install(
         monkeypatch,
-        models={"notools": dict(LLAMA, tools=False), "tools": dict(LLAMA, tools=True)},
+        models={"notools": dict(GEMMA, tools=False), "tools": dict(GEMMA, tools=True)},
         tasks={"session_summary": ["notools", "tools"]},
     )
     spec = replace(TASKS["session_summary"], needs_tools=True)
@@ -383,38 +389,38 @@ def test_ollama_down_lists_once_and_falls_to_default(monkeypatch, caplog):
     calls: list[int] = []
     monkeypatch.setattr(ollama_client, "list_local_models", lambda *a, **k: calls.append(1) or [])
     with caplog.at_level(logging.WARNING, logger="services.task_models"):
-        assert task_models.resolve_task_model("session_summary", user_id="u1") == "llama"
+        assert task_models.resolve_task_model("session_summary", user_id="u1") == "gemma-standard"
         first = [r for r in caplog.records if "no listed model usable" in r.getMessage()]
         assert len(first) == 1
-        assert task_models.resolve_task_model("session_summary", user_id="u1") == "llama"
+        assert task_models.resolve_task_model("session_summary", user_id="u1") == "gemma-standard"
     assert len(calls) == 2  # exactly one listing per resolution
     assert len([r for r in caplog.records if "no listed model usable" in r.getMessage()]) == 1
 
 
 def test_yaml_entries_make_no_ollama_call(monkeypatch):
-    install(monkeypatch, tasks={"session_summary": ["llama"]}, real_dynamic=True)
+    install(monkeypatch, tasks={"session_summary": ["gemma-standard"]}, real_dynamic=True)
     import ollama_client
 
     monkeypatch.setattr(ollama_client, "list_local_models", _boom)
-    assert task_models.resolve_task_model("session_summary", user_id="u1") == "llama"
+    assert task_models.resolve_task_model("session_summary", user_id="u1") == "gemma-standard"
 
 
 def test_local_entry_reads_no_privacy_setting(monkeypatch):
-    install(monkeypatch, tasks={"session_summary": ["llama"]})
+    install(monkeypatch, tasks={"session_summary": ["gemma-standard"]})
     monkeypatch.setattr(privacy_mode, "effective_privacy_mode", _boom)
     # `allows` swallows the AssertionError above (it fails closed), so a privacy read
     # must also trip here to fail the test.
     monkeypatch.setattr(privacy_mode, "allows", _boom)
     monkeypatch.setattr(config, "get_metadata_store", _boom)
-    assert task_models.resolve_task_model("session_summary", user_id="u1") == "llama"
+    assert task_models.resolve_task_model("session_summary", user_id="u1") == "gemma-standard"
     exp = task_models.explain_task("session_summary", user_id="u1")
     assert exp.entries[0].skip_reason is None
 
 
 def test_destructive_task_malformed_first_item_is_not_promoted(monkeypatch):
-    install(monkeypatch, tasks={"temporal_judge": [3, "llama"]})
+    install(monkeypatch, tasks={"temporal_judge": [3, "gemma-standard"]})
     assert task_models.configured_list("temporal_judge") == ()
-    assert task_models.resolve_task_model("temporal_judge", user_id="u1") == "llama"
+    assert task_models.resolve_task_model("temporal_judge", user_id="u1") == "gemma-standard"
 
 
 def _tp():
@@ -433,7 +439,7 @@ def test_destructive_task_returns_on_box_first_entry_unchecked(monkeypatch, capl
     install(
         monkeypatch,
         models={"judge-local": dict(BIG)},
-        tasks={"temporal_judge": ["judge-local", "llama"]},
+        tasks={"temporal_judge": ["judge-local", "gemma-standard"]},
     )
     monkeypatch.setattr(config, "model_disabled_reason", _boom)
     monkeypatch.setattr(privacy_mode, "effective_privacy_mode", _boom)
@@ -444,7 +450,7 @@ def test_destructive_task_returns_on_box_first_entry_unchecked(monkeypatch, capl
     # An unknown entry is not on-box proven: the code default is used (LUM-983).
     install(monkeypatch, tasks={"temporal_judge": ["qwen-judge"]})
     with caplog.at_level(logging.WARNING, logger="services.task_models"):
-        assert task_models.resolve_task_model("temporal_judge", user_id="u1") == "llama"
+        assert task_models.resolve_task_model("temporal_judge", user_id="u1") == "gemma-standard"
     assert any("reason=unknown" in m for m in _messages(caplog))
 
 
@@ -471,9 +477,9 @@ def test_temporal_judge_off_box_entry_resolves_to_code_default(monkeypatch, mode
     install(monkeypatch, models={"claude": dict(CLOUD)}, tasks={"temporal_judge": ["claude"]})
     grant_key(monkeypatch, present=True)
     set_policy(monkeypatch, mode)
-    assert task_models.resolve_task_model("temporal_judge", user_id=uid) == "llama"
+    assert task_models.resolve_task_model("temporal_judge", user_id=uid) == "gemma-standard"
     exp = task_models.explain_task("temporal_judge", user_id=uid)
-    assert exp.resolved_model == "llama"
+    assert exp.resolved_model == "gemma-standard"
     assert exp.resolved_from == "default"
     assert [(e.model, e.skip_reason) for e in exp.entries] == [("claude", "not_on_box")]
 
@@ -486,8 +492,10 @@ def test_temporal_judge_never_takes_a_later_entry(monkeypatch):
     )
     grant_key(monkeypatch, present=True)
     set_policy(monkeypatch, "allow_cloud")
-    assert task_models.resolve_task_model("temporal_judge", user_id="u1") == "llama"
-    assert task_models.explain_task("temporal_judge", user_id="u1").resolved_model == "llama"
+    assert task_models.resolve_task_model("temporal_judge", user_id="u1") == "gemma-standard"
+    assert (
+        task_models.explain_task("temporal_judge", user_id="u1").resolved_model == "gemma-standard"
+    )
 
 
 @pytest.mark.parametrize("host_kind", ["unresolved", "public"])
@@ -511,9 +519,9 @@ def test_temporal_judge_first_entry_on_unresolved_or_public_host_resolves_to_def
         tasks={"temporal_judge": ["far"]},
     )
     monkeypatch.setattr(outbound_http_url, "_resolved_ips", fake_ips)
-    assert task_models.resolve_task_model("temporal_judge", user_id="u1") == "llama"
+    assert task_models.resolve_task_model("temporal_judge", user_id="u1") == "gemma-standard"
     exp = task_models.explain_task("temporal_judge", user_id="u1")
-    assert exp.resolved_model == "llama"
+    assert exp.resolved_model == "gemma-standard"
     assert exp.resolved_from == "default"
     assert [(e.model, e.skip_reason) for e in exp.entries] == [("far", "not_on_box")]
 
@@ -542,12 +550,14 @@ def test_temporal_judge_lookup_error_resolves_to_default_without_leaking(
             exp = task_models.explain_task(
                 "temporal_judge",
                 user_id=None,
-                _models={"llama": dict(LLAMA), "judge-local": dict(BIG)},
+                _models={"gemma-standard": dict(GEMMA), "judge-local": dict(BIG)},
             )
         else:
-            assert task_models.resolve_task_model("temporal_judge", user_id="u1") == "llama"
+            assert (
+                task_models.resolve_task_model("temporal_judge", user_id="u1") == "gemma-standard"
+            )
             exp = task_models.explain_task("temporal_judge", user_id="u1")
-    assert exp.resolved_model == "llama"
+    assert exp.resolved_model == "gemma-standard"
     assert exp.resolved_from == "default"
     if where != "on_box_preset":
         assert [(e.model, e.skip_reason) for e in exp.entries] == [("judge-local", "error")]
@@ -570,8 +580,8 @@ _DYN_LOCAL = dict(_DYN_REMOTE, base_url="http://ollama:11434/v1")
 @pytest.mark.parametrize(
     "dynamic,public,want",
     [
-        ({}, False, "llama"),  # (a) unknown while Ollama is down
-        ({"qwen2.5": _DYN_REMOTE}, True, "llama"),  # (b) alias on a public host
+        ({}, False, "gemma-standard"),  # (a) unknown while Ollama is down
+        ({"qwen2.5": _DYN_REMOTE}, True, "gemma-standard"),  # (b) alias on a public host
         ({"qwen2.5": _DYN_LOCAL}, False, "qwen2.5"),  # (c) positive control
     ],
     ids=["unknown", "remote", "on_box"],
@@ -604,7 +614,7 @@ def test_temporal_judge_default_warning_logged_once_and_not_by_explain(monkeypat
             for m in _messages(caplog)
             if "destructive task=temporal_judge" in m
             and "reason=not_on_box" in m
-            and "using code default llama" in m
+            and "using code default gemma-standard" in m
         ]
 
     with caplog.at_level(logging.WARNING, logger="services.task_models"):
@@ -628,20 +638,21 @@ def test_temporal_judge_warning_after_boot_call_is_per_reason(monkeypatch, caplo
 
     monkeypatch.setattr(outbound_http_url, "_resolved_ips", no_dns)
     with caplog.at_level(logging.DEBUG, logger="services.task_models"):
-        assert tp._judge_model(None) == "llama"
-        assert tp._judge_model("u1") == "llama"
-        assert tp._judge_model("u1") == "llama"
+        assert tp._judge_model(None) == "gemma-standard"
+        assert tp._judge_model("u1") == "gemma-standard"
+        assert tp._judge_model("u1") == "gemma-standard"
         warns = [r for r in caplog.records if r.levelno == logging.WARNING]
         debugs = [
             r.getMessage()
             for r in caplog.records
-            if r.levelno == logging.DEBUG and "substituted code default llama" in r.getMessage()
+            if r.levelno == logging.DEBUG
+            and "substituted code default gemma-standard" in r.getMessage()
         ]
         assert len(warns) == 1 and "reason=not_on_box" in warns[0].getMessage()
         assert len(debugs) == 2
         # Ollama goes away without clearing the warn-once set: a new reason warns again.
         monkeypatch.setattr(config, "_dynamic_ollama_models", lambda: {})
-        assert tp._judge_model("u1") == "llama"
+        assert tp._judge_model("u1") == "gemma-standard"
     warns = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     assert len(warns) == 2 and "reason=unknown" in warns[1]
 
@@ -662,7 +673,7 @@ def test_temporal_judge_follows_a_flapping_first_entry(monkeypatch):
 
     monkeypatch.setattr(config, "_dynamic_ollama_models", flapping)
     got = [task_models.resolve_task_model("temporal_judge", user_id="u1") for _ in range(3)]
-    assert got == ["qwen2.5", "llama", "qwen2.5"]
+    assert got == ["qwen2.5", "gemma-standard", "qwen2.5"]
 
 
 def test_destructive_task_that_is_not_local_only_returns_first_entry_with_no_lookup(monkeypatch):
@@ -685,7 +696,7 @@ def test_on_box_resolution(monkeypatch, caplog):
     monkeypatch.setattr(task_models, "is_on_box_local", lambda name, **kw: False)
     assert task_models.resolve_on_box_model("email_classify", user_id="u1") is None
     monkeypatch.setattr(task_models, "is_on_box_local", lambda name, **kw: True)
-    assert task_models.resolve_on_box_model("email_classify", user_id="u1") == "llama"
+    assert task_models.resolve_on_box_model("email_classify", user_id="u1") == "gemma-standard"
 
 
 @pytest.mark.parametrize("ollama_url", [True, False])
@@ -721,7 +732,7 @@ def test_model_lookup_matches_get_model_config(monkeypatch):
         }
     }
     install(monkeypatch, models={"claude": dict(CLOUD)}, dynamic=dyn)
-    for name in ("llama", "claude", "qwen", "ghost"):
+    for name in ("gemma-standard", "claude", "qwen", "ghost"):
         got = task_models._ModelLookup().get(name)
         try:
             want = config.get_model_config(name)
@@ -741,7 +752,7 @@ def test_web_query_is_local_only():
 
 
 def test_calendar_enrichment_skips_cloud_and_hosted_ollama_entries(monkeypatch):
-    hosted = dict(LLAMA, model="big:cloud")
+    hosted = dict(GEMMA, model="big:cloud")
     install(
         monkeypatch,
         models={"claude": dict(CLOUD), "hosted": hosted},
@@ -751,4 +762,4 @@ def test_calendar_enrichment_skips_cloud_and_hosted_ollama_entries(monkeypatch):
     set_policy(monkeypatch, "allow_cloud")
     exp = task_models.explain_task("calendar_enrichment", user_id="u1")
     assert [e.skip_reason for e in exp.entries] == ["not_on_box", "not_on_box"]
-    assert task_models.resolve_task_model("calendar_enrichment", user_id="u1") == "llama"
+    assert task_models.resolve_task_model("calendar_enrichment", user_id="u1") == "gemma-standard"

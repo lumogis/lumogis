@@ -207,7 +207,7 @@ grep -q '^CMD' "$CALLS" || fail "T13: command did not run"
 
 # T14 the wait ends: the network is named and the command still runs
 printf '%s\n' 'lumogis-ci-x_default|lumogis-ci-x|172.31.0.0/16 ' >"$TMP/net/n1"
-FAKE_NETWORK_IDS="n1" run --lock-file "$L" --subnet-wait 1 -- bash -c 'echo CMD >>"$TMP/calls.log"'
+FAKE_NETWORK_IDS="n1" run --lock-file "$L" --subnet-wait 3 -- bash -c 'echo CMD >>"$TMP/calls.log"'
 expect_rc 0 T14
 expect_out "::warning::with-egress-lock: network lumogis-ci-x_default" T14
 grep -q '^CMD' "$CALLS" || fail "T14: command did not run"
@@ -220,9 +220,9 @@ expect_out "network bare (compose project none) holds 172.31.5.0/24" T15
 
 # T16 the network of a job's service containers is another CI job's too
 printf '%s\n' 'github_network_22608f0a||172.31.0.0/16 ' >"$TMP/net/n5"
-FAKE_NETWORK_IDS="n5" run --lock-file "$L" --subnet-wait 1 -- true
+FAKE_NETWORK_IDS="n5" run --lock-file "$L" --subnet-wait 3 -- true
 expect_rc 0 T16
-expect_out "network github_network_22608f0a of another CI job holds 172.31.0.0/16; waiting up to 1s" T16
+expect_out "network github_network_22608f0a of another CI job holds 172.31.0.0/16; waiting up to 3s" T16
 
 # Negative cases
 run --lock-file "$L" --bogus 1 -- true

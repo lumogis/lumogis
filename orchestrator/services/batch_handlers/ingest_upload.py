@@ -69,6 +69,8 @@ def handle(*, user_id: str, payload: IngestUploadPayload, job_id: int) -> str | 
     if payload.share_with_family:
         _share_with_family(user_id, payload.stored_path)
 
+    if result is not None and result.blocked:
+        return ip.HELD_BACK_MESSAGE
     return ip.NO_TEXT_MESSAGE if result is not None and result.no_text else None
 
 

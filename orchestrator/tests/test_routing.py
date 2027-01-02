@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 from services.routing import DataClass
 from tests._task_models_support import CLOUD
-from tests._task_models_support import LLAMA
+from tests._task_models_support import GEMMA
 from tests._task_models_support import install
 from tests._task_models_support import set_policy
 
@@ -99,7 +99,9 @@ def models(monkeypatch):
     _store(monkeypatch, FakeStore())
 
 
-def _candidate(requested="auto", *, tokens=0, history_class=DataClass.history, hint=None):
+def _candidate(
+    requested="auto", *, tokens=0, history_class=DataClass.history, hint=None, stay_home=False
+):
     return routing.choose_candidate(
         requested,
         user_id=U1,
@@ -108,11 +110,12 @@ def _candidate(requested="auto", *, tokens=0, history_class=DataClass.history, h
         history_class=history_class,
         route_hint=hint,
         cache={},
+        stay_home=stay_home,
     )
 
 
 def _local_budget() -> int:
-    return context_budget.history_budget("llama", member_tokens=0)
+    return context_budget.history_budget("gemma-standard", member_tokens=0)
 
 
 # ── contract snapshot ───────────────────────────────────────────────────────────────
@@ -151,6 +154,7 @@ def test_dataclass_values_snapshot():
         "no_cloud_model",
         "privacy_fallback",
         "approved_cleaned",
+        "no_local_model",
     )
     assert {d.value for d in routing.KEPT_LOCAL_UNDER_AUTO} == {
         "email",
@@ -180,7 +184,7 @@ def test_auto_starts_local(models):
     c = _candidate(tokens=10)
     assert (c.path, c.model, c.reasons, c.auto, c.member_choice) == (
         "local",
-        "llama",
+        "gemma-standard",
         ("local_first",),
         True,
         False,
@@ -198,6 +202,48 @@ def test_auto_goes_online_when_too_long(models):
     )
     at = _candidate(tokens=budget)
     assert at.path == "local"
+    # The control of "Answer at home": without it, nothing marks the answer.
+    d = routing.finalise(over, {"library": 2}, user_id=U1, effective_model="claude", cache={})
+    assert d.kept_local_seen is False
+
+
+@pytest.mark.parametrize(
+    "requested, long, hint",
+    [
+        ("auto", True, None),
+        ("auto", False, "cloud"),
+        ("auto", True, "cloud"),
+        ("claude", False, None),
+        ("claude", True, None),
+    ],
+)
+def test_answer_at_home_is_never_online(models, requested, long, hint):
+    tokens = _local_budget() + 1 if long else 0
+    c = _candidate(requested, tokens=tokens, hint=hint, stay_home=True)
+    assert (c.path, c.model, c.auto, c.reasons, c.member_choice) == (
+        "local",
+        "gemma-standard",
+        True,
+        ("local_first",),
+        False,
+    )
+    d = routing.finalise(
+        c, {"typed": 1, "library": 2}, user_id=U1, effective_model="gemma-standard", cache={}
+    )
+    assert (d.kept_local_seen, d.kept_local_sent, d.switched) == (True, False, False)
+
+
+def test_answer_at_home_keeps_a_named_local_model(models):
+    c = _candidate("gemma-standard", stay_home=True)
+    assert (c.path, c.auto, c.reasons) == ("local", False, ("named_model",))
+    d = routing.finalise(c, {"typed": 1}, user_id=U1, effective_model=c.model, cache={})
+    assert d.kept_local_seen is True
+
+
+def test_answer_at_home_under_local_only(models, monkeypatch):
+    set_policy(monkeypatch, "allow_cloud", user="local_only")
+    c = _candidate(stay_home=True)
+    assert (c.path, c.reasons) == ("local", ("local_only_policy",))
 
 
 def test_auto_long_history_kept_local_history_stays_local(models):
@@ -215,7 +261,7 @@ def test_auto_long_unlabelled_history_stays_local(models):
 def test_named_cloud_is_the_members_choice(models):
     c = _candidate("claude")
     assert (c.path, c.auto, c.member_choice, c.reasons) == ("cloud", False, True, ("named_model",))
-    local = _candidate("llama")
+    local = _candidate("gemma-standard")
     assert (local.path, local.member_choice) == ("local", False)
 
 
@@ -233,11 +279,15 @@ def test_local_only_beats_everything(models, monkeypatch):
     set_policy(monkeypatch, "allow_cloud", user="local_only")
     for kwargs in ({}, {"hint": "cloud"}, {"tokens": 10**6}):
         c = _candidate(**kwargs)
-        assert (c.path, c.model, c.reasons) == ("local", "llama", ("local_only_policy",)), kwargs
+        assert (c.path, c.model, c.reasons) == (
+            "local",
+            "gemma-standard",
+            ("local_only_policy",),
+        ), kwargs
     named = _candidate("claude")
     # The privacy check runs after the router and falls back to the local model.
-    d = routing.finalise(named, {}, user_id=U1, effective_model="llama", cache={})
-    assert (d.path, d.model, d.member_choice) == ("local", "llama", False)
+    d = routing.finalise(named, {}, user_id=U1, effective_model="gemma-standard", cache={})
+    assert (d.path, d.model, d.member_choice) == ("local", "gemma-standard", False)
     assert d.reasons == ("named_model", "privacy_fallback")
     assert d.kept_local_sent is False
 
@@ -275,7 +325,7 @@ def test_finalise_switches_for_each_kept_local_label(models, label, reason):
     d = routing.finalise(
         c, {"typed": 1, label.value: 2}, user_id=U1, effective_model=c.model, cache={}
     )
-    assert (d.path, d.model, d.switched) == ("local", "llama", True)
+    assert (d.path, d.model, d.switched) == ("local", "gemma-standard", True)
     assert d.reasons == ("too_long_for_local", reason)
     assert d.kept_local_seen is True and d.kept_local_sent is False
 
@@ -332,12 +382,12 @@ def test_with_counts_recomputes_flags(models):
 def test_resolve_chat_local(models, monkeypatch):
     install(
         monkeypatch,
-        models={"claude": dict(CLOUD), "hosted": dict(HOSTED), "big": dict(LLAMA)},
+        models={"claude": dict(CLOUD), "hosted": dict(HOSTED), "big": dict(GEMMA)},
         tasks={"chat_local": ["hosted", "big"]},
     )
     # A listed on-box entry wins; a hosted Ollama listed first is skipped.
     assert routing.resolve_chat_local(U1, cache={}) == "big"
-    install(monkeypatch, models={"claude": dict(CLOUD), "big": dict(LLAMA)})
+    install(monkeypatch, models={"claude": dict(CLOUD), "big": dict(GEMMA)})
     # Empty list: the household's local default.
     monkeypatch.setattr("services.default_model.get_setting", lambda key, store: "big")
     assert routing.resolve_chat_local(U1, cache={}) == "big"
@@ -345,13 +395,13 @@ def test_resolve_chat_local(models, monkeypatch):
     for stored in ("auto", "hosted"):
         install(monkeypatch, models={"claude": dict(CLOUD), "hosted": dict(HOSTED)})
         monkeypatch.setattr("services.default_model.get_setting", lambda key, store, s=stored: s)
-        assert routing.resolve_chat_local(U1, cache={}) == "llama", stored
+        assert routing.resolve_chat_local(U1, cache={}) == "gemma-standard", stored
 
 
-def test_resolve_chat_local_none_raises_no_local_model(models, monkeypatch):
+def test_resolve_chat_local_none_with_a_standard_stored_stays_off_the_internet(models, monkeypatch):
     monkeypatch.setattr(config, "_models_config", {"claude": dict(CLOUD), "hosted": dict(HOSTED)})
     assert routing.resolve_chat_local(U1, cache={}) is None
-    with pytest.raises(routing.NoLocalModel):
+    with pytest.raises(routing.LocalAiUnreachable):
         _candidate()
 
 
@@ -374,8 +424,8 @@ def test_resolve_chat_cloud_none(models, monkeypatch):
 def test_path_of_hosted_ollama_is_cloud(models, monkeypatch):
     install(monkeypatch, models={"hosted": dict(HOSTED)})
     assert routing.path_of("hosted", cache={}) == "cloud"
-    assert routing.path_of("llama", cache={}) == "local"
-    assert config.is_local_model("hosted") is True  # privacy mode's looser test
+    assert routing.path_of("gemma-standard", cache={}) == "local"
+    assert config.is_local_model("hosted") is False  # privacy mode says the same
 
 
 def test_path_of_memoised(models, monkeypatch):
@@ -388,8 +438,8 @@ def test_path_of_memoised(models, monkeypatch):
     monkeypatch.setattr("services.task_models.is_on_box_local", fake)
     cache: dict[str, str] = {}
     for _ in range(3):
-        routing.path_of("llama", cache=cache)
-    assert calls == ["llama"]
+        routing.path_of("gemma-standard", cache=cache)
+    assert calls == ["gemma-standard"]
 
 
 # ── labels ──────────────────────────────────────────────────────────────────────────
@@ -554,7 +604,9 @@ def test_tool_route_guard_for_decision(models):
         _candidate("claude"), {}, user_id=U1, effective_model="claude", cache={}
     )
     assert routing.ToolRouteGuard.for_decision(named).withhold is False
-    local = routing.finalise(_candidate(), {}, user_id=U1, effective_model="llama", cache={})
+    local = routing.finalise(
+        _candidate(), {}, user_id=U1, effective_model="gemma-standard", cache={}
+    )
     assert routing.ToolRouteGuard.for_decision(local).withhold is False
 
 
@@ -634,8 +686,8 @@ def test_history_budget_shared(models, monkeypatch):
     monkeypatch.setattr("services.memory.retrieve_context", lambda *a, **k: [])
     monkeypatch.setattr("services.auto_rag.retrieve_document_context", lambda *a, **k: [])
     monkeypatch.setattr(config, "get_graph_mode", lambda: "disabled")
-    chat_route.build_injected_context("q", _HISTORY, "llama", U1, member_tokens=37)
-    assert seen["max_tokens"] == context_budget.history_budget("llama", member_tokens=37)
+    chat_route.build_injected_context("q", _HISTORY, "gemma-standard", U1, member_tokens=37)
+    assert seen["max_tokens"] == context_budget.history_budget("gemma-standard", member_tokens=37)
 
 
 def test_record_route_keys_read_by_online_activity(monkeypatch):

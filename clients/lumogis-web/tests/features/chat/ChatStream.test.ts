@@ -467,3 +467,63 @@ describe("web search on the stream (LUM-56)", () => {
     expect(onWebSources).not.toHaveBeenCalled();
   });
 });
+
+describe("consumeChatStream — the reminder card (LUM-1143)", () => {
+  async function cards(reminder: unknown): Promise<unknown[]> {
+    const onReminder = vi.fn();
+    const stream = streamFrom([chunk({ ...makeChunkObject("", { role: "assistant" }), lumogis: { reminder } }), chunk("[DONE]")]);
+    await consumeChatStream(stream, { onDelta: vi.fn(), onReminder });
+    return onReminder.mock.calls.map((c) => c[0] as unknown);
+  }
+
+  it("reports a card it can show and ignores anything else", async () => {
+    expect(await cards({ kind: "list" })).toEqual([{ kind: "list" }]);
+    expect(await cards({ kind: "draft", id: "x" })).toEqual([]);
+    expect(await cards({ kind: "other" })).toEqual([]);
+  });
+});
+
+describe("consumeChatStream — the prepared card (LUM-1212)", () => {
+  async function cards(proposal: unknown): Promise<unknown[]> {
+    const onProposal = vi.fn();
+    const stream = streamFrom([chunk({ ...makeChunkObject(""), lumogis: { proposal } }), chunk("[DONE]")]);
+    await consumeChatStream(stream, { onDelta: vi.fn(), onProposal });
+    return onProposal.mock.calls.map((c) => c[0] as unknown);
+  }
+  const source = { kind: "document", title: "Letter.pdf" };
+
+  it("reports a card it can show and ignores anything else", async () => {
+    const list = { kind: "list", source, state: "open", list_id: null, lists: [{ id: "a", name: "Shopping" }], items: ["milk"], left_out: [] };
+    const note = { kind: "note", source, state: "done", id: "x", title: "T", text: "B", lines_dropped: 0 };
+    expect(await cards(list)).toEqual([list]);
+    expect(await cards(note)).toEqual([note]);
+    // Everything may be there already: Core sends that card on purpose.
+    const unsure = { ...list, items: [], maybe: ["milk"] };
+    expect(await cards(unsure)).toEqual([unsure]);
+    const automation = {
+      kind: "automation",
+      source: { kind: "message", title: "" },
+      state: "open",
+      id: "x",
+      automation: { start: { kind: "time", at: "23:00" }, weekdays: [], actions: [] },
+      lines: { when: "Every day at 23:00", does: ["Turn off Kitchen light"] },
+    };
+    expect(await cards(automation)).toEqual([automation]);
+    for (const bad of [
+      { ...automation, lines: { when: "x", does: [] } },
+      { ...automation, lines: undefined },
+      { ...automation, automation: { start: null, weekdays: [], actions: [] } },
+      { ...automation, id: undefined },
+      { ...list, items: [] },
+      { ...list, items: [], maybe: [] },
+      { ...list, maybe: "milk" },
+      { ...note, text: undefined },
+      { ...note, source: undefined },
+      { ...note, state: "declined" },
+      { kind: "reminder", source, state: "open", draft: { kind: "list" } },
+      { kind: "email", source, state: "open" },
+    ]) {
+      expect(await cards(bad)).toEqual([]);
+    }
+  });
+});

@@ -6,7 +6,7 @@
 import { describeError, type DescribedError } from "../../copy/errors";
 import { pageDocs } from "../../copy/helpDocs";
 import { navigateToChatWithDocument, parseDocumentId } from "../chat/attachDocument";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { ChevronDown } from "lucide-react";
 
@@ -40,6 +40,7 @@ import { formatDateTime } from "../../util/formatTimestamp";
 import {
   useDeleteDocument,
   useDocument,
+  useDownloadOriginal,
   useReingestDocument,
   statusLabel,
 } from "./useDocuments";
@@ -53,6 +54,12 @@ import {
   isExternal,
   originOf,
 } from "./documentOrigin";
+
+const FILE_REFUSALS = {
+  source_unavailable:
+    "Lumogis couldn't read this file on the server. It may have been moved or deleted.",
+  document_not_found: "Lumogis couldn't find this document. It may have been deleted.",
+};
 
 // Without these a 409 reads as "something changed at the same time".
 const FOLDER_REFUSALS = {
@@ -84,9 +91,21 @@ function DocumentDetailPage({ documentId }: { documentId: number | null }): JSX.
   const { data: doc, isLoading, error } = useDocument(client, documentId);
   const deleteMutation = useDeleteDocument(client);
   const reingestMutation = useReingestDocument(client);
+  const downloadMutation = useDownloadOriginal(client);
+  const downloadFailure = useMemo(
+    () =>
+      downloadMutation.error
+        ? describeError(downloadMutation.error, {
+            action: "download this file",
+            codes: FILE_REFUSALS,
+          })
+        : null,
+    [downloadMutation.error],
+  );
   const [deleteErrors, setDeleteErrors] = useState<string[] | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleteFailure, setDeleteFailure] = useState<DescribedError | null>(null);
+  const [readFailure, setReadFailure] = useState<DescribedError | null>(null);
 
   useDocumentsSseInvalidation(tokens);
 
@@ -140,7 +159,17 @@ function DocumentDetailPage({ documentId }: { documentId: number | null }): JSX.
   };
 
   const handleReingest = async (force: boolean) => {
-    await reingestMutation.mutateAsync({ documentId, force });
+    setReadFailure(null);
+    try {
+      await reingestMutation.mutateAsync({ documentId, force });
+    } catch (err) {
+      setReadFailure(
+        describeError(err, {
+          action: force ? "read this document again" : "check this document for changes",
+          codes: FILE_REFUSALS,
+        }),
+      );
+    }
   };
 
   const title = humanizeStoredName(doc.display_name, doc.file_path);
@@ -196,6 +225,8 @@ function DocumentDetailPage({ documentId }: { documentId: number | null }): JSX.
         }
       />
       <ErrorAlert error={deleteFailure} className="mb-4" />
+      <ErrorAlert error={downloadFailure} className="mb-4" />
+      <ErrorAlert error={readFailure} className="mb-4" />
       {deleteErrors !== null && (
         <Alert variant="destructive" className="mb-4">
           <AlertDescription>
@@ -243,6 +274,11 @@ function DocumentDetailPage({ documentId }: { documentId: number | null }): JSX.
                 not something a user could guess. */}
             {external ? (
               <span data-testid="share-unavailable">{EXTERNAL_SHARE_EXPLANATION}</span>
+            ) : doc.in_family_folder ? (
+              // The share switch could only fail: the folder decides.
+              <span data-testid="in-family-folder">
+                In the family folder. To take it out, move or delete the file there.
+              </span>
             ) : (
               <ShareToggle
                 client={client}
@@ -261,6 +297,21 @@ function DocumentDetailPage({ documentId }: { documentId: number | null }): JSX.
               />
             ) : null}
           </Row>
+          {!external && doc.source_available ? (
+            <Row label="File">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={downloadMutation.isPending}
+                onClick={() =>
+                  downloadMutation.mutate({ documentId, fallbackName: doc.display_name })
+                }
+              >
+                {downloadMutation.isPending ? "Downloading…" : "Download original"}
+              </Button>
+            </Row>
+          ) : null}
           <Row label="Indexed">{formatDateTime(doc.indexed_at)}</Row>
           <Row label="Passages">{doc.chunk_count}</Row>
           <Row label="Entries">{doc.entity_count}</Row>

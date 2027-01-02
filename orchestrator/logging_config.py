@@ -305,7 +305,12 @@ def configure_logging() -> None:
             # <url>"). A member's saved link (and the address it was pinned to)
             # is member content, so the request line stays out of the log.
             "httpx": {"level": "WARNING"},
+            # trafilatura logs a page's address when the page is empty.
+            "trafilatura": {"level": "CRITICAL"},
             "httpcore": {"level": "WARNING"},
+            # LUM-1198: websockets logs the start and end of every frame at DEBUG, and Home
+            # Assistant's frames carry the sign-in token and list items.
+            "websockets": {"level": "WARNING"},
         },
     }
 

@@ -30,8 +30,8 @@ class ModelDownloadStatus(BaseModel):
 class SetupStatus(BaseModel):
     needs_setup: bool
     models: ModelDownloadStatus | None = None
-    # True only before setup: the home will start on the small model. No name, no reason.
-    small_model: bool = False
+    # Only before setup: why the home will have no local model. No hardware numbers.
+    no_local_model: Literal["memory", "no_card", "ollama_elsewhere", "operator"] | None = None
 
 
 class SetupClaimRequest(BaseModel):

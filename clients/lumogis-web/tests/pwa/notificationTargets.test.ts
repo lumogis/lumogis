@@ -18,6 +18,8 @@ const CORE = path.resolve(__dirname, "../../../../orchestrator");
 const SAMPLES: Record<string, string[]> = {
   'f"/speaker/{request_id}"': ["/speaker/3f2b8c1e-9a4d-4e7b-8f10-2c6d5a9b1e04"],
   target: ["/settings/online?week=1", "/settings/online?week=1&tz=UTC"],
+  // The morning message (Today), or the email page when mail is its only reason.
+  "message.target_path": ["/today", "/email"],
 };
 
 function pythonFiles(dir: string): string[] {

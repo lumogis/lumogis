@@ -54,6 +54,12 @@ export const GLOSSARY: readonly GlossaryEntry[] = [
     ],
   },
   {
+    concept: "A sentence about yourself that you asked Lumogis to remember, or said yes to",
+    name: "Fact (the page: What Lumogis knows about you)",
+    avoid: [],
+    note: "Not an entry: an entry is a person, place or thing on the What Lumogis knows page.",
+  },
+  {
     concept: "The optional add-on that links entries",
     // One name for everyone since LUM-1061 (ADR 309): members see a "Knowledge graph" row and
     // page once it is on (Thomas, 2026-12-04). The engine's name stays admin-only.
@@ -64,7 +70,8 @@ export const GLOSSARY: readonly GlossaryEntry[] = [
   },
   {
     concept: "Who can see an item",
-    name: "Only you / Shared with the household (badges Personal / Shared / Built in)",
+    // LUM-893: documents say "Family"; chats, entries and notes follow when they can be moved.
+    name: "Documents: Only you / Family. Chats, entries and notes: Only you / Shared with the household (badges Personal / Shared / Built in)",
     avoid: [{ pattern: "\\b[Ss]copes?\\b", say: "Who sees it", audience: "everyone" }],
   },
   {

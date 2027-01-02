@@ -13,6 +13,7 @@ import {
   prepareCleaned,
   type CleanedAsk,
   type CleanedChoice,
+  type CleanedItem,
   type CleanedLeftOut,
   type CleanedPart,
   type CleanedPreview,
@@ -24,6 +25,7 @@ import { NO_CHOICE } from "./previewText";
 
 export type PreviewState =
   | { kind: "loading" }
+  | { kind: "command" }
   | { kind: "home"; reason: HomeReason | null }
   | { kind: "failed"; message: string }
   | {
@@ -33,6 +35,8 @@ export type PreviewState =
       leftOut: CleanedLeftOut[];
       /** Every part of the first answer, so that one left out can be put back. */
       allParts: CleanedPart[];
+      /** Its values, to read a part that was left out with what was shown since. */
+      allItems: CleanedItem[];
       busy: boolean;
       /** Why the last change was not made. */
       problem: string | null;
@@ -77,6 +81,10 @@ export function useCleanedPreview(client: ApiClient, ask: CleanedAsk | null, onS
           if (res.preview) void cancelCleaned(client, res.preview.id).catch(() => undefined);
           return;
         }
+        if (res.state === "core_command") {
+          setState({ kind: "command" });
+          return;
+        }
         if (res.state !== "ready" || res.preview === null) {
           setState({ kind: "home", reason: res.reason });
           return;
@@ -88,6 +96,7 @@ export function useCleanedPreview(client: ApiClient, ask: CleanedAsk | null, onS
           choice: NO_CHOICE,
           leftOut: res.left_out,
           allParts: res.preview.parts,
+          allItems: res.preview.items,
           busy: false,
           problem: null,
         });

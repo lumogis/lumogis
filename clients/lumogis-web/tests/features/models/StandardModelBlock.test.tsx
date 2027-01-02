@@ -16,22 +16,32 @@ afterEach(() => cleanup());
 
 const GEMMA_TAG = "gemma4:12b-it-qat";
 
+/** A home without a standard model; `onGemma` is one that has it. */
 function standard(over: Record<string, unknown> = {}) {
   return {
-    model_id: "llama",
-    label: "Llama 3.2 · 3B",
     source: "existing",
     reason: "existing",
     check_reason: "ok",
     card_too_small: false,
     gemma_installed: true,
-    small_installed: true,
     ...over,
   };
 }
 
 const onGemma = (over: Record<string, unknown> = {}) =>
   standard({ model_id: "gemma-standard", label: "Gemma 4 12B", source: "admin", ...over });
+
+const NEEDS = [
+  "Sorting and drafting email",
+  "Names in documents",
+  "Chat summaries",
+  '"Do it for me": reminders, lists and notes prepared from a text or a loose sentence, and home automations',
+  "Deep research",
+  "Web search words",
+  "Calendar summaries",
+  "The weekly review",
+  "Speakers",
+];
 
 /** A discovery whose standard block the test can change between reads. */
 function world(box: { standard: Record<string, unknown> }, route: Route = () => null) {
@@ -42,7 +52,7 @@ function world(box: { standard: Record<string, unknown> }, route: Route = () => 
       return jsonResponse(
         200,
         discovery({
-          alias_map: { "llama3.2:3b": "llama", [GEMMA_TAG]: "gemma-standard" },
+          alias_map: { [GEMMA_TAG]: "gemma-standard" },
           standard: box.standard,
         }),
       );
@@ -97,7 +107,7 @@ describe("StandardModelBlock", () => {
     renderInApp(<ModelsView />, fetchImpl);
     const user = userEvent.setup();
     const b = await block();
-    expect(b.getByText(/Gemma 4 12B gives much better answers and works with speakers/)).toBeInTheDocument();
+    expect(b.getByText(/Gemma 4 12B answers chat on this computer and works with speakers/)).toBeInTheDocument();
     expect(b.queryByRole("button", { name: "Use as the standard model" })).toBeNull();
     await user.click(b.getByRole("button", { name: "Download Gemma 4 12B" }));
     expect(await b.findByRole("progressbar", { name: "Local AI download progress" })).toBeInTheDocument();
@@ -166,32 +176,11 @@ describe("StandardModelBlock", () => {
     await waitFor(() => expect(calls.filter((c) => c.url.includes("/discovery")).length).toBeGreaterThan(reads));
   });
 
-  it("on Gemma offers the way back, with a download first when the small model is missing", async () => {
-    const box = { standard: onGemma({ small_installed: false }) };
-    const { fetchImpl, calls } = world(box, (url) =>
-      url.includes("/pull/async") ? jsonResponse(409, { detail: "ollama pull already in progress" }) : null,
-    );
-    renderInApp(<ModelsView />, fetchImpl);
-    const user = userEvent.setup();
-    const b = await block();
-    expect(
-      b.getByText(
-        "Use the small model instead. Its answers will often be wrong, and speakers and multi-step tasks stay off.",
-      ),
-    ).toBeInTheDocument();
-    expect(b.getByText("2 GB download")).toBeInTheDocument();
-    expect(b.queryByRole("button", { name: "Use the small model" })).toBeNull();
-    await user.click(b.getByRole("button", { name: "Download the small model" }));
-    expect(await b.findByRole("alert")).toHaveTextContent("A model is already downloading.");
-    expect(screen.getAllByRole("alert")).toHaveLength(1);
-    expect(calls.find((c) => c.url.includes("/pull/async"))?.body).toEqual({ name: "llama3.2:3b" });
-  });
-
-  it("switches back to the small model", async () => {
+  it("on Gemma: stops using it only after the question is confirmed, and says what switches off", async () => {
     const box = { standard: onGemma() };
     const { fetchImpl, calls } = world(box, (url, method) => {
       if (url.endsWith("/admin/ollama/standard") && method === "PUT") {
-        box.standard = standard({ source: "admin" });
+        box.standard = standard({ source: "admin", reason: "admin" });
         return jsonResponse(200, box.standard);
       }
       return null;
@@ -199,18 +188,44 @@ describe("StandardModelBlock", () => {
     renderInApp(<ModelsView />, fetchImpl);
     const user = userEvent.setup();
     const b = await block();
-    await user.click(b.getByRole("button", { name: "Use the small model" }));
-    expect(await b.findByText("The standard model is Llama 3.2 · 3B.")).toBeInTheDocument();
-    expect(calls.find((c) => c.method === "PUT")?.body).toEqual({ model_id: "llama" });
+    expect(b.getByText("If you stop using it, these can switch off:")).toBeInTheDocument();
+    expect(b.getAllByRole("listitem").map((li) => li.textContent)).toEqual(NEEDS);
+    expect(b.queryByRole("button", { name: /Download/ })).toBeNull();
+
+    await user.click(b.getByRole("button", { name: "Stop using Gemma 4 12B" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent(
+      "If no other model runs here, Auto then answers online for everyone whose privacy level allows it.",
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(calls.some((c) => c.method === "PUT")).toBe(false);
+
+    await user.click(b.getByRole("button", { name: "Stop using Gemma 4 12B" }));
+    await user.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Stop using Gemma 4 12B" }),
+    );
+    expect(await b.findByText("This home has no standard model.")).toBeInTheDocument();
+    expect(calls.find((c) => c.method === "PUT")?.body).toEqual({ model_id: null });
+    expect(b.getByText("Off until this home has one:")).toBeInTheDocument();
   });
 
-  it("keeps the small-model line, and offers no button when Ollama does not answer", async () => {
+  it("without a standard: names the local model chat uses and what may be off", async () => {
+    const box = { standard: standard({ chat_local_label: "Qwen 3 · 4B" }) };
+    renderInApp(<ModelsView />, world(box).fetchImpl);
+    const b = await block();
+    expect(b.getByText("This home has no standard model.")).toBeInTheDocument();
+    expect(b.getByText("Chat uses Qwen 3 · 4B.")).toBeInTheDocument();
+    expect(b.getByText("Some of these may be off until this home has one:")).toBeInTheDocument();
+    expect(b.getAllByRole("listitem").map((li) => li.textContent)).toEqual(NEEDS);
+  });
+
+  it("says why this computer can't, and offers no button when Ollama does not answer", async () => {
     const box = {
-      standard: standard({ notice: "small", source: "first_run", check_reason: "no_card", gemma_installed: null }),
+      standard: standard({ notice: "none", source: "first_run", check_reason: "no_card", gemma_installed: null }),
     };
     renderInApp(<ModelsView />, world(box).fetchImpl);
     const b = await block();
-    expect(b.getByText("This Lumogis runs on a small AI model.")).toBeInTheDocument();
     expect(b.getByText(/needs an NVIDIA graphics card with at least 8 GB \(12 GB is better\)/)).toBeInTheDocument();
     expect(b.getByText("Lumogis can't reach its local AI right now. Try again in a minute.")).toBeInTheDocument();
     expect(b.queryByRole("button")).toBeNull();

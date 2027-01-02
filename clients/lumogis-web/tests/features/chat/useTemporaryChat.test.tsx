@@ -242,7 +242,9 @@ describe("useTemporaryChat", () => {
     expect(hook.result.current.turns).toEqual([
       expect.objectContaining({ question: "q1", text: "", state: "error", errorDetail: FAILED }),
     ]);
-    expect(cb.onError).toHaveBeenLastCalledWith(FAILED);
+    // The turn's own row says it, so no error line says it again (LUM-1191).
+    expect(cb.onError).not.toHaveBeenCalledWith(FAILED);
+    expect(cb.onAnnounce).toHaveBeenCalledWith(FAILED);
     expect(cb.onAnnounce).not.toHaveBeenCalledWith("Lumogis answered");
     await act(() => hook.result.current.retry());
     await act(() => hook.result.current.send("q2"));
@@ -310,6 +312,8 @@ describe("useTemporaryChat", () => {
       ]);
       expect(hook.result.current.turns[0]!.steps).toEqual([expect.objectContaining({ write: true, ran: true })]);
       expect(cb.onReopenEdit).not.toHaveBeenCalled();
+      expect(cb.onError).not.toHaveBeenCalledWith(FAILED);
+      expect(cb.onAnnounce).toHaveBeenCalledWith(FAILED);
     },
   );
 
@@ -449,5 +453,58 @@ describe("useTemporaryChat", () => {
     await act(() => hook.result.current.edit(id, "q1b"));
     expect(hook.result.current.turns).toEqual(before);
     expect(cb.onReopenEdit).toHaveBeenCalledWith(id, "q1b");
+  });
+
+  // LUM-1191: Core says an action is starting before it knows how it ends.
+  const started = `data: ${JSON.stringify({
+    choices: [{ index: 0, delta: {}, finish_reason: null }],
+    lumogis: { action_started: true },
+  })}\n\n`;
+
+  /** Send, wait for the action to start, press Stop. */
+  async function stopAfterStart(hook: ReturnType<typeof setup>["hook"], go: () => Promise<void>): Promise<void> {
+    let pending: Promise<void> = Promise.resolve();
+    act(() => {
+      pending = go();
+    });
+    await waitFor(() => expect(hook.result.current.turns.at(-1)?.actionStarted).toBe(true));
+    act(() => hook.result.current.stop());
+    await act(() => pending);
+  }
+
+  it("Stop while an action runs keeps the turn as stopped and gives nothing back", async () => {
+    const { hook, cb } = setup([held(started)]);
+    await stopAfterStart(hook, () => hook.result.current.send("q1"));
+    expect(hook.result.current.turns).toEqual([
+      expect.objectContaining({ question: "q1", state: "aborted", actionStarted: true }),
+    ]);
+    expect(cb.onRestoreComposer).not.toHaveBeenCalled();
+  });
+
+  it("Stop while an action of a regenerate runs keeps the new turn", async () => {
+    const { hook } = setup([() => ok("old"), held(started)]);
+    await act(() => hook.result.current.send("q1"));
+    await stopAfterStart(hook, () => hook.result.current.regenerate());
+    expect(hook.result.current.turns).toEqual([expect.objectContaining({ text: "", state: "aborted" })]);
+  });
+
+  it.each([false, true])(
+    "a connection lost while an action runs keeps the turn (regenerate: %s)",
+    async (again) => {
+      const cut = (): Response => stream([started]);
+      const { hook } = setup(again ? [() => ok("old"), cut] : [cut]);
+      await act(() => hook.result.current.send("q1"));
+      if (again) await act(() => hook.result.current.regenerate());
+      expect(hook.result.current.turns).toEqual([
+        expect.objectContaining({ question: "q1", text: "", state: "error", actionStarted: true }),
+      ]);
+    },
+  );
+
+  it("once the round is over, a step that did not write lets Stop give the text back", async () => {
+    const { hook, cb } = setup([held(started, step, chunk("\n\n"))]);
+    await stopAfterStep(hook, () => hook.result.current.send("q1"));
+    expect(hook.result.current.turns).toEqual([]);
+    expect(cb.onRestoreComposer).toHaveBeenCalledWith("q1");
   });
 });

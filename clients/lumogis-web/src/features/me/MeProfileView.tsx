@@ -15,7 +15,7 @@ import { Input } from "@/components/ui/input";
 import { describeError, type DescribedError } from "@/copy/errors";
 import { help } from "@/copy/help";
 import { Label } from "@/components/ui/label";
-import { isPhoneKey, selfPasswordConsequence } from "./mcpTokenDisplay";
+import { isBrowserKey, isDeviceKey, isPhoneKey, selfPasswordConsequence } from "./mcpTokenDisplay";
 import { DeleteAccountSection } from "./DeleteAccountSection";
 import { SignOutEverywhereSection } from "./SignOutEverywhereSection";
 
@@ -40,8 +40,9 @@ export function MeProfileView(): JSX.Element {
     queryFn: () => client.getJson<McpTokenRow[]>("/api/v1/me/mcp-tokens"),
     enabled: formOpen,
   });
-  const activeTokens = tokensQ.isSuccess ? tokensQ.data.filter((t) => !isPhoneKey(t)).length : null;
+  const activeTokens = tokensQ.isSuccess ? tokensQ.data.filter((t) => !isDeviceKey(t)).length : null;
   const phoneKeys = tokensQ.data?.filter(isPhoneKey).length ?? 0;
+  const browserKeys = tokensQ.data?.filter(isBrowserKey).length ?? 0;
 
   const pwMut = useMutation({
     mutationFn: async () => {
@@ -171,7 +172,7 @@ export function MeProfileView(): JSX.Element {
               />
             </div>
             <p className="m-0 text-sm text-muted-foreground" data-testid="password-change-consequence">
-              {selfPasswordConsequence(activeTokens, phoneKeys)}
+              {selfPasswordConsequence(activeTokens, phoneKeys, browserKeys)}
             </p>
             <ErrorAlert error={localError} />
             <div className="flex flex-wrap gap-2">

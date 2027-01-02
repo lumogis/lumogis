@@ -22,6 +22,9 @@
 // CSS (`pointer-coarse:`), so the other is `display: none` and out of the accessibility tree.
 
 import {
+  Archive,
+  ArchiveRestore,
+  ArrowLeft,
   EyeOff,
   MessageSquare,
   MoreHorizontal,
@@ -39,6 +42,7 @@ import {
 } from "lucide-react";
 import {
   useCallback,
+  useEffect,
   useId,
   useMemo,
   useRef,
@@ -81,7 +85,7 @@ import { ProjectsSection } from "../projects/ProjectsSection";
 import { useProjects } from "../projects/useProjects";
 import { ShareChatDialog, ShareConversation } from "./ShareConversation";
 import { TOO_MANY_PINNED_COPY, useChatRowActions } from "./useChatRowActions";
-import { flattenConversations, useConversationList } from "./useConversations";
+import { flattenConversations, useArchivedConversationList, useConversationList } from "./useConversations";
 
 /** Longest title Core accepts (`PUT /conversations/{id}`, 422 `invalid_title` above it). */
 const MAX_TITLE_LENGTH = 200;
@@ -147,6 +151,27 @@ export function ConversationSidebar({
 }: ConversationSidebarProps): JSX.Element {
   const list = useConversationList(client, "mine");
   const household = useConversationList(client, "household");
+  // The archived view replaces the list in place; its chats are read only while it is open.
+  const [showArchived, setShowArchived] = useState(false);
+  const archivedList = useArchivedConversationList(client, showArchived);
+  const archivedItems = useMemo(() => flattenConversations(archivedList.data), [archivedList.data]);
+  const hasArchived = list.data?.pages[0]?.has_archived === true;
+  // Where focus goes after switching: the button that switched is gone by then.
+  const focusAfterSwitch = useRef(false);
+  const backButton = useRef<HTMLButtonElement | null>(null);
+  const archivedRow = useRef<HTMLButtonElement | null>(null);
+  const heading = useRef<HTMLHeadingElement | null>(null);
+  useEffect(() => {
+    if (!focusAfterSwitch.current) return;
+    focusAfterSwitch.current = false;
+    if (showArchived) backButton.current?.focus();
+    else (archivedRow.current ?? heading.current)?.focus();
+  }, [showArchived]);
+  const switchView = (archived: boolean) => {
+    focusAfterSwitch.current = true;
+    clearError();
+    setShowArchived(archived);
+  };
   // LUM-1040: the project each of your own chats is filed in shows as a small label; a project
   // the list does not hold (still loading, failed, no longer visible) shows no label at all.
   const projects = useProjects(client);
@@ -160,9 +185,11 @@ export function ConversationSidebar({
   const {
     rename,
     togglePin,
+    toggleArchive,
     remove,
     dialog,
     pinPending,
+    archivePending,
     actionError,
     clearError,
     partialToast,
@@ -229,7 +256,12 @@ export function ConversationSidebar({
     () => (list.isError ? describeError(list.error, { action: "load your chats" }) : null),
     [list.isError, list.error],
   );
-  const error = loadError ?? actionError;
+  const archivedError = useMemo(
+    () =>
+      archivedList.isError ? describeError(archivedList.error, { action: "load your archived chats" }) : null,
+    [archivedList.isError, archivedList.error],
+  );
+  const error = (showArchived ? archivedError : loadError) ?? actionError;
   // LUM-993: same data and actions, new look — one line per chat with its
   // summary under it. With a mouse, Rename, Pin, Share and Delete sit over the row's right
   // end and show on hover or keyboard focus (and while Share is open): they take no width,
@@ -274,7 +306,8 @@ export function ConversationSidebar({
         closeOptions();
       },
     },
-    ...(c.scope === "personal" && (c.message_count ?? 0) > 0
+    // No Pin on an archived chat: Bring back comes first.
+    ...(c.scope === "personal" && (c.message_count ?? 0) > 0 && c.archived !== true
       ? [
           {
             key: "pin",
@@ -283,6 +316,20 @@ export function ConversationSidebar({
             disabled: pinPending,
             onSelect: () => {
               togglePin(c.conversation_id, c.pinned !== true);
+              closeOptions();
+            },
+          },
+        ]
+      : []),
+    ...(c.scope === "personal" && (c.message_count ?? 0) > 0
+      ? [
+          {
+            key: "archive",
+            label: c.archived === true ? "Bring back" : "Archive",
+            icon: c.archived === true ? ArchiveRestore : Archive,
+            disabled: archivePending,
+            onSelect: () => {
+              toggleArchive(c.conversation_id, c.archived !== true);
               closeOptions();
             },
           },
@@ -317,6 +364,9 @@ export function ConversationSidebar({
         };
       }
       if (r.key === "pin") return { ...r, onSelect: () => togglePin(c.conversation_id, c.pinned !== true) };
+      if (r.key === "archive") {
+        return { ...r, onSelect: () => toggleArchive(c.conversation_id, c.archived !== true) };
+      }
       if (r.key === "move") return { ...r, onSelect: () => setMoveFor(c) };
       if (r.key === "delete") return { ...r, onSelect: () => void remove(c.conversation_id) };
       return r;
@@ -482,17 +532,55 @@ export function ConversationSidebar({
 
   return (
     <section className="flex flex-col gap-1" data-testid="conversation-sidebar" aria-labelledby={headingId}>
-      <h2 id={headingId} className={cn("m-0 px-2 text-xs font-medium text-muted-foreground", hideHeading && "sr-only")}>
-        Chats
+      {showArchived ? (
+        <Button
+          ref={backButton}
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="justify-start gap-2 text-xs text-muted-foreground pointer-coarse:min-h-[44px]"
+          onClick={() => switchView(false)}
+        >
+          <ArrowLeft aria-hidden="true" />
+          Back to chats
+        </Button>
+      ) : null}
+      <h2
+        ref={heading}
+        id={headingId}
+        tabIndex={-1}
+        className={cn(
+          "m-0 px-2 text-xs font-medium text-muted-foreground",
+          hideHeading && !showArchived && "sr-only",
+        )}
+      >
+        {showArchived ? "Archived" : "Chats"}
       </h2>
-      {loading && (
+      {!showArchived && hasArchived ? (
+        <Button
+          ref={archivedRow}
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="justify-start gap-2 text-xs text-muted-foreground pointer-coarse:min-h-[44px]"
+          onClick={() => switchView(true)}
+        >
+          <Archive aria-hidden="true" />
+          Archived
+        </Button>
+      ) : null}
+      {(showArchived
+        ? archivedList.isPending || (archivedList.isFetching && archivedItems.length === 0)
+        : loading) && (
         <LoadingPlaceholder className="px-2">
           <SkeletonText lines={2} />
         </LoadingPlaceholder>
       )}
       <ErrorAlert error={error} className="text-xs" />
-      {!loading && !list.isError && items.length === 0 && pinned.length === 0 && (
-        <p className="m-0 px-2 text-xs text-muted-foreground">Chats you start show up here.</p>
+      {!showArchived && !loading && !list.isError && items.length === 0 && pinned.length === 0 && (
+        <p className="m-0 px-2 text-xs text-muted-foreground">
+          {hasArchived ? "All your chats are archived." : "Chats you start show up here."}
+        </p>
       )}
       {partialToast !== null && (
         <p role="status" className="m-0 px-2 text-xs text-destructive">
@@ -507,75 +595,100 @@ export function ConversationSidebar({
           </Button>
         </p>
       )}
-      <ul className="m-0 flex list-none flex-col gap-2 p-0" role="list">
-        {pinned.length > 0 ? (
-          <li className="flex flex-col gap-0.5" data-testid="pinned-chats">
-            <span className="px-2 pt-1 text-xs font-medium tracking-wide text-muted-foreground uppercase">
-              Pinned
-            </span>
-            <ul className="m-0 flex list-none flex-col gap-0.5 p-0" role="list">
-              {pinned.map((c) => renderRow(c))}
-            </ul>
-          </li>
-        ) : null}
-        {CONVERSATION_GROUP_ORDER.map((group) => {
-          const rows = grouped[group];
-          if (rows.length === 0) return null;
-          return (
-            <li key={group} className="flex flex-col gap-0.5">
-              <span className="px-2 pt-1 text-xs font-medium tracking-wide text-muted-foreground uppercase">
-                {CONVERSATION_GROUP_LABELS[group]}
-              </span>
-              <ul className="m-0 flex list-none flex-col gap-0.5 p-0" role="list">
-                {rows.map((c) => renderRow(c))}
-              </ul>
-            </li>
-          );
-        })}
-      </ul>
-      {list.hasNextPage ? (
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          className="justify-start text-xs text-muted-foreground"
-          disabled={list.isFetchingNextPage}
-          onClick={() => void list.fetchNextPage()}
-        >
-          {list.isFetchingNextPage ? "Loading…" : "Show more"}
-        </Button>
-      ) : null}
-      {/* Hidden when it is loaded and empty; an error shows in this section only. */}
-      {householdItems.length > 0 || householdError !== null ? (
-        <section
-          className="mt-2 flex flex-col gap-0.5"
-          data-testid="household-chats"
-          aria-labelledby={householdHeadingId}
-        >
-          <h3
-            id={householdHeadingId}
-            className="m-0 px-2 pt-1 text-xs font-medium tracking-wide text-muted-foreground uppercase"
-          >
-            Shared with the household
-          </h3>
-          <ErrorAlert error={householdError} className="text-xs" />
+      {showArchived ? (
+        <>
+          {!archivedList.isPending && !archivedList.isFetching && !archivedList.isError && archivedItems.length === 0 ? (
+            <p className="m-0 px-2 text-xs text-muted-foreground">No archived chats.</p>
+          ) : null}
           <ul className="m-0 flex list-none flex-col gap-0.5 p-0" role="list">
-            {householdItems.map((c) => renderRow(c))}
+            {archivedItems.map((c) => renderRow(c))}
           </ul>
-          {household.hasNextPage ? (
+          {archivedList.hasNextPage ? (
             <Button
               type="button"
               variant="ghost"
               size="sm"
               className="justify-start text-xs text-muted-foreground"
-              disabled={household.isFetchingNextPage}
-              onClick={() => void household.fetchNextPage()}
+              disabled={archivedList.isFetchingNextPage}
+              onClick={() => void archivedList.fetchNextPage()}
             >
-              {household.isFetchingNextPage ? "Loading…" : "Show more"}
+              {archivedList.isFetchingNextPage ? "Loading…" : "Show more"}
             </Button>
           ) : null}
-        </section>
-      ) : null}
+        </>
+      ) : (
+        <>
+          <ul className="m-0 flex list-none flex-col gap-2 p-0" role="list">
+            {pinned.length > 0 ? (
+              <li className="flex flex-col gap-0.5" data-testid="pinned-chats">
+                <span className="px-2 pt-1 text-xs font-medium tracking-wide text-muted-foreground uppercase">
+                  Pinned
+                </span>
+                <ul className="m-0 flex list-none flex-col gap-0.5 p-0" role="list">
+                  {pinned.map((c) => renderRow(c))}
+                </ul>
+              </li>
+            ) : null}
+            {CONVERSATION_GROUP_ORDER.map((group) => {
+              const rows = grouped[group];
+              if (rows.length === 0) return null;
+              return (
+                <li key={group} className="flex flex-col gap-0.5">
+                  <span className="px-2 pt-1 text-xs font-medium tracking-wide text-muted-foreground uppercase">
+                    {CONVERSATION_GROUP_LABELS[group]}
+                  </span>
+                  <ul className="m-0 flex list-none flex-col gap-0.5 p-0" role="list">
+                    {rows.map((c) => renderRow(c))}
+                  </ul>
+                </li>
+              );
+            })}
+          </ul>
+          {list.hasNextPage ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="justify-start text-xs text-muted-foreground"
+              disabled={list.isFetchingNextPage}
+              onClick={() => void list.fetchNextPage()}
+            >
+              {list.isFetchingNextPage ? "Loading…" : "Show more"}
+            </Button>
+          ) : null}
+          {/* Hidden when it is loaded and empty; an error shows in this section only. */}
+          {householdItems.length > 0 || householdError !== null ? (
+            <section
+              className="mt-2 flex flex-col gap-0.5"
+              data-testid="household-chats"
+              aria-labelledby={householdHeadingId}
+            >
+              <h3
+                id={householdHeadingId}
+                className="m-0 px-2 pt-1 text-xs font-medium tracking-wide text-muted-foreground uppercase"
+              >
+                Shared with the household
+              </h3>
+              <ErrorAlert error={householdError} className="text-xs" />
+              <ul className="m-0 flex list-none flex-col gap-0.5 p-0" role="list">
+                {householdItems.map((c) => renderRow(c))}
+              </ul>
+              {household.hasNextPage ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="justify-start text-xs text-muted-foreground"
+                  disabled={household.isFetchingNextPage}
+                  onClick={() => void household.fetchNextPage()}
+                >
+                  {household.isFetchingNextPage ? "Loading…" : "Show more"}
+                </Button>
+              ) : null}
+            </section>
+          ) : null}
+        </>
+      )}
       <Sheet
         open={optionsFor !== null}
         onOpenChange={(open) => {

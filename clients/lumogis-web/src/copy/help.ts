@@ -20,7 +20,7 @@ export const help = {
     signOutEverywhere:
       "Lost a phone, or think someone else is using your account? This signs you out on every phone, tablet and computer at once.",
     deleteAccount:
-      "Deletes your account and what Lumogis holds for you, except what you shared with the household. You can download a copy first.",
+      "Deletes your account and what Lumogis holds for you, except what you shared with the household, though facts about you go too. You can download a copy first.",
   },
   settings: {
     page: "Everything you can set up in Lumogis, grouped by what it is for.",
@@ -33,8 +33,12 @@ export const help = {
     page: "Choose what Lumogis tells you about, and where.",
     about: "Notifications go to this browser or to a phone app. Turn on the ones that matter and Lumogis stays quiet otherwise.",
   },
+  facts: {
+    page: "What you asked Lumogis to remember about you, and your About you text.",
+    about: "Correct, delete or share each fact. Lumogis saves nothing from your chats until you say yes.",
+  },
   instructions: {
-    page: "Tell Lumogis about yourself and how you like answers.",
+    page: "Tell Lumogis how you like answers.",
     about: "Lumogis takes this into account in your Lumogis Web chats. Other members can't see it, and you can turn it off.",
   },
   phone: {
@@ -42,13 +46,29 @@ export const help = {
     about:
       "Scan the code with your phone, then add Lumogis to its Home Screen. Notifications, voice and offline use need a secure address.",
   },
+  browser: {
+    page: "Let Lumogis search a marketplace in your own browser and read the offers for you.",
+    about: "It opens pages and reads them, and never messages, buys or signs in. The sites' rules forbid it, so your account there is at risk.",
+  },
   speakers: {
     page: "Let the speakers at home answer your own questions when they hear you.",
     about: "A speaker needs to hear your voice and find your phone in the same room. Anyone else still gets nothing from your documents or mail.",
   },
+  today: {
+    page: "Your appointments, reminders, email and what the house needs today, and what Lumogis found this week.",
+    about: "The morning message names the same things, except New this week. Lumogis puts this page together without an AI model.",
+  },
+  lists: {
+    page: "Shopping and to-do lists everyone at home can add to and tick.",
+    about: "The lists live in Home Assistant, and everyone at home sees all of them. You can also write “put milk on the shopping list” in chat.",
+  },
   email: {
     page: "Your mailboxes, the categories Lumogis sorts your mail into, and what matters to you.",
     about: "Lumogis reads your mail to sort it and spot what needs you. It sends mail only if you turn sending on.",
+  },
+  calendar: {
+    page: "Your calendars, which Lumogis reads for you.",
+    about: "Lumogis only reads. It never changes your calendar.",
   },
   feeds: {
     page: "News feeds and web pages Lumogis reads for you.",
@@ -107,6 +127,10 @@ export const help = {
     page: "Everyone in the household, and invitations waiting to be used.",
     about: "Admins can invite people, reset passwords and change household settings. Members use everything else.",
   },
+  familyFolder: {
+    page: "Choose the folder on this computer that your family shares.",
+    about: "Folders are shown as Lumogis sees them. /data is the folder chosen when Lumogis was installed.",
+  },
   health: {
     page: "Whether everything is running, the last backup, disk space, and a check of your data.",
     about: "Check here first when something seems wrong. Each line says which part needs attention.",
@@ -128,7 +152,7 @@ export const help = {
   },
   webSearch: {
     page: "Lets members look things up on the web from a chat, through a search service that runs on this computer.",
-    about: "Members can search only while the privacy level allows online lookups, which every level above Local only does. Search words go out from this home's internet address.",
+    about: "Members can search when the level allows it, which every level above Local only does. Searches, for deep research also on Wikipedia, leave from this home's internet address.",
   },
   homeAssistant: {
     page: "Connect Home Assistant, and Frigate if you have it, so Lumogis can answer questions about your home.",
@@ -180,6 +204,9 @@ export const help = {
   emailSorted: {
     about: "What you and Lumogis sorted, also without asking. Undo puts it back.",
   },
+  map: {
+    about: "Everything Lumogis knows as one picture. Choose a name to see what it is linked to and why.",
+  },
   entities: {
     about: "People, places and topics Lumogis found. Correct or delete an entry and it learns from that.",
   },
@@ -188,6 +215,7 @@ export const help = {
     history: "Chats are saved to your account. Open them on any device.",
     keyboard: "Esc stops an answer. Ctrl+Shift+O (⌘+Shift+O on a Mac) starts a new chat.",
     webSearch: "Search the web sends a few words from your message to public search engines from this home's internet address. Your documents and chats are never sent.",
+    research: "Deep research sends words written from your question to public search engines and Wikipedia, and opens web pages from this home's internet address. Documents and chats are never sent.",
     historyAbout: "A little while after you stop, Lumogis also keeps a short summary of the chat, which it can recall later. Deleting a chat removes both.",
   },
   scope: {

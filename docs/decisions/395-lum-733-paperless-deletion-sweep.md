@@ -2,7 +2,7 @@
 
 **Status:** Finalised
 **Created:** 2026-12-23
-**Last updated:** 2026-12-23
+**Last updated:** 2026-12-26
 **Decided by:** as-shipped implementation (retrospective)
 **Finalised by:** retrospective 2026-12-23 (claude-opus-5-6)
 **Linear:** LUM-733
@@ -16,7 +16,7 @@ After each successful poll Lumogis asks Paperless about the documents it already
 
 - An unclear answer (unreachable, refused, redirected, unexpected) ends the check and removes nothing. A document counts as gone only when Paperless answers 404 for that document.
 - A document in the Paperless trash is removed at once.
-- A document gone without being in the trash is marked, and removed only when it is still gone a day later, Paperless still shows other documents of that source, and no more than five documents of the whole source are missing that way. Otherwise it is kept and Activity names it. When more than five go at once, all of them are recorded as kept: they are never removed on absence alone, and they no longer count against later removals.
+- A document gone without being in the trash is marked, and removed only when it is still gone a day later, Paperless still shows other documents of that source, and no more than five documents of the whole source are missing that way. Otherwise it is kept and Activity names it. When more than five go at once, or Paperless shows none of the documents, all of them are recorded as kept: they are never removed on absence alone, and they no longer count against later removals.
 - Removal takes the same path as Delete in the Library, and Activity names what was removed. These Activity rows name documents, so an admin reading another member's Activity does not see them.
 - Lumogis remembers which documents this check removed. When Paperless lists one again (restored from its trash), it is taken in again and Activity names it. A document the member deleted in Lumogis never returns this way.
 
@@ -46,6 +46,7 @@ After each successful poll Lumogis asks Paperless about the documents it already
 - 2026-12-23: Amended. Kept documents are named in Activity and recorded (`held_at`), so that an earlier large loss no longer blocks every later single removal. The limit of five still applies to each new loss, counted over every document not yet kept.
 - 2026-12-23: Amended. A delete in Lumogis now always wins: it clears `removed_upstream_at`, also on a row the poll had already re-read, and a check that is running looks at the ledger again before it removes or restores a document.
 - 2026-12-23: Amended. The Paperless Activity rows are hidden from an admin reading another member.
+- 2026-12-26: Amended. When Paperless shows none of the documents, all of them are recorded as kept (`held_at`), as when more than five go at once. Before, the day of waiting ran on meanwhile, so when one came back, up to five others were removed.
 
 ## Amendments
 

@@ -80,3 +80,4 @@ Proven: 113 unit and static tests of the script and both workflows (fake Core, f
 - 2026-11-18: Finalised by verification — implementation confirmed the decision; refinements recorded in As built; lumogis-cloud CI scope still to build
 - 2026-12-07: References reworded for the public tree (no change to the decision).
 - 2026-12-08: References reworded for the public tree (no change to the decision).
+- 2026-12-29: Amended (LUM-1227): the release workflows also run from one fixed public branch, `release-rehearsal`, for `X.Y.Z-rc.N` versions only. A release can so be rehearsed end to end while `main`, with its README and guides, stays on the stable version. A rehearsal moves no `release`, `X.Y` or `latest` tag and is never the latest Release. Where this record says `main` for the guard or the script's commit, it now means `main` or `release-rehearsal`

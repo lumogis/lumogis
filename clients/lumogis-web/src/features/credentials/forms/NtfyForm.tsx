@@ -54,8 +54,21 @@ export function NtfyForm({
 
   return (
     <form onSubmit={submit} className="grid gap-3">
-      <Field label="URL">
-        {({ id }) => <Input id={id} value={url} onChange={(e) => setUrl(e.target.value)} type="url" required />}
+      {/* LUM-1228: ntfy gets the notification's own text, so say so before a public server is entered. */}
+      <Field
+        label="URL"
+        note="With a public server such as ntfy.sh, your notifications leave your home. They can include the sender, subject and a short summary of an email, and calendar entries. Whoever runs the server, or knows your topic's name, can read them."
+      >
+        {({ id, noteId }) => (
+          <Input
+            id={id}
+            value={url}
+            onChange={(e) => setUrl(e.target.value)}
+            type="url"
+            required
+            aria-describedby={noteId}
+          />
+        )}
       </Field>
       <Field label="Topic">
         {({ id }) => (

@@ -2,14 +2,14 @@
 // Copyright (C) 2026 Proptagon Pty Ltd
 //
 // The chat page's top bar (LUM-1047): round buttons on solid backgrounds, a title pill
-// and one "Chat options" menu (Share, Export, Rename, Pin, Delete). It sits above the
+// and one "Chat options" menu (Share, Export, Rename, Pin, Archive, Delete). It sits above the
 // transcript, not inside the scroller, so it is not `sticky`.
 //
 // The title pill's accessible name is fixed ("Rename chat") and the title is its
 // description, so a chat titled "Group chats" never matches a button named "Chats". It is
 // plain text for a temporary, unsaved or shared (read-only) chat.
 //
-// Delete, rename and pin go through `useChatRowActions`, the same hook as the sidebar. Errors
+// Delete, rename, pin and archive go through `useChatRowActions`, the same hook as the sidebar. Errors
 // from this bar's own actions are toasts (the chat has no inline error line here).
 
 import { useQueryClient } from "@tanstack/react-query";
@@ -48,6 +48,8 @@ export interface ChatTopBarProps {
   readOnly: boolean;
   canShare: boolean;
   pinned: boolean;
+  /** Off the chat list: "Bring back" instead of "Archive", and no Pin. */
+  archived: boolean;
   /** What "Export" writes; absent or empty hides the Export items. */
   exportInput?: { messages: ExportMessage[]; catalog: readonly ModelDescriptor[] };
   /** The "Chats" sheet (trigger and content), built by the page. */
@@ -71,6 +73,7 @@ export function ChatTopBar({
   readOnly,
   canShare,
   pinned,
+  archived,
   exportInput,
   chatsSheet,
   hideChatsButton,
@@ -200,9 +203,17 @@ export function ChatTopBar({
               <>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem onClick={startRename}>Rename</DropdownMenuItem>
-                <DropdownMenuItem onClick={() => actions.togglePin(conversationId, !pinned)}>
-                  {pinned ? "Unpin" : "Pin"}
-                </DropdownMenuItem>
+                {/* A chat with no saved messages (summary only): Core refuses both. */}
+                {hasRows && !archived ? (
+                  <DropdownMenuItem onClick={() => actions.togglePin(conversationId, !pinned)}>
+                    {pinned ? "Unpin" : "Pin"}
+                  </DropdownMenuItem>
+                ) : null}
+                {hasRows || archived ? (
+                  <DropdownMenuItem onClick={() => actions.toggleArchive(conversationId, !archived)}>
+                    {archived ? "Bring back" : "Archive"}
+                  </DropdownMenuItem>
+                ) : null}
                 <DropdownMenuItem variant="destructive" onClick={() => void actions.remove(conversationId)}>
                   Delete chat
                 </DropdownMenuItem>

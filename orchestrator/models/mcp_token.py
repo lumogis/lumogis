@@ -50,9 +50,13 @@ from pydantic import field_validator
 #
 # `capture:write` (LUM-978) is not an MCP scope: a token holding it may only save
 # notes and add their photos over REST (`auth._capture_token_context`), and `/mcp`
-# refuses it. It is never combined with an `mcp:` scope.
+# refuses it. `browser:read` (LUM-1210) is the same kind of device key for the browser
+# extension: it may only ask the home model to read an offer (`auth._DEVICE_KEY_RULES`).
+# A device scope is never combined with another scope.
 CAPTURE_WRITE_SCOPE = "capture:write"
-McpScope = Literal["mcp:read", "mcp:write", "capture:write"]
+BROWSER_READ_SCOPE = "browser:read"
+DEVICE_SCOPES: tuple[str, ...] = (CAPTURE_WRITE_SCOPE, BROWSER_READ_SCOPE)
+McpScope = Literal["mcp:read", "mcp:write", "capture:write", "browser:read"]
 KNOWN_MCP_SCOPES: tuple[str, ...] = get_args(McpScope)
 
 
@@ -140,8 +144,9 @@ class MintMcpTokenRequest(BaseModel):
             raise ValueError(
                 "scopes must be omitted (defaults to read-only) or a non-empty allowlist subset"
             )
-        if CAPTURE_WRITE_SCOPE in v and len(set(v)) > 1:
-            raise ValueError("capture:write cannot be combined with another scope")
+        device = next((s for s in DEVICE_SCOPES if s in v), None)
+        if device is not None and len(set(v)) > 1:
+            raise ValueError(f"{device} cannot be combined with another scope")
         return [s for s in KNOWN_MCP_SCOPES if s in v]
 
 

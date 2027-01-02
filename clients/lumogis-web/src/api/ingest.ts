@@ -44,13 +44,18 @@ export interface IngestBatchSummary {
   in_progress: number;
 }
 
+/** Who sees an upload: its owner only, or everyone who can see Family. */
+export type UploadDestination = "personal" | "family";
+
 export async function uploadIngestFile(
   client: ApiClient,
   file: File,
-  opts?: { batchId?: string; signal?: AbortSignal },
+  opts?: { batchId?: string; signal?: AbortSignal; destination?: UploadDestination },
 ): Promise<IngestUploadQueuedResponse> {
   const fd = new FormData();
   fd.append("file", file);
+  // Sent only for Family, so an older server keeps working for "Only me".
+  if (opts?.destination === "family") fd.append("destination", "family");
   const headers = new Headers();
   if (opts?.batchId) {
     headers.set("X-Lumogis-Batch-Id", opts.batchId);

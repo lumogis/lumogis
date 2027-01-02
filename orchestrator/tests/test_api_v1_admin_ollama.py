@@ -228,7 +228,7 @@ class TestAdminOllamaService(unittest.TestCase):
 
 @pytest.fixture
 def standard(monkeypatch):
-    """A home on the small model with both bundled models installed."""
+    """A home with no standard model, with Gemma and a leftover llama installed."""
     from tests._standard_model_support import GEMMA_TAG
     from tests._standard_model_support import SMALL_TAG
     from tests._standard_model_support import Store
@@ -242,8 +242,8 @@ def standard(monkeypatch):
     installed = ollama(monkeypatch, GEMMA_TAG, SMALL_TAG)
     monkeypatch.setattr("actions.audit.write_audit", lambda entry: None)
     monkeypatch.setattr("ollama_client.fetch_catalog", lambda: [])
-    set_choice(monkeypatch, "llama", "existing", False)
-    store = use_store(Store(users=1, stored=record("llama")))
+    set_choice(monkeypatch, None, "existing", False)
+    store = use_store(Store(users=1, stored=record(None)))
     return {"store": store, "installed": installed}
 
 
@@ -261,7 +261,7 @@ def test_standard_put_200_and_discovery_block(client, monkeypatch, standard) -> 
         "Gemma 4 12B",
         "admin",
     )
-    assert body["gemma_installed"] is True and body["small_installed"] is True
+    assert body["gemma_installed"] is True and "small_installed" not in body
     block = client.get("/api/v1/admin/ollama/discovery", headers=hdr).json()["standard"]
     assert block["model_id"] == "gemma-standard"
     assert block["check_reason"] == "ok"
@@ -298,19 +298,16 @@ def test_standard_status_asks_an_unreachable_ollama_once(client, monkeypatch, st
         "ollama_client.loaded_vram_bytes", lambda name, timeout=2.0: calls.append("ps")
     )
     status = build_standard_status({"gemma-standard": {"model": "g"}, "llama": {"model": "l"}})
-    assert (status.gemma_installed, status.small_installed, status.on_card_bytes) == (
-        None,
-        None,
-        None,
-    )
-    assert calls == ["g"]
+    assert (status.gemma_installed, status.on_card_bytes) == (None, None)
+    # The tag comes from models.yaml, not from the list (which leaves out an unchosen Gemma).
+    assert calls == ["gemma4:12b-it-qat"]
 
 
 def test_standard_put_409_not_installed(client, monkeypatch, standard) -> None:
     standard["installed"].remove("gemma4:12b-it-qat")
     r = _put(client, _auth_header(monkeypatch, "admin"), {"model_id": "gemma-standard"})
     assert (r.status_code, r.json()) == (409, {"detail": "not_installed"})
-    assert standard["store"].choice()["model"] == "llama"
+    assert standard["store"].choice()["model"] is None
 
 
 def test_standard_put_503_ollama_down(client, monkeypatch, standard) -> None:
@@ -320,7 +317,7 @@ def test_standard_put_503_ollama_down(client, monkeypatch, standard) -> None:
     monkeypatch.setattr("ollama_client.model_present", refused)
     r = _put(client, _auth_header(monkeypatch, "admin"), {"model_id": "gemma-standard"})
     assert (r.status_code, r.json()) == (503, {"detail": "ollama_unreachable"})
-    assert standard["store"].choice()["model"] == "llama"
+    assert standard["store"].choice()["model"] is None
 
 
 @pytest.mark.parametrize("body", [{"model_id": "claude"}, {"model_id": "llama", "force": True}, {}])
@@ -332,17 +329,18 @@ def test_standard_put_member_403_and_no_sign_in_401(client, monkeypatch, standar
     member = _auth_header(monkeypatch, "bob", "user")
     assert _put(client, member, {"model_id": "gemma-standard"}).status_code == 403
     assert _put(client, {}, {"model_id": "gemma-standard"}).status_code == 401
-    assert standard["store"].choice()["model"] == "llama"
+    assert standard["store"].choice()["model"] is None
 
 
 @pytest.mark.parametrize("path", ["/api/v1/admin/ollama/delete", "/settings/ollama-delete"])
 @pytest.mark.parametrize(
     "current, tag, refused",
     [
-        ("llama", "llama3.2:3b", True),
-        ("llama", "LLAMA3.2:3B", True),
-        ("llama", "gemma4:12b-it-qat", False),
+        (None, "llama3.2:3b", False),
+        (None, "LLAMA3.2:3B", False),
+        (None, "gemma4:12b-it-qat", False),
         ("gemma-standard", "gemma4:12b-it-qat", True),
+        ("gemma-standard", "GEMMA4:12B-IT-QAT", True),
         ("gemma-standard", "llama3.2:3b", False),
     ],
 )

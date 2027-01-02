@@ -132,6 +132,6 @@ def _poll_calendar() -> None:
         user_id=_LEGACY_USER_ID,
     )
     try:
-        calendar_events.sync(CalendarAdapter(source), _LEGACY_USER_ID)
+        calendar_events.sync(CalendarAdapter(source), _LEGACY_USER_ID, source.id, has_row=False)
     except Exception as exc:  # noqa: BLE001
         _log.error("calendar_monitor: poll error: type=%s", type(exc).__name__)

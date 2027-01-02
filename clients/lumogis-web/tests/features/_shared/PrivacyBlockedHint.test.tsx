@@ -72,7 +72,8 @@ describe("PrivacyBlockedHint", () => {
     const hint = await screen.findByTestId("privacy-blocked-hint");
     expect(hint).toHaveAttribute("role", "status");
     expect(hint).toHaveTextContent("Online models are off because the household privacy level is Local only.");
-    expect(screen.getByRole("link", { name: "Change the privacy level" })).toHaveAttribute(
+    // The link comes once the role is known, which can be after the text.
+    expect(await screen.findByRole("link", { name: "Change the privacy level" })).toHaveAttribute(
       "href",
       "/settings/privacy?online-ai=on",
     );

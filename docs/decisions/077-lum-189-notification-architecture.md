@@ -331,3 +331,4 @@ Per-user channel enablement supersedes hard single-backend routing over time (AD
 - 2026-06-02: **Finalised by implementation (LUM-189)** — ADR 077 + docs sync (no runtime code).
 - 2026-06-02: Finalised by verification — implementation confirmed decision; docs-only chunk complete.
 - 2026-12-07: References reworded for the public tree (no change to the decision).
+- 2026-12-26: Amended (LUM-950): without a saved time zone, quiet hours go by the server's `TZ` when it names a zone, else UTC, and the `notification_timezone_fallback` warning is gone ([ADR 433](433-lum-950-morning-message.md)).

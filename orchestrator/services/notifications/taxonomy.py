@@ -39,7 +39,13 @@ TYPE_TO_TIER: dict[NotificationType, NotificationTier] = {
     NotificationType.SPEAKER_WRONG_PERSON: NotificationTier.ACTION_REQUIRED,
     # LUM-1149: an admin has to make a new speaker token.
     NotificationType.SPEAKER_TOKEN_ENDED: NotificationTier.ACTION_REQUIRED,
+    # LUM-1143: the member asked to be rung.
+    NotificationType.REMINDER_DUE: NotificationTier.ACTION_REQUIRED,
 }
+
+# Types that also ring in quiet hours, because the person picked the time. By type, not by
+# raising them to ``urgent``, whose tier has other side effects.
+QUIET_HOURS_EXEMPT_TYPES: frozenset[NotificationType] = frozenset({NotificationType.REMINDER_DUE})
 
 # Channels a type can never use, whatever the tier default or a stored preference says.
 # The public ntfy.sh topic is readable by anyone who knows its name and Android delivery

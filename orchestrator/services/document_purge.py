@@ -538,6 +538,13 @@ def _purge_document_locked(
 
             chat_attachments.on_document_purged(ms, user_id=user_id, file_path=file_path)
             _mark_external_ledger_purged(ms, user_id=user_id, file_path=file_path)
+            # Or a deleted file without text would come back as "not read". It must raise:
+            # a swallowed error would let the commit roll back without a word.
+            ms.execute(
+                # SCOPE-EXEMPT: unread_files has no scope column; keyed to the owner.
+                "DELETE FROM unread_files WHERE user_id = %s AND file_path = %s",
+                (user_id, file_path),
+            )
             # Insert the tombstone inside the same transaction as the deletes so
             # the recovery record is atomic with them: a crash can never leave
             # rows deleted without a retryable tombstone (LUM-500 / LUM-501).
@@ -790,6 +797,17 @@ def finish_if_deleted(*, user_id: str, document_id: int, logical_path: str) -> b
             "finish_if_deleted: links left document_id=%s: %s", document_id, type(exc).__name__
         )
     return True
+
+
+def forget_names(user_id: str, path: str) -> bool:
+    """Remove what Lumogis learned from a file that never became a document.
+
+    A file that was held back has names, but no Library row and so no deletion record.
+    False when the graph could not be cleaned; calling it again is safe.
+    """
+    _remove_leftover_links(user_id, path)
+    ok, _ = _run_graph_arm(path, user_id)
+    return ok
 
 
 # ---------------------------------------------------------------------------

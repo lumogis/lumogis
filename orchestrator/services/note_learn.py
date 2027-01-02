@@ -37,6 +37,7 @@ from services import captures
 from services import entities
 from services import entity_deletions
 from services import entity_edit
+from services import task_models
 
 _log = logging.getLogger(__name__)
 
@@ -148,6 +149,8 @@ def run_note_learn(*, user_id: str, capture_id: str, job_id: int) -> None:
     try:
         found = entities.extract_entities(text, user_id=user_id, strict=True)
     except entities.EntityExtractionUnavailable:
+        if task_models.household_model_unseen():
+            raise  # retry: the household's model may be back
         _log.info("note_learn: no model for this member capture_id=%s", capture_id)
         _mark_failed(ms, user_id=user_id, capture_id=capture_id, job_id=job_id)
         return

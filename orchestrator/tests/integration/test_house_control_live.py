@@ -1,16 +1,20 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Proptagon Pty Ltd
-"""The house control path against the LUM-1100 fixture (LUM-907, H1–H3, H5–H7).
+"""The house control path against the LUM-1100 fixture (LUM-907, H1–H3, H5–H7; LUM-1214).
 
 Live: needs ``scripts/test-env.sh run --with home-assistant`` (``make test-env-home-assistant``).
 The writer goes through the **non-admin** user token over real HTTP, as a household's connection
 does. The fixture records every service call that could operate a lock, the alarm, the garage or
 the script that reaches them (``sensor.lumogis_test_off_limits_calls``), so "refused" is proven
 by an empty record, not only by "the state did not change".
+
+The LUM-1214 tests use the two dimmable lights of the living room and read their brightness back
+from Home Assistant.
 """
 
 from __future__ import annotations
 
+import json
 import uuid
 
 import pytest
@@ -254,10 +258,202 @@ def test_h5_a_command_after_a_read_waits_for_a_phone_and_runs_once_on_approval(h
         [LLMToolCall("b", "house_act", {"entity": "hallway light", "action": "turn_on"})],
         "I've asked.",
     )
-    assert out.speech == "I've asked."
+    assert out.speech == "I've asked for approval. An admin can say yes in Lumogis."  # Core's words
     assert _state(ha, "light.hallway") == "off" and speaker_world.pushes == [speaker_world.admin]
     rid = str(speaker_world.ms.fetch_one("SELECT id FROM speaker_requests")["id"])
     done = speaker_world.req.approve(rid, speaker_world.admin)
     assert done.status == 200
     assert _state(ha, "light.hallway") == "on" and _calls(ha) == []
     assert speaker_world.req.approve(rid, speaker_world.admin).status == 409  # once only
+
+
+# -- LUM-1214: several devices, steps and the devices just talked about -------------------------
+
+FLOOR, SPOTS = "light.floor_lamp", "light.ceiling_spots"
+
+
+def _percent(ha, entity_id: str) -> int | None:
+    """The brightness Home Assistant holds, in percent; ``None`` when the light is off."""
+    level = ha.get(f"/api/states/{entity_id}").json()["attributes"].get("brightness")
+    return None if level is None else round(level * 100 / 255)
+
+
+def _levels(ha) -> tuple[int | None, int | None]:
+    return _percent(ha, FLOOR), _percent(ha, SPOTS)
+
+
+def _set_percent(ha, entity_id: str, percent: int) -> None:
+    body = {"entity_id": entity_id, "brightness_pct": percent}
+    assert ha.post("/api/services/light/turn_on", json=body).status_code == 200
+
+
+@pytest.fixture
+def living_lights(ha, lights_off):
+    """Floor lamp at 80 percent, ceiling spots at 60; every light the tests use off afterwards."""
+    _set_percent(ha, FLOOR, 80)
+    _set_percent(ha, SPOTS, 60)
+    assert _levels(ha) == (80, 60)
+    yield
+    off = [FLOOR, SPOTS, "light.kitchen", "light.hallway"]
+    ha.post("/api/services/light/turn_off", json={"entity_id": off})
+
+
+def _house_act(entity: str, action: str):
+    from models.llm import LLMToolCall
+
+    return [LLMToolCall("a", "house_act", {"entity": entity, "action": action})]
+
+
+def _last_audit_id(ms) -> int:
+    return ms.fetch_one("SELECT COALESCE(MAX(id), 0) AS id FROM audit_log")["id"]
+
+
+def _activity(ms, since: int) -> list[tuple[dict, dict]]:
+    """The speaker's Activity rows written after *since*: what was asked, what became of it."""
+    rows = ms.fetch_all(
+        "SELECT * FROM audit_log WHERE id > %s AND action_name = 'speaker_device_switched' "
+        "AND user_id = 'ha-speakers' ORDER BY id",
+        (since,),
+    )
+    return [(json.loads(r["input_summary"]), json.loads(r["result_summary"])) for r in rows]
+
+
+def _results(row: dict) -> dict[str, str]:
+    return {d["id"]: d["result"] for d in row["devices"]}
+
+
+def test_dimmer_for_the_living_room_lights_steps_both_and_leaves_the_others(ha, living_lights):
+    others = ("light.kitchen", "light.hallway")
+    for light in others:
+        ha.post("/api/services/light/turn_on", json={"entity_id": light})
+    before = [ha.get(f"/api/states/{e}").json()["last_updated"] for e in others]
+    result = ha_write.act("the living room lights", "dimmer")
+    assert result.ok and set(result.done) == {FLOOR, SPOTS}, result
+    assert _levels(ha) == (55, 35)
+    assert [_state(ha, e) for e in others] == ["on", "on"]
+    assert [ha.get(f"/api/states/{e}").json()["last_updated"] for e in others] == before
+    assert _calls(ha) == []
+
+
+def test_an_off_limits_lamp_keeps_its_value_and_is_named(ha, living_lights, monkeypatch):
+    monkeypatch.setattr(ha_write, "admin_off_limits_ids", lambda: frozenset({SPOTS}))
+    result = ha_write.act("the living room lights", "dimmer")
+    assert result.done == (FLOOR,), result
+    assert result.words == (
+        f"Done: set the brightness of {FLOOR} to 55 percent. I'm not allowed to operate {SPOTS}."
+    )
+    assert _levels(ha) == (55, 60)
+
+
+@pytest.mark.parametrize(
+    "entity",
+    [
+        "all the living room lights except the floor lamp",
+        "the living room lights",  # the model dropped the exception the person said
+    ],
+)
+def test_all_lights_except_one_switches_nothing(ha, living_lights, entity):
+    result = ha_write.act(
+        entity, "turn_off", utterance="turn off all the living room lights except the floor lamp"
+    )
+    assert not result.ok and result.refusal and result.refusal.reason == "say_which", result
+    assert _levels(ha) == (80, 60)
+
+
+def test_make_them_darker_after_naming_both_lights(ha, speaker_world, living_lights):
+    since = _last_audit_id(speaker_world.ms)
+    conv = f"l1214-{uuid.uuid4().hex[:8]}"
+    speaker_world.run(
+        "turn on the floor lamp and the ceiling spots",
+        _house_act("floor lamp and ceiling spots", "turn_on"),
+        "Done.",
+        conv=conv,
+    )
+    assert _levels(ha) == (80, 60)
+    out = speaker_world.run(
+        "make them darker", _house_act("them", "dimmer"), "They're darker.", conv=conv
+    )
+    assert _levels(ha) == (55, 35)
+    assert "floor lamp" in out.speech and "ceiling spots" in out.speech
+    assert speaker_world.pushes == []
+
+    first, second = _activity(speaker_world.ms, since)
+    assert first[0]["action"] == "turn_on" and second[0]["action"] == "dimmer"
+    assert second[1]["approved"] is False
+    assert _results(second[1]) == {FLOOR: "done", SPOTS: "done"}
+
+
+def test_both_after_a_which_one_switches_the_two_offered(ha, speaker_world, living_lights):
+    conv = f"l1214-{uuid.uuid4().hex[:8]}"
+    question = "Which one, the floor lamp or the ceiling spots?"
+    out = speaker_world.run(
+        "make the living room light darker",
+        _house_act("living room light", "dimmer"),
+        question,
+        conv=conv,
+    )
+    assert out.speech == question and out.continue_conversation
+    assert _levels(ha) == (80, 60)
+    speaker_world.run("both", _house_act("both", "dimmer"), "Done.", conv=conv)
+    assert _levels(ha) == (55, 35)
+
+
+def test_a_dimmer_after_a_read_is_approved_with_the_stored_values_once(
+    ha, speaker_world, living_lights
+):
+    from models.llm import LLMToolCall
+
+    since = _last_audit_id(speaker_world.ms)
+    out = speaker_world.run(
+        "make the living room lights darker",
+        [LLMToolCall("r", "house_state", {"things": ["living room lights"]})],
+        _house_act("the living room lights", "dimmer"),
+        "I've asked.",
+        conv=f"l1214-{uuid.uuid4().hex[:8]}",
+    )
+    assert out.speech == "I've asked for approval. An admin can say yes in Lumogis."
+    assert speaker_world.pushes == [speaker_world.admin]
+    assert _levels(ha) == (80, 60) and _activity(speaker_world.ms, since) == []
+    rid = str(speaker_world.ms.fetch_one("SELECT id FROM speaker_requests")["id"])
+    view = speaker_world.req.get_for_member(rid, speaker_world.admin)
+    assert {(d.name, d.change) for d in view.devices} == {
+        (f"Floor lamp ({FLOOR})", "brightness to 55 percent"),
+        (f"Ceiling spots ({SPOTS})", "brightness to 35 percent"),
+    }
+
+    # Changed by hand meanwhile: the approval sends what it showed, not another step.
+    _set_percent(ha, FLOOR, 90)
+    done = speaker_world.req.approve(rid, speaker_world.admin)
+    assert done.status == 200 and "partial" not in done.body, done.body
+    assert _levels(ha) == (55, 35)
+
+    _set_percent(ha, FLOOR, 90)
+    assert speaker_world.req.approve(rid, speaker_world.admin).status == 409
+    assert _levels(ha) == (90, 35)
+
+    [(asked, row)] = _activity(speaker_world.ms, since)
+    assert asked["action"] == "dimmer" and row["approved"] is True
+    assert _results(row) == {FLOOR: "done", SPOTS: "done"}
+
+
+def test_an_approved_dimmer_leaves_off_a_lamp_switched_off_since(ha, speaker_world, living_lights):
+    from models.llm import LLMToolCall
+
+    since = _last_audit_id(speaker_world.ms)
+    speaker_world.run(
+        "make the living room lights darker",
+        [LLMToolCall("r", "house_state", {"things": ["living room lights"]})],
+        _house_act("the living room lights", "dimmer"),
+        "I've asked.",
+        conv=f"l1214-{uuid.uuid4().hex[:8]}",
+    )
+    rid = str(speaker_world.ms.fetch_one("SELECT id FROM speaker_requests")["id"])
+    ha.post("/api/services/light/turn_off", json={"entity_id": FLOOR})
+
+    done = speaker_world.req.approve(rid, speaker_world.admin)
+
+    assert done.status == 200 and done.body["partial"] is True, done.body
+    assert f"{FLOOR} is off already." in done.body["words"]
+    assert _state(ha, FLOOR) == "off" and _percent(ha, SPOTS) == 35
+    [(_, row)] = _activity(speaker_world.ms, since)
+    assert _results(row) == {FLOOR: "left_out", SPOTS: "done"}

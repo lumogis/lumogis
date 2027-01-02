@@ -90,13 +90,24 @@ JSONB as parsed objects).
 
 `postgres/member_instructions.json` holds the member's personal instructions
 (one row) and is restored by import; a row that does not fit the table's
-limits (1,000 characters per box) is skipped without failing the import.
+limits (1,000 characters per box) is skipped without failing the import. The row also holds the
+two switches for facts (`use_facts`, `notice_facts`); an archive made without them takes
+`use_facts` from `enabled`.
+
+`postgres/facts.json` holds the member's own facts, kept and offered, shared ones included, and is
+restored by import. Every fact imports as not shared: it was shared with that household, not with
+this one. `postgres/fact_marks.json` holds salted hashes of the words of deleted, corrected and
+refused facts, never their text, so that they stay forgotten after a move. Saved chat messages name
+the facts an answer used by id (`fact_refs`).
 
 `postgres/projects.json` holds the member's own projects (personal and shared) with their
 instructions. A chat's `project_id` in `web_conversations.json` is kept on import only when that
 project row came in with the archive; otherwise it is cleared, so a chat that sat in another
 member's shared project imports as an ordinary chat. A project's **files are not exported**: they
 are links to Library documents, and the documents travel in `file_index`.
+
+`postgres/reminders.json` holds the member's own reminders (text, date, time of day, zone, repeat
+and state) and is restored by import.
 
 The hard-coded allowlist of per-user tables lives in
 `orchestrator/services/user_export.py::_USER_EXPORT_TABLES`. The

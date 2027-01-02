@@ -98,6 +98,7 @@ def env(monkeypatch):
             "feed_url": url,
             "preview_items": [],
             "reachable": True,
+            "at_home": False,
         },
     )
     # `schedule_source` is imported INSIDE the handler, so it is not an
@@ -359,6 +360,7 @@ def test_the_limiter_refuses_before_any_outbound_fetch(env, monkeypatch):
                 "feed_url": url,
                 "preview_items": [],
                 "reachable": True,
+                "at_home": False,
             }
         ),
     )
@@ -417,15 +419,14 @@ def test_the_capped_types_match_the_types_the_screen_shows():
 
     from routes import signals as sig
 
-    view = (
-        Path(__file__).resolve().parents[2] / "clients/lumogis-web/src/features/me/SourcesView.tsx"
-    )
-    src = view.read_text()
+    pages = Path(__file__).resolve().parents[2] / "clients/lumogis-web/src/features/me"
+    src = (pages / "SourcesView.tsx").read_text() + (pages / "CalendarView.tsx").read_text()
 
     # VERIFY-PLAN: updated to match implementation — LUM-1061 split the one
     # sources page into Settings → Feeds and web pages (FEED_TYPES) and
     # Settings → Paperless (PAPERLESS_TYPES); MANAGED_TYPES became the
-    # DEFAULT_TYPES of the shared view. What the screen shows is their union.
+    # DEFAULT_TYPES of the shared view. What the screens show is their union,
+    # calendars being on Settings → Calendar.
     def _types(name: str) -> set[str]:
         m = re.search(rf"const {name}: ReadonlyArray<ManagedSourceType> = \[([^\]]*)\]", src)
         assert m, (
@@ -433,8 +434,9 @@ def test_the_capped_types_match_the_types_the_screen_shows():
         )
         return set(re.findall(r'"([^"]+)"', m.group(1)))
 
-    web_types = _types("FEED_TYPES") | _types("PAPERLESS_TYPES")
-    assert _types("DEFAULT_TYPES") == web_types
+    feeds_and_paperless = _types("FEED_TYPES") | _types("PAPERLESS_TYPES")
+    assert _types("DEFAULT_TYPES") == feeds_and_paperless
+    web_types = feeds_and_paperless | _types("CALENDAR_TYPES")
 
     assert web_types == set(sig._CAPPED_SOURCE_TYPES), (
         f"web shows {sorted(web_types)} but the cap counts "

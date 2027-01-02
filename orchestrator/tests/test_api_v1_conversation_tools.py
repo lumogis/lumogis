@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import uuid
 
+import psycopg2
 import pytest
 from tests._chat_attachments_db import scratch_attachments_db
 from tests._chat_turn_attachments import first_lumogis
@@ -206,6 +207,99 @@ def test_pin_cap_is_a_409(env, monkeypatch):
         f"/api/v1/conversations/{chats[2]}", headers=_h(env), json={"title": "x", "pinned": True}
     )
     assert r.status_code == 409 and _detail(r) == {"error": "too_many_pinned"}
+
+
+# ── archive ──────────────────────────────────────────────────────────────────
+
+
+def _put(env, chat, body, uid="alice"):
+    return env.client.put(f"/api/v1/conversations/{chat}", headers=_h(env, uid), json=body)
+
+
+def _list(env, **params):
+    r = env.client.get("/api/v1/conversations", params=params, headers=_h(env))
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _ids(body):
+    return [c["conversation_id"] for c in body["conversations"]]
+
+
+def test_archive_and_bring_back(env):
+    chat, other = _saved_chat(env, "one"), _saved_chat(env, "two")
+    assert _list(env)["has_archived"] is False
+
+    r = _put(env, chat, {"archived": True})
+    assert r.status_code == 200 and r.json()["archived"] is True
+    body = _list(env)
+    assert _ids(body) == [other] and body["has_archived"] is True
+    assert _get(env, chat)["archived"] is True
+    archived = _list(env, archived=True)
+    assert _ids(archived) == [chat] and archived["conversations"][0]["archived"] is True
+    assert archived["pinned"] == [] and archived["has_archived"] is False
+
+    r = _put(env, chat, {"archived": False})
+    assert r.status_code == 200 and r.json()["archived"] is False
+    assert chat in _ids(_list(env))
+
+
+def test_has_archived_rides_the_first_page_of_the_own_list_only(env):
+    chats = [_saved_chat(env, f"c{i}") for i in range(3)]
+    _put(env, chats[0], {"archived": True})
+    first = _list(env, limit=1)
+    assert first["has_archived"] is True
+    assert _list(env, limit=1, cursor=first["next_cursor"])["has_archived"] is False
+    assert _list(env, section="household")["has_archived"] is False
+    assert _list(env, section="mine")["has_archived"] is True
+
+
+def test_archived_list_refuses_the_household_section_and_a_bad_cursor(env):
+    r = env.client.get(
+        "/api/v1/conversations",
+        params={"archived": True, "section": "household"},
+        headers=_h(env),
+    )
+    assert r.status_code == 422 and _detail(r) == {"error": "invalid_archived_filter"}
+    r = env.client.get(
+        "/api/v1/conversations", params={"archived": True, "cursor": "x"}, headers=_h(env)
+    )
+    assert r.status_code == 422 and _detail(r) == {"error": "invalid_cursor"}
+
+
+def test_archive_errors(env):
+    chat = _saved_chat(env)
+    fresh = str(uuid.uuid4())
+    for target, body, uid in (
+        (chat, {"archived": True}, "bob"),
+        (fresh, {"archived": True}, "alice"),
+        (fresh, {"archived": True, "title": "x"}, "alice"),
+    ):
+        r = _put(env, target, body, uid)
+        assert r.status_code == 404 and _detail(r) == {"error": "conversation_not_found"}
+    assert not env.store.fetch_one(
+        "SELECT 1 AS x FROM web_conversations WHERE conversation_id = %s::uuid", (fresh,)
+    )
+    assert _put(env, chat, {"archived": "maybe"}).status_code == 422
+    assert _get(env, chat)["archived"] is False
+
+
+def test_archive_and_rename_in_one_request(env):
+    chat = _saved_chat(env)
+    r = _put(env, chat, {"archived": True, "title": "Roof"})
+    assert r.status_code == 200
+    assert (r.json()["title"], r.json()["archived"]) == ("Roof", True)
+
+
+def test_archive_is_a_503_when_the_database_is_down(env, monkeypatch):
+    chat = _saved_chat(env)
+
+    def down():
+        raise psycopg2.OperationalError("connection refused")
+
+    monkeypatch.setattr(env.store, "transaction", down)
+    r = _put(env, chat, {"archived": True})
+    assert r.status_code == 503 and _detail(r) == {"error": "conversation_store_unavailable"}
 
 
 # ── the temporary chat saves nothing ─────────────────────────────────────────

@@ -3,7 +3,7 @@
 //
 // Labelled PNG captures of main Lumogis Web screens for UI review / marketing.
 // Requires a running stack + smoke admin creds. Output: clients/lumogis-web/test-results/main-screens/
-// (ignored by git). The README pictures come from readme-pictures.spec.ts.
+// (ignored by git).
 
 import fs from "node:fs";
 import path from "node:path";

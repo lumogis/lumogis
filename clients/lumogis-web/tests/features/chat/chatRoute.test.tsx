@@ -169,3 +169,32 @@ describe("Settings row", () => {
     expect(rowValueFor("models", { shell, models: { models: CATALOG, default_model_id: "auto" } })).toBe("Auto");
   });
 });
+
+describe("a home without a model on this computer (LUM-1224)", () => {
+  const chip = (models: ModelDescriptor[]) =>
+    render(<ModelChip autoOnlineOnly models={models} value="auto" onChange={() => {}} error={null} onRetry={() => {}} />);
+
+  it("says what Auto does when it answers online", () => {
+    chip([AUTO, CLAUDE]);
+    expect(screen.getByText("Uses your online AI. Passages from your documents and your saved facts can go with a question; emails, photos and memories stay here.")).toBeTruthy();
+  });
+
+  it("keeps showing Auto when it is off, as a choice that can't be picked again", () => {
+    chip([{ ...AUTO, enabled: false }, CLAUDE]);
+    const auto = screen.getByRole("option", { name: "Auto" }) as HTMLOptionElement;
+    expect(auto.selected).toBe(true);
+    expect(auto.disabled).toBe(true);
+    expect(screen.queryByText("Choose a model")).toBeNull();
+  });
+
+  it("has no house and promises nothing about this computer when Auto is off", () => {
+    render(<ModelChip models={[{ ...AUTO, enabled: false }, CLAUDE]} value="auto" onChange={() => {}} error={null} onRetry={() => {}} />);
+    expect(screen.queryByText(/Starts on this computer/)).toBeNull();
+    expect(screen.getByText("Auto can't answer right now")).toBeTruthy();
+    expect(screen.getByRole("combobox", { name: "Model" }).parentElement!.querySelector(".lucide-house")).toBeNull();
+  });
+
+  it("words the reason under an answer", () => {
+    expect(routeText({ ...SENT, reasons: ["no_local_model"] }, CATALOG).reason).toBe("There is no model on this computer.");
+  });
+});

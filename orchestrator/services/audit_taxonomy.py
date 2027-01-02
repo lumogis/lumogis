@@ -76,6 +76,8 @@ PRIVACY_MODE_BLOCK = "privacy_mode_block"
 CHAT_ROUTE = "chat_route"
 # LUM-1102: a page read from a link saved in a member's note (outcome only).
 NOTE_LINK_READ = "note_link.read"
+# LUM-1214: what a speaker switched. Every member sees these rows.
+SPEAKER_DEVICE_SWITCHED = "speaker_device_switched"
 CAPTURE_INDEX = "capture_index"
 TOOL_EXECUTE_CAPABILITY = "tool.execute.capability"
 PERMISSIONS_CHANGE_CONNECTOR = "__permissions_change__"
@@ -126,6 +128,7 @@ IMPORT_ACTIONS = (
 EXACT_MAPPED_ACTION_NAMES: tuple[str, ...] = (
     PRIVACY_MODE_BLOCK,
     CHAT_ROUTE,
+    SPEAKER_DEVICE_SWITCHED,
     CAPTURE_INDEX,
     TOOL_EXECUTE_CAPABILITY,
     *USER_INVITE_ACTIONS,
@@ -201,6 +204,8 @@ def derive_event_type(
         return "privacy.external_call.denied"
     if action_name == CHAT_ROUTE:
         return "privacy.chat.routed"
+    if action_name == SPEAKER_DEVICE_SWITCHED:
+        return "house.speaker.switched"
     if action_name == CAPTURE_INDEX:
         return "data.capture.indexed"
     if action_name == TOOL_EXECUTE_CAPABILITY:
@@ -234,6 +239,7 @@ def _all_exact_event_types() -> dict[str, AuditFilterPredicate]:
     mapping: dict[str, AuditFilterPredicate] = {
         "privacy.external_call.denied": AuditFilterPredicate(action_names=(PRIVACY_MODE_BLOCK,)),
         "privacy.chat.routed": AuditFilterPredicate(action_names=(CHAT_ROUTE,)),
+        "house.speaker.switched": AuditFilterPredicate(action_names=(SPEAKER_DEVICE_SWITCHED,)),
         "data.capture.indexed": AuditFilterPredicate(action_names=(CAPTURE_INDEX,)),
         "auth.permissions.changed": AuditFilterPredicate(connector=PERMISSIONS_CHANGE_CONNECTOR),
         "action.routine.executed": AuditFilterPredicate(routine_prefix_only=True),
@@ -377,7 +383,10 @@ def enrich_audit_row(row: dict[str, Any]) -> dict[str, Any]:
     event_type = derive_event_type(action_name, connector, input_summary)
     enriched = dict(row)
     enriched["event_type"] = event_type
-    enriched["scope"] = row.get("scope") or "personal"
+    # LUM-1214: every member sees what the speakers switched.
+    enriched["scope"] = (
+        "shared" if action_name == SPEAKER_DEVICE_SWITCHED else row.get("scope") or "personal"
+    )
     enriched["source"] = derive_source(connector, mode)
     enriched["description"] = build_description(row)
     return enriched

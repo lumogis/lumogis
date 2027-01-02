@@ -54,7 +54,7 @@ from fastapi import Depends
 from fastapi import HTTPException
 from fastapi import Request
 from fastapi import status
-from models.mcp_token import CAPTURE_WRITE_SCOPE
+from models.mcp_token import DEVICE_SCOPES
 from models.mcp_token import McpTokenAdminView
 from models.mcp_token import McpTokenPublic
 from models.mcp_token import MintMcpTokenRequest
@@ -72,8 +72,8 @@ _log = logging.getLogger(__name__)
 # re-introduce the fail-open footgun this closes.
 _DEFAULT_MINT_SCOPES: tuple[str, ...] = ("mcp:read",)
 
-# LUM-978 — a phone key lives on a device that can be lost, so it ends by itself.
-_CAPTURE_TOKEN_LIFETIME = timedelta(days=365)
+# LUM-978 — a device key lives on a device that can be lost, so it ends by itself.
+_DEVICE_KEY_LIFETIME = timedelta(days=365)
 
 
 router = APIRouter(
@@ -172,16 +172,20 @@ def mint_my_token(
 
     LUM-978: ``["capture:write"]`` mints a phone key. It can only save notes and
     add their photos (``POST /api/v1/captures`` and ``…/{id}/attachments``), and
-    it expires after a year. It cannot be combined with an ``mcp:`` scope.
+    it expires after a year. It cannot be combined with another scope.
 
-    While connected AI apps are switched off, only a phone key can be made; any
-    other request is 403 ``connected_ai_apps_off``.
+    LUM-1210: ``["browser:read"]`` mints a browser key, under the same rules. It can
+    only use ``GET /api/v1/browser/status`` and ``POST /api/v1/browser/read-offer``.
+
+    While connected AI apps are switched off, only a phone key or a browser key can
+    be made; any other request is 403 ``connected_ai_apps_off``.
     """
     caller = get_user(request)
     # LUM-531 — fresh list per call (never share the mutable default); None
     # (omitted or explicit null) ⇒ least-privilege read-only, not NULL.
     scopes = list(body.scopes) if body.scopes is not None else list(_DEFAULT_MINT_SCOPES)
-    if CAPTURE_WRITE_SCOPE not in scopes and not config.is_mcp_enabled():
+    is_device_key = any(s in DEVICE_SCOPES for s in scopes)
+    if not is_device_key and not config.is_mcp_enabled():
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail={
@@ -193,11 +197,7 @@ def mint_my_token(
         caller.user_id,
         body.label.strip(),
         scopes=scopes,
-        expires_at=(
-            datetime.now(timezone.utc) + _CAPTURE_TOKEN_LIFETIME
-            if CAPTURE_WRITE_SCOPE in scopes
-            else None
-        ),
+        expires_at=(datetime.now(timezone.utc) + _DEVICE_KEY_LIFETIME if is_device_key else None),
     )
     mcp_tokens_service._emit_audit(
         mcp_tokens_service.ACTION_MINTED,

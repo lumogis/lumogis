@@ -10,7 +10,7 @@ import tseslint from "typescript-eslint";
 export default defineConfig(
   // Parity with ESLint 8 `--ext ts,tsx`: flat config would otherwise also lint *.js/*.mjs/*.cjs
   // (scripts/*.mjs, this file) with no rules. `.tsbuild` holds tsc -b declaration output.
-  { ignores: ["dist", ".tsbuild", "src/api/generated/**", "**/*.{js,mjs,cjs}"] },
+  { ignores: ["dist", "dist-extension", "dist-extension-e2e", ".tsbuild", "src/api/generated/**", "**/*.{js,mjs,cjs}"] },
   {
     files: ["**/*.{ts,tsx}"],
     extends: [js.configs.recommended, tseslint.configs.recommended],

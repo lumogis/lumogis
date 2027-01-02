@@ -141,6 +141,7 @@ _VALUES = {
     "json": lambda: "{}",
     "bytea": lambda: b"x",
     "date": lambda: "2026-01-01",
+    "time": lambda: "09:00",
     "timestamptz": lambda: "2026-01-01T00:00:00Z",
     "timestamp": lambda: "2026-01-01T00:00:00",
     "_text": lambda: [],
@@ -342,6 +343,7 @@ def test_erasing_a_member_removes_their_files_from_before_sign_in(cast, live_pos
     for name in (
         "uploads/default/theirs.pdf",
         "uploads/default/attached.pdf",
+        "uploads/default/unread.pdf",
         "uploads/default/other.pdf",
         "uploads/default/both.pdf",
         "captures/default/c1/a1/blob.jpg",
@@ -378,6 +380,10 @@ def test_erasing_a_member_removes_their_files_from_before_sign_in(cast, live_pos
         "VALUES (%s, %s, %s, 'a.pdf', '.pdf', 'application/pdf', 'document', 1)",
         (str(uuid.uuid4()), gone, str(files["uploads/default/attached.pdf"])),
     )
+    ms.execute(
+        "INSERT INTO unread_files (user_id, file_path, reason) VALUES (%s, %s, 'no_text')",
+        (gone, str(files["uploads/default/unread.pdf"])),
+    )
     document(stays, "uploads/default/other.pdf")
     document(gone, "uploads/default/both.pdf")
     document(stays, "uploads/default/both.pdf")
@@ -393,7 +399,7 @@ def test_erasing_a_member_removes_their_files_from_before_sign_in(cast, live_pos
         "uploads/default/other.pdf",
     ]
     removed = {s.name: s.removed_count for s in receipt.sections}
-    assert removed["files/before_sign_in"] == 3
+    assert removed["files/before_sign_in"] == 4
     assert _record(ms, gone)["staged_files"] == []
 
 

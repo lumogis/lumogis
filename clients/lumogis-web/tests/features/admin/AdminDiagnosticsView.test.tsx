@@ -298,12 +298,12 @@ describe("AdminDiagnosticsView", () => {
     expect(screen.getByText("On-box only")).toBeInTheDocument();
   });
 
-  it("renders Skipped when an on-box-only task has no usable model", async () => {
+  it("says so when there is no model on this computer for a task", async () => {
     await renderWith({
       ...diagPayload(),
       tasks: [task({ task: "email_reply_draft", local_only: true, resolved_model: null })],
     });
-    expect(screen.getByText("Skipped (no on-box model)")).toBeInTheDocument();
+    expect(screen.getByText("No model on this computer")).toBeInTheDocument();
   });
 
   it("omits the section when tasks is absent (older Core) and still renders the page", async () => {

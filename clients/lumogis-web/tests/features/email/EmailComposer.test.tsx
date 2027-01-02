@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Proptagon Pty Ltd
 
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -1018,9 +1018,11 @@ describe("EmailComposer when no clear answer comes back", () => {
     await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(MAYBE_SENT));
   });
 
-  it("keeps today's text for that code on Save to Drafts", async () => {
+  it("says saving failed for that code on Save to Drafts", async () => {
     const alert = await send({ executeProposal: noAnswer() }, "Save to Drafts");
-    expect(alert.textContent).not.toBe(MAYBE_SENT);
+    expect(alert.textContent).toBe(
+      "Couldn’t save to Drafts: no answer from the mail server, so the message may have been sent",
+    );
   });
 
   it("does not say it hasn't been sent when asking to discard it", async () => {
@@ -1046,11 +1048,368 @@ describe("EmailComposer when no clear answer comes back", () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
-  it("keeps the old text for Save to Drafts", async () => {
+  it("says saving failed when Save to Drafts gets no answer", async () => {
     const alert = await send(
       { executeProposal: throws(new ApiError(502, "bad gateway")) },
       "Save to Drafts",
     );
-    expect(alert.textContent).toBe(OLD);
+    expect(alert.textContent).toBe("Couldn’t save to Drafts: Please try again.");
+  });
+});
+
+// LUM-1231: a button after a failure must say what it does, and the card must show
+// what Send sends. Both faults shipped in 0.18.1.
+describe("EmailComposer: a failed Save to Drafts never turns into a send (LUM-1231)", () => {
+  const actions = (api: ComposerApi) =>
+    (api.createProposal as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]);
+
+  async function failASave(overrides: Partial<ComposerApi>) {
+    const api = makeApi(overrides);
+    const user = userEvent.setup();
+    renderReply(api);
+    await user.type(await screen.findByLabelText("Message"), "not ready yet");
+    await user.click(screen.getByRole("button", { name: "Review" }));
+    await user.click(await screen.findByRole("button", { name: /save to drafts/i }));
+    const alert = await screen.findByRole("alert");
+    return { api, user, alert };
+  }
+
+  const refused = (code: string) => ({
+    executeProposal: vi.fn(async () => ({ success: false, error: "IMAP egress blocked", code })),
+  });
+
+  it.each([
+    ["the save fails", refused("egress_blocked")],
+    ["the mailbox has no Drafts folder", refused("no_drafts_folder")],
+    [
+      "the save gets no answer",
+      {
+        executeProposal: vi.fn(async (): Promise<never> => {
+          throw new ApiError(502, "bad gateway");
+        }),
+      },
+    ],
+  ])("offers no Retry that sends when %s", async (_what, overrides) => {
+    const { api } = await failASave(overrides);
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Send" })).toBeInTheDocument();
+    expect(actions(api)).toEqual(["email_reply", "email_save_draft"]);
+    // The send proposal (1) and the draft share the mock id, so count: only the
+    // draft was approved.
+    expect(api.approveProposal).toHaveBeenCalledTimes(1);
+  });
+
+  /** A new id for every proposal, so a test can tell which one ran. */
+  const numbered = () => {
+    let id = 0;
+    return vi.fn(async () => ({ proposal_id: ++id, first_contact: false }));
+  };
+  const ok = { success: true, error: null, code: null };
+  const no = { success: false, error: "IMAP egress blocked", code: "egress_blocked" };
+
+  it("never approves the send proposal when a save fails", async () => {
+    const { api } = await failASave({ createProposal: numbered(), ...refused("egress_blocked") });
+    expect(api.approveProposal).not.toHaveBeenCalledWith(1);
+    expect(api.cancelProposal).toHaveBeenCalledWith(1);
+  });
+
+  it("saves again with Save to Drafts and approves nothing else", async () => {
+    const { api, user } = await failASave({
+      createProposal: numbered(),
+      executeProposal: vi.fn().mockResolvedValueOnce(no).mockResolvedValue(ok),
+    });
+    await user.click(screen.getByRole("button", { name: "Save to Drafts" }));
+    await screen.findByText("Saved to Drafts ✓");
+    expect(actions(api)).toEqual(["email_reply", "email_save_draft", "email_save_draft"]);
+    expect(vi.mocked(api.approveProposal).mock.calls).toEqual([[2], [3]]);
+  });
+
+  it("sends with a new send proposal when Send is pressed after a failed save", async () => {
+    const { api, user } = await failASave({
+      createProposal: numbered(),
+      executeProposal: vi.fn().mockResolvedValueOnce(no).mockResolvedValue(ok),
+    });
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByText("Sent ✓");
+    expect(actions(api)).toEqual(["email_reply", "email_save_draft", "email_reply"]);
+    expect(api.executeProposal).toHaveBeenLastCalledWith(3);
+  });
+
+  it("drops Retry when a save fails after a failed send", async () => {
+    const api = makeApi({ executeProposal: vi.fn(async () => no) });
+    const user = userEvent.setup();
+    renderReply(api);
+    await user.type(await screen.findByLabelText("Message"), "hi");
+    await user.click(screen.getByRole("button", { name: "Review" }));
+    await user.click(await screen.findByRole("button", { name: "Send" }));
+    await screen.findByRole("button", { name: "Retry" });
+    await user.click(screen.getByRole("button", { name: "Save to Drafts" }));
+    await screen.findByText(/Couldn’t save to Drafts/);
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
+  it("offers a Retry that sends when Send fails after a failed save", async () => {
+    const { api, user } = await failASave({
+      createProposal: numbered(),
+      executeProposal: vi
+        .fn()
+        .mockResolvedValueOnce(no)
+        .mockResolvedValueOnce(no)
+        .mockResolvedValue(ok),
+    });
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await user.click(await screen.findByRole("button", { name: "Retry" }));
+    await screen.findByText("Sent ✓");
+    expect(actions(api).slice(2)).toEqual(["email_reply", "email_reply"]);
+  });
+
+  it("offers Save to Drafts again after no_drafts_folder, Back and Review", async () => {
+    const { user } = await failASave(refused("no_drafts_folder"));
+    await user.click(screen.getByRole("button", { name: "Back" }));
+    await user.click(screen.getByRole("button", { name: "Review" }));
+
+    expect(await screen.findByRole("button", { name: "Save to Drafts" })).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("says saving failed, not sending", async () => {
+    const { alert } = await failASave(refused("egress_blocked"));
+    expect(alert).toHaveTextContent("Couldn’t save to Drafts: IMAP egress blocked");
+    expect(alert).not.toHaveTextContent("Couldn’t send");
+  });
+});
+
+describe("EmailComposer: the card shows what Send sends (LUM-1231)", () => {
+  function renderCompose(api: ComposerApi) {
+    return render(
+      <EmailComposer
+        open
+        mode="compose"
+        mailboxes={[{ id: "src-1", name: "Personal", address: "alice@example.com" }]}
+        api={api}
+        onClose={vi.fn()}
+      />,
+    );
+  }
+
+  it("a recipient corrected while Review prepares never differs from the one on the card", async () => {
+    let ready: (v: { proposal_id: number; first_contact: boolean }) => void = () => {};
+    const api = makeApi({
+      createProposal: vi.fn(
+        () => new Promise<{ proposal_id: number; first_contact: boolean }>((r) => (ready = r)),
+      ),
+    });
+    const user = userEvent.setup();
+    renderCompose(api);
+    await user.type(await screen.findByLabelText("To"), "wrong@example.com");
+    await user.type(screen.getByLabelText("Message"), "hi");
+    await user.click(screen.getByRole("button", { name: "Review" }));
+
+    // The correction, tried while the proposal is still being created.
+    await user.type(screen.getByLabelText("To"), ",right@example.com");
+    expect(screen.getByLabelText("To")).toHaveValue("wrong@example.com");
+    ready({ proposal_id: 7, first_contact: false });
+
+    const prompt = await screen.findByText(/Send this to/i);
+    const stored = (api.createProposal as ReturnType<typeof vi.fn>).mock.calls[0][1] as {
+      to: string[];
+    };
+    expect(prompt.querySelector("strong")?.textContent).toBe(stored.to.join(", "));
+  });
+
+  it.each([
+    ["a picked suggestion", "bob@"],
+    ["a trailing comma", "bob@example.com,"],
+  ])("shows only the address that is sent after %s", async (how, typed) => {
+    const api = makeApi({
+      suggestRecipients: vi.fn(async () => [
+        { address: "bob@example.com", display_name: "", corresponded: true },
+      ]),
+    });
+    const user = userEvent.setup();
+    renderCompose(api);
+    await user.type(await screen.findByLabelText("To"), typed);
+    if (how === "a picked suggestion") await user.click(await screen.findByRole("option"));
+    expect(screen.getByLabelText("To")).toHaveValue(
+      how === "a picked suggestion" ? "bob@example.com, " : typed,
+    );
+    await user.type(screen.getByLabelText("Message"), "hi");
+    await user.click(screen.getByRole("button", { name: "Review" }));
+
+    const prompt = await screen.findByText(/Send this to/i);
+    expect(prompt.querySelector("strong")?.textContent).toBe("bob@example.com");
+    expect(vi.mocked(api.createProposal).mock.calls[0][1].to).toEqual(["bob@example.com"]);
+  });
+});
+
+type Created = { proposal_id: number; first_contact: boolean };
+
+describe("EmailComposer: one copy of the message from Review on (LUM-1231)", () => {
+  const calls = (api: ComposerApi) => vi.mocked(api.createProposal).mock.calls;
+
+  function held() {
+    let ready: (v: Created) => void = () => {};
+    const createProposal = vi.fn(() => new Promise<Created>((r) => (ready = r)));
+    return { createProposal, ready: () => ready({ proposal_id: 7, first_contact: false }) };
+  }
+
+  it("locks the fields and Review while preparing, and leaves Cancel usable", async () => {
+    const { createProposal } = held();
+    const onClose = vi.fn();
+    const user = userEvent.setup();
+    render(
+      <EmailComposer
+        open
+        mode="compose"
+        sourceId="src-1"
+        api={makeApi({ createProposal })}
+        onClose={onClose}
+      />,
+    );
+    await user.type(await screen.findByLabelText("To"), "bob@example.com");
+    await user.type(screen.getByLabelText("Message"), "hi");
+    await user.click(screen.getByRole("button", { name: "Review" }));
+
+    for (const label of ["To", "Cc", "Bcc", "Subject", "Message"]) {
+      expect(screen.getByLabelText(label)).toBeDisabled();
+    }
+    await user.type(screen.getByLabelText("Message"), " more");
+    expect(screen.getByLabelText("Message")).toHaveValue("hi");
+    const review = screen.getByRole("button", { name: "Preparing…" });
+    expect(review).toBeDisabled();
+    await user.click(review);
+    expect(createProposal).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it("keeps a suggestion that arrives after Review out of the card and the draft", async () => {
+    let suggest: (v: string) => void = () => {};
+    const { createProposal, ready } = held();
+    const api = makeApi({
+      createProposal,
+      fetchSignature: vi.fn(async () => "Alice"),
+      fetchReplyDraft: vi.fn(() => new Promise<string>((r) => (suggest = r))),
+    });
+    const user = userEvent.setup();
+    renderReply(api, { sourceId: "src-1" });
+    await waitFor(() => expect(screen.getByLabelText("Message")).toHaveValue("\n\nAlice"));
+    await user.click(screen.getByRole("button", { name: "Review" }));
+    await act(async () => suggest("Late suggestion."));
+    ready();
+
+    const card = await screen.findByRole("group", { name: "Confirm send" });
+    const stored = calls(api)[0][1] as { body: string };
+    expect(card.querySelector("pre")?.textContent).toBe(stored.body);
+    expect(card).not.toHaveTextContent("Late suggestion.");
+
+    await user.click(screen.getByRole("button", { name: "Save to Drafts" }));
+    ready();
+    await screen.findByText("Saved to Drafts ✓");
+    expect((calls(api)[1][1] as { body: string }).body).toBe(stored.body);
+  });
+
+  it("keeps the reviewed mailbox when the list changes under the card", async () => {
+    const work = { id: "src-1", name: "Work", address: "work@example.com" };
+    const home = { id: "src-2", name: "Home", address: "home@example.com" };
+    const api = makeApi({
+      executeProposal: vi.fn(async () => ({ success: false, error: "down", code: "smtp_failed" })),
+    });
+    const user = userEvent.setup();
+    const composer = (mailboxes: (typeof work)[]) => (
+      <EmailComposer open mode="compose" mailboxes={mailboxes} api={api} onClose={vi.fn()} />
+    );
+    const { rerender } = render(composer([work, home]));
+    await user.type(await screen.findByLabelText("To"), "bob@example.com");
+    await user.type(screen.getByLabelText("Message"), "hi");
+    await user.click(screen.getByRole("button", { name: "Review" }));
+    const card = await screen.findByRole("group", { name: "Confirm send" });
+
+    rerender(composer([home]));
+    expect(card).toHaveTextContent("work@example.com");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await user.click(await screen.findByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(calls(api)).toHaveLength(2));
+    expect((calls(api)[1][1] as { source_id: string }).source_id).toBe("src-1");
+  });
+
+  it("takes a new copy when the recipient is changed after Back", async () => {
+    const api = makeApi();
+    const user = userEvent.setup();
+    render(
+      <EmailComposer open mode="compose" sourceId="src-1" api={api} onClose={vi.fn()} />,
+    );
+    await user.type(await screen.findByLabelText("To"), "old@example.com");
+    await user.type(screen.getByLabelText("Message"), "hi");
+    await user.click(screen.getByRole("button", { name: "Review" }));
+    await user.click(await screen.findByRole("button", { name: "Back" }));
+    await user.clear(screen.getByLabelText("To"));
+    await user.type(screen.getByLabelText("To"), "new@example.com");
+    await user.click(screen.getByRole("button", { name: "Review" }));
+    const card = await screen.findByRole("group", { name: "Confirm send" });
+    expect(card).toHaveTextContent("new@example.com");
+    expect((calls(api)[1][1] as { to: string[] }).to).toEqual(["new@example.com"]);
+  });
+
+  const prepareError = "Couldn’t prepare the message. Check the addresses and try again.";
+
+  it("stays on the fields after a failed Review, and a second Review opens the card", async () => {
+    const api = makeApi({
+      createProposal: vi
+        .fn()
+        .mockRejectedValueOnce(new ApiError(422, "bad address"))
+        .mockResolvedValue({ proposal_id: 2, first_contact: true }),
+    });
+    const user = userEvent.setup();
+    renderReply(api);
+    await user.type(await screen.findByLabelText("Message"), "hi");
+    await user.click(screen.getByRole("button", { name: "Review" }));
+
+    expect((await screen.findByRole("alert")).textContent).toBe(prepareError);
+    expect(screen.queryByRole("group", { name: "Confirm send" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(api.approveProposal).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Message")).toBeEnabled();
+    expect(screen.getByLabelText("Message")).toHaveValue("hi");
+
+    await user.click(screen.getByRole("button", { name: "Review" }));
+    const card = await screen.findByRole("group", { name: "Confirm send" });
+    expect(card).toHaveTextContent("haven’t been emailed from this mailbox before");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("clears the failed-Review alert while the next Review prepares", async () => {
+    const createProposal = vi
+      .fn()
+      .mockRejectedValueOnce(new ApiError(500, "down"))
+      .mockReturnValue(new Promise<Created>(() => {}));
+    const user = userEvent.setup();
+    renderReply(makeApi({ createProposal }));
+    await user.type(await screen.findByLabelText("Message"), "hi");
+    await user.click(screen.getByRole("button", { name: "Review" }));
+    await screen.findByRole("alert");
+    await user.click(screen.getByRole("button", { name: "Review" }));
+
+    expect(screen.getByRole("button", { name: "Preparing…" })).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("asks before discarding after a failed Review", async () => {
+    const onClose = vi.fn();
+    const api = makeApi({
+      createProposal: vi.fn(async (): Promise<Created> => {
+        throw new ApiError(500, "down");
+      }),
+    });
+    const user = userEvent.setup();
+    renderReply(api, { onClose });
+    await user.type(await screen.findByLabelText("Message"), "hi");
+    await user.click(screen.getByRole("button", { name: "Review" }));
+    await screen.findByRole("alert");
+    await user.keyboard("{Escape}");
+
+    expect(await screen.findByText("Discard this message?")).toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
   });
 });

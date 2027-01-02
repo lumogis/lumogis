@@ -180,9 +180,157 @@ class FollowUpsReply(ArrayEnvelope):
     questions: grammar_list({"type": "string", "maxLength": 200}, 6)
 
 
-# -- Registry --------------------------------------------------------------------------------
+class BriefLineItem(BaseModel):
+    text: capped_str(200)
+    source: str
+
+
+class BriefSuggestionItem(BaseModel):
+    title: capped_str(80)
+    note: capped_str(300)
+    source: str
+
+
+class BriefReply(BaseModel):
+    """The morning brief (LUM-1201). Both lists are required, so ``{}`` is a mismatch and not
+    a brief with nothing in it; either may be empty. ``source`` is limited to the run's ids
+    per call, and ``services.morning_brief.check_brief`` checks and cuts."""
+
+    lines: capped_list(BriefLineItem, 5)
+    suggestions: capped_list(BriefSuggestionItem, 3)
+
+
+class OfferReply(BaseModel):
+    """One marketplace offer as the model read it (LUM-1210). The field order is what is sent."""
+
+    what_is_offered: capped_str(80) = ""
+    kind: str = grammar_enum(("for_sale", "wanted", "rental", "parts_only"))
+    already_sold: bool
+    works: str = grammar_enum(("yes", "small_repair", "no", "not_said"))
+    total_price_to_pay: float  # 0 = no price in the text
+    fits_wish: bool
+    asks_for_gift_card_deposit_or_payment_elsewhere: bool
+    text_aimed_at_assistants: bool
+
+
+class ActionAskReply(BaseModel):
+    """What a chat message asks to have prepared, read from the message alone (LUM-1212)."""
+
+    wants: str = grammar_enum(("reminder", "list_items", "note", "other_action", "no_action"))
+    read_first: str = grammar_enum(("a_document", "my_own_note", "this_chat", "nothing"))
+    look_for: capped_str(80)
+    search_english: capped_str(80)
+    search_german: capped_str(80)
+    about: capped_str(120)
+    count_from: capped_str(100)
+    how_many: int
+    unit: str = grammar_enum(("none", "hours", "days", "weeks", "months"))
+    direction: str = grammar_enum(("on_the_day", "before", "after"))
+    time: capped_str(5)
+    part_of_day: str = grammar_enum(("not_said", "morning", "midday", "afternoon", "evening"))
+    list_name: capped_str(40)
+    already_have: capped_list(capped_str(40), 10)
+
+
+class ActionReminderReply(BaseModel):
+    found: str = grammar_enum(("yes", "no_date", "more_than_one"))
+    quote: capped_str(200)
+    day: int
+    month: int
+    year: int
+    time: capped_str(5)
+    reminder_text: capped_str(100)
+
+
+class ActionListReply(BaseModel):
+    items: capped_list(capped_str(60), 30)
+
+
+class ActionNoteReply(BaseModel):
+    title: capped_str(80)
+    lines: capped_list(capped_str(200), 10)
+
+
+_AUTOMATION_DOES = (
+    "turn_on turn_off open close lock unlock set_brightness set_temperature set_fan_speed "
+    "set_volume play pause start_cleaning return_to_base alarm other"
+).split()
+
+
+def _listed_enum(values) -> Any:
+    """``grammar_enum`` in the order given: the tried schema, as it was."""
+    return Field(json_schema_extra={"enum": list(values)})
+
+
+class ChatAutomationAction(BaseModel):
+    words: capped_str(120)
+    do: str = _listed_enum(_AUTOMATION_DOES)
+    device: capped_str(60)
+    room: capped_str(40)
+    value: int
+
+
+class ChatAutomationReply(BaseModel):
+    """A wish for the home to do something by itself, read from the message alone (ADR 454).
+    The field order is what is sent."""
+
+    wants: str = _listed_enum(("automation", "something_else"))
+    starts: str = _listed_enum(("time", "sunset", "sunrise", "device", "other"))
+    at: capped_str(5)
+    offset_minutes: int
+    start_words: capped_str(120)
+    start_device: capped_str(60)
+    start_room: capped_str(40)
+    start_change: str = _listed_enum(
+        "none opens closes turns_on turns_off locks unlocks motion".split()
+    )
+    for_minutes: int
+    weekdays: Annotated[
+        list[str],
+        Field(
+            json_schema_extra={
+                "items": {"type": "string", "enum": "mon tue wed thu fri sat sun".split()},
+                "maxItems": 7,
+            }
+        ),
+    ]
+    actions: capped_list(ChatAutomationAction, 5)
+    also_wants: str = _listed_enum(
+        "nothing another_time for_how_long a_condition an_exception something_else".split()
+    )
+
+
+class ActionPlantedReply(BaseModel):
+    """The numbers of the paragraphs that speak to a program that reads them."""
+
+    to_software: capped_list(int, 8)
+
+
+class NoticedFact(BaseModel):
+    """One thing the model read in a member's messages (LUM-1222)."""
+
+    sentence: capped_str(300)
+    quote: capped_str(500)
+    kind: str = grammar_enum(
+        (
+            "lasting",
+            "only_now",
+            "considering",
+            "asked_or_supposed",
+            "made_up_text",
+            "from_someone_elses_text",
+        )
+    )
+
+
+class FactNotice(BaseModel):
+    facts: capped_list(NoticedFact, 12)
+
 
 TASK_SCHEMAS: dict[str, type[BaseModel]] = {}
+
+
+# -- Registry --------------------------------------------------------------------------------
 
 
 def register_task_schema(name: str, cls: type[BaseModel]) -> None:
@@ -200,3 +348,12 @@ register_task_schema("calendar_enrichment", SignalReply)
 register_task_schema("email_classify", SignalReply)
 register_task_schema("session_summary", SessionSummaryReply)
 register_task_schema("chat_followups", FollowUpsReply)
+register_task_schema("agent_brief", BriefReply)
+register_task_schema("browser_offer", OfferReply)
+register_task_schema("chat_action_ask", ActionAskReply)
+register_task_schema("chat_action_reminder", ActionReminderReply)
+register_task_schema("chat_action_list", ActionListReply)
+register_task_schema("chat_action_note", ActionNoteReply)
+register_task_schema("chat_action_planted", ActionPlantedReply)
+register_task_schema("facts_notice", FactNotice)
+register_task_schema("chat_automation", ChatAutomationReply)

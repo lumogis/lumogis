@@ -8,16 +8,24 @@ runs on the live schema in ``tests/integration/test_note_links_db.py``.
 
 from __future__ import annotations
 
+import functools
 import re
+from datetime import datetime
+from datetime import timedelta
+from datetime import timezone
 from pathlib import Path
 from typing import get_args
 
+import httpx
 import pytest
 from models.api_v1 import LinkReason
+from services.outbound_signal_fetch import fetch_page
+from tests._httpx_streams import streamed_response
 
 from services import captures
 from services import link_reader
 from services import note_links
+from services import outbound_http_url
 from services import page_quality
 
 _REPO = Path(__file__).resolve().parents[2]
@@ -137,6 +145,7 @@ def test_reason_vocabulary_parity():
         "unreachable",
         "too_large",
         "not_a_page",
+        "private_link",
     }
     assert captures.RETRYABLE <= contract
     # the SQL CHECK
@@ -198,3 +207,48 @@ def test_a_read_row_never_exposes_its_reason_and_privacy_retry_needs_the_level()
     ):
         row = {**base, "state": "not_read", "reason": reason}
         assert captures._link_summary(row, lookups_allowed=True, job_alive=False).can_retry is False
+
+
+# ── a redirect to a private link ──────────────────────────────────────
+
+
+def _redirecting_reader(monkeypatch, location: str) -> list[str]:
+    """The real reader and fetch over a fake wire: ``/s`` redirects to ``location``."""
+    seen: list[str] = []
+
+    def handler(request):
+        seen.append(request.url.path)
+        if request.url.path == "/s":
+            return streamed_response(302, headers={"location": location})
+        return streamed_response(404, headers={"content-type": "text/html"}, content=b"<html/>")
+
+    monkeypatch.setattr(outbound_http_url, "_resolved_ips", lambda host: ["93.184.216.34"])
+    monkeypatch.setattr(
+        link_reader,
+        "fetch_page",
+        functools.partial(fetch_page, transport=httpx.MockTransport(handler)),
+    )
+    monkeypatch.setattr(note_links, "lookups_allowed", lambda user_id: True)
+    monkeypatch.setattr(note_links, "_audit_read", lambda user_id, outcome: None)
+    return seen
+
+
+@pytest.mark.parametrize("location", ["/confirm/abc", "https://other.example/a?token=abc"])
+def test_a_redirect_to_a_private_link_is_not_opened_by_itself(monkeypatch, location):
+    seen = _redirecting_reader(monkeypatch, location)
+    got = note_links._decide("u", {"url": "https://example.org/s", "member_asked": False})
+    assert (got.state, got.reason) == ("not_read", "private_link")
+    assert seen == ["/s"]
+
+
+@pytest.mark.parametrize("asked_ago,followed", [(1, True), (1200, False)])
+def test_only_a_recent_press_follows_the_redirect(monkeypatch, asked_ago, followed):
+    seen = _redirecting_reader(monkeypatch, "/confirm/abc")
+    row = {
+        "url": "https://example.org/s",
+        "member_asked": True,
+        "updated_at": datetime.now(timezone.utc) - timedelta(seconds=asked_ago),
+    }
+    got = note_links._decide("u", row)
+    assert seen == (["/s", "/confirm/abc"] if followed else ["/s"])
+    assert (got.reason == "private_link") is not followed

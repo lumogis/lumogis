@@ -536,7 +536,7 @@ def test_readme_lists_every_supported_file_type():
 
 # ---------------------------------------------------------------- README pictures
 
-README_PICTURES = tuple(f"branding/screenshots/{n}.png" for n in ("chat", "library", "phone"))
+README_PICTURES = tuple(f"branding/screenshots/{n}.webp" for n in ("ask", "remind", "today", "map"))
 PICTURE_MAX_BYTES = 500_000
 
 
@@ -654,7 +654,14 @@ def test_windows_readers_are_sent_to_wsl(page):
 # ---------------------------------------------------------------- font licences
 
 FONT_LICENCES = {"syne": "OFL-Syne.txt", "martian-mono": "OFL-Martian-Mono.txt"}
-NOT_SOURCE = {"node_modules", "dist", "test-results", "target"}
+NOT_SOURCE = {
+    "node_modules",
+    "dist",
+    "dist-extension",
+    "dist-extension-e2e",
+    "test-results",
+    "target",
+}
 
 
 def font_licence_problems(folder: Path) -> list[str]:
@@ -781,7 +788,7 @@ def _anchor_case(source: str) -> list[str]:
         (readme_picture_problems, "![a](branding/demo.gif)", "no GIFs"),
         (readme_picture_problems, "![](branding/readme-banner.svg)", "no alt text"),
         (readme_picture_problems, '<img src="branding/none.png" alt="x">', "no such file"),
-        (readme_picture_problems, "nothing", "does not show branding/screenshots/chat.png"),
+        (readme_picture_problems, "nothing", "does not show branding/screenshots/ask.webp"),
         (env_overwrite_problems, "```bash\ncurl -fsSL -o .env https://x/example.env\n```", "can"),
         (env_overwrite_problems, "  ```bash\n  curl -fsSLo .env https://x\n  ```", "can"),
         (env_overwrite_problems, "```bash\ncurl https://x/example.env > .env\n```", "can"),

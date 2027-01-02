@@ -63,6 +63,15 @@ PRE_FLAG_USAGE = "Usage: restore.sh <snapshot-dir> [--yes]"
 FIXTURE_DOC = "smoke-document.txt"
 VOICE_SENTENCE = "the quick brown fox jumps over the lazy dog"
 EGRESS_CHAIN = "LUMOGIS_SMOKE_EGRESS"
+# A runner can't run the standard model. The graph suite puts standin_ollama.py between
+# Core and Ollama, and naming the tag in OLLAMA_EXTRA_MODELS makes Core choose it.
+STANDIN_SCRIPT = "standin_ollama.py"
+STANDIN_SERVICE = "standin-ollama"
+STANDIN_MODEL = "gemma-standard"
+STANDIN_ENV = {
+    "OLLAMA_URL": f"http://{STANDIN_SERVICE}:11434",
+    "OLLAMA_EXTRA_MODELS": "gemma4:12b-it-qat",
+}
 PRIVATE_RANGES = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8")
 ENV_READERS = {"orchestrator", "stack-control", "backup"}
 STAMP_RE = re.compile(r"^\d{8}-\d{6}$")
@@ -78,7 +87,7 @@ IMAGE_SERVICE = {
     "lumogis-cleaner": "lumogis-cleaner",
 }
 SUITES = ("install", "graph", "upgrade", "secure-address", "cloud-llm")
-FEATURES = ("stt", "signin", "graph-switch", "gpu-file")
+FEATURES = ("stt", "signin", "graph-switch", "gpu-file", "no-small-model")
 
 # Planned check ids per suite, in run order. Every one of them is written as
 # ``fail: not run`` before the first check, so a killed job still lists what did not run.
@@ -89,8 +98,8 @@ PLANNED: dict[str, list[str]] = {
         "RUNNER-FOOTPRINT",
     ],
     "graph": [
-        "FILES-001", "MS-001", "SETUP-CLAIM", "GRAPH-ON", "GRAPH-ENTITIES", "GRAPH-BACKUP",
-        "GRAPH-RESTORE", "GRAPH-OFF", "WEBSEARCH-ON", "WEBSEARCH-OFF", "CLEANER-ON",
+        "FILES-001", "MS-001", "SETUP-CLAIM", "MS-005", "GRAPH-ON", "GRAPH-ENTITIES",
+        "GRAPH-BACKUP", "GRAPH-RESTORE", "GRAPH-OFF", "WEBSEARCH-ON", "WEBSEARCH-OFF", "CLEANER-ON",
         "CLEANER-OFF", "RUNNER-FOOTPRINT",
     ],
     "upgrade": [
@@ -670,13 +679,51 @@ def prepare_install(ctx: Ctx, files_dir: Path, version: str, *, extra_env: Optio
     if ctx.loopback:
         compose.set_env("CADDY_HTTP_HOST_PORT", "127.0.0.1:80")
         compose.set_env("CADDY_HTTPS_HOST_PORT", "127.0.0.1:443")
-    # graph keeps the chat model: entity extraction needs it (0.14.0-rc.2 smoke).
+    # graph has a chat model (the stand-in): entity extraction needs one.
+    if ctx.suite == "graph":
+        add_standin(ctx, compose)
     if ctx.suite in ("upgrade", "secure-address"):
         compose.set_env("OLLAMA_EXTRA_MODELS", "")
     for k, v in (extra_env or {}).items():
         compose.set_env(k, v)
     ctx.compose = compose
     return compose
+
+
+def standin_override(image: str) -> str:
+    """The override that adds the stand-in. Compose reads it by itself, and so does the
+    graph switch: stack-control adds ``docker-compose.override.yml`` to the default file."""
+    probe = "import urllib.request as u; u.urlopen('http://127.0.0.1:11434/api/version', timeout=5)"
+    return (
+        "services:\n"
+        f"  {STANDIN_SERVICE}:\n"
+        f"    image: {image}\n"
+        f'    entrypoint: ["python", "/{STANDIN_SCRIPT}"]\n'
+        "    command: []\n"
+        "    volumes:\n"
+        f"      - ./{STANDIN_SCRIPT}:/{STANDIN_SCRIPT}:ro\n"
+        "    depends_on:\n"
+        "      ollama:\n"
+        "        condition: service_healthy\n"
+        "    healthcheck:\n"
+        f'      test: ["CMD", "python", "-c", "{probe}"]\n'
+        "      interval: 5s\n"
+        "      timeout: 10s\n"
+        "      retries: 12\n"
+        "  orchestrator:\n"
+        "    depends_on:\n"
+        f"      {STANDIN_SERVICE}:\n"
+        "        condition: service_healthy\n"
+    )
+
+
+def add_standin(ctx: Ctx, compose: Compose) -> None:
+    shutil.copyfile(HERE / STANDIN_SCRIPT, compose.work / STANDIN_SCRIPT)
+    image = f"ghcr.io/lumogis/lumogis-orchestrator:{ctx.version}"
+    (compose.work / "docker-compose.override.yml").write_text(
+        standin_override(image), encoding="utf-8")
+    for key, value in STANDIN_ENV.items():
+        compose.set_env(key, value)
 
 
 def check_ports_free() -> None:
@@ -760,11 +807,14 @@ def fresh_install(ctx: Ctx) -> str:
             "(deliberate: release moves only after the smoke)")
 
 
-def claim_admin(ctx: Ctx, expect_signin: Optional[bool] = None, always_on: bool = False) -> str:
+def claim_admin(ctx: Ctx, expect_signin: Optional[bool] = None, always_on: bool = False,
+                no_model: Optional[str] = None) -> str:
     """SETUP-CLAIM: the first API call after healthy (keeps the open-claim window short).
 
     ``always_on``: this release asks for sign-in whatever ``.env`` says (LUM-31). Fresh
     installs do not need it, their ``example.env`` says so; older releases read the line.
+
+    ``no_model``: why this install has no local model. Setup must say so before the account.
     """
     assert ctx.compose is not None
     env = ctx.compose.read_env()
@@ -783,6 +833,10 @@ def claim_admin(ctx: Ctx, expect_signin: Optional[bool] = None, always_on: bool 
         raise CheckFailed(f"setup/status answered {status}")
     if not data.get("needs_setup"):
         raise CheckFailed("setup is not open (needs_setup false) on a fresh install")
+    if no_model is not None and data.get("no_local_model") != no_model:
+        raise CheckFailed(
+            f"setup status says no_local_model={data.get('no_local_model')!r} before the first "
+            f"account, not {no_model!r}")
     password = _secrets.token_urlsafe(24)
     ctx.secret_values.add(password)
     status, data = ctx.api.post_json(
@@ -1162,22 +1216,27 @@ def rejected_destinations() -> str:
 
 
 def wait_chat_model(ctx: Ctx) -> None:
-    """Wait for Core's start-up download of the default chat model (LUM-1009)."""
+    """Wait until Core lists the standard model as usable (after its start-up download)."""
     wait_models_ready(ctx)
-    compose = ctx.compose
-    assert compose is not None
 
-    def model_present() -> Any:
-        proc = compose.exec("ollama", "ollama", "list")
-        if "llama3.2" in (proc.stdout or ""):
-            return True
-        rc = f" (exit {proc.returncode})" if proc.returncode != 0 else ""
-        return Pending("ollama list has no llama3.2" + rc)
+    def model_listed() -> Any:
+        status, data = ctx.api.get("/api/v1/models")
+        if status != 200 or not isinstance(data, dict):
+            return Pending(f"/models HTTP {status}")
+        for m in data.get("models") or []:
+            if m.get("id") == STANDIN_MODEL and m.get("enabled") and m.get("is_local"):
+                return True
+        return Pending(f"/models has no usable {STANDIN_MODEL}")
 
-    ctx.wait(model_present, 900, 15, "chat model llama3.2:3b pulled")
+    ctx.wait(model_listed, 900, 15, f"chat model {STANDIN_MODEL} listed")
 
 
-def egress_guarded_chat(ctx: Ctx) -> str:
+def _chat_offline(ctx: Ctx, model: str) -> tuple[int, Any, int]:
+    """Ask one question with the orchestrator cut off from the internet.
+
+    Fails unless the cut is proven (a control connection is rejected and counted) and no
+    packet tried to leave during the question. Returns status, answer and seconds.
+    """
     compose = ctx.compose
     assert compose is not None
     status, pm = ctx.api.get("/api/v1/me/privacy-mode")
@@ -1186,7 +1245,6 @@ def egress_guarded_chat(ctx: Ctx) -> str:
     if pm.get("privacy_effective") != "local_only":
         raise CheckFailed(f"privacy mode is not local_only: {pm.get('privacy_effective')}")
 
-    wait_chat_model(ctx)
     # Sign in again BEFORE the window, never during it: the window makes no extra calls.
     if ctx.api.auth == "token" and ctx.api.token_age() > 600:
         if not ctx.api.relogin():
@@ -1208,8 +1266,8 @@ def egress_guarded_chat(ctx: Ctx) -> str:
         start = _clock()
         status, data = ctx.api.post_json(
             "/api/v1/chat/completions",
-            {"model": "llama", "messages": [{"role": "user",
-                                              "content": "Reply with the single word: ready"}],
+            {"model": model, "messages": [{"role": "user",
+                                           "content": "Reply with the single word: ready"}],
              "stream": False}, timeout=300)
         elapsed = _clock() - start
         if status == 0:
@@ -1219,17 +1277,46 @@ def egress_guarded_chat(ctx: Ctx) -> str:
         if hits:
             raise CheckFailed(f"{hits} outbound connection(s) during local chat: "
                               f"{rejected_destinations()}")
-        if status != 200 or not isinstance(data, dict):
-            raise CheckFailed(f"chat answered {status}: {tail(str(data), 120)}")
-        content = (data.get("message") or {}).get("content", "")
-        if not str(content).strip():
-            raise CheckFailed("chat answered with empty content")
-        model = str(data.get("model", ""))
-        if "llama" not in model.lower():
-            raise CheckFailed(f"chat was answered by {model!r}, not the local model")
-        return f"local model {model} answered in {int(elapsed)}s; 0 outbound connections"
+        return status, data, int(elapsed)
     finally:
         egress_rules_remove()
+
+
+def egress_guarded_chat(ctx: Ctx) -> str:
+    """A chat on the standard model (the stand-in answers it) reaches nothing outside."""
+    wait_chat_model(ctx)
+    status, data, elapsed = _chat_offline(ctx, STANDIN_MODEL)
+    if status != 200 or not isinstance(data, dict):
+        raise CheckFailed(f"chat answered {status}: {tail(str(data), 120)}")
+    content = (data.get("message") or {}).get("content", "")
+    if not str(content).strip():
+        raise CheckFailed("chat answered with empty content")
+    model = str(data.get("model", ""))
+    if model != STANDIN_MODEL:
+        raise CheckFailed(f"chat was answered by {model!r}, not the local model")
+    return f"local model {model} (stand-in) answered in {elapsed}s; 0 outbound connections"
+
+
+def no_model_chat(ctx: Ctx) -> str:
+    """An install without a local model says so, and "Auto" sends nothing anywhere."""
+    if "no-small-model" not in ctx.expect:
+        raise NotApplicable(f"{ctx.version} gives this computer the small model")
+    wait_models_ready(ctx)
+    status, data = ctx.api.get("/api/v1/models")
+    if status != 200 or not isinstance(data, dict):
+        raise CheckFailed(f"/models answered {status}")
+    usable = [str(m.get("id")) for m in data.get("models") or [] if m.get("enabled")]
+    if usable:
+        raise CheckFailed("an install without a card offers " + ", ".join(usable))
+    if data.get("model_notice") != "none":
+        raise CheckFailed(f"model_notice is {data.get('model_notice')!r}, not 'none'")
+    status, data, _ = _chat_offline(ctx, "auto")
+    detail = data.get("detail") if isinstance(data, dict) else None
+    code = detail.get("error") if isinstance(detail, dict) else None
+    if status != 503 or code != "no_local_model":
+        raise CheckFailed(f"chat answered {status}, not 503 no_local_model: "
+                          f"{tail(str(data), 120)}")
+    return "no chat model listed; Auto answered 503 no_local_model; 0 outbound connections"
 
 
 # ---- restart / stop-start
@@ -1293,8 +1380,7 @@ def footprint(ctx: Ctx) -> str:
     sysdf = compose.docker("system", "df", timeout=60)
     extra = ""
     if ctx.suite == "graph":
-        ol = compose.exec("ollama", "ollama", "list")
-        extra = "; chat model " + ("pulled" if "llama3.2" in (ol.stdout or "") else "absent")
+        extra = "; chat model stood in for"
     return (f"disk used {disk.used // 2**30} GiB of {disk.total // 2**30} GiB; mem: "
             f"{tail(stats.stdout, 120)}; docker: {tail(sysdf.stdout, 80)}{extra}")
 
@@ -1315,7 +1401,9 @@ def suite_install(ctx: Ctx) -> None:
             return
         prepare_install(ctx, ctx.files_dir, ctx.version)
         ctx.run("MS-001", lambda: fresh_install(ctx), after=("FILES-001",))
-        ctx.run("SETUP-CLAIM", lambda: claim_admin(ctx), after=("MS-001",))
+        # A runner has no graphics card: this is the install without a chat model.
+        why = "no_card" if "no-small-model" in ctx.expect else None
+        ctx.run("SETUP-CLAIM", lambda: claim_admin(ctx, no_model=why), after=("MS-001",))
         digests = ctx.files_dir / "image-digests.txt"
         ctx.run("MS-001-DIGESTS", lambda: check_digests(ctx, digests, ctx.version), after=("MS-001",))
         ctx.run("MS-001-STEADY", lambda: steady_state(ctx), after=("MS-001",))
@@ -1326,7 +1414,7 @@ def suite_install(ctx: Ctx) -> None:
         ctx.run("VOICE-PROFILE", lambda: voice_profile(ctx), after=("MS-001",))
         ctx.run("VOICE", lambda: voice_transcribe(ctx), after=("VOICE-PROFILE",))
         ctx.run("VOICE-SPEAK", lambda: voice_speak(ctx), after=("VOICE",))
-        ctx.run("MS-005", lambda: egress_guarded_chat(ctx), after=both)
+        ctx.run("MS-005", lambda: no_model_chat(ctx), after=both)
         ctx.run("MS-011", lambda: restart_check(ctx), after=both)
         ctx.run("MS-010", lambda: stop_start(ctx), after=both + ("MS-004",))
         ctx.run("RUNNER-FOOTPRINT", lambda: footprint(ctx), required=False)
@@ -1361,7 +1449,8 @@ def graph_on(ctx: Ctx) -> str:
     status, data = ctx.api.post_json("/api/v1/admin/knowledge-graph/enable",
                                      {"confirm_low_memory": False})
     if status == 409:
-        raise CheckFailed(f"enable refused: {data.get('detail') if isinstance(data, dict) else data}")
+        why = (data.get("block") or data.get("detail")) if isinstance(data, dict) else data
+        raise CheckFailed(f"enable refused: {why}")
     if status != 202:
         raise CheckFailed(f"enable answered {status}")
 
@@ -1409,8 +1498,12 @@ def graph_entities(ctx: Ctx) -> str:
     return f"entity_count={health_counts(ctx).get('entity_count')}"
 
 
+# The graph lumogis-graph writes to when LUMOGIS_GRAPH_DEFAULT_BANK is unset.
+GRAPH_NAME = "personal"
+
+
 def falkor_node_count(compose: Compose) -> int:
-    proc = compose.exec("falkordb", "redis-cli", "GRAPH.QUERY", "lumogis",
+    proc = compose.exec("falkordb", "redis-cli", "GRAPH.QUERY", GRAPH_NAME,
                         "MATCH (n) RETURN count(n)")
     nums = re.findall(r"^\s*(\d+)\s*$", proc.stdout or "", re.M)
     if proc.returncode != 0 or not nums:
@@ -1443,6 +1536,15 @@ def step_backup(ctx: Ctx) -> str:
 def graph_backup(ctx: Ctx) -> str:
     compose = ctx.compose
     assert compose is not None
+
+    # Core hands entities to lumogis-graph after the ingest job; without a node in the
+    # graph the restore check below would compare nothing with nothing.
+    def projected() -> Any:
+        if falkor_node_count(compose) > 0:
+            return True
+        return Pending("the graph has no nodes")
+
+    ctx.wait(projected, 300, 5, "graph nodes")
     stamp = step_backup(ctx)
     dump = compose.work / "ai-workspace" / "backups" / "snapshots" / stamp / "falkordb" / "dump.rdb"
     if not dump.exists():
@@ -1663,6 +1765,7 @@ def cleaner_off(ctx: Ctx) -> str:
 
 def suite_graph(ctx: Ctx) -> None:
     _start(ctx)
+    egress_rules_remove()  # as in suite_install
     try:
         ctx.run("FILES-001", lambda: verify_files(ctx.files_dir, ctx.expect))
         if ctx.status.get("FILES-001") == "fail":
@@ -1671,6 +1774,7 @@ def suite_graph(ctx: Ctx) -> None:
         ctx.run("MS-001", lambda: fresh_install(ctx), after=("FILES-001",))
         ctx.run("SETUP-CLAIM", lambda: claim_admin(ctx), after=("MS-001",))
         base = ("MS-001", "SETUP-CLAIM")
+        ctx.run("MS-005", lambda: egress_guarded_chat(ctx), after=base)
         ctx.run("GRAPH-ON", lambda: graph_on(ctx), after=base)
         if ctx.status.get("GRAPH-ON") == "na":
             for cid in ("GRAPH-ENTITIES", "GRAPH-BACKUP", "GRAPH-RESTORE", "GRAPH-OFF"):
@@ -1695,6 +1799,7 @@ def suite_graph(ctx: Ctx) -> None:
                 ctx.run("CLEANER-OFF", lambda: cleaner_off(ctx), after=("CLEANER-ON",))
         ctx.run("RUNNER-FOOTPRINT", lambda: footprint(ctx), required=False)
     finally:
+        egress_rules_remove()
         _finish(ctx)
 
 
@@ -2228,7 +2333,7 @@ def _common(p: argparse.ArgumentParser) -> None:
     p.add_argument("--version", required=True)
     p.add_argument("--arch", required=True)
     p.add_argument("--out", required=True)
-    p.add_argument("--expect", default="stt,signin,graph-switch,gpu-file")
+    p.add_argument("--expect", default="stt,signin,graph-switch,gpu-file,no-small-model")
     p.add_argument("--deadline-min", type=float, default=80)
     p.add_argument("--work-dir")
     p.add_argument("--loopback", action="store_true")

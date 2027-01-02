@@ -64,13 +64,17 @@ export function AppShell({ children, nav, activeKey, onNavigate, accountLabel, p
           </div>
           <main className="lumogis-shell__main" id="lumogis-main">
             {pageWidth === "full" ? (
-              <>
-                <ShellBanners />
-                {children}
-              </>
+              /* A notice takes its height from the page, so the foot of a full page stays on screen.
+                 Where too little would be left (a small phone, the keyboard open), `main` scrolls instead. */
+              <div className="flex h-full flex-col" data-testid="page-full">
+                <div className="shrink-0">
+                  <ShellBanners onNavigate={onNavigate} />
+                </div>
+                <div className="min-h-[min(100%,24rem)] flex-1">{children}</div>
+              </div>
             ) : (
               <div className="lumogis-shell__page" data-page-width={pageWidth} data-testid="page-column">
-                <ShellBanners />
+                <ShellBanners onNavigate={onNavigate} />
                 {children}
               </div>
             )}

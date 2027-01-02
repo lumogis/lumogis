@@ -26,6 +26,10 @@ _SCRIPT = _ROOT / "scripts" / "release" / "build_release_compose.py"
 _EXAMPLE_ENV = _ROOT / "docker" / "release" / "example.env"
 _ENV_EXAMPLE = _ROOT / ".env.example"
 _ENTRYPOINT = _ROOT / "orchestrator" / "docker-entrypoint.sh"
+_SETUP = _ROOT / "scripts" / "install" / "install.ps1"
+_WORKFLOWS = _ROOT / ".github" / "workflows"
+_HOST_DIR = "${LUMOGIS_HOST_DIR:-${PWD}}"
+_SETUP_LINE = "irm https://github.com/lumogis/lumogis/releases/latest/download/install.ps1 | iex"
 
 _spec = importlib.util.spec_from_file_location("build_release_compose", _SCRIPT)
 gen = importlib.util.module_from_spec(_spec)
@@ -93,7 +97,7 @@ def test_release_compose_has_no_build_or_repo_mounts(generated):
             assert svc["image"] == f"ghcr.io/lumogis/{_IMAGES[name]}:${{LUMOGIS_VERSION:-release}}"
         for source in _bind_sources(svc):
             allowed = (
-                source in (".", "/var/run/docker.sock", "${PWD}")
+                source in (".", "/var/run/docker.sock", _HOST_DIR)
                 or re.fullmatch(
                     r"\$\{(WORKSPACE_HOST_DIR|FILESYSTEM_ROOT|BACKUP_HOST_DIR)(:-[^}]*)?\}", source
                 )
@@ -110,7 +114,7 @@ def test_release_compose_drops_only_baked_mounts(generated):
         repo_sources = _bind_sources(repo_svc)
         expected = [s for s in repo_sources if s not in _BAKED]
         if name == "stack-control":
-            expected = expected + ["${PWD}"]
+            expected = expected + [_HOST_DIR]
         if name == "backup":
             expected = expected + ["falkordb_data"]  # LUM-989: the graph's data volume
         assert _bind_sources(doc["services"][name]) == expected, name
@@ -130,9 +134,15 @@ def test_release_compose_services_match_repo(generated):
 def test_release_compose_stack_control_gets_host_dir(generated):
     _, doc, _ = generated
     sc = doc["services"]["stack-control"]
-    assert sc["environment"]["HOST_PROJECT_DIR"] == "${PWD}"
+    assert sc["environment"]["HOST_PROJECT_DIR"] == _HOST_DIR
     assert sc["environment"]["COMPOSE_PROJECT_NAME"] == "${COMPOSE_PROJECT_NAME:-lumogis}"
-    assert "${PWD}:${PWD}:ro" in sc["volumes"]
+    assert {
+        "type": "bind",
+        "source": _HOST_DIR,
+        "target": _HOST_DIR,
+        "read_only": True,
+        "bind": {"create_host_path": False},
+    } in sc["volumes"]
 
 
 def test_release_compose_keeps_the_secure_address_volume(generated):
@@ -166,6 +176,7 @@ def test_release_compose_is_deterministic_and_fingerprinted(generated, tmp_path,
         "docker-compose.gpu.yml",
         "docker-compose.yml",
         "example.env",
+        "install.ps1",
         "update-manifest.json",
     ]
 
@@ -322,6 +333,7 @@ def test_fingerprint_ignores_version_but_tracks_services():
         ("../elsewhere", "points into the source checkout"),
         ("/home/me/lumogis/docs", "absolute host path"),
         ("${CONFIG_DIR:-./config}", "only the data-directory variables"),
+        ("${LUMOGIS_HOST_DIR}", "only the data-directory variables"),
     ],
 )
 def test_release_compose_rejects_repo_paths(tmp_path, capsys, source, reason):
@@ -488,3 +500,140 @@ def test_release_compose_sets_ollama_context_length(generated):
     for path in (_EXAMPLE_ENV, _ENV_EXAMPLE):
         lines = path.read_text(encoding="utf-8").splitlines()
         assert "# OLLAMA_CONTEXT_LENGTH=8192" in lines, path.name
+
+
+# ---------------------------------------------------------------------------
+# The Windows setup: the folder variable, the script and the line that runs it
+# ---------------------------------------------------------------------------
+
+
+def _stack_control(folder: Path, env_text: str, pwd: str) -> dict:
+    (folder / ".env").write_text(env_text, encoding="utf-8")
+    env = {"PATH": os.environ["PATH"], "HOME": os.environ.get("HOME", "/tmp"), "PWD": pwd}
+    res = subprocess.run(
+        ["docker", "compose", "config"],
+        cwd=folder,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if res.returncode != 0 and "unknown command" in (res.stderr or ""):
+        pytest.skip("docker compose plugin not available")
+    assert res.returncode == 0, res.stderr
+    return yaml.safe_load(res.stdout)["services"]["stack-control"]
+
+
+@pytest.mark.skipif(shutil.which("docker") is None, reason="docker CLI not available")
+@pytest.mark.parametrize(
+    "host_dir",
+    [
+        None,
+        "/run/desktop/mnt/host/c/Users/Anna/Lumogis",
+        "/run/desktop/mnt/host/c/Users/J\u00f6rg M/Lumogis",
+    ],
+)
+def test_release_pair_uses_the_folder_on_linux(generated, tmp_path, host_dir):
+    """Without the variable an install resolves as before; with it, to the given path."""
+    out, _, _ = generated
+    shutil.copyfile(out / "docker-compose.yml", tmp_path / "docker-compose.yml")
+    env_text = _EXAMPLE_ENV.read_text(encoding="utf-8")
+    if host_dir:
+        env_text += f"\nLUMOGIS_HOST_DIR={host_dir}\n"
+    service = _stack_control(tmp_path, env_text, str(tmp_path))
+    expected = host_dir or str(tmp_path)
+    assert service["environment"]["HOST_PROJECT_DIR"] == expected
+    (mount,) = [v for v in service["volumes"] if v["target"] == expected]
+    assert mount["source"] == expected and mount["type"] == "bind" and mount["read_only"]
+    assert mount["bind"].get("create_host_path", False) is False
+
+
+@pytest.mark.skipif(shutil.which("docker") is None, reason="docker CLI not available")
+def test_compose_file_list_with_card_and_separator(generated, tmp_path):
+    """The two lines the Windows setup writes for a card, through Compose itself."""
+    out, _, _ = generated
+    for name in ("docker-compose.yml", "docker-compose.gpu.yml"):
+        shutil.copyfile(out / name, tmp_path / name)
+    env = _EXAMPLE_ENV.read_text(encoding="utf-8") + (
+        "\nCOMPOSE_PATH_SEPARATOR=:\nCOMPOSE_FILE=docker-compose.yml:docker-compose.gpu.yml\n"
+    )
+    (tmp_path / ".env").write_text(env, encoding="utf-8")
+    services = _config(tmp_path)
+    assert services["orchestrator"]["environment"]["LUMOGIS_GRAPHICS_CARD"] == "nvidia"
+
+
+def test_setup_script_is_published(generated):
+    out, _, _ = generated
+    assert (out / "install.ps1").read_bytes() == _SETUP.read_bytes()
+    jobs = yaml.safe_load((_WORKFLOWS / "release-assets.yml").read_text(encoding="utf-8"))["jobs"]
+    path = "dist/release/install.ps1"
+    stage = {s.get("name", s.get("uses", "")): s for s in jobs["stage"]["steps"]}
+    assert path in stage["Attest the install files"]["with"]["subject-path"].split()
+    staged = next(s for s in jobs["stage"]["steps"] if "upload-artifact" in str(s.get("uses")))
+    assert {path, "dist/release/install.sha256"} <= set(staged["with"]["path"].split())
+    # Its own checksum, checked before publishing; never a line in SHA256SUMS, which the
+    # release smoke holds against exactly the files it downloads.
+    assert "sha256sum install.ps1 > install.sha256" in stage["Write checksums"]["run"]
+    publish = {s.get("name", s.get("uses", "")): s for s in jobs["publish"]["steps"]}
+    checked = publish["The files are the ones that were smoked"]["run"]
+    assert "sha256sum -c install.sha256" in checked
+    upload = publish["Upload the files to the Release"]["run"].split()
+    assert path in upload and "dist/release/install.sha256" not in upload
+
+
+def test_setup_script_rules():
+    """Rules that only show on a household's computer, checked on the text."""
+    raw = _SETUP.read_bytes()
+    assert b"\r" not in raw, "LF line ends"
+    text = raw.decode("ascii")  # Windows PowerShell 5.1 reads it in the local code page
+    assert "SPDX-License-Identifier: AGPL-3.0-only" in text
+    code = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
+    for banned in (
+        r"(?<![\w-])exit(?![\w-])",  # under `irm | iex` it closes the person's window
+        r"Set-ExecutionPolicy",
+        r"--accept-license",
+        r"Invoke-Expression",
+        r"(?<![\w-])iex(?![\w-])",
+        r"Get-Content",
+        r"Set-Content",
+        r"Out-File",
+        r"down['\s,]+-v",
+        r"--volumes",
+    ):
+        assert not re.search(banned, code, re.I), banned
+    assert "#Requires" not in text
+
+
+@pytest.mark.parametrize("page", ["README.md", "docs/help.md", "docs/deployment/quickstart.md"])
+def test_docs_do_not_offer_the_setup_line_yet(page):
+    """LUM-1205: not offered until it has run on a real Windows computer."""
+    assert _SETUP.name not in (_ROOT / page).read_text(encoding="utf-8"), page
+    assert _SETUP_LINE.split(" | ")[0].endswith("/" + _SETUP.name)
+
+
+def test_setup_script_links_lead_to_headings():
+    """The script sends people who are stuck to a section; a renamed heading breaks that."""
+    links = re.findall(r"Get-GuideUrl '([^']+)'", _SETUP.read_text(encoding="utf-8"))
+    assert len(links) > 5
+    for link in links:
+        page, _, anchor = link.partition("#")
+        text = (_ROOT / "docs" / page).read_text(encoding="utf-8")
+        if anchor:
+            headings = re.findall(r"^#{1,6} (.+?)\s*$", text, re.M)
+            slugs = {re.sub(r"[^\w\- ]", "", h.lower()).replace(" ", "-") for h in headings}
+            assert anchor in slugs, link
+
+
+def test_windows_workflow_runs_both_powershells_in_the_public_repository():
+    text = (_WORKFLOWS / "windows-install.yml").read_text(encoding="utf-8")
+    doc = yaml.safe_load(text)
+    for each in doc["jobs"].values():
+        assert each["if"] == "github.repository == 'lumogis/lumogis'"
+    # The whole runs need a stand-in for docker that is a shell script.
+    assert doc["jobs"]["whole-runs"]["runs-on"] == "ubuntu-latest"
+    assert "Invoke-Pester" in str(doc["jobs"]["whole-runs"]["steps"])
+    assert doc["permissions"] == {"contents": "read"}
+    job = doc["jobs"]["pester"]
+    assert job["runs-on"] == "windows-latest"
+    shells = {s.get("shell") for s in job["steps"] if "Invoke-Pester" in s.get("run", "")}
+    assert shells == {"powershell", "pwsh"}

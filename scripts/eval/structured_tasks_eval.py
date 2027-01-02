@@ -211,7 +211,7 @@ def _install(capture) -> None:
 
     config._get_setting = lambda key, default=None: default
     config.get_llm_provider = lambda *a, **k: capture
-    task_models_mod.resolve_task_model = lambda *a, **k: "llama"
+    task_models_mod.resolve_task_model = lambda *a, **k: "gemma-standard"
     privacy_mod.resolve_job_model = lambda model, user_id: model
 
 
@@ -268,7 +268,9 @@ def _run_relation(fx: dict, doc_text: str) -> tuple[bool, int]:
 def _run_signal(fx: dict, doc_text: str) -> tuple[bool, int]:
     import services.signal_processor as sp
 
-    data = sp._call_llm(fx["title"], fx["content"], user_id="eval-user", model_override="llama")
+    data = sp._call_llm(
+        fx["title"], fx["content"], user_id="eval-user", model_override="gemma-standard"
+    )
     return not data, score_signal(data)
 
 
@@ -280,7 +282,7 @@ def _run_email(fx: dict, doc_text: str) -> tuple[bool, int]:
     if "task" in inspect.signature(sp._call_llm).parameters:
         extra["task"] = "email_classify"
     data = sp._call_llm(
-        fx["title"], fx["content"], user_id="eval-user", model_override="llama", **extra
+        fx["title"], fx["content"], user_id="eval-user", model_override="gemma-standard", **extra
     )
     return not data, score_signal(data)
 
@@ -305,7 +307,7 @@ def _run_judge(fx: dict, doc_text: str) -> tuple[bool, int]:
 
     ref = datetime.fromisoformat(fx["reference_time"].replace("Z", "+00:00")).astimezone(timezone.utc)
     verdicts = tp.judge_contradictions(
-        fx["episode"], fx["candidates"], "eval-user", ref, model="llama"
+        fx["episode"], fx["candidates"], "eval-user", ref, model="gemma-standard"
     )
     return verdicts is None, score_judge(verdicts, fx["expected"])
 

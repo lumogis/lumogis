@@ -9,7 +9,6 @@ import uuid
 from datetime import datetime
 from datetime import time
 from datetime import timezone
-from zoneinfo import ZoneInfo
 
 import hooks
 import structlog
@@ -24,7 +23,9 @@ from services.notifications.preferences import _load_sparse_prefs
 from services.notifications.preferences import _load_user_settings
 from services.notifications.preferences import is_channel_enabled_for_emit
 from services.notifications.preferences import load_tier_policies
+from services.notifications.taxonomy import QUIET_HOURS_EXEMPT_TYPES
 from services.notifications.taxonomy import tier_for_type
+from services.online_activity import member_timezone
 
 _log = logging.getLogger("lumogis.notifications")
 _audit = structlog.get_logger("lumogis.audit")
@@ -39,22 +40,6 @@ def is_in_quiet_hours(now_local: datetime, start: time | None, end: time | None)
     if start <= end:
         return start <= t <= end
     return t >= start or t <= end
-
-
-def _resolve_timezone(settings: dict) -> ZoneInfo:
-    tz_name = settings.get("timezone")
-    if not tz_name:
-        _log.warning("notification_timezone_fallback reason=%s", "missing_timezone")
-        return ZoneInfo("UTC")
-    try:
-        return ZoneInfo(str(tz_name))
-    except Exception:
-        _log.warning(
-            "notification_timezone_fallback reason=%s timezone=%s",
-            "invalid_timezone",
-            tz_name,
-        )
-        return ZoneInfo("UTC")
 
 
 def resolve_effective_channels(
@@ -119,8 +104,9 @@ def emit(notification: TypedNotification) -> DispatchResult:
     tier_policy = tier_policies[tier]
     sparse = _load_sparse_prefs(notification.user_id)
     settings = _load_user_settings(notification.user_id)
-    tz = _resolve_timezone(settings)
-    now_local = datetime.now(timezone.utc).astimezone(tz)
+    # The zone the morning message goes by, or its 7:05 could fall into quiet hours in UTC.
+    zone = member_timezone(notification.user_id)[0]
+    now_local = datetime.now(timezone.utc).astimezone(zone)
     in_quiet = is_in_quiet_hours(
         now_local,
         settings.get("quiet_hours_start"),
@@ -149,7 +135,12 @@ def emit(notification: TypedNotification) -> DispatchResult:
             )
             continue
 
-        if in_quiet and not tier_policy.bypass_quiet_hours and ch in _PUSH_CHANNELS:
+        if (
+            in_quiet
+            and not tier_policy.bypass_quiet_hours
+            and notification.notification_type not in QUIET_HOURS_EXEMPT_TYPES
+            and ch in _PUSH_CHANNELS
+        ):
             quiet_skipped_push.append(ch)
             results.append(
                 ChannelDeliveryResult(channel=ch, status="skipped", reason="quiet_hours")

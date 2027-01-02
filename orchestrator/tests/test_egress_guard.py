@@ -171,8 +171,8 @@ def test_local_proxy_is_allowlisted_even_when_cloud_is_blocked(egress_env, monke
 def test_a_cloud_proxy_on_a_local_model_is_allowlisted_documented_residual(egress_env, monkeypatch):
     """Pins a deliberate trade-off so it stays visible rather than becoming folklore.
 
-    `is_local_model` is a substring test for "ollama" in `base_url`, so an operator
-    CAN mark a model local while pointing `proxy_url` at a cloud host — and that
+    `is_local_model` looks at `base_url` only, so an operator
+    CAN have a model count as local while pointing `proxy_url` at a cloud host — and that
     host is then allowlisted even under local-only. This asserts the current
     behaviour, not an endorsement of it: the configuration is self-contradictory
     and operator-authored, and the place to refuse it is the privacy /

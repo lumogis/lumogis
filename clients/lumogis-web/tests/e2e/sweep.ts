@@ -26,6 +26,8 @@ export interface Visit {
   words?: "member" | "admin";
   /** Wait for the mocked long name to render before measuring (the h1 shows before the data). */
   data?: boolean;
+  /** Parts of the page, by label, that must each show the mocked long name. */
+  parts?: readonly string[];
   /** Open this tab first: the data is not on the page's first tab (Capture opens on Compose). */
   tab?: string;
   /** LUM-1048: type this into "Search query", press Enter and wait for the mocked results. */
@@ -137,6 +139,15 @@ export async function visit(
       return problems;
     }
   }
+  for (const part of v.parts ?? []) {
+    const region = page.locator("#lumogis-main").getByRole("region", { name: part, exact: true });
+    try {
+      await expect(region.getByText(LONG_TOKEN).first()).toBeVisible({ timeout: 20_000 });
+    } catch {
+      at(`the part "${part}" shows no data`);
+      return problems;
+    }
+  }
   const want = new URL(v.url, "http://x");
   const got = new URL(page.url());
   if (!got.pathname.startsWith(want.pathname)) at(`landed on ${got.pathname} instead`);
@@ -220,7 +231,7 @@ export const TOUCH_TARGET_ASSERTED = [
   "[data-testid=metadata-copy]",
   // Every result on the Search page is a link.
   "[aria-label^='Matching '] a",
-  // LUM-1081: a Library row is one link, and the All / Shared with the household switch.
+  // LUM-1081: a Library row is one link, and the All / Family switch.
   "[data-testid=documents-list] a",
   "[data-testid=documents-shared-filter] button",
 ].join(", ");

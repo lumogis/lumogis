@@ -12,13 +12,17 @@
 // (`addLabel`) where this person could set it up. New pages follow the same rule.
 
 import {
+  AppWindow,
   Bell,
+  BookUser,
+  CalendarDays,
   Cloud,
   Download,
   Eraser,
   EyeOff,
   Flag,
   FlaskConical,
+  FolderHeart,
   FolderOpen,
   Globe,
   House,
@@ -54,6 +58,7 @@ import { AdminAuditView } from "../admin/AdminAuditView";
 import { AdminConnectorCredentialsView } from "../admin/AdminConnectorCredentialsView";
 import { AdminConnectorPermissionsView } from "../admin/AdminConnectorPermissionsView";
 import { AdminDiagnosticsView } from "../admin/AdminDiagnosticsView";
+import { AdminFamilyFolderView } from "../admin/AdminFamilyFolderView";
 import { AdminFeatureFlagsView } from "../admin/AdminFeatureFlagsView";
 import { AdminMcpTokensView } from "../admin/AdminMcpTokensView";
 import { AdminOnlineActivityView } from "../admin/AdminOnlineActivityView";
@@ -69,9 +74,12 @@ import { AdminTextCleanerView } from "../admin/AdminTextCleanerView";
 import { AdminUsersView } from "../admin/AdminUsersView";
 import { AuditLogView } from "../audit/AuditLogView";
 import { PhoneAppView } from "../install/PhoneAppView";
+import { BrowserSearchView } from "../me/BrowserSearchView";
+import { CalendarView } from "../me/CalendarView";
 import { MeAppearanceView } from "../me/MeAppearanceView";
 import { MeConnectorsView } from "../me/MeConnectorsView";
 import { MeExportView } from "../me/MeExportView";
+import { MeFactsView } from "../me/MeFactsView";
 import { MeInstructionsView } from "../me/MeInstructionsView";
 import { MeMcpTokensView } from "../me/MeMcpTokensView";
 import { MeNotificationsView } from "../me/MeNotificationsView";
@@ -92,7 +100,7 @@ export type GroupId = "you" | "models" | "data" | "apps" | "household" | "develo
 export type Audience = "everyone" | "admin" | "developer";
 export type HelpPage = keyof typeof help;
 /** A `GET /api/v1/me/shell` flag that says an optional part is set up for this person. */
-export type ShellFlag = "email_connected" | "feeds_on" | "paperless_on" | "knowledge_graph_on" | "speaker_linked" | "connected_apps_on";
+export type ShellFlag = "email_connected" | "calendar_on" | "feeds_on" | "paperless_on" | "knowledge_graph_on" | "speaker_linked" | "connected_apps_on";
 
 export interface SettingsGroup {
   id: GroupId;
@@ -148,9 +156,11 @@ export const SETTINGS: ReadonlyArray<SettingsEntry> = [
   // You
   { group: "you", slug: "profile", title: "Profile", icon: User, helpKey: "profile", audience: "everyone", Component: C(MeProfileView), redirectsFrom: ["/me/profile"] },
   { group: "you", slug: "instructions", title: "How Lumogis answers you", icon: MessageSquareText, helpKey: "instructions", audience: "everyone", Component: C(MeInstructionsView), redirectsFrom: [] },
+  { group: "you", slug: "facts", title: "What Lumogis knows about you", icon: BookUser, helpKey: "facts", audience: "everyone", Component: C(MeFactsView), redirectsFrom: [] },
   { group: "you", slug: "appearance", title: "Look and feel", icon: Palette, helpKey: "appearance", audience: "everyone", Component: C(MeAppearanceView), redirectsFrom: ["/me/appearance"] },
   { group: "you", slug: "notifications", title: "Notifications", icon: Bell, helpKey: "notifications", audience: "everyone", Component: C(MeNotificationsView), redirectsFrom: ["/me/notifications"] },
   { group: "you", slug: "phone", title: "Phone app", icon: Smartphone, helpKey: "phone", audience: "everyone", Component: C(PhoneAppView), redirectsFrom: [] },
+  { group: "you", slug: "browser", title: "Lumogis in your browser", icon: AppWindow, helpKey: "browser", audience: "everyone", Component: C(BrowserSearchView), redirectsFrom: [] },
   { group: "you", slug: "speakers", title: "Speakers", icon: Speaker, helpKey: "speakers", audience: "everyone", Component: C(MeSpeakersView), requires: "speaker_linked", redirectsFrom: [] },
   // AI models
   { group: "models", slug: "models", title: "AI models", icon: Sparkles, helpKey: "models", audience: "everyone", Component: C(ModelsView), redirectsFrom: ["/me/llm-providers", "/admin/search-settings", "/settings/ai-services", "/settings/search-ranking"] },
@@ -165,6 +175,7 @@ export const SETTINGS: ReadonlyArray<SettingsEntry> = [
   // Apps
   { group: "apps", slug: "apps", title: "Apps", icon: LayoutGrid, helpKey: "apps", audience: "admin", Component: C(AdminAppsView), redirectsFrom: [] },
   { group: "apps", slug: "email", title: "Email", icon: Mail, helpKey: "email", audience: "everyone", Component: C(EmailSettingsView), requires: "email_connected", addLabel: "Email · Add your mailbox", redirectsFrom: ["/me/email-signals", { from: "/me/email-labels", hash: "labels" }, { from: "/me/relevance", hash: "what-matters" }, { from: "/settings/email-labels", hash: "labels" }, { from: "/settings/what-matters", hash: "what-matters" }] },
+  { group: "apps", slug: "calendar", title: "Calendar", icon: CalendarDays, helpKey: "calendar", audience: "everyone", Component: CalendarView, requires: "calendar_on", addLabel: "Calendar · Add", redirectsFrom: [] },
   { group: "apps", slug: "feeds", title: "Feeds and web pages", icon: Rss, helpKey: "feeds", audience: "everyone", Component: FeedsView, requires: "feeds_on", addLabel: "Feeds and web pages · Add", redirectsFrom: ["/me/sources", "/settings/sources"] },
   { group: "apps", slug: "paperless", title: "Paperless", icon: FolderOpen, helpKey: "paperless", audience: "everyone", Component: PaperlessView, requires: "paperless_on", redirectsFrom: [] },
   { group: "apps", slug: "connections", title: "Connected services", icon: Plug, helpKey: "connections", audience: "everyone", scope: { mine: C(MeConnectorsView), household: C(AdminConnectorCredentialsView) }, redirectsFrom: ["/me/connectors", "/admin/connector-credentials"] },
@@ -175,6 +186,7 @@ export const SETTINGS: ReadonlyArray<SettingsEntry> = [
   { group: "apps", slug: "text-cleaner", title: "Text cleaner", icon: Eraser, helpKey: "textCleaner", audience: "admin", Component: C(AdminTextCleanerView), redirectsFrom: [] },
   // Household (admin)
   { group: "household", slug: "members", title: "Members and invites", icon: Users, helpKey: "members", audience: "admin", Component: C(AdminUsersView), redirectsFrom: ["/admin/users"] },
+  { group: "household", slug: "family-folder", title: "Family folder", icon: FolderHeart, helpKey: "familyFolder", audience: "admin", Component: C(AdminFamilyFolderView), redirectsFrom: [] },
   { group: "household", slug: "health", title: "Health and backups", icon: HeartPulse, helpKey: "health", audience: "admin", Component: C(AdminSystemStatusView), redirectsFrom: ["/admin/system-status", { from: "/admin/integrity", hash: "data-check" }, { from: "/settings/data-check", hash: "data-check" }] },
   { group: "household", slug: "home-address", title: "Home address", icon: Globe, helpKey: "homeAddress", audience: "admin", Component: C(AdminSecureAddressView), redirectsFrom: ["/admin/secure-address"] },
   { group: "household", slug: "system-mail", title: "Email Lumogis sends from", icon: Send, helpKey: "systemMail", audience: "admin", Component: C(AdminSystemMailView), redirectsFrom: ["/admin/system-mail"] },

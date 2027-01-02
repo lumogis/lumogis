@@ -33,19 +33,9 @@ models:
     thinking: adaptive
     # proxy_url: http://litellm:4000  # uncomment to route through LiteLLM
 
-  # The small local model: the standard on a computer that cannot run gemma-standard.
-  # Core downloads the standard on first start (services/standard_model.py).
-  # Fits the 8 GB minimum: about 2.7 GB loaded at context 8192 (LUM-1008).
-  llama:
-    adapter: openai
-    model: llama3.2:3b
-    base_url: http://ollama:11434/v1
-    tools: false
-    vision: false
-    context_budget: 8192
-
   # The standard local model where the computer can run it: 32 GB of memory and an
-  # NVIDIA graphics card. No ``vision`` key, so Ollama's own capabilities decide.
+  # NVIDIA graphics card. Core downloads it on first start (services/standard_model.py).
+  # No ``vision`` key, so Ollama's own capabilities decide.
   gemma-standard:
     label: Gemma 4 12B
     adapter: openai
@@ -54,13 +44,25 @@ models:
     tools: true
     context_budget: 8192
     thinking: "off"
-    # Good enough at tool calls for multi-step tasks.
-    agent_tested: true
+    # With tools of its own it missed the morning brief's bar three times (ADR 434).
+    agent_tested: false
+    # Reading one marketplace offer into fields (ADR 440).
+    offers_tested: true
+    # Preparing a reminder, list items or a note from chat (ADR 442).
+    actions_tested: true
+    # Offering facts noticed in a chat; each still needs the member's yes (ADR 457).
+    facts_tested: true
+    # The steps of deep research (ADR 452).
+    research_tested: true
 
   # --- Local models via Ollama ---
+  # An entry counts as local only when its base_url leads home: the OLLAMA_URL
+  # address, this computer, a private network address or a name that leads to one,
+  # or a host in EMAIL_LLM_ALLOWLIST. Any other Ollama counts as online, also one
+  # reached over Tailscale.
   # NOTE: You do NOT need to uncomment these manually.
   # Any model pulled via the dashboard (Settings → Models) or via
-  #   docker exec lumogis-ollama-1 ollama pull llama3.2:3b
+  #   docker exec lumogis-ollama-1 ollama pull qwen2.5:7b
   # is automatically discovered by _dynamic_ollama_models() in config.py
   # and immediately appears in /v1/models and LibreChat after the next
   # librechat.yaml regeneration (triggered on orchestrator restart).
@@ -70,12 +72,6 @@ models:
   # A pulled model plans its prompts within OLLAMA_CONTEXT_LENGTH (default 8192, set
   # on the ollama service in docker-compose.yml). A context_budget above that is
   # capped to it: Ollama runs every model at one context size.
-  #
-  # llama:
-  #   adapter: openai
-  #   model: llama3.2:3b
-  #   base_url: http://ollama:11434/v1
-  #   tools: false
   #
   # qwen:
   #   adapter: openai
@@ -150,7 +146,8 @@ models:
 # Each background job is a named task with its own model. List models, in order,
 # under `tasks:` below (uncomment it). The first usable entry wins; if none is
 # usable the task's code default (the comment on each line) is the last resort.
-# "standard" means the home's standard local model (llama or gemma-standard).
+# "standard" means the home's standard local model (gemma-standard).
+# A home without it runs background work on its household default, if that is on this computer.
 # An absent or empty `tasks:` block keeps today's behaviour exactly. Read at
 # start-up and when a job starts: restart Core after editing. See
 # orchestrator/services/task_models.py.
@@ -175,19 +172,23 @@ models:
 #     privacy fallback may choose a different local model.
 #
 # tasks:
-#   signal_enrichment: [llama]          # code default: standard
-#   calendar_enrichment: [llama]        # code default: standard (calendar events, on-box only)
-#   email_classify: [llama]             # code default: standard
-#   email_reply_draft: [llama]          # code default: standard
-#   email_compose_refine: [llama]       # code default: standard
-#   entity_extraction: [llama]          # code default: standard
-#   relation_extraction: [llama]        # code default: standard
-#   session_summary: [qwen, llama]      # code default: standard
-#   routine_weekly_review: [llama]      # code default: standard
-#   temporal_extract: [llama]           # code default: standard
-#   temporal_judge: [llama]             # code default: llama (the ADR 151 reference, LUM-927)
-#   web_query: [llama]                  # code default: standard (writes web search words, on-box only)
-#   chat_local: [llama]                 # code default: the household's local default
+#   signal_enrichment: [qwen]           # code default: standard
+#   calendar_enrichment: [qwen]         # code default: standard (calendar events, on-box only)
+#   email_classify: [qwen]              # code default: standard
+#   email_reply_draft: [qwen]           # code default: standard
+#   email_compose_refine: [qwen]        # code default: standard
+#   entity_extraction: [qwen]           # code default: standard
+#   relation_extraction: [qwen]         # code default: standard
+#   session_summary: [qwen-coder, qwen] # code default: standard
+#   routine_weekly_review: [qwen]       # code default: standard
+#   temporal_extract: [qwen]            # code default: standard
+#   temporal_judge: [qwen]              # code default: standard (the ADR 151 reference, LUM-927)
+#   web_query: [qwen]                   # code default: standard (writes web search words, on-box only)
+#   browser_offer: [qwen]               # code default: standard (reads marketplace offers, on-box only)
+#   chat_actions: [gemma-standard]      # code default: standard (prepares reminders, lists, notes; on-box only)
+#   facts_notice: [gemma-standard]      # code default: standard (offers facts from chats, on-box only)
+#   research: [gemma-standard]          # code default: standard (deep research; on-box only)
+#   chat_local: [qwen]                  # code default: the household's local default
 #                                       #   model (chat "Auto" on this computer; on-box only)
 #   chat_cloud: [claude]                # code default: the first usable online model
 #                                       #   (chat "Auto" online)

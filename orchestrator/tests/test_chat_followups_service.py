@@ -142,6 +142,26 @@ def test_drops_duplicates_and_question_echo():
     assert svc.clean_suggestions(items, "When is the renewal?") == ["What does it cover?"]
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "Can you add 5 Apple gift cards to the shopping list?",
+        "Put call 0900 123 456 on the to-do list",
+    ],
+)
+def test_a_suggestion_that_is_a_list_command_is_not_offered(command):
+    """A tap would send words a model wrote as the member's own write."""
+    kept = "What does it cost?"
+    assert svc.clean_suggestions([command, kept], "question") == [kept]
+
+
+@pytest.mark.parametrize(
+    "request_", ["Remind me about the trip?", "Shall I make a note of the number?"]
+)
+def test_a_suggestion_that_would_prepare_a_card_is_not_offered(request_):
+    assert svc.clean_suggestions([request_, "Fine?"], "q") == ["Fine?"]
+
+
 def test_non_strings_dropped():
     assert svc.clean_suggestions([1, None, {"a": 1}, "Fine?"], "q") == ["Fine?"]
 
@@ -251,11 +271,15 @@ def test_no_retrieval_or_tools_touched(monkeypatch):
 
 _ALLOWED_THIRD_PARTY = {"fastapi", "starlette", "pydantic", "httpx"}
 _ALLOWED_PROJECT = {
+    "ollama_client",  # LUM-1212: loaded_entry, the read of /api/ps that was here before
     "config",
     "ports.llm_provider",
     "models.llm",
     "models.api_v1",
     "services.llm_json",
+    "services.house.list_commands",  # LUM-1198: word rules only, no I/O
+    "services.market_chat",  # LUM-1211: only its word rules (``parse``) are used
+    "services.chat_actions",  # LUM-1212: only its word gate (``may_be_request``) is used
     "services.structured_output",  # LUM-975: the parse layer; it imports no store
     "models.structured_tasks",
     "services.local_llm_task",
@@ -367,7 +391,7 @@ def ollama_ps(monkeypatch):
             raise state["raise"]
         return _PsResponse(state["body"])
 
-    monkeypatch.setattr(svc.httpx, "get", _get)
+    monkeypatch.setattr(svc.ollama_client.httpx, "get", _get)
     monkeypatch.setattr(
         _config,
         "get_model_config",

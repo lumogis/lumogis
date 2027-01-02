@@ -530,6 +530,7 @@ def test_step_labels_pinned():
         "Could not search the web: web search did not answer",
         "Search engines did not answer",
         "Did not search: the search words looked private",
+        "Could not search the web: no model here to write the search words",
     }
     assert all(len(label) <= 80 for label in web_search.STEP_LABELS)
 

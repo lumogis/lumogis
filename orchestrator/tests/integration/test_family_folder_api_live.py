@@ -220,6 +220,22 @@ def test_a_subfolder_another_admin_keeps_cannot_be_taken(home, http, entry):
     assert home.sees(home.ben) == set() and home.sees(home.anna) == set()
 
 
+@pytest.mark.parametrize("chosen", ["Taxes", "Taxes/2024"])
+@pytest.mark.parametrize("sent", ["the mark", "no list"])
+def test_a_folder_kept_to_one_person_cannot_become_the_family_folder(home, http, chosen, sent):
+    home.write("Taxes/2024/t.txt", "secret")
+    mark = str(home.root / "Taxes")
+    before = _put(home, http, only_me=["Taxes"]).json()
+    marks = [mark] if sent == "the mark" else None
+    resp = _put(home, http, path=str(home.root / chosen), only_me=marks)
+    assert resp.status_code == 422 and _error(resp) == "invalid_folder"
+    after = http.get(URL, headers=_as(home, home.anna)).json()
+    assert (after["path"], after["only_me"]) == (before["path"], before["only_me"])
+    # Taking the mark away in the same save is a clear choice.
+    resp = _put(home, http, path=str(home.root / chosen), only_me=[])
+    assert resp.status_code == 200, resp.text
+
+
 def test_a_save_that_cannot_take_the_gate_saves_nothing(home, http, monkeypatch):
     from services import family_folder
 
@@ -422,3 +438,87 @@ def test_a_replaced_only_me_folder_is_reported_and_can_be_accepted(home, http):
     assert [(m["exists"], m["replaced"]) for m in body["only_me"]] == [(False, True)]
     body = _put(home, http, only_me=["Private", "Old"], accept_replaced=True).json()
     assert [(m["exists"], m["replaced"]) for m in body["only_me"]] == [(True, False)] * 2
+
+
+def test_the_preview_lists_empty_subfolders_but_nothing_of_another_admins(home, http):
+    home.write("Dora/Inner/d.txt", "secret")
+    home.write("Mine/m.txt", "mine")
+    (home.root / "New").mkdir()
+    (home.root / "Dora" / "Empty").mkdir()
+    (home.root / ".hidden").mkdir()
+    (home.root / "Link").symlink_to(home.root / "New")
+    home.save(home.dora, mode="private", only_me=["Dora"])
+    home.save(mode="private", only_me=["Mine"])
+
+    def preview(path):
+        r = http.get(f"{URL}/preview", params={"path": str(path)}, headers=_as(home, home.anna))
+        assert r.status_code == 200, r.text
+        return {f["name"]: f["files"] for f in r.json()["subfolders"]}
+
+    assert preview(home.root) == {"Mine": 1, "New": 0}
+    assert preview(home.root / "Dora") == {}
+
+
+def test_a_newly_chosen_empty_folder_is_empty_and_not_missing(home, http):
+    def state():
+        return http.get(URL, headers=_as(home, home.anna)).json()["status"]["state"]
+
+    (home.root / "Fam").mkdir()
+    home.write("beside.txt", "mine")
+    home.save(path=str(home.root / "Fam"))
+    assert state() == "folder_empty"
+    home.sync()
+    assert state() == "folder_empty"
+    home.write("Fam/a.txt", "one")
+    home.sync()
+    assert state() == "ok"
+
+
+def test_a_missing_mark_is_named_before_an_empty_folder(home, http):
+    (home.root / "Fam").mkdir()
+    home.write("Taxes/t.txt", "secret")
+    assert _put(home, http, only_me=["Taxes"]).status_code == 200
+    home.save(path=str(home.root / "Fam"))
+    (home.root / "Taxes").rename(home.root / "Tax")
+    body = http.get(URL, headers=_as(home, home.anna)).json()
+    assert body["status"]["state"] == "only_me_missing"
+
+
+def test_a_change_of_folder_with_full_old_marks_keeps_them(home, http):
+    home.write("Old/Taxes/t.txt", "secret")
+    home.write("New/Diary/d.txt", "secret")
+    home.write("New/a.txt", "one")
+    assert _put(home, http, path=str(home.root / "Old"), only_me=["Taxes"]).status_code == 200
+    # What the page sends: the old mark as a full path, the new one relative.
+    old = str(home.root / "Old" / "Taxes")
+    resp = _put(home, http, path=str(home.root / "New"), only_me=[old, "Diary"])
+    assert resp.status_code == 200, resp.text
+    assert {m["path"] for m in resp.json()["only_me"]} == {old, "Diary"}
+    # A mode on its own keeps folder and marks.
+    body = http.put(URL, json={"mode": "private"}, headers=_as(home, home.anna)).json()
+    assert body["path"] == str(home.root / "New")
+    assert {m["path"] for m in body["only_me"]} == {old, "Diary"}
+    home.sync()
+    assert home.sees(home.ben) == set()
+
+
+def test_a_folder_name_ending_in_a_space_is_another_folder(home, http):
+    home.write("Taxes /spaced.txt", "secret")
+    home.write("Taxes/plain.txt", "shared")
+    resp = _put(home, http, only_me=["Taxes /"])
+    assert resp.status_code == 200, resp.text
+    assert [m["path"] for m in resp.json()["only_me"]] == ["Taxes "]
+    home.sync()
+    assert home.sees(home.ben) == {"Taxes/plain.txt"}
+    # Both can be kept, and a family folder may end in a space too.
+    both = _put(home, http, only_me=["Taxes ", "Taxes"]).json()
+    assert [m["path"] for m in both["only_me"]] == ["Taxes", "Taxes "]
+    chosen = _put(home, http, path=str(home.root / "Taxes "), only_me=[]).json()
+    assert chosen["path"] == str(home.root / "Taxes ")
+
+
+def test_a_name_of_only_spaces_needs_such_a_folder(home, http):
+    resp = _put(home, http, only_me=["  "])
+    assert resp.status_code == 422 and _error(resp) == "invalid_folder"
+    (home.root / "  ").mkdir()
+    assert _put(home, http, only_me=["  "]).status_code == 200

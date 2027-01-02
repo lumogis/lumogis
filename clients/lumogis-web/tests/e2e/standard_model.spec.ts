@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Proptagon Pty Ltd
 //
-// LUM-1085 — the small-model warning on the setup page, the notice in the shell, and the standard
-// model block on Settings → AI models, at desktop (1280) and phone (390) width.
+// LUM-1085 — a home without a model on this computer: the setup page, the notice in the shell, the
+// standard model block on Settings → AI models, and what chat sends, at desktop (1280) and phone
+// (390) width.
 //
 // `/api/v1/setup/status`, `/api/v1/models` and the admin Ollama routes are MOCKED. Who gets the
 // notice, what the computer check says and what a switch changes are decided by Core and proved by
@@ -27,34 +28,46 @@ const VIEWPORTS = [
 
 const TAG = "gemma4:12b-it-qat";
 
+const AUTO_OFF = { id: "auto", label: "Auto", is_local: false, enabled: false, provider: "lumogis", accepts_images: false };
+const GEMMA = { id: "gemma-standard", label: "Gemma 4 12B", is_local: true, enabled: true, provider: "ollama", accepts_images: true };
+const CLAUDE = { id: "claude", label: "Claude", is_local: false, enabled: true, provider: "anthropic", accepts_images: true };
+
 class Mock {
   gemmaInstalled = false;
   onGemma = false;
+  /** An online model is on, while Auto is listed as off. */
+  online = false;
   sent: unknown[] = [];
+
+  models(): Record<string, unknown> {
+    const local = this.onGemma ? [GEMMA] : [];
+    const auto = { ...AUTO_OFF, enabled: this.onGemma };
+    return {
+      models: [auto, ...local, ...(this.online ? [CLAUDE] : [])],
+      default_model_id: null,
+      model_notice: this.onGemma || this.online ? null : "none",
+    };
+  }
 
   discovery(): Record<string, unknown> {
     return {
       local: [],
       catalog: [],
       suggestions: [],
-      alias_map: { "llama3.2:3b": "llama", [TAG]: "gemma-standard" },
+      alias_map: { [TAG]: "gemma-standard" },
       embedding_model: "nomic-embed-text",
-      default_model: null,
       standard: this.standard(),
     };
   }
 
   standard(): Record<string, unknown> {
     return {
-      model_id: this.onGemma ? "gemma-standard" : "llama",
-      label: this.onGemma ? "Gemma 4 12B" : "Llama 3.2 · 3B",
+      ...(this.onGemma ? { model_id: "gemma-standard", label: "Gemma 4 12B" } : { notice: "none" }),
       source: this.onGemma ? "admin" : "first_run",
       reason: this.onGemma ? "admin" : "no_card",
-      ...(this.onGemma ? {} : { notice: "small" }),
       check_reason: "no_card",
       card_too_small: false,
       gemma_installed: this.gemmaInstalled,
-      small_installed: true,
     };
   }
 }
@@ -62,16 +75,7 @@ class Mock {
 async function routeMock(page: Page, mock: Mock): Promise<void> {
   await page.route(
     (u) => u.pathname === "/api/v1/models",
-    (r) =>
-      r.fulfill({
-        json: {
-          models: [
-            { id: "llama", label: "Llama 3.2 · 3B", is_local: true, enabled: true, provider: "ollama", accepts_images: false },
-          ],
-          default_model_id: null,
-          model_notice: mock.onGemma ? null : "small",
-        },
-      }),
+    (r) => r.fulfill({ json: mock.models() }),
   );
   await page.route("**/api/v1/admin/ollama/discovery", (r) => r.fulfill({ json: mock.discovery() }));
   await page.route("**/api/v1/admin/ollama/pull/jobs/active", (r) => r.fulfill({ json: { job: null } }));
@@ -94,18 +98,11 @@ async function routeMock(page: Page, mock: Mock): Promise<void> {
     });
   });
   await page.route("**/api/v1/admin/ollama/standard", (r) => {
-    mock.sent.push(r.request().postDataJSON());
-    mock.onGemma = true;
+    const body = r.request().postDataJSON() as { model_id: string | null };
+    mock.sent.push(body);
+    mock.onGemma = body.model_id === "gemma-standard";
     return r.fulfill({ json: mock.standard() });
   });
-}
-
-/** Client-side navigation, as a click does (keeps the in-memory session). */
-async function visit(page: Page, path: string): Promise<void> {
-  await page.evaluate((p) => {
-    window.history.pushState({}, "", p);
-    window.dispatchEvent(new PopStateEvent("popstate"));
-  }, path);
 }
 
 async function readsWell(page: Page, scope: string): Promise<void> {
@@ -118,23 +115,23 @@ for (const vp of VIEWPORTS) {
   test.describe(`LUM-1085 standard model (${vp.label})`, () => {
     test.use({ viewport: vp.size });
 
-    test("setup page: a computer that gets the small model is warned above the form", async ({ page }) => {
+    test("setup page: a computer without a card is told so above the form", async ({ page }) => {
       await page.route(
         (u) => u.pathname === "/api/v1/setup/status",
-        (r) => r.fulfill({ json: { needs_setup: true, small_model: true } }),
+        (r) => r.fulfill({ json: { needs_setup: true, no_local_model: "no_card" } }),
       );
       await page.goto("/setup");
-      const warning = page.getByTestId("setup-small-model");
-      await expect(warning.getByRole("heading", { name: "This Lumogis runs on a small AI model" })).toBeVisible({
-        timeout: 30_000,
-      });
+      const warning = page.getByTestId("setup-no-model");
+      await expect(warning.getByRole("heading", { name: "No AI model yet" })).toBeVisible({ timeout: 30_000 });
+      await expect(warning).toContainText("NVIDIA graphics card with at least 8 GB");
+      await expect(warning).toContainText("Nothing goes online until you do.");
       await expect(warning.getByRole("link", { name: "Graphics card guide" })).toBeVisible();
       const top = (await warning.boundingBox())!.y;
       expect(top).toBeLessThan((await page.getByTestId("setup-form").boundingBox())!.y);
-      await readsWell(page, "[data-testid='setup-small-model']");
+      await readsWell(page, "[data-testid='setup-no-model']");
     });
 
-    test("notice, then download Gemma and use it on the AI models page", async ({ page }) => {
+    test("notice, then download Gemma, use it and stop using it on the AI models page", async ({ page }) => {
       test.skip(!hasSmokeCreds, smokeCredsSkipMessage);
       test.skip(!!expectAdmin, expectAdmin);
       const mock = new Mock();
@@ -142,28 +139,52 @@ for (const vp of VIEWPORTS) {
       await loginWithSmokeCredentials(page);
 
       const notice = page.getByRole("complementary", { name: "AI model" });
-      await expect(notice).toContainText("Its answers will often be wrong");
+      await expect(notice).toContainText("Chat has nothing to answer with");
+      await expect(notice.getByRole("link", { name: "Settings → Privacy" })).toBeVisible();
       await readsWell(page, "[data-testid='lumogis-model-notice']");
-      await notice.getByRole("link", { name: "See what this computer needs" }).click();
+      await notice.getByRole("link", { name: "Settings → AI models" }).click();
       await expect(page).toHaveURL(/\/settings\/models$/);
-      await notice.getByRole("button", { name: "Dismiss" }).click();
-      await expect(notice).toHaveCount(0);
 
       const block = page.locator('[data-slot="card"]').filter({
         has: page.getByRole("heading", { name: "Standard model", exact: true }),
       });
-      // The page keeps the line after the notice is dismissed.
-      await expect(block).toContainText("This Lumogis runs on a small AI model.");
+      await expect(block).toContainText("This home has no standard model.");
+      await expect(block).toContainText("Sorting and drafting email");
+      await readsWell(page, "[data-testid='models-view']");
+      await notice.getByRole("button", { name: "Dismiss" }).click();
+      await expect(notice).toHaveCount(0);
+
       await block.getByRole("button", { name: "Download Gemma 4 12B" }).click();
       await block.getByRole("button", { name: "Use as the standard model" }).click();
       await expect(block).toContainText("Background work now uses Gemma 4 12B. So do Auto and speakers.");
-      // The way back is offered on Gemma.
-      await expect(block.getByRole("button", { name: "Use the small model" })).toBeVisible();
-      expect(mock.sent).toEqual([{ name: TAG }, { model_id: "gemma-standard" }]);
       await readsWell(page, "[data-testid='models-view']");
 
-      await visit(page, "/chat");
-      await expect(page.getByTestId("lumogis-model-notice")).toHaveCount(0);
+      await block.getByRole("button", { name: "Stop using Gemma 4 12B" }).click();
+      const dialog = page.getByRole("alertdialog");
+      await expect(dialog).toContainText("The download stays on this computer");
+      await expect(dialog).toContainText("Auto then answers online for everyone whose privacy level allows it.");
+      await dialog.getByRole("button", { name: "Stop using Gemma 4 12B" }).click();
+      await expect(block).toContainText("This home has no standard model.");
+      expect(mock.sent).toEqual([{ name: TAG }, { model_id: "gemma-standard" }, { model_id: null }]);
+    });
+
+    test("chat with Auto listed as off and an online model on: the request names auto", async ({ page }) => {
+      test.skip(!hasSmokeCreds, smokeCredsSkipMessage);
+      const mock = new Mock();
+      mock.online = true;
+      await routeMock(page, mock);
+      const bodies: Array<{ model: string }> = [];
+      await page.route("**/api/v1/chat/completions", (r) => {
+        bodies.push(r.request().postDataJSON() as { model: string });
+        return r.fulfill({ status: 503, json: { detail: { error: "local_ai_unreachable" } } });
+      });
+      await loginWithSmokeCredentials(page);
+      const box = page.getByRole("textbox", { name: "Message" });
+      await box.fill("Hello?");
+      await box.press("Enter");
+      await expect(page.getByText("Lumogis can't reach the AI on this computer right now.").first()).toBeVisible();
+      expect(bodies.map((b) => b.model)).toEqual(["auto"]);
+      await expectNoPageHorizontalOverflow(page);
     });
   });
 }

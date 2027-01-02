@@ -20,9 +20,10 @@ The Lumogis mark is a **node constellation** — a dominant central node connect
 | `logo-stacked-dark.svg` | Stacked lockup on dark |
 | `github-social-preview.svg` | 1280×640 — source of the social preview picture |
 | `github-social-preview.png` | 1280×640 — upload at GitHub → Settings → General → Social preview |
-| `screenshots/chat.png` | README: a question and its answer with sources (made-up household) |
-| `screenshots/library.png` | README: the Library (made-up household) |
-| `screenshots/phone.png` | README: the chat on a phone (made-up household) |
+| `screenshots/ask.webp` | README: a question about a school letter and its answer (made-up household) |
+| `screenshots/remind.webp` | README: a reminder from a date in a letter (made-up household) |
+| `screenshots/today.webp` | README: the Today page on two phones (made-up household) |
+| `screenshots/map.webp` | README: the map (made-up household) |
 | `readme-banner.svg` | 1280×320 — top of README: `![Lumogis](branding/readme-banner.svg)` |
 | `favicon.svg` | 32×32 — browser tab, lumogis.com/lumogis.ai |
 
@@ -127,7 +128,7 @@ Upload `branding/github-social-preview.png`:
 
 The PNG is rendered from `github-social-preview.svg` at 1280×640 with the repository's own font files (`clients/lumogis-web/src/design/fonts/`); render it again after changing the SVG.
 
-The three README pictures come from a running Lumogis with an invented household: `make web-readme-pictures`.
+The four README pictures show screens of a running Lumogis with an invented household, set on a coloured background with a headline. The answers are shown as Lumogis gave them, with the local model. The maintainers keep the scripts that take them.
 
 ---
 

@@ -86,7 +86,7 @@ def test_chat_completions_without_bearer_returns_401(api_anon: httpx.Client):
     r = api_anon.post(
         "/api/v1/chat/completions",
         json={
-            "model": "llama",
+            "model": "auto",
             "stream": False,
             "messages": [{"role": "user", "content": "hi"}],
         },

@@ -100,8 +100,11 @@ def put_system_mail(body: SystemMailPutBody, request: Request) -> SystemMailPubl
     # SSRF gate before anything is stored. Reuses the connector host policy
     # (`services.outbound_http_url`) rather than a second copy: a LAN or
     # loopback MTA is legitimate, cloud metadata never is.
+    host = system_mail.server_name(body.host)
     try:
-        validate_outbound_host(body.host)
+        if not host:
+            raise ValueError("not a valid server name")
+        validate_outbound_host(host)
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -117,7 +120,7 @@ def put_system_mail(body: SystemMailPutBody, request: Request) -> SystemMailPubl
         )
 
     payload = {
-        "host": body.host.strip(),
+        "host": host,
         "port": int(body.port),
         "username": body.username.strip(),
         "password": password,

@@ -80,11 +80,11 @@ class FakeOllama:
 def env(monkeypatch):
     monkeypatch.delenv("OLLAMA_SKIP_WAIT", raising=False)
     monkeypatch.delenv("EMBEDDING_MODEL", raising=False)
-    monkeypatch.delenv("OLLAMA_EXTRA_MODELS", raising=False)
-    mod._reset_for_tests()
     # A home that already existed: the start-up list is the variable's alone, as before.
+    monkeypatch.setenv("OLLAMA_EXTRA_MODELS", CHAT)
+    mod._reset_for_tests()
     monkeypatch.setattr(
-        standard_model, "_choice", standard_model.Choice("llama", "existing", "existing", False)
+        standard_model, "_choice", standard_model.Choice(None, "existing", "existing", False)
     )
     monkeypatch.setattr(standard_model, "_loaded", True)
     clock = Clock()
@@ -347,6 +347,7 @@ def test_failed_item_does_not_stop_cycle(env, monkeypatch):
 
 def _choose_gemma_during(env, events):
     def stream():
+        env.mp.delenv("OLLAMA_EXTRA_MODELS")  # the first model leaves the list
         env.mp.setattr(
             standard_model,
             "_choice",
@@ -583,7 +584,19 @@ def test_samples_reset_between_items(env):
 def test_extra_models_unset_default_and_empty_none(env, monkeypatch):
     import config
 
-    assert config.get_ollama_startup_models() == [("search", EMBEDDER), ("chat", CHAT)]
+    monkeypatch.delenv("OLLAMA_EXTRA_MODELS")
+    assert config.get_ollama_startup_models() == [("search", EMBEDDER)]
+    # The standard alone brings a chat model.
+    monkeypatch.setattr(
+        standard_model, "_choice", standard_model.Choice("gemma-standard", "admin", "admin", True)
+    )
+    assert config.get_ollama_startup_models() == [
+        ("search", EMBEDDER),
+        ("chat", "gemma4:12b-it-qat"),
+    ]
+    monkeypatch.setattr(
+        standard_model, "_choice", standard_model.Choice(None, "existing", "existing", False)
+    )
     monkeypatch.setenv("OLLAMA_EXTRA_MODELS", "")
     assert config.get_ollama_startup_models() == [("search", EMBEDDER)]
     monkeypatch.setenv("OLLAMA_EXTRA_MODELS", "a, b ,a")

@@ -17,6 +17,7 @@ import {
   type WebPushSubscriptionRedacted,
 } from "../../api/webPush";
 import { ApiError } from "../../api/client";
+import { PHONE_SETUP_DOC_URL } from "../../copy/docLinks";
 import { describeError, type DescribedError } from "../../copy/errors";
 import { useAuth } from "../../auth/AuthProvider";
 import { forgetPushRestore } from "../../auth/clientStateBoundary";
@@ -209,6 +210,8 @@ export function PushOptIn(): JSX.Element {
   const vapidUnavailable =
     vapidQ.isError && vapidQ.error instanceof ApiError && vapidQ.error.status === 503;
 
+  const canEnable = !vapidUnavailable && !vapidQ.isPending && !!vapidQ.data && notifPermission !== "denied";
+
   const rows = subsQ.data?.subscriptions ?? [];
   const pending = patchMut.isPending || deleteMut.isPending;
 
@@ -223,7 +226,17 @@ export function PushOptIn(): JSX.Element {
         </p>
       ) : vapidUnavailable ? (
         <p role="status" className="m-0 text-sm text-muted-foreground">
-          Browser notifications are not set up on this Lumogis yet. Ask whoever runs Lumogis to turn them on.
+          Browser notifications are not set up on this Lumogis yet. Whoever runs Lumogis sets them up once, on its
+          computer:{" "}
+          <a
+            href={PHONE_SETUP_DOC_URL}
+            target="_blank"
+            rel="noreferrer"
+            className="text-accent-text underline underline-offset-2"
+          >
+            how to set them up
+          </a>
+          .
         </p>
       ) : vapidQ.isError ? (
         <ErrorAlert error={vapidError} />
@@ -235,7 +248,7 @@ export function PushOptIn(): JSX.Element {
         </p>
       )}
 
-      {!vapidUnavailable && !vapidQ.isPending && vapidQ.data && notifPermission !== "denied" ? (
+      {canEnable ? (
         <div className="mt-3">
           <Button type="button" onClick={() => void onEnableBrowserPush()} disabled={busy || pending}>
             {busy ? "Working…" : "Enable browser push on this device"}
@@ -268,7 +281,8 @@ export function PushOptIn(): JSX.Element {
           />
         ) : (
           <p role="status" className="mt-3 mb-0 text-sm text-muted-foreground">
-            No browser is signed up for notifications yet. Use the button above to allow them in this one.
+            No browser is signed up for notifications yet.
+            {canEnable ? " Use the button above to allow them in this one." : null}
           </p>
         )
       ) : null}

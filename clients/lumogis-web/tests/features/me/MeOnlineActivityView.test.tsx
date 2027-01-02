@@ -145,14 +145,14 @@ describe("MeOnlineActivityView (LUM-1038)", () => {
     mount();
     const zone = await screen.findByTestId("online-zone");
     expect(zone).toHaveTextContent("Weeks run Monday to Sunday (Europe/Berlin).");
-    expect(zone).toHaveTextContent("The Monday notification uses UTC weeks until you set your time zone.");
+    expect(zone).toHaveTextContent("The Monday notification goes by the server's clock until you set your time zone.");
     expect(within(zone).getByRole("link", { name: "Set your time zone" })).toHaveAttribute("href", "/settings/notifications");
   });
 
   it("a saved zone shows no UTC note", async () => {
     state.fetchImpl = vi.fn(async () => resp());
     mount();
-    expect(await screen.findByTestId("online-zone")).not.toHaveTextContent("UTC weeks");
+    expect(await screen.findByTestId("online-zone")).not.toHaveTextContent("Monday notification");
   });
 
   it("shows an error alert when Core is unavailable", async () => {

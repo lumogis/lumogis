@@ -30,6 +30,7 @@ from services import data_folders
 from services import family_sync
 from services import ingest
 from services import ollama_model_install
+from services import unread_files
 
 _log = logging.getLogger(__name__)
 
@@ -250,6 +251,7 @@ def _read(path: str, *, user_id: str, source: str) -> tuple[Outcome, bool]:
     if own:
         _forget_drop(path)
     if before and own is None:
+        unread_files.forget(user_id, path)
         _settle(path, st)  # deleted meanwhile; the read has cleaned up
         return "done", True
     if result is None:

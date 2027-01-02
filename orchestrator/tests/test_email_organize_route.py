@@ -183,6 +183,7 @@ def test_get_shows_no_list_behind_a_switch_that_is_off(env):
         "organize_folder_categories": [],
         "old_folder_mails": 0,
         "old_folder_moving": False,
+        "no_model": True,
     }
 
 
@@ -205,3 +206,15 @@ def test_patch_label_list(env, body, stored):
         resp = client.patch(f"/me/email-sources/{_SID}/organize", json=body)
     assert resp.status_code == 202, resp.text
     assert env.src["organize_label_categories"] == stored
+
+
+@pytest.mark.parametrize("model, expected", [(None, True), ("gemma-standard", False)])
+def test_get_organize_says_when_sorting_has_no_model(env, monkeypatch, model, expected):
+    asked = []
+    monkeypatch.setattr(
+        "services.task_models.resolve_on_box_model",
+        lambda task, *, user_id: asked.append(task) or model,
+    )
+    with _client() as client:
+        body = client.get(f"/me/email-sources/{_SID}/organize").json()
+    assert body["no_model"] is expected and asked == ["email_classify"]

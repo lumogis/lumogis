@@ -53,7 +53,8 @@ class _HealthStore:
         return
 
     def fetch_one(self, query, params=None):
-        return None
+        # The row of the source a feed or page poll checks is there.
+        return {"at_home": None} if query.startswith("SELECT at_home") else None
 
     def fetch_all(self, query, params=None):
         return []

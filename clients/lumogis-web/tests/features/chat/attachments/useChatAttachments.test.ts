@@ -439,3 +439,56 @@ describe("useChatAttachments, a Library document (LUM-1030 W1)", () => {
     expect(result.current.chips[0]).toMatchObject({ phase: "ready", attachmentId: "lib1" });
   });
 });
+
+describe("useChatAttachments, files in two chats (LUM-1191)", () => {
+  const mount = () =>
+    renderHook(({ chat }: { chat: string | null }) => useChatAttachments(client, LIMITS, chat), {
+      initialProps: { chat: "one" as string | null },
+    });
+
+  beforeEach(() => {
+    let n = 0;
+    api.uploadChatAttachment.mockImplementation(async () => attachment({ attachment_id: `a${(n += 1)}`, status: "ready" }));
+  });
+
+  it("clearAfterSend takes the open chat's files only", async () => {
+    const { result, rerender } = mount();
+    act(() => result.current.add([file("one.txt")]));
+    rerender({ chat: "two" });
+    act(() => result.current.add([file("two.txt")]));
+    await settle();
+
+    let held: string[] = [];
+    act(() => {
+      held = result.current.clearAfterSend().map((c) => c.name);
+    });
+
+    expect(held).toEqual(["two.txt"]);
+    rerender({ chat: "one" });
+    expect(result.current.chips.map((c) => c.name)).toEqual(["one.txt"]);
+  });
+
+  it("the limit counts each chat's files by itself", async () => {
+    const { result, rerender } = mount();
+    act(() => result.current.add([file("a.txt"), file("b.txt"), file("c.txt")]));
+    rerender({ chat: "two" });
+    act(() => result.current.add([file("d.txt")]));
+    await settle();
+
+    expect(result.current.failed()).toEqual([]);
+    expect(api.uploadChatAttachment).toHaveBeenCalledTimes(4);
+  });
+
+  it("a Library document attached in one chat can be attached in another, once in each", async () => {
+    api.attachLibraryDocument.mockResolvedValue(attachment({ status: "ready" }));
+    const { result, rerender } = mount();
+    act(() => result.current.addLibrary(7));
+    act(() => result.current.addLibrary(7));
+    rerender({ chat: "two" });
+    act(() => result.current.addLibrary(7));
+    await settle();
+
+    expect(result.current.chips).toHaveLength(1);
+    expect(api.attachLibraryDocument).toHaveBeenCalledTimes(2);
+  });
+});

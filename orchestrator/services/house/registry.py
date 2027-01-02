@@ -70,6 +70,9 @@ class Registry:
     device_area: dict[str, str] = field(default_factory=dict)  # device_id -> area_id
     device_names: dict[str, str] = field(default_factory=dict)  # device_id -> name
     entity_platform: dict[str, str] = field(default_factory=dict)  # entity_id -> integration
+    area_aliases: dict[str, tuple[str, ...]] = field(default_factory=dict)  # area_id -> aliases
+    skip: frozenset[str] = frozenset()  # entity ids that are hidden or configuration
+    diagnostic: frozenset[str] = frozenset()  # entity ids of the diagnostic category
 
     def area_of(self, entity_id: str) -> str | None:
         """The entity's own area, else its device's (``full`` only); ``None`` when not known."""
@@ -97,23 +100,61 @@ def level_of(reg: Registry | None) -> Level:
 # -- lookups --------------------------------------------------------------------------------
 
 
+#: Words said in front of a room's name that are not part of it (English and German).
+LEADING_WORDS = frozenset(("the", "a", "an", "my", "our", "in", "im")) | frozenset(
+    ("der", "die", "das", "dem", "den")
+)
+_GENERIC_WORDS = frozenset(("room", "area", "zimmer", "raum"))
+
+
+def spoken_forms(name: str) -> list[list[str]]:
+    """The folded words of *name*, then again without each leading filler word.
+
+    One word is dropped at a time, so "the den" still finds a room called "Den".
+    """
+    words = names.normalise(names.fold(name))
+    forms = [words] if words else []
+    while len(words) > 1 and words[0] in LEADING_WORDS:
+        words = words[1:]
+        forms.append(words)
+    return forms
+
+
+def area_words(reg: Registry, area_id: str) -> list[list[str]]:
+    """The folded words of the area's name and of each of its aliases."""
+    said = (reg.areas.get(area_id, ""), *reg.area_aliases.get(area_id, ()))
+    return [w for w in (names.normalise(names.fold(n)) for n in said) if w]
+
+
+def areas_called(reg: Registry, words: list[str]) -> list[str]:
+    """Areas whose name or alias is exactly these words ("livingroom" is "Living Room")."""
+    joined = "".join(words)
+    return [a for a in reg.areas if any(joined == "".join(w) for w in area_words(reg, a))]
+
+
+def areas_for_name(reg: Registry | None, name: str) -> list[str]:
+    """Every area a spoken name can mean: exact name or alias, else every word of it in the
+    area's name ("bedroom" is "Main Bedroom" and "Kids Bedroom")."""
+    if reg is None:
+        return []
+    for words in spoken_forms(name):
+        found = areas_called(reg, words)
+        if not found and not set(words) <= _GENERIC_WORDS:
+            found = [
+                a for a, n in reg.areas.items() if set(words) <= set(names.normalise(names.fold(n)))
+            ]
+        if found:
+            return found
+    return []
+
+
 def area_for_name(reg: Registry | None, name: str) -> str | None:
-    """The one area a spoken name means: exact (folded) name first, else every word of it.
+    """The one area a spoken name means.
 
     Two areas that both fit give ``None`` (the caller asks "which one?" or goes whole-house).
     """
-    if reg is None or not (name or "").strip():
-        return None
-    query = names.normalise(names.fold(name))
-    if not query:
-        return None
-    exact = [a for a, n in reg.areas.items() if names.normalise(names.fold(n)) == query]
-    if len(exact) == 1:
-        return exact[0]
-    if exact:
-        return None
-    loose = [a for a, n in reg.areas.items() if set(query) <= set(names.normalise(names.fold(n)))]
-    return loose[0] if len(loose) == 1 else None
+    found = areas_for_name(reg, name)
+    return found[0] if len(found) == 1 else None
 
 
 def in_area(
@@ -174,6 +215,13 @@ def _build(areas_raw: object, devices_raw: object, entities_raw: object) -> Regi
     entity_area: dict[str, str] = {}
     entity_device: dict[str, str] = {}
     platform: dict[str, str] = {}
+    skip: set[str] = set()
+    diagnostic: set[str] = set()
+    aliases = {
+        a: tuple(n for n in r["aliases"] if isinstance(n, str))
+        for r in _rows(areas_raw)
+        if (a := _s(r, "area_id")) and isinstance(r.get("aliases"), list)
+    }
     for r in _rows(entities_raw):
         eid = _s(r, "ei", "entity_id")
         if not eid:
@@ -184,9 +232,19 @@ def _build(areas_raw: object, devices_raw: object, entities_raw: object) -> Regi
             entity_device[eid] = device
         if pl := _s(r, "pl", "platform"):
             platform[eid] = pl
+        # The display list's short keys: ``hb`` hidden, ``ec`` 0 configuration, 1 diagnostic.
+        if r.get("hb") is True or r.get("ec") == 0:
+            skip.add(eid)
+        if r.get("ec") == 1:
+            diagnostic.add(eid)
+    extra = {
+        "area_aliases": aliases,
+        "skip": frozenset(skip),
+        "diagnostic": frozenset(diagnostic),
+    }
     if devices_raw is None:
         return Registry(
-            "entities_only", areas, entity_area, entity_device, entity_platform=platform
+            "entities_only", areas, entity_area, entity_device, entity_platform=platform, **extra
         )
     device_area: dict[str, str] = {}
     device_names: dict[str, str] = {}
@@ -198,7 +256,9 @@ def _build(areas_raw: object, devices_raw: object, entities_raw: object) -> Regi
             device_area[did] = area
         if name := _s(r, "name_by_user", "name"):
             device_names[did] = name
-    return Registry("full", areas, entity_area, entity_device, device_area, device_names, platform)
+    return Registry(
+        "full", areas, entity_area, entity_device, device_area, device_names, platform, **extra
+    )
 
 
 @contextmanager
@@ -282,6 +342,35 @@ def load(conn: HomeAssistantConnection, *, deadline: float | None = None) -> Reg
         with _lock:
             _cache[key] = (time.monotonic(), reg)
     return reg
+
+
+def forget(conn: HomeAssistantConnection) -> None:
+    """The next ``load`` asks again: something was just added that the kept lists don't show."""
+    with _lock:
+        _cache.pop(_digest(conn), None)
+
+
+# -- the voice assistants (LUM-1216) --------------------------------------------------------
+
+
+def load_assistants(
+    conn: HomeAssistantConnection, *, deadline: float
+) -> tuple[list[dict], str | None] | None:
+    """The assistants (pipelines) and the preferred one's id; ``None`` = not readable.
+
+    Not cached here: the caller keeps what it picked from them.
+    """
+    try:
+        with _signed_in(conn, deadline) as ws:
+            if ws is None:
+                return None
+            result = _command(ws, 1, "assist_pipeline/pipeline/list", deadline)
+    except Exception as exc:  # noqa: BLE001 - unreadable is "use our own model"
+        _log.info("house: the voice assistants are not readable (%s)", type(exc).__name__)
+        return None
+    if not isinstance(result, dict) or not isinstance(result.get("pipelines"), list):
+        return None
+    return _rows(result["pipelines"]), _s(result, "preferred_pipeline")
 
 
 # -- the voice and phone entities (LUM-1111) ------------------------------------------------

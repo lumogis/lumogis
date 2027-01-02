@@ -51,8 +51,48 @@ input_boolean:
   # LUM-1120: the state of the template door sensor below.
   hall_sensor:
     initial: false
+  # LUM-1214: the two dimmable lights of the living room.
+  floor_lamp:
+    initial: false
+  ceiling_spots:
+    initial: false
+
+input_number:
+  floor_lamp_level:
+    min: 0
+    max: 255
+    step: 1
+    initial: 255
+  ceiling_spots_level:
+    min: 0
+    max: 255
+    step: 1
+    initial: 255
 
 template:
+  # LUM-1115: windows for the questions by room (areas are set by prepare_ha.py). The last one
+  # is named after a camera a test excludes.
+  - binary_sensor:
+      - name: Left sash
+        unique_id: left_sash
+        default_entity_id: binary_sensor.left_sash
+        device_class: window
+        state: "off"
+      - name: Right sash
+        unique_id: right_sash
+        default_entity_id: binary_sensor.right_sash
+        device_class: window
+        state: "on"
+      - name: Kitchen pane
+        unique_id: kitchen_pane
+        default_entity_id: binary_sensor.kitchen_pane
+        device_class: window
+        state: "off"
+      - name: Bedcam person occupancy
+        unique_id: bedcam_person_occupancy
+        default_entity_id: binary_sensor.bedcam_person_occupancy
+        device_class: occupancy
+        state: "on"
   # LUM-1120: a door sensor is not personal; a test overrides its device class to `motion`
   # in the entity registry (the household's override) to prove the check reads the override.
   - binary_sensor:
@@ -98,6 +138,50 @@ template:
           action: input_boolean.turn_off
           target:
             entity_id: input_boolean.kitchen_light
+      - name: Floor lamp
+        unique_id: floor_lamp
+        default_entity_id: light.floor_lamp
+        state: "{{ is_state('input_boolean.floor_lamp', 'on') }}"
+        level: "{{ states('input_number.floor_lamp_level') | int }}"
+        set_level:
+          - action: input_number.set_value
+            target:
+              entity_id: input_number.floor_lamp_level
+            data:
+              value: "{{ brightness }}"
+          - action: input_boolean.turn_on
+            target:
+              entity_id: input_boolean.floor_lamp
+        turn_on:
+          action: input_boolean.turn_on
+          target:
+            entity_id: input_boolean.floor_lamp
+        turn_off:
+          action: input_boolean.turn_off
+          target:
+            entity_id: input_boolean.floor_lamp
+      - name: Ceiling spots
+        unique_id: ceiling_spots
+        default_entity_id: light.ceiling_spots
+        state: "{{ is_state('input_boolean.ceiling_spots', 'on') }}"
+        level: "{{ states('input_number.ceiling_spots_level') | int }}"
+        set_level:
+          - action: input_number.set_value
+            target:
+              entity_id: input_number.ceiling_spots_level
+            data:
+              value: "{{ brightness }}"
+          - action: input_boolean.turn_on
+            target:
+              entity_id: input_boolean.ceiling_spots
+        turn_on:
+          action: input_boolean.turn_on
+          target:
+            entity_id: input_boolean.ceiling_spots
+        turn_off:
+          action: input_boolean.turn_off
+          target:
+            entity_id: input_boolean.ceiling_spots
   - lock:
       - name: Front door
         unique_id: front_door
@@ -137,6 +221,10 @@ alarm_control_panel:
     delay_time: 0
 
 script: !include scripts.yaml
+
+# ADR 454: automations saved from chat are added to this file.
+automation: !include automations.yaml
+sun:
 
 # LUM-907: the voice side. Home Assistant's own matcher answers exact commands; the
 # Lumogis component (a config entry made by prepare_ha.py) gets the rest.

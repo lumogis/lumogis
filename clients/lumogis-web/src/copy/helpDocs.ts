@@ -6,7 +6,7 @@
 // fail it. Every URL is a literal docUrl() call, so tests/docs/userDocs.test.ts resolves
 // each file and heading. A page with no closer doc falls back to the help start page.
 
-import { HELP_START_URL, HOME_ASSISTANT_DOCS_URL, KG_DOCS_URL, SECURE_ADDRESS_DOCS_URL, TEXT_CLEANER_DOCS_URL, WEB_SEARCH_DOCS_URL, docUrl } from "./docLinks";
+import { BROWSER_SEARCH_DOC_URL, HELP_START_URL, HOME_ASSISTANT_DOCS_URL, KG_DOCS_URL, SECURE_ADDRESS_DOCS_URL, TEXT_CLEANER_DOCS_URL, WEB_SEARCH_DOCS_URL, docUrl } from "./docLinks";
 
 const FIRST_STEPS = docUrl("docs/help.md", "first-steps");
 
@@ -16,17 +16,25 @@ export const PAGE_DOCS: Readonly<Record<string, string>> = {
   search: FIRST_STEPS,
   library: FIRST_STEPS,
   capture: FIRST_STEPS,
+  reminders: docUrl("docs/guides/reminders.md"),
+  today: docUrl("docs/guides/morning-message.md"),
   approvals: FIRST_STEPS,
+  lists: docUrl("docs/guides/home-assistant.md", "shared-lists"),
   emailInbox: FIRST_STEPS,
   emailAttachments: FIRST_STEPS,
   emailSorted: FIRST_STEPS,
+  calendar: docUrl("docs/guides/calendar.md"),
   feeds: FIRST_STEPS,
   paperless: FIRST_STEPS,
   entities: docUrl("docs/guides/what-lumogis-knows.md"),
+  map: docUrl("docs/guides/what-lumogis-knows.md", "the-map"),
   homeAddress: SECURE_ADDRESS_DOCS_URL,
   phone: docUrl("docs/help.md", "phones-and-other-devices"),
+  browser: BROWSER_SEARCH_DOC_URL,
+  facts: docUrl("docs/guides/what-lumogis-knows.md"),
   instructions: docUrl("docs/guides/what-lumogis-knows.md", "personal-instructions"),
   health: docUrl("docs/guides/backup-restore.md"),
+  familyFolder: docUrl("docs/guides/backup-restore.md"),
   connections: docUrl("docs/guides/connector-credentials.md"),
   knowledgeGraph: KG_DOCS_URL,
   webSearch: WEB_SEARCH_DOCS_URL,

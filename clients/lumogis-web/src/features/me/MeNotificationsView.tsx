@@ -24,6 +24,7 @@ import { Button } from "../../components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../../components/ui/collapsible";
 import { Label } from "../../components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui/select";
+import { NTFY_SETUP_DOC_URL } from "../../copy/docLinks";
 import { describeError } from "../../copy/errors";
 import {
   Table,
@@ -134,6 +135,18 @@ export function MeNotificationsView(): JSX.Element {
           </p>
         ) : null}
         <ol className="m-0 flex list-decimal flex-col gap-1.5 pl-5 text-sm">
+          <li>
+            Whoever runs Lumogis turns ntfy on first (
+            <a
+              href={NTFY_SETUP_DOC_URL}
+              target="_blank"
+              rel="noreferrer"
+              className="text-accent-text underline underline-offset-2"
+            >
+              how to turn it on
+            </a>
+            ).
+          </li>
           <li>Install the ntfy app on your phone.</li>
           <li>
             Add your ntfy server address and topic under{" "}

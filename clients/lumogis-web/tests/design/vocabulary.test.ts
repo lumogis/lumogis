@@ -32,6 +32,9 @@ const TOAST_IMPORTERS = new Set(["copy/feedback.ts", "components/RouteFlash.tsx"
 const TOAST_ALLOWLIST: string[] = [];
 const TRUST_FILES = [
   "copy/errors.ts",
+  // LUM-893: the family folder refusals are written for people
+  "features/admin/AdminFamilyFolderView.tsx",
+  "features/admin/FamilyFolderPicker.tsx",
   "features/admin/AdminSharedItemsView.tsx",
   // un-sharing only: the route answers with a sentence written for people
   "features/chat/ShareConversation.tsx",
@@ -254,6 +257,7 @@ describe("audience of files", () => {
       "features/admin/AdminAuditView.tsx",
       "features/admin/AdminConnectorCredentialsView.tsx",
       "features/admin/AdminConnectorPermissionsView.tsx",
+      "features/admin/AdminFamilyFolderView.tsx",
       "features/admin/AdminHouseView.tsx",
       "features/admin/AdminKnowledgeGraphView.tsx",
       "features/admin/AdminMcpTokensView.tsx",

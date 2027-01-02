@@ -11,11 +11,12 @@ COPY package.json package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
 
 COPY openapi.snapshot.json ./
-COPY scripts/codegen.mjs scripts/codegen.mjs
+COPY scripts/codegen.mjs scripts/pack-extension.mjs scripts/
 
-COPY tsconfig.json tsconfig.node.json vite.config.ts index.html ./
+COPY tsconfig.json tsconfig.node.json vite.config.ts vite.extension.config.ts index.html ./
 COPY public ./public
 COPY src ./src
+COPY extension ./extension
 
 RUN npm run codegen
 

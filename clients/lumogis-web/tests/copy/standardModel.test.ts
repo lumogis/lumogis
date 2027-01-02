@@ -15,19 +15,21 @@ const GIB = 2 ** 30;
 
 function status(over: Partial<StandardModelStatus> = {}): StandardModelStatus {
   return {
-    model_id: "llama",
-    label: "Llama 3.2 · 3B",
+    model_id: null,
+    label: null,
     source: "first_run",
     reason: "no_card",
-    notice: "small",
+    notice: "none",
     check_reason: "no_card",
     memory_bytes: 16 * GIB,
     card_too_small: false,
     gemma_installed: false,
-    small_installed: true,
     ...over,
   };
 }
+
+const onGemma = (over: Partial<StandardModelStatus> = {}) =>
+  status({ model_id: "gemma-standard", label: "Gemma 4 12B", source: "admin", notice: null, ...over });
 
 describe("checkReasonLine", () => {
   it("words every reason, with the memory Lumogis can use", () => {
@@ -46,13 +48,13 @@ describe("checkReasonLine", () => {
 });
 
 describe("describeStandardModel", () => {
-  it("on the small model: the permanent line, the check and the Gemma offer", () => {
+  it("without a standard: says so, with the check and the Gemma offer", () => {
     const v = describeStandardModel(status());
     expect(v).toMatchObject({
       isGemma: false,
-      showSmallLine: true,
-      target: "gemma-standard",
-      targetInstalled: false,
+      currentLine: "This home has no standard model.",
+      chatLocalLine: null,
+      gemmaInstalled: false,
       chatDefault: null,
       slowLines: [],
       cardLine: null,
@@ -60,9 +62,13 @@ describe("describeStandardModel", () => {
     expect(v.checkLines).toEqual([checkReasonLine("no_card", null)]);
   });
 
-  it("an existing home: no small line; a computer that passes says so", () => {
-    const v = describeStandardModel(status({ source: "existing", notice: null, check_reason: "ok" }));
-    expect(v.showSmallLine).toBe(false);
+  it("names the local model chat uses instead", () => {
+    expect(describeStandardModel(status({ chat_local_label: "Qwen" })).chatLocalLine).toBe("Chat uses Qwen.");
+    expect(describeStandardModel(onGemma({ chat_local_label: "Qwen" })).chatLocalLine).toBeNull();
+  });
+
+  it("a computer that passes says so", () => {
+    const v = describeStandardModel(status({ source: "existing", check_reason: "ok" }));
     expect(v.checkLines).toEqual(["This computer can run the standard model."]);
   });
 
@@ -74,20 +80,23 @@ describe("describeStandardModel", () => {
     ]);
   });
 
-  it("on Gemma: the way back, and another default if one decides", () => {
-    const v = describeStandardModel(
-      status({ model_id: "gemma-standard", notice: null, small_installed: null, chat_default_label: "Qwen" }),
-    );
-    expect(v).toMatchObject({ isGemma: true, target: "llama", targetInstalled: null, chatDefault: "Qwen" });
+  it("on Gemma: names it, and another default if one decides", () => {
+    const v = describeStandardModel(onGemma({ gemma_installed: null, chat_default_label: "Qwen" }));
+    expect(v).toMatchObject({
+      isGemma: true,
+      currentLine: "The standard model is Gemma 4 12B.",
+      gemmaInstalled: null,
+      chatDefault: "Qwen",
+    });
     expect(v.checkLines).toEqual([]);
   });
 
-  it("ignores another default while the small model is the standard", () => {
+  it("ignores another default without a standard", () => {
     expect(describeStandardModel(status({ chat_default_label: "Qwen" })).chatDefault).toBeNull();
   });
 
   it("slow: title, reason and what happens", () => {
-    const v = describeStandardModel(status({ model_id: "gemma-standard", notice: "slow" }));
+    const v = describeStandardModel(onGemma({ notice: "slow" }));
     expect(v.slowLines).toEqual([
       "Gemma 4 12B needs more than this computer has now",
       checkReasonLine("no_card", null),
@@ -96,9 +105,7 @@ describe("describeStandardModel", () => {
   });
 
   it("card too small: how much fit", () => {
-    const v = describeStandardModel(
-      status({ model_id: "gemma-standard", on_card_bytes: 3.2 * GIB, card_too_small: true }),
-    );
+    const v = describeStandardModel(onGemma({ on_card_bytes: 3.2 * GIB, card_too_small: true }));
     expect(v.cardLine).toBe(
       "Only 3.2 GB of the model fit on the graphics card, so answers are slow. It needs a card with at least 8 GB.",
     );

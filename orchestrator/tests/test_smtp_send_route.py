@@ -658,3 +658,34 @@ def test_other_host_on_the_lan_follows_the_private_setting(env, monkeypatch):
     with pytest.raises(HTTPException):
         _enable_other("192.168.1.20")
     assert len(calls["stored"]) == 1
+
+
+def _record_lookups(monkeypatch) -> list:
+    from services import outbound_http_url
+
+    lookups: list = []
+    monkeypatch.setattr(
+        outbound_http_url, "_resolved_ips", lambda h: lookups.append(h) or ["93.184.216.34"]
+    )
+    return lookups
+
+
+def test_other_host_is_checked_tested_and_stored_in_one_spelling(env, monkeypatch):
+    calls = _other_mailbox(monkeypatch)
+    lookups = _record_lookups(monkeypatch)
+    assert _enable_other("Faß.example.").enabled
+    assert lookups == ["xn--fa-hia.example"]
+    assert calls["verify"] == ["xn--fa-hia.example"]
+    assert calls["stored"][0]["smtp_host"] == "xn--fa-hia.example"
+
+
+@pytest.mark.parametrize("name", ["a..b", "xn--a.example"])
+def test_other_host_with_an_invalid_name_is_refused_unlooked_up(env, monkeypatch, caplog, name):
+    calls = _other_mailbox(monkeypatch)
+    lookups = _record_lookups(monkeypatch)
+    with caplog.at_level(logging.DEBUG), pytest.raises(HTTPException) as ei:
+        _enable_other(name)
+    assert ei.value.status_code == 422
+    assert ei.value.detail == {"error": "smtp_host_not_allowed", "code": "smtp_host_not_allowed"}
+    assert lookups == [] and calls == {"verify": [], "stored": []}
+    assert name not in caplog.text

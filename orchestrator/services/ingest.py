@@ -47,12 +47,14 @@ from services.injection_sanitiser import sanitize_attribute_source_token
 from services.point_ids import document_chunk_point_id
 from services.point_ids import email_attachment_chunk_point_id
 from services.point_ids import external_document_chunk_point_id
+from services.upload_storage import is_under_member_uploads
 from visibility import visible_filter
 from watchdog.events import FileSystemEventHandler
 from watchdog.observers import Observer
 
 import config
 from services import embed_text
+from services import unread_files
 
 _log = logging.getLogger(__name__)
 
@@ -422,6 +424,7 @@ def _emit_document_ingested_and_entities(
         from services.entities import store_entities
 
         from services import document_entity_cascade
+        from services import task_models
 
         # Strict: the prune below removes links this pass does not name, so a failed
         # model call must not look like "found nothing". The links stay; the next
@@ -435,7 +438,14 @@ def _emit_document_ingested_and_entities(
             _log.warning("Entities of document %s are incomplete: reply was cut off", logical_path)
             entities, complete = exc.entities, False
         except (EntityExtractionFailed, EntityExtractionUnavailable) as exc:
-            _log.warning("Entities not read from document %s: %s", logical_path, exc)
+            # A home without a model reads no names: expected, not a warning.
+            no_model = task_models.resolve_task_model("entity_extraction", user_id=user_id) is None
+            _log.log(
+                logging.INFO if no_model else logging.WARNING,
+                "Entities not read from document %s: %s",
+                logical_path,
+                exc,
+            )
             return []
         entity_ids: list[str] = []
         if entities:
@@ -474,6 +484,33 @@ def _emit_document_ingested_and_entities(
     except Exception:
         _log.exception("Entity extraction failed for document %s", logical_path)
         return []
+
+
+def _drop_names_of_emptied(user_id: str, logical_path: str) -> list[str]:
+    """Drop the links of a document without text any more; returns them like a re-read.
+
+    Call it before the new hash is stored: after a stop in between, the next look reads
+    the document again.
+    """
+    from services import document_entity_cascade
+
+    return document_entity_cascade.prune_stale_document_entity_relations(
+        config.get_metadata_store(), logical_path, user_id, []
+    )
+
+
+_PICTURES = frozenset({".jpg", ".jpeg", ".png", ".webp"})
+
+
+def _note_without_text(user_id: str, file_path: str, ext: str) -> None:
+    """Note a file without text, except a picture the member did not upload themselves.
+
+    Most photos in a folder have no text; they would fill the member's list.
+    """
+    if ext in _PICTURES and not is_under_member_uploads(file_path, user_id):
+        unread_files.forget(user_id, file_path)
+    else:
+        unread_files.note(user_id, file_path, "no_text")
 
 
 @dataclass
@@ -561,9 +598,10 @@ def ingest_file(
         if read.document_id is not None:
             from services import document_purge
 
-            document_purge.finish_if_deleted(
+            if document_purge.finish_if_deleted(
                 user_id=user_id, document_id=read.document_id, logical_path=file_path
-            )
+            ):
+                unread_files.forget(user_id, file_path)  # deleted on purpose, not "not read"
 
 
 def _index_file(
@@ -638,7 +676,12 @@ def _index_file(
                 chunk_count_fallback=old_chunk_count,
                 point_id_for_chunk=_point_id,
             )
+            if result.ocr_pages_skipped:  # only a new file gets here with skipped pages
+                unread_files.note(user_id, file_path, "unreadable")
+            else:
+                _note_without_text(user_id, file_path, ext)
         if existing:
+            removed = _drop_names_of_emptied(user_id, file_path)
             meta.execute(
                 (
                     "UPDATE file_index SET chunk_count = 0, file_hash = %s, "
@@ -647,7 +690,12 @@ def _index_file(
                 ),
                 (new_hash, ext, written_version, ocr_used, file_path, *where_params),
             )
-            return IngestResult(file_path=file_path, chunk_count=0, ocr_used=ocr_used)
+            return IngestResult(
+                file_path=file_path,
+                chunk_count=0,
+                ocr_used=ocr_used,
+                removed_document_entity_ids=removed,
+            )
         _log.info("No text extracted from %s", file_path)
         return IngestResult(file_path=file_path, chunk_count=0, skipped=True, no_text=True)
 
@@ -692,6 +740,10 @@ def _index_file(
                 drops_blocked_high,
                 file_path,
             )
+        if not has_index_row or chunk_count_written == 0:
+            unread_files.note(user_id, file_path, "blocked")
+        else:
+            unread_files.forget(user_id, file_path)
         _log.info(
             "Partial ingest bookkeeping: wrote %s / %s chunks (%s skipped high-severity)",
             chunk_count_written,
@@ -712,6 +764,7 @@ def _index_file(
             chunk_count=chunk_count_written,
             ocr_used=ocr_used,
             removed_document_entity_ids=removed,
+            blocked=not has_index_row,
         )
 
     if existing:
@@ -744,6 +797,7 @@ def _index_file(
             (file_path, new_hash, ext, chunk_count_written, user_id, written_version, ocr_used),
         )
         read.document_id = row.get("id") if row else None
+    unread_files.forget(user_id, file_path)
 
     _log.info(
         "Ingested %s: %d chunks written (planned=%d blocked_high_skips=%d)",
@@ -914,6 +968,7 @@ def ingest_external_document(
                     chunk_count_fallback=old_chunk_count,
                     point_id_for_chunk=_point_id,
                 )
+            removed = _drop_names_of_emptied(user_id, logical_path)
             _log.info("No chunks for external document %s", logical_path)
             with meta.transaction():
                 if existing:
@@ -946,6 +1001,7 @@ def ingest_external_document(
                 chunk_count=0,
                 skipped=not existing,
                 advance_external_poll_cursor=True,
+                removed_document_entity_ids=removed,
             )
 
         chunk_count_written, drops_blocked_high = _ingest_chunked_text(
@@ -1168,6 +1224,7 @@ def ingest_email_attachment(
             chunk_count_fallback=prior_chunk_count,
             point_id_for_chunk=_point_id,
         )
+        _drop_names_of_emptied(user_id, logical_path)
         _log.info("email_attachment_ingest_no_chunks logical_path=%s", logical_path)
         return IngestResult(file_path=logical_path, chunk_count=0, skipped=True)
 
@@ -1430,10 +1487,12 @@ def _quarantine_inbox_file(
         "ts": datetime.now(timezone.utc).isoformat(),
         "source": source,
     }
+    moved = False
     try:
         sidecar_tmp.write_text(json.dumps(sidecar, indent=2), encoding="utf-8")
         if src.exists():
             shutil.move(str(src), str(dest))
+            moved = True
         sidecar_tmp.rename(sidecar_final)
         _log.warning("Quarantined inbox file %s → %s (%s)", src, dest, reason)
     except OSError as move_exc:
@@ -1443,6 +1502,9 @@ def _quarantine_inbox_file(
                 sidecar_tmp.unlink()
             except OSError:
                 pass
+    if moved:
+        unread_files.forget(user_id, str(src))
+        unread_files.note(user_id, str(dest), "unreadable")
 
 
 _IngestSafeSource = Literal["watcher", "poll", "folder"]
@@ -1500,6 +1562,8 @@ def _ingest_file_safe(
             size,
             max_bytes,
         )
+        if resolved.suffix.lower() in config.get_extractors():
+            unread_files.note(user_id, str(resolved), "too_large")
         return None
 
     budget_ms = config.get_inbox_stability_delay_ms()

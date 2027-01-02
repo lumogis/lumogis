@@ -4,8 +4,8 @@
 // LUM-652: the confirm step of the send flow. Presentational — the parent
 // (EmailComposer) owns the proposal lifecycle and passes status + callbacks.
 // "Send this to X, from Work — alice@acme.com?" with the first-contact notice, [Send]
-// (primary) / [Save to Drafts] (secondary), and live Sending→Sent✓/Failed with a
-// Retry + Save-to-Drafts fallback that never loses the composed text.
+// (primary) / [Save to Drafts] (secondary), and live Sending→Sent✓/Failed. A failed
+// send offers Retry; neither failure loses the composed text.
 
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -41,6 +41,9 @@ export interface SendConfirmCardProps {
   /** True when the succeeded action was Save-to-Drafts (not a real send) — the
    * confirmation must not read "Sent ✓" for a draft the user still has to send. */
   savedDraft?: boolean;
+  /** What failed. After a failed Save to Drafts the primary button is a first Send,
+   * not a Retry. */
+  failedAction?: "sent" | "saved" | null;
   /** Present on a failed result — drives the reactive degrade + message. */
   failureCode?: string | null;
   failureMessage?: string | null;
@@ -72,6 +75,7 @@ export function SendConfirmCard({
   attachmentBytes,
   status,
   savedDraft,
+  failedAction,
   failureCode,
   failureMessage,
   earlierWarning,
@@ -158,9 +162,11 @@ export function SendConfirmCard({
             <p>
               {saveDraftUnavailable
                 ? "This mailbox has no Drafts folder."
-                : failureCode === "no_answer"
-                  ? failureMessage
-                  : `Couldn’t send${failureMessage ? `: ${failureMessage}` : "."}`}
+                : failedAction === "saved"
+                  ? `Couldn’t save to Drafts${failureMessage ? `: ${failureMessage}` : "."}`
+                  : failureCode === "no_answer"
+                    ? failureMessage
+                    : `Couldn’t send${failureMessage ? `: ${failureMessage}` : "."}`}
             </p>
             {earlierWarning ? <p>{earlierWarning}</p> : null}
           </div>
@@ -194,7 +200,7 @@ export function SendConfirmCard({
       {status !== "sent" && status !== "partial" ? (
         <div className="flex flex-wrap gap-2">
           <Button type="button" disabled={busy} onClick={onSend}>
-            {status === "failed" ? "Retry" : "Send"}
+            {status === "failed" && failedAction === "sent" ? "Retry" : "Send"}
           </Button>
           {!saveDraftUnavailable ? (
             <Button type="button" variant="outline" disabled={busy} onClick={onSaveDraft}>

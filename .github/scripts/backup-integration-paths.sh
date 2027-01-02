@@ -8,6 +8,7 @@
 #   - tests/integration/test_backup_restore_roundtrip.sh
 #   - tests/integration/backup_roundtrip_files.py   (LUM-892 file half of the round trip)
 #   - tests/unit/test_backup_files.sh
+#   - tests/unit/test_backup_schedule.sh
 #   - orchestrator/services/{media_storage,backup_status,documents,captures}.py,
 #     orchestrator/routes/admin.py and orchestrator/config.py (the round-trip
 #     helper calls them; admin.py writes the stop-entities list, LUM-922)
@@ -65,6 +66,7 @@ while IFS= read -r file || [[ -n "${file:-}" ]]; do
     || [[ "$file" == "tests/unit/test_backup_retention.sh" ]] \
     || [[ "$file" == "tests/integration/backup_roundtrip_files.py" ]] \
     || [[ "$file" == "tests/unit/test_backup_files.sh" ]] \
+    || [[ "$file" == "tests/unit/test_backup_schedule.sh" ]] \
     || [[ "$file" == "orchestrator/services/media_storage.py" ]] \
     || [[ "$file" == "orchestrator/services/backup_status.py" ]] \
     || [[ "$file" == "orchestrator/services/documents.py" ]] \

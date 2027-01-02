@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Proptagon Pty Ltd
 //
-// "How Lumogis answers you" (LUM-1018): two short boxes and a switch. Core adds the text to
+// "How Lumogis answers you" (LUM-1018): the answer style and its switch. "About you" moved to
+// "What Lumogis knows about you" (LUM-1222). Core adds the text to
 // every one of your chats; nobody else's chats see it. The switch is part of the form, so
 // nothing is sent until Save. The page renders no h1: the Settings layout owns it.
 
@@ -29,14 +30,14 @@ import { Switch } from "../../components/ui/switch";
 import { Textarea } from "../../components/ui/textarea";
 
 const SAVE_FAILED = "Lumogis couldn't save your instructions. Nothing was changed.";
-const TOO_LONG = "Too long: keep each box to 1,000 characters.";
+const TOO_LONG = "Too long: keep it to 1,000 characters.";
 
 function saveErrorText(e: unknown): string {
   return e instanceof ApiError && e.status === 422 ? TOO_LONG : SAVE_FAILED;
 }
 
 function sameBody(a: MemberInstructionsBody, b: MemberInstructionsBody): boolean {
-  return a.about_you === b.about_you && a.answer_style === b.answer_style && a.enabled === b.enabled;
+  return a.answer_style === b.answer_style && a.enabled === b.enabled;
 }
 
 function Counter({ id, text, limit }: { id: string; text: string; limit: number }): JSX.Element {
@@ -95,18 +96,14 @@ export function MeInstructionsView(): JSX.Element {
   }
 
   const data = q.data!;
-  const stored: MemberInstructionsBody = {
-    about_you: data.about_you,
+  const stored = {
     answer_style: data.answer_style,
     enabled: data.enabled,
   };
-  const current = draft ?? stored;
-  const limitAbout = data.limits.about_you;
+  const current = { ...stored, ...draft };
   const limitStyle = data.limits.answer_style;
-  const tooLong =
-    charCount(current.about_you) > limitAbout || charCount(current.answer_style) > limitStyle;
+  const tooLong = charCount(current.answer_style) > limitStyle;
   const dirty =
-    current.about_you !== stored.about_you ||
     current.answer_style !== stored.answer_style ||
     current.enabled !== stored.enabled;
 
@@ -117,24 +114,13 @@ export function MeInstructionsView(): JSX.Element {
 
   return (
     <section>
-      <PageSection title="About you">
-        <Label htmlFor="about-you" className="sr-only">
-          About you
-        </Label>
-        <Textarea
-          id="about-you"
-          value={current.about_you}
-          onChange={(e) => edit({ about_you: e.target.value })}
-          placeholder="I'm a nurse working shifts. We have two kids at the local primary school."
-          aria-describedby="about-you-example"
-          aria-invalid={charCount(current.about_you) > limitAbout}
-        />
-        <p id="about-you-example" className="m-0 mt-1 text-xs text-muted-foreground">
-          For example: your work, who lives with you, what you use Lumogis for.
-        </p>
-        <Counter id="about-you-count" text={current.about_you} limit={limitAbout} />
-      </PageSection>
-
+      <p className="m-0 mb-4 text-sm text-muted-foreground">
+        About you is now on{" "}
+        <Link to="/settings/facts" className="text-accent-text underline underline-offset-2">
+          What Lumogis knows about you
+        </Link>
+        .
+      </p>
       <PageSection title="How Lumogis should answer">
         <Label htmlFor="answer-style" className="sr-only">
           How Lumogis should answer
@@ -153,7 +139,7 @@ export function MeInstructionsView(): JSX.Element {
         <Counter id="answer-style-count" text={current.answer_style} limit={limitStyle} />
       </PageSection>
 
-      <PageSection title="Use them">
+      <PageSection title="Use it">
         <dl className="m-0">
           <Row label="Use these in my chats">
             <Switch
@@ -166,7 +152,7 @@ export function MeInstructionsView(): JSX.Element {
           </Row>
         </dl>
         <p id="instructions-enabled-note" className="m-0 mt-2 text-sm text-muted-foreground">
-          When this is off, Lumogis keeps what you wrote but doesn&apos;t use it.
+          When this is off, Lumogis keeps what you wrote here but doesn&apos;t use it.
         </p>
         <p className="m-0 mt-3 text-sm text-muted-foreground">
           Other members can&apos;t see these. Lumogis adds them to your chats so the AI can take

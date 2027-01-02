@@ -11,7 +11,7 @@ import type { ApiClient } from "../../api/client";
 import { fetchNotificationPreferences, patchNotificationPreference } from "../../api/notificationPreferences";
 
 // What a browser that hides its zone (or a machine nobody set up) reports.
-const UTC_NAMES = /^(Etc\/)?(UTC|UCT|GMT|Universal|Zulu|Greenwich)$/;
+export const UTC_NAMES = /^(Etc\/)?(UTC|UCT|GMT|Universal|Zulu|Greenwich)$/;
 
 export function useSaveBrowserTimezone(client: ApiClient): void {
   const queryClient = useQueryClient();
@@ -22,7 +22,7 @@ export function useSaveBrowserTimezone(client: ApiClient): void {
       const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
       if (!zone || UTC_NAMES.test(zone)) return;
       const prefs = await fetchNotificationPreferences(client);
-      // Quiet hours set without a zone run in UTC; saving one would move them.
+      // Quiet hours set without a zone run in the server's zone, else UTC; saving one would move them.
       if (cancelled || prefs.timezone || prefs.quiet_hours_start || prefs.quiet_hours_end) return;
       const saved = await patchNotificationPreference(client, { timezone: zone });
       if (!cancelled) queryClient.setQueryData(["me", "notification-preferences"], saved);

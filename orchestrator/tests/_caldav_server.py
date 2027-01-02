@@ -7,6 +7,7 @@ object. Here the library makes real requests and parses real iCalendar text.
 """
 
 import threading
+from base64 import b64encode
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler
 from http.server import ThreadingHTTPServer
@@ -44,6 +45,7 @@ class FakeCalDAV:
         self.calendars: dict[str, dict[str, str]] = {"/me/home/": {}}
         self.status: dict[str, int] = {}  # path -> answer with this error instead
         self.requests: list[tuple[str, str]] = []
+        self.login: tuple[str, str] | None = None  # set: only this login gets an answer
         self.url = ""
 
     @property
@@ -55,6 +57,11 @@ class FakeCalDAV:
 
     def remove(self, name: str) -> None:
         del self.home[f"/me/home/{name}.ics"]
+
+    def opens(self, authorization: str | None) -> bool:
+        if self.login is None:
+            return True
+        return authorization == "Basic " + b64encode(":".join(self.login).encode()).decode()
 
     def answer(self, method: str, path: str) -> tuple[int, str, str]:
         self.requests.append((method, path))
@@ -98,10 +105,15 @@ def running():
 
         def _reply(self) -> None:
             self.rfile.read(int(self.headers.get("Content-Length") or 0))
-            status, kind, text = fake.answer(self.command, self.path)
+            if fake.opens(self.headers.get("Authorization")):
+                status, kind, text = fake.answer(self.command, self.path)
+            else:
+                status, kind, text = 401, "text/plain", "no"
             body = text.encode()
             self.send_response(status)
             self.send_header("Content-Type", kind)
+            if status == 401:
+                self.send_header("WWW-Authenticate", 'Basic realm="test"')
             self.send_header("Content-Length", str(len(body)))
             self.send_header("DAV", "1, calendar-access")
             self.end_headers()

@@ -51,8 +51,43 @@ function summarizeParsed(value: unknown): string | null {
   return null;
 }
 
+const SPEAKER_OUTCOMES: Record<string, string> = {
+  failed: "didn't work",
+  unsure: "not sure it worked",
+  left_out: "left alone",
+};
+
+/** "Office speaker: Desk lamp, Ceiling light: brightness to 50 percent. Front relay: left alone." */
+function summarizeSpeakerRow(row: AuditEntry): string | null {
+  const input = tryParseJson(row.input_summary) as { speaker?: unknown } | null;
+  const result = tryParseJson(row.result_summary) as { devices?: unknown; approved?: unknown } | null;
+  if (typeof input?.speaker !== "string" || !Array.isArray(result?.devices)) return null;
+
+  // Devices with the same outcome share one sentence.
+  const byOutcome = new Map<string, string[]>();
+  for (const device of result.devices as unknown[]) {
+    const d = (device ?? {}) as { name?: unknown; result?: unknown; change?: unknown };
+    if (typeof d.name !== "string" || typeof d.result !== "string") return null;
+    const done = typeof d.change === "string" && d.change ? d.change : "switched";
+    const outcome = d.result === "done" ? done : SPEAKER_OUTCOMES[d.result];
+    if (!outcome) return null;
+    byOutcome.set(outcome, [...(byOutcome.get(outcome) ?? []), d.name]);
+  }
+  if (byOutcome.size === 0) return null;
+
+  const sentences = [...byOutcome].map(([outcome, names]) => `${names.join(", ")}: ${outcome}.`);
+  if (result.approved === true) sentences.push("Approved on a phone.");
+  const speaker = /speaker$/i.test(input.speaker) ? input.speaker : `${input.speaker} speaker`;
+  return `${speaker.trim()}: ${sentences.join(" ")}`;
+}
+
 /** Human-readable one-line summary for audit table cells (not raw JSON dumps). */
 export function auditEntrySummary(row: AuditEntry): string {
+  // Before the description, which every row has.
+  if (row.action_name === "speaker_device_switched") {
+    const summary = summarizeSpeakerRow(row);
+    if (summary) return summary;
+  }
   if (row.description?.trim() && !looksLikeJson(row.description)) {
     return row.description.trim();
   }

@@ -22,6 +22,7 @@ from services.memory import session_summary_model
 
 import config
 from services import conversations as conv
+from services import facts_notice
 from services import ollama_model_install
 
 _log = logging.getLogger(__name__)
@@ -91,6 +92,11 @@ def handle(*, user_id: str, payload: ChatSummaryPayload, job_id: int) -> None:
     )
     if stored is None:
         return
+    # LUM-1222: offer facts from what the member typed since the last summary. Queued before
+    # the mark moves: a run that dies in between is repeated, and a second job offers nothing
+    # twice.
+    if any(m["role"] == "user" for m in transcript.new_messages):
+        facts_notice.queue(user_id, sid, transcript.through_seq)
     conv.mark_summarised(
         user_id, sid, transcript.settled_count, through_seq=transcript.settled_through_seq
     )

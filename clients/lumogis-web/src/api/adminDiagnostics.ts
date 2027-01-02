@@ -133,8 +133,9 @@ export interface AdminDiagnosticsTask {
   /** true means only the first entry is ever used. */
   destructive: boolean;
   configured: AdminDiagnosticsTaskEntry[];
-  default_model: string;
-  /** null means the job skips the LLM (on-box-only task, nothing on-box). */
+  /** null: there is no model on this computer to fall back on. */
+  default_model: string | null;
+  /** null means the job skips the LLM (no model it may use). */
   resolved_model: string | null;
   resolved_from: "list" | "default";
   /** Why the code default will fail downstream; null/absent means it is usable. */

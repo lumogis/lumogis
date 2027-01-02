@@ -15,6 +15,8 @@ iPhones let only some apps into the share menu, so Lumogis uses a Shortcut, in A
 
 On the iPhone, open Lumogis and go to **Settings → Phone app**. Under **Phone keys**, give the phone a name and tap **Create a phone key**. Leave the page open: it shows the address and the key you need in step 2. The key is shown only once.
 
+**Use the secure address if your home has one.** It starts with `https://`; an administrator turns it on under **Settings → Home address** ([how it works](../deployment/remote-access.md#secure-address-at-home)). An address that starts with `http://` is meant for your home network only, because it sends your notes and the key unencrypted. In another network, such as a hotel's, a different device can have the same address, and the Shortcut would send both to it. With the secure address the iPhone notices that and sends nothing. If you have only an `http://` address, use the Shortcut at home only.
+
 A phone key can save new notes and photos to your account and nothing else. It can't read your notes, chats or documents. As with any note, Lumogis opens the links in what the key saves if your privacy level allows online lookups, and those websites then see your home's internet address. It stops working after a year. If you lose the phone, revoke its key on the same page; that works at once. Changing your password or signing out everywhere ends your phone keys too.
 
 ### 2. Add the Shortcut
@@ -24,7 +26,7 @@ If someone in your household has a Mac, it can make the ready-built Shortcut: se
 Without a Mac, build it by hand in the Shortcuts app. This short version saves links and text; for photos, use the ready-built one.
 
 1. Tap **+** and name the Shortcut **Save to Lumogis**.
-2. Add the action **Get Contents of URL**. As the URL, enter your Lumogis address followed by `/api/v1/captures`, for example `http://192.168.1.20/api/v1/captures`.
+2. Add the action **Get Contents of URL**. As the URL, enter your Lumogis address followed by `/api/v1/captures`, for example `https://kq7f3r2a….homes.lumogis.app/api/v1/captures`.
 3. Open the action's options. Set **Method** to **POST**. Under **Headers**, add `Authorization` with the value `Bearer`, a space, and your phone key. Set **Request Body** to **JSON** and add a text field named `text` with the variable **Shortcut Input** as its value.
 4. Add the action **Show Notification** with the text `Sent to Lumogis`.
 5. Open the Shortcut's details (the **ⓘ** button) and turn on **Show in Share Sheet**. Accept **URLs** and **Text** only. For no input, choose **Ask For** and **Text**.
@@ -54,13 +56,15 @@ It also works without sharing anything; it then asks what to save:
 
 Install Lumogis on the phone first: open **Settings → Phone app**. Installing needs the [secure address](../deployment/remote-access.md#secure-address-at-home). Then, in any app, tap **Share** and pick **Lumogis**. Links, text and photos (JPEG, PNG or WebP, up to 10 MB each) open in Lumogis, which asks **Save this to your notes?** Tap **Save note**. Lumogis asks because a website can send things to the same place; if you did not share it yourself, choose **Don't save**.
 
-Without a connection to Lumogis, what you shared waits on the phone. The next time you open Lumogis with a connection, open **Notes** to save it. No phone key is needed.
+Without a connection to Lumogis, what you shared waits on the phone. The next time you open Lumogis with a connection, open **Notes** to save it. If photos are shared without any words and the phone has no room for them, they wait there too: let waiting notes upload, or remove some photos or recordings, then save them. No phone key is needed.
 
 If Lumogis was on the phone before photo sharing was added, Chrome updates it by itself within a few days. To have it now, remove Lumogis from the phone and install it again.
 
 ## Computer browser
 
 A bookmark can save the page you are looking at: its link, its title and any text you selected (up to 4,000 characters). It opens a small window that shows them; click **Save note**. If you are signed out, sign in there first; nothing is lost.
+
+The link and the text stay in your browser until you click **Save note**; they do not appear in Lumogis's log.
 
 Open **Settings → Phone app** in Lumogis on the computer, at the address you want the bookmark to use, and drag the **Save to Lumogis** button to the bookmarks bar.
 
@@ -73,7 +77,7 @@ Some sites block bookmarks like this one, and then nothing happens when you clic
 
 ## Away from home
 
-The Shortcut, the Android app and the bookmark reach Lumogis at the address you gave them. A home network address works only on your home network. To save things on the go, the phone needs a way into your home network, such as a VPN you already run: see [Remote access](../deployment/remote-access.md#away-from-home). Do not forward ports on your router for this.
+The Shortcut, the Android app and the bookmark reach Lumogis at the address you gave them. A home network address works only on your home network. To save things on the go, the phone needs a way into your home network, such as a VPN you already run: see [Remote access](../deployment/remote-access.md#away-from-home). Do not forward ports on your router for this. For the Shortcut, use the secure address (`https://`) here, not one that starts with `http://`: see [step 1](#1-create-a-phone-key).
 
 Without one:
 

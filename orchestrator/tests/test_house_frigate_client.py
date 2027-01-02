@@ -6,9 +6,11 @@ import ast
 import base64
 import datetime as dt
 import json
+import re
 import socket
 import ssl
 import threading
+import time
 from pathlib import Path
 
 import httpx
@@ -103,6 +105,43 @@ def test_login_429_is_rate_limited():
     assert exc.value.code == "rate_limited"
 
 
+def test_a_late_401_for_an_old_token_keeps_the_newer_one():
+    logins, sent, nested = [], [], []
+
+    def handler(req):
+        if req.url.path == "/api/login":
+            logins.append(1)
+            return httpx.Response(200, headers={"set-cookie": f"frigate_token=t{len(logins)}"})
+        token = req.headers["cookie"]
+        sent.append(token)
+        if token != "frigate_token=t1":
+            return httpx.Response(200, json=[])
+        if not nested:  # another read finds t1 stale and signs in while this one is in flight
+            nested.append(1)
+            make_client(handler).events(0, 10)
+        return httpx.Response(401)
+
+    make_client(handler).events(0, 10)
+    assert len(logins) == 2
+    assert sent[-1] == "frigate_token=t2"
+
+
+def test_waiting_for_another_sign_in_stops_at_the_deadline():
+    fake = fakes.FakeFrigate(auth=True)
+    with frigate_client._login_lock:
+        with pytest.raises(HouseReadError) as exc:
+            make_client(fake).version(deadline=time.monotonic() + 0.05)
+    assert exc.value.code == "deadline" and fake.requests == []
+
+
+def test_a_cached_token_does_not_wait_for_a_sign_in():
+    fake = fakes.FakeFrigate(auth=True)
+    c = make_client(fake)
+    c.events(0, 10)
+    with frigate_client._login_lock:
+        assert c.version(deadline=time.monotonic() + 0.05)
+
+
 def test_events_query_parameters():
     fake = fakes.FakeFrigate()
     make_client(fake, user=None).events(100.0, 200.0, ["driveway"], ["person"], 200)
@@ -188,7 +227,26 @@ class TlsServer:
         self.sock.listen(5)
         self.port = self.sock.getsockname()[1]
         self.stop = False
+        self.received: list[bytes] = []  # the HTTP bytes each client sent after the handshake
         threading.Thread(target=self._serve, daemon=True).start()
+
+    @staticmethod
+    def _request(tls) -> bytes:
+        """One whole request. A body left unread when the socket closes would reset the client."""
+        data = b""
+        while b"\r\n\r\n" not in data:
+            chunk = tls.recv(4096)
+            if not chunk:
+                return data
+            data += chunk
+        head, _, body = data.partition(b"\r\n\r\n")
+        length = re.search(rb"content-length: *(\d+)", head, re.I)
+        while length and len(body) < int(length[1]):
+            chunk = tls.recv(4096)
+            if not chunk:
+                break
+            body += chunk
+        return head + b"\r\n\r\n" + body
 
     def _serve(self):
         while not self.stop:
@@ -198,8 +256,14 @@ class TlsServer:
                 return
             try:
                 with self.ctx.wrap_socket(raw, server_side=True) as tls:
-                    tls.recv(4096)
-                    tls.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]")
+                    data = self._request(tls)
+                    if not data:
+                        continue  # a certificate fetch: the handshake and nothing else
+                    self.received.append(data)
+                    tls.sendall(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n"
+                        b"Set-Cookie: frigate_token=a.b.c\r\n\r\n[]"
+                    )
             except (ssl.SSLError, OSError):
                 pass
 
@@ -311,3 +375,79 @@ def test_no_verify_false_in_package():
                     None,
                 )
                 assert fn is not None and fn.name == "_fetch_unverified_certificate", path
+
+
+# --- one event and its picture (camera pictures in chat) ----------------------------------
+
+
+def _one_event(**extra):
+    ev = fakes.event("front_door", "person", dt.datetime(2026, 12, 23, 2, 14), **extra)
+    return ev, fakes.FakeFrigate(events=[ev])
+
+
+def test_get_still_parses_json_and_refuses_what_is_not_json():
+    assert make_client(fakes.FakeFrigate(), user=None).events(0, 10) == []
+    c = make_client(lambda req: httpx.Response(200, content=b"<html>"), user=None)
+    with pytest.raises(HouseReadError) as exc:
+        c.events(0, 10)
+    assert exc.value.code == "bad_response"
+
+
+def test_event_reads_one_event_and_refuses_another_shape():
+    ev, fake = _one_event()
+    assert make_client(fake, user=None).event(ev["id"]) == ev
+    c = make_client(lambda req: httpx.Response(200, json=[ev]), user=None)
+    with pytest.raises(HouseReadError) as exc:
+        c.event(ev["id"])
+    assert exc.value.code == "bad_response"
+
+
+def test_event_image_takes_the_snapshot_and_asks_for_no_thumbnail():
+    ev, fake = _one_event()
+    body = make_client(fake, user=None).event_image(ev["id"], max_bytes=1000)
+    assert body == fakes.JPEG + f"snapshot-{ev['id']}".encode()
+    assert fake.paths() == [f"/api/events/{ev['id']}/snapshot.jpg"]
+
+
+def test_event_image_falls_back_to_the_thumbnail_only_on_404():
+    ev, fake = _one_event(has_snapshot=False)
+    body = make_client(fake, user=None).event_image(ev["id"], max_bytes=1000)
+    assert body == fakes.JPEG + f"thumb-{ev['id']}".encode()
+
+    gone = make_client(fakes.FakeFrigate(), user=None)
+    with pytest.raises(HouseReadError) as exc:
+        gone.event_image(ev["id"], max_bytes=1000)
+    assert exc.value.code == "not_found"
+
+    seen = []
+
+    def broken(req):
+        seen.append(req.url.path)
+        return httpx.Response(500)
+
+    with pytest.raises(HouseReadError) as exc:
+        make_client(broken, user=None).event_image(ev["id"], max_bytes=1000)
+    assert exc.value.code == "bad_response"
+    assert seen == [f"/api/events/{ev['id']}/snapshot.jpg"]
+
+
+def test_event_image_is_capped():
+    ev, fake = _one_event()
+    with pytest.raises(HouseReadError) as exc:
+        make_client(fake, user=None).event_image(ev["id"], max_bytes=5)
+    assert exc.value.code == "too_large"
+
+
+def test_event_image_signs_in_once_more_when_the_jwt_went_stale():
+    ev, fake = _one_event()
+    logins = []
+
+    def stale_once(req):
+        if req.url.path == "/api/login":
+            logins.append(1)
+        elif req.url.path.endswith("snapshot.jpg") and len(logins) == 1:
+            return httpx.Response(401)
+        return fake(req)
+
+    assert make_client(stale_once).event_image(ev["id"], max_bytes=1000).startswith(fakes.JPEG)
+    assert len(logins) == 2

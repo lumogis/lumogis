@@ -9,8 +9,10 @@ generic credential router refuses both ids (``use_house_admin``).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import ssl
 import time
 from datetime import datetime
 from datetime import timezone
@@ -32,6 +34,7 @@ from models.admin_house import FrigatePublic
 from models.admin_house import FrigatePut
 from models.admin_house import HomeAssistantPublic
 from models.admin_house import HomeAssistantPut
+from models.admin_house import HomeAssistantSpeech
 from models.admin_house import HousePublic
 from models.admin_house import HouseTestResult
 from models.speaker import SpeakerPublic
@@ -43,6 +46,7 @@ from models.speaker import SpeakerTokenPublic
 from services.house import connection
 from services.house import frigate_client
 from services.house import registry as registry_mod
+from services.house import speech as speech_mod
 from services.house.connection import FRIGATE
 from services.house.connection import HOMEASSISTANT
 from services.house.errors import HouseReadError
@@ -129,6 +133,19 @@ def _rooms_level(configured: bool) -> str | None:
         return None
 
 
+def _speech(configured: bool, rooms_level: str | None) -> HomeAssistantSpeech:
+    if not configured:
+        return HomeAssistantSpeech()
+    # Rooms unreadable: the assistants are not asked, so a dead house is waited for once.
+    found = speech_mod.status(lookup=rooms_level != "none")
+    return HomeAssistantSpeech(
+        enabled=connection.speech_enabled(),
+        state=found.state,
+        assistant=found.assistant,
+        language=found.language,
+    )
+
+
 def _public() -> HousePublic:
     # Note: `_rooms_level` reads Home Assistant's registry (up to 3 s) on every call, so each admin
     # PUT that returns this model waits for it. Cache the level if a page ever feels slow.
@@ -137,11 +154,13 @@ def _public() -> HousePublic:
     fr = _payload(FRIGATE)
     fr_rec = credential_tiers.household_get_record(FRIGATE) if fr else None
     tools_ok, tools_reason = _speaker_model_state()
+    rooms_level = _rooms_level(ha is not None)
     return HousePublic(
         speakers_model_tools=tools_ok,
         speakers_model_reason=tools_reason,
         speakers_need_sign_in=not auth_enabled(),
-        rooms_level=_rooms_level(ha is not None),
+        rooms_level=rooms_level,
+        speech=_speech(ha is not None, rooms_level),
         home_assistant=HomeAssistantPublic(
             configured=ha is not None,
             enabled=connection.enabled(HOMEASSISTANT) if ha is not None else False,
@@ -199,6 +218,10 @@ def put_home_assistant(body: HomeAssistantPut, request: Request) -> HousePublic:
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail={"code": "token_required", "message": "a first save needs the access token"},
         )
+    if not existing and connection.speech_enabled():
+        # The yes to recordings was for the connection before this one. Taken back before the
+        # new one is saved, so a failure in between can't leave it on.
+        connection.set_speech_enabled(False)
     caller = get_user(request)
     credential_tiers.household_put_payload(
         HOMEASSISTANT, {"base_url": base_url, "token": token}, actor=f"admin:{caller.user_id}"
@@ -214,6 +237,25 @@ def put_home_assistant(body: HomeAssistantPut, request: Request) -> HousePublic:
 )
 def put_home_assistant_enabled(body: EnabledPut, request: Request) -> HousePublic:
     return _set_enabled(HOMEASSISTANT, body.enabled, request)
+
+
+@router.put(
+    "/home-assistant/speech",
+    response_model=HousePublic,
+    dependencies=[Depends(require_same_origin)],
+)
+def put_home_assistant_speech(body: EnabledPut, request: Request) -> HousePublic:
+    if credential_tiers.household_get_record(HOMEASSISTANT) is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail={"code": "not_configured"}
+        )
+    connection.set_speech_enabled(body.enabled)
+    _audit(
+        "house_speech_enabled" if body.enabled else "house_speech_disabled",
+        HOMEASSISTANT,
+        get_user(request).user_id,
+    )
+    return _public()
 
 
 @router.delete(
@@ -336,10 +378,39 @@ def test_home_assistant() -> HouseTestResult:
         return _test_result(verdict("unreachable"))
 
 
+def _presented_fingerprint(base_url: str) -> str | HouseTestResult:
+    """The fingerprint the server shows now, or the verdict saying why it can't be read.
+
+    Only the handshake: nothing is sent to that server, stored or trusted.
+    """
+    try:
+        _pem, fingerprint = frigate_client.fetch_certificate(base_url)
+    except HouseReadError as exc:
+        return _test_result(
+            verdict("invalid_config" if exc.code == "invalid_url" else "unreachable")
+        )
+    return fingerprint
+
+
+def _pinned_tls_failure(conn: connection.FrigateConnection) -> HouseTestResult:
+    """A pinned read failed the handshake: offer the certificate only if it is a new one."""
+    presented = _presented_fingerprint(conn.base_url)
+    if isinstance(presented, HouseTestResult):
+        return presented
+    pinned = conn.tls_fingerprint_sha256
+    if not pinned:
+        der = ssl.PEM_cert_to_DER_cert(conn.tls_cert_pem)
+        pinned = hashlib.sha256(der).hexdigest()
+    if presented == pinned:  # expired, say: confirming the same certificate again won't help
+        return _test_result(verdict("tls_failed"))
+    return _test_result(verdict("certificate_changed", fingerprint_sha256=presented))
+
+
 @router.post(
     "/frigate/test", response_model=HouseTestResult, dependencies=[Depends(require_same_origin)]
 )
 def test_frigate() -> HouseTestResult:
+    conn = None
     try:
         payload = _payload(FRIGATE)
         if payload is None:
@@ -351,13 +422,10 @@ def test_frigate() -> HouseTestResult:
         except HouseReadError:
             return _test_result(verdict("invalid_config"))
         if conn.base_url.startswith("https://") and not conn.tls_cert_pem:
-            try:
-                _pem, fingerprint = frigate_client.fetch_certificate(conn.base_url)
-            except HouseReadError as exc:
-                return _test_result(
-                    verdict("invalid_config" if exc.code == "invalid_url" else "unreachable")
-                )
-            return _test_result(verdict("certificate_unconfirmed", fingerprint_sha256=fingerprint))
+            presented = _presented_fingerprint(conn.base_url)
+            if isinstance(presented, HouseTestResult):
+                return presented
+            return _test_result(verdict("certificate_unconfirmed", fingerprint_sha256=presented))
         client = FrigateClient(conn)
         deadline = time.monotonic() + 20
         version = client.version(deadline=deadline)
@@ -367,8 +435,13 @@ def test_frigate() -> HouseTestResult:
         )
     except HouseReadError as exc:
         if exc.code == "tls":
-            pinned = bool((payload or {}).get("tls_cert_pem"))
-            return _test_result(verdict("certificate_changed" if pinned else "tls_failed"))
+            if conn is None or not conn.tls_cert_pem:
+                return _test_result(verdict("tls_failed"))
+            try:
+                return _pinned_tls_failure(conn)
+            except Exception:  # noqa: BLE001 - Test never answers 5xx
+                _log.warning("house: Frigate certificate comparison failed", exc_info=False)
+                return _test_result(verdict("tls_failed"))
         if exc.code in ("auth", "sign_in_refused"):
             return _test_result(verdict("auth_failed"))
         return _test_result(verdict("unreachable"))

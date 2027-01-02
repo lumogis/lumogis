@@ -49,8 +49,19 @@ def test_build_block_one_field_exact(about, style, shape):
 
 
 def test_build_block_none_when_disabled_or_blank():
-    assert svc.build_block(_mi("text", "more", enabled=False)) is None
+    both_off = svc.MemberInstructions("text", "more", False, None, use_facts=False)
+    assert svc.build_block(both_off) is None
     assert svc.build_block(_mi("  \n ", "\t")) is None
+
+
+def test_each_box_has_its_own_switch():
+    """LUM-1222: "About you" goes with ``use_facts``, the answer style with ``enabled``."""
+    style_off = svc.MemberInstructions("about me", "short please", False, None)
+    text = svc.build_block(style_off).text
+    assert "about me" in text and "short please" not in text
+    facts_off = svc.MemberInstructions("about me", "short please", True, None, use_facts=False)
+    text = svc.build_block(facts_off).text
+    assert "about me" not in text and "short please" in text
 
 
 def test_build_block_neutralises_wrapper_literals():
@@ -109,7 +120,8 @@ def test_put_upserts_parameterised(store):
     assert len(store.executed) == 1
     sql, params = store.executed[0]
     assert "ON CONFLICT (user_id) DO UPDATE" in sql
-    assert params == ("u1", "SECRET-ABOUT", "SECRET-STYLE", False)
+    given = ("SECRET-ABOUT", "SECRET-STYLE", False, None, None)
+    assert params == ("u1", *given, *given)
     assert "SECRET" not in sql and "u1" not in sql
 
 

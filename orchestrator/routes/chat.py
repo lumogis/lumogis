@@ -57,6 +57,7 @@ from services.injection_sanitiser import sanitize_attribute_source_token
 from services.llm_connector_map import connector_for_api_key_env
 from services.llm_connector_map import get_user_credentials_snapshot
 from services.llm_connector_map import vendor_label_for_connector
+from services.routing import KEPT_LOCAL_UNDER_AUTO
 from services.routing import DataClass
 from services.routing import classify_paths
 from services.turn_taint import TurnProvenance
@@ -86,7 +87,7 @@ def list_models(request: Request):
     """
     from services.privacy_mode import blocks_remote_models
 
-    all_models = config.offered_models()
+    all_models = config.get_all_models_config()
     # LUM-928: one branch for both auth modes. With sign-in off the caller is
     # "default", the user chat resolves keys for, so a key saved in Lumogis Web
     # (or switched off there) counts here exactly as it does at chat time.
@@ -182,6 +183,16 @@ def _internal_credential_error_response(model: str) -> JSONResponse:
 
 
 def _privacy_mode_blocked_response(model: str) -> JSONResponse:
+    try:
+        outside = config.is_ollama_outside_home(config.get_model_config(model))
+    except ValueError:
+        outside = False
+    what_to_do = (
+        " Its Ollama address is not on your home network. If that computer is your own, an "
+        "admin can set that address as OLLAMA_URL, or add its host to EMAIL_LLM_ALLOWLIST."
+        if outside
+        else ""
+    )
     return JSONResponse(
         status_code=403,
         content={
@@ -190,7 +201,7 @@ def _privacy_mode_blocked_response(model: str) -> JSONResponse:
                 "type": "invalid_request_error",
                 "message": (
                     "Your privacy level keeps this answer on this computer. "
-                    f"Online model '{model}' is not permitted."
+                    f"Online model '{model}' is not permitted.{what_to_do}"
                 ),
                 "model": model,
             }
@@ -386,9 +397,18 @@ def stream_completion(
             yield _sse_chunk(cid, created, model, {}, None, lumogis={"thinking": event.content})
         elif event.type == "step" and event.data:
             yield _sse_chunk(cid, created, model, {}, None, lumogis={"step": event.data})
+        elif event.type == "action_started":
+            # LUM-1191: a call that may write is about to run.
+            yield _sse_chunk(cid, created, model, {}, None, lumogis={"action_started": True})
+        elif event.type in ("proposal", "reminder") and event.data:
+            # LUM-1212: a card that is ready only after the first chunk, on a chunk of its own.
+            yield _sse_chunk(cid, created, model, {}, None, lumogis={event.type: event.data})
         elif event.type == "cut_off":
             # LUM-1015: the model ended the answer at its length limit.
             finish_reason = "length"
+        elif event.type == "facts" and event.data:
+            # LUM-1222: the facts the answer used (Lumogis Web only), before the finish chunk.
+            yield _sse_chunk(cid, created, model, {}, None, lumogis={"facts": event.data["facts"]})
         elif event.type == "entries" and event.data:
             # LUM-1037: names of entries in the finished answer (a saved Lumogis Web answer
             # only); the last model-side event, so it precedes the finish chunk.
@@ -489,7 +509,7 @@ def _block_before_history(
     ``question_tokens`` but are inside the attachments reserve, so "the question uses the
     response room" holds for its text only; and this estimate does not see tool definitions
     or tool rounds, so on a tools-capable Ollama model a long chat with tool rounds can still
-    lose the block (the default ``llama`` entry has ``tools: false``).
+    lose the block.
     """
     return kept_tokens + question_tokens <= limit
 
@@ -876,6 +896,7 @@ def build_injected_context(
     web: "WebSearchOutcome | None" = None,
     note_pages: bool = False,
     find_asked_files: bool = False,
+    leave_out_kept_local: bool = False,
 ) -> ContextInjectionResult:
     """Retrieve session memory / graph snippets, annotate corpus, trim history.
 
@@ -896,6 +917,11 @@ def build_injected_context(
     model that cannot call ``search_files`` itself (``services/asked_documents``). A question
     that asks for none, or a name that matches none, leaves the turn exactly as it was. Only
     ``/api/v1/chat`` asks for it, and only for a model on this computer.
+
+    ``leave_out_kept_local`` is for Auto going online in a home with no local model: every
+    looked-up piece whose label is in ``KEPT_LOCAL_UNDER_AUTO``, and the saved pages (web
+    text, but which pages is private), is dropped before fitting. Web search results and
+    attachments stay; the router refuses a kept-local attachment.
 
     ``attachments`` (LUM-1017) are the chat's attached files, this turn's first. Their text
     is fitted on its own under a larger share of the budget and put first in the block;
@@ -992,7 +1018,7 @@ def build_injected_context(
             from services import projects as _projects
 
             recall_boundary = _projects.recall_boundary(UserContext(user_id=user_id), None)
-        if note_pages:
+        if note_pages and not leave_out_kept_local:
             from services.tool_result_guard import guard_tool_result
 
             from services import memory as _memory
@@ -1046,7 +1072,7 @@ def build_injected_context(
         if a.index_path and att_status.get(a.id) in ("whole", "partial")
     }
     asked = []
-    if find_asked_files and not skip_retrieval:
+    if find_asked_files and not skip_retrieval and not leave_out_kept_local:
         from services import asked_documents
 
         asked = asked_documents.find_asked(
@@ -1142,6 +1168,20 @@ def build_injected_context(
                 fragments_plain.append(frag_line)
                 origin_hints.append(None)
                 labels.append(DataClass.memory.value)
+
+    if leave_out_kept_local:
+        # A label list that does not match the fragments drops everything looked up.
+        matched = len(labels) == len(fragments_plain)
+        keep = [
+            matched and labels[i] not in KEPT_LOCAL_UNDER_AUTO for i in range(len(fragments_plain))
+        ]
+        docs = list(zip(doc_hits_used, keep[n_session : n_session + n_doc]))
+        doc_hits_used = [hit for hit, ok in docs if ok]
+        point_ids.difference_update(hit.point_id for hit, ok in docs if not ok)
+        n_session, n_doc = sum(keep[:n_session]), len(doc_hits_used)
+        fragments_plain = [f for f, ok in zip(fragments_plain, keep) if ok]
+        origin_hints = [h for h, ok in zip(origin_hints, keep) if ok]
+        labels = [label for label, ok in zip(labels, keep) if ok]
 
     # Web text of every origin goes in one bundle: the search results first, then the saved
     # pages, so fitting (which drops from the tail) keeps the search results.
@@ -1436,6 +1476,8 @@ def chat_completions(body: ChatCompletionsRequest, request: Request) -> Any:
     from services.privacy_mode import blocks_remote_models
     from services.privacy_mode import resolve_model_for_request
 
+    from services import routing
+
     if not body.messages:
         if body.stream:
             return StreamingResponse(
@@ -1460,6 +1502,16 @@ def chat_completions(body: ChatCompletionsRequest, request: Request) -> Any:
     user_id = get_user(request).user_id
     blocks_remote = blocks_remote_models(user_id)
 
+    def unavailable(model: str) -> HTTPException:
+        return HTTPException(
+            status_code=404,
+            detail=f"Model '{model}' is not available. "
+            "Enable it in Settings and provide an API key, or choose another model.",
+        )
+
+    if routing.refused_model_name(body.model):
+        raise unavailable(body.model)
+
     try:
         effective_model, privacy_meta = resolve_model_for_request(body.model, user_id)
     except PrivacyModeBlocked:
@@ -1470,11 +1522,7 @@ def chat_completions(body: ChatCompletionsRequest, request: Request) -> Any:
         user_id=user_id,
         _privacy_blocks_remote=blocks_remote,
     ):
-        raise HTTPException(
-            status_code=404,
-            detail=f"Model '{effective_model}' is not available. "
-            "Enable it in Settings and provide an API key, or choose another model.",
-        )
+        raise unavailable(effective_model)
 
     last = body.messages[-1]
     question = _content_to_str(last.content)

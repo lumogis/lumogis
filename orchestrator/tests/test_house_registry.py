@@ -14,6 +14,7 @@ from services.house import names
 from services.house import registry
 from services.house.connection import HomeAssistantConnection
 from websockets.datastructures import Headers
+from websockets.exceptions import ConnectionClosed
 from websockets.http11 import Response
 from websockets.sync.server import serve
 
@@ -56,8 +57,11 @@ class FakeSocket:
             ws.send(json.dumps({"type": "auth_invalid", "message": "Invalid password"}))
             return
         ws.send(json.dumps({"type": "auth_ok"}))
-        for _ in range(3):
-            msg = json.loads(ws.recv())
+        while True:  # until the client closes
+            try:
+                msg = json.loads(ws.recv())
+            except ConnectionClosed:
+                return
             self.frames.append(msg)
             time.sleep(self.delay)
             ws.send(json.dumps({"id": msg["id"], "type": "event", "event": {}}))  # noise first
@@ -221,6 +225,24 @@ def test_area_for_name_exact_loose_ambiguous_and_folded():
     assert registry.area_for_name(None, "kitchen") is None
 
 
+def test_aliases_and_entity_flags_are_read_and_may_be_missing():
+    areas = [{"area_id": "a", "name": "Living Room", "aliases": ["Lounge"]}]
+    entities = {
+        "entities": [
+            {"ei": "switch.hidden", "hb": True},
+            {"ei": "switch.child_lock", "ec": 0},
+            {"ei": "sensor.battery", "ec": 1},
+            {"ei": "light.plain"},
+        ]
+    }
+    reg = registry._build(areas, [], entities)
+    assert reg.area_aliases == {"a": ("Lounge",)}
+    assert reg.skip == {"switch.hidden", "switch.child_lock"}
+    assert reg.diagnostic == {"sensor.battery"}
+    bare = registry._build([{"area_id": "a", "name": "Hall"}], None, {"entities": []})
+    assert bare.area_aliases == {} and bare.skip == bare.diagnostic == frozenset()
+
+
 def test_in_area_never_treats_no_known_area_as_a_match():
     reg = registry.Registry("full", {"k": "Kitchen"}, {"light.a": "k"})
     refs = [
@@ -299,3 +321,34 @@ def test_an_identity_registry_with_a_part_refused_never_names_an_area(server, vo
 def test_the_display_list_tells_which_integration_made_an_entity(server, voice_house):
     reg = registry.load(server(voice_house))
     assert reg.entity_platform["sensor.kitchen_speaker"] == "voxprint"
+
+
+ASSISTANTS = {
+    "pipelines": [{"id": "p1", "name": "Home", "stt_engine": "stt.whisper", "stt_language": "en"}],
+    "preferred_pipeline": "p1",
+}
+
+
+def _assistants(fake, conn):
+    return registry.load_assistants(conn, deadline=time.monotonic() + 3)
+
+
+def test_the_assistants_are_read_with_the_preferred_one(server):
+    fake = FakeSocket()
+    fake.results["assist_pipeline/pipeline/list"] = ASSISTANTS
+    assert _assistants(fake, server(fake)) == (ASSISTANTS["pipelines"], "p1")
+    assert [f["type"] for f in fake.frames[1:]] == ["assist_pipeline/pipeline/list"]
+
+
+@pytest.mark.parametrize("kind", ["command", "auth"])
+def test_refused_assistants_are_not_readable(server, kind):
+    fake = FakeSocket(refuse={"assist_pipeline/pipeline/list"}, auth_ok=kind != "auth")
+    fake.results["assist_pipeline/pipeline/list"] = ASSISTANTS
+    assert _assistants(fake, server(fake)) is None
+
+
+@pytest.mark.parametrize("result", [None, [], {"pipelines": "x"}, {"preferred_pipeline": "p1"}])
+def test_assistants_of_a_wrong_shape_are_not_readable(server, result):
+    fake = FakeSocket()
+    fake.results["assist_pipeline/pipeline/list"] = result
+    assert _assistants(fake, server(fake)) is None

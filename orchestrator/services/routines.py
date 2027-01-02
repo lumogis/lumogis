@@ -336,8 +336,8 @@ def _run_weekly_review(*, user_id: str) -> str:
 
     # Optional LLM prose summary. Plan llm_provider_keys_per_user_migration
     # Pass 2.10: thread user_id so future operators who switch this routine
-    # to a cloud model resolve the key per-user. ``llama`` (the current
-    # default) has no api_key_env so user_id is a no-op semantically.
+    # to a cloud model resolve the key per-user. The current
+    # default has no api_key_env so user_id is a no-op semantically.
     prose = ""
     try:
         from services.connector_credentials import ConnectorNotConfigured

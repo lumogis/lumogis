@@ -153,4 +153,23 @@ describe("RecipientInput", () => {
 
     expect(await screen.findByText("james@example.com")).toBeTruthy();
   });
+
+  it("hides an open list while disabled", async () => {
+    const field = (disabled: boolean) => (
+      <RecipientInput
+        suggest={suggestBoth}
+        value="ja"
+        onChange={() => {}}
+        label="To"
+        placeholder="To"
+        disabled={disabled}
+      />
+    );
+    const { rerender } = render(field(false));
+    expect(await screen.findByRole("listbox")).toBeTruthy();
+
+    rerender(field(true));
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(screen.getByLabelText("To")).toBeDisabled();
+  });
 });

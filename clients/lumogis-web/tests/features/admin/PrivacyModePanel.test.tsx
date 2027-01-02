@@ -190,7 +190,7 @@ describe("PrivacyModePanel", () => {
     expect(screen.getByRole("radio", { name: /^Local AI \+ online lookups/ })).toBeInTheDocument();
     expect(screen.getByRole("radio", { name: /^Online AI allowed/ })).toBeInTheDocument();
     expect(screen.getByText("Nothing you ask leaves this computer.")).toBeInTheDocument();
-    expect(screen.getByText(/such as web search when an admin turns it on/)).toBeInTheDocument();
+    expect(screen.getByText(/such as web search when an admin turns it on, price checks you ask for in chat/)).toBeInTheDocument();
     expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(/lock/i);
     expect(document.body.textContent).not.toMatch(/local_only|allow_lookups|allow_cloud/);

@@ -158,6 +158,9 @@ jobs:
       - name: LUM-1058 — backup refuses on a wrong data folder marker
         run: make test-backup-marks
 
+      - name: LUM-1226 — the scheduled backup runs and reports a failure
+        run: make test-backup-schedule
+
       - name: LUM-999 — restore refuses while FalkorDB runs
         run: make test-backup-restore-falkordb
 

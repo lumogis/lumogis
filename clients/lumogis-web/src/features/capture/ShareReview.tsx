@@ -6,7 +6,7 @@
 // Another website can open the same addresses, and a note is something chat reads.
 
 import { useEffect, useMemo, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 
 import { PageSection } from "../../components/page/PageSection";
 import { Button } from "../../components/ui/button";
@@ -61,7 +61,12 @@ export function ShareReview({ ownerId }: { ownerId: string }): JSX.Element | nul
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const shareId = searchParams.get("share");
-  const seed = useMemo(() => shareSeed(searchParams), [searchParams]);
+  const { hash } = useLocation();
+  // The browser button puts its words behind the `#`, which browsers never send to a server.
+  const seed = useMemo(
+    () => shareSeed(new URLSearchParams(hash.slice(1))) ?? shareSeed(searchParams),
+    [hash, searchParams],
+  );
   const [shares, setShares] = useState<WaitingShare[]>([]);
   const [busy, setBusy] = useState(false);
 
@@ -105,7 +110,19 @@ export function ShareReview({ ownerId }: { ownerId: string }): JSX.Element | nul
   };
   const save = (id: string): Promise<void> =>
     act(async () => {
-      await saveShare(id, ownerId);
+      const outcome = await saveShare(id, ownerId);
+      if (outcome === "no_room") {
+        notifyInfo(
+          "There's no room for these photos on this device right now. They stay here. Let waiting notes upload, or remove some photos or recordings, then save again. This includes notes from other people who use this device.",
+        );
+        return;
+      }
+      if (outcome === "gone") {
+        notifyInfo("This isn't on this device any more. Share it again.");
+        setShares((all) => all.filter((s) => s.id !== id));
+        if (id === shareId) navigate("/capture", { replace: true });
+        return;
+      }
       navigate(`/capture/device/${encodeURIComponent(id)}`, { replace: true });
     });
   const discard = (id: string): Promise<void> =>

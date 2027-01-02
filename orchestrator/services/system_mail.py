@@ -36,6 +36,7 @@ from typing import Any
 from actions.audit import write_audit
 from connectors.registry import SYSTEM_SMTP
 from models.actions import AuditEntry
+from services.imap_source_url import normalize_imap_host
 
 import config
 from services import credential_tiers as cts
@@ -110,12 +111,22 @@ def _parse_dt(value: Any) -> datetime | None:
         return None
 
 
+def server_name(host: str) -> str:
+    """The name to look up, or '' for one that is not valid.
+
+    The system's older name rule turns faß.de into fass.de, another domain. A plain name
+    stays as typed, so that saving it again keeps the test stamp.
+    """
+    host = host.strip()
+    return host if host.isascii() else normalize_imap_host(host) or ""
+
+
 def load_config() -> SystemSmtpConfig | None:
     """Decrypt the ``system_smtp`` payload, or ``None`` when unconfigured."""
     payload = cts.system_get_payload(SYSTEM_SMTP)
     if not payload:
         return None
-    host = str(payload.get("host") or "").strip()
+    host = server_name(str(payload.get("host") or ""))
     from_addr = str(payload.get("from_addr") or "").strip()
     if not host or not from_addr:
         return None

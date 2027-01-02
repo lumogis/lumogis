@@ -46,6 +46,7 @@ import logging
 import time
 from dataclasses import dataclass
 
+from connectors.registry import CALENDAR
 from connectors.registry import IMAP
 from connectors.registry import OPERATOR_MANAGED_CONNECTORS
 from connectors.registry import PAPERLESS
@@ -237,8 +238,9 @@ _PROBES = {
 #: `imap` is multi-instance and a connector-level path has nowhere to put a
 #: mailbox id; `POST /me/email-sources/test` does it properly (pre-save, folder
 #: detection, INBOX count). `smtp` is likewise multi-instance and is live-tested
-#: by the SMTP opt-in's pre-save connect test (LUM-650).
-_TESTED_ELSEWHERE = frozenset({IMAP, SMTP})
+#: by the SMTP opt-in's pre-save connect test (LUM-650). `calendar` is checked
+#: on Settings, Calendar before it is saved.
+_TESTED_ELSEWHERE = frozenset({IMAP, SMTP, CALENDAR})
 
 
 def probe(connector: str, user_id: str) -> ProbeOutcome:

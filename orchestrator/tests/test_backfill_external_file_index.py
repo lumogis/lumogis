@@ -66,8 +66,10 @@ def _att(path, filename="invoice.pdf", user_id="alice"):
     }
 
 
-def _ext(path, external_id="42", user_id="alice"):
+def _ext(path, external_id="42", user_id="alice", kind="paperless", subject=None):
     return {
+        "external_kind": kind,
+        "subject": subject,
         "user_id": user_id,
         "logical_path": path,
         "file_hash": "h",
@@ -198,6 +200,47 @@ def test_a_paperless_document_never_backfills_as_a_bare_number(wire):
 
     assert not written[0]["display_name"].isdigit()
     assert "42" in written[0]["display_name"]
+
+
+def _mail(subject):
+    return _ext("paperless://s/documents/7:42", external_id="7:42", kind="email", subject=subject)
+
+
+def test_a_mail_is_named_by_its_subject(wire):
+    store = _Store(external=[_mail("Your payslip for March.pdf")])
+    written = wire(store)
+
+    backfill.run(dry_run=False)
+
+    assert written[0]["display_name"] == "Your payslip for March.pdf"
+    assert written[0]["file_type"] == ""  # a subject has no extension, whatever dots it holds
+
+
+def test_a_mail_without_a_known_subject_keeps_the_placeholder(wire):
+    """mail_text_repair names only rows that hold exactly this placeholder."""
+    store = _Store(external=[_mail(None)])
+    written = wire(store)
+
+    backfill.run(dry_run=False)
+
+    assert written[0]["display_name"] == "Paperless document 7:42"
+    assert written[0]["file_type"] == ""
+
+
+def test_the_subject_is_looked_up_as_migration_128_does(wire):
+    store = _Store()
+    wire(store)
+
+    backfill.run(dry_run=True)
+
+    sql = next(q for q in store.queries if "external_documents" in q)
+    for part in (
+        "s.user_id = d.user_id",
+        "s.url = 'imap://' || d.source_id::text || '/' || replace(d.external_id, ':', '/')",
+        "s.published_from IS NULL",
+        "NOT s.sender_hidden",
+    ):
+        assert part in sql, part
 
 
 def test_paperless_rows_are_marked_as_ocr(wire):

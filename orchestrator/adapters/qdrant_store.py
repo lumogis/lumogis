@@ -26,6 +26,7 @@ from qdrant_client.models import FusionQuery
 from qdrant_client.models import KeywordIndexParams
 from qdrant_client.models import KeywordIndexType
 from qdrant_client.models import MatchAny
+from qdrant_client.models import MatchText
 from qdrant_client.models import MatchValue
 from qdrant_client.models import Modifier
 from qdrant_client.models import PayloadSchemaType
@@ -489,6 +490,32 @@ class QdrantStore:
             if offset is None:
                 break
         return points
+
+    def find_text(self, collection: str, needles: list[str], *, filter: dict) -> list[dict]:
+        """The payloads of all points that pass ``filter`` and whose ``text`` holds a needle.
+
+        ``documents.text`` has no text index, so a needle is a substring and its case counts.
+        Adding an index would turn it into a word match. Not part of the VectorStore
+        Protocol: a store without it fails the caller, which is right.
+        """
+        holds_one = Filter(
+            should=[FieldCondition(key="text", match=MatchText(text=n)) for n in needles]
+        )
+        query = Filter(must=[self._build_filter(filter), holds_one])
+        payloads: list[dict] = []
+        offset = None
+        while True:
+            batch, offset = self._client.scroll(
+                collection_name=collection,
+                scroll_filter=query,
+                offset=offset,
+                limit=1000,
+                with_payload=True,
+                with_vectors=False,
+            )
+            payloads += [dict(pt.payload or {}) for pt in batch]
+            if offset is None:
+                return payloads
 
     def iter_points(
         self,

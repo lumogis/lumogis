@@ -24,6 +24,10 @@ export const NOTIFICATION_ALLOWED_PATHS = [
   "/settings/notifications",
   // LUM-648: needs-you / morning-brief pushes deep-link to the email surface.
   "/email",
+  // LUM-1143: a reminder that rang.
+  "/reminders",
+  // LUM-950: the morning message.
+  "/today",
   // LUM-1038: the Monday "what went online" push opens that page, in the weeks it counted.
   "/settings/online",
   // A speaker's messages: the member's own page, and the admin's Home Assistant page.

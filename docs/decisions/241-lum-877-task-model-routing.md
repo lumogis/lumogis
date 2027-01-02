@@ -7,7 +7,7 @@
 **Merges:** the LUM-230 and LUM-877 task model routing records
 **Linear:** LUM-877 (build), LUM-230 (evaluation parent)
 **Builds on:** ADR 147 (`147-lum-194-cloud-llm-privacy-mode.md`, privacy mode gate), ADR 174 (`174-email-imap-signal-source.md`, email content stays on the box), ADR 151 (temporal validity and the judge pin), ADR 148 (LLM circuit breaker)
-**Amended by:** ADR 435 (background tasks default to the home's standard local model instead of always `llama`)
+**Amended by:** ADR 435 (background tasks default to the home's standard local model instead of always `llama`), ADR 459 (without a standard model, a task that changes nothing uses the household's own local default, else it is skipped; the temporal judge pin moves to Gemma and is still not measured)
 **Amends:** ADR 026 (`026-llm-provider-keys-per-user.md`): its background boot check now covers every task that runs without a user
 
 ## Context

@@ -704,6 +704,48 @@ def test_system_mail_host_policy_allows_lan_but_never_link_local(
         assert resp.json()["detail"]["code"] == "host_not_allowed"
 
 
+@pytest.mark.parametrize(
+    ("typed", "stored"),
+    [
+        ("Faß.example", "xn--fa-hia.example"),
+        ("SMTP.Example.com", "SMTP.Example.com"),
+        ("ß..example", None),
+    ],
+)
+def test_a_relay_name_is_stored_as_the_server_it_names(store, mail_env, typed, stored) -> None:
+    """The system's older name rule would turn faß into fass, another domain."""
+    admin = _seed_admin(store)
+    hdr = {
+        "Authorization": f"Bearer {_mint_jwt(admin, 'admin')}",
+        "Origin": "https://home.example.com",
+    }
+    body = {
+        "host": typed,
+        "port": 587,
+        "username": "lumogis@example.com",
+        "password": "relay-secret",
+        "from_addr": "lumogis@example.com",
+    }
+    with _client() as client:
+        resp = client.put("/api/v1/admin/system-mail", json=body, headers=hdr)
+        if stored is None:
+            assert resp.status_code == 422
+            assert resp.json()["detail"]["code"] == "host_not_allowed"
+        else:
+            assert resp.status_code == 200, resp.text
+            assert resp.json()["host"] == stored
+
+
+@pytest.mark.parametrize(
+    ("saved", "used"), [("Faß.example", "xn--fa-hia.example"), ("ß..example", None)]
+)
+def test_a_relay_saved_earlier_is_reached_by_its_own_name(monkeypatch, saved, used) -> None:
+    payload = {"host": saved, "from_addr": "lumogis@example.com", "password": "x"}
+    monkeypatch.setattr(system_mail.cts, "system_get_payload", lambda connector: payload)
+    cfg = system_mail.load_config()
+    assert (cfg and cfg.host) == used
+
+
 def test_email_reset_is_off_when_auth_is_disabled(
     store, mail_env, monkeypatch: pytest.MonkeyPatch
 ) -> None:

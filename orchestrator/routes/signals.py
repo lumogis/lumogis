@@ -539,14 +539,16 @@ def add_or_preview_source(
     feed_url = detection["feed_url"] or body.url
     source_type = detection["source_type"]
     extraction_method = "feedparser" if source_type == "rss" else "trafilatura"
+    # From the reads just made of the stored address, never from the request.
+    at_home = detection["at_home"]
 
     try:
         ms = config.get_metadata_store()
         ms.execute(
             "INSERT INTO sources "
             "(id, user_id, name, source_type, url, category, active, poll_interval, "
-            "extraction_method, css_selector_override) "
-            "VALUES (%s, %s, %s, %s, %s, %s, TRUE, %s, %s, NULL)",
+            "extraction_method, css_selector_override, at_home) "
+            "VALUES (%s, %s, %s, %s, %s, %s, TRUE, %s, %s, NULL, %s)",
             (
                 source_id,
                 user.user_id,
@@ -556,6 +558,7 @@ def add_or_preview_source(
                 body.category or "general",
                 body.poll_interval or 3600,
                 extraction_method,
+                at_home,
             ),
         )
     except Exception as exc:
@@ -576,6 +579,7 @@ def add_or_preview_source(
         last_signal_at=None,
         poll_cursor=None,
         user_id=user.user_id,
+        at_home=at_home,
     )
 
     try:
@@ -921,17 +925,22 @@ def set_email_smtp(
         # LUM-914 (DATA-002): same address policy as the admin relay, before the
         # connect-test below can be used to probe internal addresses. Fixed code
         # only: the reason names resolved addresses' ranges.
+        # One spelling for the check, the test and the stored row: the system's older
+        # name rule turns faß.de into fass.de, another domain.
+        smtp_host = normalize_imap_host(body.smtp_host)
         try:
-            validate_outbound_host(body.smtp_host)
+            if smtp_host is None:
+                raise ValueError("not a valid hostname")
+            validate_outbound_host(smtp_host)
         except ValueError as exc:
             _log.warning("email.smtp.host_refused source=%s reason=%s", source_id, exc)
             raise HTTPException(
                 status_code=422,
                 detail={"error": "smtp_host_not_allowed", "code": "smtp_host_not_allowed"},
             ) from exc
-        payload["smtp_host"] = body.smtp_host
+        payload["smtp_host"] = smtp_host
         payload["smtp_port"] = int(body.smtp_port)
-        host, port = body.smtp_host, int(body.smtp_port)
+        host, port = smtp_host, int(body.smtp_port)
     else:
         host, port = provider.smtp_host, provider.smtp_port
 
@@ -1266,6 +1275,7 @@ def get_email_organize(
         (source_id,),
     )
     from services import email_organize
+    from services import task_models
 
     label_on = bool((row or {}).get("organize_label_enabled"))
     folder_on = bool((row or {}).get("organize_folder_enabled"))
@@ -1278,6 +1288,9 @@ def get_email_organize(
         else [],
         "old_folder_mails": email_organize.old_folder_mails(user.user_id, source_id),
         "old_folder_moving": (row or {}).get("organize_rehome_after") is not None,
+        # Sorting runs on a model on this computer only.
+        "no_model": task_models.resolve_on_box_model("email_classify", user_id=user.user_id)
+        is None,
     }
 
 
@@ -2016,6 +2029,10 @@ def delete_source(
 ):
     """Remove one of the caller's sources. Owner-scoped (404, no-oracle).
 
+    **A calendar (``source_type == 'caldav'``) is removed with its appointments** and their
+    shared copies, and its own login. A coming appointment that another calendar of the
+    member holds too goes to that one with its shared copy. What follows is about the other types.
+
     **Retention decision (LUM-701):** ingested signals are NOT deleted. They
     remain as a historical record — ``signals.source_id`` is a plain TEXT
     column with no FK to ``sources`` (migration 013), and each signal already
@@ -2056,6 +2073,7 @@ def delete_source(
         raise HTTPException(status_code=404, detail={"code": "source_not_found"})
 
     is_imap = row["source_type"] == "imap"
+    is_calendar = row["source_type"] == "caldav"
 
     # LUM-837: unscheduling is for EVERY source type, not just mailboxes. This
     # call used to sit inside the `is_imap` branch below — its only call site in
@@ -2115,6 +2133,11 @@ def delete_source(
             # Before the row goes: both ledgers cascade on `sources(id)`. When the
             # documents cannot even be listed, the source stays.
             _, failed = purge_source_documents(user_id=user.user_id, source_id=source_id)
+            if is_calendar:
+                from services import calendar_events
+
+                _hand_over_events(source_id, user.user_id)
+                calendar_events.forget_source(user.user_id, source_id)
             with ms.transaction():
                 deleted = ms.fetch_one(
                     "DELETE FROM sources WHERE id::text = %s AND user_id = %s RETURNING id",
@@ -2163,6 +2186,9 @@ def delete_source(
     finally:
         end_delete(source_id)
 
+    if is_calendar:
+        _finish_calendar_removal(source_id, user.user_id)
+
     if is_imap:
         from connectors.registry import IMAP
         from connectors.registry import SMTP
@@ -2184,6 +2210,50 @@ def delete_source(
                 )
 
     return {"status": "deleted", "source_id": source_id}
+
+
+def _hand_over_events(source_id: str, user_id: str) -> None:
+    """Best effort: what is not handed over is removed, and read again by the others."""
+    from services import calendar_events
+    from services import calendars
+
+    try:
+        others = {
+            other.id: calendars.reader_for(other)
+            for other in calendars.active_sources(user_id)
+            if other.id != source_id
+        }
+        calendar_events.hand_over(user_id, source_id, others)
+    except Exception as exc:  # noqa: BLE001
+        _log.warning(
+            "delete_source: hand-over failed source_id=%s type=%s", source_id, type(exc).__name__
+        )
+
+
+def _finish_calendar_removal(source_id: str, user_id: str) -> None:
+    """What follows the deleted row of a calendar. Each step is best effort."""
+    from services import calendar_events
+    from services import calendars
+
+    def attempt(step: str, fn) -> None:
+        try:
+            fn()
+        except Exception as exc:  # noqa: BLE001 - the calendar is already gone
+            _log.warning(
+                "delete_source: %s failed source_id=%s type=%s", step, source_id, type(exc).__name__
+            )
+
+    def read_the_others() -> None:
+        from signals.feed_monitor import enqueue_sync_now
+
+        for other in calendars.active_sources(user_id):
+            enqueue_sync_now(other.id, user_id)
+
+    # Again, for what a read that was running wrote before the row went.
+    attempt("second event pass", lambda: calendar_events.forget_source(user_id, source_id))
+    # Only its own login: the old single ``caldav`` login may serve other calendars.
+    attempt("credential cleanup", lambda: calendars.forget_login(user_id, source_id))
+    attempt("read of other calendars", read_the_others)
 
 
 # ---------------------------------------------------------------------------

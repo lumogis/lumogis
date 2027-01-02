@@ -150,3 +150,25 @@ def test_locked_up(model, prompt_tokens):
     calls, answer = _ask(model, "Did I lock up?", prompt_tokens)
     assert calls and calls[0][0] == "house_state", calls
     assert re.search(r"front door", answer, re.I) and re.search(r"\blocked\b", answer, re.I), answer
+
+
+def test_window_in_a_room(model, prompt_tokens, monkeypatch):
+    room = json.dumps(
+        {
+            "things": [
+                "Right sash (window, Living Room): open since 14:02",
+                "Left sash (window, Living Room): closed since 09:15",
+            ],
+            "not_found": [],
+            "not_read": [],
+            "time_zone": "Asia/Kolkata",
+        },
+        separators=(",", ":"),
+    )
+    monkeypatch.setattr(house, "render_state", lambda _result: room)
+    calls, answer = _ask(model, "Is a window open in the living room?", prompt_tokens)
+    assert calls and calls[0][0] == "house_state", calls
+    args = calls[0][1]  # the answer is fixed, so the room has to be right in the call itself
+    asked = [args.get("room"), *(args.get("things") or [])]
+    assert re.search(r"living|lounge", " ".join(str(a) for a in asked if a), re.I), calls
+    assert re.search(r"right sash|\byes\b|open", answer, re.I), answer

@@ -50,8 +50,14 @@ import { hasTwoUserCreds, loginAs, memberCreds, twoUserCredsSkipMessage } from "
 
 const EXPECT_ADMIN = process.env.LUMOGIS_E2E_EXPECT_ADMIN === "1";
 const withData = new Set(["/approvals", "/entities", "/documents", "/capture"]);
+const partsOf: Record<string, readonly string[]> = { "/today": ["Appointments", "Reminders", "Email", "House", "New this week"] };
 const mainRoutes = (routes: readonly string[]): Visit[] =>
-  routes.map((url) => ({ url, data: withData.has(url), search: url === "/search" ? "phone" : undefined }));
+  routes.map((url) => ({
+    url,
+    data: withData.has(url),
+    parts: partsOf[url],
+    search: url === "/search" ? "phone" : undefined,
+  }));
 
 /** LUM-1081: choose the Dark theme the way a member does (the stored key `initTheme()` reads). */
 async function chooseDark(page: Page): Promise<void> {

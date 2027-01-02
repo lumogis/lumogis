@@ -161,8 +161,8 @@ def _legacy_models(client, monkeypatch) -> bool:
 def _api_chat(client, monkeypatch) -> bool:
     resp, seen = _chat(client, "/api/v1/chat/completions", monkeypatch)
     assert resp.status_code == 200, resp.text
-    assert seen in (["claude"], ["llama"]), seen
-    if seen == ["llama"]:
+    assert seen in (["claude"], ["gemma-standard"]), seen
+    if seen == ["gemma-standard"]:
         assert resp.json()["lumogis"]["privacy"]["fallback_applied"] is True
     return seen == ["claude"]
 
@@ -170,8 +170,8 @@ def _api_chat(client, monkeypatch) -> bool:
 def _legacy_chat(client, monkeypatch) -> bool:
     resp, seen = _chat(client, "/v1/chat/completions", monkeypatch)
     assert resp.status_code == 200, resp.text
-    assert seen in (["claude"], ["llama"]), seen
-    if seen == ["llama"]:
+    assert seen in (["claude"], ["gemma-standard"]), seen
+    if seen == ["gemma-standard"]:
         assert resp.json()["lumogis"]["privacy"]["fallback_applied"] is True
     return seen == ["claude"]
 
@@ -197,7 +197,7 @@ def _followups(client, monkeypatch) -> bool:
     effective, _provider_obj, _local, outcome, _exc = chat_followups._check_model("claude", "alice")
     if effective == "claude" and outcome is None:
         return True
-    assert outcome in ("privacy_blocked", "model_disabled") or effective == "llama", (
+    assert outcome in ("privacy_blocked", "model_disabled") or effective == "gemma-standard", (
         effective,
         outcome,
     )

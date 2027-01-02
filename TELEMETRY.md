@@ -39,10 +39,13 @@ the new `docker-compose.yml`.
 When you configure a cloud LLM provider (Anthropic, OpenAI, etc.)
 and use cloud routing:
 - A question goes to an online model when you pick it, or when Auto finds a chat
-  too long for the model at home and the privacy level allows it
+  too long for the model at home, or finds no model at home, and the privacy
+  level allows it
 - The model gets the question, the chat so far, your personal instructions, the
-  passages Lumogis picked, any attached files or pictures, and what the model
-  looks up in your files, memory and connected home while it answers
+  facts Lumogis keeps about you and facts other members shared with the
+  household, the passages Lumogis picked, any attached files or pictures, and
+  what the model looks up in your files, memory and connected home while it
+  answers
 - An admin can also give an online model background work, such as feed summaries
   or finding how the people and places in what you add are connected; it then
   gets the text for that work
@@ -58,6 +61,7 @@ and use cloud routing:
 
   A member can choose a stricter level for themselves, never a looser one. The levels do not cover connections an admin sets up (mailbox, Paperless, feeds, phone notifications, backup, remote access), the update check, model downloads and the home address, or what Lumogis may do on its own.
 - A member's personal instructions (Settings → How Lumogis answers you) are part of the system prompt of every chat of that member, so they go to an online model along with the message when you pick one and the privacy level allows it. They are not sent anywhere else, and nothing new is contacted.
+- The facts Lumogis keeps about a member, and facts other members shared with the household, go with a chat to whichever model answers it, also an online one, unless the member switches off using facts. Nothing new is contacted.
 - Files and photos attached in a chat, including those attached earlier in the same chat, go to an online model when you pick one for that chat and the privacy level allows it; photos are sent as resized copies without location or camera data.
 
 When speech-to-text is on (it is in an install from the Release files):
@@ -106,28 +110,38 @@ none of your data. The file is fetched again after an update.
 
 When web search is on (an admin turned it on in **Settings → Web search**; it is off by default):
 - A member who turns on **Search the web** in a chat sends a few search words from this home's internet address, through a search service that runs on this computer (SearXNG), to Brave and Mojeek. Nothing else is sent: not the message, the chat, an answer, your documents or your memory. Members can search only while their privacy level is above **Local only**. A question sent with names and numbers hidden never searches.
+- A member who switches on **Deep research** for a question sends search words that the model on this computer wrote from that question, to Brave and Mojeek as above and also to **Wikipedia** (`<language>.wikipedia.org`, directly from Core; only deep research asks it), and Lumogis opens some of the pages found, so those sites see this home's internet address. Documents, notes, mail, memory and earlier chats are never sent. The words, the addresses and the page texts are not logged; the activity record notes each search without the words.
 - A model on this computer writes the search words from the one message the member sends that time (a tapped suggested question never searches). A fixed check refuses words that look like an e-mail address, a run of six or more digits, an IBAN or a link with a password. It does not catch names, street addresses, postcodes, number plates or dates written with `/`, so the claim is "a short query", not "nothing personal".
 - Lumogis does not log the search words and does not write them to the activity record. The words are sent in the body of the request, so they are not in an address. The search service's own access log is switched off and its container logs are capped at 2 MB. The answer shows the words that were sent, and so does a chat shared with the household.
 - Started with the network cut, the search service logged no connection attempt before its first search (its log, not a packet capture). If it ever contacts an engine on its own, that carries nothing a member asked.
 - Turn it off in **Settings → Web search** and nothing is contacted. `make verify-no-telemetry` checks `orchestrator/` only, not this service.
 
 When an admin connects Home Assistant or Frigate (**Settings → Apps → Home Assistant**; nothing is connected by default):
-- Lumogis reads your own Home Assistant and Frigate on your home network, only when a member asks a question about the home. Nothing is sent to anyone else. Nothing read is copied or kept.
+- Lumogis reads your own Home Assistant and Frigate on your home network. It reads the house when a member asks about it, opens **Today**, **Lists** or an answer that shows a camera, or links a speaker, when an admin opens the Home Assistant page, and once a day for the morning message. Nothing read is sent to anyone outside your home, or copied or kept, apart from what is listed next.
+- A browser notification of the morning message can name things in the house; it goes through your browser maker's push service.
+- If **Talk** is switched to use Home Assistant's speech recognition, the recordings go to your own Home Assistant. Shared lists and saved automations are written to it.
+- An answer that mentions a camera keeps, for up to four events each time it looked at the house, Frigate's id of the event, the one line saying what the camera saw, the event's start time and whether it was a person. Its picture is read from Frigate each time the answer is opened and first comes on screen, passed to the member's browser and not stored. No model looks at it. When the answer came from an online model the member picked, the page shows a link to Frigate instead and asks for no picture; when Auto went online there is neither.
 - If you use Lumogis at a Home Assistant speaker, Lumogis also writes to your own Home Assistant on your network (an ordinary device's service call, or an announcement on the speaker), only at a speaker's request after Lumogis's own checks, or when a member approves it or asks for it to be read aloud. Home Assistant sends sentences to Lumogis, not the other way round. No new outside host is contacted.
 - If a member picks a named online model themselves, and the household privacy level is **Online AI allowed**, the answer's source text goes to that model like any other answer. Under **Auto** it stays on this computer.
 - Remove the connection and nothing is contacted. `make verify-no-telemetry` checks `orchestrator/` only.
+
+When a member uses the browser extension (**Settings → Lumogis in your browser**; nothing is installed by default):
+- The extension talks to your own Lumogis and to the sites the member allows, and to nothing else. It has no analytics.
+- The search words go to the chosen site from the member's own browser, with whatever account is signed in there. Lumogis opens up to 12 offers of that site in that browser.
+- Each offer's text goes to your own Lumogis and is read by the model on your computer, never by an online model. For a search in the panel, Lumogis stores and logs none of it. This holds at every privacy level, **Local only** included, because the browser is what contacts the site.
+- A price check asked for in a chat needs **Local AI + online lookups** or higher. Lumogis keeps that search for about a day, and the offers' titles, prices and links become part of the chat, so they go to whichever model answers later messages in it, also an online one.
 
 When a member saves a link in a note and their privacy level allows online lookups, Lumogis reads that page: it contacts the page's own site from this home's internet address and asks for the page at the saved address, with no cookies; the request names the Lumogis version and the project's web address, and carries nothing else about the member. The address is sent as it was saved, so anything in it reaches that site. Lumogis does not open links that look private or one-time (sign-in, confirm, unsubscribe or token links) unless the member presses **Read the page** on that link. It reads at most three links per note, only pages on the public internet on the standard web ports, and ignores any proxy setting (an install that reaches the internet only through a proxy reads no links). At Local only nothing is read, and `LUMOGIS_NOTE_LINK_READS=false` turns link reads off for the whole install. The page's words are kept with the note, found by the notes search and recalled in chat as untrusted outside text (a chat that uses them runs without tools); they are not shared with the household and Lumogis does not learn from them. The setting `LUMOGIS_ALLOW_PRIVATE_OUTBOUND_URLS` does not apply to these links.
 
 When you install or update Lumogis:
 - Docker downloads the Lumogis images from `ghcr.io` and the other images
   (PostgreSQL, Qdrant, Ollama and the speech engine) from Docker Hub and `ghcr.io`.
-- On first start Lumogis asks Ollama to download two local models from Ollama's
-  model registry: the search model (`nomic-embed-text`) and a chat model. The chat
-  model is Gemma 4 12B (`gemma4:12b-it-qat`) on a computer with 32 GB of memory and
-  the graphics card switched on, and a small one (`llama3.2:3b`) otherwise. After
-  that they run offline. An update downloads no other chat model by itself. Leave
-  out the chat model with `OLLAMA_EXTRA_MODELS=` (empty) in `.env`.
+- On first start Lumogis asks Ollama to download local models from Ollama's
+  model registry: the search model (`nomic-embed-text`) and, on a computer with
+  32 GB of memory and the graphics card switched on, a chat model, Gemma 4 12B
+  (`gemma4:12b-it-qat`). Other computers get no chat model. After that they run
+  offline. An update downloads no other chat model by itself. Leave out the chat
+  model with `OLLAMA_EXTRA_MODELS=` (empty) in `.env`.
 
 When an admin opens Lumogis, to see whether there is a newer version (also shown in **Settings → Health and backups**, Software updates):
 - Lumogis asks GitHub (`api.github.com`) for the newest Lumogis release and keeps
@@ -161,10 +175,15 @@ When you turn on the secure address (**Settings → Home address**; off by defau
   again. After that, nothing is contacted while it stays off.
 
 When you connect something yourself (all off until you set them up):
-- A mailbox (IMAP and SMTP), a calendar (CalDAV), Paperless, a news feed or web
-  page, a cloud AI provider, ntfy or browser notifications: Lumogis talks to the
-  server you named (with Paperless, the word-counting file above is the one extra
-  download). Browser notifications go through your browser maker's push service.
+- A mailbox (IMAP and SMTP), Paperless, a news feed or web page, a cloud AI
+  provider, ntfy or browser notifications: Lumogis talks to the server you named
+  (with Paperless, the word-counting file above is the one extra download).
+  Browser notifications go through your browser maker's push service.
+- A calendar (**Settings → Calendar**): when a member checks or adds one, and then
+  every hour, Lumogis contacts the address of their private link or their calendar
+  login's server, for example Google, Proton, Outlook, iCloud or your own Nextcloud.
+  It only reads: the service gets the link or the login, and sees your home's
+  internet address.
 - A calendar server, a news feed or a web page can send Lumogis on to another
   address, for example when it has moved or the feed is kept elsewhere. Lumogis
   then contacts that address too.

@@ -31,6 +31,7 @@
 import { SidebarSlotHarness } from "../../helpers/sidebarSlotHarness";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { focusManager } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { clear } from "idb-keyval";
 import { readFileSync } from "node:fs";
@@ -311,7 +312,18 @@ describe("humaniseChatError", () => {
     expect(humaniseChatError(503, "llm_provider_unavailable")).toMatch(/unavailable/);
     expect(humaniseChatError(400, "last_message_must_be_user")).toMatch(/last message/i);
     expect(humaniseChatError(400, "system_message_position")).toMatch(/System messages/);
-    expect(humaniseChatError(400, "invalid_model:claude-7")).toMatch(/claude-7/);
+    expect(humaniseChatError(400, "invalid_model:claude-7")).toBe(
+      "This chat used a model that is no longer here. Pick another one below.",
+    );
+    expect(humaniseChatError(503, "no_local_model")).toBe(
+      "No AI model can answer yet. An admin can set one up in Settings → AI models. An online AI key alone isn't enough: online AI must also be allowed in Settings → Privacy.",
+    );
+    expect(humaniseChatError(503, "kept_local_needs_local_model")).toBe(
+      "This chat holds something that stays on this computer, and there is no AI model here to read it. Start a new chat, or pick an online model yourself.",
+    );
+    expect(humaniseChatError(503, "local_ai_unreachable")).toBe(
+      "Lumogis can't reach the AI on this computer right now. Try again in a minute, or pick an online model yourself.",
+    );
     expect(humaniseChatError(401, "")).toMatch(/sign in/i);
   });
 });
@@ -342,7 +354,7 @@ describe("ChatPage — render + send", () => {
     const on = () =>
       jsonResponse(200, {
         about_you: "a",
-        answer_style: "",
+        answer_style: "Be brief",
         enabled: true,
         active: true,
         limits: { about_you: 1000, answer_style: 1000 },
@@ -2679,6 +2691,35 @@ describe("ChatPage — versions, fork, export (LUM-1014)", () => {
     expect(core.chatBodies[0]!.replaces_message_id).toBe(savedMessage(1, "user", "").message_id);
   });
 
+  it.each([
+    ["after the confirmation", [{ kind: "tool" as const, label: "Sent an email", write: true, ran: true }]],
+    ["at once", []],
+  ])("Regenerate sends nothing when another question is newest by now (%s)", async (_, steps) => {
+    const user = userEvent.setup();
+    const core = new VersionedCore();
+    core.addChat(CHAT_ID, {
+      messages: [savedMessage(1, "user", "Mail the plumber"), savedMessage(2, "assistant", "Done", { steps })],
+    });
+    renderChat(buildClient({ core }), undefined, { path: `/chat/${CHAT_ID}` });
+    await screen.findByText("Done");
+    // Another device sent a turn this tab has not seen.
+    core.chats.get(CHAT_ID)!.messages.push(
+      savedMessage(3, "user", "Order the parts"),
+      savedMessage(4, "assistant", "Ordered", {
+        steps: [{ kind: "tool", label: "Ordered the parts", write: true, ran: true }],
+      }),
+    );
+
+    await user.click(screen.getByRole("button", { name: "Regenerate" }));
+    if (steps.length > 0) {
+      await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Regenerate" }));
+    }
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(STALE_HISTORY_COPY);
+    expect(await screen.findByText("Ordered")).toBeInTheDocument();
+    expect(core.chatBodies).toHaveLength(0);
+  });
+
   it("Edit of a question whose answer ran a write asks first; Cancel keeps the edit box and its text", async () => {
     const user = userEvent.setup();
     const core = new VersionedCore();
@@ -2770,7 +2811,8 @@ describe("ChatPage — temporary chat (LUM-1014)", () => {
     expect(screen.getByText("First question")).toBeInTheDocument();
     expect(screen.getByText("First answer")).toBeInTheDocument();
     expect(here()).toBe("/chat/temporary");
-    for (const b of bodies) expect(Object.keys(b).sort()).toEqual(["messages", "model", "stream"]);
+    expect(Object.keys(bodies[0]!).sort()).toEqual(["messages", "model", "stream"]);
+    expect(Object.keys(bodies[1]!).sort()).toEqual(["history_from_home", "messages", "model", "stream"]);
     expect(bodies[1]!.messages).toEqual([
       { role: "user", content: "First question" },
       { role: "assistant", content: "First answer" },
@@ -2801,6 +2843,45 @@ describe("ChatPage — temporary chat (LUM-1014)", () => {
     expect(within(bubble).getAllByText(sentence)).toHaveLength(1);
     expect(within(bubble).getByRole("button", { name: "Retry" })).toBeInTheDocument();
     expect(screen.queryByText("Not sent")).not.toBeInTheDocument();
+    // LUM-1191: and no error line repeats it.
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("LUM-1191: Stop while an action runs keeps the turn, says so, and asking again asks first", async () => {
+    const user = userEvent.setup();
+    const started = `data: ${JSON.stringify({
+      choices: [{ index: 0, delta: {}, finish_reason: null }],
+      lumogis: { action_started: true },
+    })}\n\n`;
+    let sends = 0;
+    const { client } = buildClientWithSpy({
+      chat: (init) => {
+        sends += 1;
+        return sseResponse(
+          new ReadableStream<Uint8Array>({
+            start(c) {
+              c.enqueue(new TextEncoder().encode(started));
+              init!.signal!.addEventListener("abort", () => c.error(new DOMException("aborted", "AbortError")));
+            },
+          }),
+        );
+      },
+    });
+    renderChat(client, undefined, { path: "/chat/temporary" });
+    await screen.findByTestId("temporary-chat-banner");
+    await sendText(user, "Turn the light off");
+    // Let the event be read before Stop.
+    await new Promise((r) => setTimeout(r, 30));
+    await user.click(await screen.findByRole("button", { name: /stop/i }));
+
+    const bubble = await screen.findByLabelText(/assistant message/i);
+    await waitFor(() => expect(bubble).toHaveAttribute("data-status", "stopped"));
+    expect(bubble).toHaveTextContent("An action may already have run. Check before you ask again.");
+    expect((screen.getByLabelText(/^message$/i) as HTMLTextAreaElement).value).toBe("");
+
+    await user.click(within(bubble).getByRole("button", { name: "Retry" }));
+    await screen.findByRole("alertdialog");
+    expect(sends).toBe(1);
   });
 
   it("has no paperclip, says attachments are off, and offers no Fork or Pin", async () => {
@@ -3117,6 +3198,104 @@ describe("ChatPage — polish part A (LUM-1047)", () => {
     expect(screen.queryByRole("menuitem", { name: "Share with household" })).toBeNull();
   });
 
+  const LINE = "This chat is archived. Writing in it brings it back.";
+
+  it("Archive from Chat options keeps the chat open with a line, and Bring back removes it", async () => {
+    const user = userEvent.setup();
+    const core = new FakeChatCore();
+    savedChat(core);
+    renderChat(buildClient({ core }), undefined, { path: `/chat/${CHAT_ID}` });
+    await screen.findByText("2400 euros.");
+    expect(screen.queryByText(LINE)).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Chat options" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Archive" }));
+    expect(await screen.findByText(LINE)).toBeInTheDocument();
+    expect(here()).toBe(`/chat/${CHAT_ID}`);
+    expect(screen.getByText("2400 euros.")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Chat options" }));
+    expect(await screen.findByRole("menuitem", { name: "Bring back" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: /^(Pin|Unpin|Archive)$/ })).toBeNull();
+    await user.keyboard("{Escape}");
+
+    await user.click(within(screen.getByTestId("chat-archived-line")).getByRole("button", { name: "Bring back" }));
+    await waitFor(() => expect(screen.queryByText(LINE)).toBeNull());
+    expect(core.archiveCalls).toEqual([{ archived: true }, { archived: false }]);
+  });
+
+  it("writing in an archived chat removes the line, during the answer and after it", async () => {
+    const user = userEvent.setup();
+    const core = new FakeChatCore();
+    savedChat(core);
+    core.chats.get(CHAT_ID)!.archived = true;
+    renderChat(buildClient({ core }), undefined, { path: `/chat/${CHAT_ID}` });
+    expect(await screen.findByText(LINE)).toBeInTheDocument();
+
+    // The read after the answer never lands, so only what the page knows is shown.
+    core.detailMode = "hang";
+    await sendText(user, "And the gutters?");
+    await screen.findByText("ok");
+    await waitFor(() => expect(screen.getByRole("button", { name: /send/i })).toBeInTheDocument());
+    expect(screen.queryByText(LINE)).toBeNull();
+  });
+
+  it("the archived line is not shown while an answer streams, nor on a read-only chat", async () => {
+    const user = userEvent.setup();
+    const core = new FakeChatCore();
+    savedChat(core);
+    core.answer = { chunks: ["Thinking about it"], mode: "hold" };
+    renderChat(buildClient({ core }), undefined, { path: `/chat/${CHAT_ID}` });
+    await screen.findByText("2400 euros.");
+    await sendText(user, "And the gutters?");
+    await screen.findByText("Thinking about it");
+    // Archived from the top bar while the answer is written: it stays archived, the line waits.
+    await user.click(screen.getByRole("button", { name: "Chat options" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Archive" }));
+    await user.click(await screen.findByRole("button", { name: "Chat options" }));
+    expect(await screen.findByRole("menuitem", { name: "Bring back" })).toBeInTheDocument();
+    expect(screen.queryByText(LINE)).toBeNull();
+  });
+
+  it("a summary-only chat offers no Pin or Archive, which Core refuses", async () => {
+    const user = userEvent.setup();
+    const core = new FakeChatCore();
+    savedChat(core, { messages: [], summary: "A summary" });
+    renderChat(buildClient({ core }), undefined, { path: `/chat/${CHAT_ID}` });
+    // The title is there once the chat has been read.
+    await screen.findByText("Roof quote");
+    await user.click(screen.getByRole("button", { name: "Chat options" }));
+    expect(await screen.findByRole("menuitem", { name: "Rename" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Delete chat" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: /^(Pin|Unpin|Archive|Bring back)$/ })).toBeNull();
+  });
+
+  it("the chat lists are read again as soon as Core saves the question of an archived chat", async () => {
+    const user = userEvent.setup();
+    const core = new FakeChatCore();
+    savedChat(core);
+    core.chats.get(CHAT_ID)!.archived = true;
+    core.answer = { chunks: ["Thinking about it"], mode: "hold" };
+    renderChat(buildClient({ core }), undefined, { path: `/chat/${CHAT_ID}` });
+    await screen.findByText(LINE);
+    const listGets = core.listGets;
+    const detailGets = core.detailGets.length;
+
+    await sendText(user, "And the gutters?");
+    await screen.findByText("Thinking about it");
+    await waitFor(() => expect(core.listGets).toBeGreaterThan(listGets));
+    // The chat being answered is not read again.
+    expect(core.detailGets).toHaveLength(detailGets);
+  });
+
+  it("a read-only chat shows no archived line", async () => {
+    const core = new FakeChatCore();
+    savedChat(core, { readOnly: true, isOwner: false, summary: "A summary", archived: true });
+    renderChat(buildClient({ core }), undefined, { path: `/chat/${CHAT_ID}` });
+    await screen.findByText("A summary");
+    expect(screen.queryByText(LINE)).toBeNull();
+  });
+
   it("a shared read-only chat has no Chat options", async () => {
     const core = new FakeChatCore();
     savedChat(core, { readOnly: true, isOwner: false, summary: "A summary" });
@@ -3264,6 +3443,19 @@ describe("ChatPage — suggested follow-ups (LUM-1041)", () => {
     const answers = screen.getAllByLabelText(/assistant message/i);
     expect(answers.at(-1)).toContainElement(followUpsGroup());
     expect(within(followUpsGroup()!).getByRole("button", { name: "Can I pay monthly?" })).toBeInTheDocument();
+  });
+
+  it("LUM-1198: no request after Core's own answer about a shared list", async () => {
+    const user = userEvent.setup();
+    const core = new FakeChatCore();
+    core.answer = { chunks: ["Added “milk” to Shopping list."], streamModel: "Lumogis", model: "Lumogis" };
+    const { client, fetchImpl } = buildClientWithSpy({ core });
+    renderChat(client);
+    await waitFor(() => screen.getByLabelText(/model$/i));
+    await sendText(user, "put milk on the shopping list");
+    await waitFor(() => expect(screen.getByLabelText(/assistant message/i)).toHaveTextContent("Added"));
+    await act(async () => new Promise((r) => setTimeout(r, 50)));
+    expect(fetchImpl.mock.calls.some(([u]) => String(u).endsWith("/chat/followups"))).toBe(false);
   });
 
   it("switch off: no request and no block", async () => {
@@ -3895,4 +4087,659 @@ describe("ChatPage — projects (LUM-1040)", () => {
     await waitFor(() => expect(core.chatBodies).toHaveLength(1));
     expect(core.chatBodies[0]!.project_id).toBe(PROJECT_ID);
   });
+});
+
+// ── camera pictures under an answer ───────────────────────────────────────────
+
+describe("ChatPage — camera pictures", () => {
+  const caption = "02:14 Front door camera: person (porch)";
+  const door = { event_id: "1766455200.000000-per03c", caption, person: true, at: 1766455200 };
+  const step = { kind: "tool" as const, label: "Read what happened at home", ran: true, pictures: [door] };
+  const local = { path: "local" as const, auto: true, model: "ollama-mistral", reasons: [], kept_local_sent: false };
+
+  // The picture itself is CameraPictures' test; here a refusal is enough to see it was mounted.
+  const withPictures = (cfg: RouterCfg = {}): ApiClient => {
+    const { client, fetchImpl } = buildClientWithSpy(cfg);
+    const scripted = fetchImpl.getMockImplementation()!;
+    fetchImpl.mockImplementation(async (input, init) =>
+      String(input).includes("/house/camera-events/") ? jsonResponse(404, { detail: { code: "picture_gone" } }) : scripted(input, init),
+    );
+    return client;
+  };
+  const shown = () => screen.queryByText("This picture is no longer available.");
+  const noTrace = (messages: unknown) => {
+    for (const m of messages as object[]) expect(Object.keys(m).sort()).toEqual(["content", "role"]);
+    expect(JSON.stringify(messages)).not.toContain(door.event_id);
+  };
+
+  it("nothing while the answer streams, then the camera under it", async () => {
+    const user = userEvent.setup();
+    const encoder = new TextEncoder();
+    let ctl!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({ start: (c) => void (ctl = c) });
+    const push = (part: string) => ctl.enqueue(encoder.encode(part));
+    renderChat(withPictures({ chat: () => sseResponse(body) }), undefined, { path: "/chat/temporary" });
+    await screen.findByTestId("temporary-chat-banner");
+    await sendText(user, "Who came to the door?");
+    act(() => {
+      push(`data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: null }], lumogis: { route: local, step } })}\n\n`);
+      push(sseChunk("Someone did."));
+    });
+    await screen.findByText("Someone did.");
+    expect(screen.queryByTestId("camera-pictures")).toBeNull();
+    act(() => {
+      push(sseChunk("", "stop"));
+      push("data: [DONE]\n\n");
+      ctl.close();
+    });
+    expect(await screen.findByTestId("camera-pictures")).toBeInTheDocument();
+    await waitFor(() => expect(shown()).toBeInTheDocument());
+  });
+
+  it("a reopened chat shows them, and the next question sends none of them", async () => {
+    const user = userEvent.setup();
+    const core = new FakeChatCore();
+    core.addChat(CHAT_ID, {
+      messages: [
+        savedMessage(1, "user", "Who came to the door?"),
+        savedMessage(2, "assistant", "Someone did.", { steps: [step], route: local }),
+      ],
+    });
+    renderChat(withPictures({ core }), undefined, { path: `/chat/${CHAT_ID}` });
+    await waitFor(() => expect(shown()).toBeInTheDocument());
+    await sendText(user, "And the car?");
+    await waitFor(() => expect(core.chatBodies).toHaveLength(1));
+    noTrace(core.chatBodies[0]!.messages);
+  });
+
+  it("a temporary chat shows them, and its next question sends none of them", async () => {
+    const user = userEvent.setup();
+    const bodies: Array<Record<string, unknown>> = [];
+    const answer = (): Response =>
+      sseResponse(
+        sseStreamFrom([
+          `data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: null }], lumogis: { route: local, step } })}\n\n`,
+          sseChunk("Someone did.", "stop"),
+          "data: [DONE]\n\n",
+        ]),
+      );
+    renderChat(
+      withPictures({
+        chat: (init) => {
+          bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+          return answer();
+        },
+      }),
+      undefined,
+      { path: "/chat/temporary" },
+    );
+    await screen.findByTestId("temporary-chat-banner");
+    await sendText(user, "Who came to the door?");
+    await waitFor(() => expect(shown()).toBeInTheDocument());
+    await sendText(user, "And the car?");
+    await waitFor(() => expect(bodies).toHaveLength(2));
+    expect(bodies[1]!.messages).toHaveLength(3);
+    noTrace(bodies[1]!.messages);
+  });
+});
+
+describe("ChatPage — stopped before Core named the turn (LUM-1191)", () => {
+  const CHAT_URL = new URL("/api/v1/chat/completions", "http://x");
+
+  /** Core saves the turn (unless `saves` is false), but nothing reaches the page. */
+  function silent(core: FakeChatCore, init: RequestInit | undefined, saves = true): Promise<Response> {
+    if (saves) void core.handle(CHAT_URL, init);
+    return new Promise((_, reject) =>
+      init!.signal!.addEventListener("abort", () => {
+        const err = new Error("aborted");
+        err.name = "AbortError";
+        reject(err);
+      }),
+    );
+  }
+
+  /** The first send is `first`; every later one is Core's ordinary answer. */
+  function clientWithFirstSend(core: FakeChatCore, first: (init?: RequestInit) => Response | Promise<Response>) {
+    let sends = 0;
+    return buildClient({
+      core,
+      chat: (init) => (++sends === 1 ? first(init) : (core.handle(CHAT_URL, init) as Response)),
+    });
+  }
+
+  /** Hold back reads of a chat until `release` is called. */
+  function gateDetail(core: FakeChatCore): { close(): void; release(): void } {
+    const handle = core.handle.bind(core);
+    let gate: Promise<void> | null = null;
+    let open = (): void => undefined;
+    vi.spyOn(core, "handle").mockImplementation((url, init) => {
+      const read = (init?.method ?? "GET") === "GET" && url.pathname.startsWith("/api/v1/conversations/");
+      if (!read || gate === null) return handle(url, init);
+      return gate.then(() => handle(url, init) as Response);
+    });
+    return {
+      close: () => {
+        gate = new Promise<void>((resolve) => (open = resolve));
+      },
+      release: () => {
+        gate = null;
+        open();
+      },
+    };
+  }
+
+  const questions = (): string[] => screen.queryAllByLabelText(/user message/i).map((b) => b.textContent ?? "");
+  const answers = (): HTMLElement[] => screen.queryAllByLabelText(/assistant message/i);
+  const box = (): HTMLTextAreaElement => screen.getByLabelText(/^message$/i) as HTMLTextAreaElement;
+
+  async function stopFirst(user: ReturnType<typeof userEvent.setup>, text: string): Promise<void> {
+    await sendText(user, text);
+    await user.click(await screen.findByRole("button", { name: /stop/i }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: /stop/i })).not.toBeInTheDocument());
+  }
+
+  function expectOrder(...texts: string[]): void {
+    expect(questions()).toHaveLength(texts.length);
+    texts.forEach((t, i) => expect(questions()[i]).toContain(t));
+  }
+
+  it("in a new chat the first question stays when the second is sent, before and after the read-back", async () => {
+    const user = userEvent.setup();
+    const core = new FakeChatCore();
+    core.answer = { chunks: [], mode: "hold" };
+    const gate = gateDetail(core);
+    renderChat(clientWithFirstSend(core, (init) => silent(core, init)));
+    await waitFor(() => screen.getByLabelText(/model$/i));
+    await stopFirst(user, "First question");
+    const chatId = [...core.chats.keys()][0]!;
+    core.finalize(chatId, "stopped", "");
+
+    core.answer = { chunks: ["second answer"] };
+    gate.close();
+    await sendText(user, "Second question");
+    await screen.findByText("second answer");
+    expectOrder("First question", "Second question");
+
+    gate.release();
+    // Both are read back: the page now shows Core's rows, each once.
+    await waitFor(() => expect(core.detailGets.length).toBeGreaterThan(0));
+    await waitFor(() => expect(answers()).toHaveLength(2));
+    expectOrder("First question", "Second question");
+    expect(answers()[0]).toHaveTextContent("Stopped");
+    expect(answers()[1]).toHaveTextContent("second answer");
+  });
+
+  it("in a saved chat there is one question and one Stopped answer below it", async () => {
+    const user = userEvent.setup();
+    const core = new FakeChatCore();
+    core.addChat(CHAT_ID, { messages: [savedMessage(1, "user", "Old Q"), savedMessage(2, "assistant", "Old A")] });
+    core.answer = { chunks: [], mode: "hold" };
+    renderChat(clientWithFirstSend(core, (init) => silent(core, init)), undefined, { path: `/chat/${CHAT_ID}` });
+    await screen.findByText("Old A");
+    const gets = core.detailGets.length;
+    await stopFirst(user, "Stopped question");
+
+    await waitFor(() => expect(core.detailGets.length).toBeGreaterThan(gets));
+    await waitFor(() => expect(answers()).toHaveLength(2));
+    core.finalize(CHAT_ID, "stopped", "");
+    await new Promise((r) => setTimeout(r, 50));
+    expectOrder("Old Q", "Stopped question");
+    expect(answers()).toHaveLength(2);
+    expect(answers()[1]).toHaveTextContent("Stopped");
+    const rows = screen.getAllByLabelText(/(user|assistant) message/i);
+    expect(rows[2]).toHaveTextContent("Stopped question");
+    expect(rows[3]).toBe(answers()[1]);
+  });
+
+  it("a question Core never saved stays after the second is sent, and goes once the second is read back", async () => {
+    const user = userEvent.setup();
+    const core = new FakeChatCore();
+    const gate = gateDetail(core);
+    renderChat(clientWithFirstSend(core, (init) => silent(core, init, false)));
+    await waitFor(() => screen.getByLabelText(/model$/i));
+    await stopFirst(user, "Lost question");
+
+    core.answer = { chunks: ["second answer"] };
+    gate.close();
+    await sendText(user, "Second question");
+    await screen.findByText("second answer");
+    expectOrder("Lost question", "Second question");
+
+    gate.release();
+    await waitFor(() => expectOrder("Second question"));
+  });
+
+  it("the order stays while Core still writes the first answer and the second is done", async () => {
+    const user = userEvent.setup();
+    const core = new FakeChatCore();
+    core.answer = { chunks: [], mode: "hold" };
+    renderChat(clientWithFirstSend(core, (init) => silent(core, init)));
+    await waitFor(() => screen.getByLabelText(/model$/i));
+    await stopFirst(user, "First question");
+    const chatId = [...core.chats.keys()][0]!;
+
+    core.answer = { chunks: ["second answer"] };
+    await sendText(user, "Second question");
+    await screen.findByText("second answer");
+    await waitFor(() => expect(core.detailGets.length).toBeGreaterThan(0));
+    await new Promise((r) => setTimeout(r, 50));
+    expectOrder("First question", "Second question");
+
+    core.finalize(chatId, "stopped", "kept by Core");
+    // Core's last answer is finished, so nothing polls; coming back to the window reads again.
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    await screen.findByText("kept by Core");
+    focusManager.setFocused(undefined);
+    expectOrder("First question", "Second question");
+    expect(answers()[1]).toHaveTextContent("second answer");
+  });
+
+  it("a question that looked unsent but Core saved shows once, with its answer, and is not kept as a draft", async () => {
+    const user = userEvent.setup();
+    const core = new FakeChatCore();
+    core.addChat(CHAT_ID, { messages: [savedMessage(1, "user", "Old Q"), savedMessage(2, "assistant", "Old A")] });
+    core.answer = { chunks: [], mode: "hold" };
+    renderChat(
+      clientWithFirstSend(core, async (init) => {
+        void core.handle(CHAT_URL, init);
+        core.finalize(CHAT_ID, "complete", "Saved answer");
+        throw new TypeError("Failed to fetch");
+      }),
+      undefined,
+      { path: `/chat/${CHAT_ID}` },
+    );
+    await screen.findByText("Old A");
+
+    await sendText(user, "Did it arrive?");
+
+    await screen.findByText("Saved answer");
+    await waitFor(() => expectOrder("Old Q", "Did it arrive?"));
+    expect(screen.queryByText(/not sent/i)).not.toBeInTheDocument();
+    expect(box().value).toBe("");
+    await waitFor(async () => expect(await drafts.getDraft(drafts.makeChatDraftKey(CHAT_ID))).toBeUndefined());
+  });
+
+  it("an unsent question found saved is taken out of the box and the draft, when it was typed again", async () => {
+    const user = userEvent.setup();
+    const core = new FakeChatCore();
+    core.addChat(CHAT_ID, { messages: [savedMessage(1, "user", "Old Q"), savedMessage(2, "assistant", "Old A")] });
+    core.answer = { chunks: [], mode: "hold" };
+    const gate = gateDetail(core);
+    renderChat(
+      clientWithFirstSend(core, async (init) => {
+        void core.handle(CHAT_URL, init);
+        core.finalize(CHAT_ID, "complete", "Saved answer");
+        gate.close();
+        throw new TypeError("Failed to fetch");
+      }),
+      undefined,
+      { path: `/chat/${CHAT_ID}` },
+    );
+    await screen.findByText("Old A");
+    await sendText(user, "Did it arrive?");
+    await screen.findByRole("alert");
+    await user.type(box(), "Did it arrive?");
+
+    gate.release();
+
+    await screen.findByText("Saved answer");
+    await waitFor(() => expect(box().value).toBe(""));
+    expectOrder("Old Q", "Did it arrive?");
+    // Longer than the wait before a typed draft is stored.
+    await new Promise((r) => setTimeout(r, 500));
+    expect(await drafts.getDraft(drafts.makeChatDraftKey(CHAT_ID))).toBeUndefined();
+  });
+
+  describe("Retry on a stopped question", () => {
+    const OLD = [savedMessage(1, "user", "Old Q"), savedMessage(2, "assistant", "Old A")];
+
+    /** The first send stops silently; the ids and bodies of every send are kept. */
+    function stoppedSend(core: FakeChatCore, saves: boolean) {
+      const bodies: Array<Record<string, unknown>> = [];
+      const client = buildClient({
+        core,
+        chat: (init) => {
+          bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+          return bodies.length === 1 ? silent(core, init, saves) : (core.handle(CHAT_URL, init) as Response);
+        },
+      });
+      return { client, bodies };
+    }
+    const retry = async (user: ReturnType<typeof userEvent.setup>): Promise<void> => {
+      await user.click(await screen.findByRole("button", { name: "Retry" }));
+    };
+
+    it("Core never saved it: it is sent again with the same id and nothing is replaced", async () => {
+      const user = userEvent.setup();
+      const core = new FakeChatCore();
+      core.addChat(CHAT_ID, { messages: [...OLD] });
+      const { client, bodies } = stoppedSend(core, false);
+      renderChat(client, undefined, { path: `/chat/${CHAT_ID}` });
+      await screen.findByText("Old A");
+      await stopFirst(user, "Lost question");
+
+      core.answer = { chunks: ["at last"] };
+      await retry(user);
+
+      expect(await screen.findByText("at last", undefined, { timeout: 4000 })).toBeInTheDocument();
+      expect(bodies).toHaveLength(2);
+      expect(bodies[1]!.user_message_id).toBe(bodies[0]!.user_message_id);
+      expect(bodies[1]!.replaces_message_id).toBeUndefined();
+      expect(core.replaced).toEqual([]);
+      expectOrder("Old Q", "Lost question");
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    });
+
+    it("a message sent while Retry still reads the chat leaves the stopped question there", async () => {
+      const user = userEvent.setup();
+      const core = new FakeChatCore();
+      core.addChat(CHAT_ID, { messages: [...OLD] });
+      const { client, bodies } = stoppedSend(core, false);
+      renderChat(client, undefined, { path: `/chat/${CHAT_ID}` });
+      await screen.findByText("Old A");
+      await stopFirst(user, "Lost question");
+
+      core.answer = { chunks: [], mode: "hold" };
+      await retry(user);
+      await sendText(user, "Something else");
+      await new Promise((r) => setTimeout(r, 1800));
+
+      expect(bodies).toHaveLength(2);
+      expectOrder("Old Q", "Lost question", "Something else");
+    });
+
+    it("works in a new chat", async () => {
+      const user = userEvent.setup();
+      const core = new FakeChatCore();
+      const { client, bodies } = stoppedSend(core, false);
+      renderChat(client);
+      await waitFor(() => screen.getByLabelText(/model$/i));
+      await stopFirst(user, "Lost question");
+
+      core.answer = { chunks: ["at last"] };
+      await retry(user);
+
+      expect(await screen.findByText("at last", undefined, { timeout: 4000 })).toBeInTheDocument();
+      expect(bodies[1]!.user_message_id).toBe(bodies[0]!.user_message_id);
+      expectOrder("Lost question");
+      await waitFor(() => expect(here()).toBe(`/chat/${String(bodies[0]!.conversation_id)}`));
+    });
+
+    it("a new chat Core did save after all opens its address", async () => {
+      const user = userEvent.setup();
+      const core = new FakeChatCore();
+      const { client, bodies } = stoppedSend(core, true);
+      renderChat(client);
+      await waitFor(() => screen.getByLabelText(/model$/i));
+      await stopFirst(user, "Saved question");
+      const chatId = [...core.chats.keys()][0]!;
+      core.finalize(chatId, "stopped", "kept by Core");
+
+      // The chat can't be read just now, so the question goes again and Core says it has it.
+      core.detailMode = { status: 500 };
+      await retry(user);
+      await waitFor(() => expect(bodies).toHaveLength(2), { timeout: 4000 });
+      core.detailMode = "ok";
+
+      await waitFor(() => expect(here()).toBe(`/chat/${chatId}`));
+    });
+
+    it("Core holds it: the saved question is asked again, as before", async () => {
+      const user = userEvent.setup();
+      const core = new FakeChatCore();
+      core.addChat(CHAT_ID, { messages: [...OLD] });
+      const gate = gateDetail(core);
+      const { client, bodies } = stoppedSend(core, true);
+      renderChat(client, undefined, { path: `/chat/${CHAT_ID}` });
+      await screen.findByText("Old A");
+      gate.close();
+      await stopFirst(user, "Saved question");
+      core.finalize(CHAT_ID, "stopped", "");
+
+      await retry(user);
+      gate.release();
+
+      await waitFor(() => expect(core.replaced).toEqual([bodies[0]!.user_message_id]));
+      await screen.findByText("ok");
+      expectOrder("Old Q", "Saved question");
+    });
+
+    it("Core holds it and its answer changed something: Retry asks first", async () => {
+      const user = userEvent.setup();
+      const core = new FakeChatCore();
+      core.addChat(CHAT_ID, { messages: [...OLD] });
+      core.answer = { chunks: [], mode: "hold" };
+      const gate = gateDetail(core);
+      const { client } = stoppedSend(core, true);
+      renderChat(client, undefined, { path: `/chat/${CHAT_ID}` });
+      await screen.findByText("Old A");
+      gate.close();
+      await stopFirst(user, "Add milk to the list");
+      core.finalize(CHAT_ID, "stopped", "");
+      core.chats.get(CHAT_ID)!.messages.at(-1)!.steps = [
+        { kind: "tool", label: "Added to the list", write: true, ran: true },
+      ];
+
+      await retry(user);
+      gate.release();
+
+      expect(await screen.findByRole("alertdialog", undefined, { timeout: 4000 })).toHaveTextContent(
+        /added to the list/i,
+      );
+      expect(core.replaced).toEqual([]);
+    });
+
+    it("the browser goes offline while Retry reads: the stopped question stays, and Retry later sends it", async () => {
+      const user = userEvent.setup();
+      const core = new FakeChatCore();
+      const gate = gateDetail(core);
+      const { client, bodies } = stoppedSend(core, false);
+      renderChat(client);
+      await waitFor(() => screen.getByLabelText(/model$/i));
+      await stopFirst(user, "Lost question");
+      const online = (value: boolean): void => {
+        Object.defineProperty(navigator, "onLine", { value, writable: true, configurable: true });
+        act(() => void window.dispatchEvent(new Event(value ? "online" : "offline")));
+      };
+      try {
+        gate.close();
+        await retry(user);
+        online(false);
+        gate.release();
+        await act(() => new Promise<void>((r) => setTimeout(r, 1800)));
+        expectOrder("Lost question");
+        expect(bodies).toHaveLength(1);
+      } finally {
+        online(true);
+      }
+
+      // Held open: one question and one answer while it streams.
+      core.answer = { chunks: ["at last"], mode: "hold" };
+      await retry(user);
+
+      expect(await screen.findByText("at last", undefined, { timeout: 4000 })).toBeInTheDocument();
+      expect(bodies[1]!.user_message_id).toBe(bodies[0]!.user_message_id);
+      expectOrder("Lost question");
+      expect(answers()).toHaveLength(1);
+    });
+
+    it("another question arrived while Retry asked to confirm: nothing is sent", async () => {
+      const user = userEvent.setup();
+      const core = new FakeChatCore();
+      core.addChat(CHAT_ID, { messages: [...OLD] });
+      core.answer = { chunks: [], mode: "hold" };
+      const gate = gateDetail(core);
+      const { client, bodies } = stoppedSend(core, true);
+      renderChat(client, undefined, { path: `/chat/${CHAT_ID}` });
+      await screen.findByText("Old A");
+      gate.close();
+      await stopFirst(user, "Add milk to the list");
+      await retry(user);
+      gate.release();
+      const dialog = await screen.findByRole("alertdialog", undefined, { timeout: 4000 });
+      core.chats.get(CHAT_ID)!.messages.push(
+        savedMessage(5, "user", "Asked on the phone"),
+        savedMessage(6, "assistant", "Answered on the phone"),
+      );
+
+      await user.click(within(dialog).getByRole("button", { name: "Retry" }));
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(STALE_HISTORY_COPY);
+      expect(bodies).toHaveLength(1);
+      expect(core.replaced).toEqual([]);
+    });
+
+    // Core still writes the answer: no steps yet, so nobody knows what it will change.
+    it.each(["before", "after"] as const)(
+      "Core still writes the answer, read %s Retry is pressed: it asks first",
+      async (read) => {
+        const user = userEvent.setup();
+        const core = new FakeChatCore();
+        core.addChat(CHAT_ID, { messages: [...OLD] });
+        core.answer = { chunks: [], mode: "hold" };
+        const gate = gateDetail(core);
+        const { client, bodies } = stoppedSend(core, true);
+        renderChat(client, undefined, { path: `/chat/${CHAT_ID}` });
+        await screen.findByText("Old A");
+        if (read === "after") gate.close();
+        const gets = core.detailGets.length;
+        await stopFirst(user, "Add milk to the list");
+        if (read === "before") {
+          await waitFor(() => expect(core.detailGets.length).toBeGreaterThan(gets));
+          await new Promise((r) => setTimeout(r, 50));
+        }
+
+        core.answer = { chunks: ["again"] };
+        await retry(user);
+        gate.release();
+
+        const dialog = await screen.findByRole("alertdialog", undefined, { timeout: 4000 });
+        expect(bodies).toHaveLength(1);
+        expect(core.replaced).toEqual([]);
+
+        await user.click(within(dialog).getByRole("button", { name: "Retry" }));
+        await waitFor(() => expect(core.replaced).toEqual([bodies[0]!.user_message_id]));
+      },
+    );
+  });
+
+  it.each(["signed out", "still signed in"] as const)(
+    "an edit refused after the page closed, %s: only a signed-in member keeps a draft",
+    async (who) => {
+      const user = userEvent.setup();
+      const core = new FakeChatCore();
+      core.addChat(CHAT_ID, { messages: [savedMessage(1, "user", "Roof Q"), savedMessage(2, "assistant", "Roof A")] });
+      let answer: (res: Response) => void = () => undefined;
+      let sends = 0;
+      const client = buildClient({
+        core,
+        chat: () => {
+          sends += 1;
+          return new Promise<Response>((resolve) => (answer = resolve));
+        },
+      });
+      const view = renderChat(client, undefined, { path: `/chat/${CHAT_ID}` });
+      await screen.findByText("Roof A");
+      await user.click(screen.getByRole("button", { name: "Edit" }));
+      const edit = screen.getByDisplayValue("Roof Q");
+      await user.type(edit, " again");
+      await user.click(within(edit.closest('[data-slot="edit-question"]') as HTMLElement).getByRole("button", { name: "Send" }));
+      await waitFor(() => expect(sends).toBe(1));
+
+      view.unmount();
+      if (who === "signed out") {
+        client.setSessionUserId(null);
+        await drafts.clearAllDrafts();
+      }
+      answer(jsonResponse(503, { detail: { error: "conversation_store_unavailable" } }));
+      await new Promise((r) => setTimeout(r, 100));
+
+      expect(await drafts.getDraft(drafts.makeChatDraftKey(CHAT_ID))).toBe(
+        who === "signed out" ? undefined : "Roof Q again",
+      );
+    },
+  );
+
+  it.each(["read back", "not read back"] as const)(
+    "after a lost connection (question %s), the same words asked again are a new question",
+    async (how) => {
+      const user = userEvent.setup();
+      const core = new FakeChatCore();
+      core.addChat(CHAT_ID, { messages: [savedMessage(1, "user", "Old Q"), savedMessage(2, "assistant", "Old A")] });
+      const bodies: Array<Record<string, unknown>> = [];
+      const url = new URL("/api/v1/chat/completions", "http://x");
+      const client = buildClient({
+        core,
+        chat: async (init) => {
+          bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+          if (bodies.length > 1) return core.handle(url, init) as Response;
+          void core.handle(url, init);
+          core.finalize(CHAT_ID, "complete", "Saved answer");
+          if (how === "not read back") core.detailMode = { status: 500 };
+          throw new TypeError("Failed to fetch");
+        },
+      });
+      renderChat(client, undefined, { path: `/chat/${CHAT_ID}` });
+      await screen.findByText("Old A");
+      core.answer = { chunks: [], mode: "hold" };
+      await sendText(user, "Add milk");
+
+      if (how === "read back") {
+        await screen.findByText("Saved answer");
+      } else {
+        await screen.findByRole("alert");
+        // Still unread, so it goes with the same id and Core says it has it.
+        await sendText(user, "Add milk");
+        await waitFor(() => expect(bodies).toHaveLength(2));
+        expect(bodies[1]!.user_message_id).toBe(bodies[0]!.user_message_id);
+        core.detailMode = "ok";
+        act(() => {
+          focusManager.setFocused(false);
+          focusManager.setFocused(true);
+        });
+        await screen.findByText("Saved answer");
+        focusManager.setFocused(undefined);
+      }
+
+      for (const reply of ["First again", "Second again"]) {
+        const sent = bodies.length;
+        core.answer = { chunks: [reply] };
+        await sendText(user, "Add milk");
+        await waitFor(() => expect(bodies).toHaveLength(sent + 1));
+        expect(bodies.slice(0, sent).map((b) => b.user_message_id)).not.toContain(bodies[sent]!.user_message_id);
+        expect(await screen.findByText(reply)).toBeInTheDocument();
+      }
+    },
+  );
+
+  it.each(["Regenerate", "Edit"] as const)(
+    "%s pressed just before another chat is opened does nothing there",
+    async (how) => {
+      const user = userEvent.setup();
+      const core = new FakeChatCore();
+      core.addChat(OTHER_ID, { title: "Garden", messages: [savedMessage(1, "user", "Garden Q"), savedMessage(2, "assistant", "Garden A")] });
+      core.addChat(CHAT_ID, { title: "Roof", messages: [savedMessage(3, "user", "Roof Q"), savedMessage(4, "assistant", "Roof A")] });
+      const gate = gateDetail(core);
+      renderChat(buildClient({ core }), undefined, { path: `/chat/${CHAT_ID}` });
+      await screen.findByText("Roof A");
+
+      gate.close();
+      if (how === "Regenerate") await user.click(screen.getByRole("button", { name: "Regenerate" }));
+      else {
+        await user.click(screen.getByRole("button", { name: "Edit" }));
+        const edit = screen.getByDisplayValue("Roof Q");
+        await user.click(within(edit.closest('[data-slot="edit-question"]') as HTMLElement).getByRole("button", { name: "Send" }));
+      }
+      await user.click(await screen.findByTitle("Garden"));
+      gate.release();
+
+      await screen.findByText("Garden A");
+      await new Promise((r) => setTimeout(r, 80));
+      expect(core.chatBodies).toHaveLength(0);
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    },
+  );
 });

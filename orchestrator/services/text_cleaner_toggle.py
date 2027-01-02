@@ -8,6 +8,7 @@ enough memory, and after Turn on it stays ``starting`` until its models have loa
 
 from __future__ import annotations
 
+import os
 from datetime import datetime
 from datetime import timedelta
 from typing import Any
@@ -68,8 +69,10 @@ def status(now: datetime | None = None) -> dict[str, Any]:
     rec = compose_toggle.read_record(SPEC)
     cleaner = config.get_text_cleaner()
     health = cleaner.health() if cleaner is not None else "down"
+    # A rejected address builds no cleaner: it is still set, so Turn off stays offered.
+    configured = cleaner is not None or bool(os.environ.get(KEY_URL, "").strip())
     state = compose_toggle.part_state(
-        rec, now, configured=cleaner is not None, healthy=lambda: health == "ok"
+        rec, now, configured=configured, healthy=lambda: health == "ok"
     )
     loading = (
         state == "unreachable"

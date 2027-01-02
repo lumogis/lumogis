@@ -7,6 +7,7 @@
 **Finalised by:** verification 2026-12-23 (claude-opus-5-6)
 **Tracker:** LUM-914
 **Amends:** [ADR 216](216-lum-838-rss-page-outbound-policy.md) (redirects and links to private addresses), [ADR 169](169-lum-41-capability-invoke-contract-v1.md) (`is_write` default), [ADR 258](258-lum-962-approvals-do-mode-flip.md) (hard limits under Do)
+**Amended by:** [ADR 437](437-lum-1204-sources-stay-where-they-were-saved.md) (LUM-1204, 2026-12-26). A source saved from the internet is read at public addresses only. This replaces the consequence below that accepted a saved name moving to a home address, and in point 1 the rule for names with both kinds of address: the address that answers decides.
 
 ## Context
 
@@ -50,3 +51,4 @@ ADR 216 kept home network addresses open for feeds and pages because only an adm
 ## Status history
 
 - 2026-12-23: Finalised by verification.
+- 2026-12-26: Amended by ADR 437 (saved names that move into the home network).

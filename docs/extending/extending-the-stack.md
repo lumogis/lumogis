@@ -40,7 +40,7 @@ docker compose up -d
 | Web search (SearXNG) | **`docker-compose.searxng.yml`** | Release installs: **Settings → Web search**; overlay header for a checkout |
 | Text cleaner | **`docker-compose.cleaner.yml`** | Release installs: **Settings → Text cleaner**; needs 14 GB of memory or more |
 | Published images in a checkout | **`docker-compose.ghcr.yml`** | Pulls the Lumogis images from `ghcr.io` instead of building them |
-| Playwright | **`docker-compose.playwright.yml`** | Browser for signal sources (**[Playwright](#playwright--javascript-rendered-scraping)**) |
+| Playwright | **`docker-compose.playwright.yml`** | Browser for signal sources (**[Playwright](#playwright--js-rendered-page-fetching)**) |
 | Egress containment | **`docker-compose.egress.yml`** | No direct internet for community capabilities; see the overlay header |
 | Development | **`docker-compose.dev.yml`** | Source mounted with reload; used by `make dev` |
 | LibreChat | `COMPOSE_PROFILES=librechat` (off in **`.env.example`**; retired in favour of Lumogis Web) | **[`docker-compose.yml`](../../docker-compose.yml)** profile comments |
@@ -56,7 +56,7 @@ These are containers that specific adapters in the orchestrator connect to — t
 ### FalkorDB — graph store for graph plugins
 
 **File:** `docker-compose.falkordb.yml`  
-**Why it is included:** The `GraphStore` port (`ports/graph_store.py`) defines the interface any graph backend must implement. FalkorDB is the reference backend — a lightweight, MIT-licensed property graph store that uses the Redis protocol. The orchestrator fires `Event.ENTITY_CREATED` and `Event.DOCUMENT_INGESTED` hooks; a graph plugin subscribes to these and writes nodes and edges. Graph plugins define their own schemas. Core itself never imports or connects to FalkorDB — it is entirely the plugin's concern.
+**Why it is included:** The `GraphStore` port (`ports/graph_store.py`) defines the interface any graph backend must implement. FalkorDB is the reference backend — a lightweight property graph store that uses the Redis protocol. It is source-available under the Server Side Public License v1, not open source. The orchestrator fires `Event.ENTITY_CREATED` and `Event.DOCUMENT_INGESTED` hooks; a graph plugin subscribes to these and writes nodes and edges. Graph plugins define their own schemas. Core itself never imports or connects to FalkorDB — it is entirely the plugin's concern.
 
 Enable this overlay when you are building or running a graph plugin.
 
@@ -104,6 +104,8 @@ Content-Type: application/json
 ```
 
 A missing row logs `connector_not_configured` and that user's notification is skipped; the old `NTFY_TOPIC` / `NTFY_TOKEN` env vars are not used. The signal digest fans out per user: each user with signals in the window gets their own notification on their own topic.
+
+**A public server sees your notifications.** With an address such as `https://ntfy.sh`, in `NTFY_URL` or in saved ntfy details (a member's own, the household's or the system's), notifications leave your home. They can include the sender, subject and a short summary of an email, and calendar entries. Whoever runs that server, or knows the topic's name, can read them. The `ntfy` service above keeps them on your own server. Through ntfy, reminders and the morning message only ever carry a fixed text.
 
 ntfy web UI: [http://localhost:8088](http://localhost:8088). Subscribe on mobile via the ntfy app using your server address and the per-user topic.
 

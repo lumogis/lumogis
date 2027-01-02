@@ -46,6 +46,8 @@ const expectAdmin =
     ? ""
     : "Set LUMOGIS_E2E_EXPECT_ADMIN=1 (admin smoke user required).";
 
+const expectOllama = process.env.LUMOGIS_E2E_EXPECT_OLLAMA === "1";
+
 interface Descriptor {
   id: string;
   enabled: boolean;
@@ -133,8 +135,14 @@ test.describe("LUM-881 privacy-mode hint (live)", () => {
     const hint = page.getByTestId("privacy-blocked-hint");
     await expect(hint).toBeVisible({ timeout: 60_000 });
     // LUM-1047 fix pass 2: off models leave the picker; the hint is the explanation. Positive
-    // control first: the picker is there (it did not turn into the "No model available" link).
-    await expect(page.getByRole("combobox", { name: "Model" })).toBeAttached();
+    // control first. LUM-1224: the slim test stack has no local model and "Local only" keeps the
+    // online ones off, so the picker is the "No model available" link. A stack with a model
+    // (LUMOGIS_E2E_EXPECT_OLLAMA=1) still shows the picker.
+    await expect(
+      expectOllama
+        ? page.getByRole("combobox", { name: "Model" })
+        : page.getByRole("link", { name: /^No model available/ }),
+    ).toBeAttached();
     // A <select>'s options are not exposed as visible role=option while it is closed.
     await expect(page.locator('select[aria-label="Model"] option', { hasText: /^claude/i })).toHaveCount(0);
     await hint.getByRole("link").click();

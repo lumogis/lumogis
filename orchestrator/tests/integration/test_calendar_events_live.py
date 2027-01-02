@@ -195,6 +195,51 @@ def test_a_moved_event_shows_the_new_time_everywhere(world):
     assert (copy["title"], copy["published_at"]) == (after["title"], after["published_at"])
 
 
+def _count_copy_writes(world, monkeypatch) -> list:
+    real, writes = world.ms.fetch_one, []
+
+    def counted(query, params=None):
+        if query == projection._REFRESH_SIGNAL_PROJECTION_SQL:
+            writes.append(params)
+        return real(query, params)
+
+    monkeypatch.setattr(world.ms, "fetch_one", counted)
+    return writes
+
+
+def test_a_shared_copy_follows_when_the_details_were_never_stored(world, monkeypatch):
+    """An earlier run stored the signal, not its calendar details, and it was shared since."""
+    world.server.put("d", _event())
+    world.poll()
+    [before] = world.rows()
+    _share(world, before["id"])
+    world.ms.execute("DELETE FROM calendar_events WHERE signal_id = %s::uuid", (before["id"],))
+    writes = _count_copy_writes(world, monkeypatch)
+
+    world.server.put("d", _event(title="Dentist (moved)", hours=5))
+    world.poll()
+
+    [after] = world.rows()
+    assert after["id"] == before["id"]
+    copy = _copy(world, before["id"])
+    assert (copy["title"], copy["published_at"]) == (after["title"], NOW + timedelta(hours=5))
+    assert len(writes) == 1
+
+
+def test_a_moved_shared_event_writes_its_copy_once(world, monkeypatch):
+    world.server.put("d", _event())
+    world.poll()
+    [before] = world.rows()
+    _share(world, before["id"])
+    writes = _count_copy_writes(world, monkeypatch)
+
+    world.server.put("d", _event(hours=5))
+    world.poll()
+
+    assert len(writes) == 1
+    assert _copy(world, before["id"])["published_at"] == NOW + timedelta(hours=5)
+
+
 def test_a_changed_event_is_read_once_while_the_vector_store_is_down(world, monkeypatch):
     world.server.put("d", _event())
     world.poll()
@@ -210,6 +255,38 @@ def test_a_changed_event_is_read_once_while_the_vector_store_is_down(world, monk
         world.poll()
     assert len(world.model_calls) == len(world.pushes) == 2
     assert _copy(world, signal_id)["published_at"] == NOW + timedelta(hours=5)
+
+
+def test_a_shared_event_never_keeps_the_old_time_after_a_failed_write(world, monkeypatch):
+    world.server.put("d", _event())
+    world.poll()
+    [before] = world.rows()
+    _share(world, before["id"])
+    old_copy = _copy(world, before["id"])
+    real = world.ms.fetch_one
+    failures = []
+
+    def fail_the_copy_once(query, params=None):
+        if query == projection._REFRESH_SIGNAL_PROJECTION_SQL and not failures:
+            failures.append(query)
+            return real("SELECT 1/0")  # a real failed statement, as the database raises it
+        return real(query, params)
+
+    monkeypatch.setattr(world.ms, "fetch_one", fail_the_copy_once)
+    world.server.put("d", _event(title="Dentist (moved)", hours=5))
+    world.poll()
+
+    assert failures and world.health() == "poll_failed"
+    assert world.rows() == [before]
+    assert _copy(world, before["id"]) == old_copy
+
+    world.poll()
+
+    [after] = world.rows()
+    copy = _copy(world, before["id"])
+    assert after["published_at"] == after["starts_at"] == NOW + timedelta(hours=5)
+    assert (copy["title"], copy["published_at"]) == (after["title"], after["published_at"])
+    assert len(world.model_calls) == 3  # first read, the failed one, the one that stored
 
 
 def test_rows_numbered_for_another_user_id_are_not_doubled(world):
@@ -354,6 +431,8 @@ def test_two_sources_of_one_member_agree(world):
     assert (len(world.rows()), len(world.model_calls)) == (1, 1)
     world.server.remove("d")
     world.poll(second)
+    assert len(world.rows()) == 1  # only the calendar that brought it may find it gone
+    world.poll()
     assert world.rows() == []
 
 
@@ -381,13 +460,21 @@ def _copy(world, signal_id):
     return world.ms.fetch_one("SELECT * FROM signals WHERE published_from = %s", (signal_id,))
 
 
+def _refresh(world, signal_id) -> bool:
+    """Both halves, one after the other, as the calendar poll does them."""
+    src, actor = {"signal_id": signal_id}, _actor(world)
+    row = projection.refresh_signal_projection_row(src, target_scope="shared", actor=actor)
+    return bool(row) and projection.refresh_signal_projection_point(
+        row, src, target_scope="shared", actor=actor
+    )
+
+
 def test_refresh_never_creates_a_shared_copy(world):
     world.server.put("d", _event())
     world.poll()
     signal_id = world.rows()[0]["id"]
-    src = {"signal_id": signal_id}
     points = world.points()
-    assert not projection.refresh_signal_projection(src, target_scope="shared", actor=_actor(world))
+    assert not _refresh(world, signal_id)
     assert _copy(world, signal_id) is None
     assert world.points() == points
 
@@ -403,6 +490,5 @@ def test_refresh_takes_its_point_back_when_sharing_stops_meanwhile(world, monkey
         return [0.0]
 
     monkeypatch.setattr(projection, "_embed_for_projection", unshare_first)
-    src = {"signal_id": signal_id}
-    assert not projection.refresh_signal_projection(src, target_scope="shared", actor=_actor(world))
+    assert not _refresh(world, signal_id)
     assert world.points() == {signal_point_id(signal_id)}

@@ -31,8 +31,8 @@ const INVENTORY: Record<string, string> = {
   "auth/AuthProvider.tsx": "flow: login flash read — kept (never cleared wholesale)",
   "auth/clientStateBoundary.ts": "boundary: the only place that wipes per-member state",
   "components/GraphOfferLine.tsx": "device/flow: dismissed knowledge-graph offer line (a household setting, not per member) — kept",
-  "components/shell/SmallModelNotice.tsx":
-    "device/flow: dismissed small-model notice (about the household computer, same for every member) — kept",
+  "components/shell/ModelNotice.tsx":
+    "device/flow: dismissed no-model notice (about the household computer, same for every member) — kept",
   "design/chatSavedNote.ts": "device/flow: 'chats are saved' note seen flag (LUM-1047), on this device only — kept",
   "design/devTools.ts": "device/flow: show-developer-tools display choice (LUM-993) — kept",
   "design/followUpsShown.ts": "device/flow: suggest-follow-up-questions display choice (LUM-1041), on this device only — kept",
@@ -40,6 +40,7 @@ const INVENTORY: Record<string, string> = {
   "design/theme.ts": "device/flow: kept",
   "design/thinkingShown.ts": "device/flow: show-the-model's-thinking display choice (LUM-1013), on this device only — kept",
   "features/admin/AdminSystemStatusView.tsx": "device/flow: admin update-dismiss — kept",
+  "features/documents/FamilyFolderHint.tsx": "device/flow: family folder hint dismissed with Not now (LUM-893), a household setting, not per member — kept",
   "features/auth/ResetPasswordPage.tsx": "device/flow: login flash writer — kept",
   "features/chat/threadStore.ts": "per-member: wiped by clientStateBoundary (clearPersistedThreads)",
   "features/email/activation.ts": "per-member hint: wiped by clientStateBoundary (clearCachedEmailActivated)",

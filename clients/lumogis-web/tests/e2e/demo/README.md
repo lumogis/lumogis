@@ -4,7 +4,7 @@ Records the two-user **household knowledge-base** flow as a clean, paced, jitter
 
 ## Short demo (README / marketing) — `make web-demo-short`
 
-Three scenes only (no upload wait when the fixture doc is already indexed), slower pacing, and **caption overlays** baked into the GIF. The output is not committed: the root README shows still pictures (`make web-readme-pictures`).
+Three scenes only (no upload wait when the fixture doc is already indexed), slower pacing, and **caption overlays** baked into the GIF. The output is not committed: the root README shows still pictures.
 
 | Scene | What happens |
 | --- | --- |
